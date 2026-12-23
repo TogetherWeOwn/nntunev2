@@ -95,6 +95,52 @@ test('a save whose answer is lost shows as saved', async ({ page, origin }) => {
 	expect(api.playlists.size).toBe(1);
 });
 
+/** What the page says at one moment, so that two messages count together only if both are there at once. */
+const says = (page: Page) => page.evaluate(() => {
+	const shown = [...document.querySelectorAll<HTMLElement>('.saved, [data-testid="toast"]')].filter((node) => node.checkVisibility());
+	return shown.map((node) => node.innerText.replace(/\s+/g, ' ').trim());
+});
+
+for (const [when, failing] of [['Save is pressed again', 2], ['the library can be read again', 1]] as const) {
+	test(`a save that could not be checked no longer says it failed once ${when}`, async ({ page, origin }) => {
+		const api = await open(page, origin);
+		await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
+		let lost = true, unread = failing;
+		const sent: string[] = [];
+		page.on('request', (request) => { if (request.url().includes('/v1/me/playlists')) sent.push(request.method()); });
+		await page.route('**/v1/me/playlists**', async (route) => {
+			const post = route.request().method() === 'POST';
+			if (post && lost) await api.handle({ request: () => route.request(), fulfill: async () => {} } as unknown as Route);
+			if (post ? lost : unread-- > 0) return route.abort();
+			await route.fallback();
+		});
+		await page.getByRole('button', { name: 'Save as playlist' }).click();
+		if (failing === 2) {
+			await expect(page.getByTestId('toast')).toBeVisible();
+			await expect.poll(() => unread).toBe(0);
+			expect(await says(page)).toEqual(['We couldn’t make that playlist.']);
+			lost = false;
+			await page.getByRole('button', { name: 'Save as playlist' }).click();
+		}
+		await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', '/playlist/p1');
+		if (shotDir) await page.screenshot({ path: `${shotDir}/unchecked-${failing}.png` });
+		expect(await says(page)).toEqual(['Saved View playlist']);
+		expect(sent).toEqual(failing === 2 ? ['POST', 'GET', 'GET', 'POST'] : ['POST', 'GET', 'GET']);
+		expect(api.playlists.size).toBe(1);
+	});
+}
+
+test('a save that failed says so, and goes on saying so while the Daylist is not saved', async ({ page, origin }) => {
+	const api = await open(page, origin);
+	await page.route('**/v1/me/playlists?daylist=*', (route) => route.abort());
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByTestId('toast')).toBeVisible();
+	await page.waitForTimeout(300);
+	expect(await says(page)).toEqual(['We couldn’t make that playlist.']);
+	await expect(page.getByRole('button', { name: 'Save as playlist' })).toBeVisible();
+	expect(api.playlists.size).toBe(0);
+});
+
 test('a save answered after a newer one leaves the newer Daylist saved', async ({ page, origin }) => {
 	const api = await open(page, origin);
 	const held = Promise.withResolvers<void>();
@@ -274,7 +320,7 @@ test('signed-out and failed loads say so, and a failure shows its reference', as
 	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
 	await open(page, origin, 503);
 	await expect(page.getByRole('alert')).toContainText('Something went wrong.');
-	await expect(page.getByText('0123456789abcdef')).toBeVisible();
+	await expect(page.getByRole('alert').getByText('0123456789abcdef')).toBeVisible();
 	await page.unroute('**/v1/me/daylist**');
 	await page.getByRole('button', { name: 'Try again' }).click();
 	await expect(page.getByRole('heading', { level: 1, name: 'Wednesday morning' })).toBeVisible();

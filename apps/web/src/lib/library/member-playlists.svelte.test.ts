@@ -239,6 +239,54 @@ it('finds a Daylist whose answer was lost, and says so when it was not saved', a
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
 });
 
+it.each([['Save again', 2], ['the next read of the library', 1]])('takes back that a Daylist was not made once %s finds it, and nothing else', async (_, unread) => {
+	const evening = '2026-12-22-evening', failed = 'We couldn’t make that playlist.';
+	const store = await loaded([row('b', 'Road')]);
+	const lost = async () => { throw new TypeError('Failed to fetch'); };
+	const list = (...rows: object[]) => Response.json({ folders: [], playlists: [...rows, row('b', 'Road')] });
+	const save = (daylist?: string) => store.create({ name: 'Evening', tracks: [MBID(1)], ...(daylist && { daylist }) });
+	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(list());
+	await save();
+	fetchMock.mockImplementationOnce(lost).mockImplementation(async () => list());
+	await save('2026-12-22-night');
+	const others = await toasts();
+	expect(others.map(({ message }) => message)).toEqual([failed, failed]);
+	fetchMock.mockReset();
+	// One lost save and one lost read, or two saves that both reads after them could not find.
+	for (let n = 0; n < (unread === 2 ? 6 : 2); n++) fetchMock.mockImplementationOnce(lost);
+	fetchMock.mockImplementation(async (_: string, { method }: RequestInit) => (method === 'POST' ? Response.json(row('a', 'Evening', { daylist: evening }), { status: 201 }) : list(row('a', 'Evening', { daylist: evening }))));
+	expect(await save(evening)).toBeUndefined();
+	if (unread === 2) {
+		expect(await save(evening)).toBeUndefined();
+		expect(await toasts()).toHaveLength(3);
+		expect((await save(evening))?.id).toBe('a');
+	}
+	expect(store.playlists.filter(({ daylist }) => daylist === evening)).toHaveLength(1);
+	expect(await toasts()).toEqual(others);
+});
+
+it.each([['has heard of', true], ['has not yet heard of', false]])('reports no lost Daylist save as made once another account, which the page %s, signs in while it is looked for', async (_, heard) => {
+	const evening = '2026-12-22-evening', done = vi.fn(), asked = vi.fn();
+	const store = await loaded([row('a', 'Mix')]);
+	const lost = async () => { throw new TypeError('Failed to fetch'); };
+	// While a change has no answer, the store asks about its sign-in after it has read the library.
+	fetchMock.mockImplementation(lost);
+	await store.update('a', { is_public: true });
+	fetchMock.mockReset().mockImplementationOnce(lost)
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('mine', 'Evening', { daylist: evening }), row('a', 'Mix')] }));
+	const answer = sessions;
+	sessions = (init) => {
+		asked(store.playlists.map(({ id }) => id));
+		switchAccount(heard);
+		return answer(init);
+	};
+	expect(await store.create({ name: 'Evening', tracks: [MBID(1)], daylist: evening }, done)).toBeUndefined();
+	expect(asked.mock.calls).toEqual([[['mine', 'a']]]);
+	expect(store.playlists).toEqual([]);
+	expect(done).not.toHaveBeenCalled();
+	expect(await toasts()).toEqual([]);
+});
+
 it('saves a Daylist again after its playlist was deleted on another device', async () => {
 	const evening = '2026-12-22-evening';
 	const store = await loaded([row('a', 'Evening', { daylist: evening }), row('b', 'Road')]);

@@ -62,6 +62,8 @@ function createMemberPlaylists() {
 	/** Those that the browser had no room for. */
 	let unstored: ReadonlySet<string> = new Set();
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
+	/** Per Daylist slot: takes back the message that its save failed. */
+	const unsaved = new Map<string, () => void>();
 	const rows = $derived(playlists.map((row) => {
 		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
 		const pending = mine.find((says) => says === 'Deleting…') ?? mine.at(-1)
@@ -152,7 +154,14 @@ function createMemberPlaylists() {
 	function fail(cause: unknown, message: string) {
 		if (cause instanceof DOMException && cause.name === 'AbortError') return;
 		const requestId = cause instanceof ApiError && cause.status < 500 ? cause.requestId : undefined;
-		pushToast(message, { requestId });
+		return pushToast(message, { requestId });
+	}
+
+	/** Its playlist is there after all, so the message that it was not made is wrong by now. */
+	function turnedUp(daylist: string | undefined) {
+		if (!daylist) return;
+		unsaved.get(daylist)?.();
+		unsaved.delete(daylist);
 	}
 
 	/** Keeps the folder of a row the list has: a reply can still name one that is being deleted. */
@@ -204,6 +213,7 @@ function createMemberPlaylists() {
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
+		playlists.forEach(({ daylist }) => turnedUp(daylist));
 		listed = ++replies;
 		// Another tab can have stored a change since this one asked.
 		recall();
@@ -305,9 +315,13 @@ function createMemberPlaylists() {
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
 	/** Reads the library again after a failed edit, because the server may have made it. */
-	async function recover(at: number, cause: unknown, message: string, id?: string) {
+	async function recover(at: number, cause: unknown, message: string, id?: string, daylist?: string) {
 		if (!current(at)) return;
-		fail(cause, message);
+		const takeBack = fail(cause, message);
+		if (daylist && takeBack) {
+			turnedUp(daylist);
+			unsaved.set(daylist, takeBack);
+		}
 		if (id) dropTracks(id);
 		await refresh();
 	}
@@ -450,6 +464,7 @@ function createMemberPlaylists() {
 				if (!current(at)) return;
 				playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
 				if (!options.daylist) setTracks(row.id, track_mbids);
+				turnedUp(options.daylist);
 				done?.(row);
 				return row;
 			} catch (cause) {
@@ -462,7 +477,7 @@ function createMemberPlaylists() {
 						return kept;
 					}
 				}
-				await recover(at, cause, 'We couldn’t make that playlist.');
+				await recover(at, cause, 'We couldn’t make that playlist.', undefined, options.daylist);
 			}
 		},
 
