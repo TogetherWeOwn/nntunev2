@@ -10,6 +10,18 @@ const says = (page: Page) => page.evaluate(() => {
 
 const saveButton = (page: Page) => page.getByRole('button', { name: 'Save as playlist' }), view = (page: Page) => page.getByRole('link', { name: 'View playlist' });
 
+/** Every state of the Save button, "Saved" with its link, and the messages, from now on. */
+const record = (page: Page) => page.evaluateHandle(() => {
+	const all: string[] = [], look = () => {
+		const shown = [...document.querySelectorAll<HTMLElement>('main .saved, [data-testid="toast"], main button[aria-label^="Save"]')].filter((node) => node.checkVisibility());
+		const state = shown.map((node) => node.getAttribute('aria-label') ?? `${node.innerText.replace(/\s+/g, ' ').trim()} ${node.querySelector('a')?.getAttribute('href')}`).join(', ');
+		if (all.at(-1) !== state) all.push(state);
+	};
+	look();
+	new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+	return all;
+});
+
 /** Saved, opened, back, and reloaded while no list can be read. Then Save loses its answer, so the page says that it failed. Forward is the playlist. */
 async function failedSave(page: Page) {
 	await installHomeMocks(page);
@@ -106,20 +118,82 @@ for (const checked of [true, false]) test(`a newer save stays when the read of a
 	await saveButton(page).click();
 	await expect(view(page)).toHaveAttribute('href', '/playlist/p2');
 
-	const states = await page.evaluateHandle(() => {
-		const all: string[] = [], look = () => {
-			const shown = [...document.querySelectorAll<HTMLElement>('main .saved, [data-testid="toast"], main button[aria-label^="Save"]')].filter((node) => node.checkVisibility());
-			const state = shown.map((node) => node.getAttribute('aria-label') ?? `${node.innerText.replace(/\s+/g, ' ').trim()} ${node.querySelector('a')?.getAttribute('href')}`).join(', ');
-			if (all.at(-1) !== state) all.push(state);
-		};
-		look();
-		new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
-		return all;
-	});
+	const states = await record(page);
 	single = checked ? 'works' : 'is cut';
 	arrive();
 	await expect.poll(() => asked).toEqual(['works', 'is cut', 'is held', single]);
 	await page.waitForTimeout(1000);
 	expect(await states.jsonValue()).toEqual(['Saved as a playlist, Saved View playlist /playlist/p2']);
 	expect([...api.playlists.values()].map(({ id, track_mbids }) => [id, track_mbids])).toEqual([['p2', daylist.tracks.map(({ mbid }) => mbid)]]);
+});
+
+/** Two saves at once. The first is held on its way to the server or back, and p1 is deleted once it is made. Then the first one is let go. */
+async function twoSaves(page: Page, held: 'request' | 'answer') {
+	await installHomeMocks(page);
+	const api = await installPlaylistMocks(page), network = { reads: true };
+	let posts = 0, arrive = () => {};
+	const gate = new Promise<void>((done) => (arrive = done));
+	await page.route((url) => url.pathname === '/v1/me/playlists', async (route) => {
+		if (route.request().method() !== 'POST' || posts++) return route.fallback();
+		if (held === 'request') await gate;
+		let answer: Parameters<Route['fulfill']>[0];
+		await api.handle({ request: () => route.request(), fulfill: async (reply: typeof answer) => void (answer = reply) } as unknown as Route);
+		if (held === 'answer') await gate;
+		await route.fulfill(answer);
+	});
+	await page.route((url) => /^\/v1\/me\/playlists\/p\d$/.test(url.pathname), (route) => (network.reads ? route.fallback() : route.abort()));
+	await page.goto('/daylist');
+	await saveButton(page).click();
+	await expect.poll(() => posts).toBe(1);
+	if (held === 'answer') {
+		await expect.poll(() => api.playlists.size).toBe(1);
+		api.playlists.delete('p1');
+	}
+	await saveButton(page).click();
+	await expect(view(page)).toBeVisible();
+	if (held === 'request') api.playlists.delete('p1');
+	return { api, network, arrive, states: await record(page) };
+}
+const saved = (id: string) => `Saved as a playlist, Saved View playlist /playlist/${id}`;
+
+for (const [held, first] of [['request', ['p1']], ['answer', []]] as const) test(`Saved links to the stored one of two playlists when the ${held} of the first save arrives last`, async ({ page }) => {
+	const { api, arrive, states } = await twoSaves(page, held);
+	arrive();
+	await expect(view(page)).toHaveAttribute('href', '/playlist/p2');
+	await page.waitForTimeout(1000);
+	expect(await states.jsonValue()).toEqual([...first, 'p2'].map(saved));
+	expect([...api.playlists.values()].map(({ id, track_mbids }) => [id, track_mbids])).toEqual([['p2', daylist.tracks.map(({ mbid }) => mbid)]]);
+	await view(page).click();
+	await expect(page.getByRole('heading', { level: 1, name: /^Wednesday morning, / })).toBeVisible();
+	await page.goBack();
+	await expect(view(page)).toHaveAttribute('href', '/playlist/p2');
+});
+
+test('Save is offered while neither of two playlists can be read, and the next visit finds the stored one', async ({ page }) => {
+	const { network, arrive, states } = await twoSaves(page, 'request');
+	network.reads = false;
+	arrive();
+	await expect(saveButton(page)).toBeVisible();
+	await page.waitForTimeout(1000);
+	expect(await states.jsonValue()).toEqual([saved('p1'), 'Save as playlist']);
+	network.reads = true;
+	await page.locator('a[href="/library"]:visible').first().click();
+	await expect(page).toHaveURL(/\/library$/);
+	await page.goBack();
+	await expect(view(page)).toHaveAttribute('href', '/playlist/p2');
+});
+
+test('a late answer brings no deleted playlist back once the next one is seen to be gone', async ({ page }) => {
+	const { api, arrive } = await twoSaves(page, 'answer');
+	api.playlists.delete('p2');
+	await view(page).click();
+	await expect(page.getByRole('heading', { level: 1, name: 'We couldn’t find that playlist' })).toBeVisible();
+	await page.goBack();
+	await expect(saveButton(page)).toBeVisible();
+	const states = await record(page);
+	arrive();
+	await page.waitForTimeout(1500);
+	expect(await states.jsonValue()).toEqual(['Save as playlist']);
+	await saveButton(page).click();
+	await expect(view(page)).toHaveAttribute('href', '/playlist/p3');
 });

@@ -370,16 +370,201 @@ it.each<[string, () => Response]>([['is gone', notThere], ['cannot be read', () 
 	expect(await toasts()).toEqual([]);
 });
 
-it('keeps a newer save when the answer to an earlier one arrives after it', async () => {
+/**
+ * A server that keeps one playlist per slot, with `s1` the first it makes. The first save is held on its way there or on its way back, and a second one is done
+ * meanwhile. No list can be read.
+ */
+const twoSaves = async (held: 'request' | 'answer', between = (_: { stored?: string }) => {}) => {
 	const daylist = '2026-12-22-evening', store = await loaded([row('b', 'Road')]);
-	let arrive = () => {}, posts = 0;
-	fetchMock.mockImplementation(async () => posts++ ? Response.json(row('c', 'Evening', { daylist }), { status: 201 })
-		: new Promise((resolve) => (arrive = () => resolve(Response.json(row('a', 'Evening', { daylist }), { status: 201 })))));
+	const server = { stored: undefined as string | undefined, reads: 'work' as 'work' | 'are cut', asked: [] as string[], lost: false };
+	let made = 0, posts = 0, arrive = () => {};
+	const gate = new Promise<void>((resolve) => (arrive = resolve));
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		const id = new URL(url).pathname.split('/')[4], first = method === 'POST' && !posts++;
+		if (method === 'POST') {
+			if (first && held === 'request') await gate;
+			const answer = (server.stored ??= `s${++made}`);
+			if (first && held === 'answer') await gate;
+			if (first && server.lost) throw new TypeError('Failed to fetch');
+			return Response.json(row(answer, 'Evening', { daylist }), { status: 201 });
+		}
+		if (url.includes('/v1/public-playlists/')) return notThere();
+		if (id) server.asked.push(id);
+		if (!id || server.reads === 'are cut') throw new TypeError('Failed to fetch');
+		return id === server.stored ? Response.json({ ...row(id, 'Evening', { daylist }), track_mbids: [MBID(1)] }) : notThere();
+	});
 	const save = () => store.create({ name: 'Evening', tracks: [MBID(1)], daylist }), first = save();
 	await vi.waitFor(() => expect(posts).toBe(1));
-	expect((await save())?.id).toBe('c');
+	between(server);
+	const second = (await save())!.id;
+	const shown = () => store.playlists.filter((one) => one.daylist).map(({ id }) => id);
+	expect(shown()).toEqual([server.stored]);
+	return { store, server, save, second, shown, daylist, answer: () => (arrive(), first) };
+};
+const remove = (server: { stored?: string }) => void (server.stored = undefined);
+
+it('asks nothing more when two saves of a Daylist at once get the same playlist', async () => {
+	const { server, shown, answer } = await twoSaves('request');
+	expect((await answer())?.id).toBe('s1');
+	expect(shown()).toEqual(['s1']);
+	expect(server.asked).toEqual([]);
+});
+
+it('takes the playlist of the save that reached the server last, whichever was asked for first', async () => {
+	const { store, server, shown, answer } = await twoSaves('request');
+	remove(server);
+	expect((await answer())?.id).toBe('s2');
+	expect(shown()).toEqual(['s2']);
+	expect(store.isListed('s2')).toBe(true);
+	expect(server.asked).toEqual(['s2']);
+});
+
+it('keeps the playlist of the later save when the answer to an earlier one is about a deleted playlist', async () => {
+	const { shown, server, answer } = await twoSaves('answer', remove);
+	expect((await answer())?.id).toBe('s2');
+	expect(shown()).toEqual(['s2']);
+	expect(server.asked).toEqual(['s1', 's2']);
+});
+
+it.each(['was seen', 'was not seen', 'was asked for here'])('shows no playlist when both that two saves made are gone, and the end of the second %s', async (how) => {
+	const { store, server, second, shown, answer } = await twoSaves('answer', remove);
+	if (how === 'was asked for here') {
+		const plain = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation(async (url: string, init: RequestInit) => init.method === 'DELETE' ? new Response(null, { status: 204 }) : plain(url, init));
+		await store.remove(second);
+	}
+	remove(server);
+	if (how === 'was seen') await store.read(second);
+	expect(await answer()).toBeUndefined();
+	expect(shown()).toEqual([]);
+	expect(await toasts()).toEqual([]);
+});
+
+it.each<[string, 'request' | 'answer', string | undefined]>([['the late one', 'request', 's2'], ['the shown one', 'answer', 's2'], ['neither', 'answer', undefined]])(
+	'calls no playlist certain while it cannot ask which of two is stored, and then finds %s', async (_, held, stored) => {
+		const { store, server, shown, answer } = await twoSaves(held, held === 'answer' ? remove : undefined);
+		if (held === 'request' || !stored) remove(server);
+		server.reads = 'are cut';
+		expect(await answer()).toBeUndefined();
+		expect(shown()).toHaveLength(2);
+		expect(shown().some((id) => store.isListed(id))).toBe(false);
+		expect(server.asked).toHaveLength(2);
+		server.reads = 'work';
+		// The Daylist reads the first one it finds that is not certain.
+		for (let id; (id = shown()[0]) && !(await store.read(id))?.own;);
+		expect(shown()).toEqual(stored ? [stored] : []);
+	});
+
+it('looks for a lost save where another one has been answered, and offers no link to a deleted playlist', async () => {
+	const { server, shown, answer } = await twoSaves('request');
+	remove(server);
+	server.lost = true;
+	expect(await answer()).toBeUndefined();
+	expect(shown()).toEqual([]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t make that playlist.']);
+});
+
+it.each([['a third playlist', 's3'], ['the same one, which then cannot be read', 's2']])('goes by a third save that is answered while it finds out which of two playlists is stored: %s', async (_, third) => {
+	const { store, server, save, shown, answer } = await twoSaves('request');
+	remove(server);
+	const plain = fetchMock.getMockImplementation()!;
+	let arrive = () => {}, held = false;
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const reply = await plain(url, init);
+		if (url.endsWith('/s2') && !held) {
+			held = true;
+			await new Promise<void>((resolve) => (arrive = resolve));
+			if (third === 's2') throw new TypeError('Failed to fetch');
+		}
+		return reply;
+	});
+	const first = answer();
+	await vi.waitFor(() => expect(held).toBe(true));
+	if (third === 's3') remove(server);
+	else server.reads = 'are cut';
+	expect((await save())?.id).toBe(third);
 	arrive();
-	expect((await first)?.id).toBe('c');
+	expect((await first)?.id).toBe(third);
+	expect(shown()).toEqual([third]);
+	expect(store.isListed(third)).toBe(true);
+});
+
+it('leaves the library of another account alone while it finds out which of two playlists is stored', async () => {
+	const { store, server, answer } = await twoSaves('request');
+	remove(server);
+	const plain = fetchMock.getMockImplementation()!;
+	let arrive = () => {}, held = false;
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const reply = await plain(url, init);
+		held = true;
+		await new Promise<void>((resolve) => (arrive = resolve));
+		return reply;
+	});
+	const first = answer();
+	await vi.waitFor(() => expect(server.asked).toEqual(['s2']));
+	await vi.waitFor(() => expect(held).toBe(true));
+	switchAccount();
+	arrive();
+	expect(await first).toBeUndefined();
+	expect(store.playlists).toEqual([]);
+});
+
+it.each(['a read', 'a deletion here'])('brings no playlist back when the answer to a save names one that %s has since shown to be gone', async (how) => {
+	const { evening, store, save } = await openedOnly();
+	let arrive = () => {}, posts = 0;
+	fetchMock.mockImplementation(async (_: string, { method }: RequestInit) => {
+		if (method === 'DELETE') return new Response(null, { status: 204 });
+		if (method !== 'POST') return notThere();
+		posts++;
+		return new Promise((resolve) => (arrive = () => resolve(Response.json(row('a', 'Evening', { daylist: evening }), { status: 201 }))));
+	});
+	const saving = save();
+	await vi.waitFor(() => expect(posts).toBe(1));
+	await (how === 'a read' ? store.read('a') : store.remove('a'));
+	arrive();
+	expect(await saving).toBeUndefined();
+	expect(store.playlists.map(({ id }) => id)).toEqual(['b']);
+});
+
+it.each([['the read says that it is gone', undefined], ['only the list can be read', 'c']])('does not show the playlist of a save at once when a second one was lost meanwhile, and %s', async (_, listed) => {
+	const daylist = '2026-12-22-evening', store = await loaded([row('b', 'Road')]);
+	let arrive = () => {}, posts = 0, lists = 0;
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		const { pathname } = new URL(url), lost = new TypeError('Failed to fetch');
+		if (method === 'POST') {
+			if (posts++) throw lost;
+			return new Promise((resolve) => (arrive = () => resolve(Response.json(row('a', 'Evening', { daylist }), { status: 201 }))));
+		}
+		if (!listed) return pathname.endsWith('/a') ? notThere() : Promise.reject(lost);
+		if (pathname === '/v1/me/playlists') return lists++, Response.json({ folders: [], playlists: [row('c', 'Evening', { daylist }), row('b', 'Road')] });
+		await vi.waitFor(() => expect(lists).toBe(1));
+		await turn();
+		throw lost;
+	});
+	const save = () => store.create({ name: 'Evening', tracks: [MBID(1)], daylist }), first = save();
+	await vi.waitFor(() => expect(posts).toBe(1));
+	const second = save();
+	await vi.waitFor(() => expect(posts).toBe(2));
+	await turn();
+	arrive();
+	expect([(await first)?.id, (await second)?.id]).toEqual([listed, listed]);
+	expect(store.playlists.map(({ id }) => id)).toEqual(listed ? ['c', 'b'] : ['b']);
+	expect((await toasts()).map(({ message }) => message)).toEqual(listed ? [] : ['We couldn’t make that playlist.']);
+});
+
+it('keeps a save when an older read of a deleted playlist, which the list never had, arrives after it', async () => {
+	const daylist = '2026-12-22-evening', store = await loaded([row('b', 'Road')]);
+	let arrive = () => {}, reads = 0;
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'POST') return Response.json(row('c', 'Evening', { daylist }), { status: 201 });
+		if (!url.includes('/me/playlists/a') || reads++) return notThere();
+		return new Promise((resolve) => (arrive = () => resolve(Response.json({ ...row('a', 'Evening', { daylist }), track_mbids: [] }))));
+	});
+	const read = store.read('a');
+	await vi.waitFor(() => expect(reads).toBe(1));
+	await store.create({ name: 'Evening', tracks: [MBID(1)], daylist });
+	arrive();
+	expect(await read).toBeNull();
 	expect(store.playlists.map(({ id }) => id)).toEqual(['c', 'b']);
 });
 
