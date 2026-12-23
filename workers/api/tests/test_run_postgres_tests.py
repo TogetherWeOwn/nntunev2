@@ -46,7 +46,7 @@ class RunPostgresTests(unittest.TestCase):
         self.assertIn("run_postgres_tests.py --crate ingest new_store::postgres_tests::`", done.stdout)
         self.assertNotIn("PostgreSQL test ingest lib cleanup_dispatch", done.stdout)
 
-    def check(self, workflow_run, script="", job=""):
+    def check(self, workflow_run, script="", job="", required=""):
         """Run --check in a repository with one PostgreSQL test and these CI commands."""
         with tempfile.TemporaryDirectory() as root:
             runner = Path(root, "workers/api/tests/run_postgres_tests.py")
@@ -59,6 +59,7 @@ class RunPostgresTests(unittest.TestCase):
                                 encoding="utf-8")
             manifest.touch()
             runner.with_name("prepare_migrated_stores.sh").write_text(script, encoding="utf-8")
+            runner.with_name("required_postgres_tests.txt").write_text(required, encoding="utf-8")
             return self.runner("--check", "ingest", listed=["store::postgres_tests::reads"], path=runner)[0]
 
     def test_check_counts_only_the_commands_that_ci_runs(self):
@@ -70,6 +71,7 @@ class RunPostgresTests(unittest.TestCase):
             "with a trailing comment": f"{RUN} # reads",
             "piped": f"{RUN} | tee log",
             "python option": RUN.replace("python3", "python3 -B"),
+            "below a chain and a subshell": f"true && (cd / && true)\n{RUN}",
             "below a guard, a loop and a function": 'stop() {\n  exit 1\n}\n[ -n "$port" ] || exit 1\n'
                 f"for try in 1 2; do\n  if true; then break; fi\ndone\n{RUN}",
         }
@@ -88,9 +90,17 @@ class RunPostgresTests(unittest.TestCase):
             "in a function": f"unused() {{\n  {RUN}\n}}",
             "after exit": f"exit 0\n{RUN}",
             "after an early exit 0": f'if [ -z "$port" ]; then exit 0; fi\n{RUN}',
+            "after an early exit": f'if [ -z "$port" ]; then exit; fi\n{RUN}',
+            "after an early exit with a variable": f'if [ -z "$port" ]; then exit "$code"; fi\n{RUN}',
             "after or": f"true || {RUN}",
             "piped after or": f"true || echo | {RUN}",
             "after and": f"false &&\n  {RUN}",
+            "in a subshell after and": f"false && (true; {RUN})",
+            "in a subshell with a case after and": f"false && (case a in b) true ;; esac; {RUN})",
+            "after a subshell and and": f"(false) && {RUN}",
+            "piped after and and a group": f"false && {{ true; true; }} | {RUN}",
+            "python version": RUN.replace("python3", "python3 -V"),
+            "python help": RUN.replace("python3", "python3 -h"),
         }
         for expected, shells in ((0, runs), (1, prints)):
             for name, shell in shells.items():
@@ -102,6 +112,19 @@ class RunPostgresTests(unittest.TestCase):
                         self.assertEqual("PostgreSQL test ingest lib store::postgres_tests::reads" in done.stdout, bool(expected))
         with self.subTest("inline run"):
             self.assertEqual(self.check(RUN.removesuffix("::")).returncode, 0)
+
+    def test_check_never_passes_on_a_runner_command_that_only_prints_help(self):
+        for flag in ("-h", "--help"):
+            with self.subTest(flag):
+                self.assertNotEqual(self.check(f"python3 workers/api/tests/run_postgres_tests.py {flag}").returncode, 0)
+
+    def test_check_fails_when_a_required_test_is_gone(self):
+        required = "# comment\napi lib another::crate\ningest lib store::postgres_tests::reads\n"
+        self.assertEqual(self.check(RUN.removesuffix("::"), required=required).returncode, 0)
+        done = self.check(RUN.removesuffix("::"), required=required + "ingest lib store::postgres_tests::revokes\n")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("::error::ingest lib store::postgres_tests::revokes is gone", done.stdout)
+        self.assertEqual(done.stdout.count("::error::"), 1)
 
     def test_check_counts_the_script_only_when_the_workflow_calls_it(self):
         mount = '-v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro"'
@@ -128,6 +151,7 @@ class RunPostgresTests(unittest.TestCase):
         steps = {
             "leg": (0, "matrix.leg == 'retry'", legs),
             "unknown leg": (1, "matrix.leg == 'retired'", legs),
+            "excluded leg": (1, "matrix.leg == 'retry'", legs + "        exclude:\n          - leg: retry\n"),
             "false": (1, "false", ""),
             "false expression": (1, "${{ false }}", ""),
             "event": (1, "github.event_name == 'schedule'", ""),
