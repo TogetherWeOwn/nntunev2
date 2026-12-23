@@ -74,7 +74,8 @@ export async function continueWithRadio(player: AppPlayer, recordings: readonly 
 
 const ENHANCE_ADDS = 10;
 
-export async function enhancePlaylist(id: string): Promise<void> {
+export async function enhancePlaylist(id: string, session: AccountSession | undefined): Promise<void> {
+	if (!session?.isCurrent()) return;
 	const before = memberPlaylists.tracksOf(id) ?? [];
 	if (!before.length) return void pushToast('Add a few songs first, then Enhance can suggest more.');
 	try {
@@ -87,10 +88,11 @@ export async function enhancePlaylist(id: string): Promise<void> {
 		const fresh = [...added];
 		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
 		await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
+		if (!session.isCurrent()) return;
 		pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
-			action: { label: 'Undo', run: () => void Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid))) }
+			action: { label: 'Undo', run: () => void (session.isCurrent() && Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid)))) }
 		});
 	} catch {
-		pushToast('We couldn’t enhance this playlist. Try again.');
+		if (session.isCurrent()) pushToast('We couldn’t enhance this playlist. Try again.');
 	}
 }

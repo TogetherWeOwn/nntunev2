@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import {
 	clearSnapshot,
 	establishVerifiedLibraryScope,
@@ -79,6 +80,7 @@ it('never binds an existing unbound scope or changes its exact favorites bytes',
 
 it.each(['account retirement', 'context replacement'])('does not rederive a storage key after %s', (boundary) => {
 	const { local, session } = fixture();
+	local.setItem(AUTH_GENERATION_KEY, 'fixture');
 	expect(establishVerifiedLibraryScope(session, binding)).toBe(key);
 	local.setItem(key, bytes);
 	const controller = new AbortController();

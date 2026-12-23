@@ -1,32 +1,63 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, PLAYLIST_ACCESS_KEY } from './cache.js';
+import type { memberPlaylists } from './member-playlists.svelte.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-vi.mock('../auth-fence.js', () => ({
-	observeAccountSession: () => {
-		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-		return { prepare() {}, capture: async () => owner, dispose() {} };
-	}
-}));
-const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][] }));
+const went = vi.hoisted(() => [] as string[]);
+vi.mock('$app/navigation', () => ({ goto: async (to: string) => void went.push(to) }));
+const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
-	saved: { sync() {}, settled: async () => {}, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
+	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
+/** What `ensureLibraryScope` finds out about the stored data once the auth generation has moved. */
+const owner = vi.hoisted(() => ({ settle: () => {} }));
+vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle() }));
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (id: string, name: string, extra: object = {}) => ({
 	id, name, description: '', is_public: false, folder_id: null, track_count: 0, cover_url: null, updated_at: 1, ...extra
 });
+const pub = (is_public: boolean) => row('a', 'Mix', { is_public });
 const fetchMock = vi.fn();
 const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init.method} ${String(url).replace('https://api.example.test', '')}`);
 const toasts = async () => (await import('../shell/toasts.js')).readToasts();
 const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].body as string);
 
-beforeEach(() => {
+const turn = () => new Promise((resolve) => setTimeout(resolve));
+let switchAccount: (heard?: boolean) => void;
+let kept: Map<string, string>;
+let scope: Map<string, string>;
+/** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
+const prove = (signIn = 'sign-in', generation = 'first') => {
+	scope.set(LIBRARY_AUTH_CONTEXT_KEY, 'tab').set(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['tab', signIn]));
+	kept.set(LIBRARY_OWNER_KEY, `${generation} ${signIn}`);
+};
+
+const newBrowser = () => {
 	vi.resetModules();
 	fetchMock.mockReset();
 	legacy.list = [];
 	legacy.dropped = [];
+	legacy.settled = Promise.resolve();
+	went.length = 0;
 	vi.stubGlobal('fetch', fetchMock);
-});
+	let generation = 'first';
+	kept = new Map();
+	owner.settle = () => kept.clear();
+	scope = new Map();
+	const tab = Object.assign(new EventTarget(), { location: { pathname: '/library' }, localStorage: {
+		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
+		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
+	}, sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
+	vi.stubGlobal('window', tab);
+	vi.stubGlobal('caches', { keys: async () => [] });
+	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
+	switchAccount = (heard = true) => {
+		generation += '+';
+		if (heard) tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
+	};
+};
+beforeEach(newBrowser);
 afterEach(() => vi.unstubAllGlobals());
 
 const loaded = async (playlists: object[] = [], folders: object[] = []) => {
@@ -88,7 +119,56 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
+it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'POST') return new Response(null, { status: 503 });
+		if (method === 'GET') return Response.json(url.endsWith('/a') ? { ...row('a', 'Mix'), track_mbids: songs } : { folders: [], playlists: [row('a', 'Mix')] });
+		await new Promise<void>((resolve) => (release = resolve));
+		songs = songs.filter((id) => !url.endsWith(id));
+		return new Response(null, { status: 204 });
+	});
+	await store.read('a');
+	const edits = [store.add('a', [MBID(4)]), store.removeTrack('a', MBID(2))];
+	await vi.waitFor(() => expect(store.tracksOf('a')).toBeUndefined());
+	const reading = store.read('a');
+	await new Promise((resolve) => setTimeout(resolve));
+	release();
+	await reading;
+	expect(await Promise.all(edits)).toEqual([false, true]);
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(3)]);
+});
+
+it('keeps a deleted playlist off the list when an older read of the list arrives late', async () => {
+	const store = await loaded([row('a', 'Mix'), row('b', 'Road')]);
+	let playlists = [row('a', 'Mix'), row('b', 'Road')], arrive = () => {};
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'DELETE') playlists = playlists.filter(({ id }) => !url.endsWith(`/${id}`));
+		if (method !== 'GET') return new Response(null, { status: 204 });
+		const reply = Response.json({ folders: [], playlists });
+		await new Promise<void>((resolve) => (arrive = resolve));
+		return reply;
+	});
+	await store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().at(-1)).toBe('GET /v1/me/playlists'));
+	expect(await store.remove('b')).toBe(true);
+	for (let turn = 0; turn < 3; turn++) {
+		arrive();
+		await new Promise((resolve) => setTimeout(resolve));
+	}
+	expect(store.playlists.map(({ id }) => id)).toEqual(['a']);
+});
+
+it('shows a playlist the server made when only its reply was lost', async () => {
+	const store = await loaded();
+	fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'My playlist #1')] }));
+	expect(await store.create()).toBeUndefined();
+	expect(store.playlists.map(({ name }) => name)).toEqual(['My playlist #1']);
+});
+
 it('moves device-local playlists to the account once the list has loaded, and drops them only after it says yes', async () => {
+	prove();
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1), MBID(1), 'queue-id'] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] })).mockResolvedValueOnce(new Response(null, { status: 500 }));
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
@@ -99,7 +179,18 @@ it('moves device-local playlists to the account once the list has loaded, and dr
 	expect(legacy.dropped).toEqual([]);
 });
 
+it('sends no device-local playlist from a tab that cannot prove whose it is', async () => {
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	prove();
+	scope.delete(LIBRARY_SESSION_BINDING_KEY);
+	await loaded();
+	await turn();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(legacy.dropped).toEqual([]);
+});
+
 it('drops the device-local playlists after the account confirms them', async () => {
+	prove();
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
 		.mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -159,4 +250,725 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+});
+
+const lost = async () => { throw new TypeError('Failed to fetch'); };
+const hanging = () => new Promise<Response>(() => {});
+const CODE = '0123456789abcdef';
+const answers = (status: number) => async () => Response.json({ code: 'unavailable', message: 'no' }, { status, headers: { 'x-request-id': CODE } });
+it.each<[string, (() => Promise<Response>)[], (store: typeof memberPlaylists) => Promise<unknown>]>([
+	['a new playlist', [hanging], (store) => store.create()],
+	['a new folder', [hanging], (store) => store.createFolder('Folder')],
+	['a copy queued behind another edit', [hanging], (store) => Promise.all([store.update('a', { name: 'Mix 2' }), store.duplicate('a')])],
+	['a lost edit that waits for another one to finish', [lost, hanging], (store) => Promise.all([store.create(), store.update('a', { name: 'Mix 2' })])],
+	['a Delete it is still checking', [answers(503), hanging], (store) => store.remove('a')]
+])('stops recovering %s when another account signs in', async (_, replies, edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	for (const reply of replies) fetchMock.mockImplementationOnce(reply);
+	const edited = edit(store);
+	await turn();
+	expect(calls()).toHaveLength(1 + replies.length);
+	fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('b', 'Theirs')] }));
+	switchAccount();
+	await edited;
+	await turn();
+	expect(calls()).toHaveLength(1 + replies.length);
+	expect(await toasts()).toEqual([]);
+	expect(store).toMatchObject({ status: 'idle', playlists: [], folders: [] });
+	await store.load();
+	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
+});
+
+it.each<[string, boolean]>([
+	['before its session is ready', true],
+	['first and this tab has not heard of it', false]
+])('sends nothing for an edit when another account signs in %s', async (_, heard) => {
+	const store = await loaded([row('a', 'Mix')]);
+	if (!heard) switchAccount(false);
+	const made = store.create({ name: 'Liked Songs', tracks: [MBID(1)] });
+	if (heard) switchAccount();
+	expect(await made).toBeUndefined();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(await toasts()).toEqual([]);
+});
+
+it.each<[string, () => Promise<Response>, (store: typeof memberPlaylists) => Promise<unknown>]>([
+	['fails', lost, (store) => store.create()],
+	['succeeds', async () => new Response(null, { status: 204 }), (store) => store.deleteFolder('f')]
+])('reads nothing when an edit %s before this tab hears of the new account', async (_, reply, edit) => {
+	const store = await loaded([row('a', 'Mix')], [{ id: 'f', name: 'Folder' }]);
+	fetchMock.mockImplementationOnce(() => {
+		switchAccount(false);
+		return reply();
+	});
+	await edit(store);
+	expect(calls()).toHaveLength(2);
+	expect(await toasts()).toEqual([]);
+	expect(store.status).toBe('idle');
+});
+
+const theirs = async () => Response.json({ folders: [], playlists: [row('b', 'Theirs')] });
+it('loads the next library when the account changes at any step of loading the one before', async () => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	for (let step = 0; step < 60; step++) {
+		fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		void store.load();
+		for (let n = 0; n < step; n++) await undefined;
+		fetchMock.mockImplementation(theirs);
+		switchAccount();
+		await turn();
+		await store.load();
+		expect({ step, shown: store.playlists.map(({ name }) => name) }).toEqual({ step, shown: ['Theirs'] });
+		switchAccount();
+	}
+});
+
+it.each<[string, (store: typeof memberPlaylists) => Promise<unknown>]>([
+	['a rename and a copy', (store) => Promise.all([store.update('a', { name: 'Mix 2' }), store.duplicate('a')])],
+	['a removed song and a new order', (store) => Promise.all([store.removeTrack('a', MBID(1)), store.reorderTracks('a', [MBID(3), MBID(2)])])],
+	['a new playlist and a rename', (store) => Promise.all([store.create(), store.update('a', { name: 'Mix 2' })])],
+	['a new folder and a cover', (store) => Promise.all([store.createFolder('Folder'), store.setCover('a', null)])]
+])('sends neither %s when another account signed in first', async (_, edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementation(theirs);
+	switchAccount(false);
+	await edit(store);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(await toasts()).toEqual([]);
+	expect(store).toMatchObject({ status: 'idle', playlists: [], folders: [] });
+	expect(store.tracksOf('a')).toBeUndefined();
+	await store.load();
+	fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+	expect(await store.reorderTracks('b', [MBID(2), MBID(1)])).toBe(true);
+	expect(calls().slice(2)).toEqual(['PUT /v1/me/playlists/b/tracks/order']);
+});
+
+it.each<[string, (store: typeof memberPlaylists) => Promise<() => unknown>]>([
+	['playlist menu', async (store) => (await import('./playlist-menu.js')).playlistActions(store.get('a')!).find(({ label }) => label === 'Make public')!.run!],
+	['folder menu', async () => {
+		const { createPlaylistAndOpen } = await import('./playlist-menu.js');
+		return () => createPlaylistAndOpen('f');
+	}]
+])('sends nothing from a %s left open by the account before', async (_, open) => {
+	const store = await loaded([row('a', 'Mix')], [{ id: 'f', name: 'Folder' }]);
+	const choose = await open(store);
+	fetchMock.mockImplementation(theirs);
+	switchAccount();
+	await store.load();
+	await choose();
+	await turn();
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists']);
+	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
+});
+
+it('closes an open playlist dialog when another account signs in', async () => {
+	await loaded();
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	(await import('./playlist-menu.js')).createFolder();
+	expect(playlistDialogs.request?.kind).toBe('folder');
+	switchAccount();
+	expect(playlistDialogs.request).toBeNull();
+});
+
+it('makes no playlist from the Liked Songs of the account before', async () => {
+	fetchMock.mockImplementationOnce(lost);
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js'), { playlistFromLiked } = await import('./playlist-menu.js');
+	await store.load();
+	fetchMock.mockImplementationOnce(hanging);
+	const made = playlistFromLiked([MBID(1)]);
+	await turn();
+	fetchMock.mockImplementation(theirs);
+	switchAccount();
+	await made;
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists']);
+	await store.load();
+	fetchMock.mockImplementation(async () => Response.json(row('c', 'Liked Songs'), { status: 201 }));
+	await playlistFromLiked([MBID(2)]);
+	expect(bodyOf(3)).toEqual({ name: 'Liked Songs', track_mbids: [MBID(2)] });
+});
+
+it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says nothing more about an Enhance when another account signs in as it %s', async (moment) => {
+	const store = await loaded([row('a', 'Mix')]), song = { mbid: MBID(2), track_id: MBID(2), title: 'Song', artist: 'Artist', available: true };
+	fetchMock.mockImplementation(async (url: string, { method = 'GET' }: RequestInit) => {
+		if (moment === (url.includes('/v1/radio') ? 'asks for songs' : method === 'PUT' && 'saves the new order')) switchAccount();
+		if (method !== 'GET') return new Response(null, { status: 204 });
+		return Response.json(url.includes('/v1/radio') ? { items: [song] } : { ...row('a', 'Mix'), track_mbids: [MBID(1)], folders: [], playlists: [row('a', 'Mix')] });
+	});
+	await store.read('a');
+	await import('../catalogue/radio.js');
+	(await import('../catalogue/radio-actions.js')).enhanceAction('a').run!();
+	const said = async () => (await toasts()).filter(({ message }) => message !== 'Added to Mix');
+	if (moment === 'is done') await vi.waitFor(async () => expect(await said()).toMatchObject([{ message: 'Enhanced with 1 song.' }]));
+	const undo = (await said())[0]?.action;
+	if (moment === 'is done' || moment === 'starts') switchAccount();
+	await vi.waitFor(() => expect(store.status).toBe('idle'));
+	await turn();
+	const sent = calls().length;
+	fetchMock.mockImplementation(theirs);
+	await store.load();
+	undo?.run();
+	await turn();
+	expect(undo?.label).toBe(moment === 'is done' ? 'Undo' : undefined);
+	expect(await said()).toEqual([]);
+	expect(calls().slice(sent)).toEqual(['GET /v1/me/playlists']);
+	if (moment === 'starts') expect(sent).toBe(2);
+});
+
+it.each<[string, (menu: typeof import('./playlist-menu.js'), id: string) => () => unknown, string?]>([
+	['Duplicate', ({ playlistActions }, id) => playlistActions(row(id, 'Mix')).find(({ label }) => label === 'Duplicate')!.run!, 'Made Private'],
+	['New playlist', ({ addToPlaylistAction }) => addToPlaylistAction([MBID(1)]).children![0]!.run!, 'Added to Private'],
+	['Create playlist', ({ createPlaylistAndOpen }) => () => createPlaylistAndOpen()],
+	['Make this a playlist', ({ playlistFromLiked }) => () => playlistFromLiked([MBID(1)])]
+])('keeps the result of %s with the account that asked for it', async (_, choose, message) => {
+	const menu = await import('./playlist-menu.js'), { clearToasts, readToasts } = await import('../shell/toasts.js');
+	const store = await loaded([row('a', 'Mix')]);
+	const click = () => {
+		fetchMock.mockImplementation(async () => Response.json(row('c', 'Private'), { status: 201 }));
+		choose(menu, 'a')();
+	};
+	const works = async () => {
+		click();
+		await vi.waitFor(() => expect(message ? readToasts() : went).toHaveLength(1));
+		expect(readToasts().map((toast) => toast.message)).toEqual(message ? [message] : []);
+		readToasts()[0]?.action?.run();
+		expect(went.splice(0)).toEqual(['/playlist/c']);
+		clearToasts();
+	};
+	await works();
+	let seen = 0;
+	for (const heard of [true, false]) for (let step = 0; step < 60; step++) {
+		click();
+		for (let n = 0; n < step; n++) await undefined;
+		const view = readToasts()[0]?.action;
+		seen += went.splice(0).length + (view ? 1 : 0);
+		switchAccount(heard);
+		await turn();
+		view?.run();
+		expect({ heard, step, shown: readToasts().length, went }).toEqual({ heard, step, shown: view && !heard ? 1 : 0, went: [] });
+		switchAccount();
+		expect(readToasts()).toEqual([]);
+		fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		await store.load();
+	}
+	expect(seen).toBeGreaterThan(0);
+	await works();
+});
+
+it('reads no suggestions for the account before, but opens a playlist the new one asks for', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	switchAccount(false);
+	await expect(store.recommendations('a')).rejects.toThrow();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	fetchMock.mockResolvedValueOnce(Response.json({ ...row('b', 'Theirs'), track_mbids: [] }));
+	expect((await store.read('b'))?.playlist.name).toBe('Theirs');
+});
+
+it('stops waiting for an edit when the reader leaves the playlist', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementationOnce(hanging);
+	void store.update('a', { name: 'Mix 2' });
+	const reader = new AbortController(), read = store.read('a', reader.signal);
+	await turn();
+	reader.abort();
+	await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'PATCH /v1/me/playlists/a']);
+});
+
+it('keeps one account’s device-local playlists out of the next account', async () => {
+	prove();
+	owner.settle = () => prove('next sign-in', 'first+');
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	let settle = () => {};
+	legacy.settled = new Promise((resolve) => (settle = resolve));
+	const store = await loaded();
+	switchAccount();
+	legacy.list = [{ id: 'local-2', title: 'Theirs', trackIds: [MBID(2)] }];
+	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET' ? theirs() : new Response(null, { status: 204 }));
+	await store.load();
+	settle();
+	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-2']]));
+	expect(bodyOf(2)).toEqual({ playlists: [{ local_id: 'local-2', name: 'Theirs', track_mbids: [MBID(2)] }] });
+	expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
+});
+
+it.each<[string, number, (store: typeof memberPlaylists) => Promise<boolean>, object | undefined]>([
+	['Making private…', 200, (store) => store.update('a', { is_public: false }), { is_public: false }],
+	['Making private…', 403, (store) => store.update('a', { is_public: false }), { is_public: true }],
+	['Deleting…', 200, (store) => store.remove('a'), undefined],
+	['Deleting…', 503, (store) => store.remove('a'), { is_public: true }]
+])('says only “%s”, past an edit that stalls, until the server answers %i', async (pending, status, end, after) => {
+	const store = await loaded([row('a', 'Mix', { is_public: true })]);
+	const replies: ((reply: Response) => void)[] = [];
+	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET'
+		? Response.json({ folders: [], playlists: [row('a', 'Mix 2', { is_public: true })] }) : new Promise<Response>((resolve) => replies.push(resolve)));
+	const renamed = store.update('a', { name: 'Mix 2' }), ended = end(store);
+	await turn();
+	expect(replies).toHaveLength(2);
+	expect(store.get('a')).toMatchObject({ is_public: true, pending });
+	replies[1]!(Response.json(row('a', 'Mix'), { status }));
+	await turn();
+	expect(store.get('a')?.pending).toBeUndefined();
+	replies[0]!(Response.json(row('a', 'Mix 2')));
+	expect(await Promise.all([renamed, ended])).toEqual([true, status === 200]);
+	if (after) expect(store.get('a')).toMatchObject(after);
+	else expect(store.playlists).toEqual([]);
+});
+
+it.each<[string, string, number, (store: typeof memberPlaylists) => Promise<unknown>[]]>([
+	['Make private', 'Make public', 1, (store) => [store.update('a', { is_public: true }), store.update('a', { is_public: false })]],
+	['Delete', 'the copy it would leave without a source', 1, (store) => [store.duplicate('a'), store.remove('a')]],
+	['a rename', 'an earlier one that Make private overtook', 2, (store) => [store.update('a', { name: 'Mix 2' }), store.update('a', { is_public: false }), store.update('a', { name: 'Mix 3' })]]
+])('sends %s only after %s', async (_, __, sent, edits) => {
+	const store = await loaded([row('a', 'Mix')]);
+	let release = (_: Response) => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (release = resolve))).mockImplementation(async () => Response.json(row('a', 'Mix')));
+	const made = edits(store);
+	await turn();
+	expect(calls()).toHaveLength(1 + sent);
+	release(Response.json(row('c', 'Mix (copy)'), { status: 201 }));
+	await Promise.all(made);
+	expect(calls()).toHaveLength(1 + made.length);
+});
+
+it.each<[string, object[]]>([
+	['leaves it out', []],
+	['still calls it private', [row('a', 'Mix')]]
+])('can make a playlist it has opened private when an older list %s', async (_, playlists) => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	let list = (_: Response) => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (list = resolve)))
+		.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix', { is_public: true }), track_mbids: [] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { is_public: true })] })).mockResolvedValueOnce(Response.json(row('a', 'Mix')));
+	const loading = store.load();
+	await turn();
+	await store.read('a');
+	list(Response.json({ folders: [], playlists }));
+	await loading;
+	expect(store.get('a')?.is_public).toBe(true);
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect(bodyOf(3)).toEqual({ is_public: false });
+});
+
+const ENDS: [string, (store: typeof memberPlaylists) => Promise<boolean>, string, string][] = [
+	['Delete', (store) => store.remove('a'), 'We couldn’t delete that playlist.', 'We couldn’t check whether that playlist was deleted.'],
+	['Make private', (store) => store.update('a', { is_public: false }), 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.']
+];
+const REPLIES: [string, () => Promise<Response>, string, (failed: string, unsure: string) => string[]][] = [
+	['is lost', lost, 'saved', () => []],
+	['is a 503', answers(503), 'saved', () => []],
+	['is a 404', answers(404), 'saved', () => []],
+	['is lost', lost, 'not saved yet', (_, unsure) => [unsure]],
+	['is a 503', answers(503), 'not saved yet', (_, unsure) => [CODE, unsure]],
+	['is a 404', answers(404), 'not saved', (failed) => [CODE, failed]],
+	['is a 404', answers(404), 'unreadable', (_, unsure) => [CODE, unsure]],
+	['is lost', lost, 'unreadable', (_, unsure) => [unsure]],
+	['is a refusal', answers(403), 'unreadable', (failed) => [failed]]
+];
+it.each(ENDS.flatMap(([name, end, failed, unsure]) => REPLIES.map(([reply, send, state, said]) => ({ name, end, reply, send, state, said: said(failed, unsure) }))))(
+	'says only what is known of $name when its reply $reply and the change is $state', async ({ name, end, send, state, said }) => {
+		const store = await loaded([row('a', 'Mix', { is_public: true })]);
+		const before = row('a', 'Mix', { is_public: true });
+		fetchMock.mockImplementationOnce(send).mockImplementation(async (url: string) => {
+			if (state === 'unreadable') return lost();
+			if (!url.endsWith('/a')) return Response.json({ folders: [], playlists: [before] });
+			if (state === 'saved' && name === 'Delete') return answers(404)();
+			return Response.json({ ...before, is_public: state !== 'saved', track_mbids: [] });
+		});
+		expect(await end(store)).toBe(state === 'saved');
+		expect((await toasts()).map(({ message, requestId }) => message || requestId)).toEqual(said);
+		const unsure = name === 'Make private' && said.some((text) => text.includes('couldn’t check')) && { pending: 'Visibility unknown' };
+		expect(store.get('a')).toEqual(state !== 'saved' ? { ...before, ...unsure } : name === 'Delete' ? undefined : expect.objectContaining({ is_public: false }));
+	});
+
+it('keeps saying “Deleting…”, and deletes once, when the playlist is made private meanwhile', async () => {
+	const store = await loaded([row('a', 'Mix', { is_public: true })]);
+	let deleted = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (deleted = () => resolve(new Response(null, { status: 204 })))))
+		.mockImplementation(async () => Response.json(row('a', 'Mix')));
+	const removed = store.remove('a');
+	await turn();
+	const made = store.update('a', { is_public: false });
+	expect(store.get('a')?.pending).toBe('Deleting…');
+	expect(await made).toBe(true);
+	expect(store.get('a')).toMatchObject({ is_public: false, pending: 'Deleting…' });
+	expect(await store.remove('a')).toBe(false);
+	deleted();
+	expect(await removed).toBe(true);
+	expect(calls().filter((call) => call.startsWith('DELETE'))).toHaveLength(1);
+});
+
+it('sends Make private once, and says so until the server answers', async () => {
+	const store = await loaded([row('a', 'Mix', { is_public: true })]);
+	let answer = () => {};
+	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET'
+		? Response.json({ folders: [], playlists: [row('a', 'Mix', { is_public: true })] })
+		: new Promise((resolve) => (answer = () => resolve(Response.json({ code: 'forbidden', message: 'no' }, { status: 403 })))));
+	const first = store.update('a', { is_public: false });
+	await turn();
+	expect(await store.update('a', { is_public: false })).toBe(false);
+	expect(store.get('a')?.pending).toBe('Making private…');
+	answer();
+	expect(await first).toBe(false);
+	expect(store.get('a')).toEqual(row('a', 'Mix', { is_public: true }));
+	expect(calls().filter((call) => call.startsWith('PATCH'))).toHaveLength(1);
+});
+
+it.each(['before', 'after'])('drops a playlist that a read finds deleted when an older list arrives %s it', async (arrives) => {
+	const store = await loaded([row('a', 'Mix'), row('b', 'Road')]);
+	let list = () => {};
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method !== 'GET') return lost();
+		return url.endsWith('/playlists') ? Response.json({ folders: [], playlists: [row('b', 'Road')] }) : answers(404)();
+	}).mockImplementationOnce(lost)
+		.mockImplementationOnce(() => new Promise((resolve) => (list = () => resolve(Response.json({ folders: [], playlists: [row('a', 'Mix'), row('b', 'Road')] })))));
+	const failed = store.createFolder('Folder');
+	await turn();
+	if (arrives === 'before') {
+		list();
+		await failed;
+		expect(store.get('a')).toBeDefined();
+	}
+	expect(await store.read('a')).toBeNull();
+	list();
+	await failed;
+	expect(store.playlists.map(({ id }) => id)).toEqual(['b']);
+});
+
+type Store = typeof memberPlaylists;
+/** The server, by hand: what it holds, how it answers the next changes, and when an unanswered one lands. */
+function server(is_public: boolean) {
+	const at = { is_public, how: [] as string[], late: [] as (() => void)[], answer: () => {} };
+	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
+		if (method === 'GET') return Response.json(url.endsWith('/a') ? { ...pub(at.is_public), track_mbids: [] } : { folders: [], playlists: [pub(at.is_public)] });
+		const how = at.how.shift() ?? 'saved', wanted = JSON.parse(body as string).is_public as boolean;
+		if (how === 'refused') return answers(403)();
+		if (how !== 'saved') {
+			at.late.push(() => (at.is_public = wanted));
+			if (how === 'slow') return new Promise((resolve) => (at.answer = () => resolve(Response.json(pub(wanted)))));
+			return how === 'lost' ? lost() : hanging();
+		}
+		at.is_public = wanted;
+		return Response.json(pub(wanted));
+	});
+	return at;
+}
+const says = (store: Store) => { const { pending, is_public } = store.get('a')!; return pending ?? (is_public ? 'Public' : 'Private'); };
+const offers = async (store: Store) => (await import('./playlist-menu.js')).playlistActions(store.get('a')!)
+	.filter(({ label }) => /private|public|link/.test(label)).map(({ label, hint }) => (hint ? `${label}: ${hint.split('.')[0]}` : label));
+const UNSURE = 'Visibility unknown', BOTH = ['Make private', 'Make public'];
+
+it('says “Making public…”, never Public, until the server has saved it', async () => {
+	const store = await loaded([pub(false)]);
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(Response.json(pub(true))))));
+	const made = store.update('a', { is_public: true });
+	await turn();
+	expect([says(store), await offers(store)]).toEqual(['Making public…', BOTH]);
+	answer();
+	expect(await made).toBe(true);
+	expect([says(store), await offers(store)]).toEqual(['Public', ['Make private: Public now', 'Copy link']]);
+});
+
+it.each([true, false])('calls a playlist neither Private nor Public until an unanswered change to is_public %s shows up', async (wanted) => {
+	const at = server(!wanted), store = await loaded([pub(!wanted)]);
+	at.how = ['lost'];
+	expect(await store.update('a', { is_public: wanted })).toBe(false);
+	await store.read('a');
+	expect([says(store), await offers(store)]).toEqual([UNSURE, BOTH]);
+	at.late[0]!();
+	await store.read('a');
+	expect(says(store)).toBe(wanted ? 'Public' : 'Private');
+	expect(await store.update('a', { is_public: !wanted })).toBe(true);
+	expect(says(store)).toBe(wanted ? 'Private' : 'Public');
+});
+
+it('is certain of Make private after a lost Make public only when that one has landed before it', async () => {
+	const at = server(false), store = await loaded([pub(false)]);
+	at.how = ['lost'];
+	await store.update('a', { is_public: true });
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect([says(store), (await toasts()).at(-1)?.message]).toEqual([UNSURE, 'That change was saved, but an earlier one could still undo it.']);
+	at.late[0]!();
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect([says(store), at.is_public]).toEqual(['Private', false]);
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect(says(store)).toBe('Private');
+});
+
+it('keeps the older of two lost changes in doubt when the other one shows up', async () => {
+	const at = server(false), store = await loaded([pub(false)]);
+	at.how = ['lost', 'lost'];
+	await store.update('a', { is_public: true });
+	await store.update('a', { is_public: false });
+	at.late[0]!();
+	await store.read('a');
+	expect([store.get('a')?.is_public, says(store)]).toEqual([true, UNSURE]);
+	at.late[1]!();
+	await store.read('a');
+	expect(says(store)).toBe('Private');
+});
+
+it('says what was asked last while changes wait for each other, and drops a refused one', async () => {
+	const at = server(true), store = await loaded([pub(true)]);
+	at.how = ['saved', 'saved', 'refused'];
+	const said: string[] = [], made = [false, true, false].map((is_public) => {
+		const done = store.update('a', { is_public });
+		said.push(says(store));
+		return done;
+	});
+	expect(said).toEqual(['Making private…', 'Making public…', 'Making private…']);
+	expect(await Promise.all(made)).toEqual([true, true, false]);
+	expect(says(store)).toBe('Public');
+});
+
+/** Reads that wait: the server looks at what it holds when `see` runs, and its reply arrives with `send`. Every change it is sent gets no answer. */
+function waiting(at: { is_public: boolean; songs: number }) {
+	const reads: { see: () => void; send: () => void }[] = [];
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method !== 'GET') return lost();
+		let seen: object | undefined;
+		const see = () => (seen ??= row('a', 'Mix', { is_public: at.is_public, track_count: at.songs, ...(url.endsWith('/a') && { track_mbids: songs(at.songs) }) }));
+		return new Promise((resolve) => reads.push({ see, send: () => {
+			see();
+			resolve(Response.json(url.endsWith('/a') ? seen : { folders: [], playlists: [seen] }));
+		} }));
+	});
+	return reads;
+}
+const songs = (count: number) => Array.from({ length: count }, (_, n) => MBID(n));
+const until = async (done: () => boolean) => { for (let n = 0; n < 50 && !done(); n++) await turn(); };
+
+it.each(['the list, then the playlist', 'the playlist, then the list', 'the playlist, then the playlist'])(
+	'shows what the server holds after two reads that overlap, asked for %s, whichever it looked at first and whichever arrives first', async (order) => {
+		const wrong: string[] = [];
+		for (const own of ['no change of its own', 'its own still to land', 'its own landed before both']) for (const ends of [false, true]) for (const looked of [0, 1]) for (const arrives of [0, 1]) {
+			newBrowser();
+			const lands = own.endsWith('both'), at = { is_public: !ends, songs: 1 }, store = await loaded([pub(lands ? ends : !ends)]);
+			let reads = waiting({ is_public: lands ? ends : !ends, songs: 1 }), done = own.startsWith('no');
+			/** Answers the reads from this one on as they come. */
+			const rest = async (index: number) => { for (let n = 0; n < 50 && !done; n++) { await turn(); reads[index++]?.send(); } };
+			if (!done) {
+				void store.update('a', { is_public: lands ? !ends : ends }).then(() => (done = true));
+				await rest(0);
+			}
+			reads = waiting(at);
+			const asked: Promise<unknown>[] = [];
+			for (const what of order.split(', then ')) {
+				asked.push(what === 'the list' ? store.createFolder('Folder') : store.read('a'));
+				await until(() => reads.length === asked.length);
+			}
+			reads[looked]!.see();
+			Object.assign(at, { is_public: ends, songs: 2 });
+			reads[1 - looked]!.see();
+			reads[arrives]!.send();
+			await turn();
+			reads[1 - arrives]!.send();
+			done = false;
+			void Promise.all(asked).then(() => (done = true));
+			await rest(2);
+			// A tab that never saw its own change land still has to doubt it. The list has no songs, so a playlist read before the change keeps the older ones.
+			const label = says(store), count = store.tracksOf('a')?.length, right = ends ? 'Public' : 'Private', last = order.split(', then ')[1 - looked];
+			if ((label !== right && !(lands && label === UNSURE)) || (last === 'the playlist' && count !== 2))
+				wrong.push(`${own}; it looked at ${looked ? 'the second' : 'the first'} first; ${arrives ? 'the second' : 'the first'} arrived first: ${label} with ${count} songs, not ${right} with 2`);
+		}
+		expect(wrong).toEqual([]);
+	}
+);
+
+it.each(['arrives', 'is lost'])('says neither Private nor Public while two replies disagree, until a third %s', async (third) => {
+	const at = { is_public: false, songs: 0 }, store = await loaded([pub(false)]), reads = waiting(at);
+	const read = store.read('a'), failed = store.createFolder('Folder');
+	await until(() => reads.length === 2);
+	reads[0]!.send();
+	await read;
+	expect(says(store)).toBe('Private');
+	at.is_public = true;
+	reads[1]!.send();
+	if (third === 'is lost') fetchMock.mockImplementation(lost);
+	else await until(() => reads.length === 3);
+	await turn();
+	expect([says(store), await offers(store)]).toEqual([UNSURE, BOTH]);
+	if (third === 'arrives') reads[2]!.send();
+	await failed;
+	expect([says(store), await offers(store)]).toEqual(third === 'arrives' ? ['Public', ['Make private: Public now', 'Copy link']] : [UNSURE, BOTH]);
+	fetchMock.mockReset();
+	fetchMock.mockResolvedValueOnce(Response.json(pub(false)));
+	expect(await store.update('a', { is_public: false })).toBe(true);
+	expect(says(store)).toBe('Private');
+});
+
+it.each(['has its library', 'is still reading it'])('follows a change of visibility made in another tab while this one %s', async (when) => {
+	const at = server(false), { memberPlaylists: tab } = await import('./member-playlists.svelte.js');
+	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: kept.get(PLAYLIST_ACCESS_KEY) }));
+	let first = () => {};
+	if (when === 'is still reading it') fetchMock.mockImplementationOnce(() => new Promise((resolve) => (first = () => resolve(Response.json({ folders: [], playlists: [pub(false)] })))));
+	const loading = tab.load();
+	if (when === 'has its library') await loading;
+	else await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+	vi.resetModules();
+	const other = await loaded([pub(false)]);
+	await other.update('a', { is_public: true });
+	told();
+	first();
+	await loading;
+	await vi.waitFor(() => expect(says(tab)).toBe('Public'));
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => {
+		at.is_public = false;
+		resolve(Response.json(pub(false)));
+	})));
+	const made = other.update('a', { is_public: false });
+	await vi.waitFor(() => expect(kept.get(PLAYLIST_ACCESS_KEY)).toContain('"a"'));
+	told();
+	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
+	answer();
+	await made;
+	told();
+	expect(says(tab)).toBe(UNSURE);
+	await vi.waitFor(() => expect(says(tab)).toBe('Private'));
+	at.how = ['lost'];
+	await other.update('a', { is_public: true });
+	told();
+	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
+});
+
+it.each(['lost', 'still on its way'])('still doubts a change after a reload when its answer was %s, and forgets it for the next account', async (how) => {
+	const at = server(false), before = await loaded([pub(false)]);
+	at.how = [how];
+	void before.update('a', { is_public: true });
+	await vi.waitFor(() => expect(at.late).toHaveLength(1));
+	vi.resetModules();
+	const store = await loaded([pub(false)]);
+	expect(says(store)).toBe(UNSURE);
+	at.late[0]!();
+	await store.read('a');
+	expect(says(store)).toBe('Public');
+	at.how = ['lost'];
+	await store.update('a', { is_public: false });
+	expect(says(store)).toBe(UNSURE);
+	switchAccount();
+	await store.load();
+	expect(says(store)).toBe('Public');
+});
+
+it.each(['the same account', 'another account', 'an account that cannot be named'])('after a sign-in with no result, reads a change without an answer as that of %s', async (whose) => {
+	const at = server(false), before = await loaded([pub(false)]), doubt = () => kept.get(PLAYLIST_ACCESS_KEY);
+	at.how = ['lost'];
+	await before.update('a', { is_public: true });
+	const was = doubt();
+	switchAccount();
+	if (whose === 'the same account') owner.settle = () => kept.set(LIBRARY_OWNER_KEY, `${window.localStorage.getItem(AUTH_GENERATION_KEY)} binding`);
+	else if (whose !== 'another account') owner.settle = () => {};
+	vi.resetModules();
+	const store = await loaded([pub(false)]);
+	expect(says(store)).toBe(whose === 'another account' ? 'Private' : UNSURE);
+	expect(doubt()).toBe(whose === 'another account' ? undefined : was);
+	if (!whose.startsWith('an account')) return;
+	const sent = calls().filter((call) => call.startsWith('PATCH')).length;
+	expect(await store.update('a', { is_public: false })).toBe(false);
+	expect(calls().filter((call) => call.startsWith('PATCH'))).toHaveLength(sent);
+	at.late[0]!();
+	await store.read('a');
+	expect([store.get('a')?.is_public, says(store), doubt()]).toEqual([true, UNSURE, was]);
+});
+
+it.each(['first', 'at the same time'])('still doubts a Make public of another tab when this tab, which asked %s, hears that it is private', async (asked) => {
+	const at = server(true), tab = await loaded([pub(true)]);
+	vi.resetModules();
+	const other = await loaded([pub(true)]);
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => {
+		at.is_public = false;
+		resolve(Response.json(pub(false)));
+	})));
+	at.how = ['lost'];
+	const made = tab.update('a', { is_public: false });
+	if (asked === 'first') await vi.waitFor(() => expect([...kept.values()].join()).toContain('"a"'));
+	await other.update('a', { is_public: true });
+	answer();
+	expect(await made).toBe(true);
+	expect(says(tab)).toBe(UNSURE);
+	vi.resetModules();
+	const reloaded = await loaded([pub(false)]);
+	expect(says(reloaded)).toBe(UNSURE);
+	at.late[0]!();
+	await reloaded.read('a');
+	expect(says(reloaded)).toBe('Public');
+});
+
+it.each(['its own, before the other tab asks', 'its own, the older of the two', 'its own, the newer of the two'])('still doubts a Make public of another tab after its own was saved, when a read showed %s, first', async (landed) => {
+	const at = server(false), tab = await loaded([pub(false)]);
+	vi.resetModules();
+	const other = await loaded([pub(false)]);
+	const ask = async (store: Store, how: string) => {
+		at.how = [how];
+		const made = store.update('a', { is_public: true });
+		await vi.waitFor(() => expect(at.how).toEqual([]));
+		return { made };
+	};
+	if (landed.endsWith('newer of the two')) await ask(other, 'still on its way');
+	const { made } = await ask(tab, 'slow'), land = at.late.pop()!;
+	if (landed.endsWith('asks')) land();
+	if (!landed.endsWith('newer of the two')) await ask(other, 'still on its way');
+	if (!landed.endsWith('asks')) {
+		land();
+		vi.resetModules();
+		await (await loaded([pub(false)])).read('a');
+	}
+	at.answer();
+	expect(await made).toBe(true);
+	expect(says(tab)).toBe('Public');
+	expect(await tab.update('a', { is_public: false })).toBe(true);
+	expect([at.is_public, says(tab)]).toEqual([false, UNSURE]);
+	vi.resetModules();
+	const reloaded = await loaded([pub(false)]);
+	expect([says(reloaded), await offers(reloaded)]).toEqual([UNSURE, BOTH]);
+	at.late[0]!();
+	await reloaded.read('a');
+	expect(says(reloaded)).toBe('Public');
+});
+
+it('still doubts a Make public of another tab when a read shows this tab that its own Make private landed', async () => {
+	const at = server(true), tab = await loaded([pub(true)]);
+	vi.resetModules();
+	const other = await loaded([pub(true)]);
+	at.how = ['lost', 'lost'];
+	await tab.update('a', { is_public: false });
+	at.late[0]!();
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(Response.json({ ...pub(false), track_mbids: [] })))));
+	const read = tab.read('a');
+	await turn();
+	await other.update('a', { is_public: true });
+	answer();
+	await read;
+	expect([tab.get('a')?.is_public, says(tab), says(other)]).toEqual([false, UNSURE, UNSURE]);
+});
+
+it.each(['signed out', 'signed in elsewhere', 'expired'])('stores nothing about a playlist after its account has %s, however late the answers', async (how) => {
+	const { invalidateLibraryCache } = await import('./cache.js');
+	const both = [pub(false), row('b', 'Road')], store = await loaded(both), stored = () => [...kept.values()].join();
+	let answer = (_: Response) => {};
+	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(Response.json({ ...pub(false), track_mbids: [] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: both }));
+	await store.update('a', { is_public: true });
+	fetchMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+	const change = store.update('b', { is_public: true });
+	await vi.waitFor(() => expect(stored()).toMatch(/"a".*"b"/));
+	if (how !== 'expired') switchAccount(how === 'signed out');
+	await invalidateLibraryCache();
+	expect(stored()).not.toMatch(/"[ab]"/);
+	answer(Response.json(row('b', 'Road', { is_public: true })));
+	await change;
+	await turn();
+	expect(stored()).not.toMatch(/"[ab]"/);
+});
+
+it('still doubts an unanswered change where nothing can be stored', async () => {
+	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => (key === AUTH_GENERATION_KEY ? 'first' : null) } }));
+	const at = server(false), store = await loaded([pub(false)]);
+	at.how = ['lost'];
+	await store.update('a', { is_public: true });
+	await store.read('a');
+	expect(says(store)).toBe(UNSURE);
 });
