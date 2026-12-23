@@ -380,7 +380,9 @@ account's devices. There is no push channel: each player polls.
   page counts its sign-offs. `visit` in a sign-off is the visit it ends, and
   everything the page says after it carries the next number, with or without
   device sync. A sign-off changes nothing once the API has heard from a later
-  visit. One without `visit`, from an older page, always counts.
+  visit. One without `visit`, from an older page, always counts. An API from
+  before `visit` refuses it in a sync with `400`, and the player leaves it out
+  until its next visit. It keeps sending `heard`.
 
 A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
 The selected entry must resolve in its own slot. A later entry cannot take

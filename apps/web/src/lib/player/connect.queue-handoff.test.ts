@@ -38,6 +38,9 @@ function store(queues = true) {
 		holder: undefined as string | undefined,
 		// False for an API from before a sync said which handoff it had heard of: it refuses the field.
 		hears: true,
+		// False for an API from before a page counted its sign-offs: it refuses that field.
+		counts: true,
+		refused: 0,
 		readMs: 0,
 		beforeRead: undefined as ((path: string) => Promise<void>) | undefined,
 		// Every request waits this long each way; with `throttle`, a device syncing again within 250 ms of its last
@@ -92,7 +95,10 @@ function store(queues = true) {
 				}
 				synced.set(body!.device_id, Date.now());
 				const row = rows.get(body!.device_id);
-				if ((!queues && body!.queue) || (!this.hears && ('heard' in body! || 'visit' in body!))) return Response.json({ code: 'invalid_request' }, { status: 400 });
+				if ((!queues && body!.queue) || (!this.hears && 'heard' in body!) || (!(this.hears && this.counts) && 'visit' in body!)) {
+					this.refused++;
+					return Response.json({ code: 'invalid_request' }, { status: 400 });
+				}
 				const self = body!.device_id as string;
 				// A device that a pending handoff needs keeps its row, and holds it up only for its 45 s.
 				const needed = handoff && !handoff.delivered && Date.now() - handoff.at < 30_000 ? [handoff.source, ...handoff.waits] : [];
@@ -3239,11 +3245,12 @@ test.each([false, true])('a lost reply that carried the pause still leaves only 
 	expect([computer, phone].map((d) => d.requests().filter((r) => !r.play_id).length)).toEqual([1, 1]);
 });
 
-test.each([[false, true], [true, true], [false, false]])('a pause that reaches the API after the member resumed and moved starts nothing beside it (back %s, API with the new field %s)', async (back, hears) => {
+test.each([[false, 'both'], [true, 'both'], [false, 'only heard'], [true, 'only heard'], [false, 'neither']])('a pause that reaches the API after the member resumed and moved starts nothing beside it (back %s, API with heard and visit: %s)', async (back, knows) => {
 	const rig = owned();
 	const { computer, phone, step, server, until, seen } = rig;
 	const [from, to] = back ? [phone, computer] : [computer, phone];
-	server.hears = hears;
+	const hears = server.hears = knows !== 'neither';
+	server.counts = knows === 'both';
 	await playing(from, 0, 10);
 	await until(() => to.connect.remote?.device_id === from.id);
 	const handle = server.handle.bind(server);
@@ -3272,6 +3279,8 @@ test.each([[false, true], [true, true], [false, false]])('a pause that reaches t
 	// An API from before the field cannot tell this pause from an answer. The first device then stops with its next sync.
 	if (hears) expect(seen.both).toBe(0);
 	else expect(seen.both * 50).toBeLessThanOrEqual(2_000);
+	// Each page has each unknown field refused once, and then no sync carries it.
+	expect(server.refused).toBe({ both: 0, 'only heard': 2, neither: 4 }[knows]);
 	expect(to.ids()).toEqual(QUEUE.map(({ id }) => id));
 	expect(from.requests().concat(to.requests()).filter((r) => !r.play_id)).toHaveLength(2);
 });

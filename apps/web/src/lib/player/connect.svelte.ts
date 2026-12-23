@@ -227,6 +227,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// How often this page has signed off. A sign-off can arrive long after the browser has brought the page back, so it names
 	// the visit that it ends, and all that the page says later belongs to the next one.
 	let visit = 0;
+	// The visit in which the API refused that number, as one from before it does.
+	let uncounted: number | undefined;
 	// It has signed off, and the API has not answered it since.
 	let returned = false;
 	// Syncs in a row that got no answer.
@@ -585,14 +587,19 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const beside = !alone() && yielded?.grant !== grant;
 			if (state.paused && grant && (delivered?.seq === seen || beside || releases)) yielded = { grant, to: session.id, until: 0 };
 			const found = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, state, queue_version: DEVICE_QUEUE_VERSION, accepted,
-				...(heard !== undefined && { heard, visit }), ...(own && { queue: own }) }, sent.signal);
+				...(heard !== undefined && { heard, ...(visit !== uncounted && { visit }) }), ...(own && { queue: own }) }, sent.signal);
 			// A page that slept can find a reply on waking. After this long the API starts another device without it.
 			if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;
 			else unanswered = true;
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
 			else if (error instanceof ApiError && error.status === 429) throttled = true;
-			else if (error instanceof ApiError && error.status === 400 && heard !== undefined) { heard = undefined; again = true; }
+			else if (error instanceof ApiError && error.status === 400 && heard !== undefined) {
+				// The API can know `heard` and not yet `visit`, so that one goes first.
+				if (visit === uncounted) heard = undefined;
+				else uncounted = visit;
+				again = true;
+			}
 			else unanswered = !(error instanceof ApiError);
 		}
 		if (request !== sent) return;
