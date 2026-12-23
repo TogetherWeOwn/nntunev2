@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { AUTH_GENERATION_KEY } from '../src/lib/auth-fence.js';
+import { LIBRARY_AUTH_CONTEXT_KEY } from '../src/lib/library/cache.js';
 import { albums, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
@@ -230,6 +231,41 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await expect(page).toHaveURL(/\/playlist\/p0$/);
 		await page.getByRole('link', { name: 'Your Library' }).first().click();
 		await expect(page).toHaveURL(/\/library$/);
+	});
+
+	test('signing out in another tab leaves no playlist of that account in the browser, also after a late answer', async ({ page, context }) => {
+		const id = 'late-night-drive', api = new PlaylistApi({ playlists: [{ id, name: 'Late night drive' }] });
+		await installPlaylistMocks(page, api);
+		let answer = () => {};
+		const late = new Promise<void>((resolve) => (answer = resolve));
+		await page.route(`**/v1/me/playlists/${id}`, async (route) => {
+			if (route.request().method() === 'PATCH') await late;
+			await route.fallback();
+		});
+		// The song list gives the tab its own library storage, where the rail notes what was opened.
+		await page.goto('/library/tracks');
+		await page.evaluate(() => localStorage.setItem('unrelated', 'keep-me'));
+		await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), LIBRARY_AUTH_CONTEXT_KEY)).toBeTruthy();
+		await page.locator(`a.row[href="/playlist/${id}"]`).click();
+		await page.getByRole('main').getByRole('button', { name: 'More options', exact: true }).click();
+		await page.getByRole('menuitem', { name: /^Make public/ }).click();
+		const stored = () => page.evaluate((id) => Object.entries(localStorage).filter(([, value]) => value.includes(id)).map(([key]) => key.split('.v1')[0]).sort(), id);
+		await expect.poll(stored).toEqual(['nntune.library.opened', 'nntune.playlist.access']);
+
+		const other = await context.newPage();
+		await installCatalogueMocks(other);
+		await installPlaylistMocks(other, api);
+		await other.route('**/v1/session/logout', (route) => route.fulfill({ json: {} }));
+		await other.goto('/library');
+		await other.getByRole('button', { name: 'Account menu' }).click();
+		await other.getByRole('menuitem', { name: 'Sign out' }).click();
+		await expect(other).toHaveURL(/\/login$/);
+		expect(await stored()).toEqual([]);
+		answer();
+		await expect(page.getByText('Sign in to see this playlist.')).toBeVisible();
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+		expect(await stored()).toEqual([]);
+		expect(await page.evaluate(() => localStorage.getItem('unrelated'))).toBe('keep-me');
 	});
 
 	test('a photo removed after a rename that failed stays removed', async ({ page }) => {

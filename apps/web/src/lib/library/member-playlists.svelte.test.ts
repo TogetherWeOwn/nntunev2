@@ -712,6 +712,25 @@ it.each(['lost', 'still on its way'])('still doubts a change after a reload when
 	expect(says(store)).toBe('Public');
 });
 
+it.each(['signed out', 'signed in elsewhere', 'expired'])('stores nothing about a playlist after its account has %s, however late the answers', async (how) => {
+	const { invalidateLibraryCache } = await import('./cache.js');
+	const both = [pub(false), row('b', 'Road')], store = await loaded(both), stored = () => [...kept.values()].join();
+	let answer = (_: Response) => {};
+	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(Response.json({ ...pub(false), track_mbids: [] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: both }));
+	await store.update('a', { is_public: true });
+	fetchMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+	const change = store.update('b', { is_public: true });
+	await vi.waitFor(() => expect(stored()).toMatch(/"a".*"b"/));
+	if (how !== 'expired') switchAccount(how === 'signed out');
+	await invalidateLibraryCache();
+	expect(stored()).not.toMatch(/"[ab]"/);
+	answer(Response.json(row('b', 'Road', { is_public: true })));
+	await change;
+	await turn();
+	expect(stored()).not.toMatch(/"[ab]"/);
+});
+
 it('still doubts an unanswered change where nothing can be stored', async () => {
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => (key === AUTH_GENERATION_KEY ? 'first' : null) } }));
 	const at = server(false), store = await loaded([pub(false)]);
