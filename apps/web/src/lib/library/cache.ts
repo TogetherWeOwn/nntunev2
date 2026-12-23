@@ -1,5 +1,5 @@
 import { clearUsageWarnings } from '../billing/usageWarnings.js';
-import type { AccountSession } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
 import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from './storage-keys.js';
 
 export { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY };
@@ -24,13 +24,30 @@ export const LIBRARY_RECENT_FINDS_KEY = 'nntune.library.recent-finds.v1';
 export const LIBRARY_SAVED_KEY = 'nntune.library.saved.v1';
 export const LIBRARY_OPENED_KEY = 'nntune.library.opened.v1';
 export const PLAYLIST_ACCESS_KEY = 'nntune.playlist.access.v1';
+/** Whose the account data in this browser is: the auth generation it was last checked in, and that sign-in's session binding once it is known. */
+export const LIBRARY_OWNER_KEY = 'nntune.library.owner.v1';
+/** The key of `signed-in-email.ts`. Importing it from there puts `/login` over its first-load limit. */
+const SIGNED_IN_EMAIL_KEY = 'nntune:signed-in-email';
 
 function libraryContext(session: SnapshotStorage | null): string | null {
 	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return null; }
 }
 
+function storageOwner(): string[] {
+	try { return browserStorage('local')?.getItem(LIBRARY_OWNER_KEY)?.split(' ') ?? []; } catch { return []; }
+}
+
+export const ownsStorage = (generation: string | undefined) => !!generation && storageOwner()[0] === generation;
+
+/** True while what is stored can be another account's: someone tried to sign in after it was checked, or this tab's part is from before that. */
+export function ownerInDoubt(session = browserStorage('session')): boolean {
+	const [generation, binding] = storageOwner(), tab = provenance(session)?.[1];
+	if (!generation) return false;
+	try { return browserStorage('local')?.getItem(AUTH_GENERATION_KEY) !== generation || (!!tab && tab !== binding); } catch { return true; }
+}
+
 export function libraryContextKey(session: SnapshotStorage | null, base: string): string | null {
-	const context = libraryContext(session);
+	const context = ownerInDoubt(session) ? null : libraryContext(session);
 	return context ? `${base}.${context}` : null;
 }
 
@@ -64,8 +81,23 @@ export function verifiedFavoritesKey(session: SnapshotStorage | null, binding: s
 	return proof && proof[1] === binding ? `${LIBRARY_FAVORITES_KEY}.${proof[0]}` : null;
 }
 
+/**
+ * Settles whose the stored data is, now that the server has named this sign-in. The cookie of a sign-in can arrive without the page that asked for it
+ * ever running again, so its own cleanup is not enough. One that failed leaves the same binding, and everything stays.
+ */
+function claimStorage(session: SnapshotStorage, binding: string): void {
+	const local = browserStorage('local'), [generation, owner] = storageOwner(), now = local?.getItem(AUTH_GENERATION_KEY), tab = provenance(session)?.[1];
+	if (!local || !now) return;
+	const replaced = !!generation && generation !== now && owner !== binding;
+	if (replaced) void invalidateLibraryCache();
+	else if (tab && tab !== binding) clearSnapshot(session);
+	if (replaced || (tab && tab !== binding)) session.removeItem(SIGNED_IN_EMAIL_KEY);
+	local.setItem(LIBRARY_OWNER_KEY, `${now} ${binding}`);
+}
+
 export function establishVerifiedLibraryScope(session: SnapshotStorage | null, binding: string): string | undefined {
 	try {
+		if (session) claimStorage(session, binding);
 		if (!session || session.getItem(LIBRARY_AUTH_CONTEXT_KEY)) return verifiedFavoritesKey(session, binding) ?? undefined;
 		const context = crypto.randomUUID(), key = `${LIBRARY_FAVORITES_KEY}.${context}`;
 		if (browserStorage('local')?.getItem(key) !== null) return;
@@ -289,12 +321,15 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 	} catch {}
 }
 
-function clearPlaylistKeys(storage: SnapshotStorage | null): void {
+/** Every tab stores these under its own name, and a closed tab cannot clear them. */
+const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY];
+
+function clearAccountKeys(storage: SnapshotStorage | null): void {
 	if (!storage) return;
 	try {
+		storage.removeItem(LIBRARY_OWNER_KEY);
 		storage.removeItem(PLAYLIST_ACCESS_KEY);
-		// Every tab has its own list of what was opened, and a closed tab cannot clear it.
-		for (const key of Object.keys(storage)) if (key.startsWith(`${LIBRARY_OPENED_KEY}.`)) storage.removeItem(key);
+		for (const key of Object.keys(storage)) if (TAB_KEYS.some((base) => key.startsWith(`${base}.`))) storage.removeItem(key);
 	} catch {}
 }
 
@@ -311,7 +346,7 @@ export async function invalidateLibraryCache(status?: number): Promise<void> {
 	const local = browserStorage('local');
 	clearSnapshot(local);
 	clearFavoritesKeys(local, context);
-	if (status !== 403) clearPlaylistKeys(local);
+	if (status !== 403) clearAccountKeys(local);
 	const purge = context && local ? purgeFavorites(session, local, `${LIBRARY_FAVORITES_KEY}.${context}`) : null;
 	clearUsageWarnings();
 	broadcastAuthTransition(local);

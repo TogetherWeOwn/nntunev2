@@ -6,7 +6,7 @@ import {
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
-import { browserStorage, PLAYLIST_ACCESS_KEY } from './cache.js';
+import { browserStorage, LIBRARY_OWNER_KEY, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -25,6 +25,9 @@ type Check = {
 /** The changes still without an answer once one that asked for `is_public` has it. */
 const less = (sent: readonly boolean[], is_public: boolean) => sent.filter((_, index) => index !== sent.indexOf(is_public));
 
+/** What the list and a read of one playlist both say. `folder_id` is left out, because either can still name a folder that is being deleted. */
+const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'] as const;
+
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
 const missing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
@@ -42,9 +45,11 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
-	let reads = 0, listed = 0;
-	/** What each read of one playlist found (`null`: the member has no such playlist), and when it was asked for: of two reads, the one asked for last counts. */
-	const details = new Map<string, { at: number; playlist: PlaylistSummary | null }>();
+	/** How many replies this tab has taken in, and which of them was the last list and the last about each playlist. */
+	let replies = 0, listed = 0;
+	const told = new Map<string, number>();
+	/** Playlists that two replies call private and public, until another one settles it. */
+	let disputed = $state.raw<ReadonlySet<string>>(new Set());
 	/** The edits on their way that change who can open a playlist, or delete it. */
 	let waiting = $state.raw<readonly { id: string; says: PlaylistSummary['pending'] }[]>([]);
 	/**
@@ -53,10 +58,12 @@ function createMemberPlaylists() {
 	 */
 	let access = $state.raw<ReadonlyMap<string, readonly boolean[]>>(new Map());
 	let login: string | undefined;
+	/** True while the server cannot say whose the stored changes are, so one that could still land is not known. */
+	let unnamed = $state(false);
 	const rows = $derived(playlists.map((row) => {
 		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
 		const pending = mine.find((says) => says === 'Deleting…') ?? mine.at(-1)
-			?? (access.get(row.id)?.includes(!row.is_public) ? 'Visibility unknown' : undefined);
+			?? (unnamed || disputed.has(row.id) || access.get(row.id)?.includes(!row.is_public) ? 'Visibility unknown' : undefined);
 		return pending ? { ...row, pending } : row;
 	}));
 
@@ -67,12 +74,20 @@ function createMemberPlaylists() {
 		status = 'idle';
 		loading = refreshing = edits = undefined;
 		lanes.clear();
-		details.clear();
+		told.clear();
+		disputed = new Set();
 		waiting = [];
 		access = new Map();
 		tracks = new Map();
 		playlistDialogs.close();
 		clearToasts();
+	});
+
+	// Another tab stores a change of visibility before it is sent and once it is answered. It is an edit like any other: a read under way can predate it.
+	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key, newValue }) => {
+		if (key !== PLAYLIST_ACCESS_KEY || !newValue) return;
+		edits = Promise.resolve(edits);
+		if (status === 'ready' && recall()) void refresh();
 	});
 
 	/** False once the account that started the work has gone. */
@@ -85,20 +100,28 @@ function createMemberPlaylists() {
 		account.prepare();
 		at ??= epoch;
 		const owner = await account.capture();
+		if (owner && ownerInDoubt()) await (await import('./scope.js')).ensureLibraryScope();
 		if (!owner || at !== epoch) throw new Error('No account session');
 		login = owner.generation;
+		unnamed = ownerInDoubt();
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
-	const packed = () => JSON.stringify([login, ...access]);
+	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
 
-	/** Takes up what this login left without an answer before a reload, or in another tab. False if nothing of this login is stored. */
+	const packed = () => JSON.stringify([...access]);
+
+	/** Takes up what this account left without an answer before a reload, or in another tab. False if nothing of this account is stored. */
 	function recall(): boolean {
 		try {
-			const kept = browserStorage('local')?.getItem(PLAYLIST_ACCESS_KEY) ?? '[]', [by, ...entries] = JSON.parse(kept);
-			if (by !== login) return false;
-			if (kept !== packed()) access = new Map(entries);
+			const kept = browserStorage('local')?.getItem(PLAYLIST_ACCESS_KEY);
+			if (!kept || !ownsStorage(login)) return false;
+			if (kept === packed()) return true;
+			const next = new Map<string, boolean[]>(JSON.parse(kept));
+			// Another tab got its answer, and only a read tells what it was.
+			disputed = new Set([...disputed, ...[...access.keys()].filter((id) => !next.has(id))]);
+			access = next;
 			return true;
 		} catch {
 			return false;
@@ -115,22 +138,20 @@ function createMemberPlaylists() {
 		if (ended) return;
 		const storage = browserStorage('local');
 		try {
+			if (!storage?.getItem(LIBRARY_OWNER_KEY)) storage?.setItem(LIBRARY_OWNER_KEY, login!);
 			storage?.removeItem(PLAYLIST_ACCESS_KEY);
 			storage?.setItem(PLAYLIST_ACCESS_KEY, packed());
 		} catch {}
 	}
 
-	/**
-	 * Compares a playlist the server returned with its last word. A change that an unanswered edit asked for is that edit landing.
-	 * A read asked for before this answer can predate the change, so it no longer counts.
-	 */
+	/** Compares a playlist the server returned with its last word. A change that an unanswered edit asked for is that edit landing. */
 	function heard(playlist: PlaylistSummary): boolean {
 		const { id, is_public } = playlist, [said, ...sent] = access.get(id) ?? [is_public];
 		if (said === is_public) return false;
 		recall();
 		note(id, is_public, less(access.get(id)?.slice(1) ?? [], is_public));
 		patchRow(id, { is_public });
-		details.set(id, { at: ++reads, playlist });
+		told.set(id, ++replies);
 		return sent.includes(is_public);
 	}
 
@@ -148,8 +169,19 @@ function createMemberPlaylists() {
 		else playlists = [playlist, ...playlists];
 	}
 
-	/** A reply that overlaps an edit can predate it, so read once the last edit has settled. */
-	async function settled<T>(last: () => Promise<void> | undefined, read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+	/** True if a reply says something else about a playlist than the last one. Who can open it is then in doubt until another reply settles it. */
+	function disagrees(id: string, found: PlaylistSummary | null = null): boolean {
+		const row = playlists.find((row) => row.id === id);
+		if (!row || !found) return !row !== !found;
+		if (row.is_public !== found.is_public) disputed = new Set(disputed).add(id);
+		return COMPARED.some((key) => row[key] !== found[key]);
+	}
+
+	/**
+	 * A reply that overlaps an edit can predate it, so read once the last edit has settled. One that another reply overtook can be the older or the newer
+	 * of the two, whichever was asked for first, so if they disagree it is asked for again.
+	 */
+	async function settled<T>(last: () => Promise<void> | undefined, read: () => Promise<T>, overtaken: (found: T, since: number) => boolean, signal?: AbortSignal): Promise<T> {
 		const cancelled = signal && new Promise<never>((_, reject) => {
 			signal.throwIfAborted();
 			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -157,22 +189,19 @@ function createMemberPlaylists() {
 		for (;;) {
 			const edit = last();
 			await (cancelled ? Promise.race([edit, cancelled]) : edit);
-			const found = await read();
-			if (last() === edit) return found;
+			const since = replies, found = await read();
+			if (last() === edit && !overtaken(found, since)) return found;
 		}
 	}
 
 	async function readLibrary(at: number) {
 		const api = await client();
-		let asked = 0;
-		const library = await settled(() => edits, () => {
-			asked = ++reads;
-			return api.listPlaylists();
-		});
+		const library = await settled(() => edits, () => api.listPlaylists(), (found, since) => [...told]
+			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
-		listed = asked;
 		({ playlists, folders } = library);
-		for (const [id, detail] of details) if (detail.at > asked) put(id, detail.playlist);
+		listed = ++replies;
+		disputed = new Set();
 		playlists.forEach(heard);
 	}
 
@@ -351,26 +380,18 @@ function createMemberPlaylists() {
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
-			let asked = 0;
-			const learn = (playlist: PlaylistSummary | null) => {
-				if (asked < (details.get(id)?.at ?? 0)) return;
-				details.set(id, { at: asked, playlist });
-				if (asked <= listed) return;
-				put(id, playlist);
-				if (playlist) heard(playlist);
-			};
-			try {
-				const playlist = await settled(() => lanes.get(id), () => {
-					asked = ++reads;
-					return api.readPlaylist(id, signal);
-				}, signal);
-				if (at !== epoch) throw new Error('No account session');
+			const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal).catch((cause) => {
+				if (missing(cause)) return null;
+				throw cause;
+			}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)), signal);
+			if (at !== epoch) throw new Error('No account session');
+			told.set(id, ++replies);
+			agreed(id);
+			put(id, playlist);
+			if (playlist) {
 				setTracks(id, playlist.track_mbids);
-				learn(playlist);
+				heard(playlist);
 				return { own: true, playlist };
-			} catch (cause) {
-				if (!missing(cause)) throw cause;
-				if (at === epoch) learn(null);
 			}
 			try {
 				return { own: false, playlist: await api.readPublicPlaylist(id, signal) };
@@ -426,6 +447,8 @@ function createMemberPlaylists() {
 					saved: (found) => !!found && current(at) && heard(found) && found.is_public === is_public,
 					unsure: 'We couldn’t check whether that change was saved.',
 					async sending(api) {
+						// What it leaves without an answer has to be stored, which needs to be known to be this account's place.
+						if (ownerInDoubt()) throw new Error('No account session');
 						// If an earlier change has landed by now, this one is the last word.
 						const found = access.has(id) ? await api.readPlaylist(id).catch(() => null) : null;
 						if (!current(at)) return;
@@ -436,6 +459,7 @@ function createMemberPlaylists() {
 					answered(saved) {
 						const [said, ...sent] = known();
 						note(id, saved ? is_public : said!, less(sent, is_public));
+						if (saved) agreed(id);
 					}
 				}
 			});
