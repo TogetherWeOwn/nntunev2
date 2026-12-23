@@ -76,6 +76,27 @@ export function getPlan(id: string): Plan | undefined {
 	return PLANS.find((p) => p.id === id);
 }
 
+// Owner-created plans ("tester", "friends") have no client copy: the id is the name.
+export function customPlan(id: string, numbers?: Pick<Plan, 'priceCents' | 'streamHoursMonth' | 'maxConcurrentStreams'> & { selectable?: boolean }): Plan {
+	const { priceCents, streamHoursMonth, maxConcurrentStreams, selectable } =
+		numbers ?? { priceCents: 0, streamHoursMonth: 0, maxConcurrentStreams: 1 };
+	return {
+		id,
+		name: id,
+		priceCents,
+		streamHoursMonth,
+		maxConcurrentStreams,
+		selectable: selectable ?? false,
+		blurb: numbers ? maxBlurb(streamHoursMonth) : ''
+	};
+}
+
+export const isBuiltInPlan = (id: string): boolean => getPlan(id) !== undefined;
+
+export function planOrCustom(id: string): Plan {
+	return getPlan(id) ?? customPlan(id);
+}
+
 export function listPlans(): Plan[] {
 	return [...PLANS];
 }
@@ -87,7 +108,7 @@ export function listSelectablePlans(): Plan[] {
 export function planFromDTO(dto: PlanDTO): Plan | undefined {
 	if (!isValidPlanRow(dto)) return undefined;
 	const base = getPlan(dto.id);
-	if (!base) return undefined;
+	if (!base) return customPlan(dto.id, dto);
 	return {
 		...base,
 		priceCents: dto.priceCents,
@@ -154,14 +175,15 @@ export function resolveEffectivePlan(
 	subscription: SubscriptionRef | null,
 	now: Date = new Date()
 ): EffectivePlan {
-	const plan = subscription?.planId ? getPlan(subscription.planId) : undefined;
+	const plan = subscription?.planId ? planOrCustom(subscription.planId) : undefined;
 	if (
 		subscription &&
 		plan &&
 		plan.id !== 'free' &&
 		(subscription.state === 'active' ||
 			(subscription.state === undefined &&
-				(subscription.status === 'active' || inGraceWindow(subscription, now))))
+				(subscription.status === 'active' || subscription.status === 'assigned' ||
+					inGraceWindow(subscription, now))))
 	) {
 		return { plan, planUnknown: false };
 	}

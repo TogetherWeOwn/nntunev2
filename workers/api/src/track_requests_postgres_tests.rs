@@ -1766,3 +1766,6 @@ async fn a_merged_recording_is_requested_as_the_one_it_merged_into() {
     }
     tx.rollback().await.unwrap();
 }
+
+#[path = "owner_plans_postgres_tests.rs"]
+mod owner_plans;

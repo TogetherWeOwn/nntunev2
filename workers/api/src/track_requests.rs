@@ -5,7 +5,6 @@ use crate::billing::EffectivePlan;
 use crate::catalogue::{display_title, display_title_join, track_title};
 use crate::handlers::StoreError;
 use crate::member_playlists::Place;
-use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
 use crate::request_fulfilment::{IMPORTS_PAUSED, RECHECKED};
 
@@ -116,14 +115,12 @@ pub fn allowance(
     if is_admin {
         return Some(Allowance::Unlimited);
     }
-    if !effective.entitled || effective.plan == PlanId::Free {
+    if !effective.entitled || effective.plan == crate::billing::FREE_PLAN_ID {
         return None;
     }
-    let row = features
-        .iter()
-        .find(|row| row.plan_id == effective.plan.as_str())?;
+    let row = features.iter().find(|row| row.plan_id == effective.plan)?;
     row.enabled.then(|| Allowance::Monthly {
-        plan_id: effective.plan.as_str().to_string(),
+        plan_id: effective.plan.clone(),
         limit: limit_of(row.monthly_quota),
     })
 }
@@ -818,7 +815,7 @@ pub async fn create_on(
             live.as_ref().map(|row| row.as_view()),
             i64::try_from(now).unwrap_or(i64::MAX),
         );
-        if !effective.entitled || effective.plan == PlanId::Free {
+        if !effective.entitled || effective.plan == crate::billing::FREE_PLAN_ID {
             return Ok(CreateOutcome::NotEligible);
         }
         let plan_id = effective.plan.as_str();
@@ -1510,8 +1507,11 @@ mod postgres_tests;
 mod tests {
     use super::*;
 
-    fn plan(plan: PlanId, entitled: bool) -> EffectivePlan {
-        EffectivePlan { plan, entitled }
+    fn plan(plan: &str, entitled: bool) -> EffectivePlan {
+        EffectivePlan {
+            plan: plan.to_string(),
+            entitled,
+        }
     }
 
     fn features() -> Vec<PlanFeatureRow> {
@@ -1548,34 +1548,56 @@ mod tests {
     }
 
     #[test]
+    fn owner_plan_members_spend_that_plans_request_quota() {
+        let mut rows = features();
+        rows.push(PlanFeatureRow {
+            plan_id: "vip".into(),
+            enabled: true,
+            monthly_quota: Some(3),
+            updated_at: 0,
+            revision: 0,
+        });
+        assert_eq!(
+            allowance(false, &plan("vip", true), &rows),
+            Some(Allowance::Monthly {
+                plan_id: "vip".into(),
+                limit: 3
+            })
+        );
+        assert_eq!(allowance(false, &plan("vip", false), &rows), None);
+        rows[4].enabled = false;
+        assert_eq!(allowance(false, &plan("vip", true), &rows), None);
+    }
+
+    #[test]
     fn allowance_follows_role_entitlement_and_plan_features() {
         let rows = features();
         assert_eq!(
-            allowance(true, &plan(PlanId::Free, false), &rows),
+            allowance(true, &plan("free", false), &rows),
             Some(Allowance::Unlimited)
         );
         assert_eq!(
-            allowance(false, &plan(PlanId::Plus, true), &rows),
+            allowance(false, &plan("plus", true), &rows),
             Some(Allowance::Monthly {
                 plan_id: "plus".into(),
                 limit: 5
             })
         );
-        assert_eq!(allowance(false, &plan(PlanId::Pro, true), &rows), None);
-        assert_eq!(allowance(false, &plan(PlanId::Plus, false), &rows), None);
-        assert_eq!(allowance(false, &plan(PlanId::Free, true), &rows), None);
+        assert_eq!(allowance(false, &plan("pro", true), &rows), None);
+        assert_eq!(allowance(false, &plan("plus", false), &rows), None);
+        assert_eq!(allowance(false, &plan("free", true), &rows), None);
         assert_eq!(
-            allowance(false, &plan(PlanId::Max, true), &rows),
+            allowance(false, &plan("max", true), &rows),
             Some(Allowance::Monthly {
                 plan_id: "max".into(),
                 limit: 0
             })
         );
-        assert_eq!(allowance(false, &plan(PlanId::Plus, true), &[]), None);
+        assert_eq!(allowance(false, &plan("plus", true), &[]), None);
         let mut unlimited = rows;
         unlimited[0].monthly_quota = Some(UNLIMITED_QUOTA);
         assert_eq!(
-            allowance(false, &plan(PlanId::Plus, true), &unlimited),
+            allowance(false, &plan("plus", true), &unlimited),
             Some(Allowance::Monthly {
                 plan_id: "plus".into(),
                 limit: UNLIMITED

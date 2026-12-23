@@ -21,6 +21,7 @@ async fn fixture(setup: bool) -> Result<(), StoreError> {
                     include_str!("../../../migrations/0026_plan_reseed_no_trial.sql"),
                     include_str!("../../../migrations/0029_paid_invoice_history.sql"),
                     include_str!("../../../migrations/0059_paid_invoice_covered_periods.sql"),
+                    include_str!("../../../migrations/0106_owner_plans.sql"),
                 ] {
                     client.batch_execute(migration).await.map_err(|_| StoreError)?;
                 }

@@ -982,7 +982,7 @@ where
     let Some(body) = object_body::<PlanFeatureBody>(req) else {
         return validation_failed("invalid request");
     };
-    if plan_id == crate::plan_limits::PlanId::Free.as_str() {
+    if plan_id == crate::billing::FREE_PLAN_ID {
         return validation_failed("the reserved free plan carries no features");
     }
     if ctx.cfg.track_requests_owner.is_some() && !ctx.cfg.track_requests_paid && body.enabled {
@@ -1072,7 +1072,7 @@ where
     };
     let allowance = match allowance {
         Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {
-            plan_id: "free".into(),
+            plan_id: crate::billing::FREE_PLAN_ID.to_string(),
             limit: 0,
         }),
         Err(resp) => return resp,

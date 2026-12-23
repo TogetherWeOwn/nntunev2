@@ -905,11 +905,20 @@ jobs:
             concurrent_spends_serialize_on_user_and_target_locks \
             quota_follows_billing_period_refunds_declines_and_serializes \
             the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_chosen_release \
-            a_merged_recording_is_requested_as_the_one_it_merged_into; do
+            a_merged_recording_is_requested_as_the_one_it_merged_into \
+            owner_plans::owner_plan_entitles_its_member_until_the_term_ends_and_only_that_member \
+            owner_plans::paid_subscription_outranks_a_term_and_reinstates_an_ended_member \
+            owner_plans::an_open_term_outranks_a_stale_past_due_or_unpaid_payment \
+            owner_plans::price_edits_never_change_a_term_or_a_continuing_subscription \
+            owner_plans::assignment_refuses_free_unknown_and_disabled_plans_and_unknown_members \
+            owner_plans::only_an_admin_can_write_plans_and_terms \
+            owner_plans::owner_list_counts_active_members_and_reports_usage_without_the_free_plan \
+            owner_plans::erasing_a_member_removes_their_term_and_keeps_the_plan \
+            owner_plans::assigned_member_requests_on_the_owner_plan_quota_until_the_term_ends; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 14 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
           grep -F 'test result: ok. 8 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"

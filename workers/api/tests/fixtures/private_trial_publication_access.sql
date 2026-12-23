@@ -10,6 +10,7 @@ GRANT SELECT (id, deleting_at, role, invite_code_hash, email) ON public.users
     TO trial_lock_writer, trial_lock_reader;
 GRANT SELECT (id, kind, issued_by, code_hash, email, used, redeemed_by, redeemed_at, expires_at, revoked_at)
     ON public.invite_codes TO trial_lock_writer, trial_lock_reader;
+GRANT SELECT (user_id, ends_at) ON public.plan_assignments TO trial_lock_writer, trial_lock_reader;
 GRANT SELECT (id, user_id, created_at, expires_at, rotation_counter, revoked)
     ON public.sessions TO trial_lock_writer;
 GRANT SELECT (id, user_id, status, accepted_seq) ON public.ingest_jobs TO trial_lock_writer;
