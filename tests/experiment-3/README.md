@@ -70,15 +70,17 @@ tests/experiment-3/replay.sh run /tmp/search-replay 5 base new
 
 - `lab.sh` starts a private PostgreSQL and fills it with `catalog.py`'s made-up catalog: 375,714 artists, 699,629 albums
   and 1,482,736 songs that search can find, close to the live counts. The same seed gives the same rows. It stops at the
-  first migration that fails, and stops the database too.
+  first migration that fails, and stops the database too. `start`, `stop` and `drop` refuse a database it did not make.
 - `queries.py` makes the 616 searches: two letters up to eight words, repeated common words, titles and artists in either
   order, half typed and misspelled ones, other scripts, punctuation, and every tag.
 - `replay.sh` compiles `replay.rs` into each copy of the API. It runs each search through the real `search_mirror`, one at
   a time, and alternates the copies. It fails when an answer differs from the first copy's.
-- `replay.sh build` replaces a program an earlier build made and nothing else. It unpacks the code into `src` in the work
-  folder, removes that at the end, and stops if `src` is already there. Only a build killed with `kill -9` leaves one.
+- `replay.sh build` ends each program with a mark, and replaces nothing without it. It unpacks the code into `src` in the
+  work folder, removes that at the end, and stops if `src` is already there. Only a build killed with `kill -9` leaves one.
+- Each `replay.sh run` puts its searches and answers, 8 MB a version and round, in a new `run.` folder in the work folder.
 - A statement may take 10 seconds. The slowest search on the base takes 2 to 5, so a very busy server can stop a replay.
-  `replay.sh` then returns 1, and `/tmp/search-lab/log` says `statement timeout`. Run it again when the server is quieter.
+  `replay.sh` then returns 1, and `/tmp/search-lab/data/lab.log` says `statement timeout`. Run it again when the server is
+  quieter.
 
 Then turn on edition titles in the same catalog, and add the crowds:
 
@@ -112,20 +114,25 @@ LAB_PORT=54184 tests/experiment-3/replay.sh cases /tmp/search-replay first
   `first FAILED an_edition_is_found_by_its_own_words_only_where_the_mirror_indexes_them`. Below it, `left` has 0 and 1
   songs where `right` has 25 and 25.
 
-Then remove both databases:
+### Start again or clean up
+
+Builds, runs and cases can be repeated as they are. `lab.sh up` refuses to replace a database, so drop the old one first:
 
 ```sh
 tests/experiment-3/lab.sh drop /tmp/search-lab
 tests/experiment-3/lab.sh drop /tmp/search-empty
 ```
 
+`drop` stops the database and deletes its `data` folder. If the database does not stop, it returns 1 and deletes nothing.
+No script deletes `/tmp/search-replay`, which holds the programs and the answers.
+
 For a quick check of the crowds, `lab.sh up DIR 0.01` makes a catalog of 1% of the size. It also gives 48 and 0.
 
 ### Check the scripts
 
 `python3 tests/experiment-3/test_scripts.py` checks in under a minute that `lab.sh` and `replay.sh` fail when they should
-and pass when they should, and that a build erases nothing it did not make. It makes migrations, tests and builds fail on
-purpose. It needs PostgreSQL 18, but no Rust and no catalog.
+and pass when they should, and that they stop, replace and delete only what they made. It makes migrations, tests and
+builds fail on purpose. It needs PostgreSQL 18, but no Rust and no catalog.
 
 ## What was slow
 

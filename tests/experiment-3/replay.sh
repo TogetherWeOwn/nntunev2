@@ -14,14 +14,16 @@ case $cmd in
 build)
   name=$3 out=$work/$3 src=$work/src search=workers/api/src/catalogue_search
   paths=(workers crates migrations fixtures docs containers scripts)
-  # The excluded names are files and folders that build and run write in WORK.
-  [[ $name =~ ^[[:alnum:]][[:alnum:]_-]*$ && ! $name =~ ^(src|target|queries)$ ]] ||
-    { echo "'$name' cannot be a version's name: use letters, digits, - and _, but not src, target or queries" >&2; exit 2; }
-  [[ ! -e $out || -f $out && -x $out ]] || { echo "$out exists and is not a program from an earlier build" >&2; exit 1; }
+  mark='# Made by tests/experiment-3/replay.sh build'
+  # The build uses both excluded names itself.
+  [[ $name =~ ^[[:alnum:]][[:alnum:]_-]*$ && ! $name =~ ^(src|target)$ ]] ||
+    { echo "'$name' cannot be a version's name: use letters, digits, - and _, but not src or target" >&2; exit 2; }
+  [[ ! -e $out && ! -L $out ]] || { [[ -f $out && ! -L $out ]] && tail -n 1 "$out" | grep -qxaF "$mark"; } ||
+    { echo "$out exists and is not a program that replay.sh built" >&2; exit 1; }
   mkdir -p "$work"
-  rm -f "$out"
   mkdir "$src" # Fails if it exists, so the cleanup only ever removes a folder made here.
   trap 'rm -rf "$src"' EXIT
+  rm -f "$out"
   # New file times: Cargo would otherwise take the second version built at this path for the first.
   if [[ $# -gt 3 ]]; then git -C "$root" archive "$4" "${paths[@]}"
   else (cd "$root" && git ls-files -z "${paths[@]}" | tar -c --null -T -); fi | tar -xm -C "$src"
@@ -32,27 +34,29 @@ build)
     python3 -c '
 import json, shutil, sys
 built = [m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")]
-shutil.copy(built[-1], sys.argv[1])' "$out"
+shutil.copy(built[-1], sys.argv[1])' "$src/program"
+  printf '\n%s\n' "$mark" >>"$src/program"
+  ln -T "$src/program" "$out" # The whole program or none, and never over another file.
   ;;
 run)
-  rounds=$3 names=("${@:4}")
-  PYTHONDONTWRITEBYTECODE=1 python3 "$here/${QUERIES:-queries.py}" >"$work/queries"
-  export REPLAY_QUERIES=$work/queries REPLAY_COUNTER=$here/instructions.py
+  rounds=$3 names=("${@:4}") out=$(mktemp -d "$work/run.XXXXXX")
+  PYTHONDONTWRITEBYTECODE=1 python3 "$here/${QUERIES:-queries.py}" >"$out/queries"
+  export REPLAY_QUERIES=$out/queries REPLAY_COUNTER=$here/instructions.py
   exec 9>>"${TIMING_LOCK:-/tmp/experiment-timing.lock}"
   for ((i = 1; i <= rounds; i++)); do
     flock 9
     for ((n = 0; n < ${#names[@]}; n++)); do
       name=${names[(n + i - 1) % ${#names[@]}]}
-      export REPLAY_OUT=$work/$name.$i.tsv
-      rm -f "$REPLAY_OUT"
-      "$work/$name" --exact catalogue_search::replay::replay >"$work/run.log" 2>&1 || { tail -n 20 "$work/run.log" >&2; exit 1; }
+      export REPLAY_OUT=$out/$name.$i.tsv
+      "$work/$name" --exact catalogue_search::replay::replay >"$out/run.log" 2>&1 || { tail -n 20 "$out/run.log" >&2; exit 1; }
     done
     flock -u 9
   done
-  python3 "$here/compare.py" "$work" "$rounds" "${names[@]}"
+  python3 "$here/compare.py" "$out" "$rounds" "${names[@]}"
   ;;
 cases)
-  status=0 log=$work/case.log
+  status=0 log=$(mktemp)
+  trap 'rm -f "$log"' EXIT
   for name in "${@:3}"; do
     tests=$("$work/$name" catalogue_search::postgres_tests:: --list | sed -n 's/: test$//p') || tests=
     [[ $tests ]] || { echo "$name FAILED to list any test"; status=1; }
