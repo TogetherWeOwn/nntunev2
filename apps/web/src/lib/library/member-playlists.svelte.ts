@@ -344,6 +344,7 @@ function createMemberPlaylists() {
 			if (!current(at)) return false;
 			if (says) {
 				await show();
+				if (!current(at)) return false;
 				settle();
 			}
 			await after?.();
@@ -479,8 +480,10 @@ function createMemberPlaylists() {
 		},
 
 		remove(id: string, done?: () => unknown): Promise<boolean> {
+			const at = epoch;
 			return change('We couldn’t delete that playlist.', async () => {
 				await done?.();
+				if (!current(at)) return;
 				playlists = playlists.filter((row) => row.id !== id);
 				dropTracks(id);
 			}, (api) => api.deletePlaylist(id), id, undefined, {

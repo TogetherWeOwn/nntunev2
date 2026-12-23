@@ -47,11 +47,14 @@
 	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
 
+	/** Not `latest()`, because importing that here puts `/login` over its first-load limit. */
+	let turn = 0;
 	function refresh(external = false) {
+		const mine = ++turn;
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		void memberPlaylists.load().then(() => (opened = readOpened()));
+		void memberPlaylists.load().then(() => { if (mine === turn) opened = readOpened(); });
 	}
 
 	function noteVisit(pathname: string) {

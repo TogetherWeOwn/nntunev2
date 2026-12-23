@@ -45,11 +45,12 @@ const newBrowser = () => {
 	kept = new Map();
 	owner.settle = () => kept.clear();
 	scope = new Map();
-	const tab = Object.assign(new EventTarget(), { location: { pathname: '/library' }, localStorage: {
+	const tab = Object.assign(new EventTarget(), { localStorage: {
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
 		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
 	}, sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
+	vi.stubGlobal('location', { pathname: '/library' });
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
 	switchAccount = (heard = true) => {
@@ -449,6 +450,39 @@ it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says no
 	expect(await said()).toEqual([]);
 	expect(calls().slice(sent)).toEqual(['GET /v1/me/playlists']);
 	if (moment === 'starts') expect(sent).toBe(2);
+});
+
+it.each<[string, (menu: typeof import('./playlist-menu.js')) => unknown]>([
+	['Create playlist', ({ createPlaylistAndOpen }) => createPlaylistAndOpen()],
+	['Make this a playlist', ({ playlistFromLiked }) => playlistFromLiked([MBID(1)])]
+])('opens the result of %s only if the member is still on the page they asked from', async (_, choose) => {
+	const menu = await import('./playlist-menu.js'), store = await loaded();
+	for (const [id, page] of [['c', '/library'], ['d', '/search']] as const) {
+		vi.stubGlobal('location', { pathname: '/library' });
+		let answer = (_: Response) => {};
+		fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+		const made = choose(menu);
+		await turn();
+		vi.stubGlobal('location', { pathname: page });
+		answer(Response.json(row(id, 'New'), { status: 201 }));
+		await made;
+	}
+	expect(went).toEqual(['/playlist/c']);
+	expect(store.playlists.map(({ id }) => id)).toEqual(['d', 'c']);
+});
+
+it('takes nothing from the next account when a Delete ends late', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+	let leave = () => {};
+	const removed = store.remove('a', () => new Promise<void>((resolve) => (leave = resolve)));
+	await turn();
+	switchAccount();
+	fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Theirs')] }));
+	await store.load();
+	leave();
+	expect(await removed).toBe(false);
+	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
 });
 
 it.each<[string, (menu: typeof import('./playlist-menu.js'), id: string) => () => unknown, string?]>([
