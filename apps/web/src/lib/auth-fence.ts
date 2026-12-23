@@ -27,7 +27,8 @@ let localEpoch = 0, pending = 0;
 function withStorage<T>(read: (storage: Storage) => T, fallback: T): T {
 	try { return read(window.localStorage); } catch { return fallback; }
 }
-const generation = () => withStorage((storage) => storage.getItem(AUTH_GENERATION_KEY), null);
+/** Changes with every sign-in and sign-out in this browser. */
+export const generation = () => withStorage((storage) => storage.getItem(AUTH_GENERATION_KEY), null);
 const pendingMarker = (key: string) => key.startsWith(PENDING_PREFIX);
 const invalidation = new EventTarget();
 

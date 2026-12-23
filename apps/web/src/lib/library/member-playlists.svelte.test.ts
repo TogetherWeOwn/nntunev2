@@ -332,6 +332,41 @@ it.each<[string, (store: typeof memberPlaylists) => Promise<() => unknown>]>([
 	expect(store.playlists.map(({ name }) => name)).toEqual(['Theirs']);
 });
 
+/** Presses New playlist in a page that has done `first`. B's cookie arrives at `step` of that press, or before it for a page too busy to hear of B. */
+async function pressAsBSignsIn(first: () => unknown, heard: boolean, step: number) {
+	newBrowser();
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js'), seen: string[] = [];
+	let cookie = 'A';
+	const signIn = () => { cookie = 'B'; switchAccount(heard); };
+	fetchMock.mockImplementation(async (_: string, { method }: RequestInit) => {
+		if (method !== 'POST') return Response.json({ folders: [], playlists: [] });
+		seen.push(`made by ${cookie}`);
+		return Response.json(row('m', 'Mix'), { status: 201 });
+	});
+	await first();
+	if (step < 0) signIn();
+	const making = store.create({ name: 'Mix', tracks: [MBID(1)] }, () => void seen.push(`told ${cookie}`));
+	for (let n = 0; n < step; n++) await undefined;
+	if (step >= 0) signIn();
+	await making;
+	await turn();
+	return [...seen.filter((one) => one.endsWith('B')), ...(heard ? store.playlists : []).map(({ name }) => `B has ${name}`), ...(await toasts()).map(({ message }) => `B reads ${message}`)];
+}
+const readsNothing = async () => {
+	vi.stubGlobal('caches', { keys: async () => { throw new Error('busy'); } });
+	await (await import('./member-playlists.svelte.js')).memberPlaylists.load();
+	vi.stubGlobal('caches', { keys: async () => [] });
+};
+const readsElsewhere = async () => void await (await import('../auth-fence.js')).captureAuthFence();
+
+it.each([['has not read who is signed in', () => {}], ['could not read who is signed in', readsNothing], ['read it for another part of the page', readsElsewhere]])('makes a playlist only as the account that pressed, at whatever step another one signs in, when the list %s', async (_, first) => {
+	for (const heard of [true, false]) for (let step = 0; step < 24; step++) expect({ heard, step, seen: await pressAsBSignsIn(first, heard, step) }).toEqual({ heard, step, seen: [] });
+}, 20_000);
+
+it('makes no playlist from a press that a busy page takes before it hears of another account', async () => {
+	expect(await pressAsBSignsIn(readsElsewhere, false, -1)).toEqual([]);
+});
+
 it('closes an open playlist dialog when another account signs in', async () => {
 	await loaded();
 	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');

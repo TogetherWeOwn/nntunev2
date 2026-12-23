@@ -3,7 +3,7 @@ import { ApiError } from '../api/client.js';
 import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
@@ -69,7 +69,7 @@ function createMemberPlaylists() {
 		return pending ? { ...row, pending } : row;
 	}));
 
-	const account = observeAccountSession(() => {
+	function forget() {
 		epoch++;
 		playlists = [];
 		folders = [];
@@ -86,7 +86,8 @@ function createMemberPlaylists() {
 		tracks = new Map();
 		playlistDialogs.close();
 		clearToasts();
-	});
+	}
+	const account = observeAccountSession(forget);
 
 	// Another tab stores a change of visibility before it is sent and once it is answered. It is an edit like any other: a read under way can predate it.
 	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key }) => {
@@ -102,10 +103,14 @@ function createMemberPlaylists() {
 		return at === epoch;
 	}
 
+	/** An edit gives the epoch it was asked for in, and goes out only for the sign-in of that moment. */
 	async function client(at?: number) {
 		account.prepare();
+		const asked = at === undefined ? undefined : heldAccountSession()?.generation ?? generation();
 		at ??= epoch;
 		const owner = await account.capture();
+		// Until this store has read something, nothing else tells it of another sign-in.
+		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
 		if (!owner || at !== epoch) throw new Error('No account session');
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
