@@ -24,7 +24,7 @@ For half of the searches the runs of the two versions overlap, so the time shows
 
 ## Run it
 
-You need PostgreSQL 18, Rust, Python 3.11 with `psycopg`, and `sudo` for the instruction counter. The database takes
+You need PostgreSQL 18, Rust, Python 3.11, and `sudo` for the instruction counter. The database takes
 4 GB and the build 1 GB.
 
 ```sh
