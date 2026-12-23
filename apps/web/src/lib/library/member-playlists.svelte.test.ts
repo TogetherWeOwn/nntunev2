@@ -33,6 +33,8 @@ const prove = (signIn = 'sign-in', generation = 'first') => {
 	kept.set(LIBRARY_OWNER_KEY, `${generation} ${signIn}`);
 };
 
+/** What is stored about changes of visibility. */
+const doubt = () => [...kept].filter(([key]) => key.startsWith(PLAYLIST_ACCESS_KEY)).join();
 const newBrowser = () => {
 	vi.resetModules();
 	fetchMock.mockReset();
@@ -46,10 +48,11 @@ const newBrowser = () => {
 	owner.settle = () => kept.clear();
 	owner.signIn = () => JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? '[]')[1];
 	scope = new Map();
-	const tab = Object.assign(new EventTarget(), { localStorage: {
+	// The keys of a browser's storage are its own properties.
+	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
 		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
-	}, sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
+	}, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }), sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
 	vi.stubGlobal('caches', { keys: async () => [] });
@@ -792,7 +795,7 @@ it.each(['arrives', 'is lost'])('says neither Private nor Public while two repli
 
 it.each(['has its library', 'is still reading it'])('follows a change of visibility made in another tab while this one %s', async (when) => {
 	const at = server(false), { memberPlaylists: tab } = await import('./member-playlists.svelte.js');
-	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: kept.get(PLAYLIST_ACCESS_KEY) }));
+	const told = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: `${PLAYLIST_ACCESS_KEY}.change` }));
 	let first = () => {};
 	if (when === 'is still reading it') fetchMock.mockImplementationOnce(() => new Promise((resolve) => (first = () => resolve(Response.json({ folders: [], playlists: [pub(false)] })))));
 	const loading = tab.load();
@@ -811,7 +814,7 @@ it.each(['has its library', 'is still reading it'])('follows a change of visibil
 		resolve(Response.json(pub(false)));
 	})));
 	const made = other.update('a', { is_public: false });
-	await vi.waitFor(() => expect(kept.get(PLAYLIST_ACCESS_KEY)).toContain('"a"'));
+	await vi.waitFor(() => expect(doubt()).toContain('"a"'));
 	told();
 	await vi.waitFor(() => expect(says(tab)).toBe(UNSURE));
 	answer();
@@ -845,7 +848,7 @@ it.each(['lost', 'still on its way'])('still doubts a change after a reload when
 });
 
 it.each(['the same account', 'another account', 'an account that cannot be named'])('after a sign-in with no result, reads a change without an answer as that of %s', async (whose) => {
-	const at = server(false), before = await loaded([pub(false)]), doubt = () => kept.get(PLAYLIST_ACCESS_KEY);
+	const at = server(false), before = await loaded([pub(false)]);
 	at.how = ['lost'];
 	await before.update('a', { is_public: true });
 	const was = doubt();
@@ -855,7 +858,7 @@ it.each(['the same account', 'another account', 'an account that cannot be named
 	vi.resetModules();
 	const store = await loaded([pub(false)]);
 	expect(says(store)).toBe(whose === 'another account' ? 'Private' : UNSURE);
-	expect(doubt()).toBe(whose === 'another account' ? undefined : was);
+	expect(doubt()).toBe(whose === 'another account' ? '' : was);
 	if (!whose.startsWith('an account')) return;
 	const sent = calls().filter((call) => call.startsWith('PATCH')).length;
 	expect(await store.update('a', { is_public: false })).toBe(false);

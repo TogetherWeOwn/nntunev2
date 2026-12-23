@@ -12,12 +12,17 @@ function storage(): Storage {
 	return Object.create({
 		getItem(key: string) { return Object.hasOwn(this, key) ? (this as never)[key] : null; },
 		setItem(key: string, value: string) {
-			if (this as never === local && (key === refused || size({ ...this as object, [key]: value }) > Math.max(most, size(this)))) throw new DOMException('Full', 'QuotaExceededError');
+			if (this as never === local && ((refused && key.startsWith(refused)) || size({ ...this as object, [key]: value }) > Math.max(most, size(this)))) throw new DOMException('Full', 'QuotaExceededError');
 			(this as never as Record<string, string>)[key] = value;
 		},
 		removeItem(key: string) { delete (this as never as Record<string, string>)[key]; }
 	});
 }
+/** Stores a change of `id` to public without an answer, as another tab does. */
+function left(id: string, by = '?'.repeat(43), name = 'another tab') { local.setItem(`${PLAYLIST_ACCESS_KEY}.${name}`, JSON.stringify([id, false, true, by])); }
+const changes = () => Object.keys(local).filter((key) => key.startsWith(PLAYLIST_ACCESS_KEY)).map((key) => local.getItem(key)!);
+/** Another tab has stored a change or its end. */
+const tell = (to: EventTarget = window) => to.dispatchEvent(Object.assign(new Event('storage'), { key: `${PLAYLIST_ACCESS_KEY}.another tab` }));
 type Member = 'A' | 'B';
 type SavedRow = { kind: string; id: string; title: string; pinned_at: number | null };
 type Row = { id: string; owner: Member; is_public: boolean };
@@ -231,13 +236,14 @@ it.each(['A', 'B'] as const)('keeps a change of A that the server was not asked 
 	const own = who === 'A' ? 'mix' : 'theirs', [first, second] = [named(who).name, named('A').name];
 	await open();
 	await signsIn(who);
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([[own, [false, ['one', true]], first], ['road', [false, ['two', true]], second]]));
+	left(own, first, 'one');
+	left('road', second, 'two');
 	api = 'once';
 	const store = await open();
 	expect(says(store, own)).toBe(UNSURE);
 	rows.find(({ id }) => id === own)!.is_public = true;
 	await store.read(own);
-	expect(JSON.parse(local.getItem(PLAYLIST_ACCESS_KEY)!)).toEqual([['road', [false, ['two', true]], second]]);
+	expect(changes()).toEqual([JSON.stringify(['road', false, true, second])]);
 	api = 'new';
 	await store.read(own);
 	expect(says(store, own)).toBe('Public');
@@ -297,7 +303,8 @@ const STORED: Record<string, () => Promise<unknown>> = {
 	},
 	'by the version before': async () => {
 		await unanswered();
-		local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,["change",true]]]]');
+		Object.keys(local).filter((key) => key.startsWith(PLAYLIST_ACCESS_KEY)).forEach((key) => local.removeItem(key));
+		local.setItem(PLAYLIST_ACCESS_KEY, `[["mix",[false,["${crypto.randomUUID()}",true]]]]`);
 	}
 };
 const FULL = Object.keys(STORED).flatMap((how) => [0, 45, 46, 200].flatMap((free) => [true, false].map((finished) => ({ how, free, finished, when: finished ? 'a sign-in' : 'a sign-in whose own page is gone' }))));
@@ -328,7 +335,7 @@ it.each(FULL)('keeps the doubt of the same member after $when with $free charact
 	most = size(local) + free;
 	await signsIn('A', finished);
 	const store = await open();
-	if (how === 'by the version before' && free < 46) {
+	if (how === 'by the version before' && !free) {
 		// That version left no place for a name. Until one fits, nobody can tell this change from one of another account.
 		expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
 		most = Infinity;
@@ -354,8 +361,8 @@ it('removes what a tab of the account before stores late, also while another mem
 	await openNamed();
 	await signsIn('B');
 	const store = await openNamed();
-	local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,["change",true]]]]');
-	window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: 'changed' }));
+	left('mix');
+	tell();
 	await vi.waitFor(() => expect(stored()).not.toMatch(/mix/));
 	expect(says(store, 'theirs')).toBe('Private');
 	await nothingOfA();
@@ -388,7 +395,7 @@ it('keeps the earlier change at whatever write a tab dies while it stores the ne
 	methods.setItem = function (...write: [string, string]) { setItem.apply(this, write); moments.push({ ...this }); };
 	methods.removeItem = function (key: string) { removeItem.call(this, key); moments.push({ ...this }); };
 	await store.update('road', { is_public: true });
-	expect(moments.at(-1)![PLAYLIST_ACCESS_KEY]).toMatch(/mix.*road/);
+	expect(JSON.stringify(moments.at(-1))).toMatch(/mix.*road/);
 	for (const left of moments) {
 		local = Object.assign(storage(), left);
 		expect(says(await open())).toBe(UNSURE);
@@ -499,7 +506,7 @@ async function openNext(ready = true) {
 	if (ready) await loaded;
 	return {
 		store, loaded,
-		hears: () => next.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: local.getItem(PLAYLIST_ACCESS_KEY) })),
+		hears: () => tell(next),
 		back: () => { vi.stubGlobal('window', first.window); vi.stubGlobal('sessionStorage', first.sessionStorage); tab = first.tab; }
 	};
 }
@@ -519,7 +526,7 @@ it.each([true, false].flatMap((heard) => [true, false].map((reads) => ({ heard, 
 		await other.loaded;
 		if (heard) expect(says(other.store, 'made')).toBe(UNSURE);
 		expect([undefined, UNSURE]).toContain(says(other.store, 'made'));
-		expect(local.getItem(PLAYLIST_ACCESS_KEY)).toMatch(/made/);
+		expect(changes().join()).toMatch(/made/);
 		await store.read('road');
 		expect(says(store, 'made')).toBe(UNSURE);
 		expect(says(await open(), 'made')).toBe(UNSURE);
@@ -538,16 +545,64 @@ it.each(['a list', 'one playlist'])('doubts in this tab what another one asked f
 	const reading = what === 'a list' ? other.store.load() : other.store.read('mix');
 	await vi.waitFor(() => expect(asked).toBe(true));
 	vi.stubGlobal('fetch', fetch);
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['mix', [false, ['another tab', true]], signIn.name]]));
+	left('mix', signIn.name);
 	reply.resolve();
 	await reading;
 	expect([says(other.store), says(other.store, 'road')]).toEqual([UNSURE, 'Private']);
 });
 
+/** Two tabs run at the same time, and what one stores reaches the other one's view of the storage a moment later. */
+it.each(['first', 'second'].flatMap((lands) => [true, false].map((answered) => ({ lands, answered, its: answered ? 'gets its answer' : 'gets no answer' }))))(
+	'keeps a change without an answer that a tab stores while another one, whose write lands $lands, $its', async ({ lands, answered }) => {
+		await openNamed();
+		const store = await open(tab), views = [local, Object.assign(storage(), local)], writes: ((to: Storage) => void)[][] = [[], []];
+		views.forEach((view, at) => {
+			const methods = Object.getPrototypeOf(view), { setItem, removeItem } = methods;
+			methods.setItem = function (key: string, value: string) { setItem.call(this, key, value); writes[at]!.push((to) => to.setItem(key, value)); };
+			methods.removeItem = function (key: string) { removeItem.call(this, key); writes[at]!.push((to) => to.removeItem(key)); };
+		});
+		const start = { ...local }, first = window;
+		local = views[1]!;
+		const other = await openNext(), second = window;
+		other.back();
+		local = views[0]!;
+		lost = !answered;
+		const made = store.update('mix', { is_public: true });
+		await vi.waitFor(() => expect(late).toHaveLength(1));
+		if (answered) late[0]!();
+		expect(await made).toBe(answered);
+		[local, lost] = [views[1]!, true];
+		vi.stubGlobal('window', second);
+		await other.store.update('road', { is_public: true });
+		local = Object.assign(storage(), start);
+		for (const write of (lands === 'first' ? writes : writes.toReversed()).flat()) write(local);
+		for (const [at, page] of [first, second].entries()) {
+			vi.stubGlobal('window', Object.assign(page, { localStorage: local }));
+			tell(page);
+			const shown = at ? other.store : store;
+			await vi.waitFor(() => expect([says(shown), says(shown, 'road')]).toEqual([answered ? 'Public' : UNSURE, UNSURE]));
+		}
+		const next = await open();
+		expect([says(next), says(next, 'road')]).toEqual([answered ? 'Public' : UNSURE, UNSURE]);
+	});
+
+it('keeps a change apart from a key with a longer name and from an entry that nobody can read', async () => {
+	const other = `${PLAYLIST_ACCESS_KEY}0`;
+	local.setItem(other, 'not an entry');
+	local.setItem(`${PLAYLIST_ACCESS_KEY}.broken`, '{');
+	await unanswered();
+	expect(says(await open())).toBe(UNSURE);
+	await signsIn('B');
+	const store = await open();
+	expect([says(store, 'theirs'), stored()]).toEqual(['Private', expect.not.stringMatching(/mix/)]);
+	await invalidateLibraryCache();
+	expect([local.getItem(other), Object.keys(local).includes(`${PLAYLIST_ACCESS_KEY}.broken`)]).toEqual(['not an entry', false]);
+});
+
 /** Every entry that a tab stores from now on. */
 function writes() {
 	const { setItem } = Object.getPrototypeOf(local), entries: unknown[][] = [];
-	Object.getPrototypeOf(local).setItem = function (key: string, value: string) { if (key === PLAYLIST_ACCESS_KEY) entries.push(...JSON.parse(value)); setItem.call(this, key, value); };
+	Object.getPrototypeOf(local).setItem = function (key: string, value: string) { if (key.startsWith(PLAYLIST_ACCESS_KEY)) entries.push(JSON.parse(value)); setItem.call(this, key, value); };
 	return entries;
 }
 
@@ -590,8 +645,8 @@ it('does not take a change to a playlist of A for one of B when the cookie of B 
 	const written = writes();
 	await store.update('mix', { is_public: true });
 	vi.stubGlobal('fetch', server);
-	expect(written).toContainEqual(['mix', expect.anything(), expect.anything()]);
-	expect(written).not.toContainEqual(['mix', expect.anything(), signIn.name]);
+	expect(written).toContainEqual(['mix', expect.any(Boolean), expect.any(Boolean), expect.anything()]);
+	expect(written).not.toContainEqual(['mix', expect.any(Boolean), expect.any(Boolean), signIn.name]);
 	await open();
 	expect(stored()).not.toMatch(/mix/);
 });
@@ -613,8 +668,8 @@ it('does not store a change of A for B when another tab learns of B just before 
 	const written = writes();
 	reply.resolve();
 	await change;
-	expect(written).toContainEqual(['mix', expect.anything(), expect.anything()]);
-	expect(written).not.toContainEqual(['mix', expect.anything(), signIn.name]);
+	expect(written).toContainEqual(['mix', expect.any(Boolean), expect.any(Boolean), expect.anything()]);
+	expect(written).not.toContainEqual(['mix', expect.any(Boolean), expect.any(Boolean), signIn.name]);
 	await openElsewhere();
 	expect(stored()).not.toMatch(/mix/);
 });
@@ -625,7 +680,7 @@ it.each(['a new tab', 'the first page after a sign-in'])('hides nothing of the l
 	lost = false;
 	const made = store.update('mix', { is_public: true });
 	await vi.waitFor(() => expect(late).toHaveLength(1));
-	expect(local.getItem(PLAYLIST_ACCESS_KEY)).toMatch(/mix/);
+	expect(changes().join()).toMatch(/mix/);
 	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
 	late[0]!();
 	expect(await made).toBe(true);
@@ -665,7 +720,7 @@ it('takes a change that was stored late, without a name, for nobody\'s, and remo
 	await openNamed();
 	await signsIn('B');
 	await openElsewhere();
-	local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,["change",true]]]]');
+	left('mix');
 	expect((await import('./cache.js')).ownerInDoubt()).toBe(true);
 	await openElsewhere(tab);
 	expect(stored()).not.toMatch(/mix/);
@@ -713,7 +768,7 @@ it('keeps a change to a new playlist that another tab stores while the list that
 	const page = openElsewhere();
 	await vi.waitFor(() => expect(held).toBeUndefined());
 	rows.push({ id: 'made', owner: 'A', is_public: false });
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([...JSON.parse(local.getItem(PLAYLIST_ACCESS_KEY)!), ['made', [false, ['another tab', true]], signIn.name]]));
+	left('made', signIn.name);
 	list.resolve();
 	await page;
 	const store = await open();
@@ -748,8 +803,8 @@ it('still knows of a change that the browser had no room for after another tab s
 	refused = PLAYLIST_ACCESS_KEY;
 	await store.update('mix', { is_public: true });
 	refused = undefined;
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['road', [false, ['another tab', true]], signIn.name]]));
-	window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYLIST_ACCESS_KEY, newValue: 'changed' }));
+	left('road', signIn.name);
+	tell();
 	await store.read('mix');
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
 });

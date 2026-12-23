@@ -198,7 +198,7 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 	});
 
 	it.each([[401, 'forgets'], [403, 'keeps']])('%i %s which playlists are uncertain or were opened, because only a 401 ends the sign-in', async (status, how) => {
-		const kept = { 'nntune.playlist.access.v1': '["login",["mine",[]]]', 'nntune.library.opened.v1.tab': '{"playlist:mine":1}' };
+		const kept = { 'nntune.playlist.access.v1.change': '["mine",false,true,"login"]', 'nntune.library.opened.v1.tab': '{"playlist:mine":1}' };
 		const local = Object.assign(memoryStorage(), kept);
 		for (const [key, value] of Object.entries(kept)) local.setItem(key, value);
 		vi.stubGlobal('window', { localStorage: local, sessionStorage: memoryStorage() });

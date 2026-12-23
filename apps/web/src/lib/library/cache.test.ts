@@ -202,12 +202,12 @@ describe('storage access that itself throws', () => {
 
 	it('invalidateLibraryCache forgets the playlists the last account opened in any tab, or left with an uncertain visibility', () => {
 		const opened = ['this', 'another', 'closed'].map((tab) => `nntune.library.opened.v1.${tab}`);
-		const gone = [...opened, 'nntune.playlist.access.v1'], seed = Object.fromEntries([...gone, 'unrelated'].map((key) => [key, 'private-list']));
+		const gone = [...opened, 'nntune.playlist.access.v1', 'nntune.playlist.access.v1.change'], seed = Object.fromEntries([...gone, 'unrelated'].map((key) => [key, '[]']));
 		const local = Object.assign(memoryStorage(seed), seed);
 		vi.stubGlobal('window', { sessionStorage: memoryStorage({ [LIBRARY_AUTH_CONTEXT_KEY]: 'this' }), localStorage: local });
 		invalidateLibraryCache();
 		expect(gone.filter((key) => local.getItem(key) !== null)).toEqual([]);
-		expect(local.getItem('unrelated')).toBe('private-list');
+		expect(local.getItem('unrelated')).toBe('[]');
 	});
 
 	it('invalidateLibraryCache clears usage-warning flags for the next account', () => {

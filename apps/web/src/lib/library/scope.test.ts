@@ -20,6 +20,7 @@ function storage(entries: Record<string, string> = {}): Storage {
 	}), entries);
 }
 const BINDING = { A: `${'a'.repeat(42)}A`, B: `${'b'.repeat(42)}A` };
+const CHANGE = `${PLAYLIST_ACCESS_KEY}.change`;
 const UNRELATED = { 'unrelated.v1': 'keep', 'nntune.library.opened.v10.x': 'other', 'nntune.library.saved-imported.v1.x': '1' };
 let written: string[], local: Storage, tab: Storage, server: keyof typeof BINDING | number, asked: number;
 /** Moves to another tab of the same browser, or a new one. */
@@ -30,7 +31,7 @@ const use = (session: Storage) => {
 const signInStarts = () => local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
 const context = () => tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)!;
 const queues = (session = tab) => Object.keys(session).filter((key) => key.startsWith(LIBRARY_QUEUE_KEY));
-const accountKeys = () => Object.keys(local).filter((key) => key === PLAYLIST_ACCESS_KEY || [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
+const accountKeys = () => Object.keys(local).filter((key) => [PLAYLIST_ACCESS_KEY, LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
 
 beforeEach(async () => {
 	written = [];
@@ -51,7 +52,7 @@ beforeEach(async () => {
 	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
 	local.setItem(`${LIBRARY_FAVORITES_KEY}.${context()}`, '["heart"]');
 	tab.setItem(`${LIBRARY_QUEUE_KEY}.${context()}`, '{"orderIds":["song"]}');
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['mix', [false, ['change', true]], BINDING.A]]));
+	local.setItem(CHANGE, JSON.stringify(['mix', false, true, BINDING.A]));
 	stashSignedInEmail('a@example.test');
 	written = [];
 	asked = 0;
@@ -81,7 +82,7 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	use(storage());
 	await ensureLibraryScope();
 	recordOpened('playlist', 'theirs', 6);
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['theirs', [false, ['change', true]], BINDING.B]]));
+	local.setItem(CHANGE, JSON.stringify(['theirs', false, true, BINDING.B]));
 	const kept = { ...local };
 	written = [];
 	use(left);
@@ -99,7 +100,7 @@ describe('a tab from a version that did not record whose the data is', () => {
 	const theirs = `${LIBRARY_SAVED_KEY}.their-tab`;
 	beforeEach(() => {
 		local.removeItem(LIBRARY_OWNER_KEY);
-		local.removeItem(PLAYLIST_ACCESS_KEY);
+		local.removeItem(CHANGE);
 		local.setItem(theirs, '["theirs"]');
 	});
 

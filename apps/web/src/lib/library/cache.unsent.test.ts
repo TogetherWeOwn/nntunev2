@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
-import { changedPlaylists, dropUnsent, earlierSignIn, establishVerifiedLibraryScope, hasAccessOfNobody, invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, LIBRARY_SESSION_BINDING_KEY, markUnsent, ownAccess, PLAYLIST_ACCESS_KEY, waitingPlaylists } from './cache.js';
+import { changedPlaylists, dropUnsent, earlierSignIn, establishVerifiedLibraryScope, hasAccessOfNobody, invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, LIBRARY_SESSION_BINDING_KEY, markUnsent, ownAccess, ownerInDoubt, PLAYLIST_ACCESS_KEY, waitingPlaylists } from './cache.js';
 import { createLibraryRefresher } from './refresh.js';
 import { confirmSignIn, ensureLibraryScope } from './scope.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
@@ -32,6 +32,8 @@ async function signIn(to: string, finished = true) {
 }
 const record = () => `${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`;
 const everything = () => JSON.stringify([local, tab]);
+/** A change of visibility without an answer, as a tab of this sign-in stored it. */
+const change = (by: string) => [`${PLAYLIST_ACCESS_KEY}.change`, JSON.stringify(['own', false, true, by])] as const;
 const titles = (signIn: string) => waitingPlaylists(signIn).map(({ title }) => title);
 const home = async () => {
 	const library = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache });
@@ -207,17 +209,18 @@ it.each([['nobody', undefined], ['a sign-in without a name', 'before']].flatMap(
 			local.setItem(PLAYLIST_ACCESS_KEY, '[["own",[false,["change",true]]]]');
 			await signIn(to, finished);
 			await ensureLibraryScope();
-			expect(JSON.parse(local.getItem(PLAYLIST_ACCESS_KEY) ?? '[]')).toEqual(to === AGAIN ? [['own', [false, ['change', true]], AGAIN]] : []);
+			expect([changedPlaylists(), [...ownAccess()], ownerInDoubt()]).toEqual(to === AGAIN ? [['own'], [['own', [false, ['change', true]]]], false] : [[], [], false]);
 		}
 	});
 
 it('keeps the owner of unanswered changes with them, and otherwise not, because the version before removes them for another member only if it finds the owner', async () => {
-	for (const left of [`[["own",[false,["change",true]],"${FIRST}"]]`, '[]']) {
+	for (const left of [true, false]) {
+		const [key, value] = change(FIRST);
 		local.setItem(LIBRARY_OWNER_KEY, `before ${FIRST}`);
-		local.setItem(PLAYLIST_ACCESS_KEY, left);
+		if (left) local.setItem(key, value);
+		else local.removeItem(key);
 		await signIn(OTHER);
-		expect([local.getItem(LIBRARY_OWNER_KEY), ownAccess()]).toEqual(left === '[]' ? [null, []] : [`before ${FIRST}`, [['own', [false, ['change', true]]]]]);
-		expect(local.getItem(PLAYLIST_ACCESS_KEY) === null).toBe(left === '[]');
+		expect([local.getItem(LIBRARY_OWNER_KEY), [...ownAccess()]]).toEqual(left ? [`before ${FIRST}`, [['own', [false, ['change', true]]]]] : [null, []]);
 	}
 });
 
@@ -248,10 +251,11 @@ it('removes what was sent and nothing else', async () => {
 });
 
 /** Tabs run at the same time, and one sees the writes of the other one by one. So one acts after each single write of the other, and the rest of those writes lands before or after its own. */
-it.each([['the same member', AGAIN], ['another member', OTHER]].flatMap(([who, to]) => ['with its name', 'of nobody', 'without a name'].flatMap((change) => ['room in the storage', 'a full storage'].map((space) => ({ who, to, change, space }))))
-)('gives $who the right playlists and doubts wherever two tabs meet at a sign-in, with a change stored $change and $space', async ({ to, change, space }) => {
+it.each([['the same member', AGAIN], ['another member', OTHER]].flatMap(([who, to]) => ['with its name', 'of nobody', 'without a name'].flatMap((left) => ['room in the storage', 'a full storage'].map((space) => ({ who, to, left, space }))))
+)('gives $who the right playlists and doubts wherever two tabs meet at a sign-in, with a change stored $left and $space', async ({ to, left, space }) => {
 	const full = space === 'a full storage';
-	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['own', [false, ['change', true]], ...(change === 'with its name' ? [FIRST] : change === 'of nobody' ? ['?'.repeat(43)] : [])]]));
+	if (left === 'without a name') local.setItem(PLAYLIST_ACCESS_KEY, `[["own",[false,["${crypto.randomUUID()}",true]]]]`);
+	else local.setItem(...change(left === 'with its name' ? FIRST : '?'.repeat(43)));
 	const before = Object.entries(local), session = Object.entries(tab), generation = crypto.randomUUID();
 	type Write = [key: string, value: string | null];
 	const apply = (writes: Iterable<Write>, onto = new Map<string, string>()) => {
@@ -299,10 +303,10 @@ it.each([['the same member', AGAIN], ['another member', OTHER]].flatMap(([who, t
 				const state = apply([...start, ...order]);
 				const end = apply(act(state, [], () => { for (let asked = question(), last: Asked | undefined; !last || (asked.signIn && asked.signIn !== last.signIn); asked = question(to)) settle(last = asked); }), new Map(state));
 				let kept: unknown, doubts: unknown;
-				act(end, [], () => ([kept, doubts] = [waitingPlaylists(AGAIN), ownAccess()]));
+				act(end, [], () => ([kept, doubts] = [waitingPlaylists(AGAIN), [...ownAccess()]]));
 				const right = to === AGAIN
-					? JSON.stringify(kept) === JSON.stringify([{ id: 'p1', title: 'Mix of A', trackIds: ['s1', 's2'], signIn: AGAIN }]) && JSON.stringify(doubts) === '[["own",[false,["change",true]]]]'
-					: !/Mix of A|"change/.test([...end.values()].join());
+					? JSON.stringify(kept) === JSON.stringify([{ id: 'p1', title: 'Mix of A', trackIds: ['s1', 's2'], signIn: AGAIN }]) && /^\[\["own",\[false,\["[\w-]+",true\]\]\]\]$/.test(JSON.stringify(doubts))
+					: !/Mix of A|"own/.test([...end.values()].join());
 				if (!right) wrong.add(`${one}; ${other}, asked after ${asks} and acted after ${seen} of ${writes.length} writes`);
 			}
 		}

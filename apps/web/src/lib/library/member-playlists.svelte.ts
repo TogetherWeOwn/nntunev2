@@ -8,7 +8,7 @@ import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js
 import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import {
-	browserStorage, earlierSignIn, LIBRARY_OWNER_KEY, ownAccess, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY, storageSignIn, storeOwnAccess, type PlaylistAccess
+	browserStorage, earlierSignIn, isAccessKey, LIBRARY_OWNER_KEY, ownAccess, ownerInDoubt, ownsStorage, storageSignIn, storeOwnAccess, type PlaylistAccess, type SentAccess
 } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
@@ -25,8 +25,6 @@ type Check = {
 	saved: (found: PlaylistDetail | null) => boolean; unsure: string;
 	sending?: (api: PlaylistClient) => Promise<void>; answered?: (saved: boolean) => void;
 };
-/** A change of visibility without an answer: a name of its own, so that another one's answer does not end it, and what it asked for. */
-type Sent = readonly [name: string, is_public: boolean];
 
 /** What the list and a read of one playlist both say. `folder_id` is left out, because either can still name a folder that is being deleted. */
 const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'] as const;
@@ -93,8 +91,8 @@ function createMemberPlaylists() {
 	});
 
 	// Another tab stores a change of visibility before it is sent and once it is answered. It is an edit like any other: a read under way can predate it.
-	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key, newValue }) => {
-		if (key !== PLAYLIST_ACCESS_KEY || !newValue) return;
+	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key }) => {
+		if (!isAccessKey(key)) return;
 		edits = Promise.resolve(edits);
 		if (status === 'ready' && recall()) void refresh();
 	});
@@ -119,10 +117,10 @@ function createMemberPlaylists() {
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
 
-	/** Takes up what this account left without an answer before a reload, or in another tab. False if nothing of this account is stored. */
+	/** Takes up what this account left without an answer before a reload, or in another tab. False if what is stored is not this account's. */
 	function recall(): boolean {
 		try {
-			if (!browserStorage('local')?.getItem(PLAYLIST_ACCESS_KEY) || !ownsStorage(login)) return false;
+			if (!ownsStorage(login)) return false;
 			const next = new Map([...ownAccess(), ...[...access].filter(([id]) => unstored.has(id))]);
 			if (JSON.stringify([...next]) === JSON.stringify([...access])) return true;
 			// Another tab got its answer, and only a read tells what it was.
@@ -135,7 +133,7 @@ function createMemberPlaylists() {
 	}
 
 	/** `signIn` is whose a new change is, if the server just said so. */
-	function note(id: string, said: boolean, sent: readonly Sent[], signIn?: string) {
+	function note(id: string, said: boolean, sent: readonly SentAccess[], signIn?: string) {
 		// What this tab waits for was stored. If that is gone with its owner, the sign-in has ended, and a late answer must not store it again.
 		const ended = !recall() && access.size > unstored.size && !ownsStorage(login);
 		const next = new Map(access);
@@ -144,17 +142,18 @@ function createMemberPlaylists() {
 		access = next;
 		if (ended) return;
 		const storage = browserStorage('local');
-		let stored = false;
 		try {
 			if (!storage?.getItem(LIBRARY_OWNER_KEY)) storage?.setItem(LIBRARY_OWNER_KEY, login!);
-			stored = storeOwnAccess(access, id, signIn);
-		} catch {}
-		unstored = new Set(stored ? [] : [...unstored, id].filter((one) => access.has(one)));
+		} catch {
+			unstored = new Set([...unstored, id].filter((one) => access.has(one)));
+			return;
+		}
+		unstored = new Set([...unstored, id].filter((one) => !storeOwnAccess(one, access.get(one) ?? [said], one === id ? signIn : undefined)));
 	}
 
 	/** Compares a playlist the server returned with its last word. If one unanswered edit asked for that, it has landed. If several did, any of them can still land. */
 	function heard(playlist: PlaylistSummary): boolean {
-		const { id, is_public } = playlist, [said, ...before] = access.get(id) ?? [is_public], asked = (one: Sent) => one[1] === is_public;
+		const { id, is_public } = playlist, [said, ...before] = access.get(id) ?? [is_public], asked = (one: SentAccess) => one[1] === is_public;
 		if (said === is_public) return false;
 		recall();
 		const [, ...sent] = access.get(id) ?? [said];
