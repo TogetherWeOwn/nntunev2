@@ -350,6 +350,39 @@ it.each<[string, (path: string) => Response, string | undefined, number]>([
 	expect((await toasts()).map(({ message }) => message)).toEqual(made ? [] : ['We couldn’t make that playlist.']);
 });
 
+it.each<[string, () => Response]>([['is gone', notThere], ['cannot be read', () => { throw new TypeError('Failed to fetch'); }]])('keeps a newer save when the read of an earlier lost one arrives late, and the playlist it read %s', async (_, later) => {
+	const { evening, store, save } = await openedOnly();
+	const answer = Response.json({ ...row('a', 'Evening', { daylist: evening }), track_mbids: [MBID(1)] });
+	let arrive = () => {}, posts = 0, reads = 0;
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'POST' && posts++) return Response.json(row('c', 'Evening', { daylist: evening }), { status: 201 });
+		if (!url.endsWith('/a')) throw new TypeError('Failed to fetch');
+		return reads++ ? later() : new Promise((resolve) => (arrive = () => resolve(answer)));
+	});
+	const first = save();
+	await vi.waitFor(() => expect(reads).toBe(1));
+	expect((await save())?.id).toBe('c');
+	arrive();
+	expect((await first)?.id).toBe('c');
+	expect(reads).toBe(later === notThere ? 3 : 2);
+	expect(store.playlists.map(({ id }) => id)).toEqual(['c', 'b']);
+	expect(store.isListed('c')).toBe(true);
+	expect(await toasts()).toEqual([]);
+});
+
+it('keeps a newer save when the answer to an earlier one arrives after it', async () => {
+	const daylist = '2026-12-22-evening', store = await loaded([row('b', 'Road')]);
+	let arrive = () => {}, posts = 0;
+	fetchMock.mockImplementation(async () => posts++ ? Response.json(row('c', 'Evening', { daylist }), { status: 201 })
+		: new Promise((resolve) => (arrive = () => resolve(Response.json(row('a', 'Evening', { daylist }), { status: 201 })))));
+	const save = () => store.create({ name: 'Evening', tracks: [MBID(1)], daylist }), first = save();
+	await vi.waitFor(() => expect(posts).toBe(1));
+	expect((await save())?.id).toBe('c');
+	arrive();
+	expect((await first)?.id).toBe('c');
+	expect(store.playlists.map(({ id }) => id)).toEqual(['c', 'b']);
+});
+
 it('leaves what an account is told about its Daylist when a playlist that the account before opened from the same part of the day arrives', async () => {
 	const evening = '2026-12-22-evening', lost = async () => { throw new TypeError('Failed to fetch'); };
 	const store = await loaded([row('b', 'Road')]);

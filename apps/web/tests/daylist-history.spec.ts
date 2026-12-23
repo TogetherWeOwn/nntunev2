@@ -79,3 +79,47 @@ for (const checked of [true, false]) test(`a playlist deleted elsewhere while it
 	expect(await says(page)).toEqual(['Saved View playlist']);
 	expect([...api.playlists.values()].map(({ track_mbids }) => track_mbids)).toEqual([daylist.tracks.map(({ mbid }) => mbid)]);
 });
+
+for (const checked of [true, false]) test(`a newer save stays when the read of an earlier failed one arrives late and the old playlist ${checked ? 'can' : 'cannot'} be read again`, async ({ page }) => {
+	const { api, network } = await failedSave(page);
+	let single: 'works' | 'is held' | 'is cut' = 'works', arrive = () => {};
+	const asked: string[] = [];
+	await page.route((url) => url.pathname === '/v1/me/playlists/p1', async (route) => {
+		asked.push(single);
+		if (single === 'is cut') return route.abort();
+		if (single === 'works') return route.fallback();
+		const json = api.detail(api.playlists.get('p1')!);
+		await new Promise<void>((done) => (arrive = done));
+		await route.fulfill({ json });
+	});
+	await page.goForward();
+	await expect(page.getByRole('heading', { level: 1, name: /^Wednesday morning, / })).toBeVisible();
+	single = 'is cut';
+	await page.goBack();
+	await expect.poll(() => asked).toEqual(['works', 'is cut']);
+
+	single = 'is held';
+	await saveButton(page).click();
+	await expect.poll(() => asked).toHaveLength(3);
+	api.playlists.delete('p1');
+	network.post = true;
+	await saveButton(page).click();
+	await expect(view(page)).toHaveAttribute('href', '/playlist/p2');
+
+	const states = await page.evaluateHandle(() => {
+		const all: string[] = [], look = () => {
+			const shown = [...document.querySelectorAll<HTMLElement>('main .saved, [data-testid="toast"], main button[aria-label^="Save"]')].filter((node) => node.checkVisibility());
+			const state = shown.map((node) => node.getAttribute('aria-label') ?? `${node.innerText.replace(/\s+/g, ' ').trim()} ${node.querySelector('a')?.getAttribute('href')}`).join(', ');
+			if (all.at(-1) !== state) all.push(state);
+		};
+		look();
+		new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+		return all;
+	});
+	single = checked ? 'works' : 'is cut';
+	arrive();
+	await expect.poll(() => asked).toEqual(['works', 'is cut', 'is held', single]);
+	await page.waitForTimeout(1000);
+	expect(await states.jsonValue()).toEqual(['Saved as a playlist, Saved View playlist /playlist/p2']);
+	expect([...api.playlists.values()].map(({ id, track_mbids }) => [id, track_mbids])).toEqual([['p2', daylist.tracks.map(({ mbid }) => mbid)]]);
+});
