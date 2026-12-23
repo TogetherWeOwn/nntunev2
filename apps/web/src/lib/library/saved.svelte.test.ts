@@ -262,7 +262,7 @@ describe('saved items', () => {
 	});
 });
 
-function accountServer(rows: Record<string, unknown>[], refuse?: { status: number; code: string }) {
+function accountServer(rows: Record<string, unknown>[], refuse?: { status: number; code: string }, session_binding?: string) {
 	const calls: { method: string; path: string; body: unknown }[] = [];
 	let up = true;
 	vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
@@ -273,13 +273,13 @@ function accountServer(rows: Record<string, unknown>[], refuse?: { status: numbe
 		if (!up) return json({ code: 'service_unavailable', message: 'down', retryable: true }, 503);
 		if (init.method === 'POST') {
 			for (const item of body.items) if (!rows.some((row) => row.id === item.id)) rows.push({ pinned_at: null, ...item });
-			return json({ items: rows });
+			return json({ items: rows, session_binding });
 		}
 		if (init.method === 'PUT' || init.method === 'DELETE') {
 			if (refuse) return json({ code: refuse.code, message: 'refused', retryable: false }, refuse.status);
 			return json(init.method === 'DELETE' ? {} : { kind: path.split('/')[4], id: path.split('/')[5], title: 'Saved', subtitle: '', art_path: null, saved_at: 5, pinned_at: null });
 		}
-		return json({ items: rows });
+		return json({ items: rows, session_binding });
 	});
 	return { calls, down: () => (up = false), up: () => (up = true) };
 }
@@ -308,12 +308,16 @@ describe('saved items on the account', () => {
 	});
 
 	it('treats playlists as legacy: never sent up, kept out of the list, and deleted from the account once dropped', async () => {
+		const mine = `${'a'.repeat(42)}A`;
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'legacy');
+		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['legacy', mine]));
+		local.setItem(LIBRARY_OWNER_KEY, `g1 ${mine}`);
+		local.setItem(AUTH_GENERATION_KEY, 'g1');
 		local.setItem(`${LIBRARY_SAVED_KEY}.legacy`, JSON.stringify([
 			{ kind: 'playlist', id: uuid(7), title: 'Device mix', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: ['t1'] },
 			{ ...album(uuid(2)), savedAt: 2 }
 		]));
-		const server = accountServer([{ kind: 'playlist', id: uuid(8), title: 'Synced mix', subtitle: 'Playlist', art_path: null, saved_at: 4, pinned_at: null, track_ids: ['t2'] }, wire(3, 'Elsewhere', 11)]);
+		const server = accountServer([{ kind: 'playlist', id: uuid(8), title: 'Synced mix', subtitle: 'Playlist', art_path: null, saved_at: 4, pinned_at: null, track_ids: ['t2'] }, wire(3, 'Elsewhere', 11)], undefined, mine);
 		saved.reload();
 		await vi.waitFor(() => expect(saved.legacyPlaylists.map((entry) => entry.id).sort()).toEqual([uuid(7), uuid(8)].sort()));
 		await saved.settled();

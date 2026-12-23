@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
 import {
 	clearLibraryQueue, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_QUEUE_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
 	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt, PLAYLIST_ACCESS_KEY
@@ -39,7 +39,11 @@ beforeEach(async () => {
 	use(storage());
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, options: LockOptions | LockGrantedCallback<unknown>, work = options as LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
-	vi.stubGlobal('fetch', async () => { asked++; return typeof server === 'number' ? Response.json({}, { status: server }) : Response.json({ session_binding: BINDING[server] }); });
+	vi.stubGlobal('fetch', async (_: string, { headers }: RequestInit) => {
+		asked++;
+		const earlier = new Headers(headers).get(SESSION_BINDING_HEADER);
+		return typeof server === 'number' ? Response.json({}, { status: server }) : Response.json({ session_binding: BINDING[server], ...(earlier && { same_member: earlier === BINDING[server] }) });
+	});
 	server = 'A';
 	await ensureLibraryScope();
 	recordOpened('playlist', 'mix', 5);

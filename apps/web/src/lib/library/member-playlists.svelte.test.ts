@@ -7,7 +7,7 @@ const went = vi.hoisted(() => [] as string[]);
 vi.mock('$app/navigation', () => ({ goto: async (to: string) => void went.push(to) }));
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][], settled: Promise.resolve() }));
 vi.mock('./saved.svelte.js', () => ({
-	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
+	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, get signIn() { return JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? 'null')?.[1]; }, mark() {}, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
 /** What `ensureLibraryScope` finds out about the stored data once the auth generation has moved. */
 const owner = vi.hoisted(() => ({ settle: () => {}, signIn: (): string | undefined => undefined }));
@@ -176,7 +176,7 @@ it('moves device-local playlists to the account once the list has loaded, and dr
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
 	await memberPlaylists.load();
 	await vi.waitFor(() => expect(calls()).toHaveLength(2));
-	expect(bodyOf(1)).toEqual({ playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1)] }] });
+	expect(bodyOf(1)).toEqual({ session_binding: expect.any(String), playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1)] }] });
 	await new Promise((resolve) => setTimeout(resolve));
 	expect(legacy.dropped).toEqual([]);
 });
@@ -480,7 +480,7 @@ it('keeps one account’s device-local playlists out of the next account', async
 	await store.load();
 	settle();
 	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-2']]));
-	expect(bodyOf(2)).toEqual({ playlists: [{ local_id: 'local-2', name: 'Theirs', track_mbids: [MBID(2)] }] });
+	expect(bodyOf(2)).toEqual({ session_binding: 'next sign-in', playlists: [{ local_id: 'local-2', name: 'Theirs', track_mbids: [MBID(2)] }] });
 	expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
 });
 

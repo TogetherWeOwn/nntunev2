@@ -25,13 +25,23 @@ let local: Storage, rows: Row[], signIn: { of: Member; name: string }, signIns: 
 let api: 'new' | 'today' | 'once' | 'down', lost: boolean, late: (() => void)[];
 /** Old playlists that the server was sent, by whom, and whether it takes them. */
 let sent: { by: Member; local_id: string; name: string; track_mbids: string[] }[], takes: boolean;
+/** The imported playlists of each member. The server keeps one of each `local_id`. */
+let kept: { of: Member; local_id: string; track_mbids: string[] }[];
+/** The saved library that each member has on the server, and what the next answer about it, or to an import, says. */
+let library: { of: Member; row: object }[], answers: string[];
+/** Runs when a request reaches the server, before that looks at the cookie, and again before the answer leaves. */
+let arrives: ((request: string) => (() => void) | void) | undefined;
 /** Lets the server send the list of playlists that it made before this ran out. */
 let held: Promise<void> | undefined;
 
 const view = ({ id, is_public }: Row) => ({ id, name: id, description: '', is_public, folder_id: null, track_count: 0, cover_url: null, updated_at: 1 });
 /** Every change reaches the server only when `late` runs. Its reply is lost at once, or still to come. */
 async function server(url: string, { method = 'GET', headers, body }: RequestInit): Promise<Response> {
-	const path = url.replace('https://api.example.test', ''), { of, name } = signIn, id = path.match(/^\/v1\/me\/playlists\/(\w+)$/)?.[1];
+	const path = url.replace('https://api.example.test', ''), leaves = arrives?.(`${method} ${path}`);
+	try { return await answer(path, method, headers, body); } finally { leaves?.(); }
+}
+async function answer(path: string, method: string, headers: HeadersInit | undefined, body: BodyInit | null | undefined): Promise<Response> {
+	const { of, name } = signIn, id = path.match(/^\/v1\/me\/playlists\/(\w+)$/)?.[1];
 	if (path === '/v1/me/likes/session') {
 		const earlier = new Headers(headers).get(SESSION_BINDING_HEADER);
 		if (api === 'down') return Response.json({}, { status: 503 });
@@ -40,9 +50,15 @@ async function server(url: string, { method = 'GET', headers, body }: RequestIni
 		return Response.json({ session_binding: name, ...same });
 	}
 	if (path === '/v1/me/playlists/import') {
-		sent.push(...JSON.parse(body as string).playlists.map((playlist: object) => ({ by: of, ...playlist })));
-		return Response.json({}, { status: takes ? 200 : 503 });
+		const { session_binding, playlists } = JSON.parse(body as string);
+		const status = api === 'today' && session_binding !== undefined ? 422 : session_binding !== undefined && session_binding !== name ? 412 : takes ? 200 : 503;
+		answers.push(`${of} ${status}`);
+		if (status === 422 || status === 412) return Response.json({}, { status });
+		sent.push(...playlists.map((playlist: object) => ({ by: of, ...playlist })));
+		if (takes) for (const { local_id, track_mbids } of playlists) if (!kept.some((row) => row.of === of && row.local_id === local_id)) kept.push({ of, local_id, track_mbids });
+		return Response.json({}, { status });
 	}
+	if (path === '/v1/me/library') return Response.json({ items: library.filter((entry) => entry.of === of).map(({ row }) => row), ...(api !== 'today' && { session_binding: name }) });
 	const row = rows.find((row) => row.id === id && row.owner === of);
 	if (method === 'PATCH') return new Promise((resolve, reject) => {
 		late.push(() => resolve(Response.json(view(Object.assign(row!, JSON.parse(body as string))))));
@@ -110,6 +126,7 @@ beforeEach(() => {
 	rows = [{ id: 'mix', owner: 'A', is_public: false }, { id: 'road', owner: 'A', is_public: false }, { id: 'theirs', owner: 'B', is_public: false }];
 	[signIns, api, lost, late] = [new Map(), 'new', true, []];
 	[sent, takes, held] = [[], true, undefined];
+	[kept, library, answers, arrives] = [[], [], [], undefined];
 	signIn = named('A');
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, options: LockOptions | LockGrantedCallback<unknown>, work = options as LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
@@ -237,13 +254,15 @@ it.each([['a sign-out', undefined], ['a 401', 401]])('leaves nothing after %s, a
 	}
 });
 
-it('removes it when the API does not say whose the earlier sign-in was', async () => {
+it.each(['A', 'B'] as const)('goes by the list of playlists when the API does not say whose the earlier sign-in was and %s signs in', async (who) => {
 	await unanswered();
 	api = 'today';
-	await signsIn('A');
+	await signsIn(who);
 	const store = await open();
-	expect(stored()).not.toMatch(/mix/);
-	expect(says(store)).toBe('Private');
+	await (await import('./scope.js')).ensureLibraryScope();
+	expect(says(store)).toBe(who === 'A' ? UNSURE : undefined);
+	if (who === 'B') expect(stored()).not.toMatch(/mix/);
+	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
 });
 
 /** How A's change came to be stored without the name of the sign-in, or with it. */
@@ -373,22 +392,24 @@ async function offered() {
 	await new Promise((resolve) => setTimeout(resolve));
 	return saved.legacyPlaylists.map(({ id, title, trackIds }) => ({ id, title, trackIds }));
 }
-/** A has an old playlist that the server did not take. */
-async function unsent() {
+/** A has an old playlist that the server did not take. If the upload is lost, this browser does not know that. */
+async function unsent(loses = false) {
 	await openNamed();
 	const context = tab.getItem(LIBRARY_AUTH_CONTEXT_KEY);
 	local.setItem(`${LIBRARY_SAVED_KEY}.${context}`, JSON.stringify([{ kind: 'album', id: 'x', title: 'Album of A', subtitle: '', artPath: null, savedAt: 1 }, OLD]));
 	takes = false;
+	const uploads: string[] = [];
+	if (loses) arrives = (request) => { if (request.endsWith('/import')) throw new TypeError(`Failed to fetch ${uploads.push(request)}`); };
 	await open(tab);
-	await vi.waitFor(() => expect(sent).toEqual([{ by: 'A', ...SENT }]));
+	await vi.waitFor(() => expect([sent, uploads.length]).toEqual([loses ? [] : [{ by: 'A', ...SENT }], +loses]));
 	sent = [];
 }
 const UNSENT = [0, 1, 100, 300, 5000].flatMap((free) => ['the open tab', 'a new tab'].flatMap((where) => [true, false].map((finished) => ({
 	free, where, finished, when: finished ? 'a sign-in' : 'a sign-in whose own page is gone'
 }))));
 
-it.each(UNSENT)('keeps an old playlist that was not sent for the same member in $where after $when with $free characters free, and sends it once', async ({ free, where, finished }) => {
-	await unsent();
+it.each(UNSENT.flatMap((way) => [false, true].map((loses) => ({ ...way, loses, it: loses ? 'was lost on its way' : 'was not taken' }))))('keeps an old playlist that $it for the same member in $where after $when with $free characters free, and sends it once', async ({ free, where, finished, loses }) => {
+	await unsent(loses);
 	most = size(local) + free;
 	await signsIn('A', finished);
 	await open(where === 'a new tab' ? undefined : tab);
@@ -397,7 +418,7 @@ it.each(UNSENT)('keeps an old playlist that was not sent for the same member in 
 	await open();
 	expect(await offered()).toEqual(kept);
 	expect(stored()).not.toMatch(/Album of A/);
-	[sent, takes] = [[], true];
+	[sent, takes, arrives] = [[], true, undefined];
 	await open();
 	await vi.waitFor(() => expect(stored()).not.toMatch(/Old of A/));
 	expect(sent).toEqual([{ by: 'A', ...SENT }]);
@@ -735,4 +756,201 @@ it('stores nothing of a late answer after a 401 has ended the sign-in', async ()
 	late[1]!();
 	await made;
 	expect(stored()).not.toMatch(/mix|road/);
+});
+
+/** A leaves `count` old playlists in this tab, each so long that it needs an upload of its own, and the server would take them. */
+const LONG = Array.from({ length: 3000 }, (_, at) => track('a').replace(/^.{8}/, at.toString(16).padStart(8, '0')));
+async function leaves(count: number) {
+	await openNamed();
+	const lists = Array.from({ length: count }, (_, at) => ({ ...OLD, id: `old-${at}`, title: `Old ${at} of A`, trackIds: count > 1 ? LONG : OLD.trackIds }));
+	local.setItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`, JSON.stringify(lists));
+	return lists.map(({ id }) => ({ of: 'A', local_id: id, track_mbids: count > 1 ? LONG : SENT.track_mbids }));
+}
+/** The cookie changes when upload `at` is on its way, and with `back` it is the one from before again when the answer leaves. */
+function cookieAt(at: number, of: Member, back = false) {
+	let uploads = 0;
+	arrives = (request) => {
+		if (!request.endsWith('/import') || ++uploads !== at) return;
+		const before = signIn;
+		signIn = named(of);
+		return () => { if (back) signIn = before; };
+	};
+}
+
+it.each([[1, 1], [3, 1], [3, 2], [3, 3]].flatMap(([count, at]) => ['a sign-in', 'a sign-in whose own page is gone', 'a sign-out and a sign-in'].map((after) => ({ count: count!, at: at!, after }))))(
+	'keeps $count old playlists of A from B when the cookie of B arrives with upload $at, and imports each once when A is back after $after', async ({ count, at, after }) => {
+		const all = await leaves(count);
+		cookieAt(at, 'B');
+		await open(tab);
+		await vi.waitFor(() => expect(answers.at(-1)).toBe('B 412'));
+		expect(kept).toEqual(all.slice(0, at - 1));
+		for (const session of [tab, undefined, undefined]) {
+			const store = await open(session);
+			expect(await offered()).toEqual([]);
+			expect(store.playlists.map(({ id }) => id)).toEqual(['theirs']);
+		}
+		expect(answers).toHaveLength(at);
+		if (after === 'a sign-out and a sign-in') await invalidateLibraryCache();
+		await signsIn('A', after !== 'a sign-in whose own page is gone');
+		await open();
+		await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+		expect(kept).toEqual(all);
+		expect(sent.filter(({ by }) => by === 'B')).toEqual([]);
+		await open();
+		expect(await offered()).toEqual([]);
+		expect(sent).toHaveLength(count);
+	});
+
+it.each([[1, 1], [3, 2]])('imports each of %i old playlists once when the cookie of B is there only for upload %i', async (count, at) => {
+	const all = await leaves(count);
+	cookieAt(at, 'B', true);
+	await open(tab);
+	await vi.waitFor(() => expect(answers.at(-1)).toBe('B 412'));
+	await offered();
+	expect(kept).toEqual(all.slice(0, at - 1));
+	await open(tab);
+	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	expect(kept).toEqual(all);
+	expect(sent).toHaveLength(count);
+});
+
+it.each(['another page signs B in', 'this tab is closed', 'the cookie of B comes with it and the answer is lost'])('keeps the old playlists of A for A alone when %s while one is on its way and B is next', async (what) => {
+	const all = await leaves(3);
+	let uploads = 0;
+	vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => {
+		if (!ask[0].endsWith('/import') || ++uploads !== 2) return server(...ask);
+		if (what.startsWith('the cookie')) onlyCookie();
+		else await signsIn('B', false);
+		const reply = await server(...ask);
+		if (what === 'this tab is closed') return new Promise<Response>(() => {});
+		if (what.startsWith('the cookie')) throw new TypeError('Failed to fetch');
+		return reply;
+	});
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toHaveLength(2));
+	await offered();
+	vi.stubGlobal('fetch', server);
+	for (let visit = 0; visit < 2; visit++) {
+		const store = await open();
+		expect([store.playlists.map(({ id }) => id), await offered()]).toEqual([['theirs'], []]);
+	}
+	expect(kept.map(({ of }) => of)).not.toContain('B');
+	await signsIn('A');
+	await open();
+	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	expect(kept).toEqual(all);
+});
+
+it('imports an old playlist once when A signs in again while it is on its way', async () => {
+	const all = await leaves(1);
+	cookieAt(1, 'A');
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toEqual(['A 412']));
+	await open();
+	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	expect(kept).toEqual(all);
+});
+
+it.each(['refuses it because the cookie of B is there', 'does not get it', 'does not take it'])('leaves an old playlist where the version before finds it too when the server %s', async (what) => {
+	await leaves(1);
+	const before = JSON.parse(local.getItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`)!)[0];
+	if (what.startsWith('refuses')) cookieAt(1, 'B', true);
+	else if (what === 'does not take it') takes = false;
+	else arrives = (request) => { if (request.endsWith('/import')) throw new TypeError(`Failed to fetch ${answers.push('lost')}`); };
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toHaveLength(1));
+	await offered();
+	// What it reads of a playlist, and it reads only those of this kind.
+	const { kind, id, title, trackIds } = before;
+	expect(JSON.parse(local.getItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`)!)).toEqual([expect.objectContaining({ kind, id, title, trackIds })]);
+});
+
+it.each(['is refused because of the cookie of B', 'is lost'])('keeps an old playlist that %s through a sign-in of B only if someone else can have been signed in, and none that was not on its way', async (what) => {
+	await leaves(1);
+	local.setItem(`${LIBRARY_SAVED_KEY}.closed`, JSON.stringify([{ ...OLD, title: 'Closed of A', signIn: signIn.name }]));
+	if (what !== 'is lost') cookieAt(1, 'B', true);
+	else arrives = (request) => { if (request.endsWith('/import')) throw new TypeError(`Failed to fetch ${answers.push('lost')}`); };
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toHaveLength(1));
+	await offered();
+	await signsIn('B');
+	await open();
+	await offered();
+	if (what === 'is lost') expect(stored()).not.toMatch(/of A/);
+	else expect([stored(), stored()]).toEqual([expect.stringMatching(/Old 0 of A/), expect.not.stringMatching(/Closed of A/)]);
+});
+
+it('leaves nothing of a refused playlist when its own member signs out', async () => {
+	await leaves(1);
+	cookieAt(1, 'B', true);
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toEqual(['B 412']));
+	await openNamed();
+	takes = false;
+	await invalidateLibraryCache();
+	expect(stored()).not.toMatch(/of A/);
+});
+
+it.each(['A', 'B'] as const)('keeps an old playlist out of sight while the API is one from before, and lets the next one decide when %s signs in', async (who) => {
+	const all = await leaves(1);
+	api = 'today';
+	await open(tab);
+	await vi.waitFor(() => expect(answers).toEqual(['A 422']));
+	await signsIn(who);
+	for (let visit = 0; visit < 2; visit++) {
+		await open();
+		expect(await offered()).toEqual([]);
+	}
+	expect(stored()).toMatch(/Old 0 of A/);
+	api = 'new';
+	await open();
+	await vi.waitFor(() => expect(stored()).not.toMatch(/of A/));
+	expect(kept).toEqual(who === 'A' ? all : []);
+});
+
+const onServer = (of: Member) => ({ of, row: { kind: 'playlist', id: track(of.toLowerCase()), title: `Server copy of ${of}`, subtitle: 'Playlist', art_path: null, saved_at: 1, pinned_at: null, track_ids: OLD.trackIds } });
+const markers = () => Object.keys(tab).filter((key) => key.includes('imported'));
+
+it.each(['the cookie of A is back before the answer', 'the cookie of B stays', 'nobody is named after it'])(
+	'takes no old playlist from the saved library of B in a tab of A when %s', async (then) => {
+		library = [onServer('B')];
+		await openNamed();
+		await offered();
+		tab.removeItem(markers()[0]!);
+		const own = signIn;
+		let reads = 0;
+		arrives = (request) => {
+			if (request !== 'GET /v1/me/library' || reads++) return;
+			signIn = named('B');
+			return () => {
+				if (then === 'the cookie of A is back before the answer') signIn = own;
+				if (then === 'nobody is named after it') api = 'down';
+			};
+		};
+		await open(tab);
+		await offered();
+		expect(reads).toBeGreaterThan(0);
+		if (then === 'the cookie of B stays') expect(sent.filter(({ by }) => by === 'A')).toEqual([]);
+		else expect([stored(), markers()]).toEqual([expect.not.stringMatching(/of B/), []]);
+		arrives = undefined;
+		api = 'new';
+		if (then !== 'the cookie of A is back before the answer') await signsIn('A');
+		for (const session of [tab, undefined]) {
+			await open(session);
+			await offered();
+		}
+		expect(sent.filter(({ by }) => by === 'A')).toEqual([]);
+		expect(stored()).not.toMatch(/of B/);
+	});
+
+it('imports the old playlist that the saved library of A has, once the API says that it is of A', async () => {
+	library = [onServer('A')];
+	api = 'today';
+	await openNamed();
+	expect(await offered()).toEqual([]);
+	expect([sent, stored()]).toEqual([[], expect.not.stringContaining('Server copy')]);
+	api = 'new';
+	await openNamed();
+	await open(tab);
+	await vi.waitFor(() => expect(kept).toEqual([{ of: 'A', local_id: track('a'), track_mbids: SENT.track_mbids }]));
 });

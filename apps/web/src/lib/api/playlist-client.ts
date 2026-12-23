@@ -130,7 +130,8 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLIST_FOLDERS}/${encodeURIComponent(id)}`, 'DELETE');
 	}
 
-	async importPlaylists(playlists: readonly LocalPlaylist[]): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { playlists });
+	/** `signIn` is the session binding that the playlists belong to. The server refuses them with 412 if the request goes out with the cookie of another sign-in. */
+	async importPlaylists(playlists: readonly LocalPlaylist[], signIn: string): Promise<void> {
+		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { session_binding: signIn, playlists });
 	}
 }

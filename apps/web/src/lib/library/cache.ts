@@ -95,7 +95,8 @@ export function verifiedFavoritesKey(session: SnapshotStorage | null, binding: s
 function claimStorage(session: SnapshotStorage, binding: string, earlier?: EarlierSignIn, held?: HeldPlaylists): void {
 	const local = browserStorage('local'), [generation, owner] = storageOwner(), now = local?.getItem(AUTH_GENERATION_KEY), [context, tab] = provenance(session) ?? [];
 	if (!local || !now) return;
-	if (earlier && earlier.signIn !== binding) sortUnsent((playlist) => playlist.signIn !== earlier.signIn ? undefined : earlier.sameMember ? { ...playlist, signIn: binding } : null);
+	if (earlier && earlier.signIn !== binding) sortUnsent((playlist) => playlist.signIn !== earlier.signIn || earlier.sameMember === undefined ? undefined
+		: earlier.sameMember ? { ...playlist, signIn: binding, sent: false } : playlist.sent ? undefined : null);
 	settleAccess(binding, earlier, held);
 	const replaced = !!generation && owner !== binding && (!!owner || generation !== now), foreign = !!tab && tab !== binding;
 	if (replaced) void invalidateLibraryCache('sign-in');
@@ -108,13 +109,16 @@ function claimStorage(session: SnapshotStorage, binding: string, earlier?: Earli
 	local.setItem(LIBRARY_OWNER_KEY, `${now} ${binding}`);
 }
 
-/** A sign-in from before, and whether the server said that it was this member's. */
-export type EarlierSignIn = { signIn: string; sameMember: boolean };
+/** A sign-in from before, and whether the server said that it was this member's. An API from before does not say. */
+export type EarlierSignIn = { signIn: string; sameMember?: boolean };
 
 /** Per playlist that was looked for: whether the one who is signed in has it. */
 export type HeldPlaylists = ReadonlyMap<string, boolean>;
 
-/** The unsent playlists and the unanswered changes of `earlier` come along or are removed. Those of a sign-in that nobody asked about keep waiting. */
+/**
+ * The unsent playlists and the unanswered changes of `earlier` come along or are removed. Those of a sign-in that nobody asked about keep waiting, and so do
+ * playlists that were on their way, or if the server does not say whose `earlier` was.
+ */
 export function establishVerifiedLibraryScope(session: SnapshotStorage | null, binding: string, earlier?: EarlierSignIn, held?: HeldPlaylists): string | undefined {
 	try {
 		if (session) claimStorage(session, binding, earlier, held);
@@ -347,13 +351,13 @@ const TAB_KEYS = [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KE
 function clearAccountKeys(storage: SnapshotStorage | null, keepUnsent: boolean, keepAccess: boolean): void {
 	if (!storage) return;
 	try {
+		for (const key of Object.keys(storage)) {
+			if (TAB_KEYS.some((base) => key.startsWith(`${base}.`))) clearRecord(key, keepUnsent);
+		}
 		// They stay together: the owner can be all that says whose the changes are, and the version before removes them for another member only if it finds it.
 		if (!keepAccess || !accessEntries().length) {
 			storage.removeItem(PLAYLIST_ACCESS_KEY);
 			storage.removeItem(LIBRARY_OWNER_KEY);
-		}
-		for (const key of Object.keys(storage)) {
-			if (TAB_KEYS.some((base) => key.startsWith(`${base}.`))) clearRecord(key, keepUnsent);
 		}
 	} catch {}
 }
@@ -364,25 +368,32 @@ export interface LegacyPlaylist {
 	title: string;
 	trackIds: string[];
 	signIn?: string;
+	/** It is on its way to the server, which has not answered or refused it because someone else was signed in. So nobody knows yet that its member has it. */
+	sent?: boolean;
 }
 
 /** The kind of a playlist that waits for the server to name the next sign-in. Earlier versions do not know it, so they show and send it to nobody. */
 const WAITING = 'waiting';
+/**
+ * One that is on its way names its sign-in as `sentBy`. That is as long as `signIn`, so a full storage has room for it both ways. Earlier versions do not read
+ * either, so one that is served again sends the playlists of its tab like any other.
+ */
+export const storedLegacy = ({ sent, signIn, ...playlist }: LegacyPlaylist, kind = WAITING) => ({ kind, ...playlist, ...(signIn && { [sent ? 'sentBy' : 'signIn']: signIn }) });
 
 export function parseLegacy(value: unknown): LegacyPlaylist | null {
 	if (!value || typeof value !== 'object') return null;
-	const { kind, id, title, trackIds, signIn } = value as Record<string, unknown>;
-	if ((kind !== 'playlist' && kind !== WAITING) || typeof id !== 'string' || !id || typeof title !== 'string') return null;
+	const { kind, id, title, trackIds, sentBy, signIn = sentBy } = value as Record<string, unknown>;
+	if (!['playlist', WAITING].includes(kind as string) || typeof id !== 'string' || !id || typeof title !== 'string') return null;
 	return {
 		id, title, trackIds: Array.isArray(trackIds) ? trackIds.filter((track) => typeof track === 'string') : [],
-		...(typeof signIn === 'string' && { signIn })
+		...(typeof signIn === 'string' && { signIn }), ...(!!sentBy && { sent: true })
 	};
 }
 
 /** The entries of a record if one of them can be a playlist that names its sign-in. */
 function unsentEntries(key: string): unknown[] {
 	try {
-		const raw = browserStorage('local')?.getItem(key), entries: unknown = raw?.includes('"signIn"') && JSON.parse(raw);
+		const raw = browserStorage('local')?.getItem(key), entries: unknown = raw && /"(signIn|sentBy)"/.test(raw) && JSON.parse(raw);
 		return Array.isArray(entries) ? entries : [];
 	} catch { return []; }
 }
@@ -399,10 +410,11 @@ function storeRecord(key: string, entries: readonly unknown[], oldCanStay: boole
 /**
  * Clears what a tab stored. With `keepUnsent`, its playlists that were not sent stay in it and wait. This can be the only copy, and a full storage has no room
  * for another one, only for less. One that names no sign-in can be anyone's, because earlier versions stored it for whoever was signed in, so it goes.
+ * One that was on its way when the one who leaves now came waits for its own member.
  */
 function clearRecord(key: string, keepUnsent: boolean) {
-	const unsent = keepUnsent ? unsentEntries(key).flatMap((entry) => parseLegacy(entry) ?? []).filter(({ signIn }) => signIn) : [];
-	storeRecord(key, unsent.map((playlist) => ({ kind: WAITING, ...playlist })), keepUnsent);
+	const unsent = unsentEntries(key).flatMap((entry) => parseLegacy(entry) ?? []).filter(({ signIn, sent }) => signIn && (keepUnsent || (sent && signIn !== storageSignIn())));
+	storeRecord(key, unsent.map((playlist) => storedLegacy(playlist)), keepUnsent);
 }
 
 const savedRecords = () => {
@@ -414,7 +426,7 @@ function sortUnsent(decide: (playlist: LegacyPlaylist) => LegacyPlaylist | null 
 	for (const key of savedRecords()) {
 		const before = unsentEntries(key), after = before.flatMap((entry) => {
 			const playlist = parseLegacy(entry), next = playlist?.signIn ? decide(playlist) : undefined;
-			return next === undefined ? [entry] : next ? [{ kind: WAITING, ...next }] : [];
+			return next === undefined ? [entry] : next ? [storedLegacy(next)] : [];
 		});
 		if (JSON.stringify(after) !== JSON.stringify(before)) storeRecord(key, after, after.length === before.length);
 	}
@@ -440,7 +452,6 @@ function accessEntries(): AccessEntry[] {
  */
 const NOBODY = '?'.repeat(43);
 const sentBy = ([, , signIn = NOBODY]: AccessEntry) => signIn;
-const earlierAccess = (current?: string) => accessEntries().map(sentBy).find((signIn) => signIn !== NOBODY && signIn !== current);
 
 export const changedPlaylists = () => accessEntries().map(([id]) => id);
 export const hasAccessOfNobody = () => accessEntries().some((entry) => sentBy(entry) === NOBODY);
@@ -473,33 +484,38 @@ function storeAccess(entries: AccessEntry[], oldCanStay: boolean): boolean {
 /**
  * Decides whose the unanswered changes are. A new sign-in leaves the old one valid, so a change can still land: those of `earlier` come along if the server said
  * that it was this member's. One to a playlist that this member has is this member's, and one to a playlist that was looked for and is not there goes. All others
- * wait. No entry gets longer, so a full storage cannot stop this. If storage takes nothing at all, only a new name is missing, and every playlist stays in doubt.
+ * wait, also if the server does not say whose `earlier` was. No entry gets longer, so a full storage cannot stop this. If storage takes nothing at all, only a new name is missing, and every playlist stays in doubt.
  */
 function settleAccess(binding: string, earlier?: EarlierSignIn, held?: HeldPlaylists) {
 	const before = accessEntries(), after = before.flatMap((entry): AccessEntry[] => {
 		const [id, access] = entry, signIn = sentBy(entry), has = held?.get(id);
 		if (has === false) return [];
 		if (has || signIn === binding || (earlier?.sameMember && signIn === earlier.signIn)) return [[id, access, binding]];
-		return signIn === earlier?.signIn ? [] : [entry];
+		return signIn === earlier?.signIn && earlier.sameMember === false ? [] : [entry];
 	});
 	if (JSON.stringify(after) !== JSON.stringify(before)) storeAccess(after, after.length === before.length);
 }
 
-/** The earlier sign-in to ask the server about, if a playlist or an unanswered change of one is still here. */
-export function earlierSignIn(current?: string): string | undefined {
-	const signIn = earlierAccess(current);
+/** An earlier sign-in to ask the server about, if a playlist or an unanswered change of one is still here. Not one of `asked`: the answer can leave it as it is. */
+export function earlierSignIn(current?: string, asked: readonly string[] = []): string | undefined {
+	const next = (signIn?: string) => !!signIn && signIn !== NOBODY && signIn !== current && !asked.includes(signIn);
+	const signIn = accessEntries().map(sentBy).find(next);
 	if (signIn) return signIn;
-	for (const key of savedRecords()) for (const entry of unsentEntries(key)) {
-		const signIn = parseLegacy(entry)?.signIn;
-		if (signIn && signIn !== current) return signIn;
+	for (const key of savedRecords()) {
+		const signIn = unsentEntries(key).map((entry) => parseLegacy(entry)?.signIn).find(next);
+		if (signIn) return signIn;
 	}
 }
 
 /** The playlists of this sign-in that no tab holds as its own. Two tabs can have left the same one. */
 export function waitingPlaylists(signIn: string): LegacyPlaylist[] {
-	const waiting = savedRecords().flatMap(unsentEntries).filter((entry) => (entry as { kind?: unknown } | null)?.kind === WAITING);
+	const waiting = savedRecords().flatMap(unsentEntries).filter((entry) => (entry as { kind?: string } | null)?.kind === WAITING);
 	return [...new Map(waiting.flatMap((entry) => parseLegacy(entry) ?? []).filter((playlist) => playlist.signIn === signIn).map((playlist) => [playlist.id, playlist])).values()];
 }
+
+/** These playlists of this sign-in are on their way to the server, or it answered and still does not have them. */
+export const markUnsent = (signIn: string, ids: readonly string[], sent: boolean) =>
+	sortUnsent((playlist) => playlist.signIn === signIn && ids.includes(playlist.id) && !!playlist.sent !== sent ? { ...playlist, sent } : undefined);
 
 /** Forgets playlists that the server now has. */
 export function dropUnsent(signIn: string, ids: readonly string[]) {

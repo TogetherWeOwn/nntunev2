@@ -549,10 +549,13 @@ function toLibraryItem(value: unknown): MemberLibraryItem {
 	return row as MemberLibraryItem;
 }
 
-function toLibraryItems(body: unknown): MemberLibraryItem[] {
-	const items = (body as { items?: unknown } | null)?.items;
+/** `signIn` is whose items these are, if the server says so. The cookie of another sign-in can come, and go again, while a request waits. */
+export type MemberLibrary = { items: MemberLibraryItem[]; signIn?: string };
+
+function toMemberLibrary(body: unknown): MemberLibrary {
+	const { items, session_binding: signIn } = (body ?? {}) as { items?: unknown; session_binding?: unknown };
 	if (!Array.isArray(items)) throw new Error('Invalid member library');
-	return items.map(toLibraryItem);
+	return { items: items.map(toLibraryItem), ...(validSessionBinding(signIn) && { signIn }) };
 }
 
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
@@ -731,8 +734,8 @@ export class ApiClient {
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
-	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
+	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.get<unknown>('/v1/me/library', undefined, signal));
 	}
 
 	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite): Promise<MemberLibraryItem> {
@@ -747,8 +750,8 @@ export class ApiClient {
 		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
 	}
 
-	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
+	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.post<unknown>('/v1/me/library/import', { items }));
 	}
 
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {

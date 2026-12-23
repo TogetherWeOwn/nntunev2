@@ -29,20 +29,21 @@ function ask(session: SnapshotStorage, look = false) {
 			let signIn: string | undefined;
 			try {
 				const { readSession } = await import('./session-verification.js');
-				let asked: string | undefined, earlier = earlierSignIn();
+				const asked: string[] = [];
+				let earlier = earlierSignIn();
 				do {
-					asked = earlier;
-					const named = await readSession(fence.signal, fence, asked);
+					if (earlier) asked.push(earlier);
+					const named = await readSession(fence.signal, fence, earlier);
 					if (!named) break;
 					// A cookie never goes back to an earlier sign-in, so a list read after the name is not of anyone before.
-					const held = look || hasAccessOfNobody() ? await heldPlaylists(fence) : undefined;
+					const held = look || hasAccessOfNobody() || (named.earlier && named.earlier.sameMember === undefined) ? await heldPlaylists(fence) : undefined;
 					await fence.run(() => {
 						establishVerifiedLibraryScope(session, named.binding, named.earlier, held);
 						signIn = named.binding;
 					});
-					// Another tab can have brought in a playlist of a sign-in that this did not ask about.
-					earlier = earlierSignIn(named.binding);
-				} while (earlier && earlier !== asked);
+					// There can be playlists of more than one, and another tab can have brought in one more.
+					earlier = earlierSignIn(named.binding, asked);
+				} while (earlier);
 			} catch {}
 			return { generation: fence.generation, signIn };
 		} finally {

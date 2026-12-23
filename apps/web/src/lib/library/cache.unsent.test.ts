@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
-import { changedPlaylists, dropUnsent, earlierSignIn, establishVerifiedLibraryScope, hasAccessOfNobody, invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, LIBRARY_SESSION_BINDING_KEY, ownAccess, PLAYLIST_ACCESS_KEY, waitingPlaylists } from './cache.js';
+import { changedPlaylists, dropUnsent, earlierSignIn, establishVerifiedLibraryScope, hasAccessOfNobody, invalidateLibraryCache, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_SAVED_KEY, LIBRARY_SESSION_BINDING_KEY, markUnsent, ownAccess, PLAYLIST_ACCESS_KEY, waitingPlaylists } from './cache.js';
 import { createLibraryRefresher } from './refresh.js';
 import { confirmSignIn, ensureLibraryScope } from './scope.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
@@ -84,12 +84,18 @@ for (const [page, open] of Object.entries(PAGES)) for (const finished of [true, 
 		await open();
 		expect(waitingPlaylists(AGAIN)).toEqual([]);
 	});
-	it(`leaves nothing when ${how} and the server does not say whose the earlier one was`, async () => {
+	for (const [who, to] of [['the same member', AGAIN], ['another member', OTHER]] as const) it(`shows nothing when ${how} and the server does not say whose the earlier one was, until it says that it is ${who}`, async () => {
 		knows = false;
-		await signIn(AGAIN, finished);
+		await signIn(to, finished);
 		use();
 		await open();
-		expect(everything()).not.toMatch(/of A|by A/);
+		expect(titles(to)).toEqual([]);
+		expect(everything()).not.toMatch(/Album of A|by A/);
+		knows = true;
+		await open();
+		await ensureLibraryScope();
+		expect(titles(to)).toEqual(to === AGAIN ? ['Mix of A'] : []);
+		if (to === OTHER) expect(everything()).not.toMatch(/of A/);
 	});
 }
 
@@ -213,6 +219,20 @@ it('keeps the owner of unanswered changes with them, and otherwise not, because 
 		expect([local.getItem(LIBRARY_OWNER_KEY), ownAccess()]).toEqual(left === '[]' ? [null, []] : [`before ${FIRST}`, [['own', [false, ['change', true]]]]]);
 		expect(local.getItem(PLAYLIST_ACCESS_KEY) === null).toBe(left === '[]');
 	}
+});
+
+it('gives a member the playlist of an earlier sign-in even if one of someone else, which was on its way, comes first', async () => {
+	markUnsent(FIRST, ['p1'], true);
+	local.setItem(`${LIBRARY_SAVED_KEY}.closed-tab`, JSON.stringify([list('p2', 'Mix of B', OTHER)]));
+	const LATER = name('d');
+	MEMBER[LATER] = 'B';
+	await signIn(LATER);
+	await ensureLibraryScope();
+	expect([titles(LATER), titles(FIRST)]).toEqual([['Mix of B'], ['Mix of A']]);
+	await signIn(AGAIN);
+	await ensureLibraryScope();
+	expect([titles(AGAIN), titles(LATER)]).toEqual([['Mix of A'], []]);
+	expect(everything()).not.toMatch(/Mix of B/);
 });
 
 it('removes what was sent and nothing else', async () => {

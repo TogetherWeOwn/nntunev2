@@ -8,6 +8,9 @@ export { validBinding };
 
 export type VerifiedSession = { binding: string; protectedPlayer: boolean; earlier?: EarlierSignIn };
 
+/** An API from before does not say. That is no answer, unless the name is one that no sign-in can have. */
+const sameMember = (earlier: string, said: unknown) => typeof said === 'boolean' ? { sameMember: said } : validBinding(earlier) ? {} : { sameMember: false };
+
 export async function readSession(signal: AbortSignal, owner: AccountSession, earlier?: string): Promise<VerifiedSession | null> {
 	try {
 		const result = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal, session: { owner } })
@@ -16,7 +19,7 @@ export async function readSession(signal: AbortSignal, owner: AccountSession, ea
 		if (!validBinding(result?.session_binding)) throw new Error('Missing verified session binding');
 		const protectedPlayer = protectedPlayerFlag(result);
 		noteProtectedPlayer(result.session_binding, protectedPlayer);
-		return { binding: result.session_binding, protectedPlayer, ...(earlier && { earlier: { signIn: earlier, sameMember: result.same_member === true } }) };
+		return { binding: result.session_binding, protectedPlayer, ...(earlier && { earlier: { signIn: earlier, ...sameMember(earlier, result.same_member) } }) };
 	} catch (error) {
 		if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return null;
 		throw error;

@@ -1,4 +1,4 @@
-import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
+import type { ApiClient, MemberLibrary, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
 import { AUTH_GENERATION_KEY, AUTH_LOCK, observeAccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
@@ -9,8 +9,10 @@ import {
 	LIBRARY_SAVED_KEY,
 	libraryContextKey,
 	libraryScopeBinding,
+	markUnsent,
 	ownerInDoubt,
 	parseLegacy,
+	storedLegacy,
 	waitingPlaylists,
 	type LegacyPlaylist
 } from './cache.js';
@@ -181,7 +183,7 @@ function createSavedStore() {
 
 	function store() {
 		if (!loadedKey) return;
-		const local = browserStorage('local'), playlists = legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds, ...(signIn && { signIn }) }));
+		const local = browserStorage('local'), playlists = legacy.map((playlist) => storedLegacy({ ...playlist, ...(signIn && { signIn }) }, 'playlist'));
 		try {
 			local?.setItem(loadedKey, JSON.stringify([...items, ...playlists]));
 		} catch {
@@ -208,6 +210,14 @@ function createSavedStore() {
 				hydratedKey = null;
 			}
 		});
+	}
+
+	/** Notes in every record that these playlists of the sign-in `of` are on their way, or that they are not any more. */
+	function mark(of: string, ids: readonly string[], sent: boolean) {
+		markUnsent(of, ids, sent);
+		if (signIn !== of) return;
+		legacy = legacy.map((playlist) => ids.includes(playlist.id) ? { ...playlist, sent } : playlist);
+		store();
 	}
 
 	function sync() {
@@ -238,19 +248,26 @@ function createSavedStore() {
 		if (!key || key === hydratedKey || typeof window === 'undefined') return;
 		hydratedKey = key;
 		touched = false;
-		const queued = writes;
+		const queued = writes, mine = signIn;
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
+		let foreign = false;
+		/** Only the answer itself can tell whose rows it has: the cookie of someone else can have come before it and be gone again. */
+		const own = (answer: MemberLibrary) => {
+			foreign = !!mine && !!answer.signIn && answer.signIn !== mine;
+			if (foreign) throw new Error('The library of another sign-in');
+			return answer;
+		};
 		ready = (async () => {
 			try {
 				await queued;
 				const api = await client();
-				let rows = await api.getMemberLibrary();
+				let { items: rows, signIn: of } = own(await api.getMemberLibrary());
 				if (!session?.getItem(imported)) {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
 					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
-						rows = await api.importMemberLibrary(batch);
+						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch)));
 					}
 					session?.setItem(imported, '1');
 				}
@@ -259,11 +276,15 @@ function createSavedStore() {
 				else {
 					const list = fromWire(rows);
 					const synced = new Set(list.legacy.map((playlist) => playlist.id));
-					legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
+					// They get the name of this sign-in and are sent as its own. If the answer does not say whose they are, they stay where they are, on the server.
+					if (of && of === mine) legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
 					commit(list.items);
 				}
 			} catch {
 				if (hydratedKey === key) hydratedKey = null;
+				if (!foreign) return;
+				await (await import('./scope.js')).confirmSignIn();
+				if (currentKey() !== loadedKey) reload(true);
 			}
 		})();
 	}
@@ -333,7 +354,12 @@ function createSavedStore() {
 			const held = new Set(legacy.map(({ id }) => id));
 			return [...legacy, ...(signIn ? waitingPlaylists(signIn) : []).filter(({ id }) => !held.has(id))];
 		},
+		/** Whose the playlists above are. */
+		get signIn() {
+			return signIn;
+		},
 		dropLegacy,
+		mark,
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,

@@ -8,7 +8,7 @@ import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js
 import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import {
-	browserStorage, earlierSignIn, LIBRARY_OWNER_KEY, libraryScopeBinding, ownAccess, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY, storageSignIn, storeOwnAccess, type PlaylistAccess
+	browserStorage, earlierSignIn, LIBRARY_OWNER_KEY, ownAccess, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY, storageSignIn, storeOwnAccess, type PlaylistAccess
 } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
@@ -252,16 +252,19 @@ function createMemberPlaylists() {
 	async function importLegacy() {
 		if (status !== 'ready') return;
 		const at = epoch;
+		let signIn: string | null = null, ids: string[] = [];
 		try {
 			if (earlierSignIn()) await (await import('./scope.js')).ensureLibraryScope();
 			saved.sync();
 			await saved.settled();
 			// A playlist that went to another account cannot be taken back, so a tab that cannot prove whose it is keeps it.
-			const signIn = libraryScopeBinding(browserStorage('session'));
+			signIn = saved.signIn;
 			if (!current(at) || !signIn) return;
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
-			for (const { id, title, trackIds } of saved.legacyPlaylists) {
+			const playlists = saved.legacyPlaylists;
+			ids = playlists.map(({ id }) => id);
+			for (const { id, title, trackIds } of playlists) {
 				const row = { local_id: id, name: cleanName(title) || 'My playlist', track_mbids: [...new Set(trackIds.filter(isMbid))] };
 				const bytes = JSON.stringify(row).length;
 				if (!parts.length || size + bytes > 200_000) {
@@ -271,15 +274,20 @@ function createMemberPlaylists() {
 				parts[parts.length - 1]!.push(row);
 				size += bytes;
 			}
+			// The proof can be from before the cookie of someone else came. It can also come later, so each upload names whose it is and the server refuses it.
+			if (parts.length && (await (await import('./scope.js')).confirmSignIn() !== signIn || !current(at))) return;
+			// Until the server answers, only this browser can have them, and by then the account can have changed or this tab can be closed.
+			if (parts.length) saved.mark(signIn, ids, true);
 			for (const part of parts) {
-				// The proof can be from before the cookie of someone else came.
-				if (await (await import('./scope.js')).confirmSignIn() !== signIn || !current(at)) return;
-				await write((api) => api.importPlaylists(part));
+				await write((api) => api.importPlaylists(part, signIn!));
 				if (!current(at)) return;
 				saved.dropLegacy(part.map(({ local_id }) => local_id));
 			}
 			if (parts.length) await refresh();
-		} catch {}
+		} catch (cause) {
+			// While the one whose they are is still signed in, the next sign-in decides about them as about any other. A 412 says that someone else was.
+			if (signIn && await (await import('./scope.js')).confirmSignIn() === signIn && !(cause instanceof ApiError && cause.status === 412)) saved.mark(signIn, ids, false);
+		}
 	}
 
 	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
