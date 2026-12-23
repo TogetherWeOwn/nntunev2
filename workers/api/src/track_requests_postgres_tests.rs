@@ -1031,6 +1031,82 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
     assert_eq!(old, 0);
 
     rate_slot_claim_and_deletion_marker_serialize().await;
+    search_shows_every_committed_change_in_order().await;
+}
+
+/// The daily refresh ran before these changes, so a search that reads a copy of
+/// the labels must add them. Two imports can each change half of a result before
+/// either commits. The 24 longer titles fill the page if the short one is lost.
+async fn search_shows_every_committed_change_in_order() {
+    let id = |n: u32| format!("7a1c0e1e-0000-4000-8000-0000000032{n:02x}");
+    let (short, first, second) = (id(0), id(0xa1), id(0xa2));
+    let mut client = race_connect().await;
+    let longer: String = (1..=24)
+        .map(|n| format!("('{}', '{second}', 'Quillwort Hits', 2000),", id(n)))
+        .collect();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{first}', 'Before'), ('{second}', 'Other');
+             INSERT INTO mb_release (mbid, artist_mbid, title, year) VALUES {longer} \
+               ('{short}', '{first}', 'Quillwort', 2000);
+             SELECT mb_refresh_search();"
+        ))
+        .await
+        .unwrap();
+    let row =
+        |n: u32, title: &str, artist: &str| (id(n), title.to_string(), Some(artist.to_string()));
+    let page = |title: &str, artist: &str, ties: std::ops::RangeInclusive<u32>| {
+        std::iter::once(row(0, title, artist))
+            .chain(ties.map(|n| row(n, "Quillwort Hits", "Other")))
+            .take(20)
+            .collect::<Vec<_>>()
+    };
+    let (one, two) = (race_connect().await, race_connect().await);
+    for (artist, title, rename_first) in
+        [("After", "Quillworts", true), ("Again", "Quillwort", false)]
+    {
+        let rename =
+            format!("BEGIN; UPDATE mb_artist SET name = '{artist}' WHERE mbid = '{first}'");
+        let retitle =
+            format!("BEGIN; UPDATE mb_release SET title = '{title}' WHERE mbid = '{short}'");
+        one.batch_execute(&rename).await.unwrap();
+        two.batch_execute(&retitle).await.unwrap();
+        let (earlier, later) = if rename_first {
+            (&one, &two)
+        } else {
+            (&two, &one)
+        };
+        earlier.batch_execute("COMMIT").await.unwrap();
+        later.batch_execute("COMMIT").await.unwrap();
+        let hits = found(&mut client, "quillwort").await;
+        assert_eq!(hits, page(title, artist, 1..=24));
+        assert_eq!(found(&mut client, artist).await, hits[..1]);
+    }
+    assert!(found(&mut client, "before").await.is_empty());
+
+    client
+        .batch_execute(&format!(
+            "UPDATE mb_release SET artist_mbid = '{second}' WHERE mbid = '{short}';
+             DELETE FROM mb_release WHERE mbid = '{}';
+             DELETE FROM mb_artist WHERE mbid = '{first}';
+             INSERT INTO mb_release (mbid, title) VALUES ('{}', '100% Quillwort_');",
+            id(1),
+            id(0x30)
+        ))
+        .await
+        .unwrap();
+    let moved = page("Quillwort", "Other", 2..=24);
+    assert_eq!(found(&mut client, "quillwort").await, moved);
+    assert!(found(&mut client, "again").await.is_empty());
+    let unnamed = (id(0x30), "100% Quillwort_".to_string(), None);
+    assert_eq!(found(&mut client, "0% quillwort_").await, [unnamed]);
+}
+
+async fn found(client: &mut Client, query: &str) -> Vec<(String, String, Option<String>)> {
+    let hits = search_releases_on(client, query).await.unwrap();
+    hits.into_iter()
+        .map(|hit| (hit.mbid, hit.title, hit.artist_name))
+        .collect()
 }
 
 async fn await_lock_waiters(observer: &Client, n: i64) {
