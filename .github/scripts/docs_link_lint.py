@@ -37,9 +37,9 @@ Usage:
       [--files PATH ...]
   --files: check exactly these markdown files (resolved under --root).
   --base-ref: check markdown files changed between the base commit and the
-      working tree (the CI mode; scoped so history never reds the build).
-  Neither: scan every tracked markdown file under --root (local full
-      check; untracked/ignored trees such as node_modules are skipped).
+      working tree. It misses a link that broke in an unchanged file.
+  Neither: scan every tracked markdown file under --root (the CI mode;
+      untracked/ignored trees such as node_modules are skipped).
   Exit 0 = clean, 1 = broken links found or an input failed,
   2 = a usage or repository error (fail closed, no traceback).
 """
@@ -410,8 +410,8 @@ def _tracked_markdown_files(root):
             continue
         try:
             name = entry.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+        except UnicodeDecodeError as exc:
+            raise LintError(f"cannot decode tracked path: {exc}") from exc
         try:
             rel = (top / name).relative_to(resolved_root)
         except ValueError:
