@@ -1074,9 +1074,12 @@ it by email with no end date. Assigning never goes through checkout, and only
 the owner can assign a hidden plan. **End term** ends that one member's access
 at once. They can still sign in, but Library,
 catalogue, new playback and requests are refused, including when the cohort
-lists their invite. Without a cohort the refusal is the lapsed paywall. While
-a cohort is set, Library, catalogue and playback answer 403 `private listening
-access required` instead. The plan and every other
+lists their invite. Without a cohort, Library, catalogue and playback show the
+lapsed paywall; a current paid subscription opens them again. While a cohort is
+set they answer 403 `private listening access required` instead. Requests
+answer 403 `track requests need a paid plan` either way. A subscriber whose
+payment lapsed and who never had a term here loses only playback and requests:
+Library and catalogue stay open unless a cohort is set. The plan and every other
 assignment stay as they were. Each assignment keeps the price it was given, so
 a later price edit applies only to new assignments and plan changes. Member
 requests also need `REQUEST_FULFILMENT_PAID_MEMBERS=1` on the API Worker.

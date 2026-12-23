@@ -50,7 +50,7 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 		expect(model?.ctaHref).toBe('/pricing');
 		expect(model?.ctaLabel).toBe('See plans');
 		expect(model?.headline).toBe('Subscribe to start listening');
-		expect(model?.detail).toContain('need a plan');
+		expect(model?.detail).toContain('free to use');
 	});
 
 	it('lapsed gets the portal surface toward /account/billing', () => {
@@ -63,6 +63,7 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 		expect(model?.ctaLabel).toBe('Manage billing');
 		expect(model?.headline).toBe('Your subscription has lapsed');
 		expect(model?.detail).toContain('billing still work');
+		expect(model?.detail, 'a lapsed subscriber still has both').not.toMatch(/library|catalogue/i);
 	});
 
 	it('unknown subscription_required reasons fall back to the subscribe surface', () => {

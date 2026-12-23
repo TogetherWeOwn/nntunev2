@@ -1,4 +1,4 @@
-use crate::billing::{EffectivePlan, SubscriptionView};
+use crate::billing::{resolve_effective_plan, EffectivePlan, SubscriptionView};
 
 pub const LEASE_TTL_SECS: u64 = 45;
 pub const HEARTBEAT_INTERVAL_SECS: u64 = 15;
@@ -49,6 +49,30 @@ pub fn subscription_refusal(
     } else {
         SubscriptionRefusal::NeverSubscribed
     })
+}
+
+/// What library and catalogue access turns on when no cohort is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberAccess {
+    pub subscription: Option<SubscriptionRow>,
+    /// When the member's owner-assigned term ends or ended. `None` without a
+    /// term, or while it has no end date.
+    pub term_ends_at: Option<i64>,
+    pub admin: bool,
+}
+
+impl MemberAccess {
+    /// Only an ended owner term closes browsing, and only until a payment is
+    /// current. Paid history never does: a lapsed subscriber loses playback
+    /// and requests, not the library or catalogue.
+    pub fn browse_refusal(&self, now_unix: i64) -> Option<SubscriptionRefusal> {
+        let ended = self.term_ends_at.is_some_and(|ends| ends <= now_unix);
+        if self.admin || !ended {
+            return None;
+        }
+        let current = self.subscription.as_ref().map(SubscriptionRow::as_view);
+        subscription_refusal(&resolve_effective_plan(current, now_unix), true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

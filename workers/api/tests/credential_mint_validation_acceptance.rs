@@ -50,9 +50,12 @@ impl handlers::Store for FakeStore {
     async fn member_access(
         &self,
         _user_id: &str,
-    ) -> Result<(Option<nntune_api::playback::SubscriptionRow>, bool, bool), handlers::StoreError>
-    {
-        Ok((None, false, false))
+    ) -> Result<nntune_api::playback::MemberAccess, handlers::StoreError> {
+        Ok(nntune_api::playback::MemberAccess {
+            subscription: None,
+            term_ends_at: None,
+            admin: false,
+        })
     }
 
     async fn user_by_email(

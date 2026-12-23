@@ -191,7 +191,7 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 				ctaLabel: 'Manage billing',
 				headline: 'Your subscription has lapsed',
 				detail:
-					'Your library, the catalogue and playback are paused until you choose a plan. ' +
+					'Choose a plan to start listening again. ' +
 					'Your account and billing still work.'
 			};
 		}
@@ -201,7 +201,7 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 			ctaLabel: 'See plans',
 			headline: 'Subscribe to start listening',
 			detail:
-				'Your library, the catalogue and playback need a plan.'
+				'Browsing and your library are free to use — playback needs a plan.'
 		};
 	}
 

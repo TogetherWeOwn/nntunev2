@@ -203,5 +203,17 @@
       "method": "GET",
       "path": "/v1/me/subscription"
     }
-  ]
+  ],
+  "refusals": {
+    "lapsed": {
+      "status": 402,
+      "body": {
+        "code": "subscription_required",
+        "message": "subscription required",
+        "reason": "lapsed",
+        "retryable": false,
+        "upgrade_url": "/pricing"
+      }
+    }
+  }
 }

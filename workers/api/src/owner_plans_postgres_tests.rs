@@ -5,6 +5,7 @@
 
 use crate::billing::{self, resolve_effective_plan, EffectivePlan, SubscriptionView};
 use crate::owner_plans::*;
+use crate::playback::{subscription_refusal, MemberAccess, SubscriptionRefusal, SubscriptionRow};
 use tokio_postgres::Client;
 use tokio_postgres::{config::Host, Config, NoTls};
 
@@ -340,6 +341,151 @@ async fn an_open_term_outranks_a_stale_past_due_or_unpaid_payment() {
     assert_eq!(
         chosen, "past_due",
         "an ended term leaves a past_due payment and its grace in charge"
+    );
+}
+
+/// What the library and catalogue gate reads, through the Worker's statements.
+async fn member_access(client: &Client, user: &str) -> MemberAccess {
+    let live = client
+        .query_opt(billing::subscription_live_select_statement(), &[&user])
+        .await
+        .unwrap();
+    let term = client
+        .query_one(billing::member_term_statement(), &[&user])
+        .await
+        .unwrap();
+    MemberAccess {
+        subscription: live.map(|row| SubscriptionRow {
+            plan_id: row.get("plan_id"),
+            status: row.get("status"),
+            cancel_at_period_end: row.get("cancel_at_period_end"),
+            paid_through_at_unix: row.get("paid_through_at_unix"),
+            grace_until_unix: row.get("grace_until_unix"),
+            current_period_end_unix: row.get("current_period_end_unix"),
+        }),
+        term_ends_at: term.get("term_ends_at"),
+        admin: term.get("admin"),
+    }
+}
+
+#[tokio::test]
+async fn only_an_ended_term_closes_browsing_whatever_was_paid() {
+    const DAY: i64 = 86_400;
+    let now = NOW as i64;
+    let old = now - 90 * DAY;
+    // member, payment (status, paid through, grace until), term ends, browsing refused, play refused
+    type Payment = Option<(&'static str, i64, Option<i64>)>;
+    let past_grace: Payment = Some(("past_due", old, Some(old + DAY)));
+    let cases: [(&str, Payment, Option<Option<i64>>, bool, bool); 12] = [
+        ("opi-never", None, None, false, true),
+        (
+            "opi-canceled",
+            Some(("canceled", old, None)),
+            None,
+            false,
+            true,
+        ),
+        ("opi-unpaid", Some(("unpaid", old, None)), None, false, true),
+        ("opi-past-grace", past_grace, None, false, true),
+        ("opi-ended", None, Some(Some(now)), true, true),
+        (
+            "opi-ended-canceled",
+            Some(("canceled", old, None)),
+            Some(Some(now)),
+            true,
+            true,
+        ),
+        (
+            "opi-ended-past-grace",
+            past_grace,
+            Some(Some(now)),
+            true,
+            true,
+        ),
+        (
+            "opi-ended-active",
+            Some(("active", now + DAY, None)),
+            Some(Some(now)),
+            false,
+            false,
+        ),
+        (
+            "opi-ended-settling",
+            Some(("active", now - 60, None)),
+            Some(Some(now)),
+            false,
+            false,
+        ),
+        (
+            "opi-ended-in-grace",
+            Some(("past_due", now - DAY, Some(now + DAY))),
+            Some(Some(now)),
+            false,
+            false,
+        ),
+        ("opi-open", None, Some(None), false, false),
+        (
+            "opi-dated",
+            None,
+            Some(Some(now + 3_650 * DAY)),
+            false,
+            false,
+        ),
+    ];
+    let mut client = database("owner_plans_only_an_ended_term_closes_browsing").await;
+    fresh(&client, "opi", &cases.map(|(user, ..)| user)).await;
+    put(&mut client, "opi-vip", input(0)).await;
+    for (user, payment, term, ..) in cases {
+        if let Some((status, paid, grace)) = payment {
+            client
+                .execute(
+                    "INSERT INTO subscriptions (user_id, stripe_subscription_id, stripe_customer_id, \
+                       stripe_subscription_item_id, stripe_price_id, plan_id, status, paid_through_at, grace_until) \
+                     VALUES ($1, 'sub_' || $1, 'cus_' || $1, 'si_' || $1, 'price_opi', 'plus', $2, \
+                       to_timestamp($3::bigint), to_timestamp($4::bigint))",
+                    &[&user, &status, &paid, &grace],
+                )
+                .await
+                .unwrap();
+        }
+        if let Some(ends_at) = term {
+            assign(&mut client, user, "opi-vip", None).await;
+            client
+                .execute(
+                    "UPDATE plan_assignments SET ends_at = $2 WHERE user_id = $1",
+                    &[&user, &ends_at],
+                )
+                .await
+                .unwrap();
+        }
+    }
+    for (user, _, _, browsing_refused, play_refused) in cases {
+        let access = member_access(&client, user).await;
+        assert_eq!(
+            access.browse_refusal(now),
+            browsing_refused.then_some(SubscriptionRefusal::Lapsed),
+            "{user}: {access:?}"
+        );
+        let (effective, ever_paid) = entitlement(&client, user, NOW).await;
+        assert_eq!(
+            subscription_refusal(&effective, ever_paid).is_some(),
+            play_refused,
+            "{user} playback"
+        );
+    }
+    client
+        .execute(
+            "UPDATE users SET role = 'admin' WHERE id = 'opi-ended'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        member_access(&client, "opi-ended")
+            .await
+            .browse_refusal(now),
+        None,
+        "an ended term never closes an admin's library"
     );
 }
 

@@ -154,6 +154,12 @@ pub fn subscription_ever_paid_statement() -> &'static str {
     "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND paid_through_at IS NOT NULL) OR EXISTS(SELECT 1 FROM plan_assignments WHERE user_id = $1) AS ever_paid"
 }
 
+/// The end of the member's owner term, and whether they are an admin. Paid
+/// history is left out on purpose: it never closes the library or catalogue.
+pub fn member_term_statement() -> &'static str {
+    "SELECT (SELECT ends_at FROM plan_assignments WHERE user_id = $1) AS term_ends_at, EXISTS(SELECT 1 FROM users WHERE id = $1 AND role = 'admin') AS admin"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

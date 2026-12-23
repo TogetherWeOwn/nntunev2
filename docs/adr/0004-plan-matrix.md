@@ -113,9 +113,11 @@ Free.
 
 There is no trial and no free tier. Browsing the catalogue, search,
 library/playlist management, and account pages work for a member who has
-never had a plan; only **playback** is paywalled for them. Once a member's
-term ends (an owner-assigned term or a lapsed subscription), only sign-in,
-account and billing pages work until they renew (2026-12-14 decision N18).
+never had a plan, or whose paid subscription lapsed; only **playback** and
+track requests are paywalled for them. Once an owner-assigned term ends, only
+sign-in, account and billing pages work until that member has a current paid
+subscription or a new term. This narrows the 2026-12-14 decision N18, which
+closed the library and catalogue to lapsed subscribers too.
 The first purchase goes through
 Stripe Checkout Sessions (`mode=subscription`); ADR 0005 is the normative
 lifecycle: a real Stripe subscription id precedes entitlement, and paid caps
