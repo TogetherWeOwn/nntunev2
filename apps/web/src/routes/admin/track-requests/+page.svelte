@@ -103,7 +103,7 @@
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
 		// One call at a time. What the owner presses is refused while another is out; a read that follows a change waits its turn.
 		while (request) await answered;
-		if (fence && owner !== fence) return;
+		if (owner !== fence) return;
 		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
