@@ -1295,12 +1295,14 @@ pub trait Store {
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
 
-    /// True if one of this member's sign-ins, ended ones included, has this binding hash.
-    fn member_had_session(
+    /// See `member_playlists::earlier_sign_in`.
+    fn earlier_sign_in(
         &self,
         _user_id: &str,
-        _binding_hash: &[u8],
-    ) -> impl Future<Output = Result<bool, StoreError>> {
+        _mark: &[u8],
+        _now: u64,
+        _end: bool,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -2513,13 +2515,28 @@ pub(crate) const SESSION_BINDING_HEADER: &str = "x-nntune-session-binding";
 
 pub(crate) const SESSION_BINDING_PREFIX: &[u8] = b"nntune:likes-import:session-binding:v1\0";
 
-pub(crate) fn session_binding(claims: &SessionClaims) -> String {
+fn binding_hash(session_id: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
     hash.update(SESSION_BINDING_PREFIX);
-    hash.update(claims.session_id.as_bytes());
-    b64url_encode(&hash.finalize())
+    hash.update(session_id.as_bytes());
+    hash.finalize().into()
+}
+
+pub(crate) fn session_binding(claims: &SessionClaims) -> String {
+    b64url_encode(&binding_hash(&claims.session_id))
+}
+
+/// The hash of a binding. A browser keeps this of a sign-in that has left it, so the next one there does not find the binding.
+pub(crate) fn session_mark(session_id: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(binding_hash(session_id)).into()
+}
+
+pub(crate) fn decode_mark(raw: &str) -> Option<Vec<u8>> {
+    b64url_decode(raw).ok().filter(|mark| mark.len() == 32)
 }
 
 fn require_session_binding(
@@ -2546,7 +2563,8 @@ fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Respo
 }
 
 /// Names this sign-in. A browser that still holds something of an earlier one sends that one's
-/// binding, and `same_member` says whether it was this member's.
+/// mark. `same_member` says whether it was this member's, and `ended` whether nothing that it sent
+/// can still change who can open a playlist.
 async fn me_likes_session<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -2569,15 +2587,52 @@ where
             {
                 body["protected_player"] = true.into();
             }
-            if let Some(hash) = earlier.and_then(|binding| b64url_decode(binding).ok()) {
-                match ctx.store.member_had_session(&claims.user_id, &hash).await {
-                    Ok(same) => body["same_member"] = same.into(),
+            if let Some(mark) = earlier.and_then(decode_mark) {
+                match (ctx.store)
+                    .earlier_sign_in(&claims.user_id, &mark, ctx.now, false)
+                    .await
+                {
+                    Ok(found) => {
+                        body["same_member"] = found.is_some().into();
+                        body["ended"] = (found == Some(true)).into();
+                    }
                     Err(_) => return unavailable(),
                 }
             }
             json_response(200, body)
         }
         Err(resp) => resp,
+    }
+}
+
+/// Ends an earlier sign-in of this member that no browser has the cookie of any more, so nothing that it sent can land after this.
+async fn me_end_earlier_session<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    earlier: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _) = match preference_authenticate(ctx, req, true).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let Some(mark) =
+        (earlier.and_then(decode_mark)).filter(|mark| mark[..] != session_mark(&claims.session_id))
+    else {
+        return not_found();
+    };
+    match (ctx.store)
+        .earlier_sign_in(&claims.user_id, &mark, ctx.now, true)
+        .await
+    {
+        Ok(Some(_)) => json_response(200, serde_json::json!({"ended": true})),
+        Ok(None) => not_found(),
+        Err(_) => unavailable(),
     }
 }
 
@@ -10438,6 +10493,9 @@ where
         ("GET", "/v1/me/likes/session") => {
             return heap_route(|| me_likes_session(ctx, req, expected_session_binding)).await;
         }
+        ("DELETE", "/v1/me/likes/session") => {
+            return heap_route(|| me_end_earlier_session(ctx, req, expected_session_binding)).await;
+        }
         ("GET", "/v1/library") => {
             return heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await;
         }
@@ -10532,7 +10590,10 @@ where
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
     }
     if let Some(route) = crate::native_rest::playlist_route(bare_path) {
-        return heap_route(|| member_playlists_http::serve(ctx, req, route, query)).await;
+        return heap_route(|| {
+            member_playlists_http::serve(ctx, req, route, query, expected_session_binding)
+        })
+        .await;
     }
     if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
         let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -10968,7 +11029,7 @@ pub(crate) mod tests {
         expire_invite_before_claim: std::cell::Cell<bool>,
         fail_user_role_lookup: RefCell<bool>,
         fail_session_lookup: RefCell<bool>,
-        fail_member_had_session: RefCell<bool>,
+        fail_earlier_sign_in: RefCell<bool>,
         lose_magic_claim: RefCell<bool>,
         magic_redemptions: RefCell<usize>,
         fail_reauth_revocation: RefCell<bool>,
@@ -12927,20 +12988,23 @@ pub(crate) mod tests {
             }
             Ok(self.sessions.borrow().get(id).cloned())
         }
-        async fn member_had_session(
+        async fn earlier_sign_in(
             &self,
             user_id: &str,
-            binding_hash: &[u8],
-        ) -> Result<bool, StoreError> {
-            use sha2::{Digest, Sha256};
-            if *self.fail_member_had_session.borrow() {
+            mark: &[u8],
+            now: u64,
+            end: bool,
+        ) -> Result<Option<bool>, StoreError> {
+            if *self.fail_earlier_sign_in.borrow() {
                 return Err(StoreError);
             }
-            Ok(self.sessions.borrow().values().any(|session| {
-                let mut hash = Sha256::new();
-                hash.update(SESSION_BINDING_PREFIX);
-                hash.update(session.id.as_bytes());
-                session.user_id == user_id && hash.finalize()[..] == *binding_hash
+            let mut sessions = self.sessions.borrow_mut();
+            let found = sessions
+                .values_mut()
+                .find(|one| one.user_id == user_id && session_mark(&one.id)[..] == *mark);
+            Ok(found.map(|one| {
+                one.revoked |= end || one.expires_at <= now;
+                one.revoked
             }))
         }
         async fn dbsc_register(
@@ -21842,44 +21906,75 @@ pub(crate) mod tests {
         binding.into()
     }
 
+    /// What a browser keeps of a sign-in that has left it.
+    fn mark_of(h: &Harness, cookie: &str) -> String {
+        use sha2::{Digest, Sha256};
+
+        let binding = b64url_decode(&current_likes_binding(h, cookie)).unwrap();
+        b64url_encode(&Sha256::digest(binding))
+    }
+
     #[test]
-    fn an_earlier_binding_is_confirmed_only_for_the_member_who_had_it() {
+    fn an_earlier_sign_in_is_confirmed_and_ended_only_by_the_member_who_had_it() {
         let h = harness();
         seed_user(&h, "alice", "alice@example.com");
         seed_user(&h, "bob", "bob@example.com");
-        let earlier = magic_login(&h, "alice@example.com");
-        let old = current_likes_binding(&h, &earlier);
-        for session in h.store.sessions.borrow_mut().values_mut() {
-            session.revoked = true;
-        }
-        let (alice, bob) = (
-            magic_login(&h, "alice@example.com"),
-            magic_login(&h, "bob@example.com"),
-        );
-        let ask = |cookie: &str, binding: Option<&str>| {
+        let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"]
+            .map(|email| magic_login(&h, email));
+        let call = |method: &str, cookie: &str, named: Option<&str>| {
             let req = Request {
-                method: "GET".into(),
+                method: method.into(),
                 path: "/v1/me/likes/session".into(),
                 cookie: Some(cookie.into()),
-                origin: None,
+                origin: (method == "DELETE").then(|| ORIGIN.into()),
                 authorization: None,
                 stripe_signature: None,
                 body: Vec::new(),
             };
-            let resp = block_on(handle_with_session_binding(&h.ctx(), &req, binding));
+            let resp = block_on(handle_with_session_binding(&h.ctx(), &req, named));
             let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-            (resp.status, body.get("same_member").cloned())
+            (
+                resp.status,
+                body["same_member"].as_bool(),
+                body["ended"].as_bool(),
+            )
         };
-        assert_eq!(ask(&alice, Some(&old)), (200, Some(true.into())));
-        assert_eq!(ask(&bob, Some(&old)), (200, Some(false.into())));
+        let old = mark_of(&h, &earlier);
         let unknown = b64url_encode(&[7; 32]);
-        assert_eq!(ask(&alice, Some(&unknown)), (200, Some(false.into())));
-        assert_eq!(ask(&alice, Some("not base64!")), (200, None));
-        assert_eq!(ask(&alice, None), (200, None));
-        assert_eq!(ask(&earlier, Some(&old)).0, 401);
-        *h.store.fail_member_had_session.borrow_mut() = true;
-        assert_eq!(ask(&alice, Some(&old)), (503, None));
-        assert_eq!(ask(&alice, None), (200, None));
+        let foreign = (200, Some(false), Some(false));
+        assert_eq!(
+            call("GET", &alice, Some(&old)),
+            (200, Some(true), Some(false))
+        );
+        assert_eq!(call("GET", &bob, Some(&old)), foreign);
+        assert_eq!(call("GET", &alice, Some(&unknown)), foreign);
+        // The binding itself is not a mark, so a page that still has one cannot be taken for one that has not.
+        let binding = current_likes_binding(&h, &earlier);
+        assert_eq!(call("GET", &alice, Some(&binding)), foreign);
+        for nothing in [None, Some("not base64!"), Some("AAAA")] {
+            assert_eq!(call("GET", &alice, nothing), (200, None, None));
+            assert_eq!(call("DELETE", &alice, nothing).0, 404);
+        }
+
+        assert_eq!(call("DELETE", &bob, Some(&old)).0, 404);
+        assert_eq!(call("DELETE", &alice, Some(&unknown)).0, 404);
+        assert_eq!(call("DELETE", &alice, Some(&mark_of(&h, &alice))).0, 404);
+        assert_eq!(call("GET", &earlier, None).0, 200);
+        for _ in 0..2 {
+            assert_eq!(call("DELETE", &alice, Some(&old)), (200, None, Some(true)));
+        }
+        assert_eq!(
+            call("GET", &alice, Some(&old)),
+            (200, Some(true), Some(true))
+        );
+        assert_eq!(call("GET", &earlier, None).0, 401);
+        assert_eq!(call("GET", &alice, None).0, 200);
+        assert_eq!(call("GET", &bob, None).0, 200);
+
+        *h.store.fail_earlier_sign_in.borrow_mut() = true;
+        assert_eq!(call("GET", &alice, Some(&old)).0, 503);
+        assert_eq!(call("DELETE", &alice, Some(&old)).0, 503);
+        assert_eq!(call("GET", &alice, None), (200, None, None));
     }
 
     fn likes_import_request(h: &Harness) -> (Request, String) {

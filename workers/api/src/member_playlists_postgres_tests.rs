@@ -27,7 +27,57 @@ fn is(outcome: Outcome, expected: &str) -> bool {
         (Outcome::NotFound, "not_found")
             | (Outcome::Conflict, "conflict")
             | (Outcome::Invalid(_), "invalid")
+            | (Outcome::SignedOut, "signed_out")
     )
+}
+
+/// A row as the sign-in handlers store it, and the mark as a browser makes it of the binding that it was given.
+async fn sign_in(db: &Client, user: &str, expires_at: i64) -> (String, Vec<u8>) {
+    use crate::b64::{decode as b64url_decode, encode as b64url_encode};
+    use sha2::{Digest, Sha256};
+
+    let claims = crate::session::SessionClaims {
+        session_id: crate::session::new_session_id().unwrap(),
+        user_id: user.into(),
+        created_at: 1_000,
+        issued_at: 1_000,
+        expires_at: expires_at as u64,
+        rotation_counter: 0,
+        dbsc: false,
+    };
+    db.execute(
+        "INSERT INTO public.sessions (id, user_id, created_at, expires_at) VALUES ($1, $2, 1000, $3)",
+        &[&claims.session_id, &user, &expires_at],
+    )
+    .await
+    .unwrap();
+    let binding = b64url_decode(&crate::handlers::session_binding(&claims)).unwrap();
+    let sent = b64url_encode(&Sha256::digest(binding));
+    (
+        claims.session_id,
+        crate::handlers::decode_mark(&sent).unwrap(),
+    )
+}
+
+fn visibility<'a>(id: &'a str, is_public: bool, session_id: &'a str) -> Command<'a> {
+    Command::Patch {
+        id,
+        name: None,
+        description: None,
+        is_public: Some(is_public),
+        folder_id: None,
+        session_id,
+    }
+}
+
+async fn owners(db: &Client, names: [&str; 2]) -> [String; 2] {
+    let row = db.query_one("SELECT gen_random_uuid()::text", &[]).await;
+    let token: String = row.unwrap().get(0);
+    let owners = names.map(|name| format!("{name}-{token}"));
+    for owner in &owners {
+        seed_owner(db, owner).await;
+    }
+    owners
 }
 
 fn tracks(playlist: &Value) -> Vec<String> {
@@ -109,12 +159,14 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     };
     assert!(is(run(&mut db, &bob, create).await, "invalid"));
 
+    let (session, _) = sign_in(&db, &alice, 2_000).await;
     let patch = Command::Patch {
         id: &id,
         name: Some("Mix 2".into()),
         description: None,
         is_public: Some(true),
         folder_id: Some(None),
+        session_id: &session,
     };
     let patched = done(&mut db, &alice, patch).await;
     assert_eq!(
@@ -192,6 +244,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
             description: None,
             is_public: None,
             folder_id: None,
+            session_id: "",
         },
         Command::Delete(&id),
         Command::Duplicate(&id),
@@ -365,6 +418,7 @@ async fn search_lists_only_public_playlists_without_their_owner() {
         phrase: words.join(" "),
         limit,
     };
+    let (session, _) = sign_in(&db, &alice, 2_000).await;
     let mut ids = Vec::new();
     for (name, public) in [
         (format!("Late {token} drive"), true),
@@ -373,14 +427,7 @@ async fn search_lists_only_public_playlists_without_their_owner() {
     ] {
         let made = done(&mut db, &alice, new_playlist(&name, mbids(1..3))).await;
         let id = made["id"].as_str().unwrap().to_owned();
-        let patch = Command::Patch {
-            id: &id,
-            name: None,
-            description: None,
-            is_public: Some(public),
-            folder_id: None,
-        };
-        done(&mut db, &alice, patch).await;
+        done(&mut db, &alice, visibility(&id, public, &session)).await;
         ids.push(id);
     }
     let found = done(&mut db, &bob, find(&[&token], 10)).await;
@@ -456,4 +503,106 @@ async fn a_deleting_account_writes_no_playlist() {
         .map(|row| row.get(0))
         .collect();
     assert_eq!(names, ["Kept"]);
+}
+
+#[tokio::test]
+async fn an_earlier_sign_in_is_found_only_by_the_member_who_had_it() {
+    let mut db = connect().await;
+    let [alice, bob] = owners(&db, ["pl-e-a", "pl-e-b"]).await;
+    let (_, first) = sign_in(&db, &alice, 2_000).await;
+    let (_, again) = sign_in(&db, &alice, 3_000).await;
+    let (_, other) = sign_in(&db, &bob, 3_000).await;
+
+    // Alice signed in again. The sign-in before still counts as theirs, and it can still send.
+    let ask = earlier_sign_in(&mut db, &alice, &first, 1_500, false).await;
+    assert_eq!(ask.unwrap(), Some(false));
+    // Nobody else had it, and nobody had an unknown one.
+    for (user, mark) in [(&bob, &first), (&alice, &other), (&alice, &vec![7; 32])] {
+        for end in [false, true] {
+            let ask = earlier_sign_in(&mut db, user, mark, 1_500, end).await;
+            assert_eq!(ask.unwrap(), None);
+        }
+    }
+    // It ends by its time, for good, and only for Alice.
+    let ask = earlier_sign_in(&mut db, &alice, &first, 1_999, false).await;
+    assert_eq!(ask.unwrap(), Some(false));
+    for now in [2_000, 1_500] {
+        let ask = earlier_sign_in(&mut db, &alice, &first, now, false).await;
+        assert_eq!(ask.unwrap(), Some(true));
+    }
+    let ask = earlier_sign_in(&mut db, &alice, &again, 2_000, false).await;
+    assert_eq!(ask.unwrap(), Some(false));
+    // Or because the member ends it.
+    let (_, third) = sign_in(&db, &alice, 3_000).await;
+    let ask = earlier_sign_in(&mut db, &alice, &again, 2_000, true).await;
+    assert_eq!(ask.unwrap(), Some(true));
+    let ask = earlier_sign_in(&mut db, &alice, &third, 2_000, false).await;
+    assert_eq!(ask.unwrap(), Some(false));
+    let ask = earlier_sign_in(&mut db, &bob, &other, 2_000, false).await;
+    assert_eq!(ask.unwrap(), Some(false));
+}
+
+#[tokio::test]
+async fn a_change_of_who_can_open_a_playlist_does_not_outlive_its_sign_in() {
+    let (mut db, mut ending, watch) = (connect().await, connect().await, connect().await);
+    let [alice, bob] = owners(&db, ["pl-v-a", "pl-v-b"]).await;
+    let made = done(&mut db, &alice, new_playlist("Mine", mbids(1..3))).await;
+    let id = made["id"].as_str().unwrap().to_owned();
+    let (before, mark) = sign_in(&db, &alice, 2_000).await;
+    let (now, _) = sign_in(&db, &alice, 2_000).await;
+    let (foreign, _) = sign_in(&db, &bob, 2_000).await;
+    let rename = |session_id| Command::Patch {
+        id: &id,
+        name: Some("Renamed".into()),
+        description: None,
+        is_public: None,
+        folder_id: None,
+        session_id,
+    };
+
+    done(&mut db, &alice, visibility(&id, true, &before)).await;
+    done(&mut db, &alice, visibility(&id, false, &now)).await;
+
+    // The late change waits for the lock that the end of its sign-in holds.
+    let pid: i32 = db
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let tx = ending.transaction().await.unwrap();
+    tx.query_one(FENCE, &[&alice]).await.unwrap();
+    let late = tokio::spawn({
+        let (alice, id, before) = (alice.clone(), id.clone(), before.clone());
+        async move {
+            let outcome = run(&mut db, &alice, visibility(&id, true, &before)).await;
+            (db, outcome)
+        }
+    });
+    loop {
+        let waits = "SELECT cardinality(pg_blocking_pids($1)) > 0";
+        if watch.query_one(waits, &[&pid]).await.unwrap().get(0) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let args: [&(dyn ToSql + Sync); 5] =
+        [&alice, &SESSION_BINDING_PREFIX, &mark, &1_000_i64, &true];
+    tx.query_one(EARLIER_SIGN_IN, &args).await.unwrap();
+    tx.commit().await.unwrap();
+    let (mut db, outcome) = late.await.unwrap();
+    assert!(is(outcome, "signed_out"));
+
+    for session in [&before, &foreign, &"unknown".to_owned()] {
+        let late = run(&mut db, &alice, visibility(&id, true, session)).await;
+        assert!(is(late, "signed_out"));
+    }
+    let read = done(&mut db, &alice, Command::Read(&id)).await;
+    assert_eq!(read["is_public"], false);
+    // A change of something else is not held back, and the sign-in of now still can.
+    done(&mut db, &alice, rename(&before)).await;
+    let read = done(&mut db, &alice, visibility(&id, true, &now)).await;
+    assert_eq!(
+        (&read["is_public"], &read["name"]),
+        (&true.into(), &"Renamed".into())
+    );
 }

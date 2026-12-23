@@ -95,3 +95,67 @@ fn a_playlist_import_reaches_the_store_only_for_the_sign_in_it_names() {
     // A page from before this names no sign-in.
     assert_eq!(import(&alice, None).0, 503);
 }
+
+#[test]
+fn a_change_that_names_its_sign_in_is_not_made_by_another_one() {
+    let h = harness();
+    seed_user(&h, "alice", "alice@example.com");
+    let [earlier, alice] = ["alice@example.com"; 2].map(|email| magic_login(&h, email));
+    let publish = |named: Option<&str>| {
+        let req = Request {
+            method: "PATCH".into(),
+            path: "/v1/me/playlists/abcdefghijklmnopqrstuv".into(),
+            cookie: Some(alice.clone()),
+            origin: Some(ORIGIN.into()),
+            authorization: None,
+            stripe_signature: None,
+            body: br#"{"is_public":true}"#.to_vec(),
+        };
+        block_on(handle_with_session_binding(&h.ctx(), &req, named)).status
+    };
+    // The fake has no store for playlists, so 503 means that the request got there.
+    assert_eq!(publish(Some(&current_likes_binding(&h, &alice))), 503);
+    assert_eq!(publish(Some(&current_likes_binding(&h, &earlier))), 412);
+    assert_eq!(publish(None), 503);
+}
+
+#[test]
+fn only_the_member_of_a_sign_in_gets_the_key_of_its_unsent_playlists_again() {
+    let h = harness();
+    seed_user(&h, "alice", "alice@example.com");
+    seed_user(&h, "bob", "bob@example.com");
+    let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"].map(|email| magic_login(&h, email));
+    let ask = |cookie: &str, body: serde_json::Value| {
+        let resp = h.call_full("POST", "/v1/me/playlists/import/key", Some(body.to_string()), Some(cookie.into()), Some(ORIGIN));
+        let answer: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        (resp.status, answer["nonce"].as_str().map(str::to_string), answer["key"].as_str().map(str::to_string))
+    };
+    let mark = mark_of(&h, &earlier);
+    let again = |cookie: &str, mark: &str, nonce: &str| ask(cookie, serde_json::json!({"sign_in": mark, "nonce": nonce}));
+
+    // Whoever is signed in can lock with a new key, and gets another one each time.
+    let (status, nonce, key) = ask(&bob, serde_json::json!({"sign_in": mark}));
+    let (nonce, key) = (nonce.unwrap(), key.unwrap());
+    assert_eq!((status, b64url_decode(&key).unwrap().len()), (200, 32));
+    assert_ne!(ask(&bob, serde_json::json!({"sign_in": mark})).2.unwrap(), key);
+    // Only Alice opens, from this sign-in and from one after it.
+    for cookie in [&earlier, &alice] {
+        assert_eq!(again(cookie, &mark, &nonce), (200, Some(nonce.clone()), Some(key.clone())));
+    }
+    assert_eq!(again(&bob, &mark, &nonce), (403, None, None));
+    assert_eq!(again(&alice, &b64url_encode(&[7; 32]), &nonce).0, 403);
+    // The same nonce under a sign-in of Bob gives another key.
+    assert_ne!(again(&bob, &mark_of(&h, &bob), &nonce).2.unwrap(), key);
+    for bad in ["", "1", "99.abc", "x.abc"] {
+        assert_eq!(again(&alice, &mark, bad).0, 422, "{bad}");
+    }
+    assert_eq!(ask(&alice, serde_json::json!({"sign_in": "short"})).0, 422);
+    assert_eq!(h.call_full("POST", "/v1/me/playlists/import/key", Some("{}".into()), None, Some(ORIGIN)).status, 401);
+    // After an end of the sign-in too: that is when a member comes back for them.
+    for session in h.store.sessions.borrow_mut().values_mut() {
+        session.revoked |= mark == b64url_encode(&session_mark(&session.id));
+    }
+    assert_eq!(again(&alice, &mark, &nonce).2.unwrap(), key);
+    *h.store.fail_earlier_sign_in.borrow_mut() = true;
+    assert_eq!(again(&alice, &mark, &nonce).0, 503);
+}
