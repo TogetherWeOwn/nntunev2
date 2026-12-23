@@ -18,6 +18,7 @@ export function loadChart<K, T>(key: () => K, read: (client: ApiClient, key: K, 
 		view = { kind: 'loading' };
 		try {
 			const owner = await account.capture();
+			if (signal.aborted) return;
 			if (!owner) return void (view = { kind: 'error' });
 			const items = await read(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), current, signal);
 			if (!signal.aborted) view = { kind: 'ready', items };

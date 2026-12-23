@@ -50,7 +50,7 @@ export function artistView(mbid: () => string) {
 		view = { kind: 'loading' };
 		const abort = new AbortController();
 		catalogueVisibility.playableOnly().then((playableOnly) => readArtist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal, playableOnly)).then(
-			(loaded) => (view = { kind: 'ready', detail: loaded }),
+			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', detail: loaded }; },
 			(cause) => {
 				if (abort.signal.aborted) return;
 				const status = cause instanceof ApiError ? cause.status : 0;

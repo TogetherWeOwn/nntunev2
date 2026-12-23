@@ -2,7 +2,7 @@
 	import '../design/signed-in.css';
 	import { page } from '$app/state';
 	import { readTrackChart, readTrending } from '../catalogue/client.js';
-	import { playTracks } from '../catalogue/play.js';
+	import { playAll, playTracks } from '../catalogue/play.js';
 	import Icon from '../design/Icon.svelte';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
@@ -48,8 +48,8 @@
 	{#if !trending}<PeriodToggle {period} all />{/if}
 	<ChartState view={chart.view} retry={chart.retry}>
 		{#snippet ready()}
-			<ActionRow playLabel={`Play ${title}`} onplay={() => void playTracks(player, tracks, 0)} />
-			<TrackTable onradio={songRadio(player)} {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, rows.indexOf(row))} />
+			<ActionRow playLabel={`Play ${title}`} onplay={() => void playAll(player, tracks)} />
+			<TrackTable onradio={songRadio(player)} {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])} />
 		{/snippet}
 	</ChartState>
 </main>

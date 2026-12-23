@@ -16,13 +16,11 @@ pnpm --dir apps/web dev
 
 ## Checks
 
-Push the PR branch and open a draft PR while incomplete. GitHub Actions
+GitHub Actions
 [CI](../../.github/workflows/ci.yml) runs Vitest and Svelte Check in `web-checks`
-alongside `web-build` and `web-e2e`. Full frontend
-suites/build verification belong there, not in a local CI mirror.
+alongside `web-build` and `web-e2e`.
 
-Local tests are only for focused reproduction of one failing Actions test;
-select that test, not the entire frontend or Playwright suite. Heavy focused
+Heavy focused
 reproduction/builds use the guarded `boat` PATH wrapper with `--no-env`,
 source-only export and verified cleanup, never a heavy raw-host fallback.
 Playwright's browser and system-library requirements remain in `playwright.config.ts`.

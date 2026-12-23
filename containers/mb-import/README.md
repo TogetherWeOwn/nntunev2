@@ -396,14 +396,10 @@ job of [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): clean-check
 image build, default-CMD smoke test, migrations and the integration suite in
 the shipped image.
 
-Local runs are only for focused reproduction of one failing test or crate:
-small Rust work goes through the bounded pool
+Small Rust work goes through the bounded pool
 (`python3 scripts/cargo_cache.py run -- test ...`), and heavy focused work goes
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
-export, with cleanup verified. Do not run the full suite, a CI mirror, or an
-image build locally, including under Boat or a fallback; if no compliant path
-is available, defer to Actions. See the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
+export, with cleanup verified.
 
 (Sources: `Dockerfile:19-25` (validator stage), `:21-38` (runtime stage);
 `.github/workflows/ci.yml` job `mb-import`.)
@@ -432,18 +428,13 @@ guard), `:106-609` (suites 1-12);
 
 The shipped CI image carries `mb-validate`.
 The Docker build and import test suite run in the GitHub Actions
-[`mb-import` job](../../.github/workflows/ci.yml); push the PR branch and
-open a draft PR while incomplete. Do not mirror this database/container
-suite on the shared host. The validator's unit tests run in the workflow's
-`rust-test` workspace job, not as a local workspace checklist. Record
-exact-head Actions run/job links as verification evidence.
+[`mb-import` job](../../.github/workflows/ci.yml). The validator's unit tests run in the workflow's
+`rust-test` workspace job.
 
 The suite truncates all ten mirror tables, so `ALLOW_TEST_TRUNCATE=1` is
 mandatory and the target must be the loopback `nntune_mb_import_scratch`
 database — never staging or production. (Sources: `test-import.sh:2-6`
-(refusal guard), `:22-28` (scratch target), `:43-47` (truncate + state reset).) Local work is limited to one failing test or crate under the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only);
-heavy work uses guarded Boat, never a raw-host fallback. This does not
+(refusal guard), `:22-28` (scratch target), `:43-47` (truncate + state reset).) Heavy work uses guarded Boat, never a raw-host fallback. This does not
 authorize database access or bypass scratch-target guards.
 
 ## Secrets

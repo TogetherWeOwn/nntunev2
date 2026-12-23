@@ -13,6 +13,12 @@ export const playlistHref = (id: string) => `/playlist/${encodeURIComponent(id)}
 
 const open = ({ id }: PlaylistSummary) => void goto(playlistHref(id));
 
+/** Opens a playlist once it is made, unless the member has gone to another page since the click. */
+function openWhenMade() {
+	const { pathname } = location;
+	return (row: PlaylistSummary) => { if (location.pathname === pathname) open(row); };
+}
+
 /** Set while a click on the playlist page is still loading; resolves once the last such click has ended. */
 export const leaving: { page?: Promise<void> } = {};
 
@@ -34,13 +40,13 @@ function view(row: PlaylistSummary) {
 	return { action: { label: 'View', run: () => { if (session?.isCurrent()) open(row); } } };
 }
 
-export const createPlaylistAndOpen = (folder?: string) => memberPlaylists.create({ folder }, open);
+export const createPlaylistAndOpen = (folder?: string) => memberPlaylists.create({ folder }, openWhenMade());
 
 export async function playlistFromLiked(ids: readonly string[]) {
-	const session = heldAccountSession();
+	const session = heldAccountSession(), whenMade = openWhenMade();
 	if (session?.isCurrent()) await memberPlaylists.load();
 	if (!session?.isCurrent()) return;
-	await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids }, open);
+	await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids }, whenMade);
 }
 
 export const createFolder = () =>

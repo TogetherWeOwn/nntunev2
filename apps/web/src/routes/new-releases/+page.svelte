@@ -8,7 +8,7 @@
 	import { readAlbum } from '#lib/catalogue/client.js';
 	import NewReleaseCard from '#lib/catalogue/NewReleaseCard.svelte';
 	import { readNewReleases, type CatalogueRelease, type NewReleasesQuery } from '#lib/catalogue/new-releases.js';
-	import { playTracks } from '#lib/catalogue/play.js';
+	import { playAll } from '#lib/catalogue/play.js';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -94,7 +94,7 @@
 			const { tracks } = await readAlbum(api, release.mbid, signal, true);
 			if (latest !== playing) return;
 			if (!tracks.length) throw new Error('Nothing to play');
-			await playTracks(player, tracks, 0);
+			await playAll(player, tracks);
 		} catch {
 			if (latest === playing && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
 		}

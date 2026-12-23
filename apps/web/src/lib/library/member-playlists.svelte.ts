@@ -5,6 +5,7 @@ import {
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
+import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import { browserStorage, LIBRARY_OWNER_KEY, libraryScopeBinding, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
@@ -343,6 +344,7 @@ function createMemberPlaylists() {
 			if (!current(at)) return false;
 			if (says) {
 				await show();
+				if (!current(at)) return false;
 				settle();
 			}
 			await after?.();
@@ -379,7 +381,7 @@ function createMemberPlaylists() {
 		load,
 		client,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
-		holds: (id: string, mbid: string) => tracks.get(id)?.includes(mbid) ?? false,
+		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
@@ -469,8 +471,10 @@ function createMemberPlaylists() {
 		},
 
 		remove(id: string, done?: () => unknown): Promise<boolean> {
+			const at = epoch;
 			return change('We couldn’t delete that playlist.', async () => {
 				await done?.();
+				if (!current(at)) return;
 				playlists = playlists.filter((row) => row.id !== id);
 				dropTracks(id);
 			}, (api) => api.deletePlaylist(id), id, undefined, {
@@ -495,7 +499,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async add(id: string, ids: readonly string[]): Promise<boolean> {
+		async add(id: string, ids: readonly RecordingId[]): Promise<boolean> {
 			const mbids = [...new Set(ids.filter(isMbid))];
 			if (!mbids.length) {
 				pushToast('That song can’t go in a playlist.');
@@ -518,7 +522,7 @@ function createMemberPlaylists() {
 			});
 		},
 
-		removeTrack(id: string, mbid: string) {
+		removeTrack(id: string, mbid: RecordingId) {
 			const have = tracks.get(id);
 			return change('We couldn’t remove that song.', () => {
 				if (have) setTracks(id, have.filter((entry) => entry !== mbid));

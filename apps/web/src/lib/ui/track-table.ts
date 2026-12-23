@@ -1,9 +1,10 @@
+import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { span } from '../catalogue/play.js';
 
 export interface TrackRow {
 	key: string;
-	id: string;
-	mbid?: string;
+	id: PlayId;
+	mbid?: RecordingId;
 	title: string;
 	artist: string | null;
 	credits?: readonly { mbid: string; name: string; join_phrase: string }[];
@@ -14,7 +15,7 @@ export interface TrackRow {
 	durationMs: number | null;
 	plays?: number;
 	addedAt?: number;
-	recordingMbid?: string;
+	recordingMbid?: RecordingId;
 	artistMbid?: string;
 	likeTargetId?: string;
 	group?: string;

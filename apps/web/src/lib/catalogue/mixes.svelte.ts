@@ -43,7 +43,11 @@ function createMixesStore() {
 		const { signal } = (abort = new AbortController());
 		try {
 			const owner = await account.capture();
-			if (!owner) return void (state = await withoutOwner(signal));
+			if (!owner) {
+				const refused = await withoutOwner(signal);
+				if (!signal.aborted) state = refused;
+				return;
+			}
 			const data = await getMixes(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), ids, signal);
 			if (signal.aborted) return;
 			readKey = key;

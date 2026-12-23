@@ -65,8 +65,7 @@ fixture result **does not pass the actual-ingested-set gate**.
 
 Actions runs `scripts/test_genre_root_coverage.py` in the `public-text` job: fixture equality, duplicates, reordered inputs, multi-root, unknown and
 non-playable memberships, empty denominator, malformed input, CLI exits, exact
-fractional percentages and below/at/above threshold boundaries. Full verification
-runs on GitHub Actions, not as a local suite or CI mirror.
+fractional percentages and below/at/above threshold boundaries.
 
 ## Later real-data measurement and guardrails
 

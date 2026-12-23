@@ -8,7 +8,7 @@
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
-	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from '../catalogue/play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
@@ -90,8 +90,10 @@
 
 	async function resolve(wanted: readonly string[]) {
 		try {
+			const { signal } = abort ?? new AbortController();
 			const api = await memberPlaylists.client();
-			await readTracks(api, wanted, abort?.signal ?? new AbortController().signal, cache);
+			await readTracks(api, wanted, signal, cache);
+			if (signal.aborted) return;
 			resolved = new Map(cache);
 		} catch {}
 	}
@@ -102,8 +104,10 @@
 		status = { kind: 'loading' };
 		read = null;
 		recommended = [];
+		refreshing = false;
 		try {
 			const owner = await account.capture();
+			if (signal.aborted) return;
 			if (!owner) return void (status = { kind: 'error' });
 			const found = await memberPlaylists.read(wanted, signal);
 			if (signal.aborted) return;
@@ -122,12 +126,13 @@
 	}
 
 	async function recommend() {
+		const signal = abort?.signal;
 		refreshing = true;
 		try {
-			const found = await memberPlaylists.recommendations(id, abort?.signal);
-			if (!abort?.signal.aborted) recommended = found.filter(({ mbid }) => !trackIds.includes(mbid));
+			const found = await memberPlaylists.recommendations(id, signal);
+			if (!signal?.aborted) recommended = found.filter(({ mbid }) => !trackIds.includes(mbid));
 		} catch {} finally {
-			refreshing = false;
+			if (!signal?.aborted) refreshing = false;
 		}
 	}
 
@@ -147,7 +152,7 @@
 	function playFrom(index: number) {
 		const chosen = shown[index]!;
 		const queue = shown.filter((track) => track === chosen || preferences.explicit || !track.explicit);
-		return playTracks(player, queue, queue.indexOf(chosen));
+		return playTracks(player, queue, chosen);
 	}
 
 	async function copyLink() {
@@ -211,9 +216,9 @@
 		</CollectionHeader>
 		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
 		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
-			onplay={() => (inPlaylist ? void player.media.playCurrent() : playable.length && playFrom(shown.indexOf(playable[firstPlayIndex(playable)]!)))}
+			onplay={() => (inPlaylist ? void player.media.playCurrent() : void playAll(player, playable))}
 			onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => { const mixed = shuffled(playable); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
+			onshuffle={() => void playAll(player, shuffled(playable))}
 			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
@@ -231,7 +236,7 @@
 		{/if}
 		{#if own && status.kind === 'ready'}
 			<RecommendedSongs tracks={recommended.filter((track) => preferences.explicit || !track.explicit)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
-				onplay={(track) => void playTracks(player, [track], 0)} />
+				onplay={(track) => void playTracks(player, [track], track)} />
 		{/if}
 	{:else}
 		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>

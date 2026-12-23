@@ -4,7 +4,7 @@
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { playAll, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { libraryItemRow, libraryItemTrack, unknownPlayRow } from '#lib/catalogue/track-rows.js';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
@@ -99,7 +99,7 @@
 	const rows = $derived(entries.map(({ play, item }) => (item ? libraryItemRow(item, play) : unknownPlayRow(play))));
 	const tracks = $derived([...new Map(entries.flatMap(({ item }) => (item ? [libraryItemTrack(item)] : [])).map((track) => [track.mbid, track])).values()]);
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const playFrom = (id?: string) => void playTracks(player, tracks, Math.max(0, tracks.findIndex((track) => track.mbid === id)));
+	const playFrom = (id: string) => void playTracks(player, tracks, tracks.find((track) => track.mbid === id));
 </script>
 
 <svelte:head>
@@ -112,7 +112,7 @@
 <main class="nt-workbench-page nt-signed-page" id="main-content" style="display:grid;align-content:start;gap:var(--nt-space-px-24)">
 	{#if view.kind === 'ready' && rows.length > 0}
 		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />
-		<ActionRow canPlay={tracks.length > 0} onplay={() => playFrom()} onshuffle={() => void playTracks(player, shuffled(tracks), 0)} />
+		<ActionRow canPlay={tracks.length > 0} onplay={() => void playAll(player, tracks)} onshuffle={() => void playAll(player, shuffled(tracks))} />
 		<TrackTable onradio={songRadio(player)} {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => playFrom(row.id)} />
 	{:else}
 		<h1 class="nt-workbench-title">Recently played</h1>
