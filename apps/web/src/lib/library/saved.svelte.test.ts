@@ -285,9 +285,18 @@ function accountServer(rows: Record<string, unknown>[], refuse?: { status: numbe
 }
 const wire = (n: number, title: string, savedAt: number) => ({ kind: 'album', id: uuid(n), title, subtitle: 'Artist', art_path: null, saved_at: savedAt, pinned_at: null });
 
+const MINE = `${'a'.repeat(42)}A`;
+/** This tab has proved whose it is. */
+function prove(context: string) {
+	session.setItem(LIBRARY_AUTH_CONTEXT_KEY, context);
+	session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify([context, MINE]));
+	local.setItem(LIBRARY_OWNER_KEY, `g1 ${MINE}`);
+	local.setItem(AUTH_GENERATION_KEY, 'g1');
+}
+
 describe('saved items on the account', () => {
 	it('shows the account copy and sends up only what this device alone held, once', async () => {
-		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'import');
+		prove('import');
 		local.setItem(`${LIBRARY_SAVED_KEY}.import`, JSON.stringify([
 			{ ...album(uuid(1)), title: 'Local copy', savedAt: 1 },
 			{ ...album(uuid(2)), savedAt: 2 },
@@ -300,6 +309,7 @@ describe('saved items on the account', () => {
 		const imports = server.calls.filter((call) => call.method === 'POST');
 		expect(imports).toHaveLength(1);
 		expect((imports[0]!.body as { items: { id: string }[] }).items.map((item) => item.id)).toEqual([uuid(2)]);
+		expect(imports[0]!.body).toMatchObject({ session_binding: MINE });
 		expect(local.getItem(`${LIBRARY_SAVED_KEY}.import`)).toContain('Elsewhere');
 
 		saved.sync();
@@ -308,16 +318,12 @@ describe('saved items on the account', () => {
 	});
 
 	it('treats playlists as legacy: never sent up, kept out of the list, and deleted from the account once dropped', async () => {
-		const mine = `${'a'.repeat(42)}A`;
-		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'legacy');
-		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['legacy', mine]));
-		local.setItem(LIBRARY_OWNER_KEY, `g1 ${mine}`);
-		local.setItem(AUTH_GENERATION_KEY, 'g1');
+		prove('legacy');
 		local.setItem(`${LIBRARY_SAVED_KEY}.legacy`, JSON.stringify([
 			{ kind: 'playlist', id: uuid(7), title: 'Device mix', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: ['t1'] },
 			{ ...album(uuid(2)), savedAt: 2 }
 		]));
-		const server = accountServer([{ kind: 'playlist', id: uuid(8), title: 'Synced mix', subtitle: 'Playlist', art_path: null, saved_at: 4, pinned_at: null, track_ids: ['t2'] }, wire(3, 'Elsewhere', 11)], undefined, mine);
+		const server = accountServer([{ kind: 'playlist', id: uuid(8), title: 'Synced mix', subtitle: 'Playlist', art_path: null, saved_at: 4, pinned_at: null, track_ids: ['t2'] }, wire(3, 'Elsewhere', 11)], undefined, MINE);
 		saved.reload();
 		await vi.waitFor(() => expect(saved.legacyPlaylists.map((entry) => entry.id).sort()).toEqual([uuid(7), uuid(8)].sort()));
 		await saved.settled();
@@ -332,8 +338,18 @@ describe('saved items on the account', () => {
 		]));
 	});
 
+	it('uploads nothing from a tab that cannot prove whose it is, and keeps it', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'unproven');
+		local.setItem(`${LIBRARY_SAVED_KEY}.unproven`, JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }]));
+		const server = accountServer([wire(2, 'Account copy', 10)]);
+		saved.reload();
+		await saved.settled();
+		expect(server.calls.map(({ method }) => method)).toEqual(['GET']);
+		expect([saved.items.map((item) => item.id), local.getItem(`${LIBRARY_SAVED_KEY}.unproven`)]).toEqual([[uuid(1)], expect.stringContaining(uuid(1))]);
+	});
+
 	it('keeps the device copy when the account cannot be read and reads it on the next sync', async () => {
-		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'retry');
+		prove('retry');
 		local.setItem(`${LIBRARY_SAVED_KEY}.retry`, JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }]));
 		const server = accountServer([wire(2, 'Account copy', 10)]);
 		server.down();

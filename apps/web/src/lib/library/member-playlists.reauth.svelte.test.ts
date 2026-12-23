@@ -19,6 +19,7 @@ function storage(): Storage {
 	});
 }
 type Member = 'A' | 'B';
+type SavedRow = { kind: string; id: string; title: string; pinned_at: number | null };
 type Row = { id: string; owner: Member; is_public: boolean };
 const UNSURE = 'Visibility unknown';
 let local: Storage, rows: Row[], signIn: { of: Member; name: string }, signIns: Map<string, Member>;
@@ -58,7 +59,27 @@ async function answer(path: string, method: string, headers: HeadersInit | undef
 		if (takes) for (const { local_id, track_mbids } of playlists) if (!kept.some((row) => row.of === of && row.local_id === local_id)) kept.push({ of, local_id, track_mbids });
 		return Response.json({}, { status });
 	}
-	if (path === '/v1/me/library') return Response.json({ items: library.filter((entry) => entry.of === of).map(({ row }) => row), ...(api !== 'today' && { session_binding: name }) });
+	const own = () => Response.json({ items: library.filter((entry) => entry.of === of).map(({ row }) => row), ...(api !== 'today' && { session_binding: name }) });
+	if (path === '/v1/me/library') return own();
+	if (path === '/v1/me/library/import') {
+		const { session_binding, items } = JSON.parse(body as string), status = session_binding === undefined ? 200 : api === 'today' ? 422 : session_binding === name ? 200 : 412;
+		answers.push(`${of} ${status}`);
+		if (status !== 200) return Response.json({}, { status });
+		library.push(...items.map((row: object) => ({ of, row: { pinned_at: null, ...row } })));
+		return own();
+	}
+	const one = path.match(/^\/v1\/me\/library\/(\w+)\/([\w-]+)(\/pin)?$/);
+	if (one) {
+		const named = new Headers(headers).get(SESSION_BINDING_HEADER), at = library.findIndex((entry) => entry.of === of && (entry.row as SavedRow).id === one[2]);
+		const status = api !== 'today' && named && named !== name ? 412 : 200;
+		answers.push(`${of} ${status}`);
+		if (status !== 200) return Response.json({}, { status });
+		const change = body ? JSON.parse(body as string) : {}, before = library[at]?.row;
+		const row = { kind: one[1], id: one[2], title: '', subtitle: '', art_path: null, saved_at: 1, pinned_at: null, ...before, ...(one[3] ? { pinned_at: change.pinned ? 1 : null } : change) };
+		if (at >= 0) library.splice(at, 1);
+		if (method !== 'DELETE') library.push({ of, row });
+		return Response.json(row);
+	}
 	const row = rows.find((row) => row.id === id && row.owner === of);
 	if (method === 'PATCH') return new Promise((resolve, reject) => {
 		late.push(() => resolve(Response.json(view(Object.assign(row!, JSON.parse(body as string))))));
@@ -947,10 +968,111 @@ it('imports the old playlist that the saved library of A has, once the API says 
 	library = [onServer('A')];
 	api = 'today';
 	await openNamed();
+	await open(tab);
+	await shown();
 	expect(await offered()).toEqual([]);
 	expect([sent, stored()]).toEqual([[], expect.not.stringContaining('Server copy')]);
 	api = 'new';
 	await openNamed();
 	await open(tab);
 	await vi.waitFor(() => expect(kept).toEqual([{ of: 'A', local_id: track('a'), track_mbids: SENT.track_mbids }]));
+});
+
+const item = (kind: 'album' | 'artist', of: Member, n = 1) => ({ kind, id: `${String(n).repeat(8)}-0000-4000-8000-00000000000${of.toLowerCase()}`, title: `${kind} of ${of}` });
+const both = (of: Member) => [item('album', of), item('artist', of)];
+const has = (of: Member) => library.filter((entry) => entry.of === of).map(({ row }) => (row as SavedRow).title + ((row as SavedRow).pinned_at ? ' pinned' : ''));
+const row = (of: Member, { kind, id, title }: { kind: string; id: string; title: string }) => ({ of, row: { kind, id, title, subtitle: '', art_path: null, saved_at: 1, pinned_at: null } });
+/** What this tab shows, once it had the time to load. */
+async function shown() {
+	const { saved } = await import('./saved.svelte.js');
+	await saved.settled();
+	await new Promise((resolve) => setTimeout(resolve));
+	return saved.items.map(({ title }) => title).toSorted();
+}
+/** The next request to `path` gets the cookie of B, and with `back` that of A is there again when the answer leaves. */
+function cookieWith(path: string, back: boolean) {
+	const own = signIn;
+	arrives = (request) => {
+		if (!request.endsWith(path)) return;
+		arrives = undefined;
+		signIn = named('B');
+		return () => { if (back) signIn = own; };
+	};
+}
+
+it.each([true, false])('stores no album or artist of A for B when the cookie of B arrives with their import, and it is gone after it: %s', async (back) => {
+	await openNamed();
+	await offered();
+	tab.removeItem(markers()[0]!);
+	local.setItem(`${LIBRARY_SAVED_KEY}.${tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)}`, JSON.stringify(both('A').map((entry) => ({ ...entry, subtitle: '', artPath: null, savedAt: 1 }))));
+	cookieWith('/import', back);
+	await open(tab);
+	expect(await shown()).toEqual(back ? ['album of A', 'artist of A'] : []);
+	expect([answers, library, markers()]).toEqual([['B 412'], [], back ? [] : [expect.any(String)]]);
+	if (!back) return expect(stored()).not.toMatch(/of A/);
+	await open(tab);
+	await vi.waitFor(() => expect(has('A')).toEqual(['album of A', 'artist of A']));
+	await open(tab);
+	await shown();
+	expect(answers).toEqual(['B 412', 'A 200']);
+});
+
+it.each([true, false])('shows and stores no album or artist of B in a tab of A when the cookie of B arrives with the list, and it is gone after it: %s', async (back) => {
+	library = both('B').map((entry) => row('B', entry));
+	await openNamed();
+	library.push(...both('A').map((entry) => row('A', entry)));
+	const seen = new Set<string>(), before = tab.getItem(LIBRARY_AUTH_CONTEXT_KEY);
+	cookieWith('/library', back);
+	await open(tab);
+	for (const title of await shown()) seen.add(title);
+	if (back) expect([[...seen], stored()]).toEqual([[], expect.not.stringMatching(/of B/)]);
+	else expect([tab.getItem(LIBRARY_AUTH_CONTEXT_KEY) === before, stored()]).toEqual([false, expect.not.stringMatching(/of A/)]);
+	await open(tab);
+	expect(await shown()).toEqual(back ? ['album of A', 'artist of A'] : ['album of B', 'artist of B']);
+	expect([has('A'), has('B')]).toEqual([['album of A', 'artist of A'], ['album of B', 'artist of B']]);
+});
+
+it.each(['album', 'artist'] as const)('changes no %s of B when A saves, pins or removes it with the cookie of B', async (kind) => {
+	const mine = item(kind, 'A'), other = item(kind, 'A', 2);
+	await openNamed();
+	for (const [does, before] of [['toggle', []], ['pin', [mine]], ['remove', [mine]]] as const) {
+		library = [...before.map((entry) => row('A', entry)), ...[mine, other].map((entry) => row('B', { ...entry, title: 'theirs' }))];
+		answers = [];
+		await signsIn('A');
+		await openNamed();
+		await open(tab);
+		await shown();
+		const { saved } = await import('./saved.svelte.js'), kept = structuredClone(library);
+		onlyCookie();
+		if (does === 'toggle') saved.toggle({ ...mine, subtitle: '', artPath: null });
+		else if (does === 'pin') saved.pin(kind, mine.id, true);
+		else saved.remove(kind, mine.id);
+		await vi.waitFor(() => expect(answers, does).toEqual(['B 412']));
+		await vi.waitFor(async () => expect(await shown()).toEqual(['theirs', 'theirs']));
+		expect([library, stored()], does).toEqual([kept, expect.not.stringMatching(/of A/)]);
+	}
+});
+
+it('saves no album of A for B when B signs in just before it is sent', async () => {
+	await openNamed();
+	await open(tab);
+	await shown();
+	const { saved } = await import('./saved.svelte.js');
+	let comes: Promise<void> | undefined;
+	vi.stubGlobal('caches', { keys: async () => { await (comes ??= signsIn('B', false)); return []; } });
+	saved.toggle({ ...item('album', 'A'), subtitle: '', artPath: null });
+	await vi.waitFor(() => expect(answers).toHaveLength(1));
+	expect([answers, library]).toEqual([['B 412'], []]);
+});
+
+it('saves, pins and removes an album while the API is one from before', async () => {
+	api = 'today';
+	await openNamed();
+	await shown();
+	const { saved } = await import('./saved.svelte.js'), album = item('album', 'A');
+	saved.toggle({ ...album, subtitle: '', artPath: null });
+	saved.pin('album', album.id, true);
+	await vi.waitFor(() => expect(has('A')).toEqual(['album of A pinned']));
+	saved.remove('album', album.id);
+	await vi.waitFor(() => expect(has('A')).toEqual([]));
 });

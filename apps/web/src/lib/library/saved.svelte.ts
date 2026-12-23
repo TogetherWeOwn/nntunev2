@@ -93,6 +93,7 @@ const toWire = (item: SavedItem): MemberLibraryWrite => ({
 const importable = (item: SavedItem) => item.title !== '' && item.title.length <= 300 && UUID.test(item.id);
 
 const LIBRARY_FULL = 'Your library is full. Remove something to save more.';
+const otherSignIn = (cause: unknown) => (cause as { status?: unknown } | null)?.status === 412;
 const failure = (cause: unknown) =>
 	(cause as { code?: unknown } | null)?.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
 
@@ -199,13 +200,13 @@ function createSavedStore() {
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
 		store();
 		if (signIn) dropUnsent(signIn, ids);
-		const key = loadedKey;
+		const key = loadedKey, mine = signIn;
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
 			if (!key || loadedKey !== key) return;
 			try {
 				const api = await client();
-				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id);
+				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id, mine);
 			} catch {
 				hydratedKey = null;
 			}
@@ -236,6 +237,12 @@ function createSavedStore() {
 		void ensureScope().then(() => (currentKey() ? sync() : retry()), retry);
 	}
 
+	/** The server refused or answered for someone else, whose cookie can have come without any other sign of it. */
+	async function recheck() {
+		await (await import('./scope.js')).confirmSignIn();
+		if (currentKey() !== loadedKey) reload(true);
+	}
+
 	async function client() {
 		account.prepare();
 		const owner = await account.capture();
@@ -251,11 +258,9 @@ function createSavedStore() {
 		const queued = writes, mine = signIn;
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
-		let foreign = false;
 		/** Only the answer itself can tell whose rows it has: the cookie of someone else can have come before it and be gone again. */
 		const own = (answer: MemberLibrary) => {
-			foreign = !!mine && !!answer.signIn && answer.signIn !== mine;
-			if (foreign) throw new Error('The library of another sign-in');
+			if (mine && answer.signIn && answer.signIn !== mine) throw Object.assign(new Error('The library of another sign-in'), { status: 412 });
 			return answer;
 		};
 		ready = (async () => {
@@ -267,7 +272,8 @@ function createSavedStore() {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
 					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
-						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch)));
+						if (!mine) throw new Error('No proof of whose these are');
+						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch, mine)));
 					}
 					session?.setItem(imported, '1');
 				}
@@ -280,17 +286,15 @@ function createSavedStore() {
 					if (of && of === mine) legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
 					commit(list.items);
 				}
-			} catch {
+			} catch (cause) {
 				if (hydratedKey === key) hydratedKey = null;
-				if (!foreign) return;
-				await (await import('./scope.js')).confirmSignIn();
-				if (currentKey() !== loadedKey) reload(true);
+				if (otherSignIn(cause)) await recheck();
 			}
 		})();
 	}
 
-	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient) => Promise<unknown>) {
-		const key = loadedKey;
+	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient, signIn: string | null) => Promise<unknown>) {
+		const key = loadedKey, mine = signIn;
 		if (!key) return;
 		touched = true;
 		const applied = items.find(sameItem(kind, id));
@@ -298,7 +302,7 @@ function createSavedStore() {
 		writes = writes.then(() => gate).then(async () => {
 			if (loadedKey !== key) return;
 			try {
-				await send(await client());
+				await send(await client(), mine);
 			} catch (cause) {
 				if (loadedKey !== key) return;
 				hydratedKey = null;
@@ -307,6 +311,7 @@ function createSavedStore() {
 					commit(before ? [before, ...rest] : rest);
 				}
 				pushToast(failure(cause));
+				if (otherSignIn(cause)) await recheck();
 			}
 		});
 	}
@@ -321,7 +326,7 @@ function createSavedStore() {
 			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
 		};
 		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
-		push(item.kind, id, existing, (api) => api.putMemberLibraryItem(item.kind, id, toWire(item)));
+		push(item.kind, id, existing, (api, signIn) => api.putMemberLibraryItem(item.kind, id, toWire(item), signIn));
 	}
 
 	function remove(kind: SavedKind, rawId: string) {
@@ -329,7 +334,7 @@ function createSavedStore() {
 		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
 		commit(items.filter((entry) => !sameItem(kind, id)(entry)));
-		if (existing) push(kind, id, existing, (api) => api.deleteMemberLibraryItem(kind, id));
+		if (existing) push(kind, id, existing, (api, signIn) => api.deleteMemberLibraryItem(kind, id, signIn));
 	}
 
 	function pin(kind: SavedKind, rawId: string, pinned: boolean) {
@@ -339,7 +344,7 @@ function createSavedStore() {
 		if (!existing) return;
 		const { pinnedAt: _, ...rest } = existing;
 		commit(items.map((entry) => (entry === existing ? { ...rest, ...(pinned && { pinnedAt: Date.now() }) } : entry)));
-		push(kind, id, existing, (api) => api.pinMemberLibraryItem(kind, id, pinned));
+		push(kind, id, existing, (api, signIn) => api.pinMemberLibraryItem(kind, id, pinned, signIn));
 	}
 
 	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(id)));
