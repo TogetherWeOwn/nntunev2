@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `2a6aebb05cb7cc374a3ff40bdce6966c49d50990`.
+Sync commit: `0377043e243530edf941d5a730e2ffb8c5629923`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ Sync commit: `2a6aebb05cb7cc374a3ff40bdce6966c49d50990`.
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `da5a79ee3031` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `a910ac247f2e` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `89cc3af235b0` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `54154235d2d2` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `c145b60ce41c` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `c7a447ef3c56` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `5c5b34d6ad62` |
