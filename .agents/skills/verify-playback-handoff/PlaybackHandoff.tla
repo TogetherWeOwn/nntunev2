@@ -63,13 +63,13 @@ MaySound(d) == sounding[d] \/ starting[d] # "no" \/ StartComing(d)
 
 ------------------------------------------------------------------------------
 \* HANDOFF_SQL: play on `dst` what `src` has. Any device can ask: a receiver whose start failed asks for the one that was
-\* stopped for it. `after` is that one asking for itself, once the move that stopped it has started nothing. `back` has
-\* the devices that played or were about to.
+\* stopped for it. `after` is that one asking for itself, once the move that stopped it has started nothing, or the device
+\* that waits asking again before its request ends. `back` has the devices that played or were about to.
 Request(dst, src, after) ==
     /\ h.seq < MaxSeq
     /\ row[dst].live /\ row[src].live
     /\ ResumeAnytime \/ unsaid \subseteq {src}
-    /\ after => (h.seq > 0 /\ ~h.delivered /\ dst = src /\ src \in h.back)
+    /\ after => (h.seq > 0 /\ ~h.delivered /\ (dst = h.dest \/ (dst = src /\ src \in h.back)))
     /\ LET sound == {d \in Device \ {dst} : row[d].live /\ (~row[d].paused \/ (dst = src /\ ~after /\ d \in lease))}
            \* A device whose row is gone is waited for only when the request comes from the one that sent it the music.
            \* See Evict: a dropped device has stopped by itself.
