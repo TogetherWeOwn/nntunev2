@@ -121,6 +121,7 @@ fn change<'a>(id: &'a str, name: Option<&str>, is_public: Option<bool>) -> Comma
         description: None,
         is_public,
         folder_id: None,
+        session_id: "",
     }
 }
 
@@ -569,7 +570,8 @@ async fn a_daylist_is_saved_once_for_each_part_of_a_day() {
     assert_eq!(names(&theirs), [("Evening".to_owned(), EVENING.into())]);
 
     // Whoever opens it is not told where it came from.
-    done(&mut db, &alice, change(&id, None, Some(true))).await;
+    let (session, _) = sign_in(&db, &alice, 4_000_000_000).await;
+    done(&mut db, &alice, visibility(&id, true, &session)).await;
     let shared = done(&mut db, &bob, Command::ReadPublic(&id)).await;
     assert_eq!(shared.get("daylist"), None);
     let query = Command::SearchPublic {
