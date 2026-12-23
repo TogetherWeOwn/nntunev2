@@ -22,8 +22,9 @@ type Check = {
 	saved: (found: PlaylistDetail | null) => boolean; unsure: string;
 	sending?: (api: PlaylistClient) => Promise<void>; answered?: (saved: boolean) => void;
 };
-/** The changes still without an answer once one that asked for `is_public` has it. */
-const less = (sent: readonly boolean[], is_public: boolean) => sent.filter((_, index) => index !== sent.indexOf(is_public));
+/** A change of visibility without an answer: a name of its own, so that another one's answer does not end it, and what it asked for. */
+type Sent = readonly [name: string, is_public: boolean];
+type Access = readonly [said: boolean, ...sent: Sent[]];
 
 /** What the list and a read of one playlist both say. `folder_id` is left out, because either can still name a folder that is being deleted. */
 const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'] as const;
@@ -53,17 +54,17 @@ function createMemberPlaylists() {
 	/** The edits on their way that change who can open a playlist, or delete it. */
 	let waiting = $state.raw<readonly { id: string; says: PlaylistSummary['pending'] }[]>([]);
 	/**
-	 * Per playlist: whether the server last said it is public, then what each change to that without an answer asked for.
+	 * Per playlist: whether the server last said it is public, then each change to that without an answer.
 	 * Any of those can still land, also after a later one, so Private or Public is certain only while they all agree.
 	 */
-	let access = $state.raw<ReadonlyMap<string, readonly boolean[]>>(new Map());
+	let access = $state.raw<ReadonlyMap<string, Access>>(new Map());
 	let login: string | undefined;
 	/** True while the server cannot say whose the stored changes are, so one that could still land is not known. */
 	let unnamed = $state(false);
 	const rows = $derived(playlists.map((row) => {
 		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
 		const pending = mine.find((says) => says === 'Deleting…') ?? mine.at(-1)
-			?? (unnamed || disputed.has(row.id) || access.get(row.id)?.includes(!row.is_public) ? 'Visibility unknown' : undefined);
+			?? (unnamed || disputed.has(row.id) || access.get(row.id)?.flat().includes(!row.is_public) ? 'Visibility unknown' : undefined);
 		return pending ? { ...row, pending } : row;
 	}));
 
@@ -118,7 +119,7 @@ function createMemberPlaylists() {
 			const kept = browserStorage('local')?.getItem(PLAYLIST_ACCESS_KEY);
 			if (!kept || !ownsStorage(login)) return false;
 			if (kept === packed()) return true;
-			const next = new Map<string, boolean[]>(JSON.parse(kept));
+			const next = new Map<string, Access>(JSON.parse(kept));
 			// Another tab got its answer, and only a read tells what it was.
 			disputed = new Set([...disputed, ...[...access.keys()].filter((id) => !next.has(id))]);
 			access = next;
@@ -128,7 +129,7 @@ function createMemberPlaylists() {
 		}
 	}
 
-	function note(id: string, said: boolean, sent: readonly boolean[]) {
+	function note(id: string, said: boolean, sent: readonly Sent[]) {
 		// What this tab waits for was stored. If that is gone, the sign-in has ended, and a late answer must not store it again.
 		const ended = !recall() && access.size > 0;
 		const next = new Map(access);
@@ -144,15 +145,16 @@ function createMemberPlaylists() {
 		} catch {}
 	}
 
-	/** Compares a playlist the server returned with its last word. A change that an unanswered edit asked for is that edit landing. */
+	/** Compares a playlist the server returned with its last word. If one unanswered edit asked for that, it has landed. If several did, any of them can still land. */
 	function heard(playlist: PlaylistSummary): boolean {
-		const { id, is_public } = playlist, [said, ...sent] = access.get(id) ?? [is_public];
+		const { id, is_public } = playlist, [said, ...before] = access.get(id) ?? [is_public], asked = (one: Sent) => one[1] === is_public;
 		if (said === is_public) return false;
 		recall();
-		note(id, is_public, less(access.get(id)?.slice(1) ?? [], is_public));
+		const [, ...sent] = access.get(id) ?? [said];
+		note(id, is_public, sent.filter(asked).length > 1 ? sent : sent.filter((one) => !asked(one)));
 		patchRow(id, { is_public });
 		told.set(id, ++replies);
-		return sent.includes(is_public);
+		return before.some(asked);
 	}
 
 	function fail(cause: unknown, message: string) {
@@ -434,14 +436,14 @@ function createMemberPlaylists() {
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			const send = (api: PlaylistClient) => api.patchPlaylist(id, next), { is_public } = patch;
 			if (is_public === undefined) return change(message, show, send, id);
-			const at = epoch, known = () => {
+			const at = epoch, ask = crypto.randomUUID(), known = (): Access => {
 				// Another tab can have stored a change since this one last looked.
 				recall();
 				return access.get(id) ?? [playlists.find((row) => row.id === id)?.is_public ?? is_public];
 			};
 			// Who can open it does not depend on the other edits, so it does not wait for them.
 			return change(message, show, send, id, () => {
-				if (access.get(id)?.includes(!is_public)) pushToast('That change was saved, but an earlier one could still undo it.');
+				if (access.get(id)?.flat().includes(!is_public)) pushToast('That change was saved, but an earlier one could still undo it.');
 			}, {
 				lane: `access ${id}`, says: is_public ? 'Making public…' : 'Making private…',
 				check: {
@@ -455,11 +457,11 @@ function createMemberPlaylists() {
 						if (!current(at)) return;
 						if (found) heard(found);
 						const [said, ...sent] = known();
-						note(id, said!, [...sent, is_public]);
+						note(id, said, [...sent, [ask, is_public]]);
 					},
 					answered(saved) {
 						const [said, ...sent] = known();
-						note(id, saved ? is_public : said!, less(sent, is_public));
+						note(id, saved ? is_public : said, sent.filter(([name]) => name !== ask));
 						if (saved) agreed(id);
 					}
 				}

@@ -595,13 +595,14 @@ it.each(['before', 'after'])('drops a playlist that a read finds deleted when an
 type Store = typeof memberPlaylists;
 /** The server, by hand: what it holds, how it answers the next changes, and when an unanswered one lands. */
 function server(is_public: boolean) {
-	const at = { is_public, how: [] as string[], late: [] as (() => void)[] };
+	const at = { is_public, how: [] as string[], late: [] as (() => void)[], answer: () => {} };
 	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
 		if (method === 'GET') return Response.json(url.endsWith('/a') ? { ...pub(at.is_public), track_mbids: [] } : { folders: [], playlists: [pub(at.is_public)] });
 		const how = at.how.shift() ?? 'saved', wanted = JSON.parse(body as string).is_public as boolean;
 		if (how === 'refused') return answers(403)();
 		if (how !== 'saved') {
 			at.late.push(() => (at.is_public = wanted));
+			if (how === 'slow') return new Promise((resolve) => (at.answer = () => resolve(Response.json(pub(wanted)))));
 			return how === 'lost' ? lost() : hanging();
 		}
 		at.is_public = wanted;
@@ -848,6 +849,38 @@ it.each(['first', 'at the same time'])('still doubts a Make public of another ta
 	vi.resetModules();
 	const reloaded = await loaded([pub(false)]);
 	expect(says(reloaded)).toBe(UNSURE);
+	at.late[0]!();
+	await reloaded.read('a');
+	expect(says(reloaded)).toBe('Public');
+});
+
+it.each(['its own, before the other tab asks', 'its own, the older of the two', 'its own, the newer of the two'])('still doubts a Make public of another tab after its own was saved, when a read showed %s, first', async (landed) => {
+	const at = server(false), tab = await loaded([pub(false)]);
+	vi.resetModules();
+	const other = await loaded([pub(false)]);
+	const ask = async (store: Store, how: string) => {
+		at.how = [how];
+		const made = store.update('a', { is_public: true });
+		await vi.waitFor(() => expect(at.how).toEqual([]));
+		return { made };
+	};
+	if (landed.endsWith('newer of the two')) await ask(other, 'still on its way');
+	const { made } = await ask(tab, 'slow'), land = at.late.pop()!;
+	if (landed.endsWith('asks')) land();
+	if (!landed.endsWith('newer of the two')) await ask(other, 'still on its way');
+	if (!landed.endsWith('asks')) {
+		land();
+		vi.resetModules();
+		await (await loaded([pub(false)])).read('a');
+	}
+	at.answer();
+	expect(await made).toBe(true);
+	expect(says(tab)).toBe('Public');
+	expect(await tab.update('a', { is_public: false })).toBe(true);
+	expect([at.is_public, says(tab)]).toEqual([false, UNSURE]);
+	vi.resetModules();
+	const reloaded = await loaded([pub(false)]);
+	expect([says(reloaded), await offers(reloaded)]).toEqual([UNSURE, BOTH]);
 	at.late[0]!();
 	await reloaded.read('a');
 	expect(says(reloaded)).toBe('Public');
