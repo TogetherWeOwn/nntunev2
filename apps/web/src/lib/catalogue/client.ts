@@ -19,21 +19,26 @@ export type CatalogueTrack = {
 	medium_no: number | null; track_no: number | null; art_url: string | null;
 	artists?: CatalogueCredit[]; artist_credit?: string;
 	available: boolean;
-	/** Marked explicit by the API. With Allow explicit content off, lists hide these songs. */
+	/** Marked explicit by the API. */
 	explicit?: true;
 	plays?: number;
 	track_id?: PlayId;
 	other_version?: true;
 	snippet?: string;
 };
-export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
-export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
+/**
+ * A song from a list that follows Allow explicit content. Rows and play take a `CatalogueTrack`, so the list has to go through
+ * `filter(preferences.allows)` first. The text below is never sent: it names that fix in the type error.
+ */
+export type ListedTrack = Omit<CatalogueTrack, 'explicit'> & { explicit?: true | 'use filter(preferences.allows)' };
+export type SearchResults<T = CatalogueTrack> = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: T[] };
+export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: ListedTrack[] };
 export type AlbumVersion = {
 	release_mbid: string; title: string; year: number | null; countries: string[]; track_count: number; playable_count: number;
 };
-export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[]; versions: AlbumVersion[] };
+export type AlbumDetail = { album: CatalogueAlbum; tracks: ListedTrack[]; versions: AlbumVersion[] };
 export type ChartPeriod = 'day' | 'week';
-export type ChartTrack = { rank: number; plays: number; track: CatalogueTrack };
+export type ChartTrack<T = CatalogueTrack> = { rank: number; plays: number; track: T };
 export type ChartAlbum = { rank: number; plays: number; album: CatalogueAlbum };
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -105,7 +110,7 @@ export function track(row: Json): CatalogueTrack | null {
 
 export const parseTracks = (value: unknown) => rows(value, track);
 
-export function parseSearch(value: unknown): SearchResults {
+export function parseSearch(value: unknown): SearchResults<ListedTrack> {
 	const body = obj(value) ?? {};
 	return { query: text(body.query) ?? '', artists: rows(body.artists, artist), albums: rows(body.albums, album), tracks: rows(body.tracks, track) };
 }
@@ -131,7 +136,7 @@ function chartRows<T extends { rank: number }>(value: unknown, parse: (row: Json
 	return rows(obj(value)?.items, parse).sort((a, b) => a.rank - b.rank).slice(0, CHART_LIMIT);
 }
 
-export const parseTrackChart = (value: unknown): ChartTrack[] => chartRows(value, (row) => {
+export const parseTrackChart = (value: unknown): ChartTrack<ListedTrack>[] => chartRows(value, (row) => {
 	const rank = count(row.rank), plays = count(row.plays), item = track(obj(row.track) ?? {});
 	return rank && plays !== null && item?.available ? { rank, plays, track: item } : null;
 });
@@ -143,7 +148,7 @@ export const parseAlbumChart = (value: unknown): ChartAlbum[] => chartRows(value
 
 export type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
-const playable = (tracks: CatalogueTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
+const playable = (tracks: ListedTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
 
 export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number, playableOnly = false) {
 	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
@@ -156,7 +161,7 @@ const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
 export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
 
-export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<CatalogueTrack[]> {
+export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<ListedTrack[]> {
 	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
 	const body = obj(await client.get(`/v1/search/lyrics?${query}`, undefined, signal));
 	return playable(rows(body?.items, (row) => {

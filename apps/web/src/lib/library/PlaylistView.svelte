@@ -6,7 +6,7 @@
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { observeAccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
-	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
+	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
 	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
@@ -39,7 +39,7 @@
 	let resolved = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
-	let recommended = $state.raw<CatalogueTrack[]>([]);
+	let recommended = $state.raw<ListedTrack[]>([]);
 	let refreshing = $state(false);
 	let query = $state('');
 	let sort = $state<SortId>('custom');
@@ -58,8 +58,8 @@
 	const rows = $derived(entries.map(trackRow));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
 	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
-	const shown = $derived(arranged.map((row) => tracksByKey.get(row.key)!));
-	const playable = $derived(shown.filter((track) => track.available && (preferences.explicit || !track.explicit)));
+	const shown = $derived<ListedTrack[]>(arranged.map((row) => tracksByKey.get(row.key)!));
+	const playable = $derived(shown.filter(preferences.allows).filter((track) => track.available));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
@@ -150,8 +150,8 @@
 	}
 
 	function playFrom(index: number) {
-		const chosen = shown[index]!;
-		const queue = shown.filter((track) => track === chosen || preferences.explicit || !track.explicit);
+		const chosen = tracksByKey.get(arranged[index]!.key)!;
+		const queue = shown.filter((track): track is CatalogueTrack => track === chosen || preferences.allows(track));
 		return playTracks(player, queue, chosen);
 	}
 
@@ -235,7 +235,7 @@
 			<EmptyState icon="list-music" title="Nothing here yet" hint="This playlist has no songs." />
 		{/if}
 		{#if own && status.kind === 'ready'}
-			<RecommendedSongs tracks={recommended.filter((track) => preferences.explicit || !track.explicit)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
+			<RecommendedSongs tracks={recommended.filter(preferences.allows)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
 				onplay={(track) => void playTracks(player, [track], track)} />
 		{/if}
 	{:else}

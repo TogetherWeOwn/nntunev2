@@ -6,7 +6,7 @@ const FIX = `Each line does this after a wait, when the member may have picked a
 Ask first, after the wait and before the line: \`if (signal.aborted) return\` where the work has a signal, \`if (at !== epoch) return\` in an
 account store, \`if (!alive) return\` where onDestroy clears it, or \`if (!isLatest()) return\` with \`claim = latest()\` from src/lib/latest.ts.`;
 
-test('nothing sets state, plays or navigates after a wait without asking whether it is still wanted', () => {
+test('nothing sets state, plays, queues or navigates after a wait without asking whether it is still wanted', () => {
 	const found = Object.entries(sources).flatMap(([file, source]) => lateWrites(source, file).map(({ line, does }) => `apps/web${file}:${line} ${does}`));
 	expect(found, FIX).toEqual([]);
 });
@@ -41,6 +41,20 @@ test.each([
 });
 
 test.each([
+	'await playRows(player, next);', 'await player.media.playSelected(next, 0, source);', 'void player.media.playCurrent();',
+	'await enqueueTracks(player, next);', 'await enqueueNext(player, next);', 'addRowsToQueue(player, next);',
+	"pushState('/a', {});", "window.history.replaceState(null, '', '/a');", 'store.setView(next);', 'store.set(next);',
+	'await showLater(next);', 'void showLater(next);'
+])('#3319: finds it after a wait: %s', (line) => {
+	const go = (check: string) => `import { store } from './store.svelte.js'; let alive = true; let view = $state(0);
+		async function showLater(value) { view = value; await saved(); } async function go() { ${line} const next = await read(); ${check} ${line} }`;
+	expect(does(go(''))).toHaveLength(1);
+	expect(does(go('if (!alive) return;'))).toEqual([]);
+});
+
+test.each([
+	['a request that an imported store sends', `import { store } from './store.svelte.js'; async function save() { await rename(); await store.setCover(next); }`],
+	['a helper that asks before it sets', `let view = $state(0); let alive = true; async function show(next) { if (!alive) return; view = next; } async function load() { await show(await read()); }`],
 	['one run at a time', `let busy = $state(false); async function save() { if (busy) return; busy = true; await send(); busy = false; }`],
 	['a component that import() loads', `let Panel = $state.raw(); $effect(() => { void import('./Panel.svelte').then((view) => (Panel = view.default)); });`],
 	['state that one onMount sets', `let settled = $state(false); onMount(() => void load().then(() => (settled = true)));`],

@@ -4,7 +4,7 @@ import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
-import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import { hasUnsent } from './cache.js';
@@ -432,7 +432,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async recommendations(id: string, signal?: AbortSignal): Promise<CatalogueTrack[]> {
+		async recommendations(id: string, signal?: AbortSignal): Promise<ListedTrack[]> {
 			const body = await (await client(epoch)).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
 			return parseTracks(body?.tracks);
 		},

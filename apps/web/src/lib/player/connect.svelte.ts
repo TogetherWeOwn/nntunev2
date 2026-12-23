@@ -104,7 +104,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (pin && pin.paused === undefined && pin.volume === undefined) pinned = undefined;
 		receivedAt = performance.now();
 		watch?.check(devices);
-		for (const command of reply.commands) commands = commands.then(() => apply(command)).catch(() => undefined);
+		const session = mine;
+		for (const command of reply.commands) commands = commands.then(() => (session === mine ? apply(command) : undefined)).catch(() => undefined);
 	}
 
 	async function sync(): Promise<void> {
@@ -271,7 +272,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 		async transferTo(device: MemberDevice): Promise<void> {
 			if (moving || !mine || device.device_id === mine.id) return;
-			const from = remote;
+			const from = remote, session = mine;
 			if (device.device_id === from?.device_id) return;
 			const { tracks, currentIndex } = queue.snapshot;
 			const current = tracks[currentIndex];
@@ -290,6 +291,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
 				moved = await confirm(device, trackId);
 			} catch {}
+			if (session !== mine) return;
 			moving = false;
 			if (moved === undefined) return;
 			if (moved) {
