@@ -13,9 +13,11 @@ async function heldPlaylists(owner: AccountSession): Promise<HeldPlaylists | und
 	const ids = changedPlaylists();
 	if (!ids.length) return;
 	try {
-		const { PlaylistClient } = await import('../api/playlist-client.js');
-		const { playlists } = await new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }).listPlaylists();
-		return new Map(ids.map((id) => [id, playlists.some((row) => row.id === id)]));
+		// Not `PlaylistClient`: a second place that loads it puts `/login` over its first-load limit.
+		const { ApiClient, isNonEmptyString } = await import('../api/client.js');
+		const { playlists } = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }).get<{ playlists: { id: unknown }[] }>('/v1/me/playlists');
+		const known = playlists.map(({ id }) => id);
+		if (known.every(isNonEmptyString)) return new Map(ids.map((id) => [id, known.includes(id)]));
 	} catch {}
 }
 
