@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import {
-	LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_OPENED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
+	clearLibraryQueue, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY, LIBRARY_OPENED_KEY, LIBRARY_QUEUE_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
 	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt, PLAYLIST_ACCESS_KEY
 } from './cache.js';
+import { clearFavoritesAtAuthBoundary } from './favorites.js';
 import { readOpened, recordOpened } from './opened.js';
+import { clearRecentFindsAtAuthBoundary } from './recent-finds.js';
 import { ensureLibraryScope } from './scope.js';
 import { readSignedInEmail, stashSignedInEmail } from '../signed-in-email.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
@@ -27,7 +29,8 @@ const use = (session: Storage) => {
 };
 const signInStarts = () => local.setItem(AUTH_GENERATION_KEY, crypto.randomUUID());
 const context = () => tab.getItem(LIBRARY_AUTH_CONTEXT_KEY)!;
-const accountKeys = () => Object.keys(local).filter((key) => key === PLAYLIST_ACCESS_KEY || [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY].some((base) => key.startsWith(`${base}.`)));
+const queues = (session = tab) => Object.keys(session).filter((key) => key.startsWith(LIBRARY_QUEUE_KEY));
+const accountKeys = () => Object.keys(local).filter((key) => key === PLAYLIST_ACCESS_KEY || [LIBRARY_OPENED_KEY, LIBRARY_SAVED_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_FAVORITES_KEY].some((base) => key.startsWith(`${base}.`)));
 
 beforeEach(async () => {
 	written = [];
@@ -42,6 +45,8 @@ beforeEach(async () => {
 	recordOpened('playlist', 'mix', 5);
 	local.setItem(`${LIBRARY_SAVED_KEY}.${context()}`, '["album"]');
 	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
+	local.setItem(`${LIBRARY_FAVORITES_KEY}.${context()}`, '["heart"]');
+	tab.setItem(`${LIBRARY_QUEUE_KEY}.${context()}`, '{"orderIds":["song"]}');
 	local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,true]]]');
 	stashSignedInEmail('a@example.test');
 	written = [];
@@ -56,7 +61,7 @@ it.each(['the tab it was in', 'a new tab'])('clears what the last account left o
 	expect(ownerInDoubt()).toBe(true);
 	expect([libraryContextKey(tab, LIBRARY_SAVED_KEY), readOpened()]).toEqual([null, {}]);
 	await ensureLibraryScope();
-	expect(accountKeys()).toEqual([]);
+	expect([...accountKeys(), ...queues()]).toEqual([]);
 	expect(readSignedInEmail()).toBeNull();
 	expect(ownerInDoubt()).toBe(false);
 	expect(JSON.parse(tab.getItem(LIBRARY_SESSION_BINDING_KEY)!)).toEqual([context(), BINDING.B]);
@@ -82,6 +87,7 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	expect(context()).not.toBe(before);
 	expect(readSignedInEmail()).toBeNull();
 	expect({ ...local }).toEqual(kept);
+	expect(queues()).toEqual([]);
 	expect(written).not.toContain(LIBRARY_AUTH_TRANSITION_KEY);
 });
 
@@ -96,6 +102,17 @@ it('keeps everything after a sign-in that failed, and asks once', async () => {
 	expect(readSignedInEmail()).toBe('a@example.test');
 	expect(readOpened()).toEqual({ 'playlist:mix': 5 });
 	expect(accountKeys().map((key) => local.getItem(key))).toEqual(Object.keys(before).filter((key) => accountKeys().includes(key)).map((key) => before[key]));
+});
+
+it('can still clear what this tab stored while nobody knows whose it is', async () => {
+	signInStarts();
+	const own = [`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, `${LIBRARY_FAVORITES_KEY}.${context()}`];
+	expect([...queues(), ...own.map((key) => local.getItem(key))]).not.toContain(null);
+	clearLibraryQueue(tab);
+	clearRecentFindsAtAuthBoundary(tab, local);
+	await clearFavoritesAtAuthBoundary(tab, local);
+	expect(queues()).toEqual([]);
+	expect(own.map((key) => local.getItem(key))).toEqual([null, null]);
 });
 
 it.each([401, 503])('neither shows nor clears anything while the server answers %i', async (status) => {
