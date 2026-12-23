@@ -64,7 +64,10 @@ function createMemberPlaylists() {
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
-	/** Playlists known only from a read of their own, which another device can have deleted since. */
+	/** Numbers the saves in the order they are asked for. Per Daylist slot: the latest one that has an answer. */
+	let saves = 0;
+	const lastAnswered = new Map<string, number>();
+	/** Playlists known only from a read of their own. */
 	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
 		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
@@ -86,6 +89,7 @@ function createMemberPlaylists() {
 		access = new Map();
 		unstored = new Set();
 		unlisted = new Set();
+		lastAnswered.clear();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -160,7 +164,6 @@ function createMemberPlaylists() {
 		return pushToast(message, { requestId });
 	}
 
-	/** Its playlist is there after all, so the message that it was not made is wrong by now. */
 	function turnedUp(daylist: string | undefined) {
 		if (!daylist) return;
 		unsaved.get(daylist)?.();
@@ -463,32 +466,44 @@ function createMemberPlaylists() {
 		/** A playlist already saved from the `daylist` slot comes back as it is, with its own songs. `done` runs only while the account that asked is still signed in. */
 		async create(options: { name?: string; tracks?: readonly string[]; folder?: string; daylist?: string } = {}, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
 			if (options.folder && gone(options.folder, 'We couldn’t make that playlist.')) return;
-			const at = epoch;
+			const at = epoch, asked = ++saves, slot = options.daylist;
+			const inSlot = () => (slot && current(at) ? playlists.find(({ daylist }) => daylist === slot) : undefined);
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
 				const name = options.name ?? newName();
 				const row = await write((api) => api.createPlaylist({
 					name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
-				}, options.daylist));
+				}, slot));
 				if (!current(at)) return;
-				// The server keeps one playlist per slot, so another one from there is gone.
-				playlists = [row, ...playlists.filter(({ id, daylist }) => id !== row.id && !(daylist && daylist === options.daylist))];
+				const newer = slot && lastAnswered.get(slot)! > asked && inSlot();
+				if (newer) {
+					done?.(newer);
+					return newer;
+				}
+				if (slot) lastAnswered.set(slot, asked);
+				// The server keeps one playlist per slot, so this answer is also the last word about the one it replaces.
+				const replaced = playlists.filter(({ id, daylist }) => slot && daylist === slot && id !== row.id);
+				replaced.forEach(({ id }) => told.set(id, ++replies));
+				playlists = [row, ...playlists.filter((other) => other.id !== row.id && !replaced.includes(other))];
 				unlisted = new Set([...unlisted].filter((id) => id !== row.id));
-				if (!options.daylist) setTracks(row.id, track_mbids);
-				turnedUp(options.daylist);
+				if (!slot) setTracks(row.id, track_mbids);
+				turnedUp(slot);
 				done?.(row);
 				return row;
 			} catch (cause) {
-				if (options.daylist && current(at)) {
+				if (slot && current(at)) {
 					// The answer can be lost after the server has saved.
 					await refresh();
-					const kept = current(at) && playlists.find(({ daylist }) => daylist === options.daylist);
-					if (kept && (!unlisted.has(kept.id) || (await this.read(kept.id).catch(() => null))?.own) && current(at)) {
+					const opened = inSlot();
+					const confirmed = opened && unlisted.has(opened.id) && (await this.read(opened.id).catch(() => null))?.own ? opened.id : undefined;
+					// A newer save can have been answered during that read.
+					const kept = inSlot();
+					if (kept && (kept.id === confirmed || !unlisted.has(kept.id))) {
 						done?.(kept);
 						return kept;
 					}
 				}
-				await recover(at, cause, 'We couldn’t make that playlist.', undefined, options.daylist);
+				await recover(at, cause, 'We couldn’t make that playlist.', undefined, slot);
 			}
 		},
 
