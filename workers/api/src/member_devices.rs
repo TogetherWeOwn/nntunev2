@@ -753,13 +753,14 @@ SELECT NOT $7 AND EXISTS (SELECT 1 FROM public.device_commands WHERE user_id = $
 "#;
 
 /// A device that says it is leaving is silent: no handoff waits on it any longer. The browser can bring its page back before
-/// this arrives. It then sounds only after a start of its own. Once one from a handoff newer than the last one settled
-/// there (`$3`) went out to it, this says nothing about it any more.
+/// this arrives. It then sounds only after a start of its own. Once a start went out to it and it can have heard of a
+/// newer handoff than the last one settled there (`$3`, see `heard` above), this says nothing about it any more.
 pub const REMOVE_SQL: &str = r#"
 WITH gone AS (
     DELETE FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id = $2
       AND ($3::int8 IS NULL OR d.taken_at IS NULL OR d.taken_seq <= $3
-        OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND h.seq > $3 AND (h.delivered OR h.destination <> $2)))
+        OR NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1
+            AND CASE WHEN h.destination <> $2 OR h.delivered THEN h.seq ELSE h.seq - 1 END > $3))
     RETURNING d.device_id
 )
 UPDATE public.member_handoffs SET waits = array_remove(waits, $2)

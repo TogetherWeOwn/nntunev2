@@ -2946,22 +2946,26 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         sign_off(23).await?;
         check(waits().await? == ["mute"], "the start on its way there still counts")?;
         sync(&alice, "mute", &format!(r#"{},"accepted":24"#, heard(playing("t3", 8_000), 24))).await?;
-        let row = Handoff { from: "new-source".into(), local: true, displaced: false, after: None, follow: None };
-        check(fresh().await?.device_handoff(&alice, "new-source", &row).await.map_err(|_| "row")? == HandoffOutcome::Accepted(25), "a row pressed elsewhere")?;
-        sign_off(23).await?;
+        // The same while it plays and more music is on its way there.
         let pick = heard(paused("t3", 7_100), 24);
-        check(waits().await? == ["mute"] && sync(&alice, "new-source", &pick).await?.commands.is_empty(), "no start while the page that is back plays")?;
+        check(handoff(&alice, "mute", "new-source", None).await? == HandoffOutcome::Accepted(25), "more music for it")?;
+        sign_off(23).await?;
+        sync(&alice, "new-source", &pick).await?;
+        let row = Handoff { from: "new-source".into(), local: true, displaced: false, after: None, follow: None };
+        check(fresh().await?.device_handoff(&alice, "new-source", &row).await.map_err(|_| "row")? == HandoffOutcome::Accepted(26), "a row pressed elsewhere")?;
+        sign_off(23).await?;
+        check(sync(&alice, "new-source", &pick).await?.commands.is_empty(), "no start while the page that is back plays")?;
         // Now it closes, before it has heard of that pick.
         sign_off(24).await?;
-        check(kinds(&sync(&alice, "new-source", &pick).await?) == [("play".into(), Some(25))], "a closed page holds up nothing")?;
+        check(kinds(&sync(&alice, "new-source", &pick).await?) == [("play".into(), Some(26))], "a closed page holds up nothing")?;
         // One that asked for its turn and closes before its start went out is gone as well.
-        sync(&alice, "new-source", &format!(r#"{},"accepted":25"#, heard(playing("t3", 7_200), 25))).await?;
-        let waiting = heard(paused("t3", 8_100), 25);
+        sync(&alice, "new-source", &format!(r#"{},"accepted":26"#, heard(playing("t3", 7_200), 26))).await?;
+        let waiting = heard(paused("t3", 8_100), 26);
         sync(&alice, "mute", &waiting).await?;
-        check(handoff(&alice, "mute", "mute", None).await? == HandoffOutcome::Accepted(26), "it opens again and asks")?;
+        check(handoff(&alice, "mute", "mute", None).await? == HandoffOutcome::Accepted(27), "it opens again and asks")?;
         check(sync(&alice, "mute", &waiting).await?.commands.is_empty(), "it has to wait")?;
-        sign_off(25).await?;
-        check(!sync(&alice, "new-source", &heard(playing("t3", 9_000), 25)).await?.devices.iter().any(|d| d.device_id == "mute"), "no longer listed")?;
+        sign_off(26).await?;
+        check(!sync(&alice, "new-source", &heard(playing("t3", 9_000), 26)).await?.devices.iter().any(|d| d.device_id == "mute"), "no longer listed")?;
 
         // Nothing would wait for a device that has no row, so it must not hear that it can play on.
         db.execute("INSERT INTO public.member_devices (user_id, device_id, label, kind, paused, volume, seen_at) SELECT $1, 'more-' || n, 'More', 'phone', TRUE, 70, now() FROM generate_series(1, 8) n", &[&bob]).await.map_err(|e| e.to_string())?;

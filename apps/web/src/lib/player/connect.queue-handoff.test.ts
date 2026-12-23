@@ -80,7 +80,7 @@ function store(queues = true) {
 			if (gone) {
 				// REMOVE_SQL: the start of a later handoff went out to that page, so it is back.
 				const { asked, takenSeq = asked && Infinity } = rows.get(gone[1]!) ?? {}, heard = body?.heard ?? Infinity;
-				if (takenSeq && takenSeq > heard && handoff && handoff.seq > heard && (handoff.delivered || handoff.destination !== gone[1])) return new Response(null, { status: 204 });
+				if (takenSeq && takenSeq > heard && handoff && (handoff.delivered || handoff.destination !== gone[1] ? handoff.seq : handoff.seq - 1) > heard) return new Response(null, { status: 204 });
 				rows.delete(gone[1]!);
 				if (handoff) handoff.waits = handoff.waits.filter((wait) => wait !== gone[1]);
 				return new Response(null, { status: 204 });
