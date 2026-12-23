@@ -57,8 +57,14 @@ STATEMENTS = (
 )
 
 
+def require_disposable_runner():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("requires the disposable GitHub-hosted PostgreSQL service")
+
+
 @contextmanager
 def scratch_database(env, name):
+    require_disposable_runner()
     run_psql(env, f"CREATE DATABASE {name} TEMPLATE template0;")
     try:
         yield {**env, "PGDATABASE": name}
@@ -174,8 +180,7 @@ class UploadMigrationTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("requires the disposable GitHub-hosted PostgreSQL service")
+    require_disposable_runner()
     ENV = {
         "PATH": os.environ["PATH"], "PGHOSTADDR": "127.0.0.1", "PGPORT": "5432",
         "PGDATABASE": "nntune_ci", "PGUSER": "postgres", "PGPASSWORD": "ci-throwaway",
