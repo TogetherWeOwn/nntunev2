@@ -712,6 +712,47 @@ it.each(['lost', 'still on its way'])('still doubts a change after a reload when
 	expect(says(store)).toBe('Public');
 });
 
+it.each(['first', 'at the same time'])('still doubts a Make public of another tab when this tab, which asked %s, hears that it is private', async (asked) => {
+	const at = server(true), tab = await loaded([pub(true)]);
+	vi.resetModules();
+	const other = await loaded([pub(true)]);
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => {
+		at.is_public = false;
+		resolve(Response.json(pub(false)));
+	})));
+	at.how = ['lost'];
+	const made = tab.update('a', { is_public: false });
+	if (asked === 'first') await vi.waitFor(() => expect([...kept.values()].join()).toContain('"a"'));
+	await other.update('a', { is_public: true });
+	answer();
+	expect(await made).toBe(true);
+	expect(says(tab)).toBe(UNSURE);
+	vi.resetModules();
+	const reloaded = await loaded([pub(false)]);
+	expect(says(reloaded)).toBe(UNSURE);
+	at.late[0]!();
+	await reloaded.read('a');
+	expect(says(reloaded)).toBe('Public');
+});
+
+it('still doubts a Make public of another tab when a read shows this tab that its own Make private landed', async () => {
+	const at = server(true), tab = await loaded([pub(true)]);
+	vi.resetModules();
+	const other = await loaded([pub(true)]);
+	at.how = ['lost', 'lost'];
+	await tab.update('a', { is_public: false });
+	at.late[0]!();
+	let answer = () => {};
+	fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(Response.json({ ...pub(false), track_mbids: [] })))));
+	const read = tab.read('a');
+	await turn();
+	await other.update('a', { is_public: true });
+	answer();
+	await read;
+	expect([tab.get('a')?.is_public, says(tab), says(other)]).toEqual([false, UNSURE, UNSURE]);
+});
+
 it.each(['signed out', 'signed in elsewhere', 'expired'])('stores nothing about a playlist after its account has %s, however late the answers', async (how) => {
 	const { invalidateLibraryCache } = await import('./cache.js');
 	const both = [pub(false), row('b', 'Road')], store = await loaded(both), stored = () => [...kept.values()].join();
