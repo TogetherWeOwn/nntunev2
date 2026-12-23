@@ -6,7 +6,7 @@ import {
 import { observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
-import { browserStorage, LIBRARY_OWNER_KEY, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY } from './cache.js';
+import { browserStorage, LIBRARY_OWNER_KEY, libraryScopeBinding, ownerInDoubt, ownsStorage, PLAYLIST_ACCESS_KEY } from './cache.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
@@ -241,7 +241,8 @@ function createMemberPlaylists() {
 		try {
 			saved.sync();
 			await saved.settled();
-			if (!current(at)) return;
+			// A playlist that went to another account cannot be taken back, so a tab that cannot prove whose it is keeps it.
+			if (!current(at) || !libraryScopeBinding(browserStorage('session'))) return;
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
 			for (const { id, title, trackIds } of saved.legacyPlaylists) {

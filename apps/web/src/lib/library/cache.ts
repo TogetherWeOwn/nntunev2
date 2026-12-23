@@ -39,10 +39,10 @@ function storageOwner(): string[] {
 
 export const ownsStorage = (generation: string | undefined) => !!generation && storageOwner()[0] === generation;
 
-/** True while what is stored can be another account's: someone tried to sign in after it was checked, or this tab's part is from before that. */
+/** True while what is stored can be another account's: someone tried to sign in after it was checked, this tab's part is from before that, or no one has checked it. */
 export function ownerInDoubt(session = browserStorage('session')): boolean {
 	const [generation, binding] = storageOwner(), tab = provenance(session)?.[1];
-	if (!generation) return false;
+	if (!generation) return !!tab;
 	try { return browserStorage('local')?.getItem(AUTH_GENERATION_KEY) !== generation || (!!tab && tab !== binding); } catch { return true; }
 }
 
@@ -89,12 +89,16 @@ export function verifiedFavoritesKey(session: SnapshotStorage | null, binding: s
  * ever running again, so its own cleanup is not enough. One that failed leaves the same binding, and everything stays.
  */
 function claimStorage(session: SnapshotStorage, binding: string): void {
-	const local = browserStorage('local'), [generation, owner] = storageOwner(), now = local?.getItem(AUTH_GENERATION_KEY), tab = provenance(session)?.[1];
+	const local = browserStorage('local'), [generation, owner] = storageOwner(), now = local?.getItem(AUTH_GENERATION_KEY), [context, tab] = provenance(session) ?? [];
 	if (!local || !now) return;
-	const replaced = !!generation && generation !== now && owner !== binding;
+	const replaced = !!generation && generation !== now && owner !== binding, foreign = !!tab && tab !== binding;
 	if (replaced) void invalidateLibraryCache();
-	else if (tab && tab !== binding) clearSnapshot(session);
-	if (replaced || (tab && tab !== binding)) session.removeItem(SIGNED_IN_EMAIL_KEY);
+	else if (foreign) {
+		for (const base of TAB_KEYS) local.removeItem(`${base}.${context}`);
+		void purgeFavorites(session, local, `${LIBRARY_FAVORITES_KEY}.${context}`);
+		clearSnapshot(session);
+	}
+	if (replaced || foreign) session.removeItem(SIGNED_IN_EMAIL_KEY);
 	local.setItem(LIBRARY_OWNER_KEY, `${now} ${binding}`);
 }
 
