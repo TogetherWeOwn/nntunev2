@@ -5,6 +5,7 @@ import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.
 import { serveRangedAudio, test } from './helpers/private-music-fixture.js';
 
 const SECONDS = 120;
+const LONG = 'Twice Told feat. Mira Vale, Fjord Ensemble, Paper Satellites & the Harbor Choir';
 const album = { ...albums[0]!, title: 'Harbor Hits', artist: 'Various Artists' };
 const song = (n: number, title: string, credit: object) => ({
 	mbid: `40000000-0000-4000-8000-${String(n).padStart(12, '0')}`, track_id: `50000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
@@ -12,7 +13,7 @@ const song = (n: number, title: string, credit: object) => ({
 });
 const songs = [
 	song(1, 'Rope Song', { artist: 'Various Artists', artist_credit: 'Rope Walk' }),
-	song(2, 'Twice Song', { artist: 'Various Artists', artist_credit: 'Twice Told feat. Mira Vale' }),
+	song(2, 'Twice Song', { artist: 'Various Artists', artist_credit: LONG }),
 	song(3, 'Plain Song', { artist: 'Various Artists' }),
 	song(4, 'Nameless Song', { artist: null })
 ];
@@ -77,6 +78,32 @@ async function openDevice(browser: Browser, origin: string, store: ReturnType<ty
 
 const player = (page: Page) => page.getByTestId('library-now-playing');
 const bar = (page: Page) => page.getByRole('region', { name: 'Listening on another device' });
+const line = (page: Page) => bar(page).locator('> .text small');
+
+/** The part of `name` a person cannot see in the bar: cut off, scrolled out or under something else. */
+const unseen = (page: Page, name: string) => line(page).evaluate((element, name) => {
+	const nodes = [...element.childNodes].filter((node): node is Text => node instanceof Text);
+	const letters = nodes.flatMap((node) => [...node.data].map((letter, at) => ({ node, at, letter })));
+	const from = letters.map(({ letter }) => letter).join('').indexOf(name);
+	if (from < 0) return `no ${name}`;
+	return letters.slice(from, from + name.length).filter(({ node, at, letter }) => {
+		const range = document.createRange();
+		range.setStart(node, at);
+		range.setEnd(node, at + 1);
+		const { left, right, top, bottom } = range.getBoundingClientRect();
+		return letter.trim() && document.elementFromPoint((left + right) / 2, (top + bottom) / 2) !== element;
+	}).map(({ letter }) => letter).join('');
+}, name);
+
+/** What the bar covers: the navigation, this device's own player, or its own buttons over its text. */
+const overlaps = (page: Page) => bar(page).evaluate((bar) => {
+	const box = (element: Element) => element.getBoundingClientRect();
+	const meet = (a: DOMRect, b: DOMRect) => a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+	const around = [...document.querySelectorAll('[data-testid="player-bar"], [data-testid="shell-tabbar"]')].filter((element) => meet(box(bar), box(element)));
+	const text = bar.querySelector('.text small')!;
+	return [...around, ...[...bar.querySelectorAll('button')].filter((button) => meet(box(text), box(button)))]
+		.map((element) => element.getAttribute('data-testid'));
+});
 const paused = (page: Page) => page.getByTestId(PRIVATE_MUSIC.player.audio).evaluate((audio: HTMLAudioElement) => audio.paused);
 
 for (const [here, there] of [['phone', 'desktop'], ['desktop', 'phone']] as const) {
@@ -86,7 +113,12 @@ for (const [here, there] of [['phone', 'desktop'], ['desktop', 'phone']] as cons
 		const playing = await openDevice(browser, origin, store, there), watching = await openDevice(browser, origin, store, here);
 		const agree = async (index: number, name: string) => {
 			await reports(player(playing)).toHaveText(name);
-			await reports(bar(watching).locator('> .text small')).toHaveText(new RegExp(`^${name} · \\d+:\\d\\d$`));
+			await reports(line(watching)).toHaveText(new RegExp(`^${name} · \\d+:\\d\\d$`));
+			for (const width of here === 'phone' ? [320, 390] : [800, 1280]) {
+				await watching.setViewportSize({ ...sizes[here], width });
+				await expect.poll(() => unseen(watching, name), `${name} at ${width} px`).toBe('');
+				await expect.poll(() => overlaps(watching), `the bar at ${width} px`).toEqual([]);
+			}
 			expect(store.tracks()).toContain(`${songs[index]!.mbid}_${songs[index]!.track_id}`);
 		};
 
@@ -97,8 +129,13 @@ for (const [here, there] of [['phone', 'desktop'], ['desktop', 'phone']] as cons
 		await bar(watching).getByRole('button', { name: 'Play', exact: true }).click();
 		await reports.poll(() => paused(playing)).toBe(false);
 		await agree(0, 'Rope Song — Rope Walk');
+		// A song in this device's own queue brings up its own player under the bar.
+		await watching.getByRole('button', { name: 'More options for Plain Song', exact: true }).click();
+		await watching.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+		await expect(watching.getByTestId('player-bar')).toBeVisible();
+		await agree(0, 'Rope Song — Rope Walk');
 		await bar(watching).getByRole('button', { name: 'Next', exact: true }).click();
-		await agree(1, 'Twice Song — Twice Told feat. Mira Vale');
+		await agree(1, `Twice Song — ${LONG}`);
 		await bar(watching).getByRole('button', { name: 'Next', exact: true }).click();
 		await agree(2, 'Plain Song — Various Artists');
 		await bar(watching).getByRole('button', { name: 'Next', exact: true }).click();

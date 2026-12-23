@@ -13,6 +13,7 @@
 	const playing = $derived(!!device && isPlaying(device));
 	let track = $state.raw<Awaited<ReturnType<typeof connect.track>>>(null);
 	let now = $state(performance.now());
+	let height = $state(44);
 
 	$effect(() => {
 		const id = trackId;
@@ -29,18 +30,21 @@
 		return () => clearInterval(tick);
 	});
 
+	// The page, the player and toasts all sit clear of the bar, so they need the height its text wraps to.
+	$effect(() => document.documentElement.style.setProperty('--nt-listening-bar-h', `${height}px`));
+
 	const position = $derived(device ? connect.position(device, now, track?.duration_ms ?? undefined) : 0);
 </script>
 
 {#if connect.waiting}
-	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar">
+	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar" bind:offsetHeight={height}>
 		<DeviceIcon size={18} />
 		<span class="text"><strong>Listening on {connect.label}</strong></span>
 		<ConnectPicker bar />
 		<button type="button" class="pill" data-testid="tap-to-play" onclick={() => connect.tapToPlay()}>Tap to play here</button>
 	</section>
 {:else if device}
-	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar">
+	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar" bind:offsetHeight={height}>
 		<DeviceIcon kind={device.kind} size={18} />
 		<span class="text">
 			<strong role="status">Listening on {device.label}</strong>
@@ -72,22 +76,22 @@
 	.nt-listening-bar {
 		position: fixed;
 		inset-inline: 0;
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) - 2.75rem);
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) - var(--nt-listening-bar-h));
 		z-index: var(--nt-z-player);
 		display: flex;
 		align-items: center;
 		gap: var(--nt-space-2);
-		block-size: 2.75rem;
-		padding-inline: var(--nt-space-3);
+		min-block-size: 2.75rem;
+		padding: var(--nt-space-1) var(--nt-space-3);
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
 	}
-	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: 2.75rem; }
-	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: 5.5rem; }
-	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + 2.75rem); }
+	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: var(--nt-listening-bar-h); }
+	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: calc(2.75rem + var(--nt-listening-bar-h)); }
+	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + var(--nt-listening-bar-h)); }
 	.text { display: grid; flex: 1; min-inline-size: 0; line-height: 1.2; }
 	.text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; font-weight: 800; }
-	.text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; opacity: 0.85; }
+	.text small { overflow-wrap: anywhere; font-size: 0.75rem; opacity: 0.85; }
 	button {
 		display: inline-grid;
 		place-items: center;
@@ -112,7 +116,11 @@
 	button:disabled { cursor: default; opacity: 0.6; }
 	.volume input { inline-size: 6rem; accent-color: currentColor; }
 	@media (max-width: 799px) {
-		.nt-listening-bar { inset-inline: var(--nt-space-2); gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding-inline: var(--nt-space-2); }
+		.nt-listening-bar { inset-inline: var(--nt-space-2); flex-wrap: wrap; gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding: var(--nt-space-1) var(--nt-space-2) var(--nt-space-2); }
+		.nt-listening-bar:has(.icon) { min-block-size: 4.25rem; align-content: start; }
+		.text { display: contents; }
+		.text strong { flex: 1; }
+		.text small { order: 1; flex-basis: 100%; }
 		.nt-listening-bar > :global(svg:first-child) { display: none; }
 		.volume { display: none; }
 	}
