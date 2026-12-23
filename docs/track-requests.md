@@ -263,8 +263,12 @@ Only a set `false` switches it off again. That deploy removes the cron, the
 catalogue writer binding and the vars `REQUEST_FULFILMENT_ENABLED`,
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
 `SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
-`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
-fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. The fixture
+cannot be on together with fulfilment, so this matters only when the same deploy
+switches it on. The config also leaves out the 300-second CPU limit; which limit
+the live Worker then runs under is unverified.
+
+While fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
 fulfilment stays on, when the switch arrives empty, when the config is only
 partly off, or when any other live var would go.
 
@@ -276,6 +280,18 @@ the Environment's copy hands the switch to the next copy down. With no copy
 left the switch arrives empty, so the deploy fails while fulfilment is live.
 
 ### Switching fulfilment off
+
+While fulfilment is off, every request route answers 404. So do the bot's
+`POST /v1/live-requests` and the
+[service-account key routes](#service-account-keys) that list, issue and revoke.
+Keys already issued stay valid for their other scopes and cannot be revoked
+there until fulfilment is back. So first:
+
+- Let every `live-play-probe` run finish and confirm that it revoked its key. A
+  run cut off by the switch-off cannot.
+- Revoke any service-account key that needs revoking. The others can stay.
+
+Then:
 
 1. Check that only the Environment has the switch. This prints a count for each
    level and no values:
@@ -317,9 +333,9 @@ left the switch arrives empty, so the deploy fails while fulfilment is live.
           (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
    ```
 
-Requests, jobs, database rights and Worker secrets all stay, and request routes
-answer 404. A fetch already running at the source is not cancelled. To resume,
-repeat step 1, set the same variable to `true` and redeploy: each job carries on
-from the source job it recorded. To remove fulfilment for good, leave the
-variable at `false`, then revoke the key at the source and delete both Worker
-secrets, which survive deploys.
+Requests, jobs, database rights and Worker secrets all stay. A fetch already
+running at the source is not cancelled. To resume, repeat step 1, set the same
+variable to `true` and redeploy: each job carries on from the source job it
+recorded. To remove fulfilment for good, leave the variable at `false`, then
+revoke the key at the source and delete both Worker secrets, which survive
+deploys.
