@@ -64,9 +64,8 @@ function createMemberPlaylists() {
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
-	/** Numbers the saves in the order they are asked for. Per Daylist slot: the latest one that has an answer. */
-	let saves = 0;
-	const lastAnswered = new Map<string, number>();
+	/** Per Daylist slot: which reply last said something about its playlist, or that a save of it may have been made. */
+	const slots = new Map<string, number>();
 	/** Playlists known only from a read of their own. */
 	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
@@ -89,7 +88,7 @@ function createMemberPlaylists() {
 		access = new Map();
 		unstored = new Set();
 		unlisted = new Set();
-		lastAnswered.clear();
+		slots.clear();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -170,9 +169,21 @@ function createMemberPlaylists() {
 		unsaved.delete(daylist);
 	}
 
+	const inSlot = (slot: string | undefined) => slot ? playlists.find(({ daylist }) => daylist === slot) : undefined;
+	const tell = (slot: string | undefined) => void (slot && slots.set(slot, ++replies));
+	const toldOf = (slot: string | undefined, since: number) => !!slot && (slots.get(slot) ?? 0) > since;
+
+	/** The server keeps one playlist per slot, so when it has this one, the others of that slot are gone. */
+	function replaceOthers({ id, daylist }: PlaylistSummary) {
+		if (daylist) playlists = playlists.filter((row) => row.id === id || row.daylist !== daylist);
+		tell(daylist);
+	}
+
 	/** Keeps the folder of a row the list has: a reply can still name one that is being deleted. */
 	function put(id: string, playlist: PlaylistSummary | null) {
 		const row = playlists.find((row) => row.id === id);
+		if (playlist) replaceOthers(playlist);
+		else tell(row?.daylist);
 		if (!playlist) playlists = playlists.filter((other) => other !== row);
 		else if (row) patchRow(id, { ...playlist, folder_id: row.folder_id });
 		else {
@@ -205,6 +216,46 @@ function createMemberPlaylists() {
 			const since = replies, found = await read();
 			if (last() === edit && !overtaken(found, since)) return found;
 		}
+	}
+
+	/** Reads one playlist of this member. `null`: the server does not have it. It waits for the edits to that one only, so not for a save under way. */
+	const ask = (api: PlaylistClient, id: string, signal?: AbortSignal) => settled(() => lanes.get(id), () => api.readPlaylist(id, signal).catch((cause) => {
+		if (missing(cause)) return null;
+		throw cause;
+	}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)) || (toldOf(found?.daylist, since) && inSlot(found?.daylist)?.id !== id), signal);
+
+	/** `slot` is what the save asked for: an older API does not say it in its answer. */
+	function take(row: PlaylistSummary, slot: string | undefined) {
+		replaceOthers(row);
+		playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
+		unlisted = new Set([...unlisted].filter((id) => id !== row.id));
+		tell(slot);
+		turnedUp(slot);
+		return row;
+	}
+
+	/**
+	 * Which playlist a slot has, when the answer to a save and something else learned while it was under way disagree. The server can have taken up two saves
+	 * in either order, with a deletion in between, so neither the order of asking nor that of the answers tells. While it cannot be asked, both are unlisted.
+	 */
+	async function settleSlot(row: PlaylistSummary, slot: string, at: number): Promise<PlaylistSummary | undefined> {
+		/** `undefined`: no answer. */
+		const has = (id: string) => client(at).then((api) => ask(api, id)).then((found) => !!found, () => undefined);
+		const drop = (id: string) => {
+			told.set(id, ++replies);
+			put(id, null);
+		};
+		const since = replies, other = inSlot(slot);
+		if (other?.id === row.id) return take(row, slot);
+		const here = await has(row.id), there = here || !other ? undefined : await has(other.id);
+		if (!current(at)) return;
+		if (here) return take(row, slot);
+		if (other && there === false) drop(other.id);
+		if (here === false || there) drop(row.id);
+		const kept = inSlot(slot);
+		if (here === false || there || listed > since || kept?.id === row.id) return kept;
+		playlists = [row, ...playlists];
+		unlisted = new Set([...unlisted, row.id, ...(kept ? [kept.id] : [])]);
 	}
 
 	/** While a change can still land, the list is read again, less and less often. */
@@ -434,10 +485,7 @@ function createMemberPlaylists() {
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
-			const playlist = await settled(() => lanes.get(id), () => api.readPlaylist(id, signal).catch((cause) => {
-				if (missing(cause)) return null;
-				throw cause;
-			}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)), signal);
+			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');
 			// Another tab can have stored a change since this one asked.
 			recall();
@@ -466,38 +514,30 @@ function createMemberPlaylists() {
 		/** A playlist already saved from the `daylist` slot comes back as it is, with its own songs. `done` runs only while the account that asked is still signed in. */
 		async create(options: { name?: string; tracks?: readonly string[]; folder?: string; daylist?: string } = {}, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
 			if (options.folder && gone(options.folder, 'We couldn’t make that playlist.')) return;
-			const at = epoch, asked = ++saves, slot = options.daylist;
-			const inSlot = () => (slot && current(at) ? playlists.find(({ daylist }) => daylist === slot) : undefined);
+			const at = epoch, since = replies, slot = options.daylist;
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
 				const name = options.name ?? newName();
-				const row = await write((api) => api.createPlaylist({
+				const made = await write((api) => api.createPlaylist({
 					name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
 				}, slot));
 				if (!current(at)) return;
-				const newer = slot && lastAnswered.get(slot)! > asked && inSlot();
-				if (newer) {
-					done?.(newer);
-					return newer;
-				}
-				if (slot) lastAnswered.set(slot, asked);
-				// The server keeps one playlist per slot, so this answer is also the last word about the one it replaces.
-				const replaced = playlists.filter(({ id, daylist }) => slot && daylist === slot && id !== row.id);
-				replaced.forEach(({ id }) => told.set(id, ++replies));
-				playlists = [row, ...playlists.filter((other) => other.id !== row.id && !replaced.includes(other))];
-				unlisted = new Set([...unlisted].filter((id) => id !== row.id));
+				const row = slot && toldOf(slot, since) ? await settleSlot(made, slot, at) : take(made, slot);
+				if (!row || !current(at)) return;
 				if (!slot) setTracks(row.id, track_mbids);
-				turnedUp(slot);
 				done?.(row);
 				return row;
 			} catch (cause) {
 				if (slot && current(at)) {
+					const contested = toldOf(slot, since);
+					tell(slot);
+					const failed = replies;
 					// The answer can be lost after the server has saved.
 					await refresh();
-					const opened = inSlot();
-					const confirmed = opened && unlisted.has(opened.id) && (await this.read(opened.id).catch(() => null))?.own ? opened.id : undefined;
+					const opened = current(at) ? inSlot(slot) : undefined;
+					const confirmed = opened && (unlisted.has(opened.id) || (contested && listed < failed)) && (await this.read(opened.id).catch(() => null))?.own ? opened.id : undefined;
 					// A newer save can have been answered during that read.
-					const kept = inSlot();
+					const kept = current(at) ? inSlot(slot) : undefined;
 					if (kept && (kept.id === confirmed || !unlisted.has(kept.id))) {
 						done?.(kept);
 						return kept;
@@ -558,6 +598,7 @@ function createMemberPlaylists() {
 			return change('We couldn’t delete that playlist.', async () => {
 				await done?.();
 				if (!current(at)) return;
+				tell(playlists.find((row) => row.id === id)?.daylist);
 				playlists = playlists.filter((row) => row.id !== id);
 				dropTracks(id);
 			}, (api) => api.deletePlaylist(id), id, undefined, {
