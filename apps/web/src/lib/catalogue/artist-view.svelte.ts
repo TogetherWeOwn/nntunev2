@@ -3,6 +3,7 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { isMbid, readArtist, type ArtistDetail, type CatalogueAlbum } from './client.js';
 
 export type ArtistView =
@@ -10,6 +11,7 @@ export type ArtistView =
 	| { kind: 'missing' }
 	| { kind: 'signed-out' }
 	| { kind: 'ready'; detail: ArtistDetail }
+	| { kind: 'paused'; paywall: PaywallModel }
 	| { kind: 'error'; reference?: string };
 
 export const releaseFilters = [
@@ -54,7 +56,9 @@ export function artistView(mbid: () => string) {
 			(cause) => {
 				if (abort.signal.aborted) return;
 				const status = cause instanceof ApiError ? cause.status : 0;
+				const paywall = cause instanceof ApiError && cause.paywall?.kind === 'terminal' ? cause.paywall : null;
 				view = status === 404 ? { kind: 'missing' } : status === 401 ? { kind: 'signed-out' }
+					: paywall ? { kind: 'paused', paywall }
 					: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 			}
 		);
