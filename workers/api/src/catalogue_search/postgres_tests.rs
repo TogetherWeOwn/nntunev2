@@ -533,6 +533,75 @@ async fn an_album_of_one_release_is_found_like_any_other() {
     let query = parse_search_query("q=qqhl&playable=1").unwrap();
     let playable = search_mirror(&tx, &query, Some(&[song])).await.unwrap();
     assert_eq!(albums(&playable), [harbour]);
+    // Not a test of its own: ci.yml expects exactly eight in this module.
+    a_page_ranks_every_match(&tx).await;
+}
+
+async fn a_page_ranks_every_match(tx: &Transaction<'_>) {
+    for (name, releases) in [
+        ("Zzka Early", 6),
+        ("Their Zzka", 60),
+        ("Your Zzka", 7),
+        ("Zzlo Quen Vart Mibb Tosk", 5),
+        ("Zzlo Quen Vart Other", 2000),
+        ("Quillon Dawn", 50),
+        ("Quillon Dusk", 45),
+        ("Late Zzpe Quillon", 25),
+    ] {
+        seed_group(tx, name, releases).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let (close, loose) = ("Zzlo Quen Vart Mibb Tosk", "Zzlo Quen Vart Other");
+    let mut wrong = Vec::new();
+    for (case, q, limit, want) in [
+        (
+            "more releases beat a title that starts with the text",
+            "zzka artist:band",
+            1,
+            vec!["Their Zzka"],
+        ),
+        (
+            "both, best first",
+            "zzka artist:band",
+            2,
+            vec!["Their Zzka", "Zzka Early"],
+        ),
+        (
+            "five words, a page of strict matches: no loose one",
+            close,
+            1,
+            vec![close],
+        ),
+        (
+            "five words, too few strict matches: loose ones too",
+            close,
+            2,
+            vec![loose, close],
+        ),
+        (
+            "a strict match beats loose ones with more releases",
+            "zzpe quillon",
+            2,
+            vec!["Late Zzpe Quillon", "Quillon Dawn"],
+        ),
+    ] {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", q)
+            .append_pair("limit", &limit.to_string())
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        let found = search_mirror(tx, &query, None).await.unwrap();
+        let albums: Vec<_> = found.albums.into_iter().map(|a| a.title).collect();
+        let songs: Vec<_> = (found.tracks.into_iter())
+            .map(|t| t.title.replace(" Song", ""))
+            .collect();
+        if albums != want || songs != want {
+            wrong.push(format!("{case}: {albums:?} {songs:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// An album of one release is found the ways one of several releases is: by its title and its artist

@@ -126,10 +126,39 @@ album AS NOT MATERIALIZED (
 starts AS MATERIALIZED (
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
     FROM (SELECT mbid, name, artist_mbid, artist_name, releases, year,
-                 name || ' ' || coalesce(artist_name, '') AS search_text
+                 name || ' ' || coalesce(artist_name, '') AS search_text, search_text AS indexed
           FROM album) s
     WHERE lower(s.name) LIKE $3 || '%'
       AND ($13::text IS NULL OR s.name ~* ('^' || $13))
+      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
+      AND ($5::text IS NULL OR (s.indexed ILIKE $5 AND s.artist_name ILIKE $5))
+      AND ($14::text IS NULL OR s.artist_name ~* $14)
+      AND ($6::text IS NULL OR (s.indexed ILIKE $6 AND s.name ILIKE $6))
+      AND ($15::text IS NULL OR s.name ~* $15)
+      AND ($7::int IS NULL OR s.year BETWEEN $7 AND $8)
+      AND (NOT $9::bool OR s.year = extract(year FROM now() AT TIME ZONE 'UTC'))
+      AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
+                                        JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
+                                        WHERE lower(g.name) LIKE $11
+                                          AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
+      AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))
+    ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC LIMIT 300),
+bar AS MATERIALIZED (
+    -- A score is a similarity, at most 1, plus up to 0.85 for how the title starts, plus the release count's
+    -- part. `least` is at most the lowest score in a full page of prefix rows, so a row with fewer releases than
+    -- `plain` (`prefixed` when its title starts with the query) cannot reach the page. 0.001 allows for rounding.
+    SELECT ceil(exp((least - 1) / 0.3) - 1.001)::bigint AS plain, ceil(exp((least - 1.85) / 0.3) - 1.001)::bigint AS prefixed
+    FROM (SELECT min(0.8 * word_similarity($1, search_text) + 0.35
+                     + CASE WHEN lower(name) LIKE $3 AND ($13::text IS NULL OR name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
+                     + 0.3 * ln(1 + releases)) AS least
+          FROM (SELECT * FROM starts LIMIT $2) f HAVING count(*) = $2) b),
+cand AS (
+    SELECT mbid, name, artist_name, releases, search_text FROM starts
+    UNION
+    SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
+    FROM album s
+    WHERE s.releases >= coalesce((SELECT prefixed FROM bar), 0)
+      AND (s.releases >= coalesce((SELECT plain FROM bar), 0) OR lower(s.name) LIKE $3 || '%')
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
       AND ($14::text IS NULL OR s.artist_name ~* $14)
@@ -142,36 +171,28 @@ starts AS MATERIALIZED (
                                         WHERE lower(g.name) LIKE $11
                                           AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
       AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))
-    ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC LIMIT 300),
-cand AS (
-    SELECT mbid, name, artist_name, releases, search_text FROM starts
-    UNION
-    SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
-    FROM album s
-    WHERE ((position(' ' in $1) > 0 AND ($1 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
+      AND ((position(' ' in $1) > 0 AND ($1 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
             AND $1 <% s.search_text)
-           OR (s.search_text ILIKE $10 AND ($13::text IS NULL OR s.search_text ~* $13)))
-      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
-      AND ($14::text IS NULL OR s.artist_name ~* $14)
-      AND ($6::text IS NULL OR (s.search_text ILIKE $6 AND s.name ILIKE $6))
-      AND ($15::text IS NULL OR s.name ~* $15)
-      AND ($7::int IS NULL OR s.year BETWEEN $7 AND $8)
-      AND (NOT $9::bool OR s.year = extract(year FROM now() AT TIME ZONE 'UTC'))
-      AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
-                                        JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $11
-                                          AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
-      AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled))))
+           OR (s.search_text ILIKE $10 AND ($13::text IS NULL OR s.search_text ~* $13)))),
+kept AS MATERIALIZED (
+    SELECT c.mbid, c.name, c.artist_name, c.search_text,
+           CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END AS starting,
+           CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END AS whole,
+           0.3 * ln(1 + c.releases) AS weight
+    FROM cand c)
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
        a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
 FROM (SELECT c.mbid, c.name, c.artist_name,
              greatest(similarity(c.name, $1), similarity(c.search_text, $1),
                       0.8 * word_similarity($1, c.search_text))
-             + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END
-             + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
-             + 0.3 * ln(1 + c.releases) AS score
-      FROM cand c
+             + c.starting + c.whole + c.weight AS score
+      FROM kept c
+      -- `bar`'s cut again, over every candidate: a row goes when even a similarity of 1 would score it under a
+      -- full page of others. A common word ("man man") brings thousands of candidates, and most go here.
+      WHERE c.starting + c.whole + c.weight >= coalesce((
+          SELECT min(0.8 * word_similarity($1, f.search_text) + f.starting + f.whole + f.weight)
+          FROM (SELECT * FROM kept ORDER BY starting + whole + weight DESC LIMIT $2) f
+          HAVING count(*) = $2) - 1.001, 0)
       ORDER BY score DESC, c.name ASC, c.mbid ASC LIMIT $2) h
 -- One lookup per shown album: a join against the whole union is planned as a hash over every row of the view.
 CROSS JOIN LATERAL (SELECT "type", year, artist_mbid FROM album x WHERE x.mbid = h.mbid LIMIT 1) a
