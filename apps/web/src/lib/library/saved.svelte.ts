@@ -4,10 +4,15 @@ import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
+	dropUnsent,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	LIBRARY_SAVED_KEY,
 	libraryContextKey,
-	ownerInDoubt
+	libraryScopeBinding,
+	ownerInDoubt,
+	parseLegacy,
+	waitingPlaylists,
+	type LegacyPlaylist
 } from './cache.js';
 
 export type SavedKind = 'album' | 'artist';
@@ -20,12 +25,6 @@ export interface SavedItem {
 	artPath: string | null;
 	savedAt: number;
 	pinnedAt?: number;
-}
-
-export interface LegacyPlaylist {
-	id: string;
-	title: string;
-	trackIds: string[];
 }
 
 export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
@@ -44,13 +43,6 @@ function parseItem(value: unknown): SavedItem | null {
 	if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return null;
 	if (pinnedAt !== undefined && (typeof pinnedAt !== 'number' || !Number.isFinite(pinnedAt))) return null;
 	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(pinnedAt && { pinnedAt }) };
-}
-
-function parseLegacy(value: unknown): LegacyPlaylist | null {
-	if (!value || typeof value !== 'object') return null;
-	const { kind, id, title, trackIds } = value as Record<string, unknown>;
-	if (kind !== 'playlist' || !isText(id) || !id || !isText(title)) return null;
-	return { id, title, trackIds: Array.isArray(trackIds) ? trackIds.filter(isText) : [] };
 }
 
 function parseStored(raw: string | null): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
@@ -125,6 +117,8 @@ function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
 	let legacy = $state.raw<LegacyPlaylist[]>([]);
 	let loadedKey: string | null = null;
+	/** The sign-in that what is loaded belongs to. */
+	let signIn: string | null = null;
 	let watching = false;
 	let unsavedGeneration: string | undefined;
 	let hydratedKey: string | null = null;
@@ -138,6 +132,7 @@ function createSavedStore() {
 		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
 		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
 		loadedKey = currentKey();
+		signIn = loadedKey && libraryScopeBinding(browserStorage('session'));
 		if (loadedKey || !adopt) unsavedGeneration = undefined;
 		try {
 			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
@@ -145,6 +140,8 @@ function createSavedStore() {
 			items = [];
 			legacy = [];
 		}
+		legacy = legacy.filter((playlist) => !playlist.signIn || playlist.signIn === signIn);
+		if (legacy.length) store();
 		if (unsaved.length && loadedKey) {
 			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
@@ -184,16 +181,22 @@ function createSavedStore() {
 
 	function store() {
 		if (!loadedKey) return;
+		const local = browserStorage('local'), playlists = legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds, ...(signIn && { signIn }) }));
 		try {
-			const stored = [...items, ...legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds }))];
-			browserStorage('local')?.setItem(loadedKey, JSON.stringify(stored));
-		} catch {}
+			local?.setItem(loadedKey, JSON.stringify([...items, ...playlists]));
+		} catch {
+			// The storage is full. Once the items went to the server, only the playlists can be nowhere else, and one without its sign-in does not outlast that.
+			try {
+				if (playlists.length && browserStorage('session')?.getItem(`${IMPORTED_KEY}.${loadedKey}`)) local?.setItem(loadedKey, JSON.stringify(playlists));
+			} catch {}
+		}
 	}
 
 	function dropLegacy(ids: readonly string[]) {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
 		store();
+		if (signIn) dropUnsent(signIn, ids);
 		const key = loadedKey;
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
@@ -251,7 +254,7 @@ function createSavedStore() {
 					}
 					session?.setItem(imported, '1');
 				}
-				if (loadedKey !== key) return;
+				if (loadedKey !== key || currentKey() !== key) return;
 				if (touched) hydratedKey = null;
 				else {
 					const list = fromWire(rows);
@@ -327,7 +330,8 @@ function createSavedStore() {
 			return items;
 		},
 		get legacyPlaylists(): readonly LegacyPlaylist[] {
-			return legacy;
+			const held = new Set(legacy.map(({ id }) => id));
+			return [...legacy, ...(signIn ? waitingPlaylists(signIn) : []).filter(({ id }) => !held.has(id))];
 		},
 		dropLegacy,
 		settled: () => ready.then(() => undefined),

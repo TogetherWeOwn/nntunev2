@@ -8,6 +8,7 @@ import {
 	LIBRARY_AUTH_CONTEXT_KEY,
 	LIBRARY_OWNER_KEY,
 	LIBRARY_SAVED_KEY,
+	LIBRARY_SESSION_BINDING_KEY,
 	type SnapshotStorage
 } from './cache.js';
 import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
@@ -23,14 +24,18 @@ vi.mock('../auth-fence.js', async (original) => ({
 	})
 }));
 
+/** Its keys are its own properties, as in a browser. */
 function memoryStorage(): SnapshotStorage & { map: Map<string, string> } {
 	const map = new Map<string, string>();
-	return {
+	return new Proxy({
 		map,
-		getItem: (key) => map.get(key) ?? null,
-		setItem: (key, value) => void map.set(key, value),
-		removeItem: (key) => void map.delete(key)
-	};
+		getItem: (key: string) => map.get(key) ?? null,
+		setItem: (key: string, value: string) => void map.set(key, value),
+		removeItem: (key: string) => void map.delete(key)
+	}, {
+		ownKeys: () => [...map.keys()],
+		getOwnPropertyDescriptor: (_, key) => map.has(String(key)) ? { value: map.get(String(key)), enumerable: true, configurable: true } : undefined
+	});
 }
 
 const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
@@ -92,6 +97,69 @@ describe('saved items', () => {
 		saved.dropLegacy(['p1']);
 		expect(saved.legacyPlaylists).toEqual([]);
 		expect(JSON.parse(local.getItem(key) ?? '[]').map((entry: { id: string }) => entry.id)).not.toContain('p1');
+	});
+
+	it('names the sign-in of a device-local playlist once it is loaded, and only in a tab that can prove it', () => {
+		const key = `${LIBRARY_SAVED_KEY}.account-a`, entry = { kind: 'playlist', id: 'p1', title: 'Mix', trackIds: ['t1'] };
+		const named = () => JSON.parse(local.getItem(key)!).map(({ signIn }: { signIn?: string }) => signIn);
+		local.setItem(key, JSON.stringify([entry]));
+		saved.reload();
+		expect(named()).toEqual([undefined]);
+		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['account-a', 'mine']));
+		local.setItem(LIBRARY_OWNER_KEY, 'g1 mine');
+		local.setItem(AUTH_GENERATION_KEY, 'g2');
+		saved.reload();
+		expect(named()).toEqual([undefined]);
+		local.setItem(AUTH_GENERATION_KEY, 'g1');
+		saved.reload();
+		expect(named()).toEqual(['mine']);
+	});
+
+	it('offers the playlists that waited for this sign-in next to its own, and none of another one or that another open tab holds', () => {
+		const list = (id: string, signIn: string, kind = 'waiting') => ({ kind, id, title: id, trackIds: [], signIn });
+		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['account-a', 'mine']));
+		local.setItem(LIBRARY_OWNER_KEY, 'g1 mine');
+		local.setItem(AUTH_GENERATION_KEY, 'g1');
+		local.setItem(`${LIBRARY_SAVED_KEY}.account-a`, JSON.stringify([list('own', 'mine', 'playlist'), list('stray', 'theirs')]));
+		local.setItem(`${LIBRARY_SAVED_KEY}.closed-tab`, JSON.stringify([list('own', 'mine'), list('waited', 'mine'), list('foreign', 'theirs')]));
+		local.setItem(`${LIBRARY_SAVED_KEY}.open-tab`, JSON.stringify([list('elsewhere', 'mine', 'playlist')]));
+		saved.reload();
+		const ids = () => saved.legacyPlaylists.map(({ id }) => id);
+		expect(ids()).toEqual(['own', 'waited']);
+		saved.dropLegacy(['own', 'waited', 'foreign']);
+		expect(ids()).toEqual([]);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.closed-tab`)).toContain('foreign');
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.closed-tab`)).not.toMatch(/own|waited/);
+	});
+
+	it.each([['has', true], ['does not have', false]])('names the sign-in of a playlist in a full storage by giving up albums that the server %s', async (_, has) => {
+		const key = `${LIBRARY_SAVED_KEY}.account-a`, mix = { kind: 'playlist', id: 'p1', title: 'Mix', trackIds: ['t2', 't1', 't2'] }, before = JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }, mix]);
+		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['account-a', 'mine']));
+		local.setItem(LIBRARY_OWNER_KEY, 'g1 mine');
+		local.setItem(AUTH_GENERATION_KEY, 'g1');
+		local.setItem(key, before);
+		vi.stubGlobal('window', { sessionStorage: session, localStorage: new Proxy(local, { get: (_, name) => name !== 'setItem' ? Reflect.get(local, name) : (at: string, value: string) => {
+			if (value.length > (local.getItem(at)?.length ?? 0)) throw new DOMException('Full', 'QuotaExceededError');
+			local.setItem(at, value);
+		} }) });
+		if (has) accountServer([wire(1, 'Album 1'.padEnd(99), 1)]);
+		saved.reload();
+		await saved.settled();
+		expect(saved.items.map(({ id }) => id)).toEqual([uuid(1)]);
+		if (has) expect(JSON.parse(local.getItem(key)!)).toEqual([{ ...mix, signIn: 'mine' }]);
+		else expect(local.getItem(key)).toBe(before);
+	});
+
+	it('takes a playlist of its own back that waited after a refusal, when the sign-in turns out to be the same', () => {
+		const key = `${LIBRARY_SAVED_KEY}.account-a`;
+		session.setItem(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['account-a', 'mine']));
+		local.setItem(LIBRARY_OWNER_KEY, 'g1 mine');
+		local.setItem(AUTH_GENERATION_KEY, 'g1');
+		local.setItem(key, JSON.stringify([{ kind: 'waiting', id: 'p1', title: 'Mix', trackIds: ['t2', 't1', 't2'], signIn: 'mine' }]));
+		saved.reload();
+		saved.upsert(album('2'));
+		expect(saved.legacyPlaylists).toEqual([{ id: 'p1', title: 'Mix', trackIds: ['t2', 't1', 't2'], signIn: 'mine' }]);
+		expect(JSON.parse(local.getItem(key)!)).toContainEqual({ kind: 'playlist', id: 'p1', title: 'Mix', trackIds: ['t2', 't1', 't2'], signIn: 'mine' });
 	});
 
 	it('upsert updates metadata in place and keeps savedAt', () => {

@@ -10,8 +10,8 @@ vi.mock('./saved.svelte.js', () => ({
 	saved: { sync() {}, settled: () => legacy.settled, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
 }));
 /** What `ensureLibraryScope` finds out about the stored data once the auth generation has moved. */
-const owner = vi.hoisted(() => ({ settle: () => {} }));
-vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle() }));
+const owner = vi.hoisted(() => ({ settle: () => {}, signIn: (): string | undefined => undefined }));
+vi.mock('./scope.js', () => ({ ensureLibraryScope: async () => owner.settle(), confirmSignIn: async () => owner.signIn() }));
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (id: string, name: string, extra: object = {}) => ({
@@ -44,6 +44,7 @@ const newBrowser = () => {
 	let generation = 'first';
 	kept = new Map();
 	owner.settle = () => kept.clear();
+	owner.signIn = () => JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? '[]')[1];
 	scope = new Map();
 	const tab = Object.assign(new EventTarget(), { localStorage: {
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),

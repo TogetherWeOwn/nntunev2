@@ -7,7 +7,7 @@ import {
 import { clearFavoritesAtAuthBoundary } from './favorites.js';
 import { readOpened, recordOpened } from './opened.js';
 import { clearRecentFindsAtAuthBoundary } from './recent-finds.js';
-import { ensureLibraryScope } from './scope.js';
+import { confirmSignIn, ensureLibraryScope } from './scope.js';
 import { readSignedInEmail, stashSignedInEmail } from '../signed-in-email.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -47,7 +47,7 @@ beforeEach(async () => {
 	local.setItem(`${LIBRARY_RECENT_FINDS_KEY}.${context()}`, '["find"]');
 	local.setItem(`${LIBRARY_FAVORITES_KEY}.${context()}`, '["heart"]');
 	tab.setItem(`${LIBRARY_QUEUE_KEY}.${context()}`, '{"orderIds":["song"]}');
-	local.setItem(PLAYLIST_ACCESS_KEY, '[["mix",[false,true]]]');
+	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['mix', [false, ['change', true]], BINDING.A]]));
 	stashSignedInEmail('a@example.test');
 	written = [];
 	asked = 0;
@@ -77,7 +77,7 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	use(storage());
 	await ensureLibraryScope();
 	recordOpened('playlist', 'theirs', 6);
-	local.setItem(PLAYLIST_ACCESS_KEY, '[["theirs",[false,true]]]');
+	local.setItem(PLAYLIST_ACCESS_KEY, JSON.stringify([['theirs', [false, ['change', true]], BINDING.B]]));
 	const kept = { ...local };
 	written = [];
 	use(left);
@@ -165,4 +165,27 @@ it.each([401, 503])('neither shows nor clears anything while the server answers 
 	server = 'A';
 	await ensureLibraryScope();
 	expect(readOpened()).toEqual({ 'playlist:mix': 5 });
+});
+
+it('asks again who is signed in when an answer from before the cookie came is still on its way', async () => {
+	const { fetch } = globalThis, reply = Promise.withResolvers<void>();
+	vi.stubGlobal('fetch', async (...ask: Parameters<typeof fetch>) => { const answer = await fetch(...ask); await reply.promise; return answer; });
+	signInStarts();
+	const before = ensureLibraryScope();
+	await vi.waitFor(() => expect(asked).toBe(1));
+	server = 'B';
+	const now = confirmSignIn();
+	reply.resolve();
+	expect([await before, await now]).toEqual([expect.any(String), BINDING.B]);
+	expect(accountKeys()).toEqual([]);
+});
+
+it.each(['the tab it was in', 'a new tab'])('clears what every tab of the last account left when %s learns that only the cookie of another one came', async (where) => {
+	local.setItem(`${LIBRARY_OPENED_KEY}.closed-tab`, '{"playlist:mix":5}');
+	server = 'B';
+	if (where === 'a new tab') use(storage());
+	expect(await confirmSignIn()).toBe(BINDING.B);
+	expect([...accountKeys(), ...queues()]).toEqual([]);
+	expect(readSignedInEmail()).toBeNull();
+	expect(ownerInDoubt()).toBe(false);
 });
