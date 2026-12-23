@@ -58,8 +58,10 @@ test('a verifier outage allows Retry; replacement retires the player and keeps d
 		.toEqual(['["track"]', undefined]);
 });
 
-test('a verifier outage offers Retry on Home', async ({ page }) => {
+test('a verifier outage offers Retry on Home, which also brings back what is saved', async ({ page }) => {
 	let outage = true;
+	await page.addInitScript((items) => localStorage.setItem('nntune.library.saved.v1.bound', items),
+		JSON.stringify([{ kind: 'album', id: '00000000-0000-4000-8000-000000000001', title: 'Saved album', subtitle: 'Artist', artPath: null, savedAt: 1 }]));
 	const fail = Promise.withResolvers<void>();
 	await page.route('**/api/library', (r) => r.fulfill({ headers: { 'x-nntune-session-binding': current },
 		json: [{ id: 'track', title: 'Scoped track' }] }));
@@ -72,9 +74,11 @@ test('a verifier outage offers Retry on Home', async ({ page }) => {
 	await expect(row.or(gatedRegion)).toHaveCount(0);
 	fail.resolve();
 	await expect(page.getByRole('alert')).toContainText('Could not verify your library session');
-	await expect(row.or(gatedRegion)).toHaveCount(0);
+	const kept = page.getByTestId('library-sidebar').getByRole('link', { name: /Saved album/ });
+	await expect(row.or(gatedRegion).or(kept)).toHaveCount(0);
 	outage = false;
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
+	await expect(kept).toBeVisible();
 	const discovery = page.getByRole('region', { name: 'Discover your library' });
 	await expect(discovery.getByRole('link', { name: 'Scoped track', exact: true })).toBeVisible();
 });
