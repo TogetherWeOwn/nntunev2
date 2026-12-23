@@ -33,26 +33,26 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: `91a53740132fe93ed999b109176b66977b67826d`.
+Sync commit: `2ad464041592c324303554335ddaca235ab6b0b6`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |
-| `workers/api/src/member_devices.rs` | `UPSERT_SQL` | Upsert, Evict | `04a03a116c2a` |
-| `workers/api/src/member_devices.rs` | `STEP_SQL` | Step | `a445d89d852d` |
+| `workers/api/src/member_devices.rs` | `UPSERT_SQL` | Upsert, Evict | `970f985df809` |
+| `workers/api/src/member_devices.rs` | `STEP_SQL` | Step | `923999f94a45` |
 | `workers/api/src/member_devices.rs` | `HANDOFF_SQL` | Request | `60544e5843fc` |
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave | `4edba4d04d62` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5c08f9067fce` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `b24543d8d0f8` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `2aaa7cda4612` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `2a7c8eb28e2d` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `7858ff0a9a30` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `c145b60ce41c` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `c7a447ef3c56` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `8d1ca8323034` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `ae8b97865a51` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `9396696f0aa9` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `f2d4b14d9810` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `cfc1a382744d` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `88e63a36c441` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `492ccb611ca3` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `2908ffcc94e4` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `bba2ae93cd4b` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
 
