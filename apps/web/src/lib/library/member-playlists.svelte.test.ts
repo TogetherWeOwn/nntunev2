@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
-import { LIBRARY_OWNER_KEY, PLAYLIST_ACCESS_KEY } from './cache.js';
+import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, PLAYLIST_ACCESS_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const went = vi.hoisted(() => [] as string[]);
@@ -26,6 +26,12 @@ const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].bod
 const turn = () => new Promise((resolve) => setTimeout(resolve));
 let switchAccount: (heard?: boolean) => void;
 let kept: Map<string, string>;
+let scope: Map<string, string>;
+/** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
+const prove = (signIn = 'sign-in', generation = 'first') => {
+	scope.set(LIBRARY_AUTH_CONTEXT_KEY, 'tab').set(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['tab', signIn]));
+	kept.set(LIBRARY_OWNER_KEY, `${generation} ${signIn}`);
+};
 
 const newBrowser = () => {
 	vi.resetModules();
@@ -38,10 +44,11 @@ const newBrowser = () => {
 	let generation = 'first';
 	kept = new Map();
 	owner.settle = () => kept.clear();
+	scope = new Map();
 	const tab = Object.assign(new EventTarget(), { localStorage: {
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
 		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
-	} });
+	}, sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('caches', { keys: async () => [] });
 	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
@@ -161,6 +168,7 @@ it('shows a playlist the server made when only its reply was lost', async () => 
 });
 
 it('moves device-local playlists to the account once the list has loaded, and drops them only after it says yes', async () => {
+	prove();
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1), MBID(1), 'queue-id'] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] })).mockResolvedValueOnce(new Response(null, { status: 500 }));
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
@@ -171,7 +179,18 @@ it('moves device-local playlists to the account once the list has loaded, and dr
 	expect(legacy.dropped).toEqual([]);
 });
 
+it('sends no device-local playlist from a tab that cannot prove whose it is', async () => {
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	prove();
+	scope.delete(LIBRARY_SESSION_BINDING_KEY);
+	await loaded();
+	await turn();
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(legacy.dropped).toEqual([]);
+});
+
 it('drops the device-local playlists after the account confirms them', async () => {
+	prove();
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
 		.mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -414,6 +433,8 @@ it('stops waiting for an edit when the reader leaves the playlist', async () => 
 });
 
 it('keeps one account’s device-local playlists out of the next account', async () => {
+	prove();
+	owner.settle = () => prove('next sign-in', 'first+');
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
 	let settle = () => {};
 	legacy.settled = new Promise((resolve) => (settle = resolve));

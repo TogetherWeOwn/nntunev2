@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import {
-	clearLibraryQueue, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY, LIBRARY_OPENED_KEY, LIBRARY_QUEUE_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
+	clearLibraryQueue, LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY, LIBRARY_OPENED_KEY, LIBRARY_OWNER_KEY, LIBRARY_QUEUE_KEY, LIBRARY_RECENT_FINDS_KEY, LIBRARY_SAVED_KEY,
 	LIBRARY_SESSION_BINDING_KEY, libraryContextKey, ownerInDoubt, PLAYLIST_ACCESS_KEY
 } from './cache.js';
 import { clearFavoritesAtAuthBoundary } from './favorites.js';
@@ -89,6 +89,32 @@ it('shows nothing of the last account in the tab it left open, and leaves the ne
 	expect({ ...local }).toEqual(kept);
 	expect(queues()).toEqual([]);
 	expect(written).not.toContain(LIBRARY_AUTH_TRANSITION_KEY);
+});
+
+describe('a tab from a version that did not record whose the data is', () => {
+	const theirs = `${LIBRARY_SAVED_KEY}.their-tab`;
+	beforeEach(() => {
+		local.removeItem(LIBRARY_OWNER_KEY);
+		local.removeItem(PLAYLIST_ACCESS_KEY);
+		local.setItem(theirs, '["theirs"]');
+	});
+
+	it('shows nothing until the server has named the account, and clears its own part if that is another one', async () => {
+		const before = context();
+		server = 'B';
+		expect([ownerInDoubt(), libraryContextKey(tab, LIBRARY_SAVED_KEY), readOpened()]).toEqual([true, null, {}]);
+		await ensureLibraryScope();
+		expect([...accountKeys(), ...queues()]).toEqual([theirs]);
+		expect(readSignedInEmail()).toBeNull();
+		expect(ownerInDoubt()).toBe(false);
+		expect(context()).not.toBe(before);
+	});
+
+	it('keeps everything if it is the same account', async () => {
+		const before = context(), kept = accountKeys();
+		await ensureLibraryScope();
+		expect([context(), accountKeys(), readOpened(), ownerInDoubt()]).toEqual([before, kept, { 'playlist:mix': 5 }, false]);
+	});
 });
 
 it('keeps everything after a sign-in that failed, and asks once', async () => {
