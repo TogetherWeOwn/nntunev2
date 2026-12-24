@@ -163,8 +163,7 @@
 		if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
 	}
 	const playingId = $derived(player.selection.track?.id ?? null);
-	// SearchResults calls this only for a row the member pressed.
-	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void playTracks(player, tracks, chosen, chosen?.track_id as PickedId);
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, picked: PickedId) => void playTracks(player, tracks, chosen, picked);
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 
