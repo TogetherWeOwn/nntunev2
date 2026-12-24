@@ -13908,7 +13908,25 @@ pub(crate) mod tests {
         async fn track_request_plan_features(
             &self,
         ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
-            Ok(self.track_plan_features.borrow().clone())
+            let features = self.track_plan_features.borrow();
+            let mut plans = self.plans.borrow().clone();
+            plans.sort_by(|a, b| (a.price_cents, &a.id).cmp(&(b.price_cents, &b.id)));
+            Ok(plans
+                .into_iter()
+                .map(|plan| {
+                    features
+                        .iter()
+                        .find(|row| row.plan_id == plan.id)
+                        .cloned()
+                        .unwrap_or(crate::track_requests::PlanFeatureRow {
+                            plan_id: plan.id,
+                            enabled: false,
+                            monthly_quota: None,
+                            updated_at: 0,
+                            revision: 0,
+                        })
+                })
+                .collect())
         }
         async fn admin_set_track_request_plan_feature(
             &self,
@@ -13929,19 +13947,27 @@ pub(crate) mod tests {
             ) {
                 return Ok(PlanFeatureOutcome::ActorNotAdmin);
             }
-            let mut rows = self.track_plan_features.borrow_mut();
-            let Some(row) = rows.iter_mut().find(|row| row.plan_id == plan_id) else {
+            if !self.plans.borrow().iter().any(|plan| plan.id == plan_id) {
                 return Ok(PlanFeatureOutcome::PlanMissing);
-            };
-            if row.revision != expected_revision {
+            }
+            let mut rows = self.track_plan_features.borrow_mut();
+            let stored = rows.iter().position(|row| row.plan_id == plan_id);
+            let revision = stored.map_or(0, |at| rows[at].revision);
+            if revision != expected_revision {
                 return Ok(PlanFeatureOutcome::Stale);
             }
-            let previous = (row.updated_at != 0 || row.enabled || row.monthly_quota.is_some())
-                .then_some((row.enabled, row.monthly_quota));
-            row.enabled = enabled;
-            row.monthly_quota = monthly_quota;
-            row.updated_at = now;
-            row.revision += 1;
+            let previous = stored.map(|at| (rows[at].enabled, rows[at].monthly_quota));
+            let written = crate::track_requests::PlanFeatureRow {
+                plan_id: plan_id.to_string(),
+                enabled,
+                monthly_quota,
+                updated_at: now,
+                revision: revision + 1,
+            };
+            match stored {
+                Some(at) => rows[at] = written,
+                None => rows.push(written),
+            }
             self.track_audit
                 .borrow_mut()
                 .push(crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION.to_string());
@@ -14143,7 +14169,10 @@ pub(crate) mod tests {
                     .get(actor_user_id)
                     .map(String::as_str),
             ) && !self.deleting_users.borrow().contains(actor_user_id);
-            Ok(admin.then(|| self.track_plan_features.borrow().clone()))
+            if !admin {
+                return Ok(None);
+            }
+            self.track_request_plan_features().await.map(Some)
         }
         async fn reserve_member_rate_limit(
             &self,

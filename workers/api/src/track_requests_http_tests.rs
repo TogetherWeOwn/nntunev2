@@ -61,6 +61,7 @@ fn paid(h: &Harness, user: &str, plan: &str) {
 fn enabled() -> Harness {
     let mut h = harness();
     h.config.track_requests = true;
+    seed_plans(&h);
     *h.store.track_plan_features.borrow_mut() = [
         ("free", false, None),
         ("plus", true, Some(1)),
@@ -541,7 +542,6 @@ fn admin_writes_refuse_a_stale_revision() {
 #[test]
 fn a_plan_without_a_feature_row_lists_as_disabled_and_accepts_its_first_write() {
     let h = enabled();
-    seed_plans(&h);
     h.store
         .track_plan_features
         .borrow_mut()
