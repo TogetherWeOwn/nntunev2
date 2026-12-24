@@ -178,12 +178,15 @@ test("staged check inspects only staged contents and completes under 3 seconds",
 });
 
 test("typed JSON boundary unit tests pass", () => {
-  for (const script of [
-    ".github/scripts/test_json_boundary.py",
-    ".github/scripts/test_database_sessions.py",
-    "scripts/test_service_key.py",
+  for (const [dir, pattern] of [
+    [".github/scripts", "test_json_boundary.py"],
+    [".github/scripts", "test_database_sessions.py"],
+    ["scripts", "test_service_key.py"],
   ]) {
-    const res = spawnSync("python3", ["-I", "-B", script], { cwd: ROOT, encoding: "utf8" });
-    assert.equal(res.status, 0, `${script} failed:\n${res.stdout}\n${res.stderr}`);
+    const res = spawnSync("python3", ["-I", "-B", "-m", "unittest", "discover", "-s", dir, "-p", pattern], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, `${dir}/${pattern} failed:\n${res.stdout}\n${res.stderr}`);
   }
 });
