@@ -1,0 +1,146 @@
+"""Put past mistakes back in the API's mirror SQL, and see the check refuse them and accept correct statements."""
+
+import contextlib
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import check_mirror_statements as mirror
+import check_runtime_privileges as login
+
+ALBUMS = "catalogue_search/albums.sql"
+CREDIT_INDEX = "mb_recording_credit_artist_idx"
+read_text = Path.read_text
+# Word for word from the commit that brought each one in.
+ALBUM_ARTIST_PAST = {
+    "ad557163b tracks_list_statement (#888)":
+        "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, "
+        "rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, "
+        "r.artist_mbid::text AS artist_mbid, a.name AS artist_name "
+        "FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid "
+        "JOIN mb_release r ON r.mbid = t.release_mbid LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid "
+        "JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) ON t.release_mbid = p.rel AND t.recording_mbid = p.rec "
+        "ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3",
+    "524b10c78 RECORDING_TARGET_SQL (#2571)":
+        "SELECT rec.title, a.name AS artist_name FROM mb_recording rec "
+        "LEFT JOIN mb_release r ON r.mbid = rec.release_mbid "
+        "LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid",
+}
+SLOW = {
+    "a text column without an index": "SELECT recording_mbid FROM mb_recording_credit WHERE credited_name = $1",
+    "a page that finds too few rows to stop early":
+        "SELECT recording_mbid FROM mb_recording_credit WHERE credited_name = $1 ORDER BY recording_mbid LIMIT 10",
+    "a sort before the limit": "SELECT mbid FROM mb_release ORDER BY title LIMIT 10",
+    "a count of everything": "SELECT count(*) FROM mb_track",
+}
+CORRECT = {
+    "one row by its key": "SELECT title FROM mb_recording WHERE mbid = $1::text::uuid",
+    "a page by key": "SELECT mbid FROM mb_release WHERE mbid > $1::text::uuid ORDER BY mbid LIMIT 100",
+    "a page by key with an outer join":
+        "SELECT r.mbid, a.name FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid ORDER BY r.mbid LIMIT 100",
+    "a page by key with an inner join, whose foreign key always matches":
+        "SELECT r.mbid, a.name FROM mb_release r JOIN mb_artist a ON a.mbid = r.artist_mbid ORDER BY r.mbid LIMIT 100",
+    "a page by key that leaves some rows out":
+        "SELECT mbid FROM mb_release WHERE mbid > $1::text::uuid AND title <> '' ORDER BY mbid LIMIT 100",
+    "a page by two keys": "SELECT recording_mbid FROM mb_track WHERE (release_mbid, medium_no) > ($1::text::uuid, $2) "
+                          "ORDER BY release_mbid, medium_no LIMIT 100",
+    "a page taken first and joined after":
+        "SELECT r.mbid, a.name FROM (SELECT mbid, artist_mbid FROM mb_release WHERE mbid > $1::text::uuid ORDER BY mbid "
+        "LIMIT 100) r JOIN mb_artist a ON a.mbid = r.artist_mbid",
+    "whether there is any row": "SELECT EXISTS (SELECT 1 FROM mb_track)",
+    "a small table": "SELECT mbid, name FROM mb_genre ORDER BY name",
+    "an optional filter that an index serves":
+        "SELECT name FROM mb_search_album WHERE $1::text IS NULL OR mbid = ANY(ARRAY(SELECT release_group_mbid "
+        "FROM mb_release WHERE artist_mbid = $1::text::uuid)) ORDER BY mbid LIMIT 100",
+    "a song with its album's artist, named as that":
+        "SELECT rec.title, r.artist_mbid AS album_artist_mbid, a.name AS album_artist FROM mb_recording rec "
+        "JOIN mb_release r ON r.mbid = rec.release_mbid JOIN mb_artist a ON a.mbid = r.artist_mbid "
+        "WHERE rec.mbid = $1::text::uuid",
+    "a song with its performer and its album's artist":
+        "SELECT rec.title, p.name AS artist, a.name AS sleeve FROM mb_recording rec "
+        "JOIN mb_recording_credit c ON c.recording_mbid = rec.mbid JOIN mb_artist p ON p.mbid = c.artist_mbid "
+        "JOIN mb_release r ON r.mbid = rec.release_mbid JOIN mb_artist a ON a.mbid = r.artist_mbid "
+        "WHERE rec.mbid = $1::text::uuid",
+    "an album with its artist": "SELECT r.title, a.name AS artist FROM mb_release r "
+                                "JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE r.mbid = $1::text::uuid",
+}
+
+
+class MirrorStatements(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.url = cls.enterClassContext(mirror.mirror())
+
+    @contextlib.contextmanager
+    def edited(self, file, old, new):
+        path = login.SRC / file
+        source = read_text(path)
+        self.assertIn(old, source)
+
+        def read(self, *args, **kwargs):
+            return source.replace(old, new) if self == path else read_text(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", read):
+            yield
+
+    def refusals(self, statements):
+        """What the check says about each statement, and that it planned them all."""
+        found, unplanned, _ = mirror.problems(self.url, statements)
+        self.assertEqual(unplanned, [])
+        return {name: [message for problem, _, _, message in found if problem == name] for name in statements}
+
+    def test_the_api_reads_every_large_table_through_an_index_and_credits_performers(self):
+        self.assertEqual(mirror.check(self.url)[0], [])
+
+    def test_the_artist_page_reads_without_their_index_are_refused(self):
+        # #3085 merged both statements while the column had no index. Migration 0100 added it (#3131).
+        definition = login.psql(self.url, "-c", f"SELECT pg_get_indexdef('{CREDIT_INDEX}'::regclass)").strip()
+        login.psql(self.url, "-c", f"DROP INDEX {CREDIT_INDEX}")
+        self.addCleanup(login.psql, self.url, "-c", definition)
+        failures, _ = mirror.check(self.url)
+        self.assertEqual(len(failures), 2, failures)
+        for failure in failures:
+            self.assertRegex(failure, r"^workers/api/src/catalogue_artist_extras\.rs:\d+: reads all of mb_recording_credit\.")
+
+    def test_the_label_search_that_read_every_album_is_refused(self):
+        # #3123 wrote it this way. #3138 fixed it.
+        with self.edited(ALBUMS, "= ANY(ARRAY(SELECT mbid FROM labelled))", "IN (SELECT mbid FROM labelled)"):
+            failures, _ = mirror.check(self.url)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertRegex(failures[0], r"^workers/api/src/catalogue_search\.rs:\d+: reads all of mb_search_album when only \$12")
+
+    def test_past_credits_to_the_album_artist_are_refused(self):
+        for name, messages in self.refusals(ALBUM_ARTIST_PAST).items():
+            with self.subTest(name):
+                self.assertEqual([message.split(". ")[0] for message in messages],
+                                 ["credits a song to its album's artist"])
+
+    def test_other_reads_of_a_whole_table_are_refused(self):
+        for name, messages in self.refusals(SLOW).items():
+            with self.subTest(name):
+                self.assertEqual([message.split(" mb_")[0] for message in messages], ["reads all of"])
+
+    def test_correct_statements_are_accepted(self):
+        self.assertEqual(self.refusals(CORRECT), {name: [] for name in CORRECT})
+
+    def test_an_exception_covers_one_statement_and_ends_with_its_cause(self):
+        slow = {**mirror.SLOW_FILTERS, ("catalogue_search.rs", "mb_search_artist"): {5, 7}}
+        with mock.patch.object(mirror, "SLOW_FILTERS", slow):
+            failures, _ = mirror.check(self.url)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("5) is fine now. Remove it", failures[0])
+        [charts] = [key for key in mirror.ALBUM_CREDITS if key.startswith("catalogue_charts.rs")]
+        with mock.patch.object(mirror, "ALBUM_CREDITS", {key: why for key, why in mirror.ALBUM_CREDITS.items() if key != charts}):
+            failures, _ = mirror.check(self.url)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertRegex(failures[0], r"^workers/api/src/catalogue_charts\.rs:\d+: credits a song to its album's artist\.")
+
+    def test_a_statement_that_opens_with_a_parenthesis_is_read(self):
+        with self.edited("catalogue_suggest.rs", "lower(name) LIKE $2", "name = $2"):
+            failures, _ = mirror.check(self.url)
+        self.assertTrue(failures)
+        self.assertTrue(all(failure.startswith("workers/api/src/catalogue_suggest.rs:") for failure in failures), failures)
+
+
+if __name__ == "__main__":
+    unittest.main()
