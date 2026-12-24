@@ -226,12 +226,13 @@ Do not restore a version from before a change to `MAIL_RELAY_BEARER` or `MAIL_RE
    ```
 
 5. If the block printed `The serving release is not the one from step 2`, stop and ask the owner.
-6. If the block printed `Cloudflare refused` with HTTP 400, 401 or 403, Cloudflare rejected the token and restored nothing. Do item 1 again with a correct token, then item 3 and item 4. If Cloudflare rejects that token too, stop and ask the owner.
-7. Otherwise, read the relay again as in step 2, then do step 3. Do this whatever the restore printed. A refusal can follow a restore that Cloudflare accepted.
+6. After any other result, do not run the block again yet. An error does not show whether Cloudflare accepted the restore. If the block printed `Cloudflare refused` with HTTP 400, 401 or 403, first enter a correct token with the block in item 1.
+7. Read the relay again as in step 2, then do step 3. If the old version serves and passes, the restore worked. Go to step 5.
+8. Consider a second restore only if the failed build still serves and step 3 sends you here again. Get the owner's approval again, then do items 3 and 4.
+
+Stop and ask the owner if Cloudflare refuses your credentials again after you correct them, or if the old version does not serve after a second restore.
 
 The check and the restore are separate requests, so a release that starts between them can still be overwritten. The hold from step 1 covers that gap.
-
-The block can run again while the failed build still serves, because it always restores the same version. If Cloudflare accepted your token and the old version still does not serve after a second restore, stop and ask the owner.
 
 ## 5. Finish
 
