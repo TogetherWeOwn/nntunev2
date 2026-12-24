@@ -17,12 +17,12 @@ export const load = (async ({ fetch }) => {
 	const probe = () => client.get<unknown>('/v1/me/subscription').then(() => true, (error: unknown) => error);
 	const result = owner ? await (await owner.run(() => ({ result: probe() })))?.result : await probe();
 	if (result instanceof ApiError && result.status === 401) {
-		const clear = () => {
-			invalidateLibraryCache();
+		const clear = async () => {
+			await invalidateLibraryCache();
 			clearSignedInEmail();
 			return true;
 		};
-		const signedOut = owner ? await owner.run(clear) : clear();
+		const signedOut = owner ? await owner.run(clear) : await clear();
 		if (signedOut) throw redirect(307, '/login');
 	}
 	return { sessionCheckFailed: result !== true || (owner !== undefined && !owner.isCurrent()) };

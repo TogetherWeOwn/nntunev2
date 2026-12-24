@@ -179,3 +179,30 @@ test('failed Discord delivery does not issue a receipt or retry during cooldown'
   assert.equal(h.requests.length, 1);
   assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
 });
+
+test('tail waitUntil catches Durable Object observe failures without rejecting or leaking secrets', async (t) => {
+  const secret = 'synthetic-webhook-secret-token';
+  const errors = [];
+  t.mock.method(console, 'error', (line) => errors.push(String(line)));
+  const env = {
+    ALERT_MODE: 'production',
+    BURSTS: {
+      getByName() {
+        return {
+          observe: () => Promise.reject(new TypeError(`rpc failed for ${secret}`)),
+        };
+      },
+    },
+  };
+  const waits = [];
+  worker.tail([invocation(API, 500)], env, { waitUntil: (promise) => waits.push(promise) });
+  assert.equal(waits.length, 1);
+  await Promise.all(waits);
+  assert.equal(errors.length, 1);
+  assert.deepEqual(JSON.parse(errors[0]), {
+    event: 'worker_5xx_observe_failed',
+    script: API,
+    error: 'TypeError',
+  });
+  assert.ok(!errors[0].includes(secret));
+});

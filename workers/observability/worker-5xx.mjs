@@ -32,7 +32,15 @@ export default {
       failures.add(script);
     }
     for (const script of failures) {
-      ctx.waitUntil(env.BURSTS.getByName(script).observe(script));
+      ctx.waitUntil(
+        env.BURSTS.getByName(script).observe(script).catch((error) => {
+          console.error(JSON.stringify({
+            event: 'worker_5xx_observe_failed',
+            script,
+            error: error instanceof Error ? error.name : String(error),
+          }));
+        }),
+      );
     }
   },
   scheduled: scheduledCanary,
