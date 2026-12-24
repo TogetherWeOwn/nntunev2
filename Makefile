@@ -8,7 +8,7 @@ export RUSTC_WRAPPER ?= $(shell command -v sccache 2>/dev/null)
 
 setup:
 	cargo fetch --locked
-	git config --get core.hooksPath >/dev/null || git config core.hooksPath .githooks
+	bash scripts/setup-hooks.sh
 
 fmt:
 	cargo fmt --all
