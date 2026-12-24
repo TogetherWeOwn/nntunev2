@@ -1281,6 +1281,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
           python3 .github/scripts/test_comment_block_lint.py
+          python3 .github/scripts/test_setup_hooks.py
           if python3 .github/scripts/comment_block_lint.py --base 9d5e0479f^ --head 9d5e0479f > "$RUNNER_TEMP/past-comment-blocks.txt"; then exit 1; fi
           grep -qF 'file=workers/api/src/catalogue_detail.rs,line=1::comment block of 24 lines' "$RUNNER_TEMP/past-comment-blocks.txt"
           python3 .github/scripts/comment_block_lint.py --base "$BASE_SHA"

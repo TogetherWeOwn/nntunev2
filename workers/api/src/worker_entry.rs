@@ -10259,10 +10259,12 @@ impl Dialer for SocketDialer {
     }
 }
 
-struct WebhookMailer {
+struct WebhookMailer<'a> {
     env: Env,
     origin: String,
     trace_id: String,
+    /// The request's lifecycle; `None` sends before returning.
+    context: Option<&'a worker::Context>,
 }
 
 fn webhook_header_pairs(
@@ -10309,7 +10311,24 @@ fn production_mail_relay_url(url: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
-impl Mailer for WebhookMailer {
+impl Mailer for WebhookMailer<'_> {
+    async fn deliver_magic_link(&self, email: String, token: String) {
+        let mailer = WebhookMailer {
+            env: self.env.clone(),
+            origin: self.origin.clone(),
+            trace_id: self.trace_id.clone(),
+            context: None,
+        };
+        let send = async move {
+            let _ =
+                handlers::deliver_mail_with_deadline(mailer.send_magic_link(&email, &token)).await;
+        };
+        match self.context {
+            Some(context) => context.wait_until(send),
+            None => send.await,
+        }
+    }
+
     async fn send_magic_link(&self, email: &str, token: &str) -> Result<(), StoreError> {
         let url = env_string(&self.env, "EMAIL_WEBHOOK_URL").ok_or(StoreError)?;
         let production = self.origin == "https://nntune.com";
@@ -11294,6 +11313,7 @@ pub(crate) async fn reconcile_paid_invites(env: Env, hour: i64) -> Result<(), St
             env,
             origin: config.origin.clone(),
             trace_id,
+            context: None,
         },
         dialer: &SocketDialer,
         dns: &DohDns,
@@ -11538,7 +11558,11 @@ where
     Ok(response)
 }
 
-pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
+pub async fn dispatch(
+    mut req: Request,
+    env: Env,
+    context: &worker::Context,
+) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
     let path = req.path();
@@ -11676,6 +11700,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             origin: config.origin.clone(),
             env: env.clone(),
             trace_id: trace_id.clone(),
+            context: Some(context),
         },
         dialer: &SocketDialer,
         dns: &DohDns,

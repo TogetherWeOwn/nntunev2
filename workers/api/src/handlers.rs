@@ -2276,6 +2276,14 @@ pub trait Mailer {
         email: &str,
         token: &str,
     ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// Sends within the deadline and ignores the outcome. The Worker's mailer
+    /// only queues the send, so a reply takes no longer when mail goes out.
+    fn deliver_magic_link(&self, email: String, token: String) -> impl Future<Output = ()> {
+        async move {
+            let _ = deliver_mail_with_deadline(self.send_magic_link(&email, &token)).await;
+        }
+    }
 }
 
 pub(crate) async fn deliver_mail_with_deadline(
@@ -3640,7 +3648,9 @@ where
                     .record_qa_issued_code(email, &token, self.now)
                     .await;
             }
-            let _ = deliver_mail_with_deadline(self.mailer.send_magic_link(email, &token)).await;
+            self.mailer
+                .deliver_magic_link(email.to_string(), token)
+                .await;
         }
     }
 }
@@ -8416,36 +8426,16 @@ where
             }
         }
     }
-    let issued = if binding_verified {
-        issue_play(ctx, user_id, body, true, bearer).await
-    } else {
-        issue_play_for_user(ctx, user_id, body).await
-    };
-    match issued {
+    match issue_play(ctx, user_id, body, bearer).await {
         Ok(issued) => issued.into_response(ctx.cfg, challenge),
         Err(response) => response,
     }
-}
-
-pub(crate) async fn issue_play_for_user<S, M, D, N>(
-    ctx: &Ctx<'_, S, M, D, N>,
-    user_id: &str,
-    body: Option<PlayIssueBody>,
-) -> Result<IssuedPlay, Response>
-where
-    S: Store + SingleUseStore,
-    M: Mailer,
-    D: Dialer,
-    N: AsyncDns,
-{
-    issue_play(ctx, user_id, body, false, false).await
 }
 
 async fn issue_play<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
     body: Option<PlayIssueBody>,
-    strict_continuation: bool,
     third_party: bool,
 ) -> Result<IssuedPlay, Response>
 where
@@ -8556,7 +8546,7 @@ where
             }
         }
     }
-    if (strict_continuation || ctx.cfg.headless_playback) && body.play_id.is_some() {
+    if body.play_id.is_some() {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
         }
@@ -10304,7 +10294,7 @@ fn dispatch_playback<'a, S, M, D, N>(
     req: &'a Request,
     route: crate::native_rest::BrowserSessionRoute<'a>,
     user_id: &'a str,
-    strict_continuation: bool,
+    binding_verified: bool,
     bearer: bool,
 ) -> std::pin::Pin<Box<dyn Future<Output = Response> + 'a>>
 where
@@ -10315,7 +10305,7 @@ where
 {
     use crate::native_rest::BrowserSessionRoute::{PlayEnd, PlayHeartbeat, PlayIssue};
     match route {
-        PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation, bearer)),
+        PlayIssue => Box::pin(play_issue(ctx, req, user_id, binding_verified, bearer)),
         PlayHeartbeat => Box::pin(play_heartbeat(ctx, req, user_id)),
         PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id, bearer)),
         _ => unreachable!("playback routes only"),
@@ -13908,7 +13898,25 @@ pub(crate) mod tests {
         async fn track_request_plan_features(
             &self,
         ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
-            Ok(self.track_plan_features.borrow().clone())
+            let features = self.track_plan_features.borrow();
+            let mut plans = self.plans.borrow().clone();
+            plans.sort_by(|a, b| (a.price_cents, &a.id).cmp(&(b.price_cents, &b.id)));
+            Ok(plans
+                .into_iter()
+                .map(|plan| {
+                    features
+                        .iter()
+                        .find(|row| row.plan_id == plan.id)
+                        .cloned()
+                        .unwrap_or(crate::track_requests::PlanFeatureRow {
+                            plan_id: plan.id,
+                            enabled: false,
+                            monthly_quota: None,
+                            updated_at: 0,
+                            revision: 0,
+                        })
+                })
+                .collect())
         }
         async fn admin_set_track_request_plan_feature(
             &self,
@@ -13929,19 +13937,27 @@ pub(crate) mod tests {
             ) {
                 return Ok(PlanFeatureOutcome::ActorNotAdmin);
             }
-            let mut rows = self.track_plan_features.borrow_mut();
-            let Some(row) = rows.iter_mut().find(|row| row.plan_id == plan_id) else {
+            if !self.plans.borrow().iter().any(|plan| plan.id == plan_id) {
                 return Ok(PlanFeatureOutcome::PlanMissing);
-            };
-            if row.revision != expected_revision {
+            }
+            let mut rows = self.track_plan_features.borrow_mut();
+            let stored = rows.iter().position(|row| row.plan_id == plan_id);
+            let revision = stored.map_or(0, |at| rows[at].revision);
+            if revision != expected_revision {
                 return Ok(PlanFeatureOutcome::Stale);
             }
-            let previous = (row.updated_at != 0 || row.enabled || row.monthly_quota.is_some())
-                .then_some((row.enabled, row.monthly_quota));
-            row.enabled = enabled;
-            row.monthly_quota = monthly_quota;
-            row.updated_at = now;
-            row.revision += 1;
+            let previous = stored.map(|at| (rows[at].enabled, rows[at].monthly_quota));
+            let written = crate::track_requests::PlanFeatureRow {
+                plan_id: plan_id.to_string(),
+                enabled,
+                monthly_quota,
+                updated_at: now,
+                revision: revision + 1,
+            };
+            match stored {
+                Some(at) => rows[at] = written,
+                None => rows.push(written),
+            }
             self.track_audit
                 .borrow_mut()
                 .push(crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION.to_string());
@@ -14143,7 +14159,10 @@ pub(crate) mod tests {
                     .get(actor_user_id)
                     .map(String::as_str),
             ) && !self.deleting_users.borrow().contains(actor_user_id);
-            Ok(admin.then(|| self.track_plan_features.borrow().clone()))
+            if !admin {
+                return Ok(None);
+            }
+            self.track_request_plan_features().await.map(Some)
         }
         async fn reserve_member_rate_limit(
             &self,
@@ -17404,7 +17423,11 @@ pub(crate) mod tests {
         assert_eq!(resumed["play_id"], play_id);
         assert_eq!(resumed["expires_at"], deadline);
         assert_eq!(
-            decode(play_at(deadline, &cookie, &continuation), 402)["code"],
+            decode(play_at(deadline, &cookie, &continuation), 409)["code"],
+            "conflict"
+        );
+        assert_eq!(
+            decode(play_at(deadline, &cookie, &play), 402)["code"],
             "plan_limit_exceeded"
         );
 
@@ -22972,6 +22995,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_late_renewal_never_replaces_the_song_that_just_started() {
+        use serde_json::{json, Value};
+        let user = "user-plays-1";
+        for h in [play_harness(), headless_play_harness()] {
+            let cookie = play_user(&h);
+            seed_entitled(&h, user, "plus", 100);
+            let play = |body| {
+                let response = play_call(&h, &cookie, body);
+                let reply: Value = serde_json::from_str(&response.body).unwrap();
+                (response.status, reply)
+            };
+            let lease = || h.store.playback_leases.borrow()[user].clone();
+            let (status, old) = play(json!({"track_id": "old", "session_id": "tab-a"}));
+            assert_eq!(status, 200, "{old}");
+            let renewal =
+                json!({"track_id": "old", "session_id": "tab-a", "play_id": old["play_id"]});
+            let (status, renewed) = play(renewal.clone());
+            assert_eq!((status, &renewed["play_id"]), (200, &old["play_id"]));
+
+            let mut racing = lease();
+            racing.track_id = "next".into();
+            racing.play_id = "next-play".into();
+            racing.epoch += 1;
+            *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(racing.clone());
+            let (status, refused) = play(renewal.clone());
+            assert_eq!((status, &refused["code"]), (409, &json!("conflict")));
+            assert_eq!(lease(), racing, "the next song started during the renewal");
+
+            let (status, next) = play(json!({"track_id": "later", "session_id": "tab-a"}));
+            assert_eq!(status, 200, "{next}");
+            let started = lease();
+            let (status, refused) = play(renewal);
+            assert_eq!((status, &refused["code"]), (409, &json!("conflict")));
+            assert_eq!(lease(), started, "the next song started before the renewal");
+            assert_eq!(next["play_id"], started.play_id.as_str());
+        }
+    }
+
+    #[test]
     fn play_issue_privacy_failure_does_not_restore_a_stale_holder() {
         use serde_json::json;
         let h = play_harness();
@@ -23010,7 +23072,7 @@ pub(crate) mod tests {
         track_id: &str,
         play_id: Option<String>,
     ) -> Result<IssuedPlay, Response> {
-        block_on(issue_play_for_user(
+        block_on(issue_play(
             &h.ctx(),
             user_id,
             Some(PlayIssueBody {
@@ -23020,6 +23082,7 @@ pub(crate) mod tests {
                 takeover: false,
                 challenge: None,
             }),
+            false,
         ))
     }
 
@@ -23054,7 +23117,7 @@ pub(crate) mod tests {
         )
         .map(|_| ())
         .expect_err("old compatibility play cannot renew after native takeover");
-        assert_eq!(refused.status, 429);
+        assert_eq!(refused.status, 409);
         let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
         assert_eq!(current.session_id, "native-tab");
         assert_eq!(current.epoch, first.lease_epoch + 1);
@@ -23275,7 +23338,10 @@ pub(crate) mod tests {
                 "expired"
             );
             assert_eq!(h.store.duration_lookups.get(), 1);
-            let next = call(deadline, "/v1/plays", &body);
+            let lapsed = call(deadline, "/v1/plays", &body);
+            assert_eq!(lapsed.status, 409);
+            let start = serde_json::json!({"track_id":"track-9", "session_id":"tab-a"});
+            let next = call(deadline, "/v1/plays", &start);
             let result: serde_json::Value = serde_json::from_str(&next.body).unwrap();
             if let Some(code) = denial {
                 assert_eq!(next.status, 402);
@@ -28195,10 +28261,10 @@ pub(crate) mod tests {
             .insert((friend_key, 1), lease("other-tab", "ordinary-1"));
         assert_eq!(play_call(&h, &friend, play.clone()).status, 429);
         let slot0 = json!({"track_id": CAT_REC_A, "session_id": "tab", "play_id": "ordinary-0"});
-        assert_eq!(play_call(&h, &friend, slot0).status, 429);
+        assert_eq!(play_call(&h, &friend, slot0).status, 409);
         let extra =
             json!({"track_id": CAT_REC_A, "session_id": "other-tab", "play_id": "ordinary-1"});
-        assert_eq!(play_call(&h, &friend, extra).status, 429);
+        assert_eq!(play_call(&h, &friend, extra).status, 409);
         let beat = h.call_full(
             "POST",
             "/v1/plays/heartbeat",

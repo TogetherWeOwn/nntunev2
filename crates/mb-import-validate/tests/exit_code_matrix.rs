@@ -1,3 +1,4 @@
+use mb_import_validate::Table;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,6 +67,44 @@ fn run_validate_argv(argv: Vec<String>) -> Output {
         .args(&argv)
         .output()
         .expect("run mb-validate binary")
+}
+
+/// A new `Table` variant stops this match compiling until it is listed here.
+fn next_table(table: &Table) -> Option<Table> {
+    Some(match table {
+        Table::Artist => Table::ReleaseGroup,
+        Table::ReleaseGroup => Table::Release,
+        Table::Release => Table::Recording,
+        Table::Recording => Table::Track,
+        Table::Track => Table::Url,
+        Table::Url => Table::ArtistUrl,
+        Table::ArtistUrl => Table::RecordingUrl,
+        Table::RecordingUrl => Table::RecordingMusicVideo,
+        Table::RecordingMusicVideo => Table::RecordingIsrc,
+        Table::RecordingIsrc => Table::RecordingArtist,
+        Table::RecordingArtist => Table::RecordingRedirect,
+        Table::RecordingRedirect => Table::ArtistRedirect,
+        Table::ArtistRedirect => return None,
+    })
+}
+
+#[test]
+fn usage_lists_every_table_the_parser_accepts() {
+    let output = run_raw(&[]);
+    assert_exit_2(&output, "no arguments");
+    let usage = String::from_utf8(output.stderr).unwrap();
+    let listed: Vec<&str> = usage
+        .split_once("--table ")
+        .and_then(|(_, rest)| rest.split_once(" --in "))
+        .map(|(tables, _)| tables.split('|').collect())
+        .unwrap();
+    let accepted: Vec<&str> = std::iter::successors(Some(Table::Artist), next_table)
+        .map(Table::as_str)
+        .collect();
+    assert_eq!(listed, accepted);
+    for name in listed {
+        assert_eq!(Table::parse(name).map(Table::as_str), Some(name));
+    }
 }
 
 #[test]

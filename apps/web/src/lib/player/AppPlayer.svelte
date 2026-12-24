@@ -94,7 +94,8 @@
 		if (!seeds) return void (autoplayed = undefined);
 		if (seeds.key === autoplayed) return;
 		autoplayed = seeds.key;
-		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key));
+		const asker = untrack(() => player.sessionOwner);
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key, asker));
 	});
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);

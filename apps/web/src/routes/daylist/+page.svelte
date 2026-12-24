@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { AUTH_LOCK, captureAuthFence, type AccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
 	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
@@ -21,7 +22,7 @@
 	type View =
 		| { kind: 'loading' }
 		| { kind: 'signed-out' }
-		| { kind: 'ready'; daylist: Daylist }
+		| { kind: 'ready'; daylist: Daylist; session?: AccountSession }
 		| { kind: 'error'; reference?: string };
 	const STALE_MS = 10 * 60_000;
 
@@ -39,38 +40,48 @@
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));
 	const playing = $derived(inList && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 
-	function load(quiet: boolean) {
+	async function load(quiet: boolean) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		if (!quiet) view = { kind: 'loading' };
-		readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), -new Date().getTimezoneOffset(), signal).then(
-			(loaded) => {
-				if (signal.aborted) return;
-				loadedAt = Date.now();
-				view = { kind: 'ready', daylist: loaded };
-			},
-			(cause) => {
-				if (signal.aborted) return;
-				const status = cause instanceof ApiError ? cause.status : 0;
-				if (status === 401) view = { kind: 'signed-out' };
-				else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
-			}
-		);
+		let session: AccountSession | undefined;
+		try {
+			// A sign-in in any tab holds this lock, so this waits for the account it leaves.
+			await navigator.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
+			session = await captureAuthFence();
+			if (signal.aborted) return;
+			void hidden.load();
+			const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, ...(session && { session: { owner: session } }) });
+			const loaded = await readDaylist(api, -new Date().getTimezoneOffset(), signal);
+			if (signal.aborted) return;
+			loadedAt = Date.now();
+			view = { kind: 'ready', daylist: loaded, session };
+		} catch (cause) {
+			if (signal.aborted) return;
+			if (session?.isCurrent() === false) return void attempt++;
+			const status = cause instanceof ApiError ? cause.status : 0;
+			if (status === 401) view = { kind: 'signed-out' };
+			else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+		}
 	}
 
 	$effect(() => {
 		void attempt;
-		load(false);
+		void load(false);
 		return () => abort?.abort();
 	});
 
-	onMount(() => {
-		void hidden.load();
-		return subscribeLocalAuthTransition(() => attempt++);
-	});
+	onMount(() => subscribeLocalAuthTransition(() => attempt++));
 
 	function refreshIfStale() {
-		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) load(true);
+		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) void load(true);
+	}
+
+	/** Another tab can change the account while this list stays open. A press then loads the new listener's list instead. */
+	function act(run: (session?: AccountSession) => unknown) {
+		if (view.kind !== 'ready') return;
+		if (view.session?.isCurrent() === false) attempt++;
+		else void run(view.session);
 	}
 
 	const claimSave = latest();
@@ -101,16 +112,16 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => (inList ? void player.media.playCurrent() : void playAll(player, tracks))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playAll(player, shuffled(tracks))}
+			onplay={() => act((session) => (inList ? player.media.playCurrent() : playAll(player, tracks, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => act((session) => playAll(player, shuffled(tracks), undefined, session))}
 			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => !playlistId && saveAsPlaylist(daylist)}
-			menu={[{ label: 'Add to queue', run: () => enqueueTracks(player, tracks) }]}
+			menu={[{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, tracks, undefined, session)) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
-		<TrackTable onradio={songRadio(player)} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id)}
-			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
-			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
+		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
+			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id, session))}
+			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
+			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />
 	{:else if daylist}
 		<h1 class="nt-visually-hidden">Daylist</h1>
