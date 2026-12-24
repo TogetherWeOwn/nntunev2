@@ -1,0 +1,104 @@
+target-version = "py311"
+
+[lint]
+select = [
+  "F",
+  "E9",
+  "E711",
+  "E712",
+  "E721",
+  "E722",
+  "B002",
+  "B003",
+  "B004",
+  "B005",
+  "B006",
+  "B009",
+  "B010",
+  "B011",
+  "B012",
+  "B013",
+  "B014",
+  "B015",
+  "B016",
+  "B017",
+  "B018",
+  "B019",
+  "B020",
+  "B021",
+  "B022",
+  "B024",
+  "B025",
+  "B026",
+  "B029",
+  "B030",
+  "B031",
+  "B032",
+  "B033",
+  "B034",
+  "B035",
+  "B039",
+  "PLE",
+  "PLW0120",
+  "PLW0127",
+  "PLW0128",
+  "PLW0129",
+  "PLW0131",
+  "PLW0133",
+  "PLW0177",
+  "PLW0211",
+  "PLW0245",
+  "PLW0602",
+  "PLW0604",
+  "PLW0642",
+  "PLW0711",
+  "PLW1501",
+  "PLW1508",
+  "PLW1509",
+  "PLW1510",
+  "PLW2101",
+  "PLW3301",
+  "S101",
+  "SIM101",
+  "SIM115",
+  "SIM201",
+  "SIM202",
+  "SIM220",
+  "SIM221",
+  "SIM222",
+  "SIM223",
+  "RUF006",
+  "RUF013",
+  "RUF016",
+  "RUF018",
+  "RUF019",
+  "RUF020",
+  "RUF026",
+  "RUF043",
+  "RUF059",
+  "T10",
+  "DTZ011",
+  "DTZ012",
+]
+
+[lint.per-file-ignores]
+"**/test_*.py" = ["S101", "PLW1510"]
+"**/test-*.py" = ["S101", "PLW1510"]
+"**/tests/**/*.py" = ["S101", "PLW1510"]
+"**/*_acceptance.py" = ["S101", "PLW1510"]
+"**/*_selftest.py" = ["S101", "PLW1510"]
+"**/*_smoke.py" = ["S101", "PLW1510"]
+# Files changed by open pull requests at adoption time.
+".github/scripts/apply_migration.py" = ["PLW1510"]
+".github/scripts/apply_migration_runtime_cases.py" = ["S101", "PLW1510"]
+".github/scripts/nntune_test_site_sweep.py" = ["F401"]
+".github/scripts/staging_apply.py" = ["B018", "PLW1510"]
+".github/scripts/test_apply_migration_postgres.py" = ["F401"]
+".github/scripts/test_deploy_test_site.py" = ["RUF059"]
+".github/scripts/test_staging_trial_role_preflight.py" = ["F401"]
+".github/scripts/test_worker_build_workflow.py" = ["F401"]
+"ci/production_worker_state.py" = ["SIM115"]
+"containers/genre-mirror/tests/test_offline_boundaries.py" = ["RUF043"]
+"containers/mb-import/release_barcode_load.py" = ["PLW1510"]
+"crates/nntune-piece/gen_vectors.py" = ["S101"]
+"scripts/build_player_engine.py" = ["PLW1510"]
