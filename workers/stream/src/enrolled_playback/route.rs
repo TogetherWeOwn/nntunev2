@@ -24,6 +24,7 @@ use crate::{
     range::{self, RangeOutcome},
 };
 
+pub mod reuse;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod worker;
 

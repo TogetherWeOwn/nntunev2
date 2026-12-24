@@ -9,12 +9,15 @@ DECLARE
     owner CONSTANT text := 'session-owner';
     active_id CONSTANT uuid := gen_random_uuid();
     expired_id CONSTANT uuid := gen_random_uuid();
+    late_id CONSTANT uuid := gen_random_uuid();
     request_fingerprint CONSTANT bytea := decode(repeat('cd', 32), 'hex');
     abort_time timestamptz;
+    late public.ingest_session_reservations;
 BEGIN
     SELECT * INTO STRICT f FROM digest_lookup_fixture WHERE n=1;
     PERFORM pg_temp.reserve_session(f.environment_id, f.library_id, owner, 'active', request_fingerprint, active_id);
     PERFORM pg_temp.reserve_session(f.environment_id, f.library_id, owner, 'expired', request_fingerprint, expired_id);
+    PERFORM pg_temp.reserve_session(f.environment_id, f.library_id, owner, 'late-abort', request_fingerprint, late_id);
 
     IF EXISTS (SELECT FROM pg_temp.terminate_session(f.environment_id, f.library_id, 'session-other', active_id, 'abort')) OR
        EXISTS (SELECT FROM pg_temp.terminate_session(gen_random_uuid(), f.library_id, owner, active_id, 'abort')) OR
@@ -66,11 +69,26 @@ BEGIN
        EXISTS (SELECT FROM pg_temp.terminate_session(f.environment_id, f.library_id, owner, expired_id, 'abort')) THEN
         RAISE EXCEPTION 'idle expiry did not win or a late abort rewrote it';
     END IF;
+
+    UPDATE public.ingest_session_reservations SET idle_deadline=clock_timestamp() WHERE id=late_id;
+    IF (SELECT pg_temp.terminate_session(f.environment_id, f.library_id, owner, late_id, 'abort'))
+        IS DISTINCT FROM 'expired' THEN
+        RAISE EXCEPTION 'a first abort after the idle deadline did not report expiry';
+    END IF;
+    SELECT * INTO STRICT late FROM public.ingest_session_reservations WHERE id=late_id;
+    IF late.terminal_reason IS DISTINCT FROM 'expired' OR
+       EXISTS (SELECT FROM pg_temp.terminate_session(f.environment_id, f.library_id, owner, late_id, 'abort')) OR
+       EXISTS (SELECT FROM pg_temp.terminate_session(f.environment_id, f.library_id, owner, late_id, 'expire')) THEN
+        RAISE EXCEPTION 'a late abort was not recorded as expired or a repeated request returned a verdict';
+    END IF;
+    IF (SELECT session FROM public.ingest_session_reservations AS session WHERE id=late_id) IS DISTINCT FROM late THEN
+        RAISE EXCEPTION 'a repeated terminal request changed the late abort verdict';
+    END IF;
     IF (SELECT count(*) FROM public.ingest_session_cleanup_intents AS intent
         JOIN public.ingest_session_reservations AS session ON session.id=intent.session_id
-        WHERE session.id IN (active_id, expired_id) AND intent.kind='terminal_reconcile'
-          AND intent.due_at=session.terminal_at) <> 2 THEN
-        RAISE EXCEPTION 'abort and expiry did not each preserve one immediate reconciliation intent';
+        WHERE session.id IN (active_id, expired_id, late_id) AND intent.kind='terminal_reconcile'
+          AND intent.due_at=session.terminal_at) <> 3 THEN
+        RAISE EXCEPTION 'abort, expiry and late abort did not each preserve one immediate reconciliation intent';
     END IF;
 END $$;
 \echo ingest session cleanup intent assertions passed

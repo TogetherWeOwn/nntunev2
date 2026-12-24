@@ -2,11 +2,12 @@
 	import { mount, unmount } from 'svelte';
 	import Self from './TrackCredits.svelte';
 	import type { CatalogueCredit, ReleaseInfo, TrackCredits as CreditsData } from './client.js';
+	import type { RecordingId } from './ids.js';
 
 	let showing = false;
 
 	/** Closes with `signal`, which ends when the account that opened it does. */
-	export function mountCredits(mbid: string, signal?: AbortSignal) {
+	export function mountCredits(mbid: RecordingId, signal?: AbortSignal) {
 		if (showing) return;
 		showing = true;
 		const onclose = () => {
@@ -102,7 +103,7 @@
 	import Icon from '../design/Icon.svelte';
 	import { readReleaseInfo, readTrack, readTrackCredits, type CatalogueTrack } from './client.js';
 
-	let { mbid, onclose, footer = false }: { mbid: string; onclose?: () => void; footer?: boolean } = $props();
+	let { mbid, onclose, footer = false }: { mbid: RecordingId; onclose?: () => void; footer?: boolean } = $props();
 	let dialog = $state<HTMLDialogElement>();
 	onMount(() => dialog?.showModal());
 	type View =
@@ -118,12 +119,13 @@
 		untrack(() => void load(id));
 	});
 
-	async function load(id: string) {
+	async function load(id: RecordingId) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		view = { kind: 'loading' };
 		try {
 			const owner = await account.capture();
+			if (signal.aborted) return;
 			if (!owner) return void (view = { kind: 'error' });
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			if (footer) {
