@@ -112,6 +112,16 @@ out, because a page can stay open for any time. Release it only when the web app
 the binding is out. To go back, first take back this requirement, then the web app. In the
 other order the web app from before cannot sign in browsers that have the cookie.
 
+A page can be older than the sign-in in its browser and still show the listener before. Such a
+page can ask who is signed in and name that one, so the binding does not stop it. The web app
+of now sends `x-nntune-page` with every request. The cookie `__Host-nntune-since-sign-in` is
+`1` once such a page has been open since the last sign-in, and `0` until then. With `1`, a
+write that has no `x-nntune-page` header answers `412` and changes nothing until the page is
+reloaded. It can still read, sign in and sign out. A browser whose sign-in is older than this
+rule has no cookie, so its open pages go on as they are, and other browsers of the same
+listener are never affected. Between the release of the API and that of the web app nothing is
+refused. To go back, take back the API first, as above.
+
 `POST /v1/me/library/import`, for saved albums and artists, works the same way, with
 `session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
 binding in the header; one of another session answers `412`. `GET /v1/me/library` and the

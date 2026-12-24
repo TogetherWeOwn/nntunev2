@@ -3,6 +3,8 @@ export const AUTH_LOCK = 'nntune.auth.cookie-transition.v1';
 export const SESSION_BINDING_HEADER = 'x-nntune-session-binding';
 /** Says that this page keeps what never reached the server when its sign-in ends. Pages from before do not, so the API holds some of them back until they are reloaded. */
 export const KEEPS_UNSENT = { [SESSION_BINDING_HEADER]: 'keeps-unsent' };
+/** Goes with every request. Once this browser has signed someone in on such a page, the API takes no write from a page without it: that one is older than the sign-in. */
+export const PAGE = { 'x-nntune-page': '1' };
 // SHA-256 base64url has two zero pad bits in its last sextet.
 export const validSessionBinding = (value: unknown): value is string =>
 	typeof value === 'string' && /^[\w-]{42}[AEIMQUYcgkosw048]$/.test(value);

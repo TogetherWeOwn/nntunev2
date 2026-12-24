@@ -426,8 +426,9 @@ pub(crate) fn cors_headers(
         headers.push((
             "access-control-allow-headers",
             format!(
-                "content-type, authorization, if-none-match, {}",
-                handlers::SESSION_BINDING_HEADER
+                "content-type, authorization, if-none-match, {}, {}",
+                handlers::SESSION_BINDING_HEADER,
+                handlers::PAGE_HEADER
             ),
         ));
         headers.push(("access-control-max-age", "86400".to_string()));
@@ -10944,6 +10945,10 @@ where
     if let Some(response) = handlers::dbsc::route(ctx, &request, headers).await {
         return response;
     }
+    let names_itself = headers.contains_key(handlers::PAGE_HEADER);
+    if let Some(refusal) = handlers::refuse_older_page(&request, names_itself) {
+        return refusal;
+    }
     let expected_session_binding = headers
         .get(handlers::SESSION_BINDING_HEADER)
         .map(String::as_str);
@@ -10958,6 +10963,7 @@ where
     }
     let mut response =
         handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await;
+    handlers::note_page(&request, names_itself, &mut response);
     if request.method == "GET"
         && response.status == 200
         && headers.get("if-none-match").is_some_and(|tags| {
@@ -11415,6 +11421,7 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "secure-session-response",
         "stripe-signature",
         handlers::SESSION_BINDING_HEADER,
+        handlers::PAGE_HEADER,
         "x-nntune-browser-playback",
         "x-nntune-smoke-scope",
     ]

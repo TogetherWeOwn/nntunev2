@@ -2589,6 +2589,67 @@ fn holds_old_page(req: &Request, named: Option<&str>) -> bool {
     named.is_none() && cookie_value(req, OLD_PAGE_COOKIE).is_some()
 }
 
+/// Every page of the web app sends this with every request. Pages from before it do not.
+pub(crate) const PAGE_HEADER: &str = "x-nntune-page";
+
+/// What this browser has shown since its last sign-in. `1` is a page that sends [`PAGE_HEADER`]. Then a page that does not send it is older than the sign-in,
+/// so it can be of the listener before. `0` is no such page yet, so the web app may still be the one from before.
+/// A browser whose sign-in is older than this cookie has none, and all its pages go on as they are.
+const SINCE_SIGN_IN_COOKIE: &str = "__Host-nntune-since-sign-in";
+
+const SIGN_IN_PATHS: [&str; 3] = [
+    "/v1/auth/passkey/register/finish",
+    "/v1/auth/passkey/login/finish",
+    "/v1/auth/magic/finish",
+];
+
+fn page_since_sign_in(req: &Request) -> bool {
+    cookie_value(req, SINCE_SIGN_IN_COOKIE).as_deref() == Some("1")
+}
+
+/// Refuses a write of a page that is older than the sign-in. Such a page can ask who is signed in and name that one, so the name proves nothing.
+/// It can still sign in and out. Imports have their own refusal, see [`require_import_binding`].
+pub(crate) fn refuse_older_page(req: &Request, names_itself: bool) -> Option<Response> {
+    let path = req.path.split('?').next().unwrap_or_default();
+    let allowed = matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        || path.starts_with("/v1/auth/")
+        || matches!(
+            path,
+            "/v1/session/refresh"
+                | session::LOGOUT_PATH
+                | "/v1/me/playlists/import"
+                | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
+        );
+    let older = !names_itself && page_since_sign_in(req);
+    (older && !allowed && req.authorization.is_none() && session_cookie_value(req).is_some()).then(
+        || {
+            json_response(
+                412,
+                serde_json::json!({"error": "this page is older than the sign-in, reload it"}),
+            )
+        },
+    )
+}
+
+/// Keeps [`SINCE_SIGN_IN_COOKIE`] true.
+pub(crate) fn note_page(req: &Request, names_itself: bool, response: &mut Response) {
+    let signs_in = response.set_cookie.is_some() && SIGN_IN_PATHS.contains(&req.path.as_str());
+    let shown = if signs_in {
+        names_itself || page_since_sign_in(req)
+    } else if names_itself && cookie_value(req, SINCE_SIGN_IN_COOKIE).as_deref() == Some("0") {
+        true
+    } else {
+        return;
+    };
+    response.extra_headers.push((
+        "set-cookie".into(),
+        format!(
+            "{SINCE_SIGN_IN_COOKIE}={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={OLD_PAGE_SECS}",
+            u8::from(shown)
+        ),
+    ));
+}
+
 pub(crate) const BOUND_TASTE_PATH: &str = "/v1/me/taste/session";
 
 fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Response {
@@ -10464,17 +10525,7 @@ where
         return invalid_request();
     }
     let held = holds_old_page(req, expected_session_binding);
-    if held
-        && matches!(
-            (req.method.as_str(), req.path.as_str()),
-            (
-                "POST",
-                "/v1/auth/passkey/register/finish"
-                    | "/v1/auth/passkey/login/finish"
-                    | "/v1/auth/magic/finish"
-            )
-        )
-    {
+    if held && req.method == "POST" && SIGN_IN_PATHS.contains(&req.path.as_str()) {
         return unavailable();
     }
     let mut bearer_user: Option<String> = None;
