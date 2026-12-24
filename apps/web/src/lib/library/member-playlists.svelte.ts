@@ -670,7 +670,8 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async add(id: string, items: readonly (RecordingId | NewSong)[]): Promise<boolean> {
+		/** `added` if the server said so. `found` if the playlist only turned out to have the songs, which another device can have added. */
+		async add(id: string, items: readonly (RecordingId | NewSong)[]): Promise<'added' | 'found' | false> {
 			const songs = songsOf(items);
 			if (!songs.length) {
 				pushToast('That song can’t go in a playlist.');
@@ -680,15 +681,19 @@ function createMemberPlaylists() {
 			const fresh = have ? songs.filter((song) => !have.includes(song.track_mbid)) : songs;
 			if (!fresh.length) {
 				pushToast(`Already in ${nameOf(id)}`);
-				return true;
+				return 'found';
 			}
-			return change('We couldn’t add that song.', () => {
+			let result: 'added' | 'found' = 'found';
+			const done = await change('We couldn’t add that song.', () => {
 				if (have) {
 					setTracks(id, [...have, ...fresh.map((song) => song.track_mbid)]);
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
-			}, (api) => api.addPlaylistTracks(id, fresh), id, () => {
-				pushToast(`Added to ${nameOf(id)}`);
+			}, async (api) => {
+				await api.addPlaylistTracks(id, fresh);
+				result = 'added';
+			}, id, () => {
+				pushToast(`${result === 'added' ? 'Added to' : 'Now in'} ${nameOf(id)}`);
 				void refresh();
 			}, {
 				check: {
@@ -697,6 +702,7 @@ function createMemberPlaylists() {
 						: 'We couldn’t confirm those songs were added. Check the playlist before you try again.'
 				}
 			});
+			return done && result;
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {

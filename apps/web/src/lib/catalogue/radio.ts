@@ -88,17 +88,23 @@ export async function enhancePlaylist(id: string, session: AccountSession | unde
 	if (enhancing.get(id)?.isCurrent()) return void pushToast('Still enhancing this playlist.');
 	enhancing.set(id, session);
 	try {
-		const have = new Set(before);
 		const found = await readRadio(trackSeeds(before), ENHANCE_ADDS * 3);
-		const songs = [...new Map(found.map((song) => [song.mbid, song])).values()].filter((song) => !have.has(song.mbid)).slice(0, ENHANCE_ADDS);
+		// The listener can have changed the playlist by now. A song they added is not one for Undo to take back.
+		const have = memberPlaylists.tracksOf(id);
+		if (!have) throw new Error('The playlist has to be read again');
+		const songs = [...new Map(found.map((song) => [song.mbid, song])).values()].filter((song) => !have.includes(song.mbid)).slice(0, ENHANCE_ADDS);
 		if (!songs.length) return void pushToast('We have no new songs to suggest for this playlist yet.');
 		const added = songs.map((song) => song.mbid);
-		if (!(await memberPlaylists.add(id, savedSongs(songs)))) return;
-		const fresh = [...added];
-		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
-		const mixed = await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
+		const result = await memberPlaylists.add(id, savedSongs(songs));
+		if (!result) return;
+		const now = memberPlaylists.tracksOf(id), fresh = added.filter((mbid) => now?.includes(mbid));
+		const order = now?.filter((mbid) => !added.includes(mbid)).flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
+		const mixed = order && await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
 		if (!session.isCurrent()) return;
-		pushToast(`${mixed ? 'Enhanced with' : 'Added'} ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
+		const count = `${added.length} ${added.length === 1 ? 'song' : 'songs'}`;
+		// Songs found after a lost answer can come from another device, so Undo must not delete them.
+		if (result === 'found') return void pushToast(`This playlist has the ${count} we suggested.`);
+		pushToast(`${mixed ? 'Enhanced with' : 'Added'} ${count}.`, {
 			action: { label: 'Undo', run: () => void (session.isCurrent() && Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid)))) }
 		});
 	} catch {
