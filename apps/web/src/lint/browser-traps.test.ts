@@ -94,6 +94,7 @@ test.each([
 	'function short() { const split = title.charCodeAt(MAX_TITLE - 1) >> 10 === 54; return split ? title.slice(0, MAX_TITLE - 1) : title.slice(0, MAX_TITLE); }',
 	'const short = title.charCodeAt(60 - 1) >> 10 === 54 ? title.slice(0, 59) : title.slice(0, 60);',
 	'const short = title.charCodeAt(98 - words.length - 1) >> 10 === 54 ? "" : title.slice(0, 98 - words.length);',
+	'const short = title.slice(0, 98 - words.length - (title.charCodeAt(97 - words.length) >> 10 === 54 ? 1 : 0));',
 	'function short() { let cut = 0; if (title.charCodeAt(59) >> 10 === 54) cut = 1; return title.slice(0, 60 - cut); }',
 	'const short = title.charCodeAt(60) >> 10 === 55 ? title.slice(0, 59) : title.slice(0, 60);',
 	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);'

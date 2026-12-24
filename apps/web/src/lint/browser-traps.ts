@@ -4,10 +4,17 @@ import { bare, calleeName, children, isFunction, path, read, type Node } from '.
 
 export type Trap = { line: number; does: string; code: string };
 /**
- * `caught`: an error thrown here is handled. `promise`: what happens to a promise made here. `late`: an error here rejects a promise of `fn`.
+ * Where a rejection goes. `caught`: a handler gets it. `kept`: the promise is awaited, stored, returned or passed on, so a `try` around it may get it.
+ * `dropped`: nobody gets it.
+ */
+type Fate = 'caught' | 'kept' | 'dropped';
+/** `promise`: the fate of a promise that this code gives. `items`: the fate of the promises in a list that it gives. `await` sees the first and gives the list back as it is. */
+type Given = { promise: Fate; items: Fate };
+/**
+ * `caught`: an error thrown here is handled. `returns`: what happens to what this function returns. `late`: an error here rejects a promise of `fn`.
  * `scope`: the function this is in, and `fn` its name.
  */
-type At = { caught: boolean; promise: 'caught' | 'kept' | 'dropped'; late: boolean; scope: Node; fn?: string };
+type At = Given & { caught: boolean; returns: Given; late: boolean; scope: Node; fn?: string };
 
 const STORAGE = /^((window|globalThis|self)\.)?(local|session)Storage$/;
 /** Names that hold what a member or an artist wrote. */
@@ -16,21 +23,41 @@ const KEEPS_TEXT = new Set(['trim', 'trimStart', 'trimEnd', 'replace', 'replaceA
 const CUTS = new Set(['slice', 'substring', 'substr']);
 /** An error in a callback of these rejects the promise that the call gives. */
 const REJECTS = new Set(['then', 'catch', 'finally']);
-/** An error in a callback of these reaches the code that passed it. Any other callback runs later. */
-const PASSES_ERRORS = new Set(['every', 'filter', 'find', 'findIndex', 'flatMap', 'forEach', 'map', 'reduce', 'some', 'sort', ...REJECTS]);
-const runsHere = (node: Node, parent?: Node): parent is Node => parent?.type === 'CallExpression' && (parent.callee === node || PASSES_ERRORS.has(calleeName(parent)));
-/** A `try` sees a rejection only when the code keeps the promise, to await it or hand it on. */
+/** These put what the callback returns in a list. */
+const LISTS = new Set(['map', 'flatMap']);
+/** These lose a promise that the callback returns. */
+const LOSES = new Set(['every', 'filter', 'find', 'findIndex', 'forEach', 'some', 'sort']);
+const FOLLOWED = new Set([...REJECTS, ...LISTS, ...LOSES, 'reduce']);
+/** Whether `parent` runs `node` in a way this check follows. Any other callback runs later, where no `try` or handler out here helps. */
+const runsHere = (node: Node, parent?: Node): parent is Node => parent?.type === 'CallExpression' && (parent.callee === node || FOLLOWED.has(calleeName(parent)));
+
+/** Whether an error in a function that runs here is handled. A `late` one rejects a promise, which reaches a `try` only by an `await` in it. A promise that is kept gets the benefit of the doubt. */
 const handles = (at: At, late: boolean) => (late ? at.promise === 'caught' || (at.promise === 'kept' && at.caught) : at.caught);
 
-/** Whether `child` is a promise's `x` in `x.catch(…)` or `x.then(…, onError)`. */
-const isCaught = (node: Node, child: Node) =>
-	node.type === 'CallExpression' && child === node.callee && (calleeName(node) === 'catch' || (calleeName(node) === 'then' && node.arguments.length > 1));
+/** `.catch()`, `.catch(undefined)` and `.then(done, null)` handle nothing. */
+const isHandler = (node?: Node) => !!node && node.type !== 'Literal' && node.operator !== 'void' && path(node) !== 'undefined';
 
-/** Whether dropping what `node` gives also drops what `child` gives. */
-function dropsWith(node: Node, child: Node): boolean {
-	if (node.type === 'CallExpression') return child === node.callee || PASSES_ERRORS.has(calleeName(node)) || /^Promise\.(all|any|race)$/.test(path(node.callee));
-	if (node.type === 'LogicalExpression') return child === node.right;
-	return node.type === 'ArrayExpression' || [node.expression, node.object, node.consequent, node.alternate, node.body].includes(child);
+/** What happens to what `child` gives, when `at` happens to what `node` gives. */
+function given(node: Node, child: Node, at: At): Given {
+	const same = { promise: at.promise, items: at.items }, dropped: Given = { promise: 'dropped', items: 'dropped' };
+	const other: Fate = at.promise === 'caught' ? 'caught' : 'kept', unknown = { promise: other, items: other };
+	if (node.type === 'ExpressionStatement' || node.operator === 'void') return dropped;
+	if (node.type === 'AwaitExpression') return { promise: 'kept', items: at.items };
+	if (node.type === 'ReturnStatement') return at.returns;
+	if (node.type === 'ArrayExpression') return { promise: at.items, items: at.items };
+	if (node.type === 'LogicalExpression') return child === node.right ? same : unknown;
+	if (node.type !== 'CallExpression') return [node.expression, node.object, node.consequent, node.alternate, isFunction(node) && node.body, node.type === 'SpreadElement' && node.argument].includes(child) ? same : unknown;
+
+	const name = calleeName(node), all = /^Promise\.(all|any|race|allSettled)$/.exec(path(node.callee))?.[1];
+	if (child === node.callee) {
+		if (bare(child).type !== 'MemberExpression') return same;
+		if (!REJECTS.has(name)) return unknown;
+		const promise = isHandler(node.arguments[name === 'catch' ? 0 : name === 'then' ? 1 : -1]) ? 'caught' : at.promise;
+		return { promise, items: name !== 'then' ? at.items : promise === 'caught' ? 'caught' : 'kept' };
+	}
+	if (all) return all === 'allSettled' ? { promise: 'caught', items: 'caught' } : { promise: at.promise, items: at.promise };
+	if (LISTS.has(name)) return { promise: at.items, items: at.items };
+	return LOSES.has(name) ? dropped : REJECTS.has(name) || name === 'reduce' ? same : unknown;
 }
 
 /** `title`, `item.title`, `title.trim()`, `title ?? ''` or a template that holds one. */
@@ -50,14 +77,26 @@ function isLimit(node: Node): boolean {
 	return typeof node.value === 'number' || /(^|\.)[A-Z][A-Z\d_]*$/.test(path(node));
 }
 
-/** Whether `scope` uses a character next to `cut`. A length is compared by its first part: `98` in `98 - words.length`. */
+/** A position as a number and the other parts: `98 - words.length` is 98 and `-words.length`. */
+function position(node: Node): { at: number; parts: { sign: number; node: Node }[] } {
+	node = bare(node);
+	if (typeof node.value === 'number') return { at: node.value, parts: [] };
+	if (node.type !== 'BinaryExpression' || !/^[+-]$/.test(node.operator)) return { at: 0, parts: [{ sign: 1, node }] };
+	const left = position(node.left), right = position(node.right), sign = node.operator === '-' ? -1 : 1;
+	return { at: left.at + sign * right.at, parts: [...left.parts, ...right.parts.map((part) => ({ ...part, sign: sign * part.sign }))] };
+}
+
+/** Whether `scope` uses a character next to `cut`. In `60 - split` the check may decide `split`, so the check need not name a part that is no length. */
 function checksCut(scope: Node, cut: Node, text: string): boolean {
 	const written = (node: Node) => text.slice(bare(node).start, bare(node).end);
-	const first = (node: Node): unknown => (bare(node).type === 'BinaryExpression' ? first(bare(node).left) : (bare(node).value ?? written(node)));
-	const limit = first(cut.arguments[1]), near = [limit, Number(limit) - 1, Number(limit) + 1], cutText = written(bare(cut.callee).object);
-	const checks = (node: Node): boolean =>
-		node.type === 'CallExpression' && bare(node.callee).type === 'MemberExpression' && /^(charCode|codePoint)At$/.test(calleeName(node)) &&
-		written(bare(node.callee).object) === cutText && !!node.arguments[0] && near.includes(first(node.arguments[0]));
+	const show = (parts: { sign: number; node: Node }[]) => parts.map((part) => `${part.sign} ${written(part.node)}`).sort().join();
+	const isLength = (node: Node) => isLimit(node) || (/\.length\b/.test(written(node)) && !/(charCode|codePoint)At\(/.test(written(node)));
+	const end = position(cut.arguments[1]), ends = [show(end.parts), show(end.parts.filter((part) => isLength(part.node)))];
+	const checks = (node: Node): boolean => {
+		if (node.type !== 'CallExpression' || !/^(charCode|codePoint)At$/.test(calleeName(node)) || bare(node.callee).type !== 'MemberExpression' || !node.arguments[0]) return false;
+		const read = position(node.arguments[0]);
+		return written(bare(node.callee).object) === written(bare(cut.callee).object) && Math.abs(read.at - end.at) <= 1 && ends.includes(show(read.parts));
+	};
 	const search = (node: Node): boolean => checks(node) || (!(node.type === 'ExpressionStatement' && checks(node.expression)) && children(node).some(search));
 	return search(scope);
 }
@@ -86,18 +125,18 @@ export function browserTraps(source: string, filename: string): Trap[] {
 			const now = runsHere(node, parent);
 			const late = node.async || (now && REJECTS.has(calleeName(parent)));
 			const fn = node.id?.name ?? (parent?.type === 'VariableDeclarator' ? parent.id.name : undefined);
-			at = { caught: now && handles(at, late), promise: now ? at.promise : 'kept', late: late || (now && at.late), scope: node, fn: now ? at.fn : fn };
+			const returns: Given = now ? { promise: at.promise, items: at.items } : { promise: 'kept', items: 'kept' };
+			at = { ...returns, returns, caught: now && handles(at, late), late: late || (now && at.late), scope: node, fn: now ? at.fn : fn };
 		}
 		for (const child of children(node)) {
 			// `deps.sessionStorage()`, `{ sessionStorage: … }` and a declaration only name it.
 			if (!node.computed && (child === node.property || (child === node.key && !node.shorthand))) continue;
 			if (child === node.id && !/^Export/.test(parent?.type ?? '')) continue;
 			const caught = at.caught || (node.type === 'TryStatement' && child === node.block && !!node.handler);
-			const promise = node.type === 'ExpressionStatement' || node.operator === 'void' ? 'dropped' : isCaught(node, child) ? 'caught' : at.promise === 'dropped' && !dropsWith(node, child) ? 'kept' : at.promise;
-			visit(child, { ...at, caught, promise }, node);
+			visit(child, { ...at, ...given(node, child, at), caught }, node);
 		}
 	};
-	visit(ast, { caught: false, promise: 'kept', late: false, scope: ast });
+	visit(ast, { promise: 'kept', items: 'kept', returns: { promise: 'kept', items: 'kept' }, caught: false, late: false, scope: ast });
 	// A helper is fine when everything that calls it handles the error.
 	return found.filter(({ fn, late }) => !fn || !uses.get(fn)?.every((handled) => handled(late))).map(({ line, does, code }) => ({ line, does, code }));
 }
