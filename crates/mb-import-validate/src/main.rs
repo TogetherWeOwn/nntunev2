@@ -154,7 +154,7 @@ fn run_validate(args: &[String]) {
         err_write(&poison_path, e);
         std::process::exit(2);
     });
-    let _ = writeln!(io::stdout(), "valid={valid_n} poison={poison_n}");
+    write_stdout_summary(&format!("valid={valid_n} poison={poison_n}"));
 }
 
 fn main() {
@@ -178,4 +178,12 @@ fn err_bad_int(name: &str, raw: &str) {
     err_msg(&format!(
         "mb-validate: {name} must be a non-negative integer, got {raw:?}"
     ));
+}
+
+fn write_stdout_summary(line: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(e) = writeln!(out, "{line}").and_then(|()| out.flush()) {
+        err_msg(&format!("mb-validate: cannot write summary: {e}"));
+        std::process::exit(2);
+    }
 }

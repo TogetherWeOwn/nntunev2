@@ -13,17 +13,17 @@ fn main() {
         std::process::exit(1);
     };
 
-    let result =
-        workspace_lints_check::check_repo(repo_root, workspace_lints_check::DEFERRED_FOR_OPEN_PRS);
+    let in_ci = workspace_lints_check::is_ci_env();
+    let result = workspace_lints_check::check_repo(
+        repo_root,
+        workspace_lints_check::DEFERRED_FOR_OPEN_PRS,
+        in_ci,
+    );
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "cargo:rerun-if-env-changed=CI");
     let _ = writeln!(stdout, "cargo:rerun-if-changed=build.rs");
     let _ = writeln!(stdout, "cargo:rerun-if-changed=workspace_lints_check.rs");
     let _ = writeln!(stdout, "cargo:rerun-if-changed=toml_parser.rs");
-    let in_ci = std::env::var("CI").is_ok_and(|v| {
-        let trimmed = v.trim();
-        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
-    });
     if in_ci {
         // Force a full repo scan in CI even on runners that reuse a warm target directory.
         let sentinel = repo_root.join(".ci-workspace-lints-always-rescan");

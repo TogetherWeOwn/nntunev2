@@ -99,17 +99,15 @@ fn main() {
             let plaintext: Vec<u8> = (0..bytes).map(|i| (i % 251) as u8).collect();
             match drill::run_synthetic_drill(&plaintext, tool) {
                 Ok((ev, bundle_dir, _)) => {
-                    match serde_json::to_string_pretty(&ev) {
-                        Ok(json) => {
-                            let _ = writeln!(std::io::stdout().lock(), "{json}");
-                        }
-                        Err(e) => {
-                            let _ = writeln!(std::io::stderr().lock(), "error: {e}");
-                            std::process::exit(1);
-                        }
-                    }
+                    let write_result = serde_json::to_string_pretty(&ev)
+                        .map_err(std::io::Error::other)
+                        .and_then(|json| write_stdout_line(&json));
                     if let Some(base) = bundle_dir.parent() {
                         let _ = std::fs::remove_dir_all(base);
+                    }
+                    if let Err(e) = write_result {
+                        let _ = writeln!(std::io::stderr().lock(), "error: {e}");
+                        std::process::exit(1);
                     }
                     if !ev.hash_match {
                         std::process::exit(2);
@@ -144,14 +142,12 @@ fn main() {
             let rep = verify::verify_reader(BufReader::new(file), &keyring, "backup-drill");
             drop(keyring);
             let rep = rep.unwrap_or_else(|_| rows_read_failure());
-            match serde_json::to_string_pretty(&rep) {
-                Ok(json) => {
-                    let _ = writeln!(std::io::stdout().lock(), "{json}");
-                }
-                Err(e) => {
-                    let _ = writeln!(std::io::stderr().lock(), "error: {e}");
-                    std::process::exit(1);
-                }
+            let write_result = serde_json::to_string_pretty(&rep)
+                .map_err(std::io::Error::other)
+                .and_then(|json| write_stdout_line(&json));
+            if let Err(e) = write_result {
+                let _ = writeln!(std::io::stderr().lock(), "error: {e}");
+                std::process::exit(1);
             }
             if rep.failed > 0 || rep.rows == 0 {
                 std::process::exit(2);
@@ -159,6 +155,12 @@ fn main() {
         }
         _ => usage(),
     }
+}
+
+fn write_stdout_line(line: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()
 }
 
 fn rows_read_failure() -> ! {

@@ -26,17 +26,26 @@ pub struct ScanResult {
     pub errors: Vec<String>,
 }
 
-fn is_skipped(rel: &str, name: &str) -> bool {
+pub fn is_ci_env() -> bool {
+    std::env::var("CI").is_ok_and(|v| {
+        let trimmed = v.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
+}
+
+fn is_skipped(rel: &str, name: &str, in_ci: bool) -> bool {
     SKIP_DIRS.contains(&name)
         || rel == ".github/fixtures"
         || rel.starts_with(".github/fixtures/")
         || rel == "apps/web/build"
         || rel.starts_with("apps/web/build/")
+        || (!in_ci && (rel == ".claude/worktrees" || rel.starts_with(".claude/worktrees/")))
 }
 
 fn walk_manifests(
     repo_root: &Path,
     dir: &Path,
+    in_ci: bool,
     watched: &mut Vec<PathBuf>,
     manifests: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), String> {
@@ -57,8 +66,8 @@ fn walk_manifests(
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
         if path.is_dir() {
-            if !is_skipped(&rel, &name) {
-                walk_manifests(repo_root, &path, watched, manifests)?;
+            if !is_skipped(&rel, &name, in_ci) {
+                walk_manifests(repo_root, &path, in_ci, watched, manifests)?;
             }
         } else if name == "Cargo.toml" && rel != "Cargo.toml" {
             let pkg_dir = rel_path
@@ -349,7 +358,7 @@ fn check_manifest(
     compare_lint_tables(pkg_dir, &canonical, expected_lints, &source)
 }
 
-pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
+pub fn check_repo(repo_root: &Path, deferred: &[&str], in_ci: bool) -> ScanResult {
     let mut result = ScanResult::default();
     let root_manifest = repo_root.join("Cargo.toml");
     result.watched_paths.push(root_manifest.clone());
@@ -415,6 +424,7 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
     if let Err(err) = walk_manifests(
         repo_root,
         repo_root,
+        in_ci,
         &mut result.watched_paths,
         &mut manifests,
     ) {
