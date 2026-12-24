@@ -141,10 +141,11 @@ keeps its own.
 
 The API reads the plan under the account lock at every new start, so an edit
 of `plans.max_concurrent_streams` counts from the next one and needs no
-deploy. After a lowered limit the songs that play go on to their end, but a
-device over the limit gets no next one. A start that a member asks for leaves
-no more leases than the plan allows. A member without a paid plan has one
-stream.
+deploy. After a lowered limit the songs that play go on to their end. The next
+song on any of those devices starts only while fewer others play than the
+limit allows. One that follows by itself is refused, so that device stops. One
+that a member picks waits for its turn, and the device plays its song until
+then. A member without a paid plan has one stream.
 
 Each play is metered on its own `play_id`, as with one lease. Two
 concurrent plays count their delivered seconds separately toward the same
@@ -196,7 +197,8 @@ never match.
   same `session_id` replaces that play at once, and its old grant stops
   resolving. A new `session_id` takes a free stream, or gets `429` with
   `Retry-After` while every stream is live.
-- `service_accounts.max_concurrent_streams` alone limits these sessions. A
+- `service_accounts.max_concurrent_streams` alone limits these sessions. After
+  it was lowered, a session's next track is refused while the others fill it. A
   handoff between a member's devices, or between browsers signed in to the
   service account itself, never ends one, and such a browser takes one of the
   same streams or is refused.
