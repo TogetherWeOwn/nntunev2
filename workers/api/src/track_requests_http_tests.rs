@@ -538,6 +538,52 @@ fn admin_writes_refuse_a_stale_revision() {
     assert_eq!(h.store.track_audit.borrow().len(), audits);
 }
 
+#[test]
+fn a_plan_without_a_feature_row_lists_as_disabled_and_accepts_its_first_write() {
+    let h = enabled();
+    seed_plans(&h);
+    h.store
+        .track_plan_features
+        .borrow_mut()
+        .retain(|row| ["plus", "pro"].contains(&row.plan_id.as_str()));
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let listed = || body(&send(&h, "GET", "/v1/admin/plan-features", None, &admin))["plans"].clone();
+    let plan = |id: &str, enabled: bool, quota: Option<i32>, updated_at: u64, revision: u64| {
+        json!({"plan_id": id, "features": {"track_requests": {
+            "enabled": enabled, "monthly_quota": quota, "updated_at": updated_at, "revision": revision,
+        }}})
+    };
+    let write = |id: &str, enabled: bool, quota: Option<i32>, revision: u64| {
+        put(&h, &format!("/v1/admin/plan-features/{id}/track_requests"),
+            Some(json!({"enabled": enabled, "monthly_quota": quota, "expected_revision": revision})),
+            &admin,
+        )
+    };
+    let free = plan("free", false, None, 0, 0);
+    let plus = plan("plus", true, Some(1), 0, 0);
+    let pro = plan("pro", true, Some(2), 0, 0);
+    let before = json!([free, plus, pro, plan("max", false, None, 0, 0)]);
+    assert_eq!(listed(), before);
+
+    let stale = write("max", true, Some(9), 1);
+    assert_eq!((stale.status, body(&stale)["code"].clone()), (409, json!("conflict")));
+    assert_eq!(write("gold", true, Some(9), 0).status, 404);
+    assert_eq!(listed(), before);
+    assert!(h.store.track_audit.borrow().is_empty());
+
+    let first = write("max", false, None, 0);
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(set_previous(&first), json!(null));
+    assert_eq!(listed(), json!([free, plus, pro, plan("max", false, None, NOW, 1)]));
+
+    assert_eq!(write("max", true, Some(9), 0).status, 409);
+    let second = write("max", true, Some(9), 1);
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert_eq!(set_previous(&second), json!({"enabled": false, "monthly_quota": null}));
+    assert_eq!(listed(), json!([free, plus, pro, plan("max", true, Some(9), NOW, 2)]));
+    assert_eq!(h.store.track_audit.borrow().len(), 2);
+}
+
 fn set_previous(resp: &Response) -> serde_json::Value {
     body(resp)["previous"].clone()
 }
