@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-// Browser proof of a PR preview as a signed-in member. CI (deploy-test-site.yml) runs `derive-key` then `prove`;
-// locally, with the seed in the environment, pass --pr --sha --subdomain --out [--path /p]... for screenshots.
-// The key reaches the preview origins by route, never extraHTTPHeaders. Output is redacted; `prove` creates --out
-// only from verified files, so a refusal leaves nothing to upload.
+// Browser proof of a PR preview as a signed-in member. CI runs `derive-key` then `prove`. Locally, with the seed in the
+// environment, pass --pr --sha --subdomain, then --out [--path /p]... for screenshots, or `open` with --as listener|owner
+// [--browser webkit] for a window to use by hand. The key reaches the preview origins by route, never extraHTTPHeaders.
+// Output is redacted; `prove` creates --out only from verified files, so a refusal leaves nothing to upload.
 
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,6 +18,8 @@ export const DEFAULT_PATHS = [
   '/artist/e0bd49e1-760f-58d3-920b-73e458d6fc58',
   '/artist/e565a316-6b55-5ae2-be3e-c92638159115',
 ];
+// The one album that plays, for the preview's listener only.
+export const TEST_TONES_PATH = '/album/0bbeff2d-9260-5630-a62f-a0621ca47991';
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NAME = /^[a-z0-9][a-z0-9-]{0,59}$/;
 
@@ -77,6 +79,20 @@ export async function mint(origin, key, fetchImpl = fetch) {
   const { session } = await response.json();
   if (typeof session !== 'string' || !session) throw new Error('mint returned no session');
   return session;
+}
+
+// The synthetic accounts of site_playback.py. The preview mails nothing: it hands out the code of an example.test address.
+export async function signIn(page, origin, account) {
+  await page.goto(`${origin}/login`);
+  const status = await page.evaluate(async (email) => {
+    const post = (path, body) => fetch(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    await post('/v1/auth/magic/start', { email });
+    const { magic_token: token } = await (await post('/api/test-codes', { email })).json();
+    return (await post('/v1/auth/magic/finish', { token })).status;
+  }, `preview-${account}@example.test`);
+  if (status !== 200) throw new Error(`sign-in as the preview ${account} failed (HTTP ${status})`);
 }
 
 // What may be uploaded: PNG screenshots and results.txt, nothing else, and no secret anywhere in them.
@@ -140,6 +156,14 @@ export async function runProof({ origin, origins, key, session, specPath, out, s
       await context.addCookies([{ name: SESSION_COOKIE, value: session, url: origin, secure: true }]);
       const page = await context.newPage();
       page.setDefaultTimeout(30_000);
+      // A browser of its own, signed out: a second device, or another account.
+      const device = async () => {
+        const own = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...contextOptions });
+        await scopeKey(own, { key, origins });
+        const other = await own.newPage();
+        other.setDefaultTimeout(30_000);
+        return other;
+      };
       const shot = async (name) => {
         if (!NAME.test(name)) throw new Error('invalid screenshot name');
         await page.screenshot({ path: path.join(staging, `${name}.png`), fullPage: true });
@@ -148,7 +172,7 @@ export async function runProof({ origin, origins, key, session, specPath, out, s
       try {
         const { default: walk } = await import(pathToFileURL(specPath).href);
         await Promise.race([
-          walk({ page, origin, shot, check }),
+          walk({ page, origin, shot, check, device }),
           new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('walk timed out')), timeoutMs); }),
         ]);
       } catch (error) {
@@ -176,6 +200,24 @@ export async function runProof({ origin, origins, key, session, specPath, out, s
     return results.filter((line) => line.startsWith('FAIL')).length;
   } finally {
     rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+// Local mode: a window on the preview, signed in, until the person closes it. Run it twice for two devices.
+export async function openWindow({ origin, origins, key, account, engine = 'chromium', say, headless = false, contextOptions = {} }) {
+  if (!['owner', 'listener'].includes(account)) throw new Error('--as is owner or listener');
+  if (!['chromium', 'webkit'].includes(engine)) throw new Error('--browser is chromium or webkit');
+  const browser = await (await import('@playwright/test'))[engine].launch({ headless });
+  try {
+    const context = await browser.newContext({ viewport: null, ...contextOptions });
+    await scopeKey(context, { key, origins });
+    const page = await context.newPage();
+    await signIn(page, origin, account);
+    await page.goto(origin + (account === 'owner' ? '/admin/invite-policy' : TEST_TONES_PATH));
+    say(`signed in as the preview ${account}; close the window to end`);
+    if (!headless) await page.waitForEvent('close', { timeout: 0 });
+  } finally {
+    await browser.close();
   }
 }
 
@@ -226,7 +268,9 @@ async function main() {
       return;
     }
     const proving = mode === 'prove';
-    const args = options(proving ? rest : process.argv.slice(2), proving ? ['pr', 'subdomain', 'out'] : ['pr', 'sha', 'subdomain', 'out', 'path']);
+    const opening = mode === 'open';
+    const args = options(proving || opening ? rest : process.argv.slice(2), proving ? ['pr', 'subdomain', 'out']
+      : opening ? ['pr', 'sha', 'subdomain', 'as', 'browser'] : ['pr', 'sha', 'subdomain', 'out', 'path']);
     const origin = previewOrigin(args.pr, args.subdomain);
     const origins = keyedOrigins(args.pr, args.subdomain);
     if (!proving && !args.sha) throw new Error('--sha is required');
@@ -234,6 +278,7 @@ async function main() {
     if (!/^[0-9a-f]{43}$/.test(key)) throw new Error('PREVIEW_SITE_KEY is missing or malformed');
     envKey = '';
     say = redactor(seed, key);
+    if (opening) return void await openWindow({ origin, origins, key, account: args.as, engine: args.browser, say: (line) => console.log(say(line)) });
     const session = await mint(origin, key);
     say = redactor(seed, key, session);
     if (proving) process.stdout.write(`::add-mask::${session}\n`);
