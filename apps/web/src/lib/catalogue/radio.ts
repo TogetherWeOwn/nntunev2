@@ -1,4 +1,4 @@
-import type { AccountSession } from '../auth-fence.js';
+import type { AccountSession, Listener } from '../auth-fence.js';
 import type { Suggestion } from '../player/queue.js';
 import { memberPlaylists } from '../library/member-playlists.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
@@ -26,8 +26,8 @@ export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGT
 }
 
 /** `asker` loaded the page's songs. `presser` pressed the button, before this file had loaded. */
-export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string, asker?: AccountSession, presser = asker ?? pressedBy()): Promise<void> {
-	const gone = () => presser?.isCurrent() === false;
+export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string, asker?: AccountSession, presser: Listener = asker ?? pressedBy()): Promise<void> {
+	const gone = () => !presser.isCurrent();
 	if (gone()) return;
 	if (!seeds.length) return void pushToast('There is nothing to start a radio from.');
 	player.announceQueue(`Starting ${name} radio.`, true);
@@ -48,8 +48,8 @@ export function weave(songs: readonly CatalogueTrack[], suggestions: readonly Ca
 	return shuffled(songs).flatMap((song, index) => (index % SMART_SHUFFLE_EVERY === SMART_SHUFFLE_EVERY - 1 && fresh.length ? [song, fresh.shift()!] : [song]));
 }
 
-export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[], asker?: AccountSession, presser = asker ?? pressedBy()): Promise<void> {
-	const gone = () => presser?.isCurrent() === false;
+export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[], asker?: AccountSession, presser: Listener = asker ?? pressedBy()): Promise<void> {
+	const gone = () => !presser.isCurrent();
 	if (gone()) return;
 	const playable = songs.filter((song) => song.available);
 	if (!playable.length) return;
