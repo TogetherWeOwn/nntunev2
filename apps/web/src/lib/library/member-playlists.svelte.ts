@@ -258,9 +258,8 @@ function createMemberPlaylists() {
 	}
 
 	/**
-	 * Which playlist a slot has, when the answer to a save and something else learned while it was under way disagree. The server can have taken up two saves
-	 * in either order, with a deletion in between, so neither the order of asking nor that of the answers tells. Only a playlist that the server says it has
-	 * is an answer: that one is gone does not mean that the other is there.
+	 * Which playlist a slot has when two answers about it disagree. The server can take saves in either order, with a deletion in between, so the order tells nothing.
+	 * Only a playlist that the server says it has is an answer: that one is gone does not mean that the other is there.
 	 */
 	async function settleSlot(row: PlaylistSummary, slot: string, at: number): Promise<PlaylistSummary | undefined> {
 		/** `undefined`: no answer. */
