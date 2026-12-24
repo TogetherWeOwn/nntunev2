@@ -30,7 +30,7 @@ if [ -z "${T3CODE_PROJECT_ROOT:-}" ]; then
 fi
 
 cd "$worktree"
-git config core.hooksPath .githooks
+git config --get core.hooksPath >/dev/null || git config core.hooksPath .githooks
 { cargo fetch --locked && pnpm --dir apps/web install --frozen-lockfile; } 2>&1 | tee "$log"
 
 # shellcheck disable=SC2043
