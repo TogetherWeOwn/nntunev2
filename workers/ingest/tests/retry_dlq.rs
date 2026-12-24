@@ -8,11 +8,11 @@ use nntune_ingest::retry::{
 };
 
 fn poison_msg() -> QueueMsg {
-    build_upload_dispatch("poison_user", SMALL_NZB).unwrap()
+    build_upload_dispatch("poison_user", SMALL_NZB).expect("test fixture")
 }
 
 fn valid_msg(user: &str) -> QueueMsg {
-    build_upload_dispatch(user, SMALL_NZB).unwrap()
+    build_upload_dispatch(user, SMALL_NZB).expect("test fixture")
 }
 
 fn always_fails(_: &QueueMsg) -> Result<(), JobError> {

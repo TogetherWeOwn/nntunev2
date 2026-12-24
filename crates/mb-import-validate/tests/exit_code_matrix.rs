@@ -1,6 +1,7 @@
 use mb_import_validate::Table;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const VALID_ARTIST: &str =
@@ -241,7 +242,10 @@ fn validate_refuses_line_numbers_beyond_bigint_before_touching_outputs() {
 fn validate_row_or_flush_write_failure_exits_2() {
     let dev_full = std::path::Path::new("/dev/full");
     if !dev_full.exists() {
-        eprintln!("SKIP: /dev/full missing on this platform");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "SKIP: /dev/full missing on this platform"
+        );
         return;
     }
     let dir = scratch_dir("devfull");
@@ -296,4 +300,85 @@ fn validate_row_or_flush_write_failure_exits_2() {
     );
     assert_exit_2(&run_validate_argv(argv), "poison row write to /dev/full");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_summary_stdout_write_failure_exits_2() {
+    let dev_full = std::path::Path::new("/dev/full");
+    if !dev_full.exists() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "SKIP: /dev/full missing on this platform"
+        );
+        return;
+    }
+    let dir = scratch_dir("summary-devfull");
+    let input_path = dir.join("in.tsv");
+    let valid_path = dir.join("valid.tsv");
+    let poison_path = dir.join("poison.tsv");
+    std::fs::write(&input_path, format!("{VALID_ARTIST}\n")).expect("write input");
+
+    let argv = validate_args("artist", &input_path, &valid_path, &poison_path, "0");
+    let ok = run_validate_argv(argv.clone());
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(ok.stdout, b"valid=1 poison=0\n");
+
+    let full_out = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dev_full)
+        .expect("open /dev/full");
+    let failed = Command::new(bin())
+        .args(&argv)
+        .stdout(Stdio::from(full_out))
+        .output()
+        .expect("run mb-validate with stdout /dev/full");
+    assert_exit_2(&failed, "summary stdout to /dev/full");
+    assert!(!failed.stderr.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_broken_pipe_exits_0_and_dev_full_exits_2() {
+    let mut child = Command::new(bin())
+        .args([
+            "--plan",
+            "--completed",
+            "0",
+            "--total",
+            "100000",
+            "--size",
+            "1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mb-validate --plan");
+    let mut stdout = child.stdout.take().expect("take stdout");
+    let mut first = [0u8; 4];
+    let n = stdout.read(&mut first).expect("read first chunk");
+    assert!(n > 0);
+    drop(stdout);
+    let output = child.wait_with_output().expect("wait plan child");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "plan BrokenPipe must exit 0, stderr={:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let dev_full = std::path::Path::new("/dev/full");
+    if !dev_full.exists() {
+        return;
+    }
+    let full_out = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dev_full)
+        .expect("open /dev/full");
+    let failed = Command::new(bin())
+        .args(["--plan", "--completed", "0", "--total", "10", "--size", "5"])
+        .stdout(Stdio::from(full_out))
+        .output()
+        .expect("run mb-validate --plan to /dev/full");
+    assert_exit_2(&failed, "plan stdout to /dev/full");
 }
