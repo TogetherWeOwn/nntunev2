@@ -142,7 +142,7 @@ def expect_list(
 ) -> list[JsonValue]:
     if not isinstance(value, list):
         raise error(f"{label} must be a JSON array")
-    return list(value)
+    return [_wrap_json_value(item) for item in value]
 
 
 def has_field(obj: JsonObject, key: str) -> bool:

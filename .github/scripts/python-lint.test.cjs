@@ -73,10 +73,22 @@ const SYNTHETIC_GH_PYRIGHT = JSON.stringify(
   2,
 );
 
+function fixtureGitEnv(overrides = null) {
+  const env = { ...process.env };
+  delete env.GIT_INDEX_FILE;
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_COMMON_DIR;
+  if (overrides) {
+    Object.assign(env, overrides);
+  }
+  return env;
+}
+
 function runLint(cwd, args = [], env = null) {
   return spawnSync("bash", ["scripts/lint-python.sh", ...args], {
     cwd,
-    env: env || process.env,
+    env: env || fixtureGitEnv(),
     encoding: "utf8",
   });
 }
@@ -84,7 +96,7 @@ function runLint(cwd, args = [], env = null) {
 function git(cwd, args, env = null) {
   return execFileSync("git", args, {
     cwd,
-    env: env || process.env,
+    env: env || fixtureGitEnv(),
     encoding: "utf8",
   }).trim();
 }
@@ -92,20 +104,21 @@ function git(cwd, args, env = null) {
 function gitCommit(cwd, message, env = null, extraArgs = []) {
   return spawnSync("git", ["commit", "-m", message, ...extraArgs], {
     cwd,
-    env: env || process.env,
+    env: env || fixtureGitEnv(),
     encoding: "utf8",
   });
 }
 
-function spawnCollect(command, args, { cwd, env, detached = false }) {
+function spawnCollect(command, args, { cwd, env = null, detached = true }) {
   const child = spawn(command, args, {
     cwd,
-    env,
+    env: env || fixtureGitEnv(),
     detached,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
   let stderr = "";
+  let closed = false;
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
@@ -115,12 +128,61 @@ function spawnCollect(command, args, { cwd, env, detached = false }) {
     stderr += chunk;
   });
   const done = new Promise((resolveDone, rejectDone) => {
-    child.on("error", rejectDone);
+    child.on("error", (err) => {
+      closed = true;
+      rejectDone(err);
+    });
     child.on("close", (code, signal) => {
+      closed = true;
       resolveDone({ status: code, signal, stdout, stderr });
     });
   });
-  return { child, done };
+  return { child, done, detached, isClosed: () => closed };
+}
+
+async function terminateChildren(procs, releaseFiles = []) {
+  for (const file of releaseFiles) {
+    try {
+      writeFileSync(file, "go\n", "utf8");
+    } catch {}
+  }
+  for (const proc of procs) {
+    if (!proc || proc.isClosed()) continue;
+    try {
+      if (proc.detached && proc.child.pid) {
+        process.kill(-proc.child.pid, "SIGTERM");
+      } else {
+        proc.child.kill("SIGTERM");
+      }
+    } catch {}
+  }
+  const deadline = Date.now() + 3000;
+  await Promise.all(
+    procs.filter(Boolean).map((proc) =>
+      Promise.race([
+        proc.done.catch(() => null),
+        new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now()))),
+      ]),
+    ),
+  );
+  for (const proc of procs) {
+    if (!proc || proc.isClosed()) continue;
+    try {
+      if (proc.detached && proc.child.pid) {
+        process.kill(-proc.child.pid, "SIGKILL");
+      } else {
+        proc.child.kill("SIGKILL");
+      }
+    } catch {}
+  }
+  await Promise.all(
+    procs.filter(Boolean).map((proc) =>
+      Promise.race([
+        proc.done.catch(() => null),
+        new Promise((r) => setTimeout(r, 1500)),
+      ]),
+    ),
+  );
 }
 
 async function waitForFile(filePath, timeoutMs = 15000, proc = null) {
@@ -235,10 +297,10 @@ function createGoodAndBadIndexes(repoDir, outDir) {
   const probePath = join(repoDir, ".github", "scripts", "probe.py");
   const orig = readFileSync(probePath, "utf8");
   writeFileSync(probePath, UNSAFE_DICT_CHECK_LOOKUP, "utf8");
-  git(repoDir, ["add", ".github/scripts/probe.py"], { ...process.env, GIT_INDEX_FILE: badIndex });
+  git(repoDir, ["add", ".github/scripts/probe.py"], fixtureGitEnv({ GIT_INDEX_FILE: badIndex }));
 
   writeFileSync(probePath, `${VALID_PROBE}\n# good staged change\n`, "utf8");
-  git(repoDir, ["add", ".github/scripts/probe.py"], { ...process.env, GIT_INDEX_FILE: goodIndex });
+  git(repoDir, ["add", ".github/scripts/probe.py"], fixtureGitEnv({ GIT_INDEX_FILE: goodIndex }));
 
   writeFileSync(probePath, orig, "utf8");
   return { badIndex, goodIndex };
@@ -647,6 +709,8 @@ test("overlapping good and bad indexes before lint and at snapshot cannot falsel
   mkdirSync(binDir, { recursive: true });
   makeSyncGitWrapper(binDir);
   const gitDir = git(dir, ["rev-parse", "--absolute-git-dir"]);
+  const activeProcs = [];
+  const releaseFiles = [];
 
   try {
     const { badIndex, goodIndex } = createGoodAndBadIndexes(dir, aux);
@@ -655,25 +719,25 @@ test("overlapping good and bad indexes before lint and at snapshot cannot falsel
     // Overlap after read-tree and before ruff and basedpyright.
     const arrived1 = join(aux, "arrived-before-lint");
     const release1 = join(aux, "release-before-lint");
+    releaseFiles.push(release1);
     const procA1 = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
       cwd: dir,
-      env: {
-        ...process.env,
+      env: fixtureGitEnv({
         TMPDIR: testTmp,
         PATH: wrappedPath,
         GIT_INDEX_FILE: badIndex,
         TEST_SYNC_PHASE: "after_read_tree",
         TEST_ARRIVED_FILE: arrived1,
         TEST_RELEASE_FILE: release1,
-      },
+      }),
     });
+    activeProcs.push(procA1);
     await waitForFile(arrived1, 15000, procA1);
 
-    const resB1 = runLint(dir, ["--staged"], {
-      ...process.env,
+    const resB1 = runLint(dir, ["--staged"], fixtureGitEnv({
       TMPDIR: testTmp,
       GIT_INDEX_FILE: goodIndex,
-    });
+    }));
     assert.equal(resB1.status, 0, `good index failed while bad overlapped: ${resB1.stdout}\n${resB1.stderr}`);
 
     writeFileSync(release1, "go\n", "utf8");
@@ -685,12 +749,12 @@ test("overlapping good and bad indexes before lint and at snapshot cannot falsel
     // Overlap at snapshot while holding bad.index.lock.
     const arrived2 = join(aux, "arrived-at-snapshot");
     const release2 = join(aux, "release-at-snapshot");
+    releaseFiles.push(release2);
     const writeTreeLog = join(aux, "write-tree.log");
     const badLock = `${badIndex}.lock`;
     const procA2 = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
       cwd: dir,
-      env: {
-        ...process.env,
+      env: fixtureGitEnv({
         TMPDIR: testTmp,
         PATH: wrappedPath,
         GIT_INDEX_FILE: badIndex,
@@ -698,20 +762,20 @@ test("overlapping good and bad indexes before lint and at snapshot cannot falsel
         TEST_ARRIVED_FILE: arrived2,
         TEST_RELEASE_FILE: release2,
         TEST_WRITE_TREE_LOG: writeTreeLog,
-      },
+      }),
     });
+    activeProcs.push(procA2);
     await waitForFile(arrived2, 15000, procA2);
 
     writeFileSync(badLock, "held\n", "utf8");
     let resA2;
     try {
-      const resB2 = runLint(dir, ["--staged"], {
-        ...process.env,
+      const resB2 = runLint(dir, ["--staged"], fixtureGitEnv({
         TMPDIR: testTmp,
         PATH: wrappedPath,
         GIT_INDEX_FILE: goodIndex,
         TEST_WRITE_TREE_LOG: writeTreeLog,
-      });
+      }));
       assert.equal(resB2.status, 0, `good index failed at snapshot overlap: ${resB2.stdout}\n${resB2.stderr}`);
 
       writeFileSync(release2, "go\n", "utf8");
@@ -734,6 +798,7 @@ test("overlapping good and bad indexes before lint and at snapshot cannot falsel
     }
     assertCleanScratchAndGitDir(testTmp, [gitDir]);
   } finally {
+    await terminateChildren(activeProcs, releaseFiles);
     rmSync(dir, { recursive: true, force: true });
     rmSync(aux, { recursive: true, force: true });
   }
@@ -750,6 +815,8 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
   makeSyncGitWrapper(binDir);
   seedColdStdlibCache(coldCache);
   const gitDir = git(dir, ["rev-parse", "--absolute-git-dir"]);
+  const activeProcs = [];
+  const releaseFiles = [];
 
   try {
     const { badIndex, goodIndex } = createGoodAndBadIndexes(dir, aux);
@@ -759,12 +826,12 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
       const arrivedA = join(aux, `arrived-a-${phase}`);
       const arrivedB = join(aux, `arrived-b-${phase}`);
       const release = join(aux, `release-${phase}`);
+      releaseFiles.push(release);
       const writeTreeLog = join(aux, `log-${phase}`);
 
       const procA = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
         cwd: dir,
-        env: {
-          ...process.env,
+        env: fixtureGitEnv({
           TMPDIR: testTmp,
           PATH: wrappedPath,
           GIT_INDEX_FILE: badIndex,
@@ -772,12 +839,11 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
           TEST_ARRIVED_FILE: arrivedA,
           TEST_RELEASE_FILE: release,
           TEST_WRITE_TREE_LOG: writeTreeLog,
-        },
+        }),
       });
       const procB = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
         cwd: dir,
-        env: {
-          ...process.env,
+        env: fixtureGitEnv({
           TMPDIR: testTmp,
           PATH: wrappedPath,
           GIT_INDEX_FILE: badIndex,
@@ -785,8 +851,9 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
           TEST_ARRIVED_FILE: arrivedB,
           TEST_RELEASE_FILE: release,
           TEST_WRITE_TREE_LOG: writeTreeLog,
-        },
+        }),
       });
+      activeProcs.push(procA, procB);
 
       await Promise.all([
         waitForFile(arrivedA, 15000, procA),
@@ -815,10 +882,10 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
     const coldArrivedA = join(aux, "cold-a");
     const coldArrivedB = join(aux, "cold-b");
     const coldRelease = join(aux, "cold-release");
+    releaseFiles.push(coldRelease);
     const coldBad = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
       cwd: dir,
-      env: {
-        ...process.env,
+      env: fixtureGitEnv({
         TMPDIR: testTmp,
         PYTHON_LINT_CACHE: coldCache,
         PATH: wrappedPath,
@@ -826,12 +893,11 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
         TEST_SYNC_PHASE: "after_read_tree",
         TEST_ARRIVED_FILE: coldArrivedA,
         TEST_RELEASE_FILE: coldRelease,
-      },
+      }),
     });
     const coldGood = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
       cwd: dir,
-      env: {
-        ...process.env,
+      env: fixtureGitEnv({
         TMPDIR: testTmp,
         PYTHON_LINT_CACHE: coldCache,
         PATH: wrappedPath,
@@ -839,8 +905,9 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
         TEST_SYNC_PHASE: "after_read_tree",
         TEST_ARRIVED_FILE: coldArrivedB,
         TEST_RELEASE_FILE: coldRelease,
-      },
+      }),
     });
+    activeProcs.push(coldBad, coldGood);
     await Promise.all([
       waitForFile(coldArrivedA, 15000, coldBad),
       waitForFile(coldArrivedB, 15000, coldGood),
@@ -856,6 +923,7 @@ test("same bad index overlapping twice and concurrent cold cache stdlib venv sta
     assert.deepEqual(coldLocks, [], `unexpected cache lock leftovers: ${coldLocks.join(", ")}`);
     assertCleanScratchAndGitDir(testTmp, [gitDir]);
   } finally {
+    await terminateChildren(activeProcs, releaseFiles);
     rmSync(dir, { recursive: true, force: true });
     rmSync(aux, { recursive: true, force: true });
   }
@@ -871,6 +939,8 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
   mkdirSync(binDir, { recursive: true });
   makeSyncGitWrapper(binDir);
   const mainGitDir = git(dir, ["rev-parse", "--absolute-git-dir"]);
+  const activeProcs = [];
+  const releaseFiles = [];
 
   try {
     // Relative alternate GIT_INDEX_FILE from repo root and subdirectory.
@@ -880,66 +950,61 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
     copyFileSync(join(dir, ".git", "index"), join(dir, relGood));
 
     writeFileSync(join(dir, ".github", "scripts", "probe.py"), UNSAFE_DICT_CHECK_LOOKUP, "utf8");
-    git(dir, ["add", ".github/scripts/probe.py"], { ...process.env, GIT_INDEX_FILE: relBad });
-    const badTree = git(dir, ["write-tree"], { ...process.env, GIT_INDEX_FILE: relBad });
+    git(dir, ["add", ".github/scripts/probe.py"], fixtureGitEnv({ GIT_INDEX_FILE: relBad }));
+    const badTree = git(dir, ["write-tree"], fixtureGitEnv({ GIT_INDEX_FILE: relBad }));
 
     writeFileSync(join(dir, ".github", "scripts", "probe.py"), `${VALID_PROBE}\n# rel good\n`, "utf8");
-    git(dir, ["add", ".github/scripts/probe.py"], { ...process.env, GIT_INDEX_FILE: relGood });
-    const goodTree = git(dir, ["write-tree"], { ...process.env, GIT_INDEX_FILE: relGood });
+    git(dir, ["add", ".github/scripts/probe.py"], fixtureGitEnv({ GIT_INDEX_FILE: relGood }));
+    const goodTree = git(dir, ["write-tree"], fixtureGitEnv({ GIT_INDEX_FILE: relGood }));
 
     writeFileSync(join(dir, ".github", "scripts", "probe.py"), VALID_PROBE, "utf8");
 
-    const relBadRoot = runLint(dir, ["--staged"], {
-      ...process.env,
+    const relBadRoot = runLint(dir, ["--staged"], fixtureGitEnv({
       TMPDIR: testTmp,
       GIT_INDEX_FILE: relBad,
-    });
+    }));
     assert.notEqual(relBadRoot.status, 0);
     assert.match(relBadRoot.stdout + relBadRoot.stderr, /reportArgumentType|reportUnknownVariableType/);
 
     const relBadSub = spawnSync("bash", ["../scripts/lint-python.sh", "--staged"], {
       cwd: join(dir, "scripts"),
-      env: { ...process.env, TMPDIR: testTmp, GIT_INDEX_FILE: relBad },
+      env: fixtureGitEnv({ TMPDIR: testTmp, GIT_INDEX_FILE: relBad }),
       encoding: "utf8",
     });
     assert.notEqual(relBadSub.status, 0);
     assert.match(relBadSub.stdout + relBadSub.stderr, /reportArgumentType|reportUnknownVariableType/);
 
-    const relGoodRoot = runLint(dir, ["--staged"], {
-      ...process.env,
+    const relGoodRoot = runLint(dir, ["--staged"], fixtureGitEnv({
       TMPDIR: testTmp,
       GIT_INDEX_FILE: relGood,
-    });
+    }));
     assert.equal(relGoodRoot.status, 0, `${relGoodRoot.stdout}\n${relGoodRoot.stderr}`);
 
     // Tree mode works with --staged or standalone even when .git/index.lock exists.
     const indexLock = join(mainGitDir, "index.lock");
     writeFileSync(indexLock, "locked\n", "utf8");
     try {
-      const stagedBadTree = runLint(dir, ["--staged", "--tree", badTree], {
-        ...process.env,
+      const stagedBadTree = runLint(dir, ["--staged", "--tree", badTree], fixtureGitEnv({
         TMPDIR: testTmp,
-      });
+      }));
       assert.notEqual(stagedBadTree.status, 0);
       assert.match(stagedBadTree.stdout + stagedBadTree.stderr, /reportArgumentType|reportUnknownVariableType/);
 
-      const bareBadTree = runLint(dir, ["--tree", badTree], {
-        ...process.env,
+      const bareBadTree = runLint(dir, ["--tree", badTree], fixtureGitEnv({
         TMPDIR: testTmp,
-      });
+      }));
       assert.notEqual(bareBadTree.status, 0);
       assert.match(bareBadTree.stdout + bareBadTree.stderr, /reportArgumentType|reportUnknownVariableType/);
 
-      const stagedGoodTree = runLint(dir, ["--staged", "--tree", goodTree], {
-        ...process.env,
+      const stagedGoodTree = runLint(dir, ["--staged", "--tree", goodTree], fixtureGitEnv({
         TMPDIR: testTmp,
-      });
+      }));
       assert.equal(stagedGoodTree.status, 0, `${stagedGoodTree.stdout}\n${stagedGoodTree.stderr}`);
 
       const invalidTree = runLint(
         dir,
         ["--staged", "--tree", "0000000000000000000000000000000000000000"],
-        { ...process.env, TMPDIR: testTmp },
+        fixtureGitEnv({ TMPDIR: testTmp }),
       );
       assert.notEqual(invalidTree.status, 0);
     } finally {
@@ -952,10 +1017,9 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
     writeFileSync(join(dir, ".github", "scripts", "probe.py"), UNSAFE_DICT_CHECK_LOOKUP, "utf8");
     writeFileSync(join(dir, "README.md"), "docs change\n", "utf8");
     git(dir, ["add", "README.md"]);
-    const nonPyCommit = gitCommit(dir, "docs only commit with broken worktree", {
-      ...process.env,
+    const nonPyCommit = gitCommit(dir, "docs only commit with broken worktree", fixtureGitEnv({
       TMPDIR: testTmp,
-    });
+    }));
     assert.equal(nonPyCommit.status, 0, `${nonPyCommit.stdout}\n${nonPyCommit.stderr}`);
     writeFileSync(join(dir, ".github", "scripts", "probe.py"), VALID_PROBE, "utf8");
 
@@ -970,23 +1034,24 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
 
     const wtArrived = join(aux, "wt-arrived");
     const wtRelease = join(aux, "wt-release");
+    releaseFiles.push(wtRelease);
     const mainBadCommit = spawnCollect("git", ["commit", "-m", "main bad commit"], {
       cwd: dir,
-      env: {
-        ...process.env,
+      env: fixtureGitEnv({
         TMPDIR: testTmp,
         TEST_PREPEND_PATH: binDir,
         TEST_SYNC_PHASE: "after_read_tree",
         TEST_ARRIVED_FILE: wtArrived,
         TEST_RELEASE_FILE: wtRelease,
-      },
+      }),
     });
+    activeProcs.push(mainBadCommit);
     await waitForFile(wtArrived, 15000, mainBadCommit);
 
     const wtOnlyGood = gitCommit(
       wtDir,
       "linked wt path-only valid commit",
-      { ...process.env, TMPDIR: testTmp },
+      fixtureGitEnv({ TMPDIR: testTmp }),
       ["--only", "--", ".github/scripts/probe.py"],
     );
     assert.equal(wtOnlyGood.status, 0, `${wtOnlyGood.stdout}\n${wtOnlyGood.stderr}`);
@@ -1000,7 +1065,7 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
     const wtOnlyBad = gitCommit(
       wtDir,
       "linked wt path-only bad commit",
-      { ...process.env, TMPDIR: testTmp },
+      fixtureGitEnv({ TMPDIR: testTmp }),
       ["--only", "--", ".github/scripts/probe.py"],
     );
     assert.notEqual(wtOnlyBad.status, 0);
@@ -1012,15 +1077,15 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
     const termProc = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
       cwd: dir,
       detached: true,
-      env: {
-        ...process.env,
+      env: fixtureGitEnv({
         TMPDIR: testTmp,
         PATH: `${binDir}:${process.env.PATH}`,
         TEST_SYNC_PHASE: "after_read_tree",
         TEST_ARRIVED_FILE: termArrived,
         TEST_RELEASE_FILE: termRelease,
-      },
+      }),
     });
+    activeProcs.push(termProc);
     await waitForFile(termArrived, 15000, termProc);
     const activeScratch = readdirSync(testTmp).filter((name) =>
       name.startsWith("python-lint-staged"),
@@ -1032,7 +1097,164 @@ test("preserves alternate GIT_INDEX_FILE, --tree, linked worktrees, staged-only 
 
     assertCleanScratchAndGitDir(testTmp, [mainGitDir, wtGitDir]);
   } finally {
+    await terminateChildren(activeProcs, releaseFiles);
     rmSync(dir, { recursive: true, force: true });
     rmSync(aux, { recursive: true, force: true });
+  }
+});
+
+test("staged deletions, rename-away, and deleted imported modules trigger full checks without nonexistent paths", () => {
+  const dir = makeSyntheticRepo({ "notes.txt": "keep\n" });
+  try {
+    const rootCfg = JSON.parse(SYNTHETIC_ROOT_PYRIGHT);
+    rootCfg.extraPaths = [".github/scripts", "scripts"];
+    rootCfg.baselineFile = ".basedpyright/baseline.json";
+    writeFileSync(join(dir, "pyrightconfig.json"), `${JSON.stringify(rootCfg, null, 2)}\n`, "utf8");
+    writeFileSync(join(dir, "scripts", "helper_mod.py"), "def value() -> int:\n    return 7\n", "utf8");
+    writeFileSync(
+      join(dir, "scripts", "caller_mod.py"),
+      "from helper_mod import value\n\n\ndef read() -> int:\n    return value()\n",
+      "utf8",
+    );
+    writeFileSync(join(dir, "scripts", "baselined.py"), "def bad() -> int:\n    return 'not_an_int'\n", "utf8");
+    const initBase = runLint(dir, ["--update-baseline"]);
+    assert.equal(initBase.status, 0, `${initBase.stdout}\n${initBase.stderr}`);
+    git(dir, ["add", "."]);
+    const setupCommit = gitCommit(dir, "add baselined file and imported helper");
+    assert.equal(setupCommit.status, 0, `${setupCommit.stdout}\n${setupCommit.stderr}`);
+
+    // 1. Deletion-only .basedpyright/baseline.json commit with working copy intact must fail commit and --tree.
+    git(dir, ["rm", "--cached", ".basedpyright/baseline.json"]);
+    assert.ok(existsSync(join(dir, ".basedpyright", "baseline.json")), "working copy baseline must stay intact");
+    const delBaseTree = git(dir, ["write-tree"]);
+    const delBaseCommit = gitCommit(dir, "delete baseline only");
+    assert.notEqual(delBaseCommit.status, 0, "deletion-only baseline commit must fail");
+    assert.match(delBaseCommit.stdout + delBaseCommit.stderr, /reportReturnType/);
+
+    const delBaseTreeRes = runLint(dir, ["--staged", "--tree", delBaseTree]);
+    assert.notEqual(delBaseTreeRes.status, 0, "--staged --tree must fail on deletion-only baseline tree");
+    assert.match(delBaseTreeRes.stdout + delBaseTreeRes.stderr, /reportReturnType/);
+
+    const bareDelBaseTreeRes = runLint(dir, ["--tree", delBaseTree]);
+    assert.notEqual(bareDelBaseTreeRes.status, 0, "--tree must fail on deletion-only baseline tree");
+
+    const savedBaseline = readFileSync(join(dir, ".basedpyright", "baseline.json"), "utf8");
+    rmSync(join(dir, ".basedpyright", "baseline.json"));
+    const delBaseFull = runLint(dir);
+    assert.notEqual(delBaseFull.status, 0, "full lint must fail when baseline is removed");
+    assert.match(delBaseFull.stdout + delBaseFull.stderr, /reportReturnType/);
+    writeFileSync(join(dir, ".basedpyright", "baseline.json"), savedBaseline, "utf8");
+    git(dir, ["reset", "--", ".basedpyright/baseline.json"]);
+
+    // 2. Deletion-only imported .py module (working copy intact) fails without passing nonexistent path.
+    git(dir, ["rm", "--cached", "scripts/helper_mod.py"]);
+    assert.ok(existsSync(join(dir, "scripts", "helper_mod.py")));
+    const delPyTree = git(dir, ["write-tree"]);
+    const delPyCommit = gitCommit(dir, "delete imported helper module");
+    assert.notEqual(delPyCommit.status, 0, "deleting an imported .py module must fail commit");
+    const delPyOut = delPyCommit.stdout + delPyCommit.stderr;
+    assert.match(delPyOut, /reportMissingImports|helper_mod/);
+    assert.doesNotMatch(delPyOut, /No such file or directory/i);
+
+    const delPyTreeRes = runLint(dir, ["--tree", delPyTree]);
+    assert.notEqual(delPyTreeRes.status, 0, "--tree must fail on deleted imported module");
+    git(dir, ["reset", "--", "scripts/helper_mod.py"]);
+
+    // 3. Rename-away of imported .py module fails without passing nonexistent old path.
+    git(dir, ["mv", "scripts/helper_mod.py", "scripts/helper_moved.py"]);
+    const mvCommit = gitCommit(dir, "rename away imported helper module");
+    assert.notEqual(mvCommit.status, 0, "rename-away of imported module must fail commit");
+    const mvOut = mvCommit.stdout + mvCommit.stderr;
+    assert.match(mvOut, /reportMissingImports|helper_mod/);
+    assert.doesNotMatch(mvOut, /No such file or directory/i);
+    git(dir, ["mv", "scripts/helper_moved.py", "scripts/helper_mod.py"]);
+
+    // 4. Deletion-only non-Python file still commits cleanly.
+    git(dir, ["rm", "--cached", "notes.txt"]);
+    const delDocCommit = gitCommit(dir, "delete non-python file only");
+    assert.equal(delDocCommit.status, 0, `${delDocCommit.stdout}\n${delDocCommit.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("forced assertion failure during overlap terminates paused child promptly and leaves no waiting processes", async () => {
+  const dir = makeSyntheticRepo({ ".github/scripts/probe.py": VALID_PROBE });
+  const aux = mkdtempSync(join(tmpdir(), "nntune-py-lint-forced-fail-"));
+  const testTmp = join(aux, "tmp");
+  const binDir = join(aux, "bin");
+  mkdirSync(testTmp, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  makeSyncGitWrapper(binDir);
+  const gitDir = git(dir, ["rev-parse", "--absolute-git-dir"]);
+
+  const activeProcs = [];
+  const releaseFiles = [];
+  let pausedProc = null;
+  let caught = null;
+  let cleanupMs = 0;
+
+  try {
+    const { badIndex } = createGoodAndBadIndexes(dir, aux);
+    const arrived = join(aux, "forced-arrived");
+    const release = join(aux, "forced-release");
+    releaseFiles.push(release);
+    pausedProc = spawnCollect("bash", ["scripts/lint-python.sh", "--staged"], {
+      cwd: dir,
+      detached: true,
+      env: fixtureGitEnv({
+        TMPDIR: testTmp,
+        PATH: `${binDir}:${process.env.PATH}`,
+        GIT_INDEX_FILE: badIndex,
+        TEST_SYNC_PHASE: "after_read_tree",
+        TEST_ARRIVED_FILE: arrived,
+        TEST_RELEASE_FILE: release,
+      }),
+    });
+    activeProcs.push(pausedProc);
+    await waitForFile(arrived, 15000, pausedProc);
+
+    assert.fail("forced good-index assertion failure before release");
+  } catch (err) {
+    caught = err;
+  } finally {
+    const t0 = performance.now();
+    await terminateChildren(activeProcs, releaseFiles);
+    cleanupMs = performance.now() - t0;
+    assertCleanScratchAndGitDir(testTmp, [gitDir]);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(aux, { recursive: true, force: true });
+  }
+
+  assert.ok(caught && /forced good-index assertion failure/.test(String(caught.message)));
+  assert.ok(pausedProc && pausedProc.isClosed(), "paused child must be closed after forced failure cleanup");
+  assert.ok(cleanupMs < 3000, `forced failure cleanup took ${cleanupMs.toFixed(1)} ms (>= 3000 ms)`);
+  assert.throws(() => process.kill(pausedProc.child.pid, 0), /ESRCH/);
+  assert.throws(() => process.kill(-pausedProc.child.pid, 0), /ESRCH/);
+});
+
+test("fixture helpers strip an inherited GIT_INDEX_FILE so external staged state is never mutated", () => {
+  const probe = mkdtempSync(join(tmpdir(), "nntune-ext-index-"));
+  const prevIndex = process.env.GIT_INDEX_FILE;
+  let synthDir = null;
+  try {
+    git(probe, ["init", "-q", "-b", "main"]);
+    writeFileSync(join(probe, "keep.txt"), "external\n", "utf8");
+    git(probe, ["add", "keep.txt"]);
+    const extIndex = join(probe, ".git", "index");
+    const before = readFileSync(extIndex);
+
+    process.env.GIT_INDEX_FILE = extIndex;
+    synthDir = makeSyntheticRepo({ ".github/scripts/probe.py": VALID_PROBE });
+    const after = readFileSync(extIndex);
+    assert.deepEqual(after, before, "inherited GIT_INDEX_FILE must not be modified by fixture repo setup");
+  } finally {
+    if (prevIndex === undefined) {
+      delete process.env.GIT_INDEX_FILE;
+    } else {
+      process.env.GIT_INDEX_FILE = prevIndex;
+    }
+    if (synthDir) rmSync(synthDir, { recursive: true, force: true });
+    rmSync(probe, { recursive: true, force: true });
   }
 });

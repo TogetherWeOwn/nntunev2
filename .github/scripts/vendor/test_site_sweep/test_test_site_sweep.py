@@ -145,6 +145,23 @@ class P(unittest.TestCase):
                 FakeCF(domains=[{"service": "ts-sonari-pr1-api", "hostname": "x.example.com"}]),
                 "ts-sonari-",
             )
+        def make_http(payload: object):
+            def _http(*_args: object, **_kwargs: object) -> tuple[int, object]:
+                return 200, payload
+            return _http
+
+        empty_bodies: tuple[object, ...] = ({"result": []}, {"result": None}, {"result": {"buckets": []}}, {"result": {"buckets": None}})
+        for empty_body in empty_bodies:
+            cf_empty = S.Cloudflare("t", "a", http=make_http(empty_body))
+            self.assertEqual(cf_empty.get_all("r2/buckets"), [])
+        bad_bodies: tuple[object, ...] = ({"raw": "<html>bad"}, {}, {"success": True}, {"result": {"wrong": []}})
+        for bad_body in bad_bodies:
+            cf_bad = S.Cloudflare("t", "a", http=make_http(bad_body))
+            with self.assertRaisesRegex(ValueError, "missing required field"):
+                cf_bad.get_all("r2/buckets")
+        cf_fail = S.Cloudflare("t", "a", http=make_http({"success": False, "result": []}))
+        with self.assertRaisesRegex(RuntimeError, "success=false"):
+            cf_fail.get_all("workers/scripts")
 
 if __name__ == "__main__":
     unittest.main()

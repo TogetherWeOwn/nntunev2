@@ -51,8 +51,8 @@ from json_boundary import (
     expect_list,
     expect_object,
     is_object,
+    optional_bool,
     optional_int,
-    optional_list,
     optional_object,
     optional_str,
     optional_value,
@@ -167,16 +167,20 @@ class Cloudflare:
             if code != 200:
                 raise RuntimeError(f"GET {path}: {code} {str(body)[:200]}")
             body_obj = expect_object(body, label=f"Cloudflare GET {path} response")
-            raw_res = optional_value(body_obj, "result")
+            if optional_bool(body_obj, "success", label=f"Cloudflare GET {path} response") is False:
+                raise RuntimeError(f"GET {path}: Cloudflare returned success=false")
+            raw_res = require_field(body_obj, "result", label=f"Cloudflare GET {path} response")
             if raw_res is None:
                 entries: list[JsonValue] = []
             elif is_object(raw_res):
                 # R2 buckets wrap the list inside a result object.
-                entries = optional_list(
+                nested_key = key or "buckets"
+                nested = require_field(
                     expect_object(raw_res, label=f"Cloudflare GET {path}.result"),
-                    key or "buckets",
+                    nested_key,
                     label=f"Cloudflare GET {path}.result",
                 )
+                entries = [] if nested is None else expect_list(nested, label=f"Cloudflare GET {path}.result.{nested_key}")
             else:
                 entries = expect_list(raw_res, label=f"Cloudflare GET {path}.result")
             rows = [expect_object(row, label=f"Cloudflare GET {path}.result[]") for row in entries]
