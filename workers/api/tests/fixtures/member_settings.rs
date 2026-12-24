@@ -693,7 +693,7 @@ fn typeahead_answers_inside_its_budget_across_every_sequential_read() {
             body: Vec::new(),
         };
         let ctx = h.ctx();
-        let mut answer = Box::pin(crate::handlers::suggest_within(&ctx, &request, None, "q=time&playable=1", BUDGET_MS));
+        let mut answer = std::pin::pin!(crate::handlers::suggest_within(&ctx, &request, None, "q=time&playable=1", BUDGET_MS));
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         let started = std::time::Instant::now();
