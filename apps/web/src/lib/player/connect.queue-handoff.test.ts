@@ -1210,9 +1210,10 @@ test('a start still on its way holds up a move elsewhere, even after a second mo
 	expect([both, sounding]).toEqual([0, [false, false, true]]);
 });
 
-// The member's one browser lease as private_browser_receipt.rs keeps it: a request naming a play continues it only while
-// that tab still holds that play, an explicit start takes it over, and the next track's start is refused while another
-// tab holds it. A device that sounds without the lease is what the member would hear as silence.
+// The member's browser leases as private_browser_receipt.rs keeps them: a request naming a play continues it only while
+// that tab still holds that play, an explicit start takes the only one over, and the next track's start is refused while
+// another tab holds it. A tab that plays beside as many others as the plan allows starts nothing before it is told to. A
+// device that sounds without a lease is what the member would hear as silence.
 function owned(more = 0) {
 	const rig = devices();
 	const { computer, phone, tick } = rig;
@@ -1230,8 +1231,10 @@ function owned(more = 0) {
 			const stop = device && rig.server.unsynced(d.id, device, visit);
 			if (device && (stop || device.state.paused)) return Response.json({ stop });
 			const { streams, handoff } = rig.server, own = leases.find(({ id }) => id === d.id);
-			const room = streams > 1 && (!!own || leases.length < streams), told = !!handoff?.delivered && handoff.destination === d.id;
-			if (play_id ? own?.play !== play_id || own?.track !== track_id : streams > 1 ? !check && !room && !told : auto_advance && leases.length && !own) {
+			const besides = leases.filter(({ id }) => id !== d.id && !rig.server.silent(id)).length >= streams;
+			const room = streams > 1 && (own ? !besides : leases.length < streams), told = !!handoff?.delivered && handoff.destination === d.id;
+			if (play_id ? own?.play !== play_id || own?.track !== track_id : streams > 1 || (own && besides && !rig.server.silent(d.id))
+				? !check && !room && !told : auto_advance && leases.length && !own) {
 				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 			}
 			if (check) return Response.json(play_id ? receipt(session_id, track_id, play_id) : stop_others ? rig.server.stopOthers(d.id, visit) : { room });
@@ -3726,6 +3729,38 @@ test('with two streams, Play on a device whose music has moved starts beside the
 	await wait(10_000);
 	expect([phone.playing(), at(computer), server.handoff!.seq, seen.both, seen.unleased]).toEqual([true, edition(5), moves, 0, 0]);
 });
+
+for (const reverse of [false, true]) for (const press of ['a row', 'Next', 'Previous'] as const) {
+	test(`once the plan has room for one only, ${press} on a device that plays waits until the other one is silent (reverse ${reverse})`, async () => {
+		const rig = await twoStreams(), { server, step, wait, until } = rig;
+		const [here, there] = reverse ? [rig.phone, rig.computer] : [rig.computer, rig.phone], [first, other] = [at(here), at(there)];
+		const act = (row = 12) => press === 'a row' ? pick(here, row) : press === 'Next' ? here.media.nextFromQueue() : here.media.previousFromTransport();
+		const sounds = () => [here, there].map((d) => rig.sounding()[rig.all.indexOf(d)]);
+		// With room for both it starts at once, and nobody stops.
+		here.media.audio!.currentTime = 1;
+		act();
+		await until(() => at(here) !== first && here.playing());
+		await wait(3_000);
+		expect([there.playing(), server.handoff]).toEqual([true, undefined]);
+
+		server.streams = 1;
+		await wait(8_000);
+		expect(sounds()).toEqual([true, true]);
+		const before = at(here), started = approvals(here);
+		here.media.audio!.currentTime = 1;
+		act(20);
+		let beside = 0, gap = 0;
+		for (let ms = 0; ms < 10_000; ms += 50) {
+			await step();
+			const [a, b] = sounds();
+			if (at(here) !== before && a && b) beside++;
+			if (b && !a) gap++;
+		}
+		// The song that it played went on until its turn came.
+		expect([beside, gap, sounds(), at(here) === before, at(there)]).toEqual([0, 0, [true, false], false, other]);
+		expect([approvals(here) - started, server.handoff?.destination]).toEqual([1, here.id]);
+	});
+}
 
 test('with two streams, a device that was out of reach goes on beside the other one', async () => {
 	const { server, computer, phone, wait, until, seen } = await twoStreams();

@@ -563,7 +563,10 @@ mod tests {
         // Only `a` plays beside it, so `b` goes on in a slot that the plan still has.
         assert_eq!(slot_for(&lowered, "b", QUIET, 2, false), Ok((1, vec![2])));
         assert_eq!(slot_for(&lowered, "c", QUIET, 2, true), Ok((1, vec![2])));
-        assert_eq!(slot_for(&lowered, "a", QUIET, 1, false), Ok((0, vec![])));
+        // A device that plays keeps its place only while the others leave room for its next song.
+        assert_eq!(slot_for(&lowered, "a", QUIET, 1, false), Err(5));
+        assert_eq!(slot_for(&lowered, "a", QUIET, 1, true), Ok((0, vec![2])));
+        assert_eq!(slot_for(&lowered, "a", (&["b"], 0), 1, false), Ok((0, vec![2])));
         assert_eq!(slot_for(&lowered, "b", QUIET, 1, false), Err(30));
         assert_eq!(slot_for(&lowered, "b", QUIET, 1, true), Ok((0, vec![2])));
         assert_eq!(slot_for(&lowered, "c", QUIET, 1, true), Ok((0, vec![2])));

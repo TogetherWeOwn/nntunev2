@@ -452,6 +452,80 @@ mod plan_streams {
         assert_eq!(rig.holders(MEMBER).await, ["laptop"]);
     }
 
+    /// The owner lowers a limit while as many play as it allowed. What plays goes on, and the next song on any of them,
+    /// picked or not, waits until few enough others sound.
+    #[tokio::test]
+    async fn a_lowered_limit_holds_at_the_next_start_of_a_device_that_plays() {
+        let rig = rig().await;
+        let member = rig.browser(MEMBER).await;
+        let owner_sets = async |streams: i32| {
+            let sql = "UPDATE public.plans SET max_concurrent_streams = $1 WHERE id = 'plus'";
+            assert_eq!(rig.db.execute(sql, &[&streams]).await.unwrap(), 1);
+        };
+        let told_to = async |tab, n, paused, seen| {
+            rig.told_to(MEMBER, &member, tab, n, paused, seen).await
+        };
+        let next = async |tab: &str, n: usize, auto_advance: bool| {
+            let mut body = json!({"track_id": song(n), "session_id": tab, "request_id": uuid()});
+            if auto_advance {
+                body["auto_advance"] = true.into();
+            }
+            rig.send(&member, "/v1/plays", body).await.0
+        };
+        owner_sets(3).await;
+        let mut plays = Vec::new();
+        for (n, tab) in ["phone", "laptop", "tablet"].into_iter().enumerate() {
+            plays.push((tab, n, rig.play(&member, tab, n, None).await.unwrap()));
+            rig.sync(&member, tab, Some(n), false, 0).await;
+            rig.later(MEMBER, 1).await;
+        }
+        assert_eq!(next("phone", 0, true).await, 200, "below the limit nothing waits");
+        plays[0].2 = rig.play(&member, "phone", 0, None).await.unwrap();
+
+        for streams in [2, 1] {
+            owner_sets(streams).await;
+            let playing = usize::try_from(streams).unwrap() + 1;
+            let plays_on = &plays[3 - playing..];
+            for (tab, n, play) in plays_on {
+                assert_eq!(rig.play(&member, tab, *n, Some(play)).await.as_ref(), Some(play));
+                assert!(rig.reads(&member, tab, *n, play).await, "{tab} plays on");
+                for auto_advance in [true, false] {
+                    assert_eq!(next(tab, 3, auto_advance).await, 404, "{tab} at {streams}");
+                }
+            }
+            assert_eq!(rig.holders(MEMBER).await.len(), playing);
+            // The one that makes room does so by itself here. The others are then as many as the limit.
+            let (stops, n, _) = plays_on[0];
+            if streams == 2 {
+                told_to(stops, n, true, 0).await;
+                assert_eq!(next("tablet", 2, true).await, 200);
+                plays[2].2 = rig.play(&member, "tablet", 2, None).await.unwrap();
+            }
+        }
+
+        // A song picked on the tablet asks for its turn. The tablet plays on, and starts it once the laptop is silent.
+        rig.later(MEMBER, 1).await;
+        rig.sync(&member, "tablet", Some(2), false, 0).await;
+        let body = json!({"from": "tablet", "local": true, "solo": "wait"});
+        let (status, asked) = rig.send(&member, "/v1/me/devices/tablet/handoff", body).await;
+        assert_eq!(status, 200, "{asked}");
+        let seq = asked["seq"].as_i64().unwrap();
+        rig.later(MEMBER, 1).await;
+        assert_eq!(told_to("tablet", 2, false, 0).await, [""; 0]);
+        assert_eq!(told_to("laptop", 1, false, 0).await, ["pause"]);
+        assert_eq!(told_to("tablet", 2, false, 0).await, [""; 0]);
+        assert_eq!(next("tablet", 3, false).await, 404, "the laptop still sounds");
+        let (tab, n, play) = &plays[2];
+        assert!(rig.reads(&member, tab, *n, play).await);
+        told_to("laptop", 1, true, seq).await;
+        assert_eq!(told_to("tablet", 2, false, 0).await, ["play"]);
+        assert_eq!(next("tablet", 3, false).await, 200);
+        assert_eq!(rig.holders(MEMBER).await, ["tablet"]);
+        let (tab, n, play) = &plays[1];
+        assert_eq!(rig.play(&member, tab, *n, Some(play)).await, None, "its place is gone");
+        assert_eq!(next("tablet", 2, true).await, 200);
+    }
+
     /// Every plan as it is today.
     #[tokio::test]
     async fn one_stream_moves_only_once_the_other_device_is_silent() {
@@ -638,5 +712,17 @@ mod plan_streams {
             assert!(rig.streams(grant).await);
         }
         assert_eq!(rig.holders(BOT).await.len(), 4);
+
+        // Lowered again, every channel plays its song to the end, and none starts another one beside so many.
+        rig.db
+            .execute("UPDATE public.service_accounts SET max_concurrent_streams = 3 WHERE user_id = $1", &[&BOT])
+            .await
+            .unwrap();
+        for session in ["guild-1", "guild-2", "guild-3"] {
+            assert_eq!(rig.guild(session, 0).await.0, 429);
+        }
+        for grant in &grants {
+            assert!(rig.streams(grant).await);
+        }
     }
 }
