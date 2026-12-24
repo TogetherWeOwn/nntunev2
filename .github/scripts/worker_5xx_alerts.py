@@ -19,6 +19,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from json_boundary import (
     decode_json,
+    dump_json,
     expect_object,
     object_keys,
     optional_list,
@@ -142,7 +143,7 @@ def api(method: str, path: str, body: object = None, *, missing: bool = False) -
         raise ValueError("Invalid Cloudflare account ID")
     request = urllib.request.Request(
         f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/{path}",
-        None if body is None else json.dumps(body).encode(),
+        None if body is None else dump_json(body).encode(),
         {
             "Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}",
             "Content-Type": "application/json",

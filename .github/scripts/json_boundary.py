@@ -6,16 +6,29 @@ from collections.abc import Callable, Mapping
 import json
 import math
 import re
-from typing import IO
+from typing import IO, Any, TypeAlias, final
 
 
+def _wrap_json_value(value: Any) -> JsonValue:
+    if isinstance(value, JsonObject):
+        return value
+    if isinstance(value, dict):
+        return JsonObject(value)
+    if isinstance(value, list):
+        return [_wrap_json_value(item) for item in value]
+    return value
+
+
+@final
 class JsonObject:
     """Opaque validated JSON object; fields must be read through typed accessors."""
 
     __slots__ = ("_data",)
 
-    def __init__(self, data: Mapping[str, object]) -> None:
-        self._data: dict[str, object] = dict(data)
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        self._data: dict[str, JsonValue] = {
+            str(key): _wrap_json_value(value) for key, value in data.items()
+        }
 
     def __repr__(self) -> str:
         return f"JsonObject({self._data!r})"
@@ -24,6 +37,9 @@ class JsonObject:
         if isinstance(other, JsonObject):
             return self._data == other._data
         return NotImplemented
+
+
+JsonValue: TypeAlias = None | bool | int | float | str | JsonObject | list["JsonValue"]
 
 
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\\?\Z)|[\[\]{}]', re.DOTALL)
@@ -47,13 +63,13 @@ def unique_object(
     *,
     error: type[Exception] = ValueError,
     message: str | Callable[[str], str] = "duplicate JSON object key",
-) -> dict[str, object]:
+) -> JsonObject:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise error(message(key) if callable(message) else message)
         result[key] = value
-    return result
+    return JsonObject(result)
 
 
 def _reject_constant(_value: str) -> float:
@@ -67,7 +83,7 @@ def _finite_float(text: str) -> float:
     return value
 
 
-def decode_json(raw: str | bytes | bytearray, *, max_depth: int | None = 64) -> object:
+def decode_json(raw: str | bytes | bytearray, *, max_depth: int | None = 64) -> JsonValue:
     if max_depth is None:
         raise ValueError("missing JSON nesting limit")
     text: str | bytes | bytearray = raw
@@ -75,21 +91,30 @@ def decode_json(raw: str | bytes | bytearray, *, max_depth: int | None = 64) -> 
         text = text.decode(json.detect_encoding(text), "surrogatepass")
     if isinstance(text, str) and json_depth_exceeds(text, max_depth):
         raise RecursionError("JSON nesting exceeds the decoder bound")
-    value: object = json.loads(
+    return json.loads(
         text,
         object_pairs_hook=unique_object,
         parse_constant=_reject_constant,
         parse_float=_finite_float,
     )
-    return value
 
 
-def load_json_stream(stream: IO[str] | IO[bytes], *, max_depth: int | None = 64) -> object:
+def load_json_stream(stream: IO[str] | IO[bytes], *, max_depth: int | None = 64) -> JsonValue:
     return decode_json(stream.read(), max_depth=max_depth)
 
 
+def _json_default(value: object) -> object:
+    if isinstance(value, JsonObject):
+        return value._data
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def dump_json(value: object, *, indent: int | None = None, sort_keys: bool = False) -> str:
+    return json.dumps(value, indent=indent, sort_keys=sort_keys, default=_json_default)
+
+
 def canonical_json(obj: JsonObject) -> str:
-    return json.dumps(obj._data, sort_keys=True)
+    return dump_json(obj._data, sort_keys=True)
 
 
 def is_object(value: object) -> bool:
@@ -114,7 +139,7 @@ def expect_list(
     *,
     label: str = "JSON payload",
     error: type[Exception] = ValueError,
-) -> list[object]:
+) -> list[JsonValue]:
     if not isinstance(value, list):
         raise error(f"{label} must be a JSON array")
     return list(value)
@@ -128,7 +153,7 @@ def object_keys(obj: JsonObject) -> tuple[str, ...]:
     return tuple(obj._data.keys())
 
 
-def optional_value(obj: JsonObject, key: str) -> object:
+def optional_value(obj: JsonObject, key: str) -> JsonValue:
     return obj._data.get(key)
 
 
@@ -138,7 +163,7 @@ def require_field(
     *,
     label: str = "JSON object",
     error: type[Exception] = ValueError,
-) -> object:
+) -> JsonValue:
     if key not in obj._data:
         raise error(f"{label} missing required field {key!r}")
     return obj._data[key]
@@ -256,7 +281,7 @@ def require_list(
     *,
     label: str = "JSON object",
     error: type[Exception] = ValueError,
-) -> list[object]:
+) -> list[JsonValue]:
     return expect_list(
         require_field(obj, key, label=label, error=error),
         label=f"{label}.{key}",
@@ -321,7 +346,7 @@ def optional_list(
     *,
     label: str = "JSON object",
     error: type[Exception] = ValueError,
-) -> list[object]:
+) -> list[JsonValue]:
     if key not in obj._data or obj._data[key] is None:
         return []
     return expect_list(obj._data[key], label=f"{label}.{key}", error=error)

@@ -56,8 +56,12 @@ class CustomBoundaryError(Exception):
 
 class JsonBoundaryTests(unittest.TestCase):
     def test_decode_json_rejects_duplicate_keys_non_finite_and_deep_nesting(self) -> None:
-        self.assertEqual(decode_json(b'{"ok": 1}'), {"ok": 1})
-        self.assertEqual(load_json_stream(io.StringIO('{"ok": 2}')), {"ok": 2})
+        decoded = decode_json(b'{"ok": 1, "nested": {"x": 2}}')
+        self.assertIsInstance(decoded, JsonObject)
+        self.assertNotIsInstance(decoded, dict)
+        self.assertEqual(decoded, JsonObject({"ok": 1, "nested": JsonObject({"x": 2})}))
+        self.assertEqual(canonical_json(expect_object(decoded)), '{"nested": {"x": 2}, "ok": 1}')
+        self.assertEqual(load_json_stream(io.StringIO('{"ok": 2}')), JsonObject({"ok": 2}))
         with self.assertRaisesRegex(ValueError, "duplicate JSON object key"):
             decode_json('{"a": 1, "a": 2}')
         for bad in ("NaN", "Infinity", "-Infinity", "1e9999"):

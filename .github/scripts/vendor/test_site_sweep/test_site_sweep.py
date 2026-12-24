@@ -45,6 +45,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from json_boundary import (
     JsonObject,
+    JsonValue,
     canonical_json,
     decode_json,
     expect_list,
@@ -168,7 +169,7 @@ class Cloudflare:
             body_obj = expect_object(body, label=f"Cloudflare GET {path} response")
             raw_res = optional_value(body_obj, "result")
             if raw_res is None:
-                entries: list[object] = []
+                entries: list[JsonValue] = []
             elif is_object(raw_res):
                 # R2 buckets wrap the list inside a result object.
                 entries = optional_list(

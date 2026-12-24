@@ -16,7 +16,9 @@ if _SCRIPTS_DIR not in sys.path:
 
 from json_boundary import (
     JsonObject,
+    JsonValue,
     decode_json,
+    dump_json,
     expect_list,
     expect_object,
     has_field,
@@ -73,7 +75,7 @@ class SubdomainState(TypedDict):
 
 class LiveRelayState(TypedDict):
     compatibility_date: str
-    compatibility_flags: list[object]
+    compatibility_flags: list[JsonValue]
     observability: object
     extras: dict[str, object]
     bindings: list[dict[str, object]]
@@ -88,7 +90,7 @@ class RenderedConfig(TypedDict):
     name: str
     main: str
     compatibility_date: str
-    compatibility_flags: list[object]
+    compatibility_flags: list[JsonValue]
     workers_dev: bool
     preview_urls: bool
     observability: object
@@ -133,12 +135,20 @@ def cloudflare(path: str, method: str = "GET", body: object = None) -> JsonObjec
     return document
 
 
+def _plain(value: JsonValue) -> object:
+    if isinstance(value, JsonObject):
+        return {key: _plain(optional_value(value, key)) for key in object_keys(value)}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value
+
+
 def _cf_result_object(raw: object, *, label: str) -> JsonObject:
     envelope = expect_object(raw, label=label, error=Refused)
     return require_object(envelope, "result", label=label, error=Refused)
 
 
-def _cf_result_list(raw: object, *, label: str) -> list[object]:
+def _cf_result_list(raw: object, *, label: str) -> list[JsonValue]:
     envelope = expect_object(raw, label=label, error=Refused)
     return require_list(envelope, "result", label=label, error=Refused)
 
@@ -172,7 +182,7 @@ def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = N
     for entry in raw_bindings:
         binding = expect_object(entry, label="settings.bindings[]", error=Refused)
         name = require_str(binding, "name", label="settings.bindings[]", non_empty=True, error=Refused)
-        parsed_bindings.append((name, {key: optional_value(binding, key) for key in object_keys(binding)}))
+        parsed_bindings.append((name, {key: _plain(optional_value(binding, key)) for key in object_keys(binding)}))
     parsed_bindings.sort(key=lambda pair: pair[0])
     domains = sorted(
         optional_str(expect_object(row, label="domain entry", error=Refused), "hostname", label="domain entry", error=Refused)
@@ -182,8 +192,8 @@ def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = N
     return {
         "compatibility_date": require_str(settings, "compatibility_date", label="settings", non_empty=True, error=Refused),
         "compatibility_flags": optional_list(settings, "compatibility_flags", label="settings", error=Refused),
-        "observability": optional_value(settings, "observability"),
-        "extras": {key: optional_value(settings, key) for key in EXTRAS_DEFAULT},
+        "observability": _plain(optional_value(settings, "observability")),
+        "extras": {key: _plain(optional_value(settings, key)) for key in EXTRAS_DEFAULT},
         "bindings": [raw_binding for _, raw_binding in parsed_bindings],
         "subdomain": {
             "enabled": require_bool(edge, "enabled", label="script subdomain", error=Refused),
@@ -222,16 +232,21 @@ def check_live(state: object) -> None:
         "A live relay binding has an unexpected type",
     )
     require(
-        optional_value(obj, "observability") == OBSERVABILITY,
+        dump_json(optional_value(obj, "observability"), sort_keys=True) == dump_json(OBSERVABILITY, sort_keys=True),
         "The live relay telemetry is not the reviewed full-rate setting",
     )
     extras = require_object(obj, "extras", label="relay state", error=Refused)
     require(
-        all(optional_value(extras, key) in allowed for key, allowed in EXTRAS_DEFAULT.items()),
+        all(
+            dump_json(optional_value(extras, key), sort_keys=True)
+            in {dump_json(item, sort_keys=True) for item in allowed}
+            for key, allowed in EXTRAS_DEFAULT.items()
+        ),
         "The live relay has a placement, tail consumer, log push or limit that a redeploy would reset",
     )
     require(
-        optional_value(obj, "subdomain") == {"enabled": True, "previews_enabled": False}
+        dump_json(optional_value(obj, "subdomain"), sort_keys=True)
+        == dump_json({"enabled": True, "previews_enabled": False}, sort_keys=True)
         and optional_value(obj, "domains") == [],
         "The live relay exposure is not workers.dev only",
     )
@@ -253,7 +268,7 @@ def render(state: object, sha: str, main: str) -> RenderedConfig:
         "compatibility_flags": optional_list(obj, "compatibility_flags", label="relay state", error=Refused),
         "workers_dev": True,
         "preview_urls": False,
-        "observability": optional_value(obj, "observability"),
+        "observability": _plain(optional_value(obj, "observability")),
         "vars": {"BUILD_SHA": sha},
         "send_email": [{"name": "EMAIL", "destination_address": names["EMAIL"]["destination_address"]}],
     }
@@ -278,17 +293,21 @@ def plan(state: object, config: object) -> list[str]:
     live = shape(require_field(state_obj, "bindings", label="relay state", error=Refused))
     after = expected_after(state_obj, config_obj)
     config_vars = require_object(config_obj, "vars", label="config", error=Refused)
+    expected_send_email: list[dict[str, str | None]] = [
+        {"name": "EMAIL", "destination_address": live["EMAIL"]["destination_address"]}
+    ]
     require(
         optional_value(config_obj, "name") == NAME
         and optional_value(config_obj, "compatibility_date") == optional_value(state_obj, "compatibility_date")
         and optional_value(config_obj, "compatibility_flags") == optional_value(state_obj, "compatibility_flags")
-        and optional_value(config_obj, "observability") == optional_value(state_obj, "observability")
+        and dump_json(optional_value(config_obj, "observability"), sort_keys=True)
+        == dump_json(optional_value(state_obj, "observability"), sort_keys=True)
         and optional_value(config_obj, "workers_dev") is True
         and optional_value(config_obj, "preview_urls") is False
         and not has_field(config_obj, "routes")
         and not has_field(config_obj, "route")
-        and optional_value(config_obj, "send_email")
-        == [{"name": "EMAIL", "destination_address": live["EMAIL"]["destination_address"]}]
+        and dump_json(optional_value(config_obj, "send_email"), sort_keys=True)
+        == dump_json(expected_send_email, sort_keys=True)
         and set(object_keys(config_vars)) == {"BUILD_SHA"},
         "The rendered config differs from the live relay",
     )
@@ -498,7 +517,7 @@ def load(path: str) -> JsonObject:
 
 def dump(path: str, value: object) -> None:
     with open(path, "w", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as handle:
-        json.dump(value, handle)
+        handle.write(dump_json(value))
 
 
 def main(argv: Sequence[str]) -> None:

@@ -16,6 +16,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from json_boundary import (
     decode_json,
+    dump_json,
     expect_object,
     require_list,
     require_str,
@@ -165,7 +166,7 @@ def main() -> None:
 
     if args.command == "list":
         status, body = call(args, "GET", PATH)
-        print(status, json.dumps(body, indent=1))
+        print(status, dump_json(body, indent=1))
     elif args.command == "revoke":
         status, body = call(
             args,
@@ -173,7 +174,7 @@ def main() -> None:
             PATH + "/revoke",
             {"user_id": args.user_id, "id": args.id},
         )
-        print(status, json.dumps(body))
+        print(status, dump_json(body))
     else:
         user_id = pick_account(args)
         status, body = call(args, "POST", PATH, {"user_id": user_id, "label": args.label})
