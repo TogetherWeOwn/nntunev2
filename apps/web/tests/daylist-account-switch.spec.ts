@@ -63,16 +63,33 @@ async function signIn(page: Page, origin: string, who: Who) {
 const list = (page: Page) => page.getByRole('list', { name: 'Thursday morning songs' }).getByRole('listitem');
 const play = (page: Page) => page.getByRole('main').getByRole('button', { name: 'Play Thursday morning', exact: true }).click();
 
+/** Notes whose list was on the page at each press on Play, as the page itself saw it. */
+const watchPresses = (page: Page) => page.evaluate(() => {
+	const pressedOn: string[] = Reflect.set(window, 'pressedOn', []) && Reflect.get(window, 'pressedOn');
+	document.addEventListener('click', ({ target }) => {
+		if (!(target as Element).closest('main [aria-label^="Play "]')) return;
+		pressedOn.push(/([AB]) Song 1/.exec(document.querySelector('main')!.textContent!)?.[1] ?? 'none');
+	}, true);
+});
+const pressedOn = (page: Page) => page.evaluate(() => Reflect.get(window, 'pressedOn') as string[]);
+/** The page drops the open list as soon as it hears of a sign-in. So this one listens before the page does, and presses in that same moment. */
+const pressWhenHeard = (page: Page) => page.addInitScript(() => addEventListener('storage', ({ key }) => {
+	if (key === 'nntune.auth.generation.v1' && Reflect.get(window, 'pressedOn')?.length === 0) document.querySelector<HTMLElement>('main [aria-label^="Play "]')!.click();
+}, true));
+
 test.use({ viewport: { width: 1440, height: 900 } });
 
 for (const heard of [true, false]) {
 	for (const how of ['in-app Back', 'Play on the open list', 'reload'] as const) {
 		test(`the listener who signed in from another tab plays their own Daylist after ${how} (${heard ? 'switch heard' : 'switch missed'})`, async ({ context, page, origin }) => {
 			const { plays } = await serve(context, origin);
+			const onOpenList = how === 'Play on the open list';
 			if (!heard) await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+			else if (onOpenList) await pressWhenHeard(page);
 			await signIn(page, origin, 'A');
 			await page.goto(`${origin}/daylist`);
 			await expect(list(page).first()).toContainText('A Song 1');
+			if (onOpenList) await watchPresses(page);
 
 			const other = await context.newPage();
 			await signIn(other, origin, 'B');
@@ -83,11 +100,13 @@ for (const heard of [true, false]) {
 				await page.locator('a[href="/search"]').first().click();
 				await page.waitForURL('**/search');
 				await page.goBack();
-			} else await play(page);
+			} else if (!heard) await play(page);
 			await expect(list(page).first()).toContainText('B Song 1');
 			expect(plays).toEqual([]);
+			if (onOpenList) expect(await pressedOn(page)).toEqual(['A']);
 
 			await play(page);
+			if (onOpenList) expect(await pressedOn(page)).toEqual(['A', 'B']);
 			await expect(page.getByTestId('library-now-playing').first()).toContainText('B Song 1');
 			await expect.poll(() => plays).toEqual([{ who: 'B', song: songs('B')[0]!.mbid }]);
 			await expect(page.locator('body')).not.toContainText('A Song');
