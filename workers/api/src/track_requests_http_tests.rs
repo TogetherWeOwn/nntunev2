@@ -824,6 +824,130 @@ fn an_admin_allowance_needs_the_role_or_a_service_account_when_the_request_is_wr
 }
 
 #[test]
+fn a_monthly_allowance_uses_the_plan_held_when_the_request_is_written() {
+    use crate::track_requests::{Allowance, CreateOutcome, RequestTarget};
+    let h = enabled();
+    seed_user(&h, "mem", "mem@example.com");
+    seed_user(&h, "other", "other@example.com");
+    paid(&h, "other", "pro");
+    h.store.track_plan_features.borrow_mut()[0].enabled = true;
+    let create = |user: &str, mbid: &str, plan_id: &'static str, limit: u32, id: &str| {
+        let target = RequestTarget {
+            kind: TargetKind::Recording,
+            mbid: mbid.into(),
+            title: "Fixture".into(),
+            artist_name: None,
+        };
+        let month = crate::track_requests::month_window(NOW);
+        let allowance = Allowance::Monthly { plan_id, limit };
+        block_on(h.store.create_track_request(user, &target, allowance, month, NOW, id)).unwrap()
+    };
+    let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_supporters.borrow()]);
+    let refused = |step: &str, plan_id: &'static str, limit: u32, expected: CreateOutcome| {
+        let before = stored();
+        for mbid in [SONG_B, SONG_C] {
+            assert_eq!(create("mem", mbid, plan_id, limit, "req-x"), expected, "{step} {mbid}");
+        }
+        assert_eq!(stored(), before, "{step}");
+    };
+    assert_eq!(create("other", SONG_B, "pro", 2, "req-b"), CreateOutcome::Created("req-b".into()));
+
+    assert_eq!(h.store.track_plan_features.borrow()[0].plan_id, "free");
+    refused("no plan", "plus", 1, CreateOutcome::NotEligible);
+    paid(&h, "mem", "max");
+    refused("switched to a plan without requests", "plus", 1, CreateOutcome::NotEligible);
+    paid(&h, "mem", "plus");
+    assert_eq!(create("mem", SONG_A, "plus", 1, "req-a"), CreateOutcome::Created("req-a".into()));
+    refused("unchanged plan, used up", "plus", 1, CreateOutcome::QuotaExhausted { used: 1, limit: 1 });
+    refused("switched to a smaller plan", "pro", 2, CreateOutcome::QuotaExhausted { used: 1, limit: 1 });
+    h.store.playback_subscriptions.borrow_mut().get_mut("mem").unwrap().paid_through_at_unix = Some(NOW as i64 - 10 * 86_400);
+    refused("lapsed plan, used up", "plus", 1, CreateOutcome::NotEligible);
+    paid(&h, "mem", "pro");
+    assert_eq!(create("mem", SONG_B, "plus", 1, "req-x"), CreateOutcome::Joined("req-b".into()));
+    assert_eq!(
+        *h.store.track_supporters.borrow(),
+        [("req-b", "other"), ("req-a", "mem"), ("req-b", "mem")].map(|(id, user)| (id.to_string(), user.to_string(), NOW))
+    );
+    assert_eq!(h.store.track_requests.borrow().len(), 2);
+}
+
+#[test]
+fn an_open_request_without_supporters_is_replaced_only_when_the_new_one_is_stored() {
+    use crate::track_requests::{Allowance, CreateOutcome, RequestTarget, TrackRequestRow};
+    let service = Allowance::Service { limit: 1 };
+    let monthly = Allowance::Monthly { plan_id: "plus", limit: 1 };
+    for (user, allowance) in [
+        ("admin1", Allowance::Unlimited),
+        ("admin1", Allowance::OwnerOnly),
+        ("bot", service),
+        ("plus1", monthly),
+    ] {
+        let h = enabled();
+        seed_admin_user(&h, "admin1", "admin@example.com");
+        for id in ["bot", "plus1"] {
+            seed_user(&h, id, &format!("{id}@example.com"));
+        }
+        h.store.service_accounts.borrow_mut().insert("bot".into());
+        let row = |id: &str, mbid: &str, status: &str| TrackRequestRow {
+            id: id.into(),
+            kind: "recording".into(),
+            mbid: mbid.into(),
+            title: "Old".into(),
+            artist_name: None,
+            status: status.into(),
+            created_at: NOW - 9,
+            resolved_at: (status != "open").then_some(NOW - 5),
+            supporters: 0,
+            revision: 3,
+        };
+        let kept = [row("closed", SONG_A, "declined"), row("elsewhere", SONG_B, "open")];
+        *h.store.track_requests.borrow_mut() = [row("empty", SONG_A, "open")].into_iter().chain(kept.clone()).collect();
+        h.store.track_job_states.borrow_mut().insert("empty".into(), "failed".into());
+        let create = || {
+            let target = RequestTarget {
+                kind: TargetKind::Recording,
+                mbid: SONG_A.into(),
+                title: "New".into(),
+                artist_name: Some("Artist".into()),
+            };
+            let month = crate::track_requests::month_window(NOW);
+            block_on(h.store.create_track_request(user, &target, allowance, month, NOW, "fresh")).unwrap()
+        };
+        let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_supporters.borrow()]);
+        let refused = |expected: CreateOutcome| {
+            let before = stored();
+            assert_eq!(create(), expected, "{allowance:?}");
+            assert_eq!(stored(), before, "{allowance:?} {expected:?}");
+        };
+        h.store.track_shared_audio.borrow_mut().insert(SONG_A.into());
+        refused(CreateOutcome::AlreadyAvailable);
+        h.store.track_shared_audio.borrow_mut().clear();
+        if allowance == monthly {
+            refused(CreateOutcome::NotEligible);
+            paid(&h, "plus1", "plus");
+        }
+        if matches!(allowance, Allowance::Monthly { .. } | Allowance::Service { .. }) {
+            let spent = ("elsewhere".to_string(), user.to_string(), NOW - 9);
+            h.store.track_supporters.borrow_mut().push(spent);
+            refused(CreateOutcome::QuotaExhausted { used: 1, limit: 1 });
+            h.store.track_supporters.borrow_mut().clear();
+        }
+
+        assert_eq!(create(), CreateOutcome::Created("fresh".into()), "{allowance:?}");
+        let fresh = TrackRequestRow {
+            title: "New".into(),
+            artist_name: Some("Artist".into()),
+            created_at: NOW,
+            revision: 0,
+            ..row("fresh", SONG_A, "open")
+        };
+        let rows: Vec<_> = kept.into_iter().chain([fresh]).collect();
+        assert_eq!(stored(), json!([rows, [("fresh", user, NOW)]]), "{allowance:?}");
+        assert_eq!(create(), CreateOutcome::AlreadySupporting("fresh".into()), "{allowance:?}");
+    }
+}
+
+#[test]
 fn an_available_track_is_reported_before_an_open_request_for_it() {
     let h = enabled();
     seed_user(&h, "pro1", "pro@example.com");

@@ -14133,6 +14133,12 @@ pub(crate) mod tests {
                         && row.status == "open"
                 })
                 .map(|row| row.id.clone());
+            let (open, empty) = match open {
+                Some(id) if !self.track_supporters.borrow().iter().any(|s| s.0 == id) => {
+                    (None, Some(id))
+                }
+                open => (open, None),
+            };
             if self.track_shared_audio.borrow().contains(&target.mbid)
                 || self
                     .track_own_audio
@@ -14159,12 +14165,20 @@ pub(crate) mod tests {
                     return Ok(CreateOutcome::NotFindable);
                 }
             }
-            if let Allowance::Monthly { plan_id, .. } = allowance {
+            if let Allowance::Monthly { .. } = allowance {
+                let live = self.live_subscription(user_id).await?;
+                let effective = crate::billing::resolve_effective_plan(
+                    live.as_ref().map(|row| row.as_view()),
+                    i64::try_from(now).unwrap_or(i64::MAX),
+                );
+                if !effective.entitled || effective.plan == crate::plan_limits::PlanId::Free {
+                    return Ok(CreateOutcome::NotEligible);
+                }
                 let limit = match self
                     .track_plan_features
                     .borrow()
                     .iter()
-                    .find(|row| row.plan_id == plan_id)
+                    .find(|row| row.plan_id == effective.plan.as_str())
                 {
                     Some(row) if row.enabled => crate::track_requests::limit_of(row.monthly_quota),
                     _ => return Ok(CreateOutcome::NotEligible),
@@ -14183,7 +14197,9 @@ pub(crate) mod tests {
             let (id, outcome) = match open {
                 Some(id) => (id.clone(), CreateOutcome::Joined(id)),
                 None => {
-                    self.track_requests.borrow_mut().push(TrackRequestRow {
+                    let mut requests = self.track_requests.borrow_mut();
+                    requests.retain(|row| empty.as_ref() != Some(&row.id));
+                    requests.push(TrackRequestRow {
                         id: new_id.to_string(),
                         kind: target.kind.as_str().to_string(),
                         mbid: target.mbid.clone(),
