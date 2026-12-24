@@ -392,7 +392,14 @@ account's devices. There is no push channel: each player polls.
   hears of. A device that played alone when it was lost keeps its place for as
   long as the API keeps its name. A start waits for it only when such devices
   fill the plan. When two starts race for the last place, the lock decides, and
-  the other one gets `404`. `max_streams` in a sync reply is the limit. A
+  the other one gets `404`. `max_streams` in a sync reply is the limit.
+  The limit that counts is the one at the moment the API grants the start,
+  under the account lock. A handoff keeps the limit that it made room under,
+  and a start that follows `room: true` says `beside: true`. If the owner has
+  lowered the limit since, that start gets `404` while too many others play.
+  They play on, and the player asks for a new turn. A limit lowered after the
+  grant does not stop that start any more: the play exists and is metered, so
+  it sounds beside the others until its song ends or it is paused. A
   device beside another page still stops by itself after 43 s without an
   answer, because the API gives its place away after 45 s. An older page is
   refused when the plan is full, and it is not paused before that.
