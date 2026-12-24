@@ -606,6 +606,56 @@ fn member_preflight_follows_the_flag() {
     assert_eq!((off.status, &off.body), (unknown.status, &unknown.body));
 }
 
+fn seed_releases(h: &Harness, releases: &[(&str, &str, Option<&str>)]) {
+    let mut mirror = h.store.track_mirror.borrow_mut();
+    let mut artists = h.store.track_release_artists.borrow_mut();
+    for (mbid, title, artist) in releases {
+        mirror.insert(mbid.to_string(), (TargetKind::Release, title.to_string()));
+        artists.insert(mbid.to_string(), artist.map(str::to_string));
+    }
+}
+
+fn found(h: &Harness, cookie: &str, query: &str) -> Vec<String> {
+    let resp = send(h, "POST", "/v1/track-requests/search", Some(json!({"query": query})), cookie);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let releases = body(&resp)["releases"].as_array().unwrap().clone();
+    releases.iter().map(|hit| hit["mbid"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn release_search_matches_the_title_or_the_artist() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    seed_releases(&h, &[
+        ("r-artist", "First", Some("Björk Quartet")),
+        ("r-title", "Björk Covers", None),
+        ("r-both", "Björk Quartet", Some("Björk Quartet")),
+        ("r-greek", "ΟΔΟΣΣΑ", Some("Other")),
+        ("r-final-sigma", "οδος", Some("Other")),
+    ]);
+    assert_eq!(found(&h, &admin, "BJÖRK"), ["r-artist", "r-title", "r-both"]);
+    assert_eq!(found(&h, &admin, "quartet"), ["r-artist", "r-both"]);
+    assert_eq!(found(&h, &admin, "ΟΔΟΣ"), ["r-greek"]);
+    assert_eq!(found(&h, &admin, "fixture artist"), [RELEASE]);
+    assert!(found(&h, &admin, "nobody").is_empty());
+}
+
+#[test]
+fn release_search_sorts_by_title_length_then_title_then_mbid() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    seed_releases(&h, &[
+        ("r-5", "tune a longer", None),
+        ("r-4", "tune abcd", None),
+        ("r-3", "tune ééé", None),
+        ("r-2", "tune zz", None),
+        ("r-1c", "tune bb", None),
+        ("r-1a", "tune bb", None),
+        ("r-1b", "tune bb", None),
+    ]);
+    assert_eq!(found(&h, &admin, "tune"), ["r-1a", "r-1b", "r-1c", "r-2", "r-3", "r-4", "r-5"]);
+}
+
 #[test]
 fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
     let h = enabled();
