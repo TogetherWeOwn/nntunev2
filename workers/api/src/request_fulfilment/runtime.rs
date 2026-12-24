@@ -26,7 +26,7 @@ use super::{
     service_admission::admit_recording,
     start_live, Admission, Chosen, FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink,
     IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester, SinkFile,
-    SourceHandoff, SourceRegrant, Target, TargetKind, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
+    SourceHandoff, SourceRegrant, Target, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
 };
 
 pub(crate) const CRON: &str = "*/5 * * * *";
@@ -258,20 +258,11 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         false => Ok(Vec::new()),
     };
     let members = members.map_err(|_| "fulfilment_queue_unavailable")?;
-    let requests = app
-        .query_typed(
-            "SELECT r.id, r.target_kind, r.target_mbid FROM public.track_requests r
-         JOIN public.track_request_supporters s ON s.request_id = r.id AND s.user_id = $1
-         JOIN public.users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL
-         WHERE r.status = 'open' AND NOT $2 AND NOT EXISTS
-             (SELECT FROM public.fulfilment_job_requests m WHERE m.request_id = r.id)
-           AND NOT EXISTS (SELECT FROM public.track_request_supporters other
-                           WHERE other.request_id = r.id AND other.user_id <> $1)
-         ORDER BY r.created_at, r.id LIMIT 16",
-            &[(&owner.as_str(), Type::TEXT), (&paid_members, Type::BOOL)],
-        )
-        .await
-        .map_err(|_| "fulfilment_queue_unavailable")?;
+    let requests = match paid_members {
+        true => Ok(Vec::new()),
+        false => super::postgres::owner_admissions(&app, &owner).await,
+    };
+    let requests = requests.map_err(|_| "fulfilment_queue_unavailable")?;
     let deps = Dependencies {
         settings: FulfilmentSettings {
             enabled: true,
@@ -294,18 +285,8 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
             },
         },
     };
-    for row in requests {
-        let id: &str = row.get(0);
-        let kind = match row.get::<_, &str>(1) {
-            "recording" => TargetKind::Recording,
-            "release" => TargetKind::Release,
-            _ => return Err("fulfilment_queue_invalid"),
-        };
-        let target = Target {
-            kind,
-            mbid: row.get(2),
-        };
-        enqueue_request(&deps, id, target, Requester::SuperAdmin, now)
+    for (id, target) in requests {
+        enqueue_request(&deps, &id, target, Requester::SuperAdmin, now)
             .await
             .map_err(|_| "fulfilment_queue_unavailable")?;
     }

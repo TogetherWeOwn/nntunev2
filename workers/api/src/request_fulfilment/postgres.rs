@@ -213,6 +213,22 @@ pub(crate) async fn retry_owner_request(
     all(test, feature = "postgres-tests"),
     all(target_arch = "wasm32", feature = "encrypted-upload-caller")
 ))]
+pub(crate) async fn owner_admissions(pg: &impl PgQuery, owner: &str) -> Res<Vec<(String, Target)>> {
+    let sql = "SELECT r.id, r.target_kind, r.target_mbid FROM track_requests r \
+         JOIN track_request_supporters s ON s.request_id = r.id AND s.user_id = $1 \
+         JOIN users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL \
+         WHERE r.status = 'open' AND NOT EXISTS \
+             (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id) \
+           AND NOT EXISTS (SELECT FROM track_request_supporters other \
+                           WHERE other.request_id = r.id AND other.user_id <> $1) \
+         ORDER BY r.created_at, r.id LIMIT 16";
+    admissions(&db(pg.query_typed(sql, &[(&owner, Type::TEXT)]).await)?)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
 pub(crate) async fn member_admissions(
     pg: &impl PgQuery,
     budget: super::fair_share::SourceBudget,
@@ -241,6 +257,14 @@ pub(crate) async fn member_admissions(
          ORDER BY c.requesters DESC, r.created_at, r.id LIMIT $1";
     let limit = i64::from(room);
     let rows = db(pg.query_typed(waiting_sql, &[(&limit, Type::INT8)]).await)?;
+    admissions(&rows)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+fn admissions(rows: &[tokio_postgres::Row]) -> Res<Vec<(String, Target)>> {
     let mut admitted = Vec::with_capacity(rows.len());
     for row in rows {
         let kind: String = db(row.try_get(1))?;
