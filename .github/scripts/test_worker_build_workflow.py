@@ -599,5 +599,39 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()),
                              ["npx", "web-secrets-seen.json", "web-upload.log"])
 
+    def test_production_web_upload_passes_every_setting_the_site_reads(self):
+        import yaml
+
+        # Empty means the page's own origin, and only a PR preview names a test origin.
+        unset = {"PUBLIC_API_BASE_URL", "TEST_SITE_ORIGIN"}
+        _, *entries = re.split(r"^\t([A-Z][A-Z0-9_]*): \{", (ROOT / "apps/web/src/env.ts").read_text(), flags=re.M)
+        declared = dict(zip(entries[::2], entries[1::2], strict=True))
+        self.assertIn("PUBLIC_BROWSER_PLAYBACK", declared)
+        static = {name for name, options in declared.items() if re.search(r"\bstatic: true\b", options)}
+        job = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]
+        [upload] = [step for step in job["steps"] if "wrangler versions upload" in step.get("run", "")]
+        [build] = [step for step in job["steps"] if step.get("run") == "pnpm build"]
+        with tempfile.TemporaryDirectory() as temp:
+            stub = Path(temp, "npx")
+            stub.write_text('#!/bin/bash\n[[ "$3" == upload ]] || exit 0\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/args"\n'
+                            'while [ "$1" != --secrets-file ]; do shift; done\ncp "$2" "$RUNNER_TEMP/secrets"\n'
+                            'echo "Worker Version ID: 12345678-1234-1234-1234-123456789abc"\n')
+            stub.chmod(0o755)
+            # GitHub gives a step an empty string for each variable and secret that is not set.
+            env = {**dict.fromkeys([*job["env"], *upload["env"]], ""), "PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp,
+                   "DEPLOY_SHA": "e" * 40, "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}
+            result = subprocess.run(["bash", "-c", upload["run"]], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            live = set(re.findall(r"^--var\n([A-Z0-9_]+):", Path(temp, "args").read_text(), re.M))
+            live |= json.loads(Path(temp, "secrets").read_text()).keys()
+        production = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())["env"]["production"]
+        live |= production.get("vars", {}).keys() | {service["binding"] for service in production["services"]}
+        self.assertEqual(
+            sorted((declared.keys() - static - live - unset) | (static - build["env"].keys())), [],
+            "apps/web/src/env.ts declares these, but the production site never gets them. SvelteKit reads them from the "
+            "live Worker, so add `--var NAME:value` to `wrangler versions upload` in deploy-production.yml. The env of "
+            "`pnpm build` reaches only one with `static: true`. If production must leave one unset, add it to `unset` here.")
+
+
 if __name__ == "__main__":
     unittest.main()
