@@ -8,6 +8,8 @@ use nntune_music_source::{MatchOutcome, ReviewReason};
 
 use super::fixtures::{deps, enqueue, recording, track, REC};
 use super::matching::match_target;
+use super::memory::MemoryMirror;
+use super::Mirror;
 
 struct Woken(AtomicBool);
 
@@ -44,4 +46,20 @@ fn a_shared_isrc_among_many_hits_never_waits_on_an_ask_it_does_not_poll() {
     finish(match_target(&d, job, 0))
         .expect("the walk waited on the mirror while its own asks held the connection")
         .unwrap();
+}
+
+#[test]
+fn an_ask_that_is_dropped_gives_up_its_place() {
+    let mirror = MemoryMirror {
+        connection: Some(Default::default()),
+        ..Default::default()
+    };
+    let target = recording();
+    let mut dropped = Box::pin(mirror.target_hints(&target));
+    assert!(dropped
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    drop(dropped);
+    assert!(finish(mirror.target_hints(&target)).is_some());
 }

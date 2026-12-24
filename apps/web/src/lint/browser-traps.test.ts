@@ -28,7 +28,9 @@ test.each([
 	['a callback that runs after the try', 'try { onMount(() => { read(localStorage); }); } catch {}', 'try { keys.map((key) => localStorage.getItem(key)); } catch {}'],
 	['a try that only cleans up', 'try { read(localStorage); } finally { done(); }', 'read(deps.sessionStorage()); const own = { sessionStorage: () => null };'],
 	['a helper with an open caller', 'const saved = () => localStorage.getItem(KEY); try { saved(); } catch {} saved();', 'const saved = () => localStorage.getItem(KEY); try { saved(); } catch {}'],
-	['a helper other files call', 'export function saved() { return localStorage.getItem(KEY); } try { saved(); } catch {}', 'async function load() { list = localStorage.getItem(KEY); } load().catch(() => {});']
+	['a helper other files call', 'export function saved() { return localStorage.getItem(KEY); } try { saved(); } catch {}', 'async function load() { list = localStorage.getItem(KEY); } load().catch(() => {});'],
+	['an arrow helper other files call', 'export const saved = () => localStorage.getItem(KEY); try { saved(); } catch {}', 'const saved = (key) => localStorage.getItem(key); try { keys.map(saved); } catch {}'],
+	['a read before the promise has its catch', 'Promise.resolve(localStorage).catch(() => {});', 'ready.then(() => localStorage.getItem(KEY)).catch(() => {});']
 ])('finds unguarded storage: %s', (_, wrong, right) => {
 	expect(does(wrong)).toEqual(['reads site storage outside a try']);
 	expect(does(right)).toEqual([]);
@@ -39,12 +41,15 @@ test.each([
 	['#767', 'const status = `${words} ${title.slice(0, 98 - words.length)}…`;'],
 	['#783', 'const title = (target.title.trim() || target.id).slice(0, 60);'],
 	['a template', 'const status = `${title} by ${artist}`.slice(0, 99);'],
-	['a guard in another function', 'const first = () => title.charCodeAt(0); const short = () => title.slice(0, MAX_TITLE);']
+	['spaces', 'title.slice( 0 , 60)'],
+	['a look at the first character only', 'function short() { title.charCodeAt(0); return title.slice(0, 60); }'],
+	['a guard in another function', 'const last = () => title.charCodeAt(59); const short = () => title.slice(0, MAX_TITLE);']
 ])('finds a cut through text: %s', (_, wrong) => expect(does(wrong)).toEqual(['cuts text with slice']));
 
 test.each([
 	'Array.from(title).slice(0, 60).join("")',
 	'tracks.slice(0, 5)',
+	'slice(0, 60)',
 	'title.slice(0, -1)',
 	'title.slice(0, title.length - suffix.length)',
 	'const at = title.indexOf(" ("); title.slice(0, at)',

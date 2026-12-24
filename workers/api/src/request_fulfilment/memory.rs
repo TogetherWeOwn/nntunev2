@@ -23,25 +23,34 @@ pub struct Connection {
 
 impl Connection {
     async fn answer(&self) {
-        let ask = self.sent.replace(self.sent.get() + 1);
+        let turn = Turn(self, self.sent.replace(self.sent.get() + 1));
         let mut sent = false;
         poll_fn(|cx| {
             let mut open = self.open.borrow_mut();
             if !std::mem::replace(&mut sent, true) {
-                open.push_back((ask, cx.waker().clone()));
+                open.push_back((turn.1, cx.waker().clone()));
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
-            if open.front().is_some_and(|(first, _)| *first != ask) {
+            if open.front().is_some_and(|(first, _)| *first != turn.1) {
                 return Poll::Pending;
-            }
-            open.pop_front();
-            if let Some((_, next)) = open.front() {
-                next.wake_by_ref();
             }
             Poll::Ready(())
         })
         .await
+    }
+}
+
+/// An ask's place in the order. An ask that is answered or dropped gives it up.
+struct Turn<'a>(&'a Connection, u32);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut open = self.0.open.borrow_mut();
+        open.retain(|(ask, _)| *ask != self.1);
+        if let Some((_, next)) = open.front() {
+            next.wake_by_ref();
+        }
     }
 }
 
