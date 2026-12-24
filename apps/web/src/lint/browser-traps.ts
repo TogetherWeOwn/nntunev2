@@ -5,7 +5,7 @@ import { bare, calleeName, children, isFunction, path, read, type Node } from '.
 export type Trap = { line: number; does: string; code: string };
 /**
  * Where a rejection goes. `caught`: a handler gets it. `kept`: the promise is awaited, stored, returned or passed on, so a `try` around it may get it.
- * `dropped`: nobody gets it.
+ * A list passed to `Promise.resolve` is `kept` too, though nobody gets its rejections. `dropped`: nobody gets it.
  */
 type Fate = 'caught' | 'kept' | 'dropped';
 /** `promise`: the fate of a promise that this code gives. `items`: the fate of the promises in a list that it gives. `await` sees the first and gives the list back as it is. */
@@ -28,13 +28,13 @@ const LISTS = new Set(['map', 'flatMap']);
 /** These lose a promise that the callback returns. */
 const LOSES = new Set(['every', 'filter', 'find', 'findIndex', 'forEach', 'some', 'sort']);
 const FOLLOWED = new Set([...REJECTS, ...LISTS, ...LOSES, 'reduce']);
-/** Whether `parent` runs `node` in a way this check follows. Any other callback runs later, where no `try` or handler out here helps. */
+/** Whether `parent` runs `node` in a way this check follows. A callback of any other call counts as unhandled, even one that runs at once, as in `Array.from`. */
 const runsHere = (node: Node, parent?: Node): parent is Node => parent?.type === 'CallExpression' && (parent.callee === node || FOLLOWED.has(calleeName(parent)));
 
 /** Whether an error in a function that runs here is handled. A `late` one rejects a promise, which reaches a `try` only by an `await` in it. A promise that is kept gets the benefit of the doubt. */
 const handles = (at: At, late: boolean) => (late ? at.promise === 'caught' || (at.promise === 'kept' && at.caught) : at.caught);
 
-/** `.catch()`, `.catch(undefined)` and `.then(done, null)` handle nothing. */
+/** `.catch()`, `.catch(undefined)` and `.then(done, null)` handle nothing. Any other value is taken to be a function, such as `handlers[name]`. */
 const isHandler = (node?: Node) => !!node && node.type !== 'Literal' && node.operator !== 'void' && path(node) !== 'undefined';
 
 /** What happens to what `child` gives, when `at` happens to what `node` gives. */
@@ -86,19 +86,58 @@ function position(node: Node): { at: number; parts: { sign: number; node: Node }
 	return { at: left.at + sign * right.at, parts: [...left.parts, ...right.parts.map((part) => ({ ...part, sign: sign * part.sign }))] };
 }
 
-/** Whether `scope` uses a character next to `cut`. In `60 - split` the check may decide `split`, so the check need not name a part that is no length. */
+type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean };
+const NONE: Node = { type: 'Literal', start: 0, end: 0, value: 0 }, ONE: Node = { ...NONE, value: 1 };
+
+/** Each value that `scope` gives `name`, with the test it waits for. `cut++` adds one. */
+function valuesOf(scope: Node, name: string): Value[] {
+	const values: Value[] = [];
+	const walk = (node: Node, test?: Node): void => {
+		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true });
+		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: node.operator !== '=' });
+		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true });
+		for (const child of children(node)) walk(child, node.test && child !== node.test ? node.test : test);
+	};
+	walk(scope);
+	return values;
+}
+
+/** Whether `node` moves a cut by one or nothing, and a read that `near` accepts decides which: `split ? 1 : 0`, `Number(split)`, or a name that gets only such values. */
+function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boolean {
+	const isStep = (node: Node, seen: string[] = []): boolean => {
+		node = bare(node);
+		if (node.type === 'ConditionalExpression') return isStep(node.consequent, seen) && isStep(node.alternate, seen);
+		if (node.type === 'LogicalExpression') return isStep(node.left, seen) && isStep(node.right, seen);
+		if (node.type === 'UnaryExpression') return node.operator === '!' || (/^[+-]$/.test(node.operator) && isStep(node.argument, seen));
+		if (node.type === 'CallExpression') return path(node.callee) === 'Number' && !!node.arguments[0] && isStep(node.arguments[0], seen);
+		if (node.type !== 'Identifier') return [0, 1, true, false].includes(node.value) || /^([!=]==?|[<>]=?)$/.test(node.operator);
+		if (seen.includes(node.name)) return true;
+		const values = valuesOf(scope, node.name), once = values.length === 2 && values[0]!.node.value === 0;
+		return !!values[0]?.declared && values.every((value) => isStep(value.node, [...seen, node.name]) && (!value.adds || once));
+	};
+	const decides = (node: Node, seen: string[] = []): boolean => {
+		if (near(node)) return true;
+		if (node.type !== 'Identifier') return children(node).some((child) => decides(child, seen));
+		// `let cut = 0` is the value before the read corrects it.
+		const values = seen.includes(node.name) ? [] : valuesOf(scope, node.name).filter((value) => !value.declared || value.node.type !== 'Literal');
+		return values.length > 0 && values.every(({ node: value, test }) => [value, test].some((part) => part && decides(part, [...seen, node.name])));
+	};
+	return isStep(node) && decides(node);
+}
+
+/** Whether `scope` uses a character next to `cut`. Both must name the same parts, except one that `corrects` the cut. */
 function checksCut(scope: Node, cut: Node, text: string): boolean {
 	const written = (node: Node) => text.slice(bare(node).start, bare(node).end);
 	const show = (parts: { sign: number; node: Node }[]) => parts.map((part) => `${part.sign} ${written(part.node)}`).sort().join();
-	const isLength = (node: Node) => isLimit(node) || (/\.length\b/.test(written(node)) && !/(charCode|codePoint)At\(/.test(written(node)));
-	const end = position(cut.arguments[1]), ends = [show(end.parts), show(end.parts.filter((part) => isLength(part.node)))];
-	const checks = (node: Node): boolean => {
+	const end = position(cut.arguments[1]);
+	const reads = (parts: typeof end.parts) => (node: Node): boolean => {
 		if (node.type !== 'CallExpression' || !/^(charCode|codePoint)At$/.test(calleeName(node)) || bare(node.callee).type !== 'MemberExpression' || !node.arguments[0]) return false;
 		const read = position(node.arguments[0]);
-		return written(bare(node.callee).object) === written(bare(cut.callee).object) && Math.abs(read.at - end.at) <= 1 && ends.includes(show(read.parts));
+		return written(bare(node.callee).object) === written(bare(cut.callee).object) && Math.abs(read.at - end.at) <= 1 && show(read.parts) === show(parts);
 	};
-	const search = (node: Node): boolean => checks(node) || (!(node.type === 'ExpressionStatement' && checks(node.expression)) && children(node).some(search));
-	return search(scope);
+	const near = reads(end.parts);
+	const search = (node: Node): boolean => near(node) || (!(node.type === 'ExpressionStatement' && near(node.expression)) && children(node).some(search));
+	return search(scope) || end.parts.some((part) => corrects(part.node, scope, reads(end.parts.filter((other) => other !== part))));
 }
 
 const cutsText = (node: Node) =>
