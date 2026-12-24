@@ -47,7 +47,8 @@ export interface LibraryRefreshUpdate {
 export interface LibraryRefresherDeps {
 	sessionStorage: () => SnapshotStorage | null;
 	invalidateLibraryCache: (status?: number) => void;
-	onAccessRefused?: () => void;
+	/** `status` is the server's refusal. Without one, this tab still held another listener's library. */
+	onAccessRefused?: (status?: number) => void;
 	onStateChange?: (state: LibraryRefreshState, update: LibraryRefreshUpdate) => void;
 	timeoutMs?: number;
 }
@@ -370,7 +371,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 		inMemorySnapshot = null;
 		if (replaced && notify) {
 			clearToasts();
-			if (deps.onAccessRefused) deps.onAccessRefused();
+			if (deps.onAccessRefused) deps.onAccessRefused(status);
 			else globalThis.window?.dispatchEvent?.(new Event(LIBRARY_ACCESS_REFUSED_EVENT));
 		}
 		if (status) deps.invalidateLibraryCache(status);

@@ -14,6 +14,7 @@
 	import { saved, type SavedKind } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { matchesBoundary } from './public-routes.js';
+	import { pushToast } from './toasts.js';
 	import {
 		FILTER_LABELS,
 		groupLibrary,
@@ -99,12 +100,18 @@
 	});
 	// The rail is display:none below 800px and a modal inside it never shows, so the dialogs live on the body.
 	const asking = $derived(playlistDialogs.request !== null);
+	let dismissFailure = () => {};
 	$effect(() => {
 		if (!asking) return;
+		dismissFailure();
 		let host: ReturnType<typeof mount> | undefined;
 		let stale = false;
 		void import('../library/PlaylistDialogs.svelte').then(({ default: PlaylistDialogs }) => {
 			if (!stale) host = mount(PlaylistDialogs, { target: document.body });
+		}, () => {
+			if (stale) return;
+			playlistDialogs.close();
+			dismissFailure = pushToast('We couldn’t open that. Try again, or reload the page.');
 		});
 		return () => {
 			stale = true;

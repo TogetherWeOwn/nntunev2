@@ -1,14 +1,14 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { onMount, untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { AUTH_LOCK, observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { saved } from '../library/saved.svelte.js';
 import { isMbid } from './client.js';
 import { getMixes, type Mixes } from './mixes-client.js';
 
 type MixesState =
 	| { kind: 'idle' | 'loading' | 'signin' }
-	| { kind: 'ready'; data: Mixes }
+	| { kind: 'ready'; data: Mixes; session: AccountSession }
 	| { kind: 'error'; reference?: string };
 
 const FRESH_MS = 60_000;
@@ -42,6 +42,8 @@ function createMixesStore() {
 	async function read(key: string, ids: string[]) {
 		const { signal } = (abort = new AbortController());
 		try {
+			// A sign-in in any tab holds this lock, so this waits for the account it leaves.
+			await navigator.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
 			const owner = await account.capture();
 			if (!owner) {
 				const refused = await withoutOwner(signal);
@@ -52,7 +54,7 @@ function createMixesStore() {
 			if (signal.aborted) return;
 			readKey = key;
 			readAt = Date.now();
-			state = { kind: 'ready', data };
+			state = { kind: 'ready', data, session: owner };
 		} catch (cause) {
 			if (signal.aborted) return;
 			state = cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
@@ -76,6 +78,11 @@ function createMixesStore() {
 			pendingKey = key;
 			abort?.abort();
 			return (pending = read(key, ids));
+		},
+		/** Another tab can change the account while these mixes stay open. Their songs then play for nobody, and the new listener's mixes load. */
+		act(run: (session: AccountSession) => unknown): void {
+			if (state.kind !== 'ready') return;
+			void (state.session.isCurrent() ? run(state.session) : this.load());
 		}
 	};
 }
