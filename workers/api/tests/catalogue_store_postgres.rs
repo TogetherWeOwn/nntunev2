@@ -2789,4 +2789,118 @@ async fn track_request_reads_try_a_configured_mirror_once() {
     );
 }
 
+#[tokio::test]
+async fn member_sweep_counts_the_requests_it_fulfilled() {
+    let accounts = disposable_accounts::Accounts::new(3).await;
+    let [member, other, deleting] = [0, 1, 2].map(|index| accounts.id(index).to_owned());
+    let observer = &accounts.observer;
+    let request = async |user: &str, kind: &str| -> Result<String, String> {
+        let row = observer
+            .query_one(
+                "WITH request AS (INSERT INTO public.track_requests \
+                   (id, target_kind, target_mbid, title, created_at) \
+                   SELECT id, $2, id, 'Synthetic', 1 FROM (SELECT gen_random_uuid()::text AS id) \
+                   RETURNING id) \
+                 INSERT INTO public.track_request_supporters (request_id, user_id, requested_at) \
+                 SELECT id, $1, 1 FROM request RETURNING request_id",
+                &[&user, &kind],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(row.get(0))
+    };
+    let share = async |ids: &[&String]| {
+        observer
+            .execute(
+                "INSERT INTO public.library \
+                   (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+                 SELECT 'sweep-' || id, 'sweep-' || id, NULL, \
+                   CASE target_kind WHEN 'release' THEN id END, \
+                   CASE target_kind WHEN 'recording' THEN ARRAY[id] ELSE ARRAY[]::text[] END \
+                 FROM public.track_requests WHERE id = ANY($1)",
+                &[&ids],
+            )
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let sweep = async |user: &str| {
+        catalogue_store_for_postgres_test(
+            private_client().await?,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        )
+        .sweep_track_requests(9, Some(user))
+        .await
+        .map_err(|_| "sweep failed".to_owned())
+    };
+    let result: Result<_, String> = async {
+        let first = request(&member, "recording").await?;
+        let second = request(&member, "recording").await?;
+        let third = request(&member, "release").await?;
+        let unavailable = request(&member, "recording").await?;
+        let others = request(&other, "recording").await?;
+        let fenced = request(&deleting, "recording").await?;
+        observer
+            .execute(
+                "UPDATE public.users SET deleting_at = now() WHERE id = $1",
+                &[&deleting],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        share(&[&others, &fenced]).await?;
+        let none = sweep(&member).await?;
+        share(&[&first]).await?;
+        let one = sweep(&member).await?;
+        share(&[&second, &third]).await?;
+        let several = sweep(&member).await?;
+        let repeated = sweep(&member).await?;
+        let counts = (none, one, several, repeated, sweep(&deleting).await?);
+
+        let mut statuses = Vec::new();
+        for id in [&first, &second, &third, &unavailable, &others, &fenced] {
+            let row = observer
+                .query_one(
+                    "SELECT status, revision FROM public.track_requests WHERE id = $1",
+                    &[id],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            statuses.push((row.get::<_, String>(0), row.get::<_, i64>(1)));
+        }
+        Ok((counts, statuses))
+    }
+    .await;
+    let cleaned = observer
+        .batch_execute(&format!(
+            "DELETE FROM public.library WHERE idempotency_key IN (SELECT 'sweep-' || request_id \
+               FROM public.track_request_supporters WHERE user_id IN ('{member}', '{other}', '{deleting}')); \
+             DELETE FROM public.track_requests WHERE id IN (SELECT request_id \
+               FROM public.track_request_supporters WHERE user_id IN ('{member}', '{other}', '{deleting}'))"
+        ))
+        .await;
+    accounts.cleanup().await;
+    cleaned.unwrap();
+    let (counts, statuses) = result.unwrap();
+    assert_eq!(
+        counts,
+        (0, 1, 2, 0, 0),
+        "none, one, several, repeated, deleting"
+    );
+    let fulfilled = || ("fulfilled".to_owned(), 1);
+    let open = || ("open".to_owned(), 0);
+    assert_eq!(
+        statuses,
+        [
+            fulfilled(),
+            fulfilled(),
+            fulfilled(),
+            open(),
+            open(),
+            open()
+        ]
+    );
+}
+
 include!("fixtures/catalogue_extras_postgres.rs");

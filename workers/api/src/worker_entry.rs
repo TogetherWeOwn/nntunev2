@@ -9477,9 +9477,7 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 match supporter {
                     Some(user_id) => {
-                        crate::track_requests::member_sweep_on(&mut client, user_id, now)
-                            .await
-                            .map(u64::from)
+                        crate::track_requests::member_sweep_on(&mut client, user_id, now).await
                     }
                     None => crate::track_requests::sweep_fulfilled_on(&client, now, None).await,
                 }
