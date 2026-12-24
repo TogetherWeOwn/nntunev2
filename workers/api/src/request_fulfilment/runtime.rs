@@ -3,13 +3,12 @@ use std::time::Duration;
 use futures_util::Stream;
 use nntune_music_source::{callback::sonari_completion, ApiKey, HttpMusicSource};
 use serde::Deserialize;
-use tokio_postgres::types::Type;
 use worker::{Env, Method, Request, Response};
 
 use crate::{
     ingest_session_stage_policy::worker::secret,
     music_source_runtime::{source_config_from_env, SourceUnavailable, WorkerTransport},
-    postgres::{PgClient, PgQuery},
+    postgres::PgClient,
     private_listening::PrivateListening,
     worker_entry::{
         collect_worker_body, connect_fulfilment, connect_fulfilment_app, CollectedBody,
@@ -26,7 +25,7 @@ use super::{
     service_admission::admit_recording,
     start_live, Admission, Chosen, FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink,
     IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester, SinkFile,
-    SourceHandoff, SourceRegrant, Target, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
+    SourceHandoff, SourceRegrant, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
 };
 
 pub(crate) const CRON: &str = "*/5 * * * *";
