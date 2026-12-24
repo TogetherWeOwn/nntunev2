@@ -219,7 +219,7 @@
 			{/snippet}
 		</CollectionHeader>
 		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
-		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
+		<ActionRow {playing} canPlay={status.kind === 'ready' && playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
 			onplay={() => act((session) => (inPlaylist ? player.media.playCurrent() : playAll(player, playable, undefined, session)))}
 			onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => act((session) => playAll(player, shuffled(playable), undefined, session))}
