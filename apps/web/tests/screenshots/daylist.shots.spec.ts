@@ -328,6 +328,98 @@ test('a browser that is slow to say who is signed in still gets the Daylist', as
 	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
 });
 
+/** The next `times` cache listings take 700 ms. The look for a sign-in under way gives up after 500 ms. */
+const slowCaches = (page: Page, times: number) => page.evaluate((times) => {
+	caches.keys = async () => {
+		if (times-- > 0) await new Promise((resolve) => setTimeout(resolve, 700));
+		return CacheStorage.prototype.keys.call(caches);
+	};
+}, times);
+const toasts = (page: Page) => page.getByTestId('toast');
+const writes = (page: Page) => {
+	const sent: string[] = [];
+	page.on('request', (request) => { if (request.method() === 'POST' && request.url().includes('/v1/me/playlists')) sent.push(new URL(request.url()).pathname); });
+	return sent;
+};
+/** What a listener presses, once the page is done loading and has no more caches to list. */
+async function press(page: Page, label: string) {
+	await page.waitForLoadState('networkidle');
+	if (label !== 'Save as playlist') await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
+	return page.getByRole(label === 'Save as playlist' ? 'button' : 'menuitem', { name: label });
+}
+
+for (const label of ['Play next', 'Add to queue', 'Go to song radio', 'Add to new playlist', 'Save as playlist']) {
+	test(`${label} still happens, once, when the browser is slow to list its caches`, async ({ page, origin }) => {
+		const api = await open(page, origin), sent = writes(page), radio: string[] = [];
+		await page.route('**/v1/radio?**', (route) => {
+			radio.push(route.request().url());
+			return route.fulfill({ json: { items: daylist.tracks.slice(2, 5) } });
+		});
+		const item = await press(page, label);
+		await expect(item).toBeVisible();
+		await slowCaches(page, 1);
+		await item.click();
+		if (label === 'Save as playlist') await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+		else if (label === 'Add to new playlist') await expect(toasts(page)).toContainText('Added to');
+		else await expect(page.getByRole('listitem').filter({ hasText: ', now playing' })).toContainText(daylist.tracks[label === 'Go to song radio' ? 2 : 0]!.title);
+		await page.waitForTimeout(300);
+		const writing = label.endsWith('playlist');
+		expect(sent).toEqual(writing ? ['/v1/me/playlists'] : []);
+		expect(api.playlists.size).toBe(writing ? 1 : 0);
+		expect(radio).toHaveLength(label === 'Go to song radio' ? 1 : 0);
+	});
+}
+
+for (const label of ['Add to new playlist', 'Save as playlist']) {
+	test(`${label} says so when the browser never lists its caches, and works once it does`, async ({ page, origin }) => {
+		const api = await open(page, origin), sent = writes(page);
+		const item = await press(page, label);
+		await expect(item).toBeVisible();
+		await slowCaches(page, Infinity);
+		await item.click();
+		await expect(toasts(page)).toContainText('Try again.');
+		await expect(page.getByText(`${daylist.tracks.length} songs`)).toBeVisible();
+		expect(sent).toEqual([]);
+		await slowCaches(page, 0);
+		await (await press(page, label)).click();
+		await expect.poll(() => api.playlists.size).toBe(1);
+		if (label === 'Save as playlist') {
+			await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+			await expect(toasts(page)).toHaveCount(0);
+		}
+		expect(sent).toEqual(['/v1/me/playlists']);
+	});
+
+	test(`${label} is dropped when another listener signs in while the browser lists its caches`, async ({ page, origin }) => {
+		const api = await open(page, origin), sent = writes(page);
+		const item = await press(page, label);
+		await expect(item).toBeVisible();
+		await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: { ...daylist, tracks: daylist.tracks.slice(0, 5) } }));
+		await slowCaches(page, 1);
+		await item.click();
+		// The other tab's storage event has not arrived yet.
+		await page.evaluate((key) => localStorage.setItem(key, 'next'), AUTH_GENERATION_KEY);
+		await expect(page.getByText('5 songs')).toBeVisible();
+		await expect(page.getByRole('menuitem')).toHaveCount(0);
+		await page.waitForTimeout(1_000);
+		expect(sent).toEqual([]);
+		expect(api.playlists.size).toBe(0);
+		await expect(toasts(page)).toHaveCount(0);
+	});
+}
+
+test('Save pressed twice while the browser lists its caches is sent once', async ({ page, origin }) => {
+	const api = await open(page, origin), sent = writes(page);
+	const save = await press(page, 'Save as playlist');
+	await expect(save).toBeVisible();
+	await slowCaches(page, 2);
+	await save.dblclick();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+	await page.waitForTimeout(1_000);
+	expect(sent).toEqual(['/v1/me/playlists']);
+	expect(api.playlists.size).toBe(1);
+});
+
 test('no history says the Daylist is on its way and points at search', async ({ page, origin }) => {
 	await open(page, origin, emptyDaylist);
 	await expect(page.getByRole('heading', { name: 'Your Daylist is on its way' })).toBeVisible();

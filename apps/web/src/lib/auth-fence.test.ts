@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { API_REQUEST_TIMEOUT_MS, ApiClient } from './api/client.js';
+import { API_REQUEST_TIMEOUT_MS, ApiClient, holdOwner } from './api/client.js';
 import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence } from './auth-fence.js';
 import { createBrowserPlaybackGrant } from './player/browserPlaybackGrant.js';
 import { createPlayerController } from './player/controller.svelte.js';
@@ -59,6 +59,32 @@ it('shares the read lock, queues logout and recovers after storage errors', asyn
 	expect(await (await captureAuthFence())?.run(() => true)).toBe(true);
 	expect(read()).not.toBe(initial);
 	expect(await first!.run(() => true)).toBeUndefined();
+});
+it.each([['once', 1, 1], ['every time', Infinity, 0]])('starts a write at most once when the caches are listed too late %s', async (_, late, runs) => {
+	setup();
+	const owner = (await captureAuthFence())!, list = caches.keys.bind(caches), write = vi.fn(async () => 'saved');
+	vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		if (late-- > 0) await new Promise((resolve) => setTimeout(resolve, 700));
+		return list();
+	});
+	const sent = await holdOwner(owner, write);
+	expect(await sent?.reply).toBe(runs ? 'saved' : undefined);
+	expect(write).toHaveBeenCalledTimes(runs);
+	expect(owner.isCurrent()).toBe(true);
+});
+it('never starts a write again after it failed, and none for an account that left while the caches were listed', async () => {
+	const { write: store } = setup();
+	const owner = (await captureAuthFence())!, lost = vi.fn(async () => { throw new Error('lost'); });
+	const sent = await holdOwner(owner, lost);
+	await expect(sent?.reply).rejects.toThrow('lost');
+	expect(lost).toHaveBeenCalledOnce();
+	const listed = Promise.withResolvers<string[]>(), write = vi.fn();
+	vi.spyOn(caches, 'keys').mockReturnValueOnce(listed.promise);
+	const pending = holdOwner(owner, write);
+	store(AUTH_GENERATION_KEY, 'next-account');
+	listed.resolve([]);
+	expect(await pending).toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
 });
 it.each([null, '', 'established'])('captures read-only only with an established generation (%s)', async (id) => {
 	const { setItem, removeItem, write } = setup();
