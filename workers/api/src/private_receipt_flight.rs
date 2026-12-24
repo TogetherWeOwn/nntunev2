@@ -1,39 +1,66 @@
-//! A slot-zero play's receipt in one database round trip, for the media relay
-//! and for Stream. The verified caller and play key every read, so the driver
-//! sends them all before the first reply. The reads share no snapshot, but
-//! Postgres runs a pipeline in order, so the lease reread follows every check.
+//! A play's receipt in one database round trip, for the media relay and for
+//! Stream. The verified caller and play key every read, so the driver sends
+//! them all before the first reply. The reads share no snapshot, but Postgres
+//! runs a pipeline in order, so the lease reread follows every check.
 use super::*;
-use crate::worker_entry::playback_lease_from_row;
-use tokio_postgres::{types::ToSql, Error, Row};
+use tokio_postgres::{types::ToSql, Row};
 
-const LEASE_RECEIPT: &str = concat!(
-    "SELECT session_id, track_id, play_id, epoch, expires_at, ",
-    "COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) ",
-    "AS continuation_deadline, browser_receipt::text AS receipt ",
-    "FROM public.playback_leases WHERE user_id = $1 AND play_id = $2"
-);
+/// The slot that holds the play `$2`. A play that moved to another slot leaves
+/// an ended row behind.
+macro_rules! held_play_sql {
+    ($columns:literal) => {
+        concat!(
+            "SELECT ",
+            $columns,
+            " FROM (SELECT 0 AS slot, session_id, track_id, play_id, epoch, expires_at, ",
+            "COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) ",
+            "AS continuation_deadline, browser_receipt FROM public.playback_leases ",
+            "WHERE user_id = $1 AND play_id = $2 UNION ALL ",
+            "SELECT slot, session_id, track_id, play_id, epoch, expires_at, continuation_deadline, ",
+            "browser_receipt FROM public.playback_lease_slots WHERE user_id = $1 AND play_id = $2 ",
+            "ORDER BY expires_at DESC, slot LIMIT 1) AS held"
+        )
+    };
+}
+
+const HELD_PLAY: &str = held_play_sql!("held.*, held.browser_receipt::text AS receipt");
 
 const RECEIPT_SESSION: &str = concat!(
-    "SELECT id, created_at, expires_at, rotation_counter FROM public.sessions ",
-    "WHERE id = (SELECT browser_receipt->>'account_session' FROM public.playback_leases ",
-    "WHERE user_id = $1 AND play_id = $2) AND user_id = $1 AND NOT revoked"
+    "SELECT id, created_at, expires_at, rotation_counter FROM public.sessions WHERE id = (",
+    held_play_sql!("browser_receipt->>'account_session'"),
+    ") AND user_id = $1 AND NOT revoked"
 );
 
+pub(super) async fn held_play(
+    db: &impl PgQuery,
+    user: &str,
+    play: &str,
+) -> Result<Option<HeldSlot>, StoreError> {
+    db.query_typed_opt(HELD_PLAY, &[(&user, Type::TEXT), (&play, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?
+        .as_ref()
+        .map(HeldSlot::from_row)
+        .transpose()
+}
+
+#[allow(clippy::large_enum_variant)]
 pub(super) enum StreamLoad {
     Answered(Option<PrivateReceipt>),
-    Serial {
+    Service {
         user: String,
-        play: String,
-        slot_zero: Option<(LeaseRow, ReceiptPins)>,
+        slot: u32,
+        lease: LeaseRow,
+        pins: ReceiptPins,
     },
 }
 
 struct Flight<C> {
-    lease: Result<Option<Row>, Error>,
+    held: Result<Option<HeldSlot>, StoreError>,
     caller: C,
     private: Result<bool, StoreError>,
     publication: Result<Option<(ResolvedMusic, Row)>, StoreError>,
-    current: Result<Option<LeaseRow>, StoreError>,
+    current: Result<Option<HeldSlot>, StoreError>,
 }
 
 async fn flight<C>(
@@ -45,38 +72,28 @@ async fn flight<C>(
     caller: impl std::future::Future<Output = C>,
 ) -> Result<Flight<C>, StoreError> {
     let key = derive_play_idempotency_key(user, track, play).map_err(|_| StoreError)?;
-    let ((lease, caller, private), (publication, current)) = Box::pin(async {
+    let ((held, caller, private), (publication, current)) = Box::pin(async {
         futures_util::future::join(
             futures_util::future::join3(
-                db.query_typed_opt(LEASE_RECEIPT, &[(&user, Type::TEXT), (&play, Type::TEXT)]),
+                held_play(db, user, play),
                 caller,
                 playback_privacy_mark(db, user, &key),
             ),
             futures_util::future::join(
                 lookup_scoped(db, track, scope.publication, None, None),
-                query_playback_lease_row(db, user),
+                held_play(db, user, play),
             ),
         )
         .await
     })
     .await;
     Ok(Flight {
-        lease,
+        held,
         caller,
         private,
         publication,
         current,
     })
-}
-
-fn slot_zero(
-    lease: Result<Option<Row>, Error>,
-) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
-    let Some(row) = lease.map_err(|_| StoreError)? else {
-        return Ok(None);
-    };
-    let raw: Option<&str> = row.try_get("receipt").map_err(|_| StoreError)?;
-    matching_pins(playback_lease_from_row(&row)?, raw)
 }
 
 fn pinned(
@@ -115,9 +132,13 @@ impl PrivatePlayback<'_> {
             return Ok(None);
         }
         let read = flight(db, user, track, play, scope, authorized(db, policy, claims)).await?;
-        let Some((lease, pins)) = slot_zero(read.lease)? else {
+        let Some(held) = read.held? else {
             return Ok(None);
         };
+        let Some(pins) = held.pins()? else {
+            return Ok(None);
+        };
+        let lease = held.lease;
         if path != format!("{}/{}/{}", lease.track_id, lease.session_id, lease.play_id) {
             return Ok(None);
         }
@@ -148,16 +169,15 @@ impl PrivatePlayback<'_> {
         let Some(receipt) = receipt.filter(|receipt| now() < receipt.music.grant_deadline) else {
             return Ok(None);
         };
-        Ok(Some((receipt, read.current?)))
+        Ok(Some((receipt, read.current?.map(|held| held.lease))))
     }
 
-    pub(super) async fn slot_zero_stream_receipt(
+    pub(super) async fn stream_receipt(
         &self,
         db: &impl PgQuery,
         bearer: &str,
         scope: BrowserScope<'_>,
         now: &impl Fn() -> SystemTime,
-        headless_enabled: bool,
     ) -> Result<StreamLoad, StoreError> {
         const REFUSED: StreamLoad = StreamLoad::Answered(None);
         let Some((user, track, play)) =
@@ -179,17 +199,21 @@ impl PrivatePlayback<'_> {
             db.query_typed_one(include_str!("private_listening_access.sql"), &access),
         );
         let read = flight(db, &user, &track, &play, scope, session_and_access).await?;
-        let (lease, pins) = match slot_zero(read.lease)? {
-            Some((lease, pins)) if pins.service_credential.is_none() => (lease, pins),
-            None if !headless_enabled => return Ok(REFUSED),
-            slot_zero => {
-                return Ok(StreamLoad::Serial {
-                    user,
-                    play,
-                    slot_zero,
-                })
-            }
+        let Some(held) = read.held? else {
+            return Ok(REFUSED);
         };
+        let Some(pins) = held.pins()? else {
+            return Ok(REFUSED);
+        };
+        let HeldSlot { slot, lease, .. } = held;
+        if pins.service_credential.is_some() {
+            return Ok(StreamLoad::Service {
+                user,
+                slot,
+                lease,
+                pins,
+            });
+        }
         let (session, admitted) = read.caller;
         let caller = match session.map_err(|_| StoreError)? {
             Some(row)
@@ -238,8 +262,12 @@ impl PrivatePlayback<'_> {
         }) else {
             return Ok(REFUSED);
         };
-        let live = read.current?.as_ref() == Some(&receipt.relay.lease)
+        let live = read
+            .current?
+            .is_some_and(|held| held.lease == receipt.relay.lease)
             && now() < receipt.music.grant_deadline;
-        Ok(StreamLoad::Answered(live.then_some(receipt)))
+        Ok(StreamLoad::Answered(
+            live.then_some(PrivateReceipt { slot, ..receipt }),
+        ))
     }
 }

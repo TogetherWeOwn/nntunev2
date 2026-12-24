@@ -531,3 +531,8 @@ sha256 = "25e3cf2537e26e1dc19db6e8f83749529ba95f90c53de81c023c4181157ff272"
 file = "0105_mb_track_title.sql"
 target = "mirror"
 sha256 = "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"
+
+[[migration]]
+file = "0106_member_playback_handoff.sql"
+target = "app"
+sha256 = "db2179afb5f5b1cd1b28883b8bdf68b312a4a315c6700657def0039e6dee166f"

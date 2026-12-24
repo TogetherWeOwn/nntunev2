@@ -875,6 +875,12 @@ jobs:
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::search_playable::
+      - name: Exercise the streams of a plan and of a service account on disposable PostgreSQL
+        if: matrix.leg == 'retry'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_search_ci
+        run: |
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::plan_streams::
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
