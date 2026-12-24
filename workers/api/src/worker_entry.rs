@@ -5540,6 +5540,7 @@ impl Store for PgStore {
                             (&queue_ids, Type::TEXT_ARRAY),
                             (&queue_rev, Type::TEXT),
                             (&i64::from(sync.visit), Type::INT8),
+                            (&!sync.bounded, Type::BOOL),
                         ],
                     )
                     .await
@@ -5694,17 +5695,36 @@ impl Store for PgStore {
         destination: &str,
         handoff: &crate::member_devices::Handoff,
     ) -> Result<crate::member_devices::HandoffOutcome, StoreError> {
-        use crate::member_devices::{Handoff, HandoffOutcome, HANDOFF_SQL};
+        use crate::member_devices::{Handoff, HandoffOutcome, SoloRule, CANCEL_SQL, HANDOFF_SQL};
         let Handoff {
             from,
             after,
             local,
             displaced,
             follow,
+            solo,
         } = handoff;
+        let holds = *solo == Some(SoloRule::Wait);
         Self::bounded(
             async {
                 let db = self.connect().await?;
+                if *solo == Some(SoloRule::Cancel) {
+                    let ended = db
+                        .query_typed_opt(
+                            CANCEL_SQL,
+                            &[
+                                (&user_id, Type::TEXT),
+                                (&destination, Type::TEXT),
+                                (after, Type::INT8),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| StoreError)?;
+                    return Ok(match (ended, after) {
+                        (Some(_), Some(seq)) => HandoffOutcome::Accepted(*seq),
+                        _ => HandoffOutcome::Superseded,
+                    });
+                }
                 let row = db
                     .query_typed_one(
                         HANDOFF_SQL,
@@ -5716,6 +5736,7 @@ impl Store for PgStore {
                             (local, Type::BOOL),
                             (displaced, Type::BOOL),
                             (follow, Type::TEXT),
+                            (&holds, Type::BOOL),
                         ],
                     )
                     .await
@@ -5770,7 +5791,7 @@ impl Store for PgStore {
         user_id: &str,
         device_id: &str,
         visit: u32,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<(bool, Option<crate::member_devices::Solo>), StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;

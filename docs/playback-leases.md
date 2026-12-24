@@ -283,9 +283,12 @@ account's devices. There is no push channel: each player polls.
   player goes on where it stopped, unless its member paused it or another
   device started. It waits one more sync, so that a start already waiting
   elsewhere goes first. `poll_hint_ms` says whether another page is there. A
-  player that was alone at its last answer plays on without a network. So does
-  a page from before this limit. Beside either, both can sound until it is back
-  or its loaded song ends.
+  player that was alone at its last answer plays on without a network. The API
+  keeps its name when it drops it, and a start elsewhere waits for it, see
+  below. A sync says in `bounded` whether the player knew of another page, so
+  one whose replies were lost counts as alone. A page from before this limit
+  leaves no name. Beside one, both can sound until it is back or its loaded
+  song ends.
 - A page from an older version takes no part in handoffs, and it and a newer
   page do not list each other. The API holds them to one player. While a newer
   page plays, or a start for it is on its way, each sync of an older page that
@@ -313,10 +316,28 @@ account's devices. There is no push channel: each player polls.
 - A track or queue entry the member picks takes the same path as Play here.
   Beside other devices what was selected stays until that check has passed.
   Then the pick shows, and it starts when the API delivers the start.
-  The API stops waiting for a device 45 s after its last sync. A request
+  The API stops waiting for a device 45 s after its last sync, unless that
+  device played alone. A request
   lasts 30 s, so Play here and a pick renew theirs with `after` before it runs
   out. A player that came back in a gap between two requests would find nobody
   waiting and play on.
+- A device that played alone may still sound out of reach, and only its next
+  report tells. A pick, Play and Play here therefore send `solo: "wait"`, and
+  the API holds that start until the device reports a pause or signs off.
+  Replies name such a device in `solo`, first of all one that has missed a
+  sync. The player says whom it waits for. 45 s after that device's last word
+  it offers "Play here anyway", which is the same request without `solo`. Only
+  that press starts it, never a clock. Play pressed during the wait brings up
+  the offer.
+  Cancel (`solo: "cancel"` with `after`) ends the request, so whoever comes
+  back plays on. The wait also ends after 10 minutes, after the page slept or
+  was left, and when an API from before `solo` answers, because that one would
+  start after 45 s.
+  A player asks to wait for 24 h after the device's last word. The API keeps
+  the name for 25 h, so none disappears under a start that waits, and keeps
+  seven for each member. Later, or with more of them, a start goes ahead and
+  both can sound. So they can when a device reported a pause and was then
+  played without a network, because nothing tells the API.
 - A player that hears another device play at the same time, or that has not
   heard of one for 17 s, asks the start route whether another device has
   replaced its play, and then stops. A page from before picks waited starts one
@@ -327,8 +348,9 @@ account's devices. There is no push channel: each player polls.
   `check: true` with `stop_others: true`, and the API also pauses every other
   device that plays or is about to and says in `playing` whether one still
   does. The player asks again each second and starts by itself once nobody
-  plays, or after 43 s. It first gives device sync 8 s, or two failed syncs in
-  a row if it knows of no other device. If the start route gives no answer
+  plays, or after 43 s. A device named in `solo` is waited for here too. The
+  player first gives device sync 8 s, or two failed syncs in a row if it knows
+  of no other device. If the start route gives no answer
   either, or an older API refuses the question with `400`, the player starts at
   once, or 43 s after the press if another device still played at the last
   answer.
@@ -360,8 +382,9 @@ account's devices. There is no push channel: each player polls.
   confirms it still holds the lease. A failed request or mismatched reply
   leaves the original play paused with its privacy unchanged. A missing
   play alone cannot authorize a fresh start. For `displaced: true` the
-  API checks the member's lease names another live player and waits for
-  its pause even if its cached state already says paused. The start command
+  API checks the member's lease names another player that is live, or that
+  played alone when it was lost. It waits for a live one's pause even if its
+  cached state already says paused. The start command
   carries the lease check after that pause so a poll can recover the same
   selection even if the request reply arrives late or never arrives.
   A player with no

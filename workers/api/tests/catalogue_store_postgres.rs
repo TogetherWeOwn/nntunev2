@@ -2628,7 +2628,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let idle = r#","state":{"track_id":null,"position_ms":0,"paused":true,"volume":70}"#.to_string();
         let handoff = |user: &str, to: &str, from: &str, after: Option<i64>| {
             let (user, to) = (user.to_owned(), to.to_owned());
-            let request = Handoff { from: from.to_owned(), after, local: false, displaced: false, follow: None };
+            let request = Handoff { from: from.to_owned(), after, local: false, displaced: false, follow: None, solo: None };
             let fresh = &fresh;
             async move { fresh().await?.device_handoff(&user, &to, &request).await.map_err(|_| "handoff failed".to_string()) }
         };
@@ -2709,7 +2709,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
 
         // A paused row may be older than a local selection. Losing the POST reply must still send the source a pause.
         sync(&alice, "phone", &paused("ed05a", 10_000)).await?;
-        let push = Handoff { from: "phone".into(), after: None, local: true, displaced: false, follow: None };
+        let push = Handoff { from: "phone".into(), after: None, local: true, displaced: false, follow: None, solo: None };
         let request = fresh().await?.device_handoff(&alice, "computer", &push).await.map_err(|_| "push")?;
         check(request == HandoffOutcome::Accepted(7) && waits().await? == ["phone"], "even a cached pause needs a fresh report")?;
         check(sync(&alice, "computer", &idle).await?.commands.is_empty(), "a cached selection cannot start")?;
@@ -2726,7 +2726,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '50 seconds' WHERE user_id = $1 AND device_id = 'computer'", &[&alice]).await.map_err(|e| e.to_string())?;
         sync(&alice, "phone", &paused("ed05b", 27_000)).await?;
         for seq in [8, 9] {
-            let back = Handoff { from: "phone".into(), local: false, displaced: false, after: None, follow: Some("computer".into()) };
+            let back = Handoff { from: "phone".into(), local: false, displaced: false, after: None, follow: Some("computer".into()), solo: None };
             check(fresh().await?.device_handoff(&alice, "phone", &back).await.map_err(|_| "return")? == HandoffOutcome::Accepted(seq), "ordinary Play")?;
             sync(&bob, "computer", &idle).await?;
             fresh().await?.device_remove(&bob, "computer", &SignOff::default()).await.map_err(|_| "remove")?;
@@ -2754,7 +2754,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         sync(&alice, "new-target", &paused("t2", 28_000)).await?;
 
         // A listed peer, even with a track, is not proof of displacement. The member's lease must name it.
-        let reclaim = Handoff { from: "new-target".into(), after: None, local: false, displaced: true, follow: None };
+        let reclaim = Handoff { from: "new-target".into(), after: None, local: false, displaced: true, follow: None, solo: None };
         let request = || async {
             fresh().await?.device_handoff(&alice, "new-target", &reclaim).await.map_err(|_| "reclaim failed".to_string())
         };
@@ -2901,7 +2901,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let visit = Cell::new(0);
         let stop = |user: &str| {
             let (user, fresh, visit) = (user.to_owned(), &fresh, visit.get());
-            async move { fresh().await?.device_stop_others(&user, "mute", visit).await.map_err(|_| "stop".to_string()) }
+            async move { fresh().await?.device_stop_others(&user, "mute", visit).await.map(|(playing, _)| playing).map_err(|_| "stop".to_string()) }
         };
         check(stop(&alice).await?, "the start to new-source is on its way")?;
         sync(&alice, "new-source", &heard(playing("t3", 6_000), 22)).await?;
@@ -2957,7 +2957,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         sign_off(Some(1)).await?;
         check(waits().await? == ["mute"], "its row had expired, and its report made a new one")?;
         let pick = heard(paused("t3", 7_100), 24);
-        let row = Handoff { from: "new-source".into(), local: true, displaced: false, after: None, follow: None };
+        let row = Handoff { from: "new-source".into(), local: true, displaced: false, after: None, follow: None, solo: None };
         check(fresh().await?.device_handoff(&alice, "new-source", &row).await.map_err(|_| "row")? == HandoffOutcome::Accepted(25), "a row pressed elsewhere")?;
         sync(&alice, "mute", &format!(r#"{},"visit":3"#, heard(playing("t3", 8_000), 24))).await?;
         // A report from the visit before can arrive after that.
@@ -2979,6 +2979,154 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let left: i64 = db.query_one("SELECT count(*) FROM public.member_handoffs WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
         check(left == 0, "account deletion left a handoff")?;
         Ok(())
+    }.await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+/// A device that played alone plays on without a network. Losing contact with it says nothing about whether it has stopped.
+#[tokio::test]
+async fn member_start_waits_for_a_device_that_played_alone_until_it_is_heard_of() {
+    use nntune_api::member_devices::{
+        Handoff, HandoffOutcome, SignOff, SoloRule, Sync, SyncOutcome, SyncReply,
+    };
+
+    let accounts = disposable_accounts::Accounts::new(1).await;
+    let alice = accounts.id(0).to_owned();
+    let db = &accounts.observer;
+    let result: Result<(), String> = async {
+        let fresh = || async {
+            Ok::<_, String>(catalogue_store_for_postgres_test(
+                private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)),
+            ))
+        };
+        let age = |device: &str, seconds: i32| {
+            let device = device.to_owned();
+            let alice = &alice;
+            async move {
+                db.execute("UPDATE public.member_devices SET seen_at = seen_at - $3 * interval '1 second', state_at = state_at - $3 * interval '1 second' WHERE user_id = $1 AND device_id = $2", &[alice, &device, &f64::from(seconds)]).await.map_err(|e| e.to_string())?;
+                db.execute("UPDATE public.member_away SET seen_at = seen_at - $3 * interval '1 second' WHERE user_id = $1 AND device_id = $2", &[alice, &device, &f64::from(seconds)]).await.map_err(|e| e.to_string())
+            }
+        };
+        // `known` is what the device says of other pages, as `bounded`.
+        let sync = |id: &str, paused: bool, known: bool, heard: i64| {
+            let (id, fresh, age, alice) = (id.to_owned(), &fresh, &age, &alice);
+            async move {
+                age(&id, 1).await?;
+                let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true,"queue_version":5,"accepted":0,"heard":{heard},"bounded":{known},"queue":{{"rev":"q5-{id}","ids":["t"]}},"state":{{"track_id":"t","position_ms":5000,"paused":{paused},"volume":70}}}}"#);
+                let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
+                match fresh().await?.device_sync(alice, &sync).await.map_err(|_| "sync failed")? {
+                    SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
+                    SyncOutcome::Throttled => Err("throttled".to_string()),
+                }
+            }
+        };
+        let ask = |to: &str, after: Option<i64>, displaced: bool, solo: Option<SoloRule>| {
+            let (to, fresh, alice) = (to.to_owned(), &fresh, &alice);
+            async move {
+                let request = Handoff { from: to.clone(), after, local: true, displaced, follow: None, solo };
+                fresh().await?.device_handoff(alice, &to, &request).await.map_err(|_| "handoff failed".to_string())
+            }
+        };
+        let gone = |id: &str| {
+            let (id, fresh, alice) = (id.to_owned(), &fresh, &alice);
+            async move { fresh().await?.device_remove(alice, &id, &SignOff::default()).await.map_err(|_| "remove".to_string()) }
+        };
+        let kinds = |reply: &SyncReply| reply.commands.iter().map(|c| c.kind.clone()).collect::<Vec<_>>();
+        let named = |reply: &SyncReply| reply.beside.solo.as_ref().map(|solo| solo.device_id.clone());
+        let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
+        let wait = Some(SoloRule::Wait);
+
+        // The phone plays alone and is lost for ten hours. The computer opens then.
+        sync("phone", false, false, 0).await?;
+        age("phone", 36_000).await?;
+        sync("computer", true, false, 0).await?;
+        let reply = sync("computer", true, false, 0).await?;
+        check(reply.devices.len() == 1 && named(&reply) == Some("phone".into()), "its row is gone, its name is not")?;
+        check(ask("computer", None, false, wait).await? == HandoffOutcome::Accepted(1), "a pick")?;
+        check(kinds(&sync("computer", true, false, 0).await?).is_empty(), "no time makes that start safe")?;
+        check(ask("computer", Some(1), false, wait).await? == HandoffOutcome::Accepted(2), "it asks again before its 30 s end")?;
+        check(kinds(&sync("computer", true, false, 1).await?).is_empty(), "and still waits")?;
+        // The phone is back, still playing. It hears the pause, and the computer starts once it has stopped.
+        check(kinds(&sync("phone", false, false, 0).await?) == ["pause", "pause"], "the phone is told to pause, once for each request")?;
+        check(kinds(&sync("computer", true, false, 1).await?).is_empty(), "it has not said that it did")?;
+        sync("phone", true, true, 2).await?;
+        let reply = sync("computer", true, true, 1).await?;
+        check(kinds(&reply) == ["play"] && named(&reply).is_none(), "then the computer starts, and nobody is named")?;
+
+        // The member no longer wants it: whoever comes back plays on.
+        for id in ["phone", "computer"] { gone(id).await?; }
+        sync("phone", false, false, 3).await?;
+        age("phone", 60).await?;
+        sync("computer", true, false, 3).await?;
+        check(ask("computer", None, false, wait).await? == HandoffOutcome::Accepted(3), "another pick")?;
+        check(ask("computer", Some(3), false, Some(SoloRule::Cancel)).await? == HandoffOutcome::Accepted(3), "canceled")?;
+        check(ask("computer", Some(2), false, Some(SoloRule::Cancel)).await? == HandoffOutcome::Superseded, "an older one cannot be")?;
+        check(kinds(&sync("phone", false, false, 3).await?).is_empty(), "the phone hears nothing of it")?;
+        sync("phone", true, true, 3).await?;
+        check(kinds(&sync("computer", true, true, 3).await?).is_empty(), "and nothing starts once it pauses later")?;
+
+        // A device that knew of the other one stops by itself, so its name is not kept. One whose replies were lost did not know.
+        for (known, held) in [(true, false), (false, true)] {
+            sync("phone", false, known, 3).await?;
+            age("phone", 60).await?;
+            sync("computer", true, true, 3).await?;
+            check(named(&sync("computer", true, true, 3).await?).is_some() == held, "only a device that did not know plays on")?;
+        }
+
+        // The member says to start anyway: that is a request without a wait. The next one waits again.
+        check(ask("computer", None, false, None).await? == HandoffOutcome::Accepted(4), "anyway")?;
+        check(kinds(&sync("computer", true, false, 3).await?) == ["play"], "it starts")?;
+        check(ask("computer", None, false, wait).await? == HandoffOutcome::Accepted(5), "a new pick")?;
+        check(kinds(&sync("computer", true, false, 4).await?).is_empty(), "is a new question")?;
+
+        // The phone's play took the account's stream before it was lost. That proves who has it, whether the start waits or not.
+        db.execute("INSERT INTO public.playback_leases (user_id,session_id,track_id,play_id,epoch,expires_at,updated_at) VALUES ($1,'phone','t',gen_random_uuid(),1,1045,1000)", &[&alice]).await.map_err(|e| e.to_string())?;
+        check(ask("computer", None, true, wait).await? == HandoffOutcome::Accepted(6), "a lost device that played alone holds it")?;
+        check(kinds(&sync("computer", true, false, 5).await?).is_empty(), "and is waited for")?;
+        check(ask("computer", None, true, None).await? == HandoffOutcome::Accepted(7), "anyway")?;
+        check(kinds(&sync("computer", true, false, 5).await?) == ["play"], "or is not")?;
+
+        // The phone is back and starts. The newest move is its own, and that holds up only a start that waits for it.
+        for (solo, seq) in [(None, 9), (wait, 11)] {
+            sync("phone", true, true, seq - 2).await?;
+            check(ask("phone", None, false, None).await? == HandoffOutcome::Accepted(seq - 1), "the phone starts")?;
+            sync("computer", true, true, seq - 1).await?;
+            sync("computer", true, true, seq - 1).await?;
+            check(kinds(&sync("phone", true, false, seq - 2).await?) == ["play"], "once the computer is silent")?;
+            sync("phone", false, false, seq - 1).await?;
+            age("phone", 60).await?;
+            sync("computer", true, false, seq - 1).await?;
+            check(named(&sync("computer", true, false, seq - 1).await?) == Some("phone".into()), "and is lost")?;
+            check(ask("computer", None, false, solo).await? == HandoffOutcome::Accepted(seq), "the computer asks")?;
+            check(kinds(&sync("computer", true, false, seq - 1).await?).is_empty() == solo.is_some(), "only one of the two waits")?;
+        }
+
+        // One that is out of reach is named before one that plays now: nobody has to stop for a start that waits anyway.
+        sync("tablet", false, false, 6).await?;
+        check(named(&sync("computer", true, true, 5).await?) == Some("phone".into()), "the lost one goes first")?;
+        let (playing, solo) = fresh().await?.device_stop_others(&alice, "computer", 0).await.map_err(|_| "stop")?;
+        check(playing && solo.is_some_and(|solo| solo.device_id == "phone"), "on the start route as well")?;
+        gone("tablet").await?;
+
+        // The player lets a new start wait for 24 h. The name goes an hour later, so none disappears under a start that waits.
+        age("phone", 86_400).await?;
+        sync("computer", true, false, 5).await?;
+        check(named(&sync("computer", true, false, 5).await?) == Some("phone".into()), "24 h later")?;
+        age("phone", 3_600).await?;
+        sync("computer", true, false, 5).await?;
+        check(named(&sync("computer", true, false, 5).await?).is_none(), "25 h later")?;
+
+        // Seven names are kept, like seven other devices.
+        for n in 0..8 {
+            sync(&format!("tab-{n}"), false, false, 6).await?;
+            age(&format!("tab-{n}"), 60 + (8 - n) * 10).await?;
+        }
+        for _ in 0..2 { sync("computer", true, false, 5).await?; }
+        let kept: Vec<String> = db.query_one("SELECT array_agg(device_id ORDER BY device_id) FROM public.member_away WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
+        check(kept == (1..8).map(|n| format!("tab-{n}")).collect::<Vec<_>>(), "the newest seven")?;
+        gone("tab-7").await?;
+        check(named(&sync("computer", true, false, 5).await?) == Some("tab-6".into()), "a sign-off takes a name back")
     }.await;
     accounts.cleanup().await;
     result.unwrap();

@@ -79,6 +79,8 @@ pub struct Sync {
     pub heard: Option<i64>,
     /// How often this page has signed off. A sign-off that arrives late says nothing about a later visit.
     pub visit: u32,
+    /// It knows of another page, so it stops by itself before the API counts it out.
+    pub bounded: bool,
 }
 
 /// A device's remaining queue, from its current entry on. `rev` is the device's own name for this exact list;
@@ -106,6 +108,8 @@ struct SyncBody {
     heard: Option<i64>,
     #[serde(default)]
     visit: u32,
+    #[serde(default)]
+    bounded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -144,6 +148,8 @@ pub struct Unsynced {
     label: String,
     kind: DeviceKind,
     state: StateBody,
+    #[serde(default)]
+    bounded: bool,
 }
 
 impl Unsynced {
@@ -201,6 +207,7 @@ impl Sync {
             accepted: body.accepted,
             heard: body.heard,
             visit: body.visit,
+            bounded: body.bounded,
         })
     }
 
@@ -268,8 +275,9 @@ pub struct SyncReply {
 
 /// What a device needs to know of the member's pages from other versions. None of them is listed: they cannot read this
 /// device's queue, nor take part in its handoffs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Beside {
+    /// Another page is there, or this device's row still says so.
     pub any: bool,
     /// How long ago an older page last said that it plays, for a page of the newest version.
     pub older_ago_ms: Option<i64>,
@@ -277,10 +285,29 @@ pub struct Beside {
     pub outdated: bool,
     /// A start for another device is on its way, and the pause for this one with it.
     pub yielding: bool,
+    pub solo: Option<Box<Solo>>,
+}
+
+/// Another device that played alone when it was last heard of. It may still sound out of reach, for as long as it has
+/// something to play. One that has missed its sync, which comes every 15 s, goes before one that has not: whoever is in
+/// reach is asked to pause, and nobody who plays should stop for a start that waits for another device anyway.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Solo {
+    pub device_id: String,
+    pub label: String,
+    pub kind: DeviceKind,
+    pub seen_ago_ms: i64,
+}
+
+fn solo(row: &tokio_postgres::Row) -> Result<Option<Solo>, StoreError> {
+    row.try_get::<_, Option<String>>("solo")
+        .map_err(|_| StoreError)?
+        .map(|text| serde_json::from_str(&text).map_err(|_| StoreError))
+        .transpose()
 }
 
 impl Beside {
-    pub fn pause(self, paused: bool) -> Option<PendingCommand> {
+    pub fn pause(&self, paused: bool) -> Option<PendingCommand> {
         (self.outdated && !paused).then(|| PendingCommand {
             id: 0,
             kind: Command::Pause.kind().to_owned(),
@@ -304,6 +331,7 @@ pub async fn beside(db: &impl PgQuery, user: &str, device: &str) -> Result<Besid
         older_ago_ms: row.try_get("older_ago_ms").map_err(|_| StoreError)?,
         outdated: row.try_get("outdated").map_err(|_| StoreError)?,
         yielding: row.try_get("yielding").map_err(|_| StoreError)?,
+        solo: solo(&row)?.map(Box::new),
     })
 }
 
@@ -312,18 +340,19 @@ pub async fn stop_others(
     user: &str,
     device: &str,
     visit: u32,
-) -> Result<bool, StoreError> {
-    db.query_typed_one(
-        STOP_OTHERS_SQL,
-        &[
-            (&user, Type::TEXT),
-            (&device, Type::TEXT),
-            (&i64::from(visit), Type::INT8),
-        ],
-    )
-    .await
-    .and_then(|row| row.try_get("playing"))
-    .map_err(|_| StoreError)
+) -> Result<(bool, Option<Solo>), StoreError> {
+    let row = db
+        .query_typed_one(
+            STOP_OTHERS_SQL,
+            &[
+                (&user, Type::TEXT),
+                (&device, Type::TEXT),
+                (&i64::from(visit), Type::INT8),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    Ok((row.try_get("playing").map_err(|_| StoreError)?, solo(&row)?))
 }
 
 /// Whether this device has to stop, because another one or the member asked it to. `None` for a report that is not valid.
@@ -353,6 +382,7 @@ pub async fn unsynced(
             (&state.paused, Type::BOOL),
             (&i16::from(state.volume), Type::INT2),
             (&i64::from(visit), Type::INT8),
+            (&!report.bounded, Type::BOOL),
         ],
     )
     .await
@@ -478,6 +508,18 @@ pub struct Handoff {
     pub displaced: bool,
     /// The peer to which this device last supplied a queue, even across a local resume there.
     pub follow: Option<String>,
+    /// What to do about a device that played alone when it was last heard of. Without it that device counts as silent
+    /// after 45 s, as for a member who chose to start although it may still sound.
+    pub solo: Option<SoloRule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SoloRule {
+    /// Nothing starts until it says that it is silent.
+    Wait,
+    /// The member no longer wants the start that `after` names.
+    Cancel,
 }
 
 impl Handoff {
@@ -488,7 +530,8 @@ impl Handoff {
         let handoff: Self = serde_json::from_slice(body).ok()?;
         (valid_device_id(&handoff.from)
             && handoff.follow.as_deref().is_none_or(valid_device_id)
-            && handoff.after.is_none_or(|after| after > 0))
+            && handoff.after.is_none_or(|after| after > 0)
+            && (handoff.solo != Some(SoloRule::Cancel) || handoff.after.is_some()))
         .then_some(handoff)
     }
 }
@@ -560,8 +603,11 @@ pub fn delivered_command(
 }
 
 /// A device that a pending handoff takes the music from, or waits for, keeps its row until that handoff is over: the start
-/// needs its queue once it has been silent for 45 s.
-pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7) AND NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND NOT h.delivered AND h.created_at > now() - interval '30 seconds' AND (h.source = device_id OR device_id = ANY(h.waits)))), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev, visit) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, $12, $13 FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, visit = GREATEST(d.visit, EXCLUDED.visit), queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
+/// needs its queue once it has been silent for 45 s. One that played alone (`solo`) leaves its name in `member_away`, because
+/// losing contact says nothing about whether it still sounds. Only a handoff that `holds` reads that. It counts as alone
+/// unless it says that it knows of another page (`$14`) and one is there: the reply that told it so can be lost. A player
+/// lets a new start wait for a name for 24 h. The names stay an hour longer, so that none goes away under a start that waits.
+pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7) AND NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND NOT h.delivered AND h.created_at > now() - interval '30 seconds' AND (h.source = device_id OR device_id = ANY(h.waits) AND NOT (h.holds AND solo AND NOT paused))) RETURNING device_id, label, kind, visit, seen_at, solo AND NOT paused AS solo), parted AS (INSERT INTO public.member_away AS a (user_id, device_id, label, kind, visit, seen_at) SELECT $1, device_id, label, kind, visit, seen_at FROM evicted WHERE solo AND seen_at > now() - interval '25 hours' ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, visit = EXCLUDED.visit, seen_at = EXCLUDED.seen_at), returned AS (DELETE FROM public.member_away WHERE user_id = $1 AND (device_id = $2 OR seen_at <= now() - interval '25 hours' OR device_id NOT IN (SELECT device_id FROM public.member_away WHERE user_id = $1 ORDER BY seen_at DESC, device_id LIMIT 7))), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev, visit, solo) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11 END, $12, $13, $5 AND NOT $8 AND ($14 OR NOT EXISTS (SELECT 1 FROM public.member_devices o WHERE o.user_id = $1 AND o.device_id <> $2 AND o.seen_at > now() - interval '40 seconds')) FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, visit = GREATEST(d.visit, EXCLUDED.visit), solo = CASE WHEN $5 THEN EXCLUDED.solo ELSE d.solo END, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
 
 pub const LIST_SQL: &str = r#"
 SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, queue_rev,
@@ -579,21 +625,28 @@ FROM public.member_devices WHERE user_id = $1
 /// while a newer page has the music: it says it plays and has a song or the lease, or a start for it is on its way.
 /// One that is still asking has neither, and may yet be refused. A start from any page while one for another device is on
 /// its way would be paused before it sounds, and count as a play that nobody heard.
+/// A device that plays and is not marked `solo` is trusted to stop by itself out of reach. The other page can sign off right
+/// after that mark was written, so this device is still told of a page until its next sync marks it as alone.
 pub const BESIDE_SQL: &str = r#"
 WITH live AS (
-    SELECT device_id, paused, track_id, taken_seq, seen_at, COALESCE(substring(queue_rev FROM '^q[345]-'), '') AS version
+    SELECT device_id, paused, solo, track_id, taken_seq, seen_at, COALESCE(substring(queue_rev FROM '^q[345]-'), '') AS version
     FROM public.member_devices WHERE user_id = $1 AND seen_at > now() - interval '45 seconds'
 ), starting AS (
     SELECT seq, destination FROM public.member_handoffs WHERE user_id = $1
       AND created_at > now() - interval '30 seconds' AND (NOT delivered OR destination = ANY(waits))
 )
-SELECT count(o.device_id) > 0 AS any,
+SELECT COALESCE(bool_or(o.device_id IS NOT NULL OR NOT me.paused AND NOT me.solo), FALSE) AS any,
     (EXTRACT(EPOCH FROM now() - max(o.seen_at) FILTER (WHERE me.version = 'q5-' AND NOT o.paused)) * 1000)::bigint AS older_ago_ms,
     COALESCE(bool_or(o.version = 'q5-' AND (EXISTS (SELECT 1 FROM starting s WHERE s.destination = o.device_id AND s.seq IS DISTINCT FROM o.taken_seq)
         OR NOT o.paused AND (o.track_id IS NOT NULL OR EXISTS (SELECT 1 FROM public.playback_leases l WHERE l.user_id = $1 AND l.session_id = o.device_id))
     )), FALSE) AS outdated,
     EXISTS (SELECT 1 FROM starting s JOIN live d ON d.device_id = s.destination
-        WHERE s.destination <> $2 AND s.seq IS DISTINCT FROM d.taken_seq) AS yielding
+        WHERE s.destination <> $2 AND s.seq IS DISTINCT FROM d.taken_seq) AS yielding,
+    (SELECT json_build_object('device_id', a.device_id, 'label', a.label, 'kind', a.kind,
+        'seen_ago_ms', GREATEST(0, (EXTRACT(EPOCH FROM now() - a.seen_at) * 1000)::bigint))::text
+     FROM (SELECT device_id, label, kind, seen_at FROM public.member_devices WHERE user_id = $1 AND solo AND NOT paused
+         UNION ALL SELECT device_id, label, kind, seen_at FROM public.member_away WHERE user_id = $1) AS a
+     WHERE a.device_id <> $2 ORDER BY a.seen_at > now() - interval '17.5 seconds', a.seen_at DESC LIMIT 1) AS solo
 FROM live me LEFT JOIN live o ON o.version <> me.version WHERE me.device_id = $2
 "#;
 
@@ -628,7 +681,7 @@ delivered AS (
     AND m.created_at > now() - interval '30 seconds'
     AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id)
     LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id
-    WHERE w.device_id <> $2 AND (d.seen_at > now() - interval '45 seconds') IS NOT FALSE AND (d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused))
+    WHERE w.device_id <> $2 AND ((d.seen_at > now() - interval '45 seconds') IS NOT FALSE OR (m.holds AND d.solo AND NOT d.paused)) AND (d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused))
     RETURNING m.seq, m.source),
 popped AS (
     DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at)
@@ -652,19 +705,23 @@ FROM (SELECT 1) AS one LEFT JOIN h ON TRUE LEFT JOIN delivered ON TRUE
 
 /// A remote picker can lag a move, but a local push uses its own selection. A cached pause can predate that selection, so
 /// wait for the source to report again. A delivered destination may sound until it reports or signs off, even once its
-/// row is gone. Any other device without a row is waited for only by the player that sent it the music (`$7`), which can
-/// follow the queue it saw accepted there even when a local resume on that player replaced the move.
+/// row is gone, but one that left its name is waited for only with `$8`, like any other that played alone. Any other device
+/// without a row is waited for only by the player that sent it the music (`$7`), which can follow the queue it saw accepted
+/// there even when a local resume on that player replaced the move.
 pub const HANDOFF_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 ), named AS MATERIALIZED (
     SELECT d.user_id FROM public.member_devices d JOIN account ON account.id = d.user_id
-    WHERE d.device_id IN ($2, $3) AND d.queue_rev LIKE 'q5-%' AND d.seen_at > now() - interval '45 seconds'
+    WHERE d.device_id IN ($2, $3) AND d.queue_rev LIKE 'q5-%'
+      AND (d.seen_at > now() - interval '45 seconds' OR ($4::int8 IS NOT NULL AND d.device_id = $3 AND d.solo AND NOT d.paused))
       AND (NOT $6 OR ($2 = $3 AND EXISTS (
           SELECT 1 FROM public.playback_leases l JOIN public.member_devices peer
             ON peer.user_id = l.user_id AND peer.device_id = l.session_id
           WHERE l.user_id = $1 AND l.session_id <> $2 AND peer.track_id IS NOT NULL
-            AND peer.seen_at > now() - interval '45 seconds' AND peer.queue_rev LIKE 'q5-%')))
+            AND (peer.seen_at > now() - interval '45 seconds' OR peer.solo AND NOT peer.paused) AND peer.queue_rev LIKE 'q5-%'
+          UNION ALL SELECT 1 FROM public.playback_leases l JOIN public.member_away a ON a.user_id = l.user_id AND a.device_id = l.session_id
+          WHERE l.user_id = $1 AND l.session_id <> $2)))
     GROUP BY d.user_id HAVING bool_or(d.device_id = $2) AND bool_or(d.device_id = $3 AND d.track_id IS NOT NULL)
 ), sounding AS MATERIALIZED (
     SELECT d.device_id FROM public.member_devices d WHERE d.user_id = $1 AND d.device_id <> $2
@@ -672,9 +729,10 @@ WITH account AS MATERIALIZED (
           AND d.device_id IN (SELECT session_id FROM public.playback_leases WHERE user_id = $1)) OR d.device_id IN (
           SELECT c.target_device_id FROM public.device_commands c
           WHERE c.user_id = $1 AND c.kind IN ('play', 'transfer') AND c.created_at > now() - interval '30 seconds'))
+    UNION SELECT device_id FROM public.member_away WHERE user_id = $1 AND device_id <> $2 AND $8
 ), made AS (
-    INSERT INTO public.member_handoffs AS m (user_id, seq, destination, source, waits, delivered, created_at)
-    SELECT user_id, 1, $2, $3, ARRAY(SELECT device_id FROM sounding UNION SELECT $3 WHERE $3 <> $2 ORDER BY 1), FALSE, now()
+    INSERT INTO public.member_handoffs AS m (user_id, seq, destination, source, waits, delivered, created_at, holds)
+    SELECT user_id, 1, $2, $3, ARRAY(SELECT device_id FROM sounding UNION SELECT $3 WHERE $3 <> $2 ORDER BY 1), FALSE, now(), $8
     FROM named WHERE $4::int8 IS NULL OR EXISTS (SELECT 1 FROM public.member_handoffs WHERE user_id = $1)
     ON CONFLICT (user_id) DO UPDATE SET seq = m.seq + 1, destination = EXCLUDED.destination,
         (source, waits) = (
@@ -684,6 +742,7 @@ WITH account AS MATERIALIZED (
                 UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)
                     LEFT JOIN public.member_devices d ON d.user_id = m.user_id AND d.device_id = w.device_id
                     WHERE CASE WHEN m.delivered THEN w.device_id = m.destination
+                            AND ($8 OR NOT EXISTS (SELECT 1 FROM public.member_away a WHERE a.user_id = m.user_id AND a.device_id = w.device_id))
                         WHEN d.device_id IS NULL THEN w.device_id = $7
                         ELSE (d.taken_seq >= m.seq AND d.paused AND d.state_at > d.taken_at) IS NOT TRUE END
                 ORDER BY 1
@@ -698,7 +757,7 @@ WITH account AS MATERIALIZED (
                     AND (m.source = $7 OR EXISTS (SELECT 1 FROM public.member_devices p WHERE p.user_id = m.user_id AND p.device_id = m.source))
                     THEN m.source
                 ELSE $3 END AS id) origin
-        ), delivered = FALSE, created_at = now()
+        ), delivered = FALSE, created_at = now(), holds = EXCLUDED.holds
     WHERE $4::int8 IS NULL OR (m.seq = $4 AND NOT m.delivered)
     RETURNING m.seq, m.waits
 ), purged AS (
@@ -708,6 +767,17 @@ WITH account AS MATERIALIZED (
     SELECT $1, w, 'pause', '{}'::jsonb, now() FROM made, unnest(made.waits) AS w WHERE w <> $2
 )
 SELECT (SELECT count(*) FROM named) AS named, (SELECT seq FROM made) AS seq
+"#;
+
+/// The member no longer wants a start that is still waiting: whoever comes back plays on.
+pub const CANCEL_SQL: &str = r#"
+WITH ended AS (
+    UPDATE public.member_handoffs SET created_at = now() - interval '30 seconds'
+    WHERE user_id = $1 AND destination = $2 AND seq = $3 AND NOT delivered RETURNING seq, waits
+), unsent AS (
+    DELETE FROM public.device_commands WHERE user_id = $1 AND kind = 'pause' AND target_device_id IN (SELECT unnest(waits) FROM ended)
+)
+SELECT seq FROM ended
 "#;
 
 pub const COMMAND_SQL: &str = r#"
@@ -739,7 +809,12 @@ WITH back AS (
         SELECT 1 FROM public.device_commands c WHERE c.user_id = $1 AND c.target_device_id = playing.device_id
           AND c.kind = 'pause' AND c.created_at > now() - interval '30 seconds')
 )
-SELECT EXISTS (SELECT 1 FROM playing) AS playing
+SELECT EXISTS (SELECT 1 FROM playing) AS playing,
+    (SELECT json_build_object('device_id', a.device_id, 'label', a.label, 'kind', a.kind,
+        'seen_ago_ms', GREATEST(0, (EXTRACT(EPOCH FROM now() - a.seen_at) * 1000)::bigint))::text
+     FROM (SELECT device_id, label, kind, seen_at FROM public.member_devices WHERE user_id = $1 AND solo AND NOT paused
+         UNION ALL SELECT device_id, label, kind, seen_at FROM public.member_away WHERE user_id = $1) AS a
+     WHERE a.device_id <> $2 ORDER BY a.seen_at > now() - interval '17.5 seconds', a.seen_at DESC LIMIT 1) AS solo
 "#;
 
 /// A device whose syncs fail still counts as one that plays, so a start elsewhere waits for it. It cannot hear of a handoff.
@@ -749,13 +824,15 @@ pub const UNSYNCED_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 ), written AS (
-    INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev, visit)
-    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending', $9 FROM account
+    INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev, visit, solo)
+    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending', $9, NOT $7 AND $10 FROM account
     WHERE (SELECT count(*) FROM public.member_devices WHERE user_id = $1 AND device_id <> $2) < 8
     ON CONFLICT (user_id, device_id) DO UPDATE SET track_id = EXCLUDED.track_id, position_ms = EXCLUDED.position_ms,
         paused = EXCLUDED.paused, volume = EXCLUDED.volume, state_at = EXCLUDED.state_at, seen_at = EXCLUDED.seen_at,
-        visit = GREATEST(d.visit, EXCLUDED.visit)
+        visit = GREATEST(d.visit, EXCLUDED.visit), solo = EXCLUDED.solo
     RETURNING 1
+), returned AS (
+    DELETE FROM public.member_away WHERE user_id = $1 AND device_id = $2
 ), released AS (
     UPDATE public.member_handoffs SET waits = array_remove(waits, $2)
     WHERE user_id = $1 AND $7 AND $2 = ANY(waits) AND NOT (delivered AND destination = $2)
@@ -773,10 +850,17 @@ pub const REMOVE_SQL: &str = r#"
 WITH gone AS (
     DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 AND ($3::int8 IS NULL OR visit <= $3)
     RETURNING device_id
+), forgotten AS (
+    DELETE FROM public.member_away WHERE user_id = $1 AND device_id = $2 AND ($3::int8 IS NULL OR visit <= $3)
+), unsent AS (
+    DELETE FROM public.device_commands WHERE user_id = $1 AND kind = 'pause' AND EXISTS (SELECT 1 FROM gone) AND target_device_id IN (
+        SELECT unnest(waits) FROM public.member_handoffs WHERE user_id = $1 AND holds AND destination = $2 AND NOT delivered)
 )
-UPDATE public.member_handoffs SET waits = array_remove(waits, $2)
-WHERE user_id = $1 AND $2 = ANY(waits) AND (EXISTS (SELECT 1 FROM gone)
-    OR NOT EXISTS (SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = $2))
+UPDATE public.member_handoffs SET waits = array_remove(waits, $2),
+    created_at = CASE WHEN holds AND destination = $2 AND NOT delivered THEN now() - interval '30 seconds' ELSE created_at END
+WHERE user_id = $1 AND ($2 = ANY(waits) OR holds AND destination = $2 AND NOT delivered) AND (EXISTS (SELECT 1 FROM gone)
+    OR NOT EXISTS (SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = $2)
+        AND NOT (holds AND EXISTS (SELECT 1 FROM public.member_away WHERE user_id = $1 AND device_id = $2 AND visit > $3)))
 "#;
 
 #[cfg(test)]
@@ -973,7 +1057,8 @@ mod tests {
                 after: None,
                 local: false,
                 displaced: false,
-                follow: None
+                follow: None,
+                solo: None
             })
         );
         assert_eq!(

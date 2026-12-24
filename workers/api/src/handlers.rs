@@ -827,7 +827,7 @@ pub trait Store {
         _user_id: &str,
         _device_id: &str,
         _visit: u32,
-    ) -> impl Future<Output = Result<bool, StoreError>> {
+    ) -> impl Future<Output = Result<(bool, Option<crate::member_devices::Solo>), StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -8540,7 +8540,10 @@ where
                 .device_stop_others(&claims.user_id, &input.session_id, input.visit)
                 .await
             {
-                Ok(playing) => reply["playing"] = playing.into(),
+                Ok((playing, solo)) => {
+                    reply["playing"] = playing.into();
+                    reply["solo"] = serde_json::json!(solo);
+                }
                 Err(_) => return unavailable(),
             }
         }

@@ -40,6 +40,7 @@ where
                 "handoff": reply.handoff,
                 "older_ago_ms": reply.beside.older_ago_ms,
                 "poll_hint_ms": reply.poll_hint_ms(),
+                "solo": reply.beside.solo,
             }),
         ),
         Ok(SyncOutcome::Throttled) => throttled(1),

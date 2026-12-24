@@ -379,6 +379,10 @@
   {
    "file": "0123_member_device_visits.sql",
    "sha256": "c246409c958b6723102c7f4fad1106ba31d0d3079a6a14ea40cda8b4b751c7f9"
+  },
+  {
+   "file": "0124_member_device_solo.sql",
+   "sha256": "a3f432639dad6c6e5c14bd27f97bba8bb6913b71a11c1cc58a8f7c1ad7aa2f80"
   }
  ],
  "objects": {
@@ -872,6 +876,12 @@
     "sha256": "85ffad5700ed3e95ae828ec1eb65814dcc523dde8f8f74620b4db7d1971d09a5"
    }
   ],
+  "table public.member_away": [
+   {
+    "migration": "0124_member_device_solo.sql",
+    "sha256": "c463860ed9198756395ea510e807d9ac4073ef9fd73aa7ab972dd2c6bec75735"
+   }
+  ],
   "table public.member_devices": [
    {
     "migration": "0093_member_devices.sql",
@@ -888,12 +898,20 @@
    {
     "migration": "0123_member_device_visits.sql",
     "sha256": "3194a6b0df45d22d36787e4281f195fb5726dd1f1dd7cb718d9679b1428e66e8"
+   },
+   {
+    "migration": "0124_member_device_solo.sql",
+    "sha256": "a0dcf447d4c988f29d318bf126f333e6cf94ae4cf43dc51cd05036f9f151af6f"
    }
   ],
   "table public.member_handoffs": [
    {
     "migration": "0116_member_handoffs.sql",
     "sha256": "7d533c441b83072067ddedadc1bb707eed771c691c857c8357662a35c14626fe"
+   },
+   {
+    "migration": "0124_member_device_solo.sql",
+    "sha256": "70fd0d2f1fa7de5a317ef842fee78f0f32a94793941921a372bb95399d5c9c96"
    }
   ],
   "table public.member_hidden": [
@@ -1413,5 +1431,5 @@
    }
   ]
  },
- "digest": "91cf7efadff36b20f94bf8180e9edda24764082ab3941ab689947dcdcd38271d"
+ "digest": "6583b56b74473c559617553090e1391abee558381fc3e478e606d3fb51b03e23"
 }
