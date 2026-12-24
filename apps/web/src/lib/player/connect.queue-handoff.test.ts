@@ -25,7 +25,7 @@ function store(queues = true) {
 	const inbox = new Map<string, (DeviceCommand & { id: number; at: number })[]>();
 	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
 	let id = 0, clock = 0;
-	let handoff: { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number; holds: boolean; concerns?: string[] } | undefined;
+	let handoff: { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number; holds: boolean; concerns?: string[]; streams: number } | undefined;
 	const paused = (row: Row | undefined) => row?.state?.paused ?? true;
 	const alone = (row: Row | undefined) => !!row?.solo && !paused(row);
 	// SOUNDING_SQL: a pause counts once it is newer than the lease, because a start is known here before its device reports it.
@@ -213,7 +213,7 @@ function store(queues = true) {
 					source = prev.source;
 				}
 				const waits = [...new Set([...[source, ...sounding].filter((wait) => wait !== to), ...carried])].sort();
-				handoff = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now(), holds };
+				handoff = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now(), holds, streams: this.streams };
 				if (shared) handoff.concerns = [...waits, to, source, ...(prev && !prev.delivered ? [prev.destination] : [])];
 				for (const wait of waits) if (wait !== to) inbox.set(wait, [...(inbox.get(wait) ?? []), { kind: 'pause', id: ++id, at: Date.now() }]);
 				return Response.json({ seq: handoff.seq });
@@ -1229,7 +1229,7 @@ function owned(more = 0) {
 		const grant = d.fetchFn.getMockImplementation()!;
 		d.fetchFn.mockImplementation(async (path, init) => {
 			if (String(path) !== '/v1/plays') return grant(path, init);
-			const { session_id, track_id, play_id, auto_advance, check, stop_others, device, visit } = JSON.parse(String(init?.body));
+			const { session_id, track_id, play_id, auto_advance, check, stop_others, device, visit, beside } = JSON.parse(String(init?.body));
 			if ((stop_others || device) && !rig.server.stops) return Response.json({ code: 'invalid_request', message: 'Invalid request', retryable: false }, { status: 400 });
 			if (device && rig.server.offline.has(d.id)) throw new TypeError('Failed to fetch');
 			if (device?.bounded && !rig.server.solos) return Response.json({ code: 'invalid_request', message: 'Invalid request', retryable: false }, { status: 400 });
@@ -1240,7 +1240,9 @@ function owned(more = 0) {
 			const waiting = !plays && !!starting && starting !== d.id && !leases.some(({ id }) => id === starting);
 			const besides = leases.filter(({ id }) => id !== d.id && !rig.server.silent(id)).length + Number(waiting) >= streams;
 			const room = streams > 1 && !besides, told = !!handoff?.delivered && starting === d.id;
-			if (play_id ? own?.play !== play_id || own?.track !== track_id : streams > 1 || (plays && besides)
+			// Told so under a higher limit, it starts only where there is room.
+			const outdated = beside || (told && handoff.streams > streams);
+			if (play_id ? own?.play !== play_id || own?.track !== track_id || (beside && besides) : outdated ? !check && besides : streams > 1 || (plays && besides)
 				? !check && !room && !told : auto_advance && leases.length && !own) {
 				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
 			}

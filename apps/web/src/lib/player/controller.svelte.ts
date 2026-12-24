@@ -110,6 +110,7 @@ export function createPlayerController(
 			if (!destroyed && !queue.purging && generation === browseCopyGeneration) browseCopyFeedback = { status, fallbackUrl };
 		}
 	};
+	let besides = false;
 	const media = createMediaController(queue, {
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
@@ -133,9 +134,14 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}), autoAdvance, onMissing);
+				}), autoAdvance, onMissing, besides);
 		} : undefined
 	}, matchesNative, skip);
+	/** A start for which the API has said that there is room beside the devices that play. It is refused once there is none. */
+	async function startBeside(start: () => Promise<void> | undefined): Promise<void> {
+		besides = true;
+		try { await start(); } finally { besides = false; }
+	}
 	/** What the API would answer to a new start of this track here, or with `resume` to the play that is selected, if there is one. */
 	async function mayPlay(trackId: string | undefined, resume = false): Promise<'yes' | 'room' | 'missing' | 'no'> {
 		ensurePlaybackSession();
@@ -329,7 +335,7 @@ export function createPlayerController(
 			reclaim = handler;
 			return () => { if (reclaim === handler) reclaim = undefined; };
 		},
-		setPrivateListening, mayPlay, stopOthers, report, holdsPlay,
+		setPrivateListening, startBeside, mayPlay, stopOthers, report, holdsPlay,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),
