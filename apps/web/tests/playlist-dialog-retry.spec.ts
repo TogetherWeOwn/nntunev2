@@ -1,0 +1,95 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+import { installApprovedDesignFixture } from './fixtures/approved-design.js';
+import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
+import { visualBinding } from './fixtures/signed-in-visual.js';
+
+const fail = (route: Route) => route.abort();
+const failure = (page: Page) => page.getByTestId('toast').filter({ hasText: 'We couldn’t open that. Try again, or reload the page.' });
+const writes = (api: PlaylistApi) => api.calls.filter((call) => !call.startsWith('GET '));
+
+async function openLibrary(page: Page) {
+	const errors: Error[] = [];
+	page.on('pageerror', (error) => errors.push(error));
+	await installCatalogueMocks(page);
+	await installApprovedDesignFixture(page);
+	const api = await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'run', name: 'Morning run' }] }));
+	await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: visualBinding } }));
+	await page.goto('/library');
+	await expect(page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ })).toBeVisible();
+	await page.waitForLoadState('networkidle');
+	return { api, errors };
+}
+
+test('creating a folder works by keyboard after the dialog fails to load twice', async ({ page }) => {
+	const { api, errors } = await openLibrary(page);
+	const create = page.getByRole('main').getByRole('button', { name: 'Create', exact: true });
+	const choose = async () => {
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('menuitem', { name: 'Create a new playlist' })).toBeFocused();
+		await page.keyboard.press('ArrowDown');
+		await page.keyboard.press('Enter');
+	};
+	const assets = '**/_app/immutable/**';
+	await page.route(assets, fail);
+	await create.focus();
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.url().includes('/PlaylistDialogs.'), timeout: 5_000 });
+		await choose();
+		await failed;
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(create).toBeFocused();
+	}
+	expect(writes(api)).toEqual([]);
+
+	await page.unroute(assets, fail);
+	await choose();
+	const dialog = page.getByRole('dialog', { name: 'Create folder' });
+	await expect(dialog).toHaveCount(1);
+	await expect(dialog.getByLabel('Name')).toBeFocused();
+	await dialog.getByLabel('Name').fill('Workouts');
+	await page.keyboard.press('Enter');
+	await expect(page.getByTestId('library-sidebar').getByRole('button', { name: /^Workouts/ })).toHaveCount(1);
+	await expect(dialog).toHaveCount(0);
+	await expect(create).toBeFocused();
+	expect(writes(api)).toEqual(['POST /v1/me/playlist-folders']);
+	expect(errors).toEqual([]);
+});
+
+test('editing a playlist works by keyboard after the dialog fails to load', async ({ page }) => {
+	const { api, errors } = await openLibrary(page);
+	const row = page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ });
+	const choose = async () => {
+		await page.keyboard.press('Shift+F10');
+		await expect(page.getByRole('menuitem', { name: 'Edit details' })).toBeFocused();
+		await page.keyboard.press('Enter');
+	};
+	const styles = '**/_app/immutable/assets/PlaylistDialogs.*.css';
+	await page.route(styles, fail);
+	await row.focus();
+	await choose();
+	await expect(failure(page)).toBeInViewport();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(row).toBeFocused();
+	expect(writes(api)).toEqual([]);
+
+	await page.unroute(styles, fail);
+	await choose();
+	const dialog = page.getByRole('dialog', { name: 'Edit details' });
+	await expect(dialog).toHaveCount(1);
+	await expect(failure(page)).toHaveCount(0);
+	await expect(dialog.locator(':focus')).toHaveCount(1);
+	await expect(dialog.getByLabel('Name')).toHaveValue('Morning run');
+	await page.keyboard.press('Escape');
+	await expect(dialog).toHaveCount(0);
+	await expect(row).toBeFocused();
+	expect(writes(api)).toEqual([]);
+
+	await choose();
+	await dialog.getByLabel('Name').fill('Evening run');
+	await page.keyboard.press('Enter');
+	await expect(page.getByTestId('library-sidebar').getByRole('link', { name: /^Evening run/ })).toHaveCount(1);
+	await expect(dialog).toHaveCount(0);
+	expect(writes(api)).toEqual(['PATCH /v1/me/playlists/run']);
+	expect(errors).toEqual([]);
+});
