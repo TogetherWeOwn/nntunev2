@@ -9,6 +9,9 @@ fn room_respects_both_caps_and_the_budget_comes_from_clamped_vars() {
     for (unfinished, hour, room) in [(0, 0, 4), (3, 0, 1), (5, 0, 0), (0, 8, 2), (0, 12, 0)] {
         assert_eq!(budget.room(unfinished, hour), room, "{unfinished} {hour}");
     }
+    for (jobs, follow_ups, room) in [(0, 0, 5), (3, 3, 2), (5, 5, 0), (8, 0, 2), (12, 2, 0)] {
+        assert_eq!(budget.follow_up_room(jobs, follow_ups), room);
+    }
     let pair = |c: Option<&str>, h: Option<&str>| {
         let b = SourceBudget::from_vars(|name| match name {
             "MUSIC_SOURCE_MAX_CONCURRENT_JOBS" => c.map(str::to_owned),

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+use super::TRANSIENT;
 use crate::catalogue::Playable;
 use crate::catalogue_detail::Page;
 use crate::logging::{fields_from_json, Level, REDACTED};
@@ -148,16 +149,34 @@ pub(super) async fn check(
     requests: &[Request],
     mut room: u32,
     totals: &mut Totals,
-) -> Result<(), &'static str> {
-    let mut batch = Vec::new();
-    for r in requests {
-        let release = match r.kind.as_str() {
-            "release" => deps.release(&r.mbid).await?,
-            _ => recording(r),
-        };
-        batch.push((r, release));
+) {
+    let (releases, recordings): (Vec<_>, Vec<_>) =
+        requests.iter().partition(|r| r.kind == "release");
+    if !recordings.is_empty() {
+        let batch: Vec<_> = recordings.iter().map(|r| (*r, recording(r))).collect();
+        if let Err(stage) = settle(deps, &batch, &mut room, totals).await {
+            skip(deps, &recordings, stage, totals);
+        }
     }
-    settle(deps, &batch, &mut room, totals).await
+    for r in releases {
+        let settled = match deps.release(&r.mbid).await {
+            Ok(release) => settle(deps, &[(r, release)], &mut room, totals).await,
+            Err(stage) => Err(stage),
+        };
+        if let Err(stage) = settled {
+            skip(deps, &[r], stage, totals);
+        }
+    }
+}
+
+fn skip(deps: &impl Deps, requests: &[&Request], stage: &str, totals: &mut Totals) {
+    totals.skipped += requests.len();
+    let mut fields = json!({ "stage": stage, "requests": requests.len() });
+    if let [r] = requests {
+        fields["track_request"] = text("", &r.id).into();
+        fields["target_mbid"] = r.mbid.as_str().into();
+    }
+    deps.emit(Level::Error, "api.ready_check.skipped", fields);
 }
 
 fn recording(r: &Request) -> Release {
@@ -199,14 +218,10 @@ async fn settle(
             let gone = |t: &&Track| !playable.contains(&t.mbid);
             tracks.iter().filter(gone).collect()
         };
-        totals.checked += 1;
-        totals.tracks += tracks.len();
-        totals.matched += tracks.len() - missing.len();
         if !missing.is_empty() || tracks.is_empty() {
             short.push((r, tracks.len(), missing));
         }
     }
-    totals.short += short.len();
 
     let absent: Vec<&str> = short
         .iter()
@@ -214,10 +229,23 @@ async fn settle(
         .filter(|t| !playable.contains(&t.mbid))
         .map(|t| t.mbid.as_str())
         .collect();
-    let mut jobs = deps.reasons(&absent).await?;
+    let mut jobs = match absent.is_empty() {
+        true => Reasons::new(),
+        false => deps.reasons(&absent).await?,
+    };
+    let expected: usize = batch.iter().map(|(_, r)| r.tracks.len()).sum();
+    let missing: usize = short.iter().map(|(_, _, missing)| missing.len()).sum();
+    totals.checked += batch.len();
+    totals.tracks += expected;
+    totals.matched += expected - missing;
+    totals.short += short.len();
     for (r, total, missing) in short {
         for track in missing.iter().filter(|_| r.kind == "release") {
-            if *room == 0 || playable.contains(&track.mbid) || jobs.contains_key(&track.mbid) {
+            let queueable = match jobs.get(&track.mbid) {
+                None => true,
+                Some(reason) => reason.as_deref().is_some_and(|r| TRANSIENT.contains(&r)),
+            };
+            if *room == 0 || playable.contains(&track.mbid) || !queueable {
                 continue;
             }
             if deps.queue(&track.mbid).await {
@@ -428,7 +456,7 @@ mod run {
             mirror: Mutex::new(mirror),
             store: PgFulfilmentStore::new(store),
         };
-        super::check(&live, &requests, room.map_err(|_| "jobs")?, totals).await?;
+        super::check(&live, &requests, room.map_err(|_| "jobs")?, totals).await;
         Ok(requests.len())
     }
 }

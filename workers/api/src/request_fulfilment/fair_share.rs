@@ -33,4 +33,11 @@ impl SourceBudget {
             .saturating_sub(unfinished)
             .min(self.max_jobs_per_hour.saturating_sub(admitted_last_hour))
     }
+
+    pub fn follow_up_room(self, jobs_last_hour: u32, follow_ups_last_hour: u32) -> u32 {
+        let share = self.max_jobs_per_hour.div_ceil(2);
+        share
+            .saturating_sub(follow_ups_last_hour)
+            .min(self.max_jobs_per_hour.saturating_sub(jobs_last_hour))
+    }
 }

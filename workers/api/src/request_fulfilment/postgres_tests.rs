@@ -593,14 +593,20 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
         reason: "source_rejected".into(),
     };
     assert!(store.save(&job, 0).await.unwrap());
-    assert!(!store.queue_follow_up(refused, NOW + 9_999_999).await.unwrap());
+    assert!(!store
+        .queue_follow_up(refused, NOW + 9_999_999)
+        .await
+        .unwrap());
 
     job.state = State::Failed {
         reason: "source_unavailable".into(),
     };
     assert!(store.save(&job, 1).await.unwrap());
     assert!(admit(&store, "fu-member", refused, Origin::Human).await);
-    assert!(!store.queue_follow_up(refused, NOW + 9_999_999).await.unwrap());
+    assert!(!store
+        .queue_follow_up(refused, NOW + 9_999_999)
+        .await
+        .unwrap());
 }
 
 #[tokio::test]

@@ -36,7 +36,37 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         all(target_arch = "wasm32", feature = "encrypted-upload-caller")
     ))]
     pub(super) async fn queue_follow_up(&self, recording: &str, now: i64) -> Res<bool> {
-        self.insert(&super::follow_up(recording, now)).await
+        const MAX_REQUEUES: u32 = 7;
+        const REQUEUES: &str = "COALESCE((job->>'requeues')::int, 0)";
+        let job = super::follow_up(recording, now);
+        if self.insert(&job).await? {
+            return Ok(true);
+        }
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        let target = db(serde_json::to_string(&job.target))?;
+        db(tx
+            .execute_typed(TARGET_LOCK_SQL, &[(&target, Type::TEXT)])
+            .await)?;
+        let sql = format!(
+            "UPDATE fulfilment_jobs SET job = job || jsonb_build_object( \
+               'state', jsonb_build_object('state', 'queued'), 'attempts', 0, 'due_at', $3::bigint, \
+               'created_at', $3::bigint, 'updated_at', $3::bigint, 'version', version + 1, \
+               'last_error', NULL::text, 'requeues', {REQUEUES} + 1) \
+             WHERE request_id = $2 AND origin = 'auto-popular' AND state = 'failed' \
+               AND job->'state'->>'reason' = ANY($4) AND {REQUEUES} < {MAX_REQUEUES} \
+               AND (job->>'updated_at')::bigint + (3600::bigint << {REQUEUES}) <= $3 \
+               AND NOT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} AND state <> 'failed')"
+        );
+        let params: [Param<'_>; 4] = [
+            (&target, Type::TEXT),
+            (&job.request_id, Type::TEXT),
+            (&now, Type::INT8),
+            (&&super::TRANSIENT[..], Type::TEXT_ARRAY),
+        ];
+        let queued = db(tx.execute_typed(&sql, &params).await)? == 1;
+        db(tx.commit().await)?;
+        Ok(queued)
     }
 
     async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
@@ -156,8 +186,10 @@ pub(crate) async fn member_admissions(
     const UNFINISHED: &str = "state NOT IN ('needs_review', 'playable', 'failed')";
     let hour = now.saturating_sub(3600);
     let totals = format!(
-        "SELECT count(*) FILTER (WHERE {UNFINISHED}), count(*) FILTER (WHERE created_at > $1) \
-         FROM fulfilment_jobs WHERE origin = 'human' AND ({UNFINISHED} OR created_at > $1)"
+        "SELECT count(*) FILTER (WHERE origin = 'human' AND {UNFINISHED}), \
+           count(*) FILTER (WHERE created_at > $1) \
+         FROM fulfilment_jobs WHERE (origin = 'human' OR request_id LIKE '{FOLLOW_UP}%') \
+           AND ({UNFINISHED} OR created_at > $1)"
     );
     let row = db(pg.query_typed_one(&totals, &[(&hour, Type::INT8)]).await)?;
     let count = |i| db(u32::try_from(db(row.try_get::<_, i64>(i))?));
@@ -199,11 +231,13 @@ pub(super) async fn follow_up_room(
     now: i64,
 ) -> Res<u32> {
     let hour = now.saturating_sub(3600);
-    let sql = "SELECT count(*) FROM fulfilment_jobs WHERE created_at > $1";
-    let recent: i64 = one(pg, sql, &[(&hour, Type::INT8)]).await?;
-    Ok(budget
-        .max_jobs_per_hour
-        .saturating_sub(db(u32::try_from(recent))?))
+    let sql = format!(
+        "SELECT count(*), count(*) FILTER (WHERE request_id LIKE '{FOLLOW_UP}%') \
+         FROM fulfilment_jobs WHERE created_at > $1"
+    );
+    let row = db(pg.query_typed_one(&sql, &[(&hour, Type::INT8)]).await)?;
+    let count = |i| db(u32::try_from(db(row.try_get::<_, i64>(i))?));
+    Ok(budget.follow_up_room(count(0)?, count(1)?))
 }
 
 async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {

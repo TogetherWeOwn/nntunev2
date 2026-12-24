@@ -72,7 +72,8 @@ fn releases(mbids: &[&str]) -> Vec<Request> {
 fn a_release_that_cannot_be_read_is_logged_and_the_others_are_still_checked() {
     let (fake, mut totals) = (Fake::default(), Totals::default());
     let requests = releases(&["first", "broken", "last"]);
-    let _ = check(&fake, &requests, 5, &mut totals).now_or_never();
+    let ran = check(&fake, &requests, 5, &mut totals).now_or_never();
+    assert!(ran.is_some());
     assert_eq!(*fake.queued.borrow(), ["first-track", "last-track"]);
     assert_eq!((totals.checked, totals.skipped, totals.queued), (2, 1, 2));
     let skipped = fake.event("api.ready_check.skipped");
@@ -106,8 +107,15 @@ fn only_a_missing_or_retryable_follow_up_is_queued_while_there_is_room() {
         (0, vec![]),
     ] {
         let reasons = reasons.clone();
-        let (fake, mut totals) = (Fake { reasons, ..Fake::default() }, Totals::default());
-        let _ = check(&fake, &requests, room, &mut totals).now_or_never();
+        let (fake, mut totals) = (
+            Fake {
+                reasons,
+                ..Fake::default()
+            },
+            Totals::default(),
+        );
+        let ran = check(&fake, &requests, room, &mut totals).now_or_never();
+        assert!(ran.is_some());
         assert_eq!(*fake.queued.borrow(), queued);
         assert_eq!(totals.checked, requests.len());
     }
