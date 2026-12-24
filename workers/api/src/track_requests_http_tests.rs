@@ -1,5 +1,5 @@
 use super::*;
-use crate::track_requests::{PlanFeatureRow, TargetKind};
+use crate::track_requests::{PlanFeatureRow, TargetKind, TrackRequestRow};
 use serde_json::json;
 
 const RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000001";
@@ -622,6 +622,65 @@ fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
     let fifth = send(&h, "GET", "/v1/me/track-requests", None, &admin);
     assert_eq!(fifth.status, 200);
     assert_eq!(body(&fifth)["requests"][0]["status"], "open");
+}
+
+fn file_request(h: &Harness, id: &str, mbid: &str, status: &str, user: &str, at: u64) {
+    h.store.track_requests.borrow_mut().push(TrackRequestRow {
+        id: id.into(),
+        kind: "recording".into(),
+        mbid: mbid.into(),
+        title: "Fixture".into(),
+        artist_name: None,
+        status: status.into(),
+        created_at: at,
+        resolved_at: (status != "open").then_some(at),
+        supporters: 0,
+        revision: 0,
+    });
+    h.store.track_supporters.borrow_mut().push((id.into(), user.into(), at));
+}
+
+#[test]
+fn request_lists_order_ties_by_id_and_stop_at_their_row_limit() {
+    for (path, max) in [("/v1/me/track-requests", 100), ("/v1/admin/track-requests", 200)] {
+        for count in [max - 1, max, max + 1] {
+            let h = enabled();
+            let admin = seed_admin(&h, "admin1", "admin@example.com");
+            for n in (0..count).rev() {
+                let mbid = format!("7a1c0e1e-0000-4000-8000-{n:012x}");
+                let at = if n == count - 1 { NOW + 1 } else { NOW };
+                file_request(&h, &format!("req-{n:03}"), &mbid, "open", "admin1", at);
+            }
+            let listed = body(&send(&h, "GET", path, None, &admin));
+            let ids: Vec<_> = listed["requests"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
+            let newest_then_by_id: Vec<_> = std::iter::once(count - 1)
+                .chain(0..count - 1)
+                .take(max)
+                .map(|n| json!(format!("req-{n:03}")))
+                .collect();
+            assert_eq!(ids, newest_then_by_id, "{path} with {count} requests");
+        }
+    }
+}
+
+#[test]
+fn a_target_shows_its_open_then_newest_then_lowest_id_request() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let shown = || {
+        let release = send(&h, "POST", "/v1/track-requests/release", Some(json!({"mbid": RELEASE})), &admin);
+        body(&release)["tracks"][0]["request_id"].clone()
+    };
+    for (id, status, at, expected) in [
+        ("req-c", "declined", NOW, "req-c"),
+        ("req-b", "fulfilled", NOW, "req-b"),
+        ("req-d", "declined", NOW, "req-b"),
+        ("req-e", "declined", NOW + 1, "req-e"),
+        ("req-f", "open", NOW, "req-f"),
+    ] {
+        file_request(&h, id, SONG_A, status, "admin1", at);
+        assert_eq!(shown(), expected, "after {id}");
+    }
 }
 
 fn track_slots(h: &Harness) -> usize {

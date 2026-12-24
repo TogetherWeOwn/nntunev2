@@ -14001,6 +14001,7 @@ pub(crate) mod tests {
                     supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
                     ..row.clone()
                 })
+                .take(crate::track_requests::MEMBER_LIST_MAX as usize)
                 .collect())
         }
         async fn member_request_job_states(
@@ -14147,6 +14148,7 @@ pub(crate) mod tests {
                     .then(b.created_at.cmp(&a.created_at))
                     .then(a.id.cmp(&b.id))
             });
+            rows.truncate(crate::track_requests::ADMIN_LIST_MAX as usize);
             Ok(Some(rows))
         }
         async fn admin_track_request_plan_features(
@@ -14272,7 +14274,11 @@ pub(crate) mod tests {
                     let request = matching()
                         .filter(|row| supported(row, Some(user_id)))
                         .min_by_key(|row| {
-                            (row.status != "open", std::cmp::Reverse(row.created_at))
+                            (
+                                row.status != "open",
+                                std::cmp::Reverse(row.created_at),
+                                row.id.as_str(),
+                            )
                         });
                     let open_request =
                         matching().any(|row| row.status == "open" && supported(row, None));
