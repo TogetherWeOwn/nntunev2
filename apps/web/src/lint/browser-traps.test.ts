@@ -35,6 +35,7 @@ test.each([
 	['finally, awaited later or dropped', 'try { ready.finally(() => localStorage.clear()); } catch {}', 'try { const done = ready.finally(() => localStorage.clear()); await done; } catch {}'],
 	['a chain, with a catch or dropped', 'try { ready.then(() => localStorage.clear()).finally(done); } catch {}', 'try { ready.then(() => localStorage.clear()).finally(done).catch(report); } catch {}'],
 	['an async function that runs at once', 'try { void (async () => { read(localStorage); })(); } catch {}', '(async () => { read(localStorage); })().then(show, report);'],
+	['a dropped promise in a return', 'function clear() { try { return void ready.then(() => localStorage.clear()); } catch {} }', 'try { await ready.catch(() => localStorage.clear()); } catch {}'],
 	['an async callback', 'try { keys.forEach(async (key) => localStorage.removeItem(key)); } catch {}', 'try { await Promise.all(keys.map(async (key) => localStorage.getItem(key))); } catch {}'],
 	['promises that are dropped together', 'try { Promise.all(keys.map((key) => ready.then(() => localStorage.getItem(key)))); } catch {}', 'try { await Promise.all(keys.map((key) => ready.then(() => localStorage.getItem(key)))); } catch {}'],
 	['an async helper', 'async function load() { list = localStorage.getItem(KEY); } try { load(); } catch {}', 'async function load() { list = localStorage.getItem(KEY); } try { await load(); } catch {}'],
@@ -53,6 +54,7 @@ test.each([
 	['a template', 'const status = `${title} by ${artist}`.slice(0, 99);'],
 	['spaces', 'title.slice( 0 , 60)'],
 	['a look at the first character', 'function short() { title.charCodeAt(0); return title.slice(0, 60); }'],
+	['a look with no position', 'function short() { return title.charCodeAt() === 32 ? "" : title.slice(0, 60); }'],
 	['a look at another character', 'function short(title) { title.charCodeAt(1); return title.slice(0, 60); }'],
 	['a look at another character, with a named length', 'function short(title) { title.charCodeAt(1); return title.slice(0, MAX_TITLE); }'],
 	['a check of another character', 'function short(title) { if (title.charCodeAt(1) === 32) skip(); return title.slice(0, 60); }'],
@@ -76,5 +78,6 @@ test.each([
 	'function short() { let end = 97 - words.length; if (title.charCodeAt(end - 1) >> 10 === 54) end -= 1; return title.slice(0, end); }',
 	'function short() { return title.slice(0, 60 - (title.charCodeAt(59) >> 10 === 54 ? 1 : 0)); }',
 	'function short() { const split = title.charCodeAt(MAX_TITLE - 1) >> 10 === 54; return split ? title.slice(0, MAX_TITLE - 1) : title.slice(0, MAX_TITLE); }',
+	'const short = title.charCodeAt(60) >> 10 === 55 ? title.slice(0, 59) : title.slice(0, 60);',
 	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);'
 ])('leaves %s alone', (right) => expect(does(right)).toEqual([]));
