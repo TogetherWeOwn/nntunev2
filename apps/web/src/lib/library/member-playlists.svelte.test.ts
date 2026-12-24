@@ -119,6 +119,45 @@ it('adds a song once and says when it is already there', async () => {
 	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2), MBID(3)]);
 });
 
+const lost = async () => { throw new TypeError('Failed to fetch'); };
+const holding = (...songs: number[]) => Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: songs.map(MBID) });
+const UNSURE_ADD = 'We couldn’t confirm that song was added. Check the playlist before you try again.';
+for (const [what, answer, held, said] of [
+	['its reply was lost and the server has the song', lost, () => holding(1, 2), 'Added to Mix'],
+	['its reply was lost and the server does not have the song', lost, () => holding(1), UNSURE_ADD],
+	['its reply was lost and the playlist cannot be read', lost, lost, UNSURE_ADD],
+	['the server refused it', async () => Response.json({ code: 'validation_failed', message: 'no' }, { status: 422 }), undefined, 'We couldn’t add that song.']
+] as const) it(`says what became of an added song when ${what}`, async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	fetchMock.mockResolvedValueOnce(holding(1));
+	await store.read('a');
+	fetchMock.mockImplementationOnce(answer);
+	if (held) fetchMock.mockImplementationOnce(async () => held());
+	fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	expect(await store.add('a', [MBID(2)])).toBe(said === 'Added to Mix');
+	expect((await toasts()).map(({ message }) => message)).toEqual([said]);
+	expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
+});
+
+for (const [held, saved] of [[[2, 1], true], [[1, 2], false]] as const) it(`says that a new order whose reply was lost ${saved ? 'is saved' : 'may not be saved'} by what the server has`, async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockResolvedValueOnce(holding(1, 2));
+	await store.read('a');
+	fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(holding(...held)).mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	expect(await store.reorderTracks('a', [MBID(2), MBID(1)])).toBe(saved);
+	expect((await toasts()).map(({ message }) => message)).toEqual(saved ? [] : ['We couldn’t confirm the new order was saved. Check the playlist before you move songs again.']);
+});
+
+it('says nothing to the next account about an added song whose reply was lost', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	fetchMock.mockResolvedValueOnce(holding(1));
+	await store.read('a');
+	fetchMock.mockImplementationOnce(async () => { switchAccount(); return lost(); });
+	expect(await store.add('a', [MBID(2)])).toBe(false);
+	expect(await toasts()).toEqual([]);
+	expect(calls()).toHaveLength(3);
+});
+
 it('sends writes to one playlist one after another', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1), MBID(2)] }));
@@ -836,7 +875,6 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
 
-const lost = async () => { throw new TypeError('Failed to fetch'); };
 const hanging = () => new Promise<Response>(() => {});
 const CODE = '0123456789abcdef';
 const answers = (status: number) => async () => Response.json({ code: 'unavailable', message: 'no' }, { status, headers: { 'x-request-id': CODE } });
