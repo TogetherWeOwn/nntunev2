@@ -48,7 +48,7 @@ export function weave(songs: readonly CatalogueTrack[], suggestions: readonly Ca
 	return shuffled(songs).flatMap((song, index) => (index % SMART_SHUFFLE_EVERY === SMART_SHUFFLE_EVERY - 1 && fresh.length ? [song, fresh.shift()!] : [song]));
 }
 
-export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[], presser = pressedBy()): Promise<void> {
+export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[], asker?: AccountSession, presser = asker ?? pressedBy()): Promise<void> {
 	const gone = () => presser?.isCurrent() === false;
 	if (gone()) return;
 	const playable = songs.filter((song) => song.available);
@@ -64,7 +64,7 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 	const mixed = weave(playable, suggestions);
 	const added = new Set(playable.map((song) => song.mbid));
 	const marks = new Map<string, Suggestion>(mixed.filter((song) => !added.has(song.mbid)).map((song) => [song.mbid, 'smart-shuffle']));
-	await playAll(player, mixed, marks);
+	await playAll(player, mixed, marks, asker);
 }
 
 export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string, asker?: AccountSession): Promise<void> {
