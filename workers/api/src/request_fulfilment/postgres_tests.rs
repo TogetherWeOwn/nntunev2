@@ -531,6 +531,191 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert_eq!(admitted(8, 2, NOW + 1).await, ["b1"]);
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
+
+    let room = |max_jobs_per_hour, now| {
+        let budget = super::fair_share::SourceBudget {
+            max_concurrent: 8,
+            max_jobs_per_hour,
+        };
+        super::postgres::follow_up_room(&pg, budget, now)
+    };
+    assert_eq!(room(6, NOW + 1).await, Ok(3));
+    for n in 10..13 {
+        assert!(store.queue_follow_up(&mbid(n), NOW).await.unwrap());
+    }
+    assert_eq!(room(6, NOW + 1).await, Ok(0));
+    assert_eq!(room(6, NOW + 3600).await, Ok(3));
+    assert_eq!(admitted(8, 6, NOW + 1).await, ["b1", "a1"]);
+    assert!(admitted(8, 4, NOW + 1).await.is_empty());
+    assert_eq!(admitted(1, 600, NOW + 1).await, ["b1"]);
+    follow_ups_of_every_kind_leave_members_half_of_each_hour(&pg, database).await;
+}
+
+struct PgTick {
+    fakes: super::MemoryDeps,
+    store: PgFulfilmentStore<Client>,
+}
+
+impl super::FulfilmentDeps for PgTick {
+    type Source = super::memory::MemorySource;
+    type Store = PgFulfilmentStore<Client>;
+    type Mirror = super::memory::MemoryMirror;
+    type Ingest = super::memory::FakeIngest;
+    fn settings(&self) -> &super::FulfilmentSettings {
+        &self.fakes.settings
+    }
+    fn source(&self) -> &Self::Source {
+        &self.fakes.source
+    }
+    fn store(&self) -> &Self::Store {
+        &self.store
+    }
+    fn mirror(&self) -> &Self::Mirror {
+        &self.fakes.mirror
+    }
+    fn ingest(&self) -> &Self::Ingest {
+        &self.fakes.ingest
+    }
+    async fn delay(&self, _: u64) {}
+}
+
+async fn follow_ups_of_every_kind_leave_members_half_of_each_hour(pg: &Client, database: &str) {
+    const WEEK: i64 = 7 * 86_400;
+    const HOUR: i64 = 3600;
+    let waiting = "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+           SELECT 'w' || n, 'recording', 'b1b00000-0000-4000-8000-' || lpad(n::text, 12, '0'), \
+             'Song', 10 + n FROM generate_series(1, 8) n; \
+         INSERT INTO track_request_supporters SELECT 'w' || n, 'fs-a', n FROM generate_series(1, 8) n;";
+    pg.batch_execute(waiting).await.unwrap();
+    let mut tick = PgTick {
+        fakes: super::fixtures::deps(super::fixtures::isrc_match()),
+        store: PgFulfilmentStore::new(connect_to(database).await),
+    };
+    let budget = super::fair_share::SourceBudget {
+        max_concurrent: 8,
+        max_jobs_per_hour: 12,
+    };
+    let start = NOW + WEEK;
+    let mut hints = tick.fakes.mirror.hints[super::fixtures::REC].clone();
+    hints.isrcs.clear();
+    for n in 0..12 {
+        let mbid = format!("c1c00000-0000-4000-8000-{n:012}");
+        tick.fakes.mirror.hints.insert(mbid.clone(), hints.clone());
+        assert!(tick.store.queue_follow_up(&mbid, start).await.unwrap());
+    }
+    super::run_tick(&tick, start).await.unwrap();
+    let parked = "SELECT count(*) FROM fulfilment_jobs WHERE target_mbid LIKE 'c1c%' \
+                  AND job->'state'->>'reason' = 'not_on_source' AND due_at <= $1";
+    let due = |now: i64| async move {
+        let row = pg.query_one(parked, &[&now]).await.unwrap();
+        row.get::<_, i64>(0)
+    };
+    let members = |now| async move {
+        let admitted = super::postgres::member_admissions(pg, budget, now).await;
+        admitted.unwrap().len()
+    };
+
+    let weekly = start + WEEK;
+    assert_eq!((due(weekly - 1).await, due(weekly).await), (0, 12));
+    for (hour, rechecked, left) in [(0, 6, 6), (1, 6, 0), (2, 0, 0)] {
+        let now = weekly + hour * HOUR;
+        let queued = tick.store.recheck_follow_ups(budget, now).await;
+        assert_eq!(queued, Ok(rechecked));
+        assert_eq!(tick.store.recheck_follow_ups(budget, now).await, Ok(0));
+        super::run_tick(&tick, now).await.unwrap();
+        assert_eq!(due(now).await, left);
+        let free = 12 - rechecked as usize;
+        assert_eq!(members(now + 300).await, free);
+        assert_eq!(members(now + HOUR - 1).await, free);
+    }
+
+    let mixed = weekly + WEEK + HOUR;
+    assert_eq!(due(mixed).await, 12);
+    let room = super::postgres::follow_up_room(pg, budget, mixed).await;
+    assert_eq!(room, Ok(6));
+    for n in 0..6 {
+        let fresh = format!("c2c00000-0000-4000-8000-{n:012}");
+        assert!(tick.store.queue_follow_up(&fresh, mixed).await.unwrap());
+    }
+    for (hour, rechecked, left) in [(0, 0, 12), (1, 6, 6), (2, 6, 0)] {
+        let now = mixed + hour * HOUR;
+        let queued = tick.store.recheck_follow_ups(budget, now).await;
+        assert_eq!(queued, Ok(rechecked));
+        super::run_tick(&tick, now).await.unwrap();
+        assert_eq!(due(now).await, left);
+        assert_eq!(members(now + 300).await, 6);
+    }
+
+    let one = super::fair_share::SourceBudget {
+        max_jobs_per_hour: 1,
+        ..budget
+    };
+    let idle = mixed + 4 * HOUR;
+    let room = || super::postgres::follow_up_room(pg, one, idle);
+    assert_eq!(room().await, Ok(0));
+    let close = "UPDATE track_requests SET status = 'declined', resolved_at = 1 \
+                 WHERE status = 'open'";
+    pg.batch_execute(close).await.unwrap();
+    assert_eq!(room().await, Ok(1));
+}
+
+#[tokio::test]
+async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of_times() {
+    let store = PgFulfilmentStore::new(connect().await);
+    let mbid = "c0c00000-0000-4000-8000-000000000001";
+    let id = super::follow_up(mbid, NOW).request_id;
+    let fail = |reason: &'static str, now| {
+        let (store, id) = (&store, &id);
+        async move {
+            let mut job = store.get(id).await.unwrap().unwrap();
+            job.state = State::Failed {
+                reason: reason.into(),
+            };
+            job.updated_at = now;
+            assert!(store.save(&job, job.version).await.unwrap());
+        }
+    };
+    assert!(store.queue_follow_up(mbid, NOW).await.unwrap());
+    assert!(!store.queue_follow_up(mbid, NOW + 9_999_999).await.unwrap());
+
+    let (mut now, mut retries) = (NOW, 0);
+    for reason in ["source_unavailable", "source_throttled"].iter().cycle() {
+        fail(reason, now).await;
+        let wait = 3600 << retries;
+        assert!(!store.queue_follow_up(mbid, now + wait - 1).await.unwrap());
+        now += wait;
+        if !store.queue_follow_up(mbid, now).await.unwrap() {
+            break;
+        }
+        retries += 1;
+        let job = store.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.state, State::Queued);
+        assert_eq!((job.created_at, job.due_at), (now, now));
+    }
+    assert_eq!(retries, 7);
+
+    let refused = "c0c00000-0000-4000-8000-000000000002";
+    let id = super::follow_up(refused, NOW).request_id;
+    assert!(store.queue_follow_up(refused, NOW).await.unwrap());
+    let mut job = store.get(&id).await.unwrap().unwrap();
+    job.state = State::Failed {
+        reason: "source_rejected".into(),
+    };
+    assert!(store.save(&job, 0).await.unwrap());
+    assert!(!store
+        .queue_follow_up(refused, NOW + 9_999_999)
+        .await
+        .unwrap());
+
+    job.state = State::Failed {
+        reason: "source_unavailable".into(),
+    };
+    assert!(store.save(&job, 1).await.unwrap());
+    assert!(admit(&store, "fu-member", refused, Origin::Human).await);
+    assert!(!store
+        .queue_follow_up(refused, NOW + 9_999_999)
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
