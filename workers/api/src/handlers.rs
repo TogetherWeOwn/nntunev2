@@ -2276,6 +2276,14 @@ pub trait Mailer {
         email: &str,
         token: &str,
     ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// Sends within the deadline and ignores the outcome. The Worker's mailer
+    /// only queues the send, so a reply takes no longer when mail goes out.
+    fn deliver_magic_link(&self, email: String, token: String) -> impl Future<Output = ()> {
+        async move {
+            let _ = deliver_mail_with_deadline(self.send_magic_link(&email, &token)).await;
+        }
+    }
 }
 
 pub(crate) async fn deliver_mail_with_deadline(
@@ -3640,7 +3648,9 @@ where
                     .record_qa_issued_code(email, &token, self.now)
                     .await;
             }
-            let _ = deliver_mail_with_deadline(self.mailer.send_magic_link(email, &token)).await;
+            self.mailer
+                .deliver_magic_link(email.to_string(), token)
+                .await;
         }
     }
 }
