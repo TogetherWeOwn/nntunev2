@@ -516,12 +516,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (start) starting++;
 			const missing = missingGrant, displaced = wanted?.displaced;
 			if (command.handoff !== undefined) risked = !!wanted?.anyway;
-			let refused = false;
+			let over: ReturnType<typeof outgrown> | undefined, asked: Promise<void> | undefined;
 			commands = commands.then(async () => {
 				if (allowed !== starts || unwanted) return;
-				const over = outgrown();
+				over = outgrown();
 				await (chosen ? chosen.play() : apply(command, allowed, missing, displaced));
-				refused = start && command.handoff !== undefined && await over() && allowed === starts;
 			}).catch(() => undefined).finally(() => {
 				if (!start) return;
 				starting--;
@@ -533,8 +532,12 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 					// Playback can pause again before the first sync. Keep the listener's new place.
 					if ((media.audio?.currentTime ?? 0) > 0) handed = undefined;
 				}
-				if (refused) void askAgain(chosen?.play ?? (command.kind === 'transfer' ? async () => restart(starts) : goOnHere), chosen?.queue);
-				else if (command.handoff !== undefined && allowed === starts) settle();
+				// The start is over by now, so whatever the member presses during this takes its own turn.
+				if (command.handoff !== undefined && allowed === starts) asked = Promise.resolve(over?.()).then((refused) => {
+					if (allowed !== starts) return;
+					if (refused) void askAgain(chosen?.play ?? (command.kind === 'transfer' ? async () => restart(starts) : goOnHere), chosen?.queue);
+					else settle();
+				});
 				if (fallback !== undefined && command.handoff === fallback && seen === fallback) {
 					fallback = undefined;
 					if (sounding) {
@@ -547,7 +550,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				confirmedReceiver = follow = yielded = undefined;
 				startBy = 0;
 				interrupted = undefined;
-				delivered = { seq: command.handoff, done: commands };
+				delivered = { seq: command.handoff, done: commands.then(() => asked) };
 			}
 		}
 		// It was alone and played on without an answer for so long that the API dropped it. Whoever plays now started later.
@@ -1032,7 +1035,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const { streamUrl } = player.selection;
 			if (madeFor === 1 || waiting || (streamUrl && (streamUrl !== before || (playing && !on)))) return false;
 			if (streams >= madeFor) await observe(session!.id, () => true, UNHEARD_MS, 2);
-			if (mine !== session || picked || streams >= madeFor || (on && media.pauses !== pauses)) return false;
+			if (mine !== session || picked || starting || media.preparing || playing !== on || streams >= madeFor || (on && media.pauses !== pauses)) return false;
 			madeFor = streams;
 			return true;
 		};
@@ -1056,7 +1059,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		risked = false;
 		await startAlone(() => player.startBeside(play), Promise.race([resting, new Promise((done) => setTimeout(done, QUIET_MS))]));
 		const { streamUrl, track } = player.selection;
-		const over = () => mine !== session || !!picked || !!wanted || (on ? media.pauses !== pauses : plays());
+		const over = () => mine !== session || !!picked || !!wanted || media.preparing || (on ? media.pauses !== pauses : plays());
 		if (over() || (streamUrl && streamUrl !== before)) return;
 		// Another device was faster and has the last place now, or the plan has fewer, so this start needs a turn after all.
 		if (await player.mayPlay((next ? songOf(next) : track)?.id) !== 'yes' || over()) return;
