@@ -1127,7 +1127,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * Asks for the turn. True when this device may start by itself, 'room' when it may beside the devices that play, and
 	 * undefined when the API started it or a newer press went elsewhere.
 	 */
-	async function arrange(turn: Picked): Promise<boolean | 'room' | 'missing' | 'no' | undefined> {
+	async function arrange(turn: Picked, again = false): Promise<boolean | 'room' | 'missing' | 'no' | undefined> {
 		const client = api!, session = mine!;
 		const over = () => client !== api || picked !== turn;
 		// A page that believes it is alone may not have heard of another one yet. Two syncs in a row without an answer are enough.
@@ -1177,6 +1177,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 					if (over()) return;
 					// The first request went out just now, or a newer press replaced it. The next sync tells.
 					if (renew !== undefined && error instanceof ApiError && error.status === 409) break;
+					// The API has dropped this page since its last sync, so it goes back on the list first.
+					if (!again && error instanceof ApiError && error.status === 404) {
+						listed = false;
+						return arrange(turn, true);
+					}
 					if (error instanceof ApiError && error.status < 500) {
 						if (!held(turn)) return true;
 						break;
