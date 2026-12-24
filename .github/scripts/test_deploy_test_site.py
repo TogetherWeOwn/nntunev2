@@ -152,6 +152,19 @@ class Playback(unittest.TestCase):
         for _, entry in site.playback.songs():
             self.assertIn(entry['sha256'], sql)
 
+    def test_a_refused_request_is_named_without_ids_or_provider_text(self):
+        play = 'private_browser_eHG7ViLLDRE4MW-pXAs-qg'
+        for data, code in ((b'{"code":"internal_error","message":"secret"}', 'internal_error'), (b'error code: 1101', '1101'),
+                           (b'<html>secret</html>', 'no error code'), (b'{"code":"Not A Code"}', 'no error code')):
+            self.assertEqual(site.refusal('GET', f'/v1/plays/{play}/end', data), f' at GET /v1/plays/.../end, {code}')
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_a_failed_request_of_the_playback_smoke_says_which_one(self, send):
+        send.side_effect = HTTPError('https://example.invalid', 500, 'private reason', {}, BytesIO(b'error code: 1101'))
+        with self.assertRaises(site.StageError) as caught:
+            site.playback_smoke('https://example.invalid', 'private key')
+        self.assertEqual(str(caught.exception), 'Owner smoke failed at POST /v1/auth/magic/start, 1101 (HTTP 500)')
+
     @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
         def reply(probe):

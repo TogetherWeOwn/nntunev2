@@ -187,6 +187,7 @@ class Stage:
     def __init__(self, name):
         self.name = name
         self.status = None
+        self.detail = ''
 
     def __enter__(self):
         return self
@@ -198,7 +199,7 @@ class Stage:
         suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
         # Without an HTTP status, name the class instead. It is a label, never provider text, which can hold hosts and values.
         suffix = suffix or f' [{exc.reason if isinstance(exc, ApplyError) and exc.reason else type(exc).__name__}]'
-        raise StageError(f'{self.name} failed{suffix}') from None
+        raise StageError(f'{self.name} failed{self.detail}{suffix}') from None
 
     def api(self, cloud, method, path, body=None, content_type='application/json'):
         self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
@@ -502,6 +503,13 @@ def smoke(url, key, sha):
         raise ValueError('test-site key gate is missing')
 
 
+def refusal(method, path, data):
+    """Which request failed, without ids, and the code of the API's error or of Cloudflare's. Nothing else of the reply."""
+    code = re.search(rb'"code"\s*:\s*"([a-z_]{1,40})"|error code: ([0-9]{4})', data)
+    named = (code[1] or code[2]).decode() if code else 'no error code'
+    return f" at {method} {re.sub(r'/[^/]{20,}', '/...', path)}, {named}"
+
+
 def playback_smoke(url, key):
     """The owner edits a plan, two tabs of a listener play, and so does a bot in two guilds, each its own song."""
     opener = smoke_opener()
@@ -515,9 +523,11 @@ def playback_smoke(url, key):
             with (opener.open(probe, timeout=20) if status == 404 else open_keyed_probe(opener, probe, stage.name)) as response:
                 stage.status, reply, data = response.status, response.headers, response.read(1024 * 1024)
         except error.HTTPError as exc:
+            data = exc.read(1024 * 1024)
             if exc.code != status:
+                stage.detail = refusal(method, path, data)
                 raise
-            stage.status, reply, data = exc.code, exc.headers, exc.read(1024 * 1024)
+            stage.status, reply, data = exc.code, exc.headers, data
         if stage.status != status:
             raise ValueError('unexpected status')
         return reply, data
