@@ -91,6 +91,7 @@ select = [
 # Files changed by open pull requests at adoption time.
 ".github/scripts/apply_migration.py" = ["PLW1510"]
 ".github/scripts/apply_migration_runtime_cases.py" = ["S101", "PLW1510"]
+".github/scripts/migration_rollback_safe.py" = ["PLW1510"]
 ".github/scripts/nntune_test_site_sweep.py" = ["F401"]
 ".github/scripts/staging_apply.py" = ["B018", "PLW1510"]
 ".github/scripts/test_apply_migration_postgres.py" = ["F401"]

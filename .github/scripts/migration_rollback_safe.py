@@ -74,16 +74,8 @@ def git(root, *args):
 
 def used_at_base(root, base_ref, name):
     result = subprocess.run(
-        ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *CODE_PATHS],
-        check=False,
-        capture_output=True,
-    )
-    if result.returncode == 0:
-        return True
-    if result.returncode == 1:
-        return False
-    stderr = result.stderr.decode("utf-8", "replace").strip() if isinstance(result.stderr, bytes) else result.stderr.strip()
-    raise RuntimeError(f"git grep failed for {name!r} at {base_ref}: {stderr or f'exit {result.returncode}'}")
+        ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *CODE_PATHS], capture_output=True)
+    return result.returncode == 0
 
 
 def check(root, base_ref):
