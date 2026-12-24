@@ -107,7 +107,7 @@ function valuesOf(scope: Node, name: string): Value[] {
 
 const count = (node: Node, is: (node: Node) => boolean): number => children(node).reduce((sum, child) => sum + count(child, is), Number(is(node)));
 
-/** False only for `(() => { … })()` and `const fix = () => { … }; fix();`, when the function has no other use, not even by its own name inside it. */
+/** False only for a function with one use: a call where it is written, or a call without arguments that is a statement next to its declaration. */
 function runsAgain(path: Node[], at: number): boolean {
 	const fn = path[at]!, parent = path[at - 1]!;
 	const uses = (name: string, within: Node) => count(within, (node) => node.type === 'Identifier' && node.name === name);
@@ -115,7 +115,7 @@ function runsAgain(path: Node[], at: number): boolean {
 	if (parent.callee === fn) return false;
 	const declared = parent.type === 'VariableDeclarator', name = (declared ? parent : fn).id?.name, block = path[at - (declared ? 3 : 1)];
 	const isCall = ({ type, expression }: Node) => type === 'ExpressionStatement' && expression.type === 'CallExpression' && expression.callee.name === name;
-	return !name || fn.params.length > 0 || !/^(BlockStatement|Program)$/.test(block?.type ?? '') || !block!.body.some(isCall) || uses(name, path[0]!) !== 2;
+	return !name || fn.params.length > 0 || !/^(BlockStatement|Program)$/.test(block?.type ?? '') || !block!.body.some(isCall) || uses(name, path[0]!) !== (declared && fn.id?.name === name ? 3 : 2);
 }
 
 /** False only for the start of a loop, `do { … } while (false)`, and a loop with no `continue` that a block around the end of `path` always leaves. */
@@ -127,14 +127,18 @@ function loopsAgain(path: Node[], at: number): boolean {
 	return true;
 }
 
-/** Whether every loop or function that may repeat the end of `path`, by the two checks above, also runs `start` each time. */
+/** The value of a class field runs for each new object, and that of a static one once. */
+const setsField = (node: Node, child?: Node) => /^(PropertyDefinition|AccessorProperty)$/.test(node.type) && !node.static && child === node.value;
+
+/** Whether each loop, function or class field that may repeat the end of `path`, by the checks above, also runs `start` each time. */
 function oncePerStart(path: Node[], start: Node[]): boolean {
-	const at = path.findLastIndex((node, i) => i > 0 && (isFunction(node) ? runsAgain(path, i) : LOOP.test(node.type) && loopsAgain(path, i)));
+	const at = path.findLastIndex((node, i) => i > 0 && (isFunction(node) ? runsAgain(path, i) : LOOP.test(node.type) ? loopsAgain(path, i) : setsField(node, path[i + 1])));
 	return at < 0 || path[at + 1] === start[at + 1];
 }
 
 /** Whether `node` moves a cut by one or nothing, and a read that `near` accepts decides which: `split ? 1 : 0`, `Number(split)`, or a name that gets only such values.
- * A name that `++` or `+=` changes must start at 0 and have no other change, and that change must not repeat from one start, as far as `oncePerStart` can tell.
+ * A name that `++` or `+=` changes must start at 0 and have no other change. That change must not repeat from one start, as far as `oncePerStart` can tell.
+ * A name declared without a value is treated as 0.
  * None of this shows that a change runs at all, or runs before the cut. */
 function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boolean {
 	const isStep = (node: Node, seen: string[] = []): boolean => {
