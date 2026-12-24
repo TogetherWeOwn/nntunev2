@@ -87,9 +87,25 @@ test('editing a playlist works by keyboard after the dialog fails to load', asyn
 
 	await choose();
 	await dialog.getByLabel('Name').fill('Evening run');
+	// The row shows the new name before the save is sent.
+	const saved = page.waitForResponse((response) =>
+		response.request().method() === 'PATCH' && new URL(response.url()).pathname === '/v1/me/playlists/run', { timeout: 5_000 });
 	await page.keyboard.press('Enter');
-	await expect(page.getByTestId('library-sidebar').getByRole('link', { name: /^Evening run/ })).toHaveCount(1);
+	const response = await saved;
+	expect(response.ok()).toBe(true);
+	expect(response.request().postDataJSON()).toEqual({ name: 'Evening run' });
+	await response.finished();
+	const renamed = page.getByTestId('library-sidebar').getByRole('link', { name: /^Evening run/ });
+	await expect(renamed).toHaveCount(1);
 	await expect(dialog).toHaveCount(0);
+	await expect(renamed).toBeFocused();
+
+	// Opening the dialog again gives a second save time to show up.
+	await choose();
+	await expect(dialog.getByLabel('Name')).toHaveValue('Evening run');
+	await page.keyboard.press('Escape');
+	await expect(dialog).toHaveCount(0);
+	await expect(renamed).toBeFocused();
 	expect(writes(api)).toEqual(['PATCH /v1/me/playlists/run']);
 	expect(errors).toEqual([]);
 });
