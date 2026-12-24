@@ -231,7 +231,7 @@ fn assert_stage_mapping(stage: RepoStage, resp: &nntune_mb::ApiResponse) {
         "{stage:?} must render {status}, never a not-found or another status"
     );
     assert_eq!(resp.cache_ttl, None, "failures are never cacheable");
-    let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&resp.body).expect("test fixture");
     assert_eq!(
         body,
         serde_json::json!({"code": code, "message": "unexpected error", "retryable": true}),

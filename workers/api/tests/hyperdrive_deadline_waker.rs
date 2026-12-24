@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 const WATCHDOG: Duration = Duration::from_secs(2);
@@ -28,38 +28,19 @@ struct Parker {
     thread: std::thread::Thread,
 }
 
-unsafe fn clone_parker(data: *const ()) -> RawWaker {
-    Arc::increment_strong_count(data as *const Parker);
-    RawWaker::new(data, &PARKER_VTABLE)
-}
+impl Wake for Parker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
 
-unsafe fn wake_parker(data: *const ()) {
-    let parker = Arc::from_raw(data as *const Parker);
-    parker.woken.store(true, Ordering::SeqCst);
-    parker.thread.unpark();
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.store(true, Ordering::SeqCst);
+        self.thread.unpark();
+    }
 }
-
-unsafe fn wake_parker_by_ref(data: *const ()) {
-    let parker = &*(data as *const Parker);
-    parker.woken.store(true, Ordering::SeqCst);
-    parker.thread.unpark();
-}
-
-unsafe fn drop_parker(data: *const ()) {
-    drop(Arc::from_raw(data as *const Parker));
-}
-
-static PARKER_VTABLE: RawWakerVTable =
-    RawWakerVTable::new(clone_parker, wake_parker, wake_parker_by_ref, drop_parker);
 
 fn parker_waker(parker: &Arc<Parker>) -> Waker {
-    let raw = RawWaker::new(
-        Arc::into_raw(Arc::clone(parker)) as *const (),
-        &PARKER_VTABLE,
-    );
-    // SAFETY: the vtable manages one Arc strong count per RawWaker exactly
-    // like the Waker contract requires (clone adds, drop/wake releases).
-    unsafe { Waker::from_raw(raw) }
+    Waker::from(Arc::clone(parker))
 }
 
 #[test]
