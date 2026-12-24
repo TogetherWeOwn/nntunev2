@@ -10359,6 +10359,8 @@ where
             | TasteClear { bound: true }
     );
     let optional = playback || matches!(route, PrivateSession);
+    #[cfg(not(feature = "browser-playback-worker"))]
+    let optional = optional || matches!(route, DeviceSync | DeviceCommand(_) | DeviceRemove(_));
     let binding = if required || (optional && expected.is_some()) {
         match require_session_binding(&claims, expected) {
             Ok(binding) => Some(binding),

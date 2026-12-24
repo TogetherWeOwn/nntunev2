@@ -1,9 +1,11 @@
+import { holdOwner } from '../api/client.js';
 import { captureAuthFence, heldAccountSession, type AccountSession } from '../auth-fence.js';
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
+import { pushToast } from '../shell/toasts.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
 
@@ -18,19 +20,24 @@ export function pressedBy(): AccountSession | undefined {
 	return held?.isCurrent() ? held : undefined;
 }
 
-/** False if the listener who pressed has gone by the time the session is ready. */
-async function bindBrowserSession(player: Player, asker?: AccountSession): Promise<boolean> {
-	const presser = asker ?? pressedBy();
-	if (player.needsBrowserSession) {
-		const owner = asker ?? await captureAuthFence();
-		const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
-		if (owner && binding) player.bindBrowserPlayback(owner, binding);
-	}
-	return presser?.isCurrent() !== false;
+/** A listener who has gone is told nothing. */
+function refuse(asker?: AccountSession, quiet = false): false {
+	if (asker?.isCurrent() && !quiet) pushToast('We couldn’t do that. Try again.');
+	return false;
+}
+
+/** False if the listener who pressed has gone by the time the session is ready or, for an `asker`, if the browser cannot tell. */
+async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
+	const presser = asker ?? pressedBy(), needed = player.needsBrowserSession;
+	const owner = asker ?? (needed ? await captureAuthFence() : undefined);
+	const binding = needed && owner && await readSessionBinding(owner.signal, owner).catch(() => null);
+	// Looked at last, because the answer can be about someone who signed in since the press.
+	const held = owner && await holdOwner(owner, () => { if (binding) player.bindBrowserPlayback(owner, binding); }, 0);
+	return asker && !held ? refuse(asker, quiet) : presser?.isCurrent() !== false;
 }
 
 /** `asker` is the session that loaded the songs, when the page knows it. */
-const mayQueue = (player: Player, ids: readonly PlayId[], asker?: AccountSession) => !player.needsAdmission || player.admitSongs(asker, ids);
+const mayQueue = (player: Player, ids: readonly PlayId[], asker?: AccountSession, quiet?: boolean) => !player.needsAdmission || player.admitSongs(asker, ids) || refuse(asker, quiet);
 
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
@@ -69,7 +76,7 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 }
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
-	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
+	if (!await bindBrowserSession(player, asker, !!suggestion) || !mayQueue(player, tracks.map(playId), asker, !!suggestion)) return;
 	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
 	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
 	if (!added.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);

@@ -41,10 +41,16 @@ export function subscribeAuthFenceInvalidation(clear: () => void, signal: AbortS
 
 const receiptsBlocked = () => withStorage((storage) => Object.keys(storage).some(pendingMarker), true);
 async function cacheReceiptsBlocked(): Promise<boolean> {
+	const asked = account;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const blocked = new Promise<true>((resolve) => (timer = setTimeout(resolve, 500, true)));
-		return await Promise.race([caches.keys().then((keys) => keys.some(pendingMarker)), blocked]);
+		return await Promise.race([caches.keys().then((keys) => {
+			const changing = keys.some(pendingMarker);
+			// The only sign of a sign-in where storage refuses writes. It counts even after the wait, while an answer that is only slow ends no session.
+			if (changing && asked === account) retireAccountSession();
+			return changing;
+		}), blocked]);
 	} catch { return true; } finally { clearTimeout(timer); }
 }
 type ClearMarker = () => unknown;

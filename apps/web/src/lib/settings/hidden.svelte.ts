@@ -3,6 +3,7 @@ import { ApiClient, ApiError, asOwner, type HiddenArtist, type HiddenTrack } fro
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
+import { pushToast } from '../shell/toasts.js';
 
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
@@ -50,7 +51,8 @@ function createHidden() {
 		})());
 	}
 
-	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean> {
+	/** False if it failed, and undefined if its listener is not here any more. */
+	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
 		const key = id.toLowerCase();
 		const run = epoch;
 		const map = () => (kind === 'track' ? tracks : artists) as ReadonlyMap<string, HiddenTrack | HiddenArtist>;
@@ -77,7 +79,8 @@ function createHidden() {
 			await save;
 			return true;
 		} catch {
-			if (run === epoch && map().get(key) === (next ?? undefined)) write(before);
+			if (run !== epoch) return;
+			if (map().get(key) === (next ?? undefined)) write(before);
 			return false;
 		}
 	}
@@ -118,16 +121,17 @@ export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; ti
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
 	const artistMbid = MBID.test(song.artistMbid ?? '') ? song.artistMbid : null;
 	const artist = song.artist?.trim() ?? '';
+	const say = (saved: Promise<boolean | undefined>) => void saved.then((done) => { if (done === false) pushToast('We couldn’t do that. Try again.'); });
 	return [
 		...(recordingMbid
 			? [hidden.isTrackHidden({ recordingMbid })
-				? { label: 'Show this song', run: () => void hidden.unhideTrack(recordingMbid, asker) }
-				: { label: 'Hide this song', run: () => void hidden.hideTrack(recordingMbid, song.title, artist, asker) }]
+				? { label: 'Show this song', run: () => say(hidden.unhideTrack(recordingMbid, asker)) }
+				: { label: 'Hide this song', run: () => say(hidden.hideTrack(recordingMbid, song.title, artist, asker)) }]
 			: []),
 		...(artistMbid && artist
 			? [hidden.isArtistHidden({ artistMbid })
-				? { label: 'Play this artist again', run: () => void hidden.unhideArtist(artistMbid, asker) }
-				: { label: 'Don’t play this artist', run: () => void hidden.hideArtist(artistMbid, artist, asker) }]
+				? { label: 'Play this artist again', run: () => say(hidden.unhideArtist(artistMbid, asker)) }
+				: { label: 'Don’t play this artist', run: () => say(hidden.hideArtist(artistMbid, artist, asker)) }]
 			: [])
 	];
 }
