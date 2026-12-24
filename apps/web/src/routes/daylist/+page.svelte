@@ -24,6 +24,7 @@
 		| { kind: 'ready'; daylist: Daylist; session: AccountSession }
 		| { kind: 'error'; reference?: string };
 	const STALE_MS = 10 * 60_000;
+	const RECHECK_MS = 3000;
 
 	const player = getAppPlayer();
 	let view = $state.raw<View>({ kind: 'loading' });
@@ -74,6 +75,8 @@
 			const status = cause instanceof ApiError ? cause.status : 0;
 			if (status === 401) view = { kind: 'signed-out' };
 			else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			// Only this browser was asked so far, and its storage can come back. The server is asked once it does.
+			if (!session) setTimeout(() => signal.aborted || void load(true), RECHECK_MS);
 		}
 	}
 
