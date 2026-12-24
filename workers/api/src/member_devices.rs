@@ -397,6 +397,12 @@ impl Sounding {
             .any(|own| own.id == session && own.starting == Some(true))
     }
 
+    /// `session` plays on a lease, and so does another one. Where one device may play, that is left from a higher limit.
+    pub fn shares(&self, session: &str) -> bool {
+        let mut playing = self.0.iter().filter(|other| other.leased && other.plays);
+        playing.clone().any(|own| own.id == session) && playing.any(|other| other.id != session)
+    }
+
     /// Who stops for a start on `destination`, beside the `source` of a move: as many as the plan is over, and nobody else.
     /// A name in `member_away` can only be waited for (`holds`).
     pub fn yielding(

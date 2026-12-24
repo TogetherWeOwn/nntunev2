@@ -201,9 +201,9 @@ pub struct Reported {
     pub unleased: u32,
 }
 
-/// The one decision about concurrent streams, for a caller that holds the account lock. A session that plays keeps its
-/// slot. Any other takes a free one, or that of a silent session. Once `max_streams` others play it is refused, unless it
-/// may take one over.
+/// The one decision about concurrent streams, for a caller that holds the account lock. A new start takes a free slot, or
+/// that of a silent session. Once `max_streams` others play it is refused, unless it may take one over. A session that plays
+/// keeps its slot and counts only leases: each start ends those over the limit, so more are left only once that was lowered.
 pub fn choose_lease_slot(
     rows: &[SlotRow],
     session_id: &str,
@@ -218,16 +218,11 @@ pub fn choose_lease_slot(
         .iter()
         .filter(|(_, row)| row.is_live(now))
         .partition(|(_, row)| row.session_id == session_id);
-    if let Some((slot, _)) = own.iter().find(|(slot, row)| *slot < cap && !silent(row)) {
-        return SlotChoice::Use {
-            slot: *slot,
-            ends: Vec::new(),
-        };
-    }
+    let plays = own.iter().any(|(slot, row)| *slot < cap && !silent(row));
     let playing = others.iter().filter(|(_, row)| !silent(row)).count();
     let busy = u32::try_from(playing)
         .unwrap_or(u32::MAX)
-        .saturating_add(reported.unleased);
+        .saturating_add(if plays { 0 } else { reported.unleased });
     if busy >= cap && !takeover {
         return SlotChoice::Held {
             retry_after_secs: others
@@ -248,12 +243,15 @@ pub fn choose_lease_slot(
         ends.push(others.swap_remove(at).0);
     }
     let free = |slot: &u32| *slot < cap && !others.iter().any(|(taken, _)| taken == slot);
-    let previous = rows
+    let previous = rows.iter().filter(|(_, row)| row.session_id == session_id);
+    let slot = own
         .iter()
-        .filter(|(_, row)| row.session_id == session_id)
+        .copied()
+        .chain(previous)
         .map(|(slot, _)| *slot)
-        .find(free);
-    let slot = previous.or_else(|| (0..cap).find(free)).unwrap_or(0);
+        .find(free)
+        .or_else(|| (0..cap).find(free))
+        .unwrap_or(0);
     ends.retain(|ended| *ended != slot);
     SlotChoice::Use { slot, ends }
 }
@@ -566,7 +564,10 @@ mod tests {
         // A device that plays keeps its place only while the others leave room for its next song.
         assert_eq!(slot_for(&lowered, "a", QUIET, 1, false), Err(5));
         assert_eq!(slot_for(&lowered, "a", QUIET, 1, true), Ok((0, vec![2])));
-        assert_eq!(slot_for(&lowered, "a", (&["b"], 0), 1, false), Ok((0, vec![2])));
+        assert_eq!(
+            slot_for(&lowered, "a", (&["b"], 0), 1, false),
+            Ok((0, vec![2]))
+        );
         assert_eq!(slot_for(&lowered, "b", QUIET, 1, false), Err(30));
         assert_eq!(slot_for(&lowered, "b", QUIET, 1, true), Ok((0, vec![2])));
         assert_eq!(slot_for(&lowered, "c", QUIET, 1, true), Ok((0, vec![2])));

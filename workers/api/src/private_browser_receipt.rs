@@ -877,7 +877,7 @@ impl PrivatePlayback<'_> {
             let takeover = if service.is_some() {
                 reported = Default::default();
                 false
-            } else if max_streams > 1 {
+            } else if max_streams > 1 || sounding.shares(tab) {
                 sounding.turn(tab)
             } else {
                 matches!(caller, PlaybackCaller::Browser(_))
