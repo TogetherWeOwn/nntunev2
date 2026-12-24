@@ -6,10 +6,8 @@ import {
 } from './cache.js';
 
 /**
- * Playlists that never reached the server, locked. Whoever uses this browser next can hold them but not read them, and they are still here when their own member is back.
- * The name of a parcel has the mark of the sign-in that they are of. The server has the key and gives it again only to the member of that sign-in.
- * If nothing here says whose they are, or the API is one from before that has no keys, the name has a hash of the tab they were in. The key is another hash of
- * that, so only that tab can open it and say so.
+ * Playlists that never reached the server, locked. Whoever uses this browser next keeps them for their member and cannot read them. The name has the mark of their sign-in, and
+ * the server gives the key only to its member. If nothing says whose they are, or the API has no keys yet, name and key are two different hashes of their tab, so only it can open them.
  */
 type Parcel = readonly [name: string, text: string];
 /** `under` is the sign-in that the storage belonged to when a playlist without a name was found in the record of another tab. */
@@ -110,16 +108,14 @@ function put(parcels: readonly Parcel[], from: string, rests: readonly unknown[]
 	throw failed;
 }
 
-/**
- * What is not of `binding`, or waits, or does not say whose it is. What this sign-in has in its own tab stays until it is sent, because the version before reads it there.
- * Every playlist has its name or is locked before the storage gets an owner. One without a name was put there since by a page of the version before, which can have
- * done that with the cookie of someone else. So it is of this tab only while the storage is, and else it goes: it is a copy of a locked one, or of one that the server has.
- */
+/** What is not of `binding`, or waits, or does not say whose it is. What this sign-in has in its own tab stays until it is sent, because the version before reads it there. */
 function readable(session: SnapshotStorage, binding: string): Found[] {
 	const tabs = new Map(unsentTabs(session)), [generation, under] = storageOwner(), replaced = !!generation && generation !== window.localStorage.getItem(AUTH_GENERATION_KEY);
 	return names(LIBRARY_SAVED_KEY).flatMap((from) => {
 		const context = from.slice(LIBRARY_SAVED_KEY.length + 1), tab = tabs.get(context), playlists: Unsent[] = [], taken = new Set<string>();
 		for (const entry of savedEntries(from)) {
+			// Every playlist has its name or is locked before the storage gets an owner. One without came later from a page of the version before, maybe with someone else's cookie.
+			// So it is of this tab only while the storage is. Else it goes, because it is a copy of a locked one or of one that the server has.
 			const playlist = parseLegacy(entry), copy = !playlist?.signIn && (replaced || (!!under && !!tab && tab !== under)), signIn = playlist?.signIn ?? tab;
 			if (!playlist || (!copy && signIn === binding && (entry as { kind: string }).kind === 'playlist')) continue;
 			taken.add(JSON.stringify(entry));

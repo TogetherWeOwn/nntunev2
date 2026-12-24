@@ -10,8 +10,7 @@ export type SentAccess = readonly [name: string, is_public: boolean];
 
 /**
  * A change without an answer. It can land for as long as the sign-in that sent it lasts, whoever uses this browser by then, so it stays until the server says that this is over.
- * `about` is a hash of the playlist's id and `by` the mark of the sign-in, so only who has the playlist can tell what it is about.
- * Each is stored under its own name, so two tabs that store at the same moment cannot undo each other.
+ * `about` is a hash of the playlist's id and `by` the mark of the sign-in, so only who has the playlist can tell. Each has its own name, so two tabs cannot undo each other.
  */
 type Change = { key: string; about: string; said: boolean; is_public: boolean; by: string };
 
