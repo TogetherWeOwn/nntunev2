@@ -79,7 +79,7 @@ async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
 export const heldAccountSession = () => account?.scope;
 
 /** A sign-in in any tab holds the lock, so this waits for the account it leaves. */
-export const signInSettled = async (signal: AbortSignal) => void await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
+export const signInSettled = async (signal?: AbortSignal) => void await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', ...(signal && { signal }) }, () => {});
 
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;

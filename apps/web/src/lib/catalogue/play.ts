@@ -41,9 +41,19 @@ const firstOpen = (tracks: readonly CatalogueTrack[]) =>
 /** Every play takes a turn, so one that waited can tell when the member has chosen something else since. */
 export const claimPlay = latest();
 
+/** A hidden list that is slow or down holds up Play for this long at most. */
+const HIDDEN_WAIT_MS = 2_000;
+
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
-export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> =>
-	playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
+export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
+	if (!tracks.some((track) => track.available)) return;
+	const presser = asker ?? pressedBy(), isLatest = claimPlay();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([hidden.load(), new Promise((resolve) => { timer = setTimeout(resolve, HIDDEN_WAIT_MS); })]);
+	clearTimeout(timer);
+	if (!isLatest() || presser?.isCurrent() === false) return;
+	await playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
+}
 
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {

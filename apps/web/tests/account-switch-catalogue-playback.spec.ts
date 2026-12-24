@@ -15,7 +15,7 @@ const artist = (who: Who) => id(who, 9, 1);
 const binding = (who: Who) => `${who.repeat(42)}A`;
 
 /** One browser, one cookie: every reply is for whoever is signed in when the request leaves. */
-async function serve(context: BrowserContext, origin: string, library: 'empty' | 'populated' = 'empty') {
+async function serve(context: BrowserContext, origin: string, library: 'empty' | 'populated' = 'empty', bHidesFirstSongs = false) {
 	const plays: string[] = [];
 	const holds: { path: string; who: Who; gate: Promise<void> }[] = [];
 	const [{ body: audio }] = privateStagingAudio();
@@ -27,7 +27,8 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/v1/search': (who) => ({ query: 'synthetic', artists: [], albums: [], tracks: songs(who, 'Search') }),
 		'/v1/radio': (who) => ({ items: songs(who, 'Radio') }),
 		'/v1/me/likes/session': (who) => ({ session_binding: binding(who), items: [] }),
-		'/v1/me/hidden': () => ({ tracks: [], artists: [] }),
+		'/v1/me/hidden': (who) => ({ artists: [], tracks: who === 'A' || !bHidesFirstSongs ? [] : (['A', 'B'] as const).flatMap((owner) =>
+			KINDS.map((kind) => songs(owner, kind)[0]!)).map(({ mbid, title, artist }) => ({ id: mbid, title, artist })) }),
 		'/api/library': (who) => library === 'empty' ? [] : songs(who, 'Library').map(({ mbid, title }) => ({ id: mbid, title, duration_ms: 14_000 })),
 		...Object.fromEntries((['A', 'B'] as const).flatMap((owner) => [
 			[`/v1/tracks/${track(owner)}`, () => songs(owner, 'Track')[0]],
@@ -35,16 +36,18 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 			[`/v1/artists/${artist(owner)}/pick`, () => ({ pick: songs(owner, 'Pick')[0] })]
 		]))
 	};
+	const waitForHolds = async (path: string, who: Who) => { for (const hold of holds) if (hold.path === path && hold.who === who) await hold.gate; };
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.route((url) => url.origin === origin && (url.pathname.startsWith('/v1/') || url.pathname === '/api/library'), async (route) => {
 		const request = route.request(), { pathname } = new URL(request.url());
 		if (pathname === '/v1/auth/magic/finish') {
 			const { token } = request.postDataJSON();
+			await waitForHolds(pathname, token);
 			return route.fulfill({ headers: { 'set-cookie': `sid=${token}; Path=/; HttpOnly; SameSite=Lax` }, json: { ok: true, email: `${token}@example.test` } });
 		}
 		const who = /(?:^|; )sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
 		if (!who) return route.fulfill({ status: 401, json: { code: 'unauthorized', message: 'x', retryable: false } });
-		for (const hold of holds) if (hold.path === pathname && hold.who === who) await hold.gate;
+		await waitForHolds(pathname, who);
 		if (pathname.startsWith('/v1/plays/media/')) return serveFlac(route, audio);
 		if (pathname === '/v1/plays') {
 			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
@@ -220,3 +223,106 @@ for (const name of mainPages) for (const wait of ['Play', 'song radio'] as const
 		await expect(nowPlaying(page)).toContainText('B Radio Song 1');
 	});
 }
+
+const FINISH = '/v1/auth/magic/finish';
+const radio = async (page: Page) => {
+	await main(page).getByRole('button', { name: 'More options', exact: true }).first().click();
+	await page.getByRole('menuitem', { name: 'Go to artist radio', exact: true }).click();
+};
+const pickHidden = (page: Page) => rows(page).filter({ hasText: 'Song 1' }).dblclick();
+const listRead = (page: Page, who: Who) => page.waitForResponse(async (response) =>
+	new URL(response.url()).pathname === '/v1/me/hidden' && ((await response.request().headerValue('cookie')) ?? '').includes(`sid=${who}`));
+
+/** Signs `who` in from another tab. When the switch is heard, the reply waits until this tab has reacted to it. */
+async function switchWhilePageReacts(context: BrowserContext, page: Page, origin: string, who: Who, hold: (path: string, who: Who) => () => void, heard = true) {
+	const release = hold(FINISH, who), other = await context.newPage();
+	await other.goto(`${origin}/auth/magic?token=${who}`);
+	await other.getByRole('button', { name: /sign in with this link/i }).click();
+	if (heard) await expect(main(page)).toHaveAttribute('aria-busy', 'true');
+	return async () => {
+		release();
+		await other.waitForURL('**/library');
+		await other.close();
+	};
+}
+
+async function openTrendingAsA(page: Page, origin: string) {
+	await signIn(page, origin, 'A');
+	await page.goto(origin + surfaces.trending.path());
+	await expect(rows(page).first()).toContainText('A Trending Song 1');
+}
+
+for (const heard of [true, false]) for (const [action, name, press, song] of [
+	['Play', 'artist', surfaces.artist.press, songs('B', 'Popular')[1]!],
+	['radio', 'artist', radio, songs('B', 'Radio')[1]!],
+	['Play', 'top songs', surfaces['top songs'].press, songs('B', 'Chart')[1]!],
+	['the hidden song', 'search', pickHidden, songs('B', 'Search')[0]!],
+	['the hidden song', 'track', surfaces.track.press, songs('B', 'Track')[0]!]
+] as const) {
+	test(`${action} on ${name} ${action === 'the hidden song' ? 'plays when the new listener picks it' : 'skips the new listener’s hidden first song'} (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { plays, hold } = await serve(context, origin, 'empty', true);
+		if (!heard) await missSwitches(page);
+		await openTrendingAsA(page, origin);
+		const read = listRead(page, 'B');
+		await (await switchWhilePageReacts(context, page, origin, 'B', hold, heard))();
+		await follow(page, surfaces[name].path('B'));
+		await read;
+		await press(page, 'B');
+		await expect(nowPlaying(page)).toContainText(song.title);
+		expect(plays).toEqual([`B plays ${song.mbid}`]);
+	});
+}
+
+test('Play pressed before the new listener’s hidden list arrives waits for it, and a picked song does not', async ({ context, page, origin }) => {
+	const { plays, hold } = await serve(context, origin, 'empty', true);
+	await openTrendingAsA(page, origin);
+	const release = hold('/v1/me/hidden', 'B'), [hiddenSong, open] = songs('B', 'Chart');
+	await switchToB(context, origin);
+	await follow(page, surfaces['top songs'].path());
+	await surfaces['top songs'].press(page);
+	await pickHidden(page);
+	await expect(nowPlaying(page)).toContainText(hiddenSong!.title);
+	await surfaces['top songs'].press(page);
+	release();
+	await expect(nowPlaying(page)).toContainText(open!.title);
+	expect(plays).toEqual([hiddenSong, open].map((song) => `B plays ${song!.mbid}`));
+});
+
+test('Play still starts when the hidden list never answers', async ({ context, page, origin }) => {
+	const { plays, hold } = await serve(context, origin, 'empty', true);
+	await openTrendingAsA(page, origin);
+	hold('/v1/me/hidden', 'B');
+	await switchToB(context, origin);
+	await follow(page, surfaces['top songs'].path());
+	await surfaces['top songs'].press(page);
+	await expect.poll(() => plays).toHaveLength(1);
+});
+
+test('a hidden list that arrives after a second switch is not used for the next listener', async ({ context, page, origin }) => {
+	const { plays, hold } = await serve(context, origin, 'empty', true);
+	await openTrendingAsA(page, origin);
+	const release = hold('/v1/me/hidden', 'B');
+	const asked = page.waitForRequest('**/v1/me/hidden');
+	await switchToB(context, origin);
+	await asked;
+	const read = listRead(page, 'A');
+	await (await switchWhilePageReacts(context, page, origin, 'A', hold))();
+	await read;
+	release();
+	await follow(page, surfaces['top songs'].path());
+	await surfaces['top songs'].press(page);
+	await expect(nowPlaying(page)).toContainText('A Chart Song 1');
+	expect(plays).toEqual([`A plays ${songs('A', 'Chart')[0]!.mbid}`]);
+});
+
+test('a second sign-in queued behind the first still loads the last listener’s hidden list', async ({ context, page, origin }) => {
+	const { hold } = await serve(context, origin, 'empty', true);
+	await openTrendingAsA(page, origin);
+	const finishFirst = await switchWhilePageReacts(context, page, origin, 'A', hold);
+	const last = await context.newPage(), read = listRead(page, 'B');
+	await last.goto(`${origin}/auth/magic?token=B`);
+	await last.getByRole('button', { name: /sign in with this link/i }).click();
+	await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending?.some(({ mode }) => mode === 'exclusive'))).toBe(true);
+	await finishFirst();
+	await read;
+});
