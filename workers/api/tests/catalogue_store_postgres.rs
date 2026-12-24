@@ -1,6 +1,7 @@
 use nntune_api::catalogue::{assemble_library_rows, Audio, LibraryPageRow, Playable};
 use nntune_api::catalogue_detail::Kind;
 use nntune_api::handlers::{Store, StoreError};
+use nntune_api::track_requests::TargetKind;
 use nntune_api::worker_entry::{catalogue_store_for_postgres_test, PreflightHookStore};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -2678,6 +2679,114 @@ async fn ripping_log_writes_only_while_on_and_never_for_a_service_account() {
         .await;
     accounts.cleanup().await;
     result.unwrap();
+}
+
+async fn track_request_mirror() -> Result<Client, StoreError> {
+    let mirror = private_client().await.map_err(|_| StoreError)?;
+    for table in [
+        "mb_artist",
+        "mb_release",
+        "mb_recording",
+        "mb_track",
+        "mb_recording_display_title",
+    ] {
+        mirror
+            .batch_execute(&format!(
+                "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+            ))
+            .await
+            .map_err(|_| StoreError)?;
+    }
+    mirror
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{OTHER_RELEASE}', 'Synthetic Artist');
+             INSERT INTO mb_release (mbid, artist_mbid, title, year)
+             VALUES ('{RELEASE}', '{OTHER_RELEASE}', 'Synthetic Album', 2001);
+             INSERT INTO mb_recording (mbid, release_mbid, title)
+             VALUES ('{RECORDING}', '{RELEASE}', 'Synthetic Song');
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+             VALUES ('{RELEASE}', '{RECORDING}', 1, 1)"
+        ))
+        .await
+        .map_err(|_| StoreError)?;
+    Ok(mirror)
+}
+
+/// The titles that the release search, release page and request target read, each with
+/// the number of mirror connections it tried. `None` is a store error.
+async fn track_request_reads(
+    configured: bool,
+    mirror: impl AsyncFn() -> Result<Client, StoreError>,
+) -> [(&'static str, Option<Vec<String>>, usize); 3] {
+    let fresh = async || {
+        let attempts = Rc::new(Cell::new(0));
+        let app = private_client().await.unwrap();
+        let store =
+            catalogue_store_for_postgres_test(app, configured, mirror().await, attempts.clone());
+        (store, attempts)
+    };
+    let (store, attempts) = fresh().await;
+    let search = store.track_request_search("synthetic").await.ok();
+    let search = (
+        "search",
+        search.map(|hits| hits.into_iter().map(|hit| hit.title).collect()),
+        attempts.get(),
+    );
+    let (store, attempts) = fresh().await;
+    let release = store.track_request_release(RELEASE).await.ok();
+    let release = (
+        "release",
+        release.map(|found| {
+            let (release, tracks) = found.expect("the seeded release");
+            let tracks = tracks.into_iter().map(|track| track.title);
+            std::iter::once(release.title).chain(tracks).collect()
+        }),
+        attempts.get(),
+    );
+    let (store, attempts) = fresh().await;
+    let target = store
+        .track_request_target(TargetKind::Recording, RECORDING)
+        .await
+        .ok();
+    let target = (
+        "target",
+        target.map(|found| vec![found.expect("the seeded recording").title]),
+        attempts.get(),
+    );
+    [search, release, target]
+}
+
+#[tokio::test]
+async fn track_request_reads_never_connect_to_an_unconfigured_mirror() {
+    assert_eq!(
+        track_request_reads(false, async || Err(StoreError)).await,
+        [
+            ("search", None, 0),
+            ("release", None, 0),
+            ("target", None, 0)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn track_request_reads_try_a_configured_mirror_once() {
+    assert_eq!(
+        track_request_reads(true, async || Err(StoreError)).await,
+        [
+            ("search", None, 1),
+            ("release", None, 1),
+            ("target", None, 1)
+        ]
+    );
+    let titles = |titles: &[&str]| Some(titles.iter().map(|title| title.to_string()).collect());
+    assert_eq!(
+        track_request_reads(true, track_request_mirror).await,
+        [
+            ("search", titles(&["Synthetic Album"]), 1),
+            ("release", titles(&["Synthetic Album", "Synthetic Song"]), 1),
+            ("target", titles(&["Synthetic Song"]), 1),
+        ]
+    );
 }
 
 include!("fixtures/catalogue_extras_postgres.rs");

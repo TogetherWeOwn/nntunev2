@@ -9540,6 +9540,7 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::track_requests::ReleaseHit>, StoreError> {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
                 crate::track_requests::search_releases_on(&mut mirror, query).await
             },
@@ -9560,6 +9561,7 @@ impl Store for PgStore {
     > {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 crate::track_requests::release_on(&mirror, mbid).await
             },
@@ -9666,6 +9668,7 @@ impl Store for PgStore {
     ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 crate::track_requests::resolve_target_on(&mirror, kind, mbid).await
             },
