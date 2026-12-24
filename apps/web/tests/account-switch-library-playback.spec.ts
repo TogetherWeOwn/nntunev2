@@ -5,11 +5,13 @@ import { serveFlac, test } from './helpers/private-music-fixture.js';
 type Who = 'A' | 'B';
 type Kind = 'Picks' | 'Recent' | 'Radio' | 'Suggested';
 type Surface = 'playlist' | 'Recently played';
-const songs = (who: Who, kind: Kind) => [1, 2].map((n) => {
+const songs = (who: Who, kind: Kind, numbers = [1, 2]) => numbers.map((n) => {
 	const mbid = `${who.toLowerCase().repeat(8)}-000${['Picks', 'Recent', 'Radio', 'Suggested'].indexOf(kind)}-4000-8000-00000000000${n}`;
 	return { mbid, track_id: mbid, title: `${who} ${kind} ${n}`, artist: `${who} Band`, artist_mbid: null, release_mbid: null, release: null, year: 2025, duration_ms: 14_000, art_url: null, available: true };
 });
-const everySong = (['A', 'B'] as const).flatMap((who) => (['Picks', 'Recent', 'Radio', 'Suggested'] as const).flatMap((kind) => songs(who, kind)));
+const everySong = (['A', 'B'] as const).flatMap((who) => (['Picks', 'Recent', 'Radio', 'Suggested'] as const).flatMap((kind) => songs(who, kind, [1, 2, 3, 4, 5, 6, 7, 8])));
+/** Holds both songs of the Picks playlist among six that are on no other page. */
+const mixed = (who: Who) => songs(who, 'Picks', [3, 1, 4, 2, 5, 6, 7, 8]);
 const playlist = (who: Who) => ({ id: `${who}-picks`, name: `${who} Picks`, description: '', is_public: false, folder_id: null, cover_url: null, track_count: 2, updated_at: 1_700_000_000 });
 const binding = (who: Who) => `${who.repeat(42)}A`;
 const listed = (who: Who, surface: Surface) => songs(who, surface === 'playlist' ? 'Picks' : 'Recent');
@@ -34,6 +36,7 @@ async function serve(context: BrowserContext, origin: string) {
 		if (pathname.startsWith('/v1/plays/media/')) return serveFlac(route, audio);
 		if (pathname === '/v1/me/playlists') return route.fulfill({ json: { folders: [], playlists: [playlist(who)] } });
 		if (pathname === `/v1/me/playlists/${who}-picks`) return route.fulfill({ json: { ...playlist(who), track_mbids: songs(who, 'Picks').map(({ mbid }) => mbid) } });
+		if (pathname === `/v1/me/playlists/${who}-mixed`) return route.fulfill({ json: { ...playlist(who), id: `${who}-mixed`, name: `${who} Mixed`, track_count: 8, track_mbids: mixed(who).map(({ mbid }) => mbid) } });
 		if (pathname === `/v1/me/playlists/${who}-picks/recommendations`) return route.fulfill({ json: { tracks: songs(who, 'Suggested') } });
 		if (pathname === '/v1/me/history') return route.fulfill({ json: { items: songs(who, 'Recent').map(({ mbid }, n) => ({ play_id: `${who}_play_${n}`, track_id: mbid, played_at: 1_700_000_000 - n })) } });
 		if (pathname === '/v1/library') return route.fulfill({ json: songs(who, 'Recent').map(({ mbid, title }) => ({ id: mbid, recording_mbids: [mbid], title, duration_ms: 14_000 })) });
@@ -82,14 +85,18 @@ const press = (page: Page, name: string) => main(page).getByRole('button', { nam
 const play = (page: Page, who: Who, surface: Surface) => press(page, surface === 'playlist' ? `Play ${who} Picks` : 'Play');
 
 /** Follows a link inside the app, so the player stays as it is. */
-async function open(page: Page, who: Who, surface: Surface) {
+async function follow(page: Page, to: string) {
 	await page.evaluate((href) => {
 		const link = Object.assign(document.createElement('a'), { href });
 		document.body.append(link);
 		link.click();
 		link.remove();
-	}, path(who, surface));
-	await page.waitForURL(`**${path(who, surface)}`);
+	}, to);
+	await page.waitForURL(`**${to}`);
+}
+
+async function open(page: Page, who: Who, surface: Surface) {
+	await follow(page, path(who, surface));
 	await expect(rows(page, who, surface)).toContainText(listed(who, surface).map(({ title }) => title));
 }
 
@@ -231,3 +238,75 @@ for (const surface of ['playlist', 'Recently played'] as const) {
 		await expectQueue(page, titles('B', kind));
 	});
 }
+
+for (const heard of [true, false]) {
+	test(`going straight from the earlier listener’s playlist to the new listener’s plays it on the first press (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { plays } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await open(page, 'A', 'playlist');
+		await play(page, 'A', 'playlist');
+		await expect.poll(() => plays).toEqual(['A plays A Picks 1']);
+		await switchToB(context, origin);
+		await open(page, 'B', 'playlist');
+		await play(page, 'B', 'playlist');
+		await expect(nowPlaying(page)).toContainText('B Picks 1');
+		await expectQueue(page, titles('B', 'Picks'));
+		expect(plays.slice(1)).toEqual(['B plays B Picks 1']);
+	});
+}
+
+/** Opens a playlist that shares songs with the one on screen, and keeps one of its other songs from loading. */
+async function openMixedWhileLoading(page: Page, hold: (pathname: string) => () => void) {
+	const pathname = `/v1/tracks/${mixed('A').at(-1)!.mbid}`;
+	const release = hold(pathname), waiting = page.waitForRequest(`**${pathname}`);
+	await follow(page, '/playlist/A-mixed');
+	await waiting;
+	await expect(main(page)).toHaveAttribute('aria-busy', 'true');
+	return release;
+}
+const button = (page: Page, name: string) => main(page).getByRole('button', { name, exact: true });
+
+for (const action of ['Play A Mixed', 'Shuffle'] as const) {
+	test(`${action} waits for a playlist that shares songs with the last one, then one press queues all of it`, async ({ context, page, origin }) => {
+		const { plays, hold } = await serve(context, origin);
+		await signIn(page, origin, 'A');
+		await open(page, 'A', 'playlist');
+		const release = await openMixedWhileLoading(page, hold);
+		await expect(button(page, 'Play A Mixed')).toBeDisabled();
+		await expect(button(page, 'Shuffle')).toBeDisabled();
+		release();
+		await expect(button(page, 'Play A Mixed')).toBeEnabled();
+		await expect(button(page, 'Shuffle')).toBeEnabled();
+
+		await press(page, action);
+		await expect.poll(() => plays).toHaveLength(1);
+		const all = mixed('A').map(({ title }) => title);
+		if (action === 'Shuffle') await expect.poll(async () => (await queued(page)).sort()).toEqual([...all].sort());
+		else await expectQueue(page, all);
+		const [first] = await queued(page);
+		expect(plays).toEqual([`A plays ${first}`]);
+		await expect(nowPlaying(page)).toContainText(first!);
+	});
+}
+
+test('Pause keeps working while a playlist that holds the playing song loads', async ({ context, page, origin }) => {
+	const { plays, hold } = await serve(context, origin);
+	await signIn(page, origin, 'A');
+	await open(page, 'A', 'playlist');
+	await play(page, 'A', 'playlist');
+	await expect(button(page, 'Pause')).toBeVisible();
+	const release = await openMixedWhileLoading(page, hold);
+	const paused = () => page.locator('audio').evaluateAll((all) => all.every((audio) => (audio as HTMLAudioElement).paused));
+	expect(await paused()).toBe(false);
+	await button(page, 'Pause').click({ timeout: 5_000 });
+	await expect(button(page, 'Play A Mixed')).toBeVisible();
+	expect(await paused()).toBe(true);
+
+	release();
+	await press(page, 'Play A Mixed');
+	await expect(button(page, 'Pause')).toBeVisible();
+	expect(await paused()).toBe(false);
+	await expect(nowPlaying(page)).toContainText('A Picks 1');
+	expect(plays).toEqual(['A plays A Picks 1']);
+});
