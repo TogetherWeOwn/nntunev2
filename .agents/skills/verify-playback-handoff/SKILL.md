@@ -45,7 +45,7 @@ Sync commit: the one that adds `migrations/0124_member_device_solo.sql`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `109e6c0c7749` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5f9739dfb2a6` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `c3daa79edbe9` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `4ae879616a59` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `0fb8130325a2` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `940710bbbb84` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `634e934ac3a5` |
