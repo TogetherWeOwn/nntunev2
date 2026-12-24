@@ -122,9 +122,14 @@ it can read, sign in and sign out. Requests with a bearer token are not affected
 
 Release the API first and the web app right after it. In between, pages can read but not
 write. The other way round, the new web app would clear the mark that still stops some old
-pages, before the API does. To go back, take back the API first, then the web app. Without the
-API's part, old pages can write for the next listener again. The header is a promise that the
-page acts only for the listener it shows, so do not add it to an older web app.
+pages, before the API does.
+
+To go back and stay private, keep two things: this check in the API, and a web app that sends
+the header. The rest of the API can go back. An API without the check stores what old pages
+write for the next listener again, and more than before, because the mark is cleared. An older
+web app with the check can only read, so it is private and nobody can change anything. The
+header is a promise that the page acts only for the listener it shows, so do not add it to an
+older web app.
 
 `POST /v1/me/library/import`, for saved albums and artists, works the same way, with
 `session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
