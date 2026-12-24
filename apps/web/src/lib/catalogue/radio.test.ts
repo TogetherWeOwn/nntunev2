@@ -10,7 +10,7 @@ import { ApiClient } from '../api/client.js';
 import { enhancePlaylist, readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
-const list = vi.hoisted(() => ({ add: vi.fn(async (..._: unknown[]) => true), reorderTracks: vi.fn(async (..._: unknown[]) => true), tracksOf: (): string[] => [] }));
+const list = vi.hoisted(() => ({ add: vi.fn(async (..._: unknown[]): Promise<string | false> => 'added'), reorderTracks: vi.fn(async (..._: unknown[]) => true), tracksOf: (): string[] => [] }));
 vi.mock('../library/member-playlists.svelte.js', () => ({
 	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }), add: list.add, reorderTracks: list.reorderTracks, tracksOf: () => list.tracksOf() }
 }));
@@ -63,6 +63,10 @@ it('Enhance adds each song as the edition and copy the radio offered', async () 
 	list.tracksOf = () => [id(1), id(2)];
 	const offered = { ...song(id(3)), track_id: id(30), release_mbid: id(300), medium_no: 2, track_no: 4 };
 	radioReply.next = () => Promise.resolve({ items: [offered, song(id(1)), song(id(4))] });
+	list.add.mockImplementationOnce(async () => {
+		list.tracksOf = () => [id(1), id(2), id(3), id(4)];
+		return 'added';
+	});
 	await enhancePlaylist('p', { isCurrent: () => true } as never);
 	expect(list.add.mock.calls).toEqual([['p', [
 		{ track_mbid: id(3), track_id: id(30), release_mbid: id(300), place: { medium_no: 2, track_no: 4 } }, { track_mbid: id(4) }
@@ -75,8 +79,8 @@ it('Enhance pressed again before it is done adds one batch, and a later press ad
 	list.add.mockClear();
 	list.tracksOf = () => ['10000000-0000-4000-8000-000000000001'];
 	radioReply.next = () => Promise.resolve(songs(1));
-	let answer = (_: boolean) => {};
-	list.add.mockImplementationOnce(() => new Promise<boolean>((done) => (answer = done)));
+	let answer = (_: string | false) => {};
+	list.add.mockImplementationOnce(() => new Promise<string | false>((done) => (answer = done)));
 	const session = { isCurrent: () => true } as never;
 	const first = enhancePlaylist('p', session);
 	await vi.waitFor(() => expect(list.add).toHaveBeenCalledTimes(1));
@@ -84,7 +88,7 @@ it('Enhance pressed again before it is done adds one batch, and a later press ad
 	expect(list.add).toHaveBeenCalledTimes(1);
 	await enhancePlaylist('q', session);
 	expect(list.add).toHaveBeenCalledTimes(2);
-	answer(true);
+	answer('added');
 	await first;
 	await enhancePlaylist('p', session);
 	expect(list.add).toHaveBeenCalledTimes(3);
@@ -94,21 +98,21 @@ it('Enhance of an account that has gone does not hold back the next one', async 
 	list.add.mockClear();
 	list.tracksOf = () => ['10000000-0000-4000-8000-000000000001'];
 	radioReply.next = () => Promise.resolve({ items: [song('10000000-0000-4000-8000-000000000011')] });
-	let answer = (_: boolean) => {}, here = true;
-	list.add.mockImplementationOnce(() => new Promise<boolean>((done) => (answer = done)));
+	let answer = (_: string | false) => {}, here = true;
+	list.add.mockImplementationOnce(() => new Promise<string | false>((done) => (answer = done)));
 	const first = enhancePlaylist('p', { isCurrent: () => here } as never);
 	await vi.waitFor(() => expect(list.add).toHaveBeenCalledTimes(1));
 	here = false;
 	const next = { isCurrent: () => true } as never;
-	let second = (_: boolean) => {};
-	list.add.mockImplementationOnce(() => new Promise<boolean>((done) => (second = done)));
+	let second = (_: string | false) => {};
+	list.add.mockImplementationOnce(() => new Promise<string | false>((done) => (second = done)));
 	const theirs = enhancePlaylist('p', next);
 	await vi.waitFor(() => expect(list.add).toHaveBeenCalledTimes(2));
 	answer(false);
 	await first;
 	await enhancePlaylist('p', next);
 	expect(list.add, 'the end of the first one does not let a third in').toHaveBeenCalledTimes(2);
-	second(true);
+	second('added');
 	await theirs;
 });
 

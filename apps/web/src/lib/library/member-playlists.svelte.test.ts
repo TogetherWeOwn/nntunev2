@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
@@ -107,7 +107,7 @@ it('adds a song once and says when it is already there', async () => {
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1)] }));
 	await store.read('a');
 	expect(store.tracksOf('a')).toEqual([MBID(1)]);
-	expect(await store.add('a', [MBID(1), 'not-a-recording'])).toBe(true);
+	expect(await store.add('a', [MBID(1), 'not-a-recording'])).toBe('found');
 	expect((await toasts()).at(-1)?.message).toBe('Already in Mix');
 	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
 	await store.add('a', [MBID(1), MBID(2)]);
@@ -123,7 +123,7 @@ const lost = async () => { throw new TypeError('Failed to fetch'); };
 const holding = (...songs: number[]) => Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: songs.map(MBID) });
 const UNSURE_ADD = 'We couldn’t confirm that song was added. Check the playlist before you try again.';
 for (const [what, answer, held, said] of [
-	['its reply was lost and the server has the song', lost, () => holding(1, 2), 'Added to Mix'],
+	['its reply was lost and the server has the song', lost, () => holding(1, 2), 'Now in Mix'],
 	['its reply was lost and the server does not have the song', lost, () => holding(1), UNSURE_ADD],
 	['its reply was lost and the playlist cannot be read', lost, lost, UNSURE_ADD],
 	['the server refused it', async () => Response.json({ code: 'validation_failed', message: 'no' }, { status: 422 }), undefined, 'We couldn’t add that song.']
@@ -134,7 +134,7 @@ for (const [what, answer, held, said] of [
 	fetchMock.mockImplementationOnce(answer);
 	if (held) fetchMock.mockImplementationOnce(async () => held());
 	fetchMock.mockImplementation(async () => Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
-	expect(await store.add('a', [MBID(2)])).toBe(said === 'Added to Mix');
+	expect(await store.add('a', [MBID(2)])).toBe(said === 'Now in Mix' && 'found');
 	expect((await toasts()).map(({ message }) => message)).toEqual([said]);
 	expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
 });
@@ -1069,6 +1069,107 @@ it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says no
 	expect(await said()).toEqual([]);
 	expect(calls().slice(sent)).toEqual(['GET /v1/me/playlists']);
 	if (moment === 'starts') expect(sent).toBe(2);
+});
+
+describe('Enhance next to other edits', () => {
+	const suggested = [11, 12, 13].map((n) => ({ mbid: MBID(n), track_id: MBID(n), title: `Song ${n}`, artist: 'Artist', available: true }));
+	const label = (mbid: string) => Number(mbid.split('-').at(-1));
+	/** A server that keeps the list. `at` runs while it has a request, before (`asked`) or after (`stored`) it does what was asked. */
+	async function enhancing(at: { asked?: (what: string) => unknown; stored?: (what: string) => unknown }) {
+		const store = await loaded([row('a', 'Mix')]), server = { held: [1, 2, 3, 4].map(MBID) };
+		fetchMock.mockImplementation(async (url: string, { method = 'GET', body }: RequestInit) => {
+			const what = url.includes('/v1/radio') ? 'radio' : method === 'POST' ? 'add' : method === 'PUT' ? 'order' : method === 'DELETE' ? 'remove' : 'read';
+			await at.asked?.(what);
+			const sent = body ? JSON.parse(String(body)) : {};
+			if (what === 'add') server.held = [...new Set([...server.held, ...sent.tracks.map(({ track_mbid }: { track_mbid: string }) => track_mbid)])];
+			if (what === 'order') {
+				if ([...sent.track_mbids].sort().join() !== [...server.held].sort().join()) return Response.json({ code: 'conflict', message: 'no' }, { status: 409 });
+				server.held = sent.track_mbids;
+			}
+			if (what === 'remove') server.held = server.held.filter((mbid) => !url.endsWith(mbid));
+			await at.stored?.(what);
+			if (method !== 'GET') return new Response(null, { status: 204 });
+			return Response.json(what === 'radio' ? { items: suggested } : { ...row('a', 'Mix'), track_mbids: server.held, folders: [], playlists: [row('a', 'Mix')] });
+		});
+		await store.read('a');
+		const { enhancePlaylist } = await import('../catalogue/radio.js'), { heldAccountSession } = await import('../auth-fence.js');
+		return {
+			store, enhance: () => enhancePlaylist('a', heldAccountSession()), held: () => server.held.map(label),
+			elsewhere: (...songs: number[]) => (server.held = [...server.held, ...songs.map(MBID)]),
+			async undo() {
+				const action = (await toasts()).findLast((toast) => toast.action)?.action;
+				action?.run();
+				// A read waits for the edits before it.
+				if (action) await store.read('a');
+				return action?.label;
+			}
+		};
+	}
+	const once = (when: string, run: () => unknown) => {
+		let done = false;
+		return (what: string) => {
+			if (what !== when || done) return;
+			done = true;
+			return run();
+		};
+	};
+
+	it('takes back only what it added', async () => {
+		const at = await enhancing({});
+		await at.enhance();
+		expect(at.held()).toEqual([1, 2, 11, 3, 4, 12, 13]);
+		expect(await at.undo()).toBe('Undo');
+		expect(at.held()).toEqual([1, 2, 3, 4]);
+	});
+
+	it('keeps a suggested song that the member added while the suggestions were on their way', async () => {
+		const at = await enhancing({ asked: once('radio', () => void at.store.add('a', [MBID(12)])) });
+		await at.enhance();
+		expect(at.held()).toEqual([1, 2, 11, 3, 4, 13, 12]);
+		expect(at.store.tracksOf('a')!.map(label)).toEqual(at.held());
+		expect(await at.undo()).toBe('Undo');
+		expect(at.held()).toEqual([1, 2, 3, 4, 12]);
+	});
+
+	it('keeps a song that the member added and a move made while its own add was on its way', async () => {
+		const at = await enhancing({ asked: once('add', () => {
+			void at.store.add('a', [MBID(20)]);
+			void at.store.reorderTracks('a', [4, 1, 2, 3, 11, 12, 13, 20].map(MBID));
+		}) });
+		await at.enhance();
+		expect(at.held()).toEqual([4, 1, 11, 2, 3, 12, 20, 13]);
+		await at.undo();
+		expect(at.held()).toEqual([4, 1, 2, 3, 20]);
+	});
+
+	it('mixes in the songs but offers no Undo when only the reply was lost', async () => {
+		const at = await enhancing({ stored: once('add', lost) });
+		await at.enhance();
+		expect(at.held()).toEqual([1, 2, 11, 3, 4, 12, 13]);
+		expect((await toasts()).map(({ message, action }) => [message, action?.label])).toEqual([['Now in Mix', undefined], ['This playlist has the 3 songs we suggested.', undefined]]);
+	});
+
+	it('does not offer to delete songs that another device stored when its own request was lost', async () => {
+		const at = await enhancing({ asked: once('add', () => {
+			at.elsewhere(11, 12, 13);
+			return lost();
+		}) });
+		await at.enhance();
+		expect(await at.undo()).toBeUndefined();
+		expect(at.held().sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 11, 12, 13]);
+		expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
+	});
+
+	it('sends nothing for an account that signed in again while the suggestions were on their way', async () => {
+		const at = await enhancing({ asked: once('radio', async () => {
+			switchAccount();
+			await at.store.load();
+			await at.store.read('a');
+		}) });
+		await at.enhance();
+		expect(calls().filter((call) => !call.startsWith('GET'))).toEqual([]);
+		expect(await toasts()).toEqual([]);
+	});
 });
 
 it.each<[string, (menu: typeof import('./playlist-menu.js')) => unknown]>([
