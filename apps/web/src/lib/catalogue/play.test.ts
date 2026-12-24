@@ -148,6 +148,24 @@ describe('after another listener signs in', () => {
 		await press(player as never, [row('b', true)], b.account);
 		expect(queued()).toEqual(['b']);
 	});
+
+	it.each(actions)('%s without an owner stays refused after the new listener plays, even for the same songs', async (_, press) => {
+		const { player, queued } = open(), b = listener();
+		session.read = async () => binding;
+		player.purgeAtAuthBoundary();
+		await playAll(player as never, [row('b', true), row('c', true)], undefined, b.account);
+		expect(player.reconcileLibrary([...player.queue.snapshot.tracks], () => true)).toBe(true);
+		await press(player as never, [row('a', true)]);
+		await press(player as never, [row('c', true)]);
+		expect(queued()).toEqual(['b', 'c']);
+		expect(player.queue.snapshot.currentIndex).toBe(0);
+		expect(player.moveQueuedTrack(1, 0)).toBe(true);
+		expect(player.removeQueuedTrack(0)).toBe(true);
+		expect(queued()).toEqual(['b']);
+		expect(player.reconcileLibrary([{ id: 'own' }, ...player.queue.snapshot.tracks], () => true)).toBe(true);
+		await press(player as never, [row('c', true)]);
+		expect(queued()).toContain('c');
+	});
 });
 
 const artist = '10000000-0000-4000-8000-000000000001';

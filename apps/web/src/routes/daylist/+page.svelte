@@ -77,7 +77,7 @@
 		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) void load(true);
 	}
 
-	/** Another tab can change the account while this list stays open. Its songs then play for nobody, and the new listener's list loads. */
+	/** Another tab can change the account while this list stays open. A press then loads the new listener's list instead. */
 	function act(run: (session?: AccountSession) => unknown) {
 		if (view.kind !== 'ready') return;
 		if (view.session?.isCurrent() === false) attempt++;

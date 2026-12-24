@@ -1,4 +1,4 @@
-import { captureAuthFence, type AccountSession } from '../auth-fence.js';
+import { captureAuthFence, heldAccountSession, type AccountSession } from '../auth-fence.js';
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
@@ -10,17 +10,27 @@ import type { PlayId } from './ids.js';
 /** The API leaves `track_id` out when it plays a song by its recording. */
 export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (track.mbid as string);
 
-/** False once `asker`, the listener whose songs these are, has gone. */
-async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>, asker?: AccountSession): Promise<boolean> {
+type Player = ReturnType<typeof getAppPlayer>;
+
+/** The listener at this moment. Read it at the press, before anything waits. */
+export function pressedBy(): AccountSession | undefined {
+	const held = heldAccountSession();
+	return held?.isCurrent() ? held : undefined;
+}
+
+/** False if the listener who pressed has gone by the time the session is ready. */
+async function bindBrowserSession(player: Player, asker?: AccountSession): Promise<boolean> {
+	const presser = asker ?? pressedBy();
 	if (player.needsBrowserSession) {
 		const owner = asker ?? await captureAuthFence();
 		const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
 		if (owner && binding) player.bindBrowserPlayback(owner, binding);
 	}
-	if (!asker) return true;
-	player.acceptSongsFrom(asker);
-	return asker.isCurrent();
+	return presser?.isCurrent() !== false;
 }
+
+/** `asker` is the session that loaded the songs, when the page knows it. */
+const mayQueue = (player: Player, ids: readonly PlayId[], asker?: AccountSession) => !player.needsAdmission || player.admitSongs(asker, ids);
 
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
@@ -42,10 +52,11 @@ export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks
 	const isLatest = claimPlay();
 	if (!await bindBrowserSession(player, asker)) return;
 	if (!isLatest()) return;
-	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen));
+	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen), asker);
 }
 
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId): Promise<void> {
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId, asker?: AccountSession): Promise<void> {
+	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
 	claimPlay();
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
@@ -58,7 +69,7 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 }
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
-	if (!await bindBrowserSession(player, asker)) return;
+	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
 	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
 	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
 	if (!added.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
@@ -69,7 +80,7 @@ export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tra
 }
 
 export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], asker?: AccountSession): Promise<void> {
-	if (!await bindBrowserSession(player, asker)) return;
+	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
