@@ -126,6 +126,49 @@ const refuseStorage = () => {
 };
 const signs = (page: Page) => page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith('nntune.auth.pending.')).length);
 
+/** Until the page is told that it works again. `both` takes nothing and gives nothing up, `set` only takes nothing. */
+const refuseForNow = (what: 'both' | 'set') => {
+	for (const name of ['setItem', 'removeItem'] as const) {
+		if (what === 'set' && name === 'removeItem') continue;
+		const real = Storage.prototype[name] as (...args: string[]) => void;
+		Storage.prototype[name] = function (this: Storage, ...args: string[]) {
+			if (this === window.localStorage && !Reflect.get(window, 'storageWorks')) throw new DOMException('refused', 'QuotaExceededError');
+			real.apply(this, args);
+		};
+	}
+};
+
+for (const what of ['both', 'set'] as const) {
+	test(`the open error page brings the Daylist by itself, asking once, when storage works again (${what === 'both' ? 'nothing written or removed' : 'nothing written'})`, async ({ context, page, origin }) => {
+		test.slow();
+		const { plays } = await serve(context, origin);
+		const other = await context.newPage();
+		await other.addInitScript(refuseForNow, what);
+		await signIn(other, origin, 'B');
+		await other.close();
+		await page.addInitScript(refuseForNow, what);
+		const asked: string[] = [];
+		page.on('request', (request) => { if (/\/v1\//.test(request.url())) asked.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+		await page.goto(`${origin}/daylist`);
+		await expect(page.getByRole('heading', { name: 'Couldn’t load your Daylist' })).toBeVisible();
+		await page.waitForLoadState('networkidle');
+		asked.length = 0;
+		// Longer than two looks at the storage.
+		await page.waitForTimeout(7000);
+		expect(asked).toEqual([]);
+
+		await page.evaluate(() => Reflect.set(window, 'storageWorks', true));
+		await expect(list(page).first()).toContainText('B Song 1');
+		// Longer than one more look.
+		await page.waitForTimeout(4000);
+		expect(asked.filter((request) => request.endsWith('/v1/me/daylist'))).toEqual(['GET /v1/me/daylist']);
+		expect(asked.filter((request) => !request.startsWith('GET '))).toEqual([]);
+		expect(plays).toEqual([]);
+		await play(page);
+		await expect.poll(() => plays).toEqual([{ who: 'B', song: songs('B')[0]!.mbid }]);
+	});
+}
+
 for (const before of ['nobody', 'A'] as const) {
 	test(`the Daylist comes back after a sign-in that storage refused, with ${before} signed in before`, async ({ context, page, origin }) => {
 		const { plays } = await serve(context, origin);
