@@ -3816,6 +3816,68 @@ for (const press of ['a row', 'Play here'] as const) for (const ms of [100, 600,
 	});
 }
 
+/** Lowers the plan to one device right before the API hears `asks` from `device`. */
+function lowerBefore(server: ReturnType<typeof store>, device: ReturnType<typeof devices>['computer'], asks: (body: Record<string, unknown>) => boolean) {
+	const grant = device.fetchFn.getMockImplementation()!;
+	device.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) === '/v1/plays' && asks(JSON.parse(String(init?.body)))) server.streams = 1;
+		return grant(path, init);
+	});
+}
+
+for (const press of ['a row', 'Play', 'Play here', 'sent there'] as const) for (const lowered of ['its turn comes', 'its start arrives'] as const) {
+	test(`${press} on a third device stops both others when the plan is lowered just before ${lowered}`, async () => {
+		const { server, computer, tablet, peer, step, until, sounding } = await twoStreams();
+		tablet.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+		tablet.player.replaceQueue({ tracks: QUEUE, currentIndex: 14 });
+		if (lowered === 'its start arrives') lowerBefore(server, tablet, ({ check, play_id }) => !check && !play_id);
+		if (press === 'a row') pick(tablet, 12);
+		else if (press === 'Play') void tablet.media.playCurrent();
+		else void (press === 'Play here' ? tablet.connect.playHereFromRemote() : computer.connect.transferTo(peer(computer, tablet)));
+		if (lowered === 'its turn comes') {
+			await until(() => server.handoff?.destination === tablet.id && !server.handoff.waits.length);
+			server.streams = 1;
+		}
+		const [song, place] = [at(computer), computer.media.audio!.currentTime], moved = press === 'Play here' || press === 'sent there';
+		let beside = 0, silence = 0;
+		for (let ms = 0; ms < 15_000; ms += 50) {
+			await step();
+			const [a, b, c] = sounding();
+			if (c && (a || b)) beside++;
+			silence = a || b || c ? 0 : silence + 50;
+			expect(silence).toBeLessThan(3_000);
+		}
+		expect([beside, sounding(), server.streams]).toEqual([0, [false, false, true], 1]);
+		expect(at(tablet)).toBe(moved ? song : edition(press === 'a row' ? 13 : 15));
+		if (moved) expect(tablet.media.audio!.currentTime).toBeGreaterThanOrEqual(place);
+		expect(tablet.connect.moving).toBe(false);
+	});
+}
+
+for (const press of ['a row', 'a row while it plays', 'Play after a pause'] as const) for (const reverse of [false, true]) {
+	test(`${press} waits for its turn when the plan is lowered between the word that there is room and the start (reverse ${reverse})`, async () => {
+		const rig = await twoStreams(), { server, step, wait, until } = rig;
+		const [here, there] = reverse ? [rig.phone, rig.computer] : [rig.computer, rig.phone], other = at(there);
+		if (press !== 'a row while it plays') here.media.pauseCurrent();
+		await wait(5_000);
+		const [song, place, resumes] = [at(here), here.media.audio!.currentTime, press === 'Play after a pause'];
+		lowerBefore(server, here, ({ check, play_id }) => !check && !!play_id === resumes);
+		if (resumes) void here.media.playCurrent();
+		else pick(here, 20);
+		const sounds = () => [here, there].map((d) => rig.sounding()[rig.all.indexOf(d)]);
+		let beside = 0;
+		for (let ms = 0; ms < 15_000; ms += 50) {
+			await step();
+			const [a, b] = sounds();
+			if (a && b && (press !== 'a row while it plays' || at(here) !== song)) beside++;
+		}
+		await until(() => !here.connect.moving);
+		expect([beside, sounds(), server.streams, at(there)]).toEqual([0, [true, false], 1, other]);
+		expect(at(here)).toBe(resumes ? song : edition(21));
+		if (resumes) expect(here.media.audio!.currentTime).toBeGreaterThanOrEqual(place);
+	});
+}
+
 test('a device that starts beside another one and is lost before its first report stops itself after 43 seconds', async () => {
 	const { server, phone, wait, sounding } = await twoStreams();
 	server.offline.add(phone.id);

@@ -526,6 +526,95 @@ mod plan_streams {
         assert_eq!(next("tablet", 2, true).await, 200);
     }
 
+    /// The owner lowers a limit after a device was told that it may start, and before it does. The start follows the new
+    /// limit: it is refused while too many others play, they play on, and the device gets its turn once they are silent.
+    #[tokio::test]
+    async fn a_limit_lowered_before_a_start_counts_for_that_start() {
+        let rig = rig().await;
+        let member = rig.browser(MEMBER).await;
+        let owner_sets = async |streams: usize| {
+            let sql = "UPDATE public.plans SET max_concurrent_streams = $1 WHERE id = 'plus'";
+            let streams = i32::try_from(streams).unwrap();
+            assert_eq!(rig.db.execute(sql, &[&streams]).await.unwrap(), 1);
+        };
+        let told_to = async |tab, n, paused, seen| {
+            rig.told_to(MEMBER, &member, tab, n, paused, seen).await
+        };
+        let starts = async |tab: &str, n: usize, extra: Value| {
+            let mut body = json!({"track_id": song(n), "session_id": tab});
+            for (name, value) in extra.as_object().unwrap() {
+                body[name] = value.clone();
+            }
+            rig.send(&member, "/v1/plays", body).await.0
+        };
+        let resets = async || {
+            for table in ["member_handoffs", "member_devices", "device_commands", "playback_leases", "playback_lease_slots"] {
+                let sql = format!("DELETE FROM public.{table} WHERE user_id = $1");
+                rig.db.execute(&sql, &[&MEMBER]).await.unwrap();
+            }
+        };
+        let tabs = ["phone", "laptop", "tablet"];
+
+        // A turn. It waited for one device, and with the new limit it has to wait for the next one as well.
+        for (streams, before_delivery) in [(2, true), (2, false), (3, true), (3, false)] {
+            resets().await;
+            owner_sets(streams).await;
+            let mut plays = Vec::new();
+            for (n, tab) in tabs[..streams].iter().enumerate() {
+                plays.push(rig.play(&member, tab, n, None).await.unwrap());
+                rig.sync(&member, tab, Some(n), false, 0).await;
+                rig.later(MEMBER, 2).await;
+            }
+            let seq = rig.ask(MEMBER, &member, "tv", "tv", 3).await;
+            assert_eq!(told_to("phone", 0, false, 0).await, ["pause"]);
+            told_to("phone", 0, true, seq).await;
+            if before_delivery {
+                owner_sets(streams - 1).await;
+            }
+            assert_eq!(told_to("tv", 3, true, 0).await, ["play"]);
+            owner_sets(streams - 1).await;
+            assert_eq!(starts("tv", 3, json!({})).await, 404, "{streams} {before_delivery}");
+            for n in 1..streams {
+                assert_eq!(told_to(tabs[n], n, false, 0).await, [""; 0], "nobody else was asked");
+                assert_eq!(rig.play(&member, tabs[n], n, Some(&plays[n])).await.as_ref(), Some(&plays[n]));
+                assert!(rig.reads(&member, tabs[n], n, &plays[n]).await, "{} plays on", tabs[n]);
+            }
+
+            let seq = rig.ask(MEMBER, &member, "tv", "tv", 3).await;
+            assert_eq!(told_to("laptop", 1, false, 0).await, ["pause"]);
+            told_to("phone", 0, true, seq).await;
+            assert_eq!(told_to("tv", 3, true, 0).await, [""; 0]);
+            told_to("laptop", 1, true, seq).await;
+            assert_eq!(told_to("tv", 3, true, 0).await, ["play"]);
+            assert_eq!(starts("tv", 3, json!({})).await, 200);
+            let mut left: Vec<&str> = tabs[2..streams].to_vec();
+            left.push("tv");
+            assert_eq!(rig.holders(MEMBER).await, left);
+            told_to("tv", 3, false, seq).await;
+        }
+
+        // Room beside the others, for a new song and for one that was paused.
+        resets().await;
+        owner_sets(2).await;
+        rig.play(&member, "tv", 3, None).await.unwrap();
+        rig.sync(&member, "tv", Some(3), false, 0).await;
+        let paused = rig.play(&member, "phone", 0, None).await.unwrap();
+        rig.later(MEMBER, 5).await;
+        told_to("phone", 0, true, 0).await;
+        for extra in [json!({}), json!({"play_id": paused})] {
+            assert_eq!(starts("phone", 0, json!({"check": true})).await, 200);
+            owner_sets(1).await;
+            let mut asked = extra.clone();
+            asked["beside"] = true.into();
+            assert_eq!(starts("phone", 0, asked.clone()).await, 404, "{asked}");
+            assert_eq!(rig.holders(MEMBER).await, ["phone", "tv"], "nobody lost a place");
+            owner_sets(2).await;
+        }
+        assert_eq!(starts("phone", 0, json!({"play_id": paused, "beside": true})).await, 200);
+        assert_eq!(starts("phone", 1, json!({"beside": true})).await, 200);
+        assert_eq!(rig.holders(MEMBER).await, ["phone", "tv"]);
+    }
+
     /// Every plan as it is today.
     #[tokio::test]
     async fn one_stream_moves_only_once_the_other_device_is_silent() {
