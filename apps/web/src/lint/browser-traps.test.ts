@@ -41,7 +41,18 @@ test.each([
 	['an async helper', 'async function load() { list = localStorage.getItem(KEY); } try { load(); } catch {}', 'async function load() { list = localStorage.getItem(KEY); } try { await load(); } catch {}'],
 	['a helper that then calls', 'const saved = () => localStorage.getItem(KEY); try { ready.then(saved); } catch {}', 'const saved = () => localStorage.getItem(KEY); try { waits.push(ready.then(saved)); await Promise.all(waits); } catch {}'],
 	['a promise dropped inside a caught one', 'ready.then(() => { next.then(() => localStorage.clear()); }).catch(report);', 'ready.then(() => next.then(() => localStorage.clear())).catch(report);'],
-	['a helper that gives back a promise', 'const saved = () => ready.then(() => localStorage.getItem(KEY)); try { saved(); } catch {}', 'const saved = () => ready.then(() => localStorage.getItem(KEY)); saved().catch(report);']
+	['a helper that gives back a promise', 'const saved = () => ready.then(() => localStorage.getItem(KEY)); try { saved(); } catch {}', 'const saved = () => ready.then(() => localStorage.getItem(KEY)); saved().catch(report);'],
+	['a catch with no handler', 'try { ready.then(() => localStorage).catch(); } catch {}', 'try { await ready.then(() => localStorage).catch(); } catch {}'],
+	['a catch that is given undefined', 'ready.then(() => localStorage).catch(undefined);', 'ready.then(() => localStorage).catch(report);'],
+	['a then with an undefined handler', 'try { ready.then(() => localStorage).then(done, undefined); } catch {}', 'try { await ready.then(() => localStorage).then(done, undefined); } catch {}'],
+	['a then with a null handler', 'try { ready.then(() => localStorage).then(done, null); } catch {}', 'try { ready.then(() => localStorage).then(done, report); } catch {}'],
+	['an awaited forEach', 'try { await keys.forEach(async (key) => localStorage.removeItem(key)); } catch {}', 'try { keys.forEach((key) => localStorage.removeItem(key)); } catch {}'],
+	['an awaited map', 'try { await keys.map(async (key) => localStorage.removeItem(key)); } catch {}', 'try { await Promise.all(keys.map(async (key) => localStorage.removeItem(key))); } catch {}'],
+	['an awaited filter, and a list that is awaited later', 'try { await keys.filter(async (key) => localStorage.getItem(key)); } catch {}', 'try { const waits = await keys.map(async (key) => localStorage.getItem(key)); await Promise.all(waits); } catch {}'],
+	['an awaited list', 'try { await [ready.then(() => localStorage)]; } catch {}', 'try { await Promise.all([ready.then(() => localStorage), other]); } catch {}'],
+	['a callback that returns its promise', 'try { await keys.map((key) => { return ready.then(() => localStorage.getItem(key)); }); } catch {}', 'try { await Promise.all(keys.map((key) => { return ready.then(() => localStorage.getItem(key)); })); } catch {}'],
+	['a list that a caught promise gives', 'ready.then(() => keys.map(async (key) => localStorage.getItem(key))).catch(report);', 'ready.then(() => Promise.all(keys.map(async (key) => localStorage.getItem(key)))).catch(report);'],
+	['a list in Promise.all, dropped or settled', 'try { Promise.all(keys.map(async (key) => localStorage.getItem(key))); } catch {}', 'Promise.allSettled(keys.map(async (key) => localStorage.getItem(key)));']
 ])('finds unguarded storage: %s', (_, wrong, right) => {
 	expect(does(wrong)).toEqual(['reads site storage outside a try']);
 	expect(does(right)).toEqual([]);
@@ -59,6 +70,9 @@ test.each([
 	['a look at another character, with a named length', 'function short(title) { title.charCodeAt(1); return title.slice(0, MAX_TITLE); }'],
 	['a check of another character', 'function short(title) { if (title.charCodeAt(1) === 32) skip(); return title.slice(0, 60); }'],
 	['a check of another text', 'function short(title) { return artist.charCodeAt(59) >> 10 === 54 ? "" : title.slice(0, 60); }'],
+	['a check of a position far from the cut', 'function short(title) { if (title.charCodeAt(60 - 59)) skip(); return title.slice(0, 60); }'],
+	['a check far from a named cut', 'function short(title) { if (title.charCodeAt(MAX_TITLE - 40)) skip(); return title.slice(0, MAX_TITLE); }'],
+	['a check that leaves out part of the position', 'function short(title) { if (title.charCodeAt(97)) skip(); return title.slice(0, 98 - words.length); }'],
 	['a look at the cut that decides nothing', 'function short(title) { title.charCodeAt(59); return title.slice(0, 60); }'],
 	['a guard in another function', 'const last = () => title.charCodeAt(59); const short = () => title.slice(0, MAX_TITLE);']
 ])('finds a cut through text: %s', (_, wrong) => expect(does(wrong)).toEqual(['cuts text with slice']));
@@ -78,6 +92,9 @@ test.each([
 	'function short() { let end = 97 - words.length; if (title.charCodeAt(end - 1) >> 10 === 54) end -= 1; return title.slice(0, end); }',
 	'function short() { return title.slice(0, 60 - (title.charCodeAt(59) >> 10 === 54 ? 1 : 0)); }',
 	'function short() { const split = title.charCodeAt(MAX_TITLE - 1) >> 10 === 54; return split ? title.slice(0, MAX_TITLE - 1) : title.slice(0, MAX_TITLE); }',
+	'const short = title.charCodeAt(60 - 1) >> 10 === 54 ? title.slice(0, 59) : title.slice(0, 60);',
+	'const short = title.charCodeAt(98 - words.length - 1) >> 10 === 54 ? "" : title.slice(0, 98 - words.length);',
+	'function short() { let cut = 0; if (title.charCodeAt(59) >> 10 === 54) cut = 1; return title.slice(0, 60 - cut); }',
 	'const short = title.charCodeAt(60) >> 10 === 55 ? title.slice(0, 59) : title.slice(0, 60);',
 	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);'
 ])('leaves %s alone', (right) => expect(does(right)).toEqual([]));
