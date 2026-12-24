@@ -30,7 +30,17 @@ test.each([
 	['a helper with an open caller', 'const saved = () => localStorage.getItem(KEY); try { saved(); } catch {} saved();', 'const saved = () => localStorage.getItem(KEY); try { saved(); } catch {}'],
 	['a helper other files call', 'export function saved() { return localStorage.getItem(KEY); } try { saved(); } catch {}', 'async function load() { list = localStorage.getItem(KEY); } load().catch(() => {});'],
 	['an arrow helper other files call', 'export const saved = () => localStorage.getItem(KEY); try { saved(); } catch {}', 'const saved = (key) => localStorage.getItem(key); try { keys.map(saved); } catch {}'],
-	['a read before the promise has its catch', 'Promise.resolve(localStorage).catch(() => {});', 'ready.then(() => localStorage.getItem(KEY)).catch(() => {});']
+	['a read before the promise has its catch', 'Promise.resolve(localStorage).catch(() => {});', 'ready.then(() => localStorage.getItem(KEY)).catch(() => {});'],
+	['then, awaited or dropped', 'try { Promise.resolve().then(() => localStorage); } catch {}', 'try { await Promise.resolve().then(() => localStorage); } catch {}'],
+	['finally, awaited later or dropped', 'try { ready.finally(() => localStorage.clear()); } catch {}', 'try { const done = ready.finally(() => localStorage.clear()); await done; } catch {}'],
+	['a chain, with a catch or dropped', 'try { ready.then(() => localStorage.clear()).finally(done); } catch {}', 'try { ready.then(() => localStorage.clear()).finally(done).catch(report); } catch {}'],
+	['an async function that runs at once', 'try { void (async () => { read(localStorage); })(); } catch {}', '(async () => { read(localStorage); })().then(show, report);'],
+	['an async callback', 'try { keys.forEach(async (key) => localStorage.removeItem(key)); } catch {}', 'try { await Promise.all(keys.map(async (key) => localStorage.getItem(key))); } catch {}'],
+	['promises that are dropped together', 'try { Promise.all(keys.map((key) => ready.then(() => localStorage.getItem(key)))); } catch {}', 'try { await Promise.all(keys.map((key) => ready.then(() => localStorage.getItem(key)))); } catch {}'],
+	['an async helper', 'async function load() { list = localStorage.getItem(KEY); } try { load(); } catch {}', 'async function load() { list = localStorage.getItem(KEY); } try { await load(); } catch {}'],
+	['a helper that then calls', 'const saved = () => localStorage.getItem(KEY); try { ready.then(saved); } catch {}', 'const saved = () => localStorage.getItem(KEY); try { waits.push(ready.then(saved)); await Promise.all(waits); } catch {}'],
+	['a promise dropped inside a caught one', 'ready.then(() => { next.then(() => localStorage.clear()); }).catch(report);', 'ready.then(() => next.then(() => localStorage.clear())).catch(report);'],
+	['a helper that gives back a promise', 'const saved = () => ready.then(() => localStorage.getItem(KEY)); try { saved(); } catch {}', 'const saved = () => ready.then(() => localStorage.getItem(KEY)); saved().catch(report);']
 ])('finds unguarded storage: %s', (_, wrong, right) => {
 	expect(does(wrong)).toEqual(['reads site storage outside a try']);
 	expect(does(right)).toEqual([]);
@@ -42,7 +52,12 @@ test.each([
 	['#783', 'const title = (target.title.trim() || target.id).slice(0, 60);'],
 	['a template', 'const status = `${title} by ${artist}`.slice(0, 99);'],
 	['spaces', 'title.slice( 0 , 60)'],
-	['a look at the first character only', 'function short() { title.charCodeAt(0); return title.slice(0, 60); }'],
+	['a look at the first character', 'function short() { title.charCodeAt(0); return title.slice(0, 60); }'],
+	['a look at another character', 'function short(title) { title.charCodeAt(1); return title.slice(0, 60); }'],
+	['a look at another character, with a named length', 'function short(title) { title.charCodeAt(1); return title.slice(0, MAX_TITLE); }'],
+	['a check of another character', 'function short(title) { if (title.charCodeAt(1) === 32) skip(); return title.slice(0, 60); }'],
+	['a check of another text', 'function short(title) { return artist.charCodeAt(59) >> 10 === 54 ? "" : title.slice(0, 60); }'],
+	['a look at the cut that decides nothing', 'function short(title) { title.charCodeAt(59); return title.slice(0, 60); }'],
 	['a guard in another function', 'const last = () => title.charCodeAt(59); const short = () => title.slice(0, MAX_TITLE);']
 ])('finds a cut through text: %s', (_, wrong) => expect(does(wrong)).toEqual(['cuts text with slice']));
 
@@ -57,5 +72,9 @@ test.each([
 	'name.slice(0, 4) === "The "',
 	'title.split(" ").slice(0, 3)',
 	'deadline.slice(0, 10)',
-	'function short() { const end = title.charCodeAt(59) >> 10 === 54 ? 59 : 60; return title.slice(0, end); }'
+	'function short() { const end = title.charCodeAt(59) >> 10 === 54 ? 59 : 60; return title.slice(0, end); }',
+	'function short() { let end = 97 - words.length; if (title.charCodeAt(end - 1) >> 10 === 54) end -= 1; return title.slice(0, end); }',
+	'function short() { return title.slice(0, 60 - (title.charCodeAt(59) >> 10 === 54 ? 1 : 0)); }',
+	'function short() { const split = title.charCodeAt(MAX_TITLE - 1) >> 10 === 54; return split ? title.slice(0, MAX_TITLE - 1) : title.slice(0, MAX_TITLE); }',
+	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);'
 ])('leaves %s alone', (right) => expect(does(right)).toEqual([]));
