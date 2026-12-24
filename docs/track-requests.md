@@ -227,8 +227,11 @@ library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
 it shares the hourly job budget with member jobs. New follow-ups, retries and
 weekly rechecks together take at most half of it, rounded down, in any hour. At
-a budget of 1 they take the slot only while no request is waiting. Follow-ups
-are queued release by release, so a run that stops early keeps what it queued.
+a budget of 1 they take the slot only while no request that can be admitted is
+waiting. While paid members are off, only the owner's own requests count as
+waiting. Half is a limit, not a guarantee: while members keep asking for the
+whole budget, follow-ups can wait until demand drops (ADR 0018). Follow-ups are
+queued release by release, so a run that stops early keeps what it queued.
 A follow-up that failed because the source was down or throttled
 (`source_unavailable`, `source_throttled`) is queued again after an hour, then
 after twice as long each time, at most seven times. Any other failure stays

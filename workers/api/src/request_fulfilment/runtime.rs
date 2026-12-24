@@ -327,7 +327,11 @@ fn paid_members(env: &Env) -> bool {
     super::fair_share::paid_members(|name| env.var(name).ok().map(|v| v.to_string()))
 }
 
-fn fulfilment_store(env: &Env, app: PgClient, owner: &str) -> PgFulfilmentStore<PgClient> {
+pub(super) fn fulfilment_store(
+    env: &Env,
+    app: PgClient,
+    owner: &str,
+) -> PgFulfilmentStore<PgClient> {
     if paid_members(env) {
         PgFulfilmentStore::new(app)
     } else {
