@@ -64,7 +64,10 @@ vars, not code:
   slot.
 - `MUSIC_SOURCE_MAX_JOBS_PER_HOUR` (1–600, default 12) caps new member
   jobs admitted in any rolling hour. Retries of an admitted job are
-  bounded by its attempt limit, not by this cap.
+  bounded by its attempt limit, not by this cap. Ready-check follow-ups,
+  their retries and their weekly rechecks count toward the same cap and
+  together take at most half of it, rounded down (amended 2026-12-24).
+  At a cap of 1 they run only while no request is waiting.
 
 Staging sets both through repository variables of the same names; the
 deploy refuses values outside those ranges. Production runs four
