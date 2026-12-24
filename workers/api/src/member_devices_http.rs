@@ -41,6 +41,7 @@ where
                 "older_ago_ms": reply.beside.older_ago_ms,
                 "poll_hint_ms": reply.poll_hint_ms(),
                 "solo": reply.beside.solo,
+                "max_streams": reply.max_streams,
             }),
         ),
         Ok(SyncOutcome::Throttled) => throttled(1),

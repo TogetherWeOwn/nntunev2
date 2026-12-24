@@ -382,7 +382,7 @@
   },
   {
    "file": "0124_member_device_solo.sql",
-   "sha256": "a3f432639dad6c6e5c14bd27f97bba8bb6913b71a11c1cc58a8f7c1ad7aa2f80"
+   "sha256": "9b2fb6e176f6868ca4d07a868eeb25749ec7652f68cc721c33901aaec34821fb"
   }
  ],
  "objects": {
@@ -911,7 +911,7 @@
    },
    {
     "migration": "0124_member_device_solo.sql",
-    "sha256": "70fd0d2f1fa7de5a317ef842fee78f0f32a94793941921a372bb95399d5c9c96"
+    "sha256": "18e47bb5ae81dd61be9bc907bc8b25ef0de88370dd23779949fe72e1513f5250"
    }
   ],
   "table public.member_hidden": [
@@ -1431,5 +1431,5 @@
    }
   ]
  },
- "digest": "6583b56b74473c559617553090e1391abee558381fc3e478e606d3fb51b03e23"
+ "digest": "5ee73628de0c15c27f6329d9517a18d1d348be809f356a12e7489745c4c1d299"
 }

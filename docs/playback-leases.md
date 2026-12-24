@@ -130,7 +130,21 @@ the first lease lapses), unless it sends `"takeover": true`. A takeover
 displaces the lease that would lapse first. That player's next heartbeat
 reads `superseded`. Ending a play frees its lease for the next start at
 once. A plan with `max_concurrent_streams` of zero refuses every start.
-Private listening sessions keep one lease per account.
+
+The web player's private listening counts against the same limit, without a
+`Retry-After` and without a takeover. A session that plays keeps its place, a
+new one takes a free place, and once the plan is full a start gets `404`. To
+make room, the player asks for a handoff first, see
+[Connected devices](#connected-devices). A device that reported a pause after
+its play began needs no place, and one that played alone when it was lost
+keeps its own.
+
+The API reads the plan under the account lock at every new start, so an edit
+of `plans.max_concurrent_streams` counts from the next one and needs no
+deploy. After a lowered limit the songs that play go on to their end, but a
+device over the limit gets no next one. A start that a member asks for leaves
+no more leases than the plan allows. A member without a paid plan has one
+stream.
 
 Each play is metered on its own `play_id`, as with one lease. Two
 concurrent plays count their delivered seconds separately toward the same
@@ -182,6 +196,10 @@ never match.
   same `session_id` replaces that play at once, and its old grant stops
   resolving. A new `session_id` takes a free stream, or gets `429` with
   `Retry-After` while every stream is live.
+- `service_accounts.max_concurrent_streams` alone limits these sessions. A
+  handoff between a member's devices, or between browsers signed in to the
+  service account itself, never ends one, and such a browser takes one of the
+  same streams or is refused.
 - A track the account was not granted answers `403`.
 - **Live plays.** A start for a track the account has no private-library row
   for, but an open live request is still fetching or being pulled into NNTune
@@ -362,6 +380,20 @@ account's devices. There is no push channel: each player polls.
   43 s. An API from before `device` answers `400`, and the player then asks
   only whether its play was replaced. It asks that too when its syncs work
   again and show a move that it had missed, which can be older than its start.
+- A plan can let several devices play at once. While fewer play than it
+  allows, nobody is stopped: `check: true` answers `room: true`, and the player
+  starts without a handoff. Once it is full, a handoff stops as many devices as
+  the plan is over, which is one unless the owner lowered it. The device whose
+  current song began first stops, or, when music moves, the one that it comes
+  from. Only the devices that have a part in the handoff see it (`concerns`),
+  because a player drops its own pending start for any newer handoff that it
+  hears of. A device that played alone when it was lost keeps its place for as
+  long as the API keeps its name. A start waits for it only when such devices
+  fill the plan. When two starts race for the last place, the lock decides, and
+  the other one gets `404`. `max_streams` in a sync reply is the limit. A
+  device beside another page still stops by itself after 43 s without an
+  answer, because the API gives its place away after 45 s. An older page is
+  refused when the plan is full, and it is not paused before that.
 - Once every wait has answered, the destination's next sync carries the
   start: a `transfer` with the source's stored position and queue, or `play`
   when it is its own source. It is delivered once, within 30 s of the

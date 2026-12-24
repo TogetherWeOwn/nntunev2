@@ -72,7 +72,7 @@ and confirm prices there. Nothing here authorises live billing.
 | Dimension | Authority and writer | Aggregation / enforcement |
 |---|---|---|
 | Stream hours | Stream worker play windows in `stream_play_ledger` (deterministic `play:` keys; seconds from delivered bytes at the track's mean byte rate) | Fold of play windows for the UTC `period_month`; cached plays count equally; YouTube-sourced playback excluded; duplicate delivery adds zero |
-| Concurrent streams | Per-user lease at grant issuance in the API worker | Enforce at acquisition (1 per user); release on completion/disconnect and expire abandoned leases |
+| Concurrent streams | Per-user lease at grant issuance in the API worker | Enforce at acquisition (the limit in the plan's row, 1 per user on every plan above); release on completion/disconnect and expire abandoned leases |
 
 Monthly usage for enforcement/display = the indexed `SUM(user, period_month)`
 over `stream_play_ledger` — the single authority. There is no daily fold

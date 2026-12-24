@@ -621,7 +621,7 @@ pub(crate) async fn seal_lapsed_leases(
     Ok(())
 }
 
-async fn locked_concurrency_cap(
+pub(crate) async fn locked_concurrency_cap(
     client: &impl PgQuery,
     user_id: &str,
     now: u64,
@@ -684,6 +684,24 @@ async fn locked_concurrency_cap(
     }
 }
 
+/// Which of the member's devices play and how many may, under the account lock that a start also
+/// takes. False when the account is gone or being deleted.
+async fn locked_streams(
+    tx: &crate::postgres::PgTransaction<'_>,
+    user_id: &str,
+) -> Result<(bool, crate::member_devices::Sounding, u32), StoreError> {
+    let now = now_millis() / 1000;
+    let (timeout, locked, sounding, max_streams) = futures_util::future::join4(
+        tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS),
+        lock_playback_account(tx, user_id),
+        crate::member_devices::sounding(tx, user_id, now),
+        locked_concurrency_cap(tx, user_id, now),
+    )
+    .await;
+    timeout.map_err(|_| StoreError)?;
+    Ok((locked?, sounding?, max_streams?))
+}
+
 pub(crate) async fn live_extra_slot_lapse(
     client: &impl PgQuery,
     user_id: &str,
@@ -701,40 +719,65 @@ pub(crate) async fn live_extra_slot_lapse(
     lapse.map(u64_of).transpose()
 }
 
+/// Takes the slot that `choose_lease_slot` gave this play, and ends the leases that it named. The caller holds the account
+/// lock since before it read the slots.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_browser_lease(
     client: &impl PgQuery,
     user_id: &str,
+    slot: u32,
+    ends: &[u32],
     session_id: &str,
     track_id: &str,
     play_id: &str,
     now: u64,
     expires_at: u64,
-    takeover: bool,
     receipt: &str,
-) -> Result<Option<u64>, StoreError> {
-    let rows = client
-        .query_typed(
-            crate::playback::playback_lease_acquire_with_receipt_statement(),
-            &[
-                (&user_id, Type::TEXT),
-                (&session_id, Type::TEXT),
-                (&track_id, Type::TEXT),
-                (&play_id, Type::TEXT),
-                (&i64_of(expires_at)?, Type::INT8),
-                (&i64_of(now)?, Type::INT8),
-                (&takeover, Type::BOOL),
-                (&i64_of(expires_at)?, Type::INT8),
-                (&receipt, Type::TEXT),
-            ],
+) -> Result<u64, StoreError> {
+    end_leases(client, user_id, ends).await?;
+    let (expires_at, now) = (i64_of(expires_at)?, i64_of(now)?);
+    let number = i32::try_from(slot).map_err(|_| StoreError)?;
+    let lease: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 8] = [
+        (&user_id, Type::TEXT),
+        (&session_id, Type::TEXT),
+        (&track_id, Type::TEXT),
+        (&play_id, Type::TEXT),
+        (&expires_at, Type::INT8),
+        (&now, Type::INT8),
+        (&true, Type::BOOL),
+        (&expires_at, Type::INT8),
+    ];
+    let mut params = lease.to_vec();
+    let statement = if slot == 0 {
+        crate::playback::playback_lease_acquire_with_receipt_statement()
+    } else {
+        params.push((&number, Type::INT4));
+        crate::playback::playback_lease_slot_acquire_with_receipt_statement()
+    };
+    params.push((&receipt, Type::TEXT));
+    let row = client
+        .query_typed_one(statement, &params)
+        .await
+        .map_err(|_| StoreError)?;
+    u64_of(row.try_get("epoch").map_err(|_| StoreError)?)
+}
+
+async fn end_leases(client: &impl PgQuery, user_id: &str, slots: &[u32]) -> Result<(), StoreError> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let slots = slots
+        .iter()
+        .map(|slot| i32::try_from(*slot).map_err(|_| StoreError))
+        .collect::<Result<Vec<_>, _>>()?;
+    client
+        .execute_typed(
+            crate::playback::playback_lease_end_statement(),
+            &[(&user_id, Type::TEXT), (&slots, Type::INT4_ARRAY)],
         )
         .await
         .map_err(|_| StoreError)?;
-    match rows.as_slice() {
-        [] => Ok(None),
-        [row] => Ok(Some(u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?)),
-        _ => Err(StoreError),
-    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -888,10 +931,15 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
     seal_lapsed_leases(client, user_id, now).await?;
-    let slots = query_playback_lease_slots(client, user_id).await?;
+    let (slots, devices) = futures_util::future::join(
+        query_playback_lease_slots(client, user_id),
+        crate::member_devices::sounding(client, user_id, now),
+    )
+    .await;
     acquire_chosen_lease_slot(
         client,
-        &slots,
+        &slots?,
+        &devices?.reported(session_id),
         user_id,
         session_id,
         track_id,
@@ -909,6 +957,7 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
 pub(crate) async fn acquire_chosen_lease_slot(
     client: &impl PgQuery,
     slots: &[crate::playback::SlotRow],
+    reported: &crate::playback::Reported,
     user_id: &str,
     session_id: &str,
     track_id: &str,
@@ -920,11 +969,14 @@ pub(crate) async fn acquire_chosen_lease_slot(
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
     use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
-    let slot = match choose_lease_slot(slots, session_id, max_streams, takeover, now) {
+    let slot = match choose_lease_slot(slots, session_id, reported, max_streams, takeover, now) {
         SlotChoice::Held { retry_after_secs } => {
             return Ok((LeaseAcquire::Held { retry_after_secs }, 0))
         }
-        SlotChoice::Use(slot) => slot,
+        SlotChoice::Use { slot, ends } => {
+            end_leases(client, user_id, &ends).await?;
+            slot
+        }
     };
     let result = if slot == 0 {
         acquire_playback_lease_with_expiry(
@@ -936,7 +988,7 @@ pub(crate) async fn acquire_chosen_lease_slot(
             now,
             continuation_deadline,
             expires_at,
-            takeover,
+            true,
         )
         .await?
     } else {
@@ -950,7 +1002,7 @@ pub(crate) async fn acquire_chosen_lease_slot(
             now,
             continuation_deadline,
             expires_at,
-            takeover,
+            true,
         )
         .await?
     };
@@ -1581,6 +1633,17 @@ impl DriverErrorCode for tokio_postgres::Error {
 }
 
 impl PgStore {
+    /// Which published copies browser and service playback may open. A test store brings its own.
+    fn playback_settings(&self) -> Option<private_browser_worker::Settings> {
+        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+        if let Some(mirror) = &self.test_mirror {
+            return mirror.playback.clone();
+        }
+        self.env
+            .as_ref()
+            .and_then(private_browser_worker::Settings::load)
+    }
+
     /// The mirror checkpoint that cache keys name, read at most once a minute per isolate.
     /// Only the Workers runtime caches, so elsewhere nothing is read.
     async fn mirror_checkpoint(&self) -> Option<String> {
@@ -4844,18 +4907,9 @@ impl Store for PgStore {
         policy: &crate::private_listening::PrivateListening,
         recordings: Option<&[&str]>,
     ) -> Result<crate::catalogue::Playable, StoreError> {
-        use private_browser_worker::Settings;
         Self::bounded(
             async {
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                let tested = self
-                    .test_mirror
-                    .as_ref()
-                    .and_then(|mirror| mirror.playback.clone());
-                #[cfg(not(all(feature = "postgres-tests", not(target_arch = "wasm32"))))]
-                let tested = None;
-                let Some(settings) = tested.or_else(|| self.env.as_ref().and_then(Settings::load))
-                else {
+                let Some(settings) = self.playback_settings() else {
                     return Ok(Default::default());
                 };
                 let mut db = self.connect().await?;
@@ -5464,11 +5518,11 @@ impl Store for PgStore {
         claims: &crate::session::SessionClaims,
         input: &crate::private_playback::browser::BrowserStart,
         cfg: &Config,
-    ) -> Result<Option<handlers::browser_playback_relay::BrowserReceipt>, StoreError> {
-        use private_browser_worker::{service, Settings};
+    ) -> Result<Option<(handlers::browser_playback_relay::BrowserReceipt, bool)>, StoreError> {
+        use private_browser_worker::service;
         Self::bounded(
             async {
-                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                let Some(settings) = self.playback_settings() else {
                     return Ok(None);
                 };
                 let Some(service) = service(cfg) else {
@@ -5487,7 +5541,7 @@ impl Store for PgStore {
                         Some(&steps),
                     )
                     .await?
-                    .map(|receipt| receipt.relay().clone()))
+                    .map(|receipt| (receipt.relay().clone(), receipt.room)))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5572,7 +5626,7 @@ impl Store for PgStore {
                     devices::beside(&db, user_id, &sync.device_id),
                 )
                 .await;
-                let beside = beside?;
+                let mut beside = beside?;
                 for row in listed.map_err(|_| StoreError)? {
                     let state_ago_ms: Option<i64> =
                         row.try_get("state_ago_ms").map_err(|_| StoreError)?;
@@ -5599,18 +5653,28 @@ impl Store for PgStore {
                         },
                     });
                 }
-                let step = db
-                    .query_typed_one(
-                        devices::STEP_SQL,
-                        &[
-                            (&user_id, Type::TEXT),
-                            (&sync.device_id, Type::TEXT),
-                            (&sync.accepted, Type::INT8),
-                            (&sync.answers(), Type::INT8),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
+                let shared = views.len() > 1 || beside.any || beside.solo.is_some();
+                let answers = sync.answers();
+                let stepped: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 4] = [
+                    (&user_id, Type::TEXT),
+                    (&sync.device_id, Type::TEXT),
+                    (&sync.accepted, Type::INT8),
+                    (&answers, Type::INT8),
+                ];
+                let (step, max_streams) = futures_util::future::join(
+                    db.query_typed_one(devices::STEP_SQL, &stepped),
+                    async {
+                        if shared {
+                            locked_concurrency_cap(&db, user_id, now_millis() / 1000).await
+                        } else {
+                            Ok(1)
+                        }
+                    },
+                )
+                .await;
+                let step = step.map_err(|_| StoreError)?;
+                let max_streams = max_streams?;
+                beside.for_plan(max_streams);
                 let mut commands: Vec<devices::PendingCommand> = serde_json::from_str(
                     &step
                         .try_get::<_, String>("commands")
@@ -5652,6 +5716,7 @@ impl Store for PgStore {
                     commands,
                     handoff,
                     beside,
+                    max_streams,
                 }))
             },
             TOTAL_TIMEOUT_MS,
@@ -5695,7 +5760,9 @@ impl Store for PgStore {
         destination: &str,
         handoff: &crate::member_devices::Handoff,
     ) -> Result<crate::member_devices::HandoffOutcome, StoreError> {
-        use crate::member_devices::{Handoff, HandoffOutcome, SoloRule, CANCEL_SQL, HANDOFF_SQL};
+        use crate::member_devices::{
+            Handoff, HandoffOutcome, SoloRule, CANCEL_SQL, CONCERNS_SQL, HANDOFF_SQL,
+        };
         let Handoff {
             from,
             after,
@@ -5706,8 +5773,9 @@ impl Store for PgStore {
         } = handoff;
         let holds = *solo == Some(SoloRule::Wait);
         Self::bounded(
-            async {
-                let db = self.connect().await?;
+            // On the heap: a transaction makes this future large.
+            Box::pin(async {
+                let mut db = self.connect().await?;
                 if *solo == Some(SoloRule::Cancel) {
                     let ended = db
                         .query_typed_opt(
@@ -5725,7 +5793,16 @@ impl Store for PgStore {
                         _ => HandoffOutcome::Superseded,
                     });
                 }
-                let row = db
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                let (known, sounding, max_streams) = locked_streams(&tx, user_id).await?;
+                if !known {
+                    return Ok(HandoffOutcome::Unknown);
+                }
+                let yielding = (max_streams > 1).then(|| {
+                    let source = (from != destination).then_some(from.as_str());
+                    sounding.yielding(destination, source, holds, max_streams)
+                });
+                let row = tx
                     .query_typed_one(
                         HANDOFF_SQL,
                         &[
@@ -5737,6 +5814,7 @@ impl Store for PgStore {
                             (displaced, Type::BOOL),
                             (follow, Type::TEXT),
                             (&holds, Type::BOOL),
+                            (&yielding, Type::TEXT_ARRAY),
                         ],
                     )
                     .await
@@ -5744,16 +5822,28 @@ impl Store for PgStore {
                 if row.try_get::<_, i64>("named").map_err(|_| StoreError)? == 0 {
                     return Ok(HandoffOutcome::Unknown);
                 }
-                Ok(
-                    match row
-                        .try_get::<_, Option<i64>>("seq")
-                        .map_err(|_| StoreError)?
-                    {
-                        Some(seq) => HandoffOutcome::Accepted(seq),
-                        None => HandoffOutcome::Superseded,
-                    },
-                )
-            },
+                let Some(seq) = row
+                    .try_get::<_, Option<i64>>("seq")
+                    .map_err(|_| StoreError)?
+                else {
+                    return Ok(HandoffOutcome::Superseded);
+                };
+                if yielding.is_some() {
+                    let replaced: Vec<&str> = sounding.waiting().into_iter().collect();
+                    tx.execute_typed(
+                        CONCERNS_SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&seq, Type::INT8),
+                            (&replaced, Type::TEXT_ARRAY),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                }
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(HandoffOutcome::Accepted(seq))
+            }),
             TOTAL_TIMEOUT_MS,
         )
         .await
@@ -5793,10 +5883,19 @@ impl Store for PgStore {
         visit: u32,
     ) -> Result<(bool, Option<crate::member_devices::Solo>), StoreError> {
         Self::bounded(
-            async {
-                let db = self.connect().await?;
-                crate::member_devices::stop_others(&db, user_id, device_id, visit).await
-            },
+            Box::pin(async {
+                use crate::member_devices::stop_others;
+                let mut db = self.connect().await?;
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                let (_, sounding, max_streams) = locked_streams(&tx, user_id).await?;
+                let yielding = (max_streams > 1)
+                    .then(|| sounding.yielding(device_id, None, false, max_streams));
+                let (playing, solo) =
+                    stop_others(&tx, user_id, device_id, visit, yielding.as_deref()).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                let solo = solo.filter(|solo| max_streams == 1 || solo.lost >= max_streams);
+                Ok((playing, solo))
+            }),
             TOTAL_TIMEOUT_MS,
         )
         .await
@@ -5834,14 +5933,13 @@ impl Store for PgStore {
         StoreError,
     > {
         use crate::private_playback::browser::ServiceOpen;
-        use private_browser_worker::{service, Settings};
+        use private_browser_worker::service;
         if !cfg.headless_playback {
             return Ok(ServiceOpen::NotService);
         }
         let opened = Self::bounded(
             async {
-                let (Some(settings), Some(service)) =
-                    (self.env.as_ref().and_then(Settings::load), service(cfg))
+                let (Some(settings), Some(service)) = (self.playback_settings(), service(cfg))
                 else {
                     return Ok(ServiceOpen::NotService);
                 };
@@ -5915,10 +6013,10 @@ impl Store for PgStore {
         )>,
         StoreError,
     > {
-        use private_browser_worker::{service, Settings};
+        use private_browser_worker::service;
         Self::bounded(
             async {
-                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                let Some(settings) = self.playback_settings() else {
                     return Ok(None);
                 };
                 let Some(service) = service(cfg) else {

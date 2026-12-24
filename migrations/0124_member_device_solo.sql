@@ -1,8 +1,11 @@
--- NNTune v2 migration 0124: a device that played alone when it was last heard of.
+-- NNTune v2 migration 0124: a device that played alone when it was last heard of, and moves beside other players.
 --
 -- A device beside another page stops by itself before the API counts it out. One that played alone goes on for as long as
 -- it has something to play. `solo` marks it, `member_away` keeps its name once its row is gone, and `holds` marks a
 -- handoff that waits for it.
+--
+-- A plan can let several devices play at once. A handoff then stops only some of them, and `concerns` names the devices
+-- that hear of it. NULL is all of them.
 --
 -- Rollback: a build that does not know these ignores them; drop them in a later forward migration.
 
@@ -12,7 +15,8 @@ ALTER TABLE public.member_devices
     ADD COLUMN IF NOT EXISTS solo BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE public.member_handoffs
-    ADD COLUMN IF NOT EXISTS holds BOOLEAN NOT NULL DEFAULT FALSE;
+    ADD COLUMN IF NOT EXISTS holds BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS concerns TEXT[];
 
 CREATE TABLE IF NOT EXISTS public.member_away (
     user_id     TEXT NOT NULL REFERENCES public.users (id) ON DELETE CASCADE
