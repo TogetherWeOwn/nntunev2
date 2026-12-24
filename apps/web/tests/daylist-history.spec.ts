@@ -130,18 +130,19 @@ for (const checked of [true, false]) test(`a newer save stays when the read of a
 /** Two saves at once. The first is held on its way to the server or back, and p1 is deleted once it is made. Then the first one is let go. */
 async function twoSaves(page: Page, held: 'request' | 'answer') {
 	await installHomeMocks(page);
-	const api = await installPlaylistMocks(page), network = { reads: true };
+	const api = await installPlaylistMocks(page), network = { cut: [] as string[], lost: false };
 	let posts = 0, arrive = () => {};
 	const gate = new Promise<void>((done) => (arrive = done));
 	await page.route((url) => url.pathname === '/v1/me/playlists', async (route) => {
-		if (route.request().method() !== 'POST' || posts++) return route.fallback();
+		if (route.request().method() !== 'POST') return network.lost ? route.abort() : route.fallback();
+		if (posts++) return route.fallback();
 		if (held === 'request') await gate;
 		let answer: Parameters<Route['fulfill']>[0];
 		await api.handle({ request: () => route.request(), fulfill: async (reply: typeof answer) => void (answer = reply) } as unknown as Route);
 		if (held === 'answer') await gate;
-		await route.fulfill(answer);
+		await (network.lost ? route.abort() : route.fulfill(answer));
 	});
-	await page.route((url) => /^\/v1\/me\/playlists\/p\d$/.test(url.pathname), (route) => (network.reads ? route.fallback() : route.abort()));
+	await page.route((url) => /^\/v1\/me\/playlists\/p\d$/.test(url.pathname), (route) => (network.cut.some((id) => route.request().url().endsWith(id)) ? route.abort() : route.fallback()));
 	await page.goto('/daylist');
 	await saveButton(page).click();
 	await expect.poll(() => posts).toBe(1);
@@ -154,6 +155,14 @@ async function twoSaves(page: Page, held: 'request' | 'answer') {
 	if (held === 'request') api.playlists.delete('p1');
 	return { api, network, arrive, states: await record(page) };
 }
+/** To the library and back inside the app. */
+async function visit(page: Page) {
+	await page.locator('a[href="/library"]:visible').first().click();
+	await expect(page).toHaveURL(/\/library$/);
+	await page.goBack();
+	await expect(page.locator('main.daylist')).toHaveAttribute('aria-busy', 'false');
+}
+const UNSURE = 'We couldn’t check whether that playlist was saved.';
 const saved = (id: string) => `Saved as a playlist, Saved View playlist /playlist/${id}`;
 
 for (const [held, first] of [['request', ['p1']], ['answer', []]] as const) test(`Saved links to the stored one of two playlists when the ${held} of the first save arrives last`, async ({ page }) => {
@@ -171,17 +180,44 @@ for (const [held, first] of [['request', ['p1']], ['answer', []]] as const) test
 
 test('Save is offered while neither of two playlists can be read, and the next visit finds the stored one', async ({ page }) => {
 	const { network, arrive, states } = await twoSaves(page, 'request');
-	network.reads = false;
+	network.cut = ['p1', 'p2'];
 	arrive();
 	await expect(saveButton(page)).toBeVisible();
 	await page.waitForTimeout(1000);
 	expect(await states.jsonValue()).toEqual([saved('p1'), 'Save as playlist']);
-	network.reads = true;
-	await page.locator('a[href="/library"]:visible').first().click();
-	await expect(page).toHaveURL(/\/library$/);
-	await page.goBack();
+	network.cut = [];
+	await visit(page);
 	await expect(view(page)).toHaveAttribute('href', '/playlist/p2');
 });
+
+for (const how of ['one of two is gone and the other cannot be read', 'the answer to the first save, the list and the read of the shown one are lost']) for (const there of [true, false]) for (const then of ['visit', 'save']) {
+	test(`Save is offered when ${how}, and a ${then} then ${there ? 'finds the stored one' : 'claims nothing that is not stored'}`, async ({ page }) => {
+		const lost = how.startsWith('the answer'), { api, network, arrive, states } = await twoSaves(page, lost ? 'request' : 'answer');
+		Object.assign(network, { cut: [lost ? 'p1' : 'p2'], lost });
+		if (!lost && !there) api.playlists.delete('p2');
+		arrive();
+		await expect(saveButton(page)).toBeVisible();
+		if (lost) await expect.poll(() => says(page)).toEqual([UNSURE]);
+		if (lost && !there) api.playlists.delete('p2');
+		await page.waitForTimeout(1000);
+		const all = await states.jsonValue() as string[];
+		expect(all[0]).toBe(saved(lost ? 'p1' : 'p2'));
+		expect(all.slice(1).filter((state) => !state.startsWith('Save as playlist'))).toEqual([]);
+		expect(await says(page)).toEqual(lost ? [UNSURE] : []);
+
+		if (then === 'visit') {
+			Object.assign(network, { cut: [], lost: false });
+			await visit(page);
+			await (there ? expect(view(page)).toHaveAttribute('href', '/playlist/p2') : expect(saveButton(page)).toBeVisible());
+			await page.waitForTimeout(500);
+			if (there) expect(await says(page)).toEqual(['Saved View playlist']);
+		}
+		if (await saveButton(page).isVisible()) await saveButton(page).click();
+		await expect(view(page)).toHaveAttribute('href', there ? '/playlist/p2' : '/playlist/p3');
+		expect(await says(page)).toEqual(['Saved View playlist']);
+		expect([...api.playlists.values()].map(({ track_mbids }) => track_mbids)).toEqual([daylist.tracks.map(({ mbid }) => mbid)]);
+	});
+}
 
 test('a late answer brings no deleted playlist back once the next one is seen to be gone', async ({ page }) => {
 	const { api, arrive } = await twoSaves(page, 'answer');
