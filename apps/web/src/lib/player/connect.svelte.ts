@@ -31,7 +31,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
 	let loaded: DevicesApi | undefined;
 	const load = async () => (loaded ??= (await import('./devicesApi.js')).createDevicesApi(client));
-	/** This player holds the listener's songs, so it says nothing once the browser may have someone else's cookie. */
+	/** A report or command can carry the listener's songs, so neither is sent once the browser may have someone else's cookie. A sign-off carries none and is not held back. */
 	const send = async <T>(ask: (api: DevicesApi) => Promise<T>) => {
 		const api = await load(), sent = await holdOwner(owner, () => ask(api), 0);
 		if (!sent) throw new Error('Account changed');

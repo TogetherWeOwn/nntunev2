@@ -51,7 +51,7 @@ function createHidden() {
 		})());
 	}
 
-	/** False if it failed, and undefined if its listener is not here any more. */
+	/** False if it failed, and undefined if this store was cleared for another listener meanwhile. */
 	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
 		const key = id.toLowerCase();
 		const run = epoch;
