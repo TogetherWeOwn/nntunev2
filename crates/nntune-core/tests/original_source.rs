@@ -689,7 +689,7 @@ fn async_ready_prefix_yields_between_skipped_articles_and_preserves_progress() {
     {
         let count = Arc::new(AtomicUsize::new(0));
         let mut counted = Counted(&mut t, count.clone());
-        let mut fut = Box::pin(reader.next(&mut counted, &mut control));
+        let mut fut = std::pin::pin!(reader.next(&mut counted, &mut control));
         for skipped in 0..6 {
             assert!(fut.as_mut().poll(&mut cx).is_pending());
             assert_eq!(wakes.0.load(Ordering::SeqCst), skipped + 1);
@@ -716,7 +716,7 @@ fn async_pending_fetch_is_cancelled_by_wakeable_control() {
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
     {
-        let mut fut = Box::pin(reader.next(&mut t, &mut control));
+        let mut fut = std::pin::pin!(reader.next(&mut t, &mut control));
         assert!(fut.as_mut().poll(&mut cx).is_pending());
         assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
         signal.cancel();
@@ -815,7 +815,7 @@ fn async_dropping_pending_next_stops_the_reader_without_retry() {
     let waker = Waker::from(Arc::new(WakeCount(AtomicUsize::new(0))));
     let mut cx = Context::from_waker(&waker);
     {
-        let mut fut = Box::pin(reader.next(&mut t, &mut control));
+        let mut fut = std::pin::pin!(reader.next(&mut t, &mut control));
         assert!(fut.as_mut().poll(&mut cx).is_pending());
     }
     assert_eq!(t.opened, vec![2]);

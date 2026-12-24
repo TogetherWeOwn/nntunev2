@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 fn drive<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let started = Instant::now();
     loop {
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
