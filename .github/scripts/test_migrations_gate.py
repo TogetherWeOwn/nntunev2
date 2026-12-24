@@ -373,6 +373,55 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.assertEqual(sql_lint.run_squawk(["migrations/0034_good_prebuilt.sql"], self.root), [])
         self.assertTrue(any(c == "large-table-index-not-concurrent" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0035_quoted_large.sql"], self.root)))
 
+        # Volatile default / GENERATED STORED / IDENTITY on large app and large mirror tables are refused.
+        self.write_migration(
+            "0036_volatile_app.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "ALTER TABLE public.users ADD COLUMN trace_id UUID NOT NULL DEFAULT gen_random_uuid();\n"
+            "ALTER TABLE public.users ADD COLUMN id_v7 UUID NOT NULL DEFAULT uuidv7();\n"
+            "ALTER TABLE public.users ADD COLUMN email_len INT GENERATED ALWAYS AS (length(email)) STORED;\n",
+        )
+        self.write_migration(
+            "0037_volatile_mirror.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "ALTER TABLE public.mb_release ADD COLUMN token UUID NOT NULL DEFAULT gen_random_uuid();\n",
+        )
+        self.write_migration(
+            "0038_safe_defaults.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "ALTER TABLE public.users ADD COLUMN active BOOLEAN NOT NULL DEFAULT true;\n"
+            "ALTER TABLE public.app_settings ADD COLUMN row_id UUID NOT NULL DEFAULT gen_random_uuid();\n"
+            "ALTER TABLE public.mb_genre ADD COLUMN row_id UUID NOT NULL DEFAULT gen_random_uuid();\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_users.sql", "app"),
+            self.manifest_entry("0002_bad_index.sql", "app"),
+            self.manifest_entry("0032_bad_concurrent_in_tx.sql", "app"),
+            self.manifest_entry("0033_bad_drop_concurrent.sql", "app"),
+            self.manifest_entry("0034_good_prebuilt.sql", "app"),
+            self.manifest_entry("0035_quoted_large.sql", "app"),
+            self.manifest_entry("0036_volatile_app.sql", "app"),
+            self.manifest_entry("0037_volatile_mirror.sql", "mirror"),
+            self.manifest_entry("0038_safe_defaults.sql", "app"),
+        ])
+        app_vol = sql_lint.check_large_table_indexes(["migrations/0036_volatile_app.sql"], self.root)
+        self.assertEqual(len(app_vol), 3, app_vol)
+        self.assertTrue(all(c == "large-table-volatile-default" for c, _, _ in app_vol))
+        mirror_vol = sql_lint.check_large_table_indexes(["migrations/0037_volatile_mirror.sql"], self.root)
+        self.assertEqual(len(mirror_vol), 1, mirror_vol)
+        self.assertEqual(mirror_vol[0][0], "large-table-volatile-default")
+        self.assertEqual(sql_lint.check_large_table_indexes(["migrations/0038_safe_defaults.sql"], self.root), [])
+
+        # Quote-preserving normalization keeps string literal whitespace distinct.
+        self.assertNotEqual(
+            sql_lint.normalize_sql("SELECT 'a  b' AS label"),
+            sql_lint.normalize_sql("SELECT 'a b' AS label"),
+        )
+        self.assertEqual(
+            sql_lint.normalize_sql("SELECT   'a  b'   AS   label"),
+            sql_lint.normalize_sql("SELECT 'a  b' AS label"),
+        )
+
         extracted = sql_lint.extract_ddl_objects(
             "CREATE UNLOGGED TABLE public.private_library_admissions (id BIGINT);\n"
             "CREATE UNIQUE INDEX idx_pla ON public.private_library_admissions (id);\n"
@@ -426,7 +475,14 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         schema_dir.mkdir(parents=True)
         (schema_dir / "lib.rs").write_text('const Q: &str = "SELECT email FROM users";\n', encoding="utf-8")
         (schema_dir / "private_library_schema.sql").write_text(
-            "CREATE TABLE public.private_library_admissions (id BIGINT PRIMARY KEY);\n",
+            "CREATE TABLE public.private_library_admissions (\n"
+            "    invite_id BIGINT NOT NULL,\n"
+            "    recipient_id TEXT NOT NULL,\n"
+            "    track_id UUID NOT NULL,\n"
+            "    PRIMARY KEY (invite_id, track_id)\n"
+            ");\n"
+            "CREATE INDEX ON public.private_library_admissions (track_id);\n"
+            "CREATE INDEX ON public.private_library_admissions (recipient_id);\n",
             encoding="utf-8",
         )
         # Historical bad migration in HEAD must not block unrelated or clean commits.
@@ -442,6 +498,7 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.git("config", "commit.gpgsign", "false")
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "base")
+        base_sha = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("config", "core.hooksPath", ".githooks")
 
         def commit(msg):
@@ -452,6 +509,9 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
             )
             return res, time.monotonic() - t0
 
+        def ci_gate(ref):
+            return self.run_gate("--base-ref", ref)
+
         # Unstaged bad migration must not block an unrelated staged commit.
         self.write_migration("0009_unstaged.sql", "DROP DATABASE nntunev2;\n")
         (schema_dir / "note.txt").write_text("ok\n", encoding="utf-8")
@@ -461,46 +521,121 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.assertLess(dt_clean, 5.0)
         (self.migrations / "0009_unstaged.sql").unlink()
 
-        # Changed schema SQL without migration is refused (same class as two-bot-next #3581).
+        # Changed index in private_library_schema.sql without matching index migration is refused.
         (schema_dir / "private_library_schema.sql").write_text(
-            "CREATE TABLE public.private_library_admissions (id BIGINT PRIMARY KEY, note TEXT);\n"
-            "CREATE INDEX ON public.private_library_admissions (note);\n",
+            "CREATE TABLE public.private_library_admissions (\n"
+            "    invite_id BIGINT NOT NULL,\n"
+            "    recipient_id TEXT NOT NULL,\n"
+            "    track_id UUID NOT NULL,\n"
+            "    PRIMARY KEY (invite_id, track_id)\n"
+            ");\n"
+            "CREATE INDEX ON public.private_library_admissions (track_id);\n"
+            "CREATE INDEX ON public.private_library_admissions (recipient_id, track_id);\n",
             encoding="utf-8",
         )
         self.git("add", "workers/api/src/private_library_schema.sql")
-        res_unapplied, dt_unapplied = commit("unapplied schema")
+        res_unapplied, dt_unapplied = commit("unapplied index schema")
         self.assertNotEqual(res_unapplied.returncode, 0)
         self.assertIn("unapplied-sql-file", res_unapplied.stderr)
-        self.assertIn("private_library_admissions", res_unapplied.stderr)
-        self.assertNotIn("(on)", res_unapplied.stderr)
+        self.assertIn("recipient_id, track_id", res_unapplied.stderr)
+        self.assertNotEqual(ci_gate(base_sha).returncode, 0)
         self.assertLess(dt_unapplied, 5.0)
 
-        # Adding a migration that applies the table change lets the commit pass.
+        # Negative control 1: GRANT alone must NOT satisfy the index change (commit + CI).
         self.write_migration(
-            "0002_private_note.sql",
+            "0002_grant_only.sql",
             "SET search_path = public, pg_catalog;\n"
-            "ALTER TABLE public.private_library_admissions ADD COLUMN IF NOT EXISTS note TEXT;\n",
+            "GRANT SELECT ON public.private_library_admissions TO nntune_launch_runtime;\n",
         )
         self.write_manifest([
             self.manifest_entry("0001_legacy.sql", "app"),
-            self.manifest_entry("0002_private_note.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
         ])
-        self.git("add", "migrations/0002_private_note.sql", "migrations/manifest.toml")
-        res_applied, dt_applied = commit("applied schema")
+        self.git("add", "migrations/0002_grant_only.sql", "migrations/manifest.toml")
+        res_grant, _ = commit("grant only")
+        self.assertNotEqual(res_grant.returncode, 0)
+        self.assertIn("unapplied-sql-file", res_grant.stderr)
+        self.assertNotEqual(ci_gate(base_sha).returncode, 0)
+
+        # Negative control 2: unrelated ALTER TABLE ADD COLUMN must NOT satisfy the index change.
+        self.write_migration(
+            "0002_grant_only.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "ALTER TABLE public.private_library_admissions ADD COLUMN audit_note TEXT;\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
+        ])
+        self.git("add", "migrations/0002_grant_only.sql", "migrations/manifest.toml")
+        res_alter, _ = commit("unrelated alter")
+        self.assertNotEqual(res_alter.returncode, 0)
+        self.assertIn("unapplied-sql-file", res_alter.stderr)
+        self.assertNotEqual(ci_gate(base_sha).returncode, 0)
+
+        # Negative control 3: CREATE INDEX on wrong columns must NOT satisfy (recipient_id, track_id).
+        self.write_migration(
+            "0002_grant_only.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "CREATE INDEX IF NOT EXISTS pla_wrong_idx ON public.private_library_admissions (invite_id);\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
+        ])
+        self.git("add", "migrations/0002_grant_only.sql", "migrations/manifest.toml")
+        res_wrong_idx, _ = commit("wrong index columns")
+        self.assertNotEqual(res_wrong_idx.returncode, 0)
+        self.assertIn("unapplied-sql-file", res_wrong_idx.stderr)
+        self.assertNotEqual(ci_gate(base_sha).returncode, 0)
+
+        # Positive control 1: matching CREATE INDEX on (recipient_id, track_id) passes commit + CI.
+        self.write_migration(
+            "0002_grant_only.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "CREATE INDEX IF NOT EXISTS pla_recipient_track_idx "
+            "ON public.private_library_admissions (recipient_id, track_id);\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
+        ])
+        self.git("add", "migrations/0002_grant_only.sql", "migrations/manifest.toml")
+        res_applied, dt_applied = commit("applied index schema")
         self.assertEqual(res_applied.returncode, 0, res_applied.stdout + res_applied.stderr)
+        self.assertEqual(ci_gate(base_sha).returncode, 0)
         self.assertLess(dt_applied, 5.0)
 
-        # Large-table non-CONCURRENT index is refused at commit.
+        # Positive control 2: prebuilt concurrent index on a large app table passes commit + CI.
+        base_prebuilt = self.git("rev-parse", "HEAD").stdout.strip()
         self.write_migration(
-            "0003_lock.sql",
+            "0003_prebuilt_users.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "-- concurrent-index-prebuilt: idx_users_email_prebuilt\n"
+            "CREATE INDEX IF NOT EXISTS idx_users_email_prebuilt ON public.users (email);\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
+            self.manifest_entry("0003_prebuilt_users.sql", "app"),
+        ])
+        self.git("add", "migrations/0003_prebuilt_users.sql", "migrations/manifest.toml")
+        res_prebuilt, _ = commit("prebuilt large table index")
+        self.assertEqual(res_prebuilt.returncode, 0, res_prebuilt.stdout + res_prebuilt.stderr)
+        self.assertEqual(ci_gate(base_prebuilt).returncode, 0)
+
+        # Large-table non-CONCURRENT index without prebuilt ack is refused at commit.
+        self.write_migration(
+            "0004_lock.sql",
             "SET search_path = public, pg_catalog;\nCREATE INDEX idx_u_email ON public.users (email);\n",
         )
         self.write_manifest([
             self.manifest_entry("0001_legacy.sql", "app"),
-            self.manifest_entry("0002_private_note.sql", "app"),
-            self.manifest_entry("0003_lock.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
+            self.manifest_entry("0003_prebuilt_users.sql", "app"),
+            self.manifest_entry("0004_lock.sql", "app"),
         ])
-        self.git("add", "migrations/0003_lock.sql", "migrations/manifest.toml")
+        self.git("add", "migrations/0004_lock.sql", "migrations/manifest.toml")
         res_idx, dt_idx = commit("blocking index")
         self.assertNotEqual(res_idx.returncode, 0)
         self.assertIn("large-table-index-not-concurrent", res_idx.stderr)
@@ -508,19 +643,30 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
 
         # Breaking production reads (dropping column live code uses) is refused at commit.
         self.write_migration(
-            "0003_lock.sql",
+            "0004_lock.sql",
             "SET search_path = public, pg_catalog;\nALTER TABLE public.users DROP COLUMN email;\n",
         )
         self.write_manifest([
             self.manifest_entry("0001_legacy.sql", "app"),
-            self.manifest_entry("0002_private_note.sql", "app"),
-            self.manifest_entry("0003_lock.sql", "app"),
+            self.manifest_entry("0002_grant_only.sql", "app"),
+            self.manifest_entry("0003_prebuilt_users.sql", "app"),
+            self.manifest_entry("0004_lock.sql", "app"),
         ])
-        self.git("add", "migrations/0003_lock.sql", "migrations/manifest.toml")
+        self.git("add", "migrations/0004_lock.sql", "migrations/manifest.toml")
         res_rb, dt_rb = commit("break prod read")
         self.assertNotEqual(res_rb.returncode, 0)
         self.assertIn("production-read-incompatible", res_rb.stderr)
         self.assertLess(dt_rb, 5.0)
+
+        # Deleting a watched schema SQL file is refused at commit and CI.
+        base_del = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("reset", "--hard", "HEAD")
+        (schema_dir / "private_library_schema.sql").unlink()
+        self.git("add", "-u", "workers/api/src/private_library_schema.sql")
+        res_del, _ = commit("delete watched schema sql")
+        self.assertNotEqual(res_del.returncode, 0)
+        self.assertIn("watched schema SQL file was deleted", res_del.stderr)
+        self.assertNotEqual(ci_gate(base_del).returncode, 0)
 
 
 if __name__ == "__main__":
