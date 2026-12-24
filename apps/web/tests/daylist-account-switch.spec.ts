@@ -294,7 +294,8 @@ for (const autoplay of [true, false]) for (const change of ['none', 'heard', 'mi
 			const other = await context.newPage();
 			await signIn(other, origin, 'B');
 			await other.close();
-			await play(page);
+			// A page that heard of the sign-in shows B's list by itself. A press here would play it, and the next one would pause it.
+			if (change.startsWith('missed')) await play(page);
 			await expect(list(page).first()).toContainText('B Song 1');
 		}
 		await play(page);
