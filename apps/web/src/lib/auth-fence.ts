@@ -23,6 +23,9 @@ function retireAccountSession() {
 }
 
 const PENDING_PREFIX = 'nntune.auth.pending.v1.';
+/** Of a sign-in without the lock. The lock cannot tell when that one is over, so nobody else takes its marker away. */
+const UNLOCKED_PREFIX = `${PENDING_PREFIX}unlocked.`;
+const CACHES_MS = 500;
 let localEpoch = 0, pending = 0;
 function withStorage<T>(read: (storage: Storage) => T, fallback: T): T {
 	try { return read(window.localStorage); } catch { return fallback; }
@@ -32,6 +35,12 @@ export const generation = () => withStorage((storage) => storage.getItem(AUTH_GE
 const pendingMarker = (key: string) => key.startsWith(PENDING_PREFIX);
 const invalidation = new EventTarget();
 
+/** The storage event that tells the other tabs does not come to this one. */
+function endSessions() {
+	retireAccountSession();
+	invalidation.dispatchEvent(new Event('invalidate'));
+}
+
 export function subscribeAuthFenceInvalidation(clear: () => void, signal: AbortSignal) {
 	invalidation.addEventListener('invalidate', clear, { signal });
 	window.addEventListener('storage', ({ key }) => {
@@ -40,35 +49,58 @@ export function subscribeAuthFenceInvalidation(clear: () => void, signal: AbortS
 }
 
 const receiptsBlocked = () => withStorage((storage) => Object.keys(storage).some(pendingMarker), true);
+async function inTime<T>(work: Promise<T>): Promise<T | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try { return await Promise.race([work, new Promise<undefined>((resolve) => (timer = setTimeout(resolve, CACHES_MS, undefined)))]); }
+	catch { return undefined; } finally { clearTimeout(timer); }
+}
 async function cacheReceiptsBlocked(): Promise<boolean> {
 	const asked = account;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		const blocked = new Promise<true>((resolve) => (timer = setTimeout(resolve, 500, true)));
-		return await Promise.race([caches.keys().then((keys) => {
-			const changing = keys.some(pendingMarker);
-			// The only sign of a sign-in where storage refuses writes. It counts even after the wait, while an answer that is only slow ends no session.
-			if (changing && asked === account) retireAccountSession();
-			return changing;
-		}), blocked]);
-	} catch { return true; } finally { clearTimeout(timer); }
+	return await inTime((async () => {
+		const changing = (await caches.keys()).some(pendingMarker);
+		// The only sign of a sign-in where storage refuses writes. It counts even after the wait, while an answer that is only slow ends no session.
+		if (changing && asked === account) retireAccountSession();
+		return changing;
+	})()) ?? true;
 }
+const leftMarkers = async () => [...withStorage<string[]>(Object.keys, []), ...await inTime((async () => caches.keys())()) ?? []]
+	.filter((key) => pendingMarker(key) && !key.startsWith(UNLOCKED_PREFIX));
+/** Markers that a new generation already stands in for, should the caches fail to remove them. */
+const replaced = new Set<string>();
+let settling: Promise<boolean> | undefined;
+/**
+ * A sign-in that storage refused leaves its marker behind for good. Whoever holds the lock knows that this sign-in is over.
+ * A new generation then ends every session from before, in every tab, as the marker did. Only after that the marker goes.
+ */
+const settleReceipts = () => (settling ??= (async () => (await leftMarkers()).length > 0 &&
+	navigator.locks.request(AUTH_LOCK, { signal: AbortSignal.timeout(CACHES_MS) }, async () => {
+		const left = await leftMarkers();
+		if (left.some((key) => !replaced.has(key))) {
+			const before = generation();
+			if (!invalidateGeneration(false) || generation() === before) return false;
+			for (const key of left) replaced.add(key);
+			endSessions();
+		}
+		withStorage<void>((storage) => left.forEach((key) => storage.removeItem(key)), undefined);
+		await inTime(Promise.all(left.map((key) => caches.delete(key))));
+		return true;
+	}))().catch(() => false).finally(() => (settling = undefined)));
 type ClearMarker = () => unknown;
 const clearLater = (clear?: ClearMarker) => void Promise.resolve().then(clear).catch(() => undefined);
-async function markMutation(): Promise<ClearMarker | undefined> {
+async function markMutation(locked: boolean): Promise<ClearMarker | undefined> {
 	try {
-		const key = `${PENDING_PREFIX}${crypto.randomUUID()}`;
+		const key = `${locked ? PENDING_PREFIX : UNLOCKED_PREFIX}${crypto.randomUUID()}`;
 		return withStorage((storage) => {
 			storage.setItem(key, '');
 			return () => storage.removeItem(key);
 		}, undefined) ?? await caches.open(key).then(() => () => caches.delete(key));
 	} catch {}
 }
-const markBeforeDispatch = (signal: AbortSignal) => new Promise<ClearMarker | undefined>((resolve, reject) => {
+const markBeforeDispatch = (signal: AbortSignal, locked = false) => new Promise<ClearMarker | undefined>((resolve, reject) => {
 	signal.throwIfAborted();
 	const onAbort = () => reject(signal.reason);
 	signal.addEventListener('abort', onAbort, { once: true });
-	void markMutation().then((clear) => {
+	void markMutation(locked).then((clear) => {
 		signal.removeEventListener('abort', onAbort);
 		if (signal.aborted) clearLater(clear); // Cache creation itself cannot be aborted.
 		else resolve(clear);
@@ -90,6 +122,10 @@ export const heldAccountSession = () => account?.scope;
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;
 	if (!locks || typeof window === 'undefined') return;
+	return establish(locks, readOnly).then(async (scope) => scope || readOnly || !(await settleReceipts()) ? scope : establish(locks, readOnly));
+}
+
+function establish(locks: LockManager, readOnly: boolean) {
 	const epoch = localEpoch;
 	return readLock(async () => {
 		if (receiptsBlocked()) return;
@@ -165,7 +201,7 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 			assertIntent();
 			if (!invalidateGeneration() && locked) {
 				if (revocation) throw stale;
-				clear = await markBeforeDispatch(signal);
+				clear = await markBeforeDispatch(signal, true);
 				assertIntent();
 			}
 			signal.throwIfAborted();
@@ -176,8 +212,7 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 		}
 	};
 	try {
-		retireAccountSession();
-		invalidation.dispatchEvent(new Event('invalidate'));
+		endSessions();
 		const locks = globalThis.navigator?.locks;
 		if (revocation) {
 			if (!locks) throw stale;
