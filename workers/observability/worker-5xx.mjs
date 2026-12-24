@@ -11,6 +11,10 @@ const TEST_WORKER = 'ts-nntunev2-cx5xx';
 const PRODUCTION_PROOF_WORKER = 'ts-nntunev2-cx5xxprod';
 const COOLDOWN_MS = 300_000;
 const STATE_KEY = 'cooldownUntil';
+const KNOWN_ERROR_NAMES = new Set([
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError',
+  'DOMException', 'AbortError', 'TimeoutError',
+]);
 
 function isSynthetic(mode, script) {
   return (mode === 'test' && script === TEST_WORKER)
@@ -37,7 +41,7 @@ export default {
           console.error(JSON.stringify({
             event: 'worker_5xx_observe_failed',
             script,
-            error: error instanceof Error ? error.name : String(error),
+            error: error instanceof Error && KNOWN_ERROR_NAMES.has(error.name) ? error.name : 'unknown',
           }));
         }),
       );
