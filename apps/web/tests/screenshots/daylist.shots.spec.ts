@@ -316,6 +316,18 @@ test('a browser without Web Locks is told why, and gets no list to act on', asyn
 	expect(asked).toEqual([]);
 });
 
+test('a browser that is slow to say who is signed in still gets the Daylist', async ({ page, origin }) => {
+	await page.addInitScript(() => {
+		// The first look at who is signed in gives up after 500 ms.
+		const keys = caches.keys.bind(caches);
+		let ready: Promise<unknown> | undefined;
+		caches.keys = () => (ready ??= new Promise((resolve) => setTimeout(resolve, 900))).then(keys);
+	});
+	await open(page, origin);
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
+});
+
 test('no history says the Daylist is on its way and points at search', async ({ page, origin }) => {
 	await open(page, origin, emptyDaylist);
 	await expect(page.getByRole('heading', { name: 'Your Daylist is on its way' })).toBeVisible();
