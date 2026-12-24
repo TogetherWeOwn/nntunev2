@@ -80,7 +80,7 @@ test('the native attachment publishes only Play/Pause and updates its current me
 	play();
 	await media.playCurrent();
 	expect(audio.play).toHaveBeenCalledOnce();
-	expect(status()).toBe('playing');
+	await vi.waitFor(() => expect(status()).toBe('playing'));
 	handler('pause')!();
 	expect(audio.pause).toHaveBeenCalledOnce();
 	expect(status()).toBe('paused');
@@ -150,7 +150,7 @@ test.each(['replacement', 'detach', 'account purge', 'destroy'])('revokes captur
 	expect(audio.pause).toHaveBeenCalledOnce();
 	expect(newer.pause).not.toHaveBeenCalled();
 	expect(newer.play).toHaveBeenCalledTimes(end === 'replacement' ? 1 : 0);
-	expect(status()).toBe(end === 'replacement' ? 'playing' : 'unavailable');
+	await vi.waitFor(() => expect(status()).toBe(end === 'replacement' ? 'playing' : 'unavailable'));
 	media.destroy();
 });
 

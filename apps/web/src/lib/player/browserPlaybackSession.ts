@@ -1,7 +1,8 @@
 import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
-import { createBrowserPlaybackGrant, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { protectedPlayerAllowed } from './protected/capability.js';
+import { parseSolo, type SoloDevice, type UnsyncedDevice } from './devicesApi.js';
 
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
 const PRIVATE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -17,19 +18,17 @@ export function createBrowserPlaybackSession(
 		? import('./protected/start.js').then(({ createProtectedStarter }) =>
 			createProtectedStarter((...args) => api.fetchPlayPiece(...args))).catch(() => undefined)
 		: undefined;
-	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance }, signal) => {
-		const wall = Date.now(), monotonic = performance.now();
+	// The next song's play is opened before the current one ends, and from then on the API knows only that one.
+	let newest: { trackId: string; playId: string } | undefined;
+	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance, beside }, signal) => {
 		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
-			auto_advance: autoAdvance, ...(clientPub && { client_pub: clientPub }) }, signal);
+			auto_advance: autoAdvance, ...(beside && { beside: true as const }), ...(clientPub && { client_pub: clientPub }) }, signal);
 		const starter = protectedStarter && await protectedStarter;
 		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
-		const { status, data, headers } = started?.reply ?? await post();
+		const { status, data } = started?.reply ?? await post();
 		if (status !== 200) return void started?.discard?.();
-		const protectedPlay = started?.play && { protectedPlay: started.play, discardProtected: started.discard };
-		const ttl = headers.get('x-nntune-playback-ttl');
-		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data, ...protectedPlay };
-		const duration = Number(ttl) * 1000;
-		return { data, ...protectedPlay, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
+		newest = receiptFor(data, { sessionBinding: binding, playbackSessionId, trackId, playId }) ?? newest;
+		return { data, ...(started?.play && { protectedPlay: started.play, discardProtected: started.discard }) };
 	}, playbackSessionId);
 	let enabled = false, uncertain = false, pending = false;
 	let tail = Promise.resolve();
@@ -44,6 +43,20 @@ export function createBrowserPlaybackSession(
 		enabled = false;
 		uncertain = true;
 		show({ enabled, pending, feedback: 'Confirm private listening again to start another track.' });
+	}
+	const gone = (error: unknown) => error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable;
+	/** A question to the start route that starts nothing. */
+	function ask(put: () => { track_id: string; play_id?: string; check?: true; stop_others?: true; device?: UnsyncedDevice } | undefined) {
+		return serialize(async (): Promise<{ reply?: { status: number; data: unknown }; error?: unknown }> => {
+			if (expired?.()) expire();
+			const question = put();
+			if (!question || !isCurrent() || (!question.play_id && uncertain)) return {};
+			const dispatched = await owner.run(() => isCurrent() && {
+				pending: api.writeBrowserPlayback({ ...question, session_id: grant.playbackSessionId }, signal)
+					.then((reply) => ({ reply }), (error: unknown) => ({ error }))
+			});
+			return dispatched ? dispatched.pending : {};
+		});
 	}
 	return {
 		owner, binding,
@@ -90,11 +103,52 @@ export function createBrowserPlaybackSession(
 			});
 		},
 		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void, autoAdvance?: boolean) {
-			return serialize(() => grant.open({ trackId, playId, autoAdvance }, signal, () => {
+			onDiscarded?: () => void, autoAdvance?: boolean, onMissing?: () => void, beside?: boolean) {
+			return serialize(() => grant.open({ trackId, playId, autoAdvance, beside }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
-			}, publish, onDiscarded));
+			}, publish, onDiscarded, onMissing));
+		},
+		/**
+		 * Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there.
+		 * 'room' when it can start beside the devices that play.
+		 */
+		async check(trackId: string, playId?: string): Promise<'yes' | 'room' | 'missing' | 'no'> {
+			const { reply, error } = await ask(() => ({ track_id: trackId, ...(playId ? { play_id: playId } : { check: true as const }) }));
+			if (reply?.status === 200) {
+				if (!playId && (reply.data as { room?: unknown } | null)?.room === true) return 'room';
+				return !playId || receiptFor(reply.data, { sessionBinding: binding, playbackSessionId: grant.playbackSessionId, trackId, playId }) ? 'yes' : 'no';
+			}
+			if (!(error instanceof ApiError)) return 'no';
+			if (playId) return gone(error) ? 'missing' : 'no';
+			// An API from before this question refuses it, and only the start itself can tell.
+			return error.status === 400 ? 'yes' : 'no';
+		},
+		/** Whether what this page opened last is still the member's newest play. 'missing' once a start elsewhere has replaced it. */
+		async holds(): Promise<'yes' | 'missing' | 'no'> {
+			const { reply, error } = await ask(() => newest && { track_id: newest.trackId, play_id: newest.playId });
+			return reply?.status === 200 ? 'yes' : gone(error) ? 'missing' : 'no';
+		},
+		/**
+		 * For a page whose device syncs get no answer: asks the others to pause, unless the API would not start this track here.
+		 * 'wait' while one still plays, 'unknown' from an API that does not know this. `solo` played alone and is out of reach.
+		 */
+		async stopOthers(trackId: string, visit: number): Promise<{ free: 'yes' | 'no' | 'wait' | 'unknown'; solo?: SoloDevice | null }> {
+			const { reply, error } = await ask(() => ({ track_id: trackId, check: true, stop_others: true, visit }));
+			const said = reply?.data as { playing?: unknown; solo?: unknown } | null | undefined;
+			if (typeof said?.playing === 'boolean') return { free: said.playing ? 'wait' : 'yes', solo: parseSolo(said.solo) };
+			return { free: error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown' };
+		},
+		/**
+		 * For a page whose device syncs get no answer: says what it does, so that a start elsewhere waits until it has stopped.
+		 * 'stop' when one waits or has replaced its play, 'unknown' when the API did not take the report.
+		 */
+		async report(trackId: string, visit: number, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+			const { reply, error } = await ask(() => ({ track_id: newest?.trackId ?? trackId, ...(newest && { play_id: newest.playId }), device, visit }));
+			if (reply?.status === 200) return (reply.data as { stop?: unknown } | null)?.stop === true ? 'stop' : 'heard';
+			if (!(error instanceof ApiError)) return 'unknown';
+			// An API from before this report refuses it. It can still say that the play was replaced.
+			return (error.status === 400 ? await this.holds() === 'missing' : newest && gone(error)) ? 'stop' : 'unknown';
 		}
 	};
 }

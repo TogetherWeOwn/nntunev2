@@ -149,6 +149,71 @@ test('compact Play starts in the gesture, deduplicates pending Play, and reads n
 	expect(media.audio).toBe(audio.element);
 });
 
+// WebKit plays on below HAVE_FUTURE_DATA after Play here, and a play() called then never settles.
+class StalledAudio extends TransportAudio {
+	seeking = false;
+	currentTime = 23;
+	hear(...seconds: number[]) { for (const at of seconds) { this.currentTime = at; this.emit('timeupdate'); } }
+}
+
+function stalledTransport() {
+	const transport = compactTransport(), audio = new StalledAudio();
+	transport.detach();
+	transport.media.attach(audio.element);
+	void audio.deferPlay();
+	return { ...transport, audio };
+}
+
+test('Play has started once the song moves on, though play() never settles', async () => {
+	const { audio, media, status } = stalledTransport();
+	const settled = vi.fn(), attempt = media.playCurrent().then(settled);
+	audio.emit('play');
+	audio.hear(23);
+	await Promise.resolve();
+	expect(status()).toBe('starting');
+	audio.hear(23.25);
+	await attempt;
+	expect(settled).toHaveBeenCalledOnce();
+	expect(status()).toBe('playing');
+	media.pauseCurrent();
+	expect(status()).toBe('paused');
+	void audio.deferPlay();
+	const again = media.playCurrent();
+	expect(status()).toBe('starting');
+	audio.hear(23.25, 23.5);
+	await again;
+	expect(status()).toBe('playing');
+});
+
+test('a place reached by seeking, or while paused, is not a song that started', async () => {
+	const { audio, media, status } = stalledTransport();
+	const settled = vi.fn();
+	void media.playCurrent().then(settled);
+	audio.hear(23);
+	audio.seeking = true;
+	audio.emit('seeking');
+	audio.hear(60);
+	audio.seeking = false;
+	audio.emit('seeked');
+	audio.hear(60, 60);
+	await new Promise((resolve) => setTimeout(resolve));
+	expect(settled).not.toHaveBeenCalled();
+	expect(status()).toBe('starting');
+	audio.paused = true;
+	audio.hear(60.25, 60.5);
+	await new Promise((resolve) => setTimeout(resolve));
+	expect(settled).not.toHaveBeenCalled();
+});
+
+test('a picked song counts as playing once it moves on, though play() never settles', async () => {
+	const { audio, media, announce } = stalledTransport();
+	const queued = media.playSelected(coral, 0, coralSource);
+	await vi.waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+	audio.hear(0, 0.25);
+	await queued;
+	expect(announce).toHaveBeenCalledExactlyOnceWith('Playing Coral.', true);
+});
+
 test.each(['compact', 'native'])('%s Pause fences pending success, including after a newer start', async (path) => {
 	const { audio, media, status } = compactTransport();
 	const stale = audio.deferPlay(), first = media.playCurrent();

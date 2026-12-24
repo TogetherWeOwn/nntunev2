@@ -291,6 +291,27 @@ describe('admin track requests', () => {
 			.resolves.toEqual({ enabled: true, monthly_quota: -1 });
 	});
 
+	it('reads and writes how many devices each plan may play on', async () => {
+		const plans = [{ plan_id: 'plus', max_concurrent_streams: 1 }, { plan_id: 'max', max_concurrent_streams: 4 }];
+		const listed = client(200, { plans });
+		await expect(listed.api.readPlanStreams(signal())).resolves.toEqual(plans);
+		expect([listed.calls[0].url, listed.calls[0].init.method]).toEqual(['https://api.example.com/v1/admin/plan-streams', 'GET']);
+		for (const bad of [null, {}, { plans: [plans[0], plans[0]] }, { plans: [{ plan_id: 'plus' }] },
+			{ plans: [{ plan_id: 'plus', max_concurrent_streams: 0 }] }, { plans: [{ plan_id: 'Plus!', max_concurrent_streams: 1 }] }])
+			await expect(client(200, bad as object).api.readPlanStreams(signal())).rejects.toThrow('Invalid plan streams response');
+
+		const { api, calls } = client(200, { plan_id: 'plus', max_concurrent_streams: 3, previous: 1 });
+		await expect(api.writePlanStreams('plus', 3, 1, signal())).resolves.toBe(3);
+		expect([calls[0].url, calls[0].init.method, calls[0].init.body]).toEqual([
+			'https://api.example.com/v1/admin/plan-streams/plus', 'PUT', JSON.stringify({ max_concurrent_streams: 3, expected: 1 })
+		]);
+		for (const [plan, value, expected] of [['../plus', 2, 1], ['plus', 0, 1], ['plus', 64, 1], ['plus', 1.5, 1], ['plus', 2, 0]] as const)
+			await expect(api.writePlanStreams(plan, value, expected, signal())).rejects.toThrow(TypeError);
+		await expect(api.writePlanStreams('plus', 2, 1, signal())).rejects.toThrow('Invalid plan streams response');
+		await expect(client(409, { code: 'conflict', message: 'changed' }).api.writePlanStreams('plus', 2, 1, signal()))
+			.rejects.toMatchObject({ status: 409, code: 'conflict' });
+	});
+
 	it('reads one member’s usage and refuses a mismatched or malformed answer', async () => {
 		const usage = { user_id: 'u1', used: 2, limit: null, period_start: 1_700_000_000, period_end: 1_702_592_000 };
 		const { api, calls } = client(200, usage);

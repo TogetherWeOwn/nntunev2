@@ -49,6 +49,8 @@ export async function mockInvitedLibraryPlayback(page: Page, origin: string, fix
 			return route.fulfill({ status: 409 });
 		}
 		if (fixture.grantUnavailable?.(trackId)) return route.fulfill({ status: 503 });
+		// No other device plays here. The question starts nothing.
+		if (input.check) return route.fulfill({ json: { turnstile: null, playing: false } });
 		playback = { trackId, sessionId: input.session_id };
 		return route.fulfill({ json: { trackId, playbackSessionId: playback.sessionId, sessionBinding: binding, playId, durationMs: fixture.durationMsFor?.(trackId) ?? 14_000 } });
 	});

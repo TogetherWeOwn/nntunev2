@@ -2,7 +2,7 @@ import { captureAuthFence, heldAccountSession, type AccountSession } from '../au
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { insertTracks, insertTracksNext, type QueueState, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -48,24 +48,37 @@ export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonl
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
 	const playable = tracks.filter((track) => track.available);
-	if (!chosen?.available || !playable.some((track) => playId(track) === playId(chosen))) return;
+	if (!chosen?.available) return;
+	// The row itself says which copy of a repeated song was picked.
+	const same = playable.indexOf(chosen), start = same >= 0 ? same : playable.findIndex((track) => playId(track) === playId(chosen));
+	if (start < 0) return;
 	const isLatest = claimPlay();
 	if (!await bindBrowserSession(player, asker)) return;
 	if (!isLatest()) return;
-	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen), asker);
+	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker);
 }
 
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId, asker?: AccountSession): Promise<void> {
+/** Plays `playable` from position `start`; a song listed twice keeps both places. */
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, asker?: AccountSession): Promise<void> {
 	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
 	claimPlay();
+	const startId = playable[start]?.id;
+	if (!startId) return;
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
-	const current = queue.snapshot;
 	const chosen = new Set(playable.map((track) => track.id));
-	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
-	const base = insertTracks(current, playable, boundary?.id ?? null);
-	const evidence = queue.sourceForQueuedPlay(startId);
-	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
+	const from = queue.snapshot, before = new Set(from.tracks.map((track) => track.id));
+	const into = (now: QueueState): QueueState | undefined => {
+		// What the member has taken out of the queue since the press stays out.
+		const left = new Set(now.tracks.map((track) => track.id)), stays = ({ id }: Track) => left.has(id) || !before.has(id);
+		if (!stays(playable[start]!)) return;
+		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
+		const { tracks } = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
+		return { tracks, currentIndex: tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
+	};
+	const base = into(from), evidence = queue.sourceForQueuedPlay(startId);
+	// A list that is in the queue already keeps the order that it has there by the time it starts.
+	if (base && evidence) await media.playSelected(base, base.currentIndex, evidence, undefined, base.tracks === from.tracks ? undefined : into);
 }
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
