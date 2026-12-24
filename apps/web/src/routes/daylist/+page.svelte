@@ -52,10 +52,13 @@
 		if (!quiet) view = { kind: 'loading' };
 		let session: AccountSession | undefined;
 		try {
-			// A sign-in or sign-out in any tab holds this lock, so this waits for the account it leaves.
-			await navigator.locks.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
-			session = await captureAuthFence();
-			if (signal.aborted) return;
+			// A slow browser can miss the account at first.
+			for (let tries = 0; !session && tries < 3; tries++) {
+				// A sign-in or sign-out in any tab holds this lock, so this waits for the account it leaves.
+				await navigator.locks.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
+				session = await captureAuthFence();
+				if (signal.aborted) return;
+			}
 			if (!session) throw new Error('No account session');
 			void hidden.load();
 			void memberPlaylists.load();
