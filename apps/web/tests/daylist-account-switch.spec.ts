@@ -122,9 +122,11 @@ const menu = async (page: Page, item: string) => {
 };
 const queued = async (page: Page) => {
 	const toggle = page.locator('#nt-player-queue');
-	if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+	// A poll that gives up leaves its last look waiting. Without a limit that look presses the button too, later, and closes the panel again.
+	const soon = { timeout: 1_000 };
+	if (await toggle.getAttribute('aria-pressed', soon) !== 'true') await toggle.click(soon);
 	// The panel names the current song more than once.
-	return [...new Set((await page.locator('.queue-panel').innerText()).match(/[AB] (Song|Radio|Album|Playlist) \d/g) ?? [])];
+	return [...new Set((await page.locator('.queue-panel').innerText(soon)).match(/[AB] (Song|Radio|Album|Playlist) \d/g) ?? [])];
 };
 const own = songs('B').map(({ title }) => title);
 
