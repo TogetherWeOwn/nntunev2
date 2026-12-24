@@ -651,6 +651,22 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
+    fn has_private_source(
+        &self,
+        _track_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Whether the stream Worker's native route holds the track. Delivers and meters nothing.
+    fn native_stream_holds(
+        &self,
+        _track_id: &str,
+        _grant: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     fn member_settings(
         &self,
         _user_id: &str,
@@ -8611,6 +8627,52 @@ where
     heap_future(|| acquire_new_play(ctx, user_id, body, secret, caps, None)).await
 }
 
+const NATIVE_PROBE_GRANT_SECS: u64 = 30;
+
+/// Refuses a track held only in private S3 storage, which the native stream route cannot read.
+/// Only that route knows whether R2 also holds the track, so it is asked before any lease moves.
+async fn require_native_source<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    track_id: &str,
+    play_id: &str,
+    secret: &[u8],
+) -> Result<(), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    if !ctx.store.browser_playback_enabled()
+        || !ctx
+            .store
+            .has_private_source(track_id)
+            .await
+            .map_err(|_| internal())?
+    {
+        return Ok(());
+    }
+    let probe = mint_play(
+        secret,
+        user_id,
+        track_id,
+        play_id,
+        1,
+        ctx.now,
+        ctx.now.saturating_add(NATIVE_PROBE_GRANT_SECS),
+    )?;
+    match ctx
+        .store
+        .native_stream_holds(track_id, &probe.grant.token)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(not_found()),
+        Err(_) => Err(unavailable()),
+    }
+}
+
 async fn acquire_new_play<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
@@ -8632,6 +8694,7 @@ where
     if private_deadline.is_some() {
         play_id.insert_str(0, PRIVATE_PLAY_PREFIX);
     }
+    heap_future(|| require_native_source(ctx, user_id, &body.track_id, &play_id, secret)).await?;
     let meta = ctx
         .store
         .track_meta(user_id, &body.track_id, true)
@@ -11032,6 +11095,9 @@ pub(crate) mod tests {
         browser_receipt_loads: std::cell::Cell<usize>,
         protected_opens: RefCell<Vec<String>>,
         protected_open_reply: RefCell<Option<String>>,
+        private_sources: RefCell<HashSet<String>>,
+        native_stream_replies: RefCell<HashMap<String, bool>>,
+        native_stream_asks: RefCell<Vec<String>>,
         service_opens: RefCell<
             Vec<
                 crate::private_playback::browser::ServiceOpen<
@@ -11683,6 +11749,21 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(serde_json::to_string(open).unwrap());
             self.protected_open_reply.borrow().clone().ok_or(StoreError)
+        }
+
+        async fn has_private_source(&self, track_id: &str) -> Result<bool, StoreError> {
+            Ok(self.private_sources.borrow().contains(track_id))
+        }
+
+        async fn native_stream_holds(
+            &self,
+            track_id: &str,
+            grant: &str,
+        ) -> Result<bool, StoreError> {
+            assert!(grant.starts_with("v2."));
+            self.native_stream_asks.borrow_mut().push(track_id.into());
+            let replies = self.native_stream_replies.borrow();
+            replies.get(track_id).copied().ok_or(StoreError)
         }
 
         async fn browser_playback_receipt(
@@ -23966,6 +24047,69 @@ pub(crate) mod tests {
             assert_eq!(call(NOW + 94, "/v1/plays", outside).0, 404);
             assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], holder);
         }
+    }
+
+    /// `track-9` is only in private S3 storage, `track-10` is there and in R2, and `track-11`
+    /// is only in R2.
+    fn private_source_harness() -> (Harness, String, String) {
+        let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
+        h.store.browser_playback_armed.set(true);
+        *h.store.private_sources.borrow_mut() = ["track-9", "track-10"].map(String::from).into();
+        *h.store.native_stream_replies.borrow_mut() =
+            [("track-9".into(), false), ("track-10".into(), true)].into();
+        (h, cookie, secret)
+    }
+
+    #[test]
+    fn a_native_start_the_stream_route_cannot_serve_takes_no_lease() {
+        let (h, cookie, secret) = private_source_harness();
+        let start = |track: &str, takeover: bool| {
+            serde_json::json!({
+                "track_id": track, "session_id": "player-1", "takeover": takeover,
+            })
+        };
+        let bearer = |body| bearer_play_at(&h, NOW, &secret, "/v1/plays", body, None, None);
+        let session = |body: serde_json::Value| {
+            let origin = Some(ORIGIN);
+            let (body, cookie) = (Some(body.to_string()), Some(cookie.clone()));
+            let resp = h.call_full("POST", "/v1/plays", body, cookie, origin);
+            (resp.status, resp.body)
+        };
+
+        assert_eq!(bearer(start("track-9", false)).0, 404);
+        assert_eq!(session(start("track-9", false)).0, 404);
+        assert!(h.store.playback_leases.borrow().is_empty());
+
+        assert_eq!(bearer(start("track-11", false)).0, 200);
+        let playing = h.store.playback_leases.borrow().clone();
+        assert_eq!(bearer(start("track-9", true)).0, 404);
+        assert_eq!(session(start("track-9", true)).0, 404);
+        assert_eq!(*h.store.playback_leases.borrow(), playing);
+    }
+
+    #[test]
+    fn a_native_start_keeps_every_track_the_stream_route_holds() {
+        let (h, _, secret) = private_source_harness();
+        let call = |body| bearer_play_at(&h, NOW, &secret, "/v1/plays", body, None, None);
+        let start = |track: &str| serde_json::json!({"track_id": track, "session_id": "player-1"});
+
+        assert_eq!(call(start("track-11")).0, 200);
+        assert!(h.store.native_stream_asks.borrow().is_empty());
+
+        let (status, issued) = call(start("track-10"));
+        assert_eq!(status, 200, "{issued}");
+        assert_eq!(*h.store.native_stream_asks.borrow(), ["track-10"]);
+
+        h.store.native_stream_replies.borrow_mut().clear();
+        let mut renewal = start("track-10");
+        renewal["play_id"] = issued["play_id"].clone();
+        assert_eq!(call(renewal).0, 200, "a renewal never asks");
+        let playing = h.store.playback_leases.borrow().clone();
+        assert_eq!(call(start("track-10")).0, 503);
+        assert_eq!(*h.store.playback_leases.borrow(), playing);
+
+        h.store.browser_playback_armed.set(false);
+        assert_eq!(call(start("track-9")).0, 200, "private playback is off");
     }
 
     #[test]
