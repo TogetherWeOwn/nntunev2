@@ -531,6 +531,76 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert_eq!(admitted(8, 2, NOW + 1).await, ["b1"]);
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
+
+    let room = |max_jobs_per_hour, now| {
+        let budget = super::fair_share::SourceBudget {
+            max_concurrent: 8,
+            max_jobs_per_hour,
+        };
+        super::postgres::follow_up_room(&pg, budget, now)
+    };
+    assert_eq!(room(6, NOW + 1).await, Ok(3));
+    for n in 10..13 {
+        assert!(store.queue_follow_up(&mbid(n), NOW).await.unwrap());
+    }
+    assert_eq!(room(6, NOW + 1).await, Ok(0));
+    assert_eq!(room(6, NOW + 3600).await, Ok(3));
+    assert_eq!(admitted(8, 6, NOW + 1).await, ["b1", "a1"]);
+    assert!(admitted(8, 4, NOW + 1).await.is_empty());
+    assert_eq!(admitted(1, 600, NOW + 1).await, ["b1"]);
+}
+
+#[tokio::test]
+async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of_times() {
+    let store = PgFulfilmentStore::new(connect().await);
+    let mbid = "c0c00000-0000-4000-8000-000000000001";
+    let id = super::follow_up(mbid, NOW).request_id;
+    let fail = |reason: &'static str, now| {
+        let (store, id) = (&store, &id);
+        async move {
+            let mut job = store.get(id).await.unwrap().unwrap();
+            job.state = State::Failed {
+                reason: reason.into(),
+            };
+            job.updated_at = now;
+            assert!(store.save(&job, job.version).await.unwrap());
+        }
+    };
+    assert!(store.queue_follow_up(mbid, NOW).await.unwrap());
+    assert!(!store.queue_follow_up(mbid, NOW + 9_999_999).await.unwrap());
+
+    let (mut now, mut retries) = (NOW, 0);
+    for reason in ["source_unavailable", "source_throttled"].iter().cycle() {
+        fail(reason, now).await;
+        let wait = 3600 << retries;
+        assert!(!store.queue_follow_up(mbid, now + wait - 1).await.unwrap());
+        now += wait;
+        if !store.queue_follow_up(mbid, now).await.unwrap() {
+            break;
+        }
+        retries += 1;
+        let job = store.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.state, State::Queued);
+        assert_eq!((job.created_at, job.due_at), (now, now));
+    }
+    assert_eq!(retries, 7);
+
+    let refused = "c0c00000-0000-4000-8000-000000000002";
+    let id = super::follow_up(refused, NOW).request_id;
+    assert!(store.queue_follow_up(refused, NOW).await.unwrap());
+    let mut job = store.get(&id).await.unwrap().unwrap();
+    job.state = State::Failed {
+        reason: "source_rejected".into(),
+    };
+    assert!(store.save(&job, 0).await.unwrap());
+    assert!(!store.queue_follow_up(refused, NOW + 9_999_999).await.unwrap());
+
+    job.state = State::Failed {
+        reason: "source_unavailable".into(),
+    };
+    assert!(store.save(&job, 1).await.unwrap());
+    assert!(admit(&store, "fu-member", refused, Origin::Human).await);
+    assert!(!store.queue_follow_up(refused, NOW + 9_999_999).await.unwrap());
 }
 
 #[tokio::test]

@@ -31,6 +31,14 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         }
     }
 
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(super) async fn queue_follow_up(&self, recording: &str, now: i64) -> Res<bool> {
+        self.insert(&super::follow_up(recording, now)).await
+    }
+
     async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         let client = self.client.lock().await;
         Ok(jobs(&*client, sql, &[(&key, Type::TEXT)]).await?.pop())
@@ -179,6 +187,23 @@ pub(crate) async fn member_admissions(
         ));
     }
     Ok(admitted)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+pub(super) async fn follow_up_room(
+    pg: &impl PgQuery,
+    budget: super::fair_share::SourceBudget,
+    now: i64,
+) -> Res<u32> {
+    let hour = now.saturating_sub(3600);
+    let sql = "SELECT count(*) FROM fulfilment_jobs WHERE created_at > $1";
+    let recent: i64 = one(pg, sql, &[(&hour, Type::INT8)]).await?;
+    Ok(budget
+        .max_jobs_per_hour
+        .saturating_sub(db(u32::try_from(recent))?))
 }
 
 async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {

@@ -46,6 +46,8 @@ mod queue;
 mod queue_tests;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 pub(crate) mod ready_check;
+#[cfg(test)]
+mod ready_check_tests;
 mod regrant;
 mod review;
 #[cfg(test)]
