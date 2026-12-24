@@ -97,7 +97,7 @@ function valuesOf(scope: Node, name: string): Value[] {
 	const walk = (node: Node, above: Node[], test?: Node): void => {
 		const path = [...above, node];
 		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true, path });
-		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: !/^(\|\|?|&&?|\?\?)?=$/.test(node.operator), path });
+		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: !/^\|{0,2}=$/.test(node.operator), path });
 		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true, path });
 		for (const child of children(node)) walk(child, path, node.test && child !== node.test ? node.test : test);
 	};
@@ -107,18 +107,18 @@ function valuesOf(scope: Node, name: string): Value[] {
 
 const count = (node: Node, is: (node: Node) => boolean): number => children(node).reduce((sum, child) => sum + count(child, is), Number(is(node)));
 
-/** Whether the function at `path[at]` may run more than once, or later: all but `(() => { … })()` and `const fix = () => { … }; fix();`, where nothing else names `fix`. */
+/** False only for `(() => { … })()` and `const fix = () => { … }; fix();`, when the function has no other use, not even by its own name inside it. */
 function runsAgain(path: Node[], at: number): boolean {
 	const fn = path[at]!, parent = path[at - 1]!;
 	const uses = (name: string, within: Node) => count(within, (node) => node.type === 'Identifier' && node.name === name);
-	if (fn.async || fn.generator) return true;
-	if (parent.callee === fn) return !!fn.id && uses(fn.id.name, fn) > 1;
+	if (fn.async || fn.generator || (fn.id && uses(fn.id.name, fn) > 1)) return true;
+	if (parent.callee === fn) return false;
 	const declared = parent.type === 'VariableDeclarator', name = (declared ? parent : fn).id?.name, block = path[at - (declared ? 3 : 1)];
 	const isCall = ({ type, expression }: Node) => type === 'ExpressionStatement' && expression.type === 'CallExpression' && expression.callee.name === name;
 	return !name || fn.params.length > 0 || !/^(BlockStatement|Program)$/.test(block?.type ?? '') || !block!.body.some(isCall) || uses(name, path[0]!) !== 2;
 }
 
-/** Whether the loop at `path[at]` may run the end of `path` more than once: all but `do { … } while (false)` and a loop that always ends after it. */
+/** False only for the start of a loop, `do { … } while (false)`, and a loop with no `continue` that a block around the end of `path` always leaves. */
 function loopsAgain(path: Node[], at: number): boolean {
 	const loop = path[at]!, child = path[at + 1];
 	if (child === loop.init || child === loop.right || (loop.type === 'DoWhileStatement' && loop.test.value === false)) return false;
@@ -127,7 +127,7 @@ function loopsAgain(path: Node[], at: number): boolean {
 	return true;
 }
 
-/** Whether the end of `path` runs at most once each time `start` runs. */
+/** Whether every loop or function that may repeat the end of `path`, by the two checks above, also runs `start` each time. */
 function oncePerStart(path: Node[], start: Node[]): boolean {
 	const at = path.findLastIndex((node, i) => i > 0 && (isFunction(node) ? runsAgain(path, i) : LOOP.test(node.type) && loopsAgain(path, i)));
 	return at < 0 || path[at + 1] === start[at + 1];
