@@ -10,6 +10,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { signIn, TEST_TONES_PATH } from './preview-accounts.mjs';
 
 export const KEY_HEADER = 'x-nntune-test-site-key';
 export const SESSION_COOKIE = '__Host-nntune-session';
@@ -18,8 +19,6 @@ export const DEFAULT_PATHS = [
   '/artist/e0bd49e1-760f-58d3-920b-73e458d6fc58',
   '/artist/e565a316-6b55-5ae2-be3e-c92638159115',
 ];
-// The one album that plays, for the preview's listener only.
-export const TEST_TONES_PATH = '/album/0bbeff2d-9260-5630-a62f-a0621ca47991';
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NAME = /^[a-z0-9][a-z0-9-]{0,59}$/;
 
@@ -79,20 +78,6 @@ export async function mint(origin, key, fetchImpl = fetch) {
   const { session } = await response.json();
   if (typeof session !== 'string' || !session) throw new Error('mint returned no session');
   return session;
-}
-
-// The synthetic accounts of site_playback.py. The preview mails nothing: it hands out the code of an example.test address.
-export async function signIn(page, origin, account) {
-  await page.goto(`${origin}/login`);
-  const status = await page.evaluate(async (email) => {
-    const post = (path, body) => fetch(path, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    });
-    await post('/v1/auth/magic/start', { email });
-    const { magic_token: token } = await (await post('/api/test-codes', { email })).json();
-    return (await post('/v1/auth/magic/finish', { token })).status;
-  }, `preview-${account}@example.test`);
-  if (status !== 200) throw new Error(`sign-in as the preview ${account} failed (HTTP ${status})`);
 }
 
 // What may be uploaded: PNG screenshots and results.txt, nothing else, and no secret anywhere in them.

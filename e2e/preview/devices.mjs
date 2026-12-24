@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { signIn, TEST_TONES_PATH } from '../scripts/preview-signed-in-shots.mjs';
+import { signIn, TEST_TONES_PATH } from '../scripts/preview-accounts.mjs';
 
 // The songs are 14-second tones, so what must overlap has that long.
 const song = (page, name) => page.getByRole('main').getByRole('button', { name: `Play ${name}` });
