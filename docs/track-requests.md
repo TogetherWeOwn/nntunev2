@@ -206,6 +206,11 @@ sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
 
+While paid members are off, each five-minute tick admits up to 16 of the
+owner's own open requests, oldest first. A request whose target already has an
+unfinished job the owner cannot join, such as one parked in `needs_review`,
+waits for that job without taking a place in the 16.
+
 When fulfilment publishes a track, it also admits it to each service account
 supporting an open request for that recording, under the private-listening
 cohort's invite that account redeemed, so the bot can play it. This is best

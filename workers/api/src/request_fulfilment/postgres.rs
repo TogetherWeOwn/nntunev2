@@ -247,6 +247,36 @@ pub(crate) async fn retry_owner_request(
     all(test, feature = "postgres-tests"),
     all(target_arch = "wasm32", feature = "encrypted-upload-caller")
 ))]
+const OWNER_BATCH: i64 = 16;
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+pub(crate) async fn owner_admissions(pg: &impl PgQuery, owner: &str) -> Res<Vec<(String, Target)>> {
+    // Leave out what `insert` would refuse, or 16 blocked requests fill every batch.
+    let sql = format!(
+        "SELECT r.id, r.target_kind, r.target_mbid FROM track_requests r \
+         JOIN track_request_supporters s ON s.request_id = r.id AND s.user_id = $2 \
+         JOIN users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL \
+         WHERE r.status = 'open' AND NOT EXISTS \
+             (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id) \
+           AND NOT EXISTS (SELECT FROM track_request_supporters other \
+                           WHERE other.request_id = r.id AND other.user_id <> $2) \
+           AND COALESCE((SELECT state IN ('playable', 'failed') OR ({OWNER_REQUEST}) \
+             FROM fulfilment_jobs WHERE target_kind = r.target_kind \
+               AND lower(target_mbid) = r.target_mbid \
+             ORDER BY state IN ('playable', 'failed'), created_at LIMIT 1), true) \
+         ORDER BY r.created_at, r.id LIMIT $1"
+    );
+    let params: [Param<'_>; 2] = [(&OWNER_BATCH, Type::INT8), (&owner, Type::TEXT)];
+    admissions(&db(pg.query_typed(&sql, &params).await)?)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
 pub(crate) async fn member_admissions(
     pg: &impl PgQuery,
     budget: super::fair_share::SourceBudget,
@@ -275,6 +305,14 @@ pub(crate) async fn member_admissions(
          ORDER BY c.requesters DESC, r.created_at, r.id LIMIT $1";
     let limit = i64::from(room);
     let rows = db(pg.query_typed(waiting_sql, &[(&limit, Type::INT8)]).await)?;
+    admissions(&rows)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+fn admissions(rows: &[tokio_postgres::Row]) -> Res<Vec<(String, Target)>> {
     let mut admitted = Vec::with_capacity(rows.len());
     for row in rows {
         let kind: String = db(row.try_get(1))?;

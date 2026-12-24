@@ -472,6 +472,77 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     assert_eq!(joined.priority, super::LIVE_PRIORITY);
     assert!(joined.state.source_job_id().is_some());
     assert!(!scoped.due(NOW + 3600, 16).await.unwrap().is_empty());
+    owner_requests_pass_older_ones_a_parked_job_blocks(&observer, database).await;
+}
+
+async fn owner_requests_pass_older_ones_a_parked_job_blocks(pg: &Client, database: &str) {
+    let owner = "rf-queue-owner";
+    let mbid = |n: i64| format!("a1a00000-0000-4000-8000-{n:012}");
+    let ask = |n: i64| {
+        let sql = format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+               VALUES ('rf-queue-{n:02}', 'recording', '{}', 'Song', {n}); \
+             INSERT INTO track_request_supporters VALUES ('rf-queue-{n:02}', '{owner}', {n});",
+            mbid(n)
+        );
+        async move { pg.batch_execute(&sql).await.unwrap() }
+    };
+    let ids = |range: std::ops::RangeInclusive<i64>| -> Vec<String> {
+        range.map(|n| format!("rf-queue-{n:02}")).collect()
+    };
+    pg.batch_execute(&format!(
+        "INSERT INTO users (id, email, created_at, role) \
+         VALUES ('{owner}', '{owner}@example.test', 1, 'admin')"
+    ))
+    .await
+    .unwrap();
+    let all = PgFulfilmentStore::new(connect_to(database).await);
+    let scoped = PgFulfilmentStore::for_owner(connect_to(database).await, owner.to_owned());
+    let tick = || async {
+        let batch = super::postgres::owner_admissions(pg, owner).await.unwrap();
+        assert!(batch.len() <= 16);
+        let mut admitted = Vec::new();
+        for (id, target) in batch {
+            if admit(&scoped, &id, &target.mbid, Origin::Human).await {
+                admitted.push(id);
+            }
+        }
+        admitted
+    };
+
+    let mut parked = Vec::new();
+    for n in 1..=16 {
+        let origin = [Origin::AutoPopular, Origin::Human][usize::from(n == 16)];
+        let mut job = job(&format!("rf-parked-{n}"), "recording", &mbid(n), origin);
+        job.state = State::NeedsReview {
+            reasons: vec!["ambiguous".into()],
+            candidates: Vec::new(),
+        };
+        assert!(all.insert(&job).await.unwrap());
+        parked.push(job);
+        ask(n).await;
+    }
+    assert!(tick().await.is_empty());
+
+    ask(0).await;
+    assert_eq!(tick().await, ids(0..=0), "the oldest request can proceed");
+    ask(17).await;
+    assert_eq!(tick().await, ids(17..=17), "16 older requests are blocked");
+    assert!(tick().await.is_empty());
+
+    for mut job in parked {
+        job.state = State::Failed {
+            reason: "rejected_in_review".into(),
+        };
+        assert!(all.save(&job, 0).await.unwrap());
+    }
+    ask(18).await;
+    assert_eq!(tick().await, ids(1..=16), "a finished job frees its target");
+    assert_eq!(tick().await, ids(18..=18));
+    let live = "SELECT count(*), count(DISTINCT target_mbid) FROM fulfilment_jobs \
+                WHERE target_mbid LIKE 'a1a%' AND state = 'queued'";
+    let row = pg.query_one(live, &[]).await.unwrap();
+    assert_eq!((row.get(0), row.get(1)), (19_i64, 19_i64));
 }
 
 #[tokio::test]
