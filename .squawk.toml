@@ -1,0 +1,45 @@
+pg_version = "18.0"
+assume_in_transaction = true
+
+# Keep 14 lock, rewrite, transaction, and live-compatibility squawk rules.
+# Style, timeouts (pinned by apply_migration.py), and blanket drop/rename rules
+# are excluded; large-table indexes and live-read compatibility run separately.
+excluded_rules = [
+  "adding-field-with-default",
+  "ban-alter-domain-with-add-constraint",
+  "ban-alter-identity",
+  "ban-char-field",
+  "ban-create-domain-with-constraint",
+  "ban-drop-column",
+  "ban-drop-constraint",
+  "ban-drop-default",
+  "ban-drop-domain",
+  "ban-drop-extension",
+  "ban-drop-function",
+  "ban-drop-generated-expression",
+  "ban-drop-not-null",
+  "ban-drop-schema",
+  "ban-drop-sequence",
+  "ban-drop-table",
+  "ban-drop-type",
+  "ban-drop-view",
+  "ban-duplicate-column-assignments",
+  "ban-set-schema",
+  "disallowed-unique-constraint",
+  "identifier-too-long",
+  "prefer-bigint-over-int",
+  "prefer-bigint-over-smallint",
+  "prefer-identity",
+  "prefer-repack",
+  "prefer-robust-stmts",
+  "prefer-text-field",
+  "prefer-timestamptz",
+  "renaming-column",
+  "renaming-object",
+  "renaming-table",
+  "require-concurrent-index-creation",
+  "require-concurrent-partition-detach",
+  "require-enum-value-ordering",
+  "require-lock-timeout",
+  "require-statement-timeout",
+]

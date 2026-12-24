@@ -32,7 +32,16 @@ class ViolationTests(unittest.TestCase):
             "ALTER TABLE users RENAME TO members;": "ALTER TABLE ... RENAME",
             "ALTER TABLE users RENAME COLUMN a TO b;": "ALTER TABLE ... RENAME",
             "ALTER TABLE users ALTER COLUMN a SET NOT NULL;": "SET NOT NULL",
+            "ALTER TABLE users ALTER COLUMN a TYPE INT;": "ALTER COLUMN TYPE",
             "ALTER TABLE users ADD COLUMN a text NOT NULL;": "ADD COLUMN NOT NULL without DEFAULT",
+            "DROP VIEW IF EXISTS public.mb_search_track;": "DROP VIEW",
+            "DROP MATERIALIZED VIEW public.mb_search_track;": "DROP VIEW",
+            "ALTER MATERIALIZED VIEW public.mb_search_track RENAME TO old_track;": "ALTER VIEW ... RENAME",
+            "DROP FUNCTION IF EXISTS public.mb_refresh_search();": "DROP FUNCTION",
+            "ALTER FUNCTION public.mb_refresh_search() RENAME TO old_refresh;": "ALTER FUNCTION ... RENAME",
+            "ALTER FUNCTION public.mb_refresh_search RENAME TO old_refresh;": "ALTER FUNCTION ... RENAME",
+            "DROP TYPE IF EXISTS public.plan_tier;": "DROP TYPE",
+            "ALTER TYPE public.plan_tier RENAME VALUE 'plus' TO 'pro';": "ALTER TYPE ... RENAME",
         }
         for sql, reason in cases.items():
             with self.subTest(sql=sql):
@@ -46,6 +55,10 @@ class ViolationTests(unittest.TestCase):
     def test_drop_table_names_every_table_in_the_list(self):
         self.assertEqual(safe.violations("DROP TABLE IF EXISTS public.old_things, \"public\".tracks CASCADE;"),
                          [("DROP TABLE", "old_things"), ("DROP TABLE", "tracks")])
+        self.assertEqual(
+            safe.violations('DROP FUNCTION IF EXISTS public.fn_one(int, text), "public".fn_two(bigint) CASCADE;'),
+            [("DROP FUNCTION", "fn_one"), ("DROP FUNCTION", "fn_two")],
+        )
 
     def test_ddl_inside_a_do_block_is_still_refused(self):
         rename = """DO $$

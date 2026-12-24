@@ -273,5 +273,255 @@ class TestMigrationGateContract(MigrationsGateTestCase):
         self.assertIn("file must be a migration filename", result.stderr, output)
         self.assertNotIn("Traceback", output)
 
+
+class TestMigrationSqlLint(MigrationsGateTestCase):
+    PLANTED_SQUAWK_CASES = {
+        "adding-required-field": "ALTER TABLE public.users ADD COLUMN required_tag TEXT NOT NULL;\n",
+        "adding-not-nullable-field": "ALTER TABLE public.users ALTER COLUMN email SET NOT NULL;\n",
+        "adding-foreign-key-constraint": (
+            "ALTER TABLE public.sessions ADD CONSTRAINT fk_sessions_user "
+            "FOREIGN KEY (user_id) REFERENCES public.users (id);\n"
+        ),
+        "adding-serial-primary-key-field": "ALTER TABLE public.users ADD COLUMN seq SERIAL PRIMARY KEY;\n",
+        "ban-concurrent-index-creation-in-transaction": (
+            "BEGIN;\nCREATE INDEX CONCURRENTLY idx_u ON public.users (email);\nCOMMIT;\n"
+        ),
+        "ban-drop-database": "DROP DATABASE nntunev2;\n",
+        "ban-truncate-cascade": "TRUNCATE TABLE public.users CASCADE;\n",
+        "ban-uncommitted-transaction": "BEGIN;\nCREATE TABLE public.tmp_box (id BIGINT PRIMARY KEY);\n",
+        "changing-column-type": "ALTER TABLE public.users ALTER COLUMN email TYPE VARCHAR(255);\n",
+        "constraint-missing-not-valid": (
+            "ALTER TABLE public.users ADD CONSTRAINT chk_email CHECK (email <> '');\n"
+        ),
+        "require-concurrent-index-deletion": "DROP INDEX public.idx_users_old;\n",
+        "require-concurrent-reindex": "REINDEX TABLE public.users;\n",
+        "transaction-nesting": "BEGIN;\nCREATE TABLE public.nested_box (id BIGINT PRIMARY KEY);\nCOMMIT;\n",
+        "unused-ignore": (
+            "-- squawk-ignore nonexistent-rule-name\n"
+            "CREATE TABLE public.clean_box (id BIGINT PRIMARY KEY);\n"
+        ),
+    }
+
+    def _import_linter(self):
+        import sys
+        scripts_dir = str(REPO_ROOT / ".github/scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import migration_sql_lint as sql_lint
+        import migration_rollback_safe as rollback_safe
+        return sql_lint, rollback_safe
+
+    def test_every_kept_squawk_rule_refuses_its_planted_case_under_five_seconds(self):
+        import time
+        sql_lint, _ = self._import_linter()
+        for rule, sql in self.PLANTED_SQUAWK_CASES.items():
+            with self.subTest(rule=rule):
+                self.write_migration("0999_planted.sql", sql)
+                start = time.monotonic()
+                problems = sql_lint.run_squawk(["migrations/0999_planted.sql"], self.root)
+                elapsed = time.monotonic() - start
+                self.assertLess(elapsed, 5.0, f"{rule} took {elapsed:.2f}s")
+                self.assertTrue(
+                    any(code == rule for code, _, _ in problems),
+                    f"expected {rule} in {problems}",
+                )
+
+    def test_large_table_index_without_concurrently_is_refused(self):
+        sql_lint, _ = self._import_linter()
+        self.write_migration("0001_users.sql", "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n")
+        self.write_migration(
+            "0002_bad_index.sql",
+            "SET search_path = public, pg_catalog;\nCREATE INDEX idx_users_email ON public.users (email);\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_users.sql", "app"),
+            self.manifest_entry("0002_bad_index.sql", "app"),
+        ])
+        problems = sql_lint.check_large_table_indexes(["migrations/0002_bad_index.sql"], self.root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertEqual(problems[0][0], "large-table-index-not-concurrent")
+
+        self.write_migration(
+            "0032_bad_concurrent_in_tx.sql",
+            "SET search_path = public, pg_catalog;\nCREATE INDEX CONCURRENTLY idx_users_email ON public.users (email);\n",
+        )
+        self.write_migration(
+            "0033_bad_drop_concurrent.sql",
+            "SET search_path = public, pg_catalog;\nDROP INDEX CONCURRENTLY public.idx_users_email;\n",
+        )
+        self.write_migration(
+            "0034_good_prebuilt.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "-- concurrent-index-prebuilt: idx_users_email\n"
+            "CREATE INDEX IF NOT EXISTS idx_users_email ON public.users (email);\n",
+        )
+        self.write_migration(
+            "0035_quoted_large.sql",
+            'SET search_path = public, pg_catalog;\nCREATE INDEX idx_u_q ON public."users" (email);\n',
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_users.sql", "app"),
+            self.manifest_entry("0002_bad_index.sql", "app"),
+            self.manifest_entry("0032_bad_concurrent_in_tx.sql", "app"),
+            self.manifest_entry("0033_bad_drop_concurrent.sql", "app"),
+            self.manifest_entry("0034_good_prebuilt.sql", "app"),
+            self.manifest_entry("0035_quoted_large.sql", "app"),
+        ])
+        self.assertTrue(any(c == "ban-concurrent-index-creation-in-transaction" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0032_bad_concurrent_in_tx.sql"], self.root)))
+        self.assertTrue(any(c == "ban-concurrent-index-creation-in-transaction" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0033_bad_drop_concurrent.sql"], self.root)))
+        self.assertEqual(sql_lint.check_large_table_indexes(["migrations/0034_good_prebuilt.sql"], self.root), [])
+        self.assertEqual(sql_lint.run_squawk(["migrations/0034_good_prebuilt.sql"], self.root), [])
+        self.assertTrue(any(c == "large-table-index-not-concurrent" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0035_quoted_large.sql"], self.root)))
+
+        extracted = sql_lint.extract_ddl_objects(
+            "CREATE UNLOGGED TABLE public.private_library_admissions (id BIGINT);\n"
+            "CREATE UNIQUE INDEX idx_pla ON public.private_library_admissions (id);\n"
+            "CREATE INDEX ON public.private_library_admissions (id);\n"
+        )
+        self.assertIn(("table", "private_library_admissions"), extracted)
+        self.assertIn(("index", "idx_pla"), extracted)
+        self.assertNotIn(("index", "on"), extracted)
+
+    def test_last_20_good_migrations_pass_all_rules(self):
+        import time
+        import tomllib
+        sql_lint, rollback_safe = self._import_linter()
+        manifest = tomllib.loads((REPO_ROOT / "migrations/manifest.toml").read_text(encoding="utf-8"))
+        last_20 = [f"migrations/{entry['file']}" for entry in manifest["migration"][-20:]]
+        self.assertEqual(len(last_20), 20)
+        start = time.monotonic()
+        squawk_problems = sql_lint.run_squawk(last_20, REPO_ROOT)
+        index_problems = sql_lint.check_large_table_indexes(last_20, REPO_ROOT)
+        rollback_problems = [
+            (rel, rollback_safe.violations((REPO_ROOT / rel).read_text(encoding="utf-8")))
+            for rel in last_20
+            if rollback_safe.violations((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        ]
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 5.0, f"last 20 took {elapsed:.2f}s")
+        self.assertEqual(squawk_problems, [])
+        self.assertEqual(index_problems, [])
+        self.assertEqual(rollback_problems, [])
+
+    def test_staged_commit_enforces_all_custom_rules_and_only_checks_staged_changes(self):
+        import os
+        import shutil
+        import time
+        shutil.copy2(REPO_ROOT / ".squawk.toml", self.root / ".squawk.toml")
+        scripts_dst = self.root / ".github/scripts"
+        scripts_dst.mkdir(parents=True)
+        for name in ("migration_sql_lint.py", "migration_rollback_safe.py"):
+            shutil.copy2(REPO_ROOT / ".github/scripts" / name, scripts_dst / name)
+        hooks_dir = self.root / ".githooks"
+        hooks_dir.mkdir()
+        hook = hooks_dir / "pre-commit"
+        hook.write_text(
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            "python3 .github/scripts/migration_sql_lint.py --staged\n",
+            encoding="utf-8",
+        )
+        os.chmod(hook, 0o755)
+
+        schema_dir = self.root / "workers/api/src"
+        schema_dir.mkdir(parents=True)
+        (schema_dir / "lib.rs").write_text('const Q: &str = "SELECT email FROM users";\n', encoding="utf-8")
+        (schema_dir / "private_library_schema.sql").write_text(
+            "CREATE TABLE public.private_library_admissions (id BIGINT PRIMARY KEY);\n",
+            encoding="utf-8",
+        )
+        # Historical bad migration in HEAD must not block unrelated or clean commits.
+        self.write_migration(
+            "0001_legacy.sql",
+            "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n"
+            "ALTER TABLE public.users ALTER COLUMN email SET NOT NULL;\n",
+        )
+        self.write_manifest([self.manifest_entry("0001_legacy.sql", "app")])
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "ci@example.invalid")
+        self.git("config", "user.name", "CI")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "base")
+        self.git("config", "core.hooksPath", ".githooks")
+
+        def commit(msg):
+            t0 = time.monotonic()
+            res = subprocess.run(
+                ["git", "commit", "-m", msg],
+                cwd=self.root, text=True, capture_output=True, check=False,
+            )
+            return res, time.monotonic() - t0
+
+        # Unstaged bad migration must not block an unrelated staged commit.
+        self.write_migration("0009_unstaged.sql", "DROP DATABASE nntunev2;\n")
+        (schema_dir / "note.txt").write_text("ok\n", encoding="utf-8")
+        self.git("add", "workers/api/src/note.txt")
+        res_clean, dt_clean = commit("unrelated")
+        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+        self.assertLess(dt_clean, 5.0)
+        (self.migrations / "0009_unstaged.sql").unlink()
+
+        # Changed schema SQL without migration is refused (same class as two-bot-next #3581).
+        (schema_dir / "private_library_schema.sql").write_text(
+            "CREATE TABLE public.private_library_admissions (id BIGINT PRIMARY KEY, note TEXT);\n"
+            "CREATE INDEX ON public.private_library_admissions (note);\n",
+            encoding="utf-8",
+        )
+        self.git("add", "workers/api/src/private_library_schema.sql")
+        res_unapplied, dt_unapplied = commit("unapplied schema")
+        self.assertNotEqual(res_unapplied.returncode, 0)
+        self.assertIn("unapplied-sql-file", res_unapplied.stderr)
+        self.assertIn("private_library_admissions", res_unapplied.stderr)
+        self.assertNotIn("(on)", res_unapplied.stderr)
+        self.assertLess(dt_unapplied, 5.0)
+
+        # Adding a migration that applies the table change lets the commit pass.
+        self.write_migration(
+            "0002_private_note.sql",
+            "SET search_path = public, pg_catalog;\n"
+            "ALTER TABLE public.private_library_admissions ADD COLUMN IF NOT EXISTS note TEXT;\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_private_note.sql", "app"),
+        ])
+        self.git("add", "migrations/0002_private_note.sql", "migrations/manifest.toml")
+        res_applied, dt_applied = commit("applied schema")
+        self.assertEqual(res_applied.returncode, 0, res_applied.stdout + res_applied.stderr)
+        self.assertLess(dt_applied, 5.0)
+
+        # Large-table non-CONCURRENT index is refused at commit.
+        self.write_migration(
+            "0003_lock.sql",
+            "SET search_path = public, pg_catalog;\nCREATE INDEX idx_u_email ON public.users (email);\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_private_note.sql", "app"),
+            self.manifest_entry("0003_lock.sql", "app"),
+        ])
+        self.git("add", "migrations/0003_lock.sql", "migrations/manifest.toml")
+        res_idx, dt_idx = commit("blocking index")
+        self.assertNotEqual(res_idx.returncode, 0)
+        self.assertIn("large-table-index-not-concurrent", res_idx.stderr)
+        self.assertLess(dt_idx, 5.0)
+
+        # Breaking production reads (dropping column live code uses) is refused at commit.
+        self.write_migration(
+            "0003_lock.sql",
+            "SET search_path = public, pg_catalog;\nALTER TABLE public.users DROP COLUMN email;\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0001_legacy.sql", "app"),
+            self.manifest_entry("0002_private_note.sql", "app"),
+            self.manifest_entry("0003_lock.sql", "app"),
+        ])
+        self.git("add", "migrations/0003_lock.sql", "migrations/manifest.toml")
+        res_rb, dt_rb = commit("break prod read")
+        self.assertNotEqual(res_rb.returncode, 0)
+        self.assertIn("production-read-incompatible", res_rb.stderr)
+        self.assertLess(dt_rb, 5.0)
+
+
 if __name__ == "__main__":
     unittest.main()
