@@ -86,23 +86,31 @@ function position(node: Node): { at: number; parts: { sign: number; node: Node }
 	return { at: left.at + sign * right.at, parts: [...left.parts, ...right.parts.map((part) => ({ ...part, sign: sign * part.sign }))] };
 }
 
-type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean };
+/** `repeats`: the innermost loop or function in `scope` that this is in, which can run it again. */
+type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean; repeats?: Node };
+const LOOP = /^(For(In|Of)?|(Do)?While)Statement$/;
 const NONE: Node = { type: 'Literal', start: 0, end: 0, value: 0 }, ONE: Node = { ...NONE, value: 1 };
 
-/** Each value that `scope` gives `name`, with the test it waits for. `cut++` adds one. */
+/** Each value that `scope` gives `name`, with the test it waits for. `cut++` adds one. `cut ||= 1` only sets it. */
 function valuesOf(scope: Node, name: string): Value[] {
 	const values: Value[] = [];
-	const walk = (node: Node, test?: Node): void => {
-		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true });
-		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: node.operator !== '=' });
-		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true });
-		for (const child of children(node)) walk(child, node.test && child !== node.test ? node.test : test);
+	const walk = (node: Node, test?: Node, repeats?: Node): void => {
+		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true, repeats });
+		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: !/^(\|\|?|&&?|\?\?)?=$/.test(node.operator), repeats });
+		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true, repeats });
+		for (const child of children(node)) {
+			// The start of a `for`, the list of a `for...of` and a function that is called where it is written run once.
+			const again = isFunction(child) ? child !== node.callee && child : LOOP.test(node.type) && child !== node.init && child !== node.right && node;
+			walk(child, node.test && child !== node.test ? node.test : test, again || repeats);
+		}
 	};
 	walk(scope);
 	return values;
 }
 
-/** Whether `node` moves a cut by one or nothing, and a read that `near` accepts decides which: `split ? 1 : 0`, `Number(split)`, or a name that gets only such values. */
+/** Whether `node` moves a cut by one or nothing, and a read that `near` accepts decides which: `split ? 1 : 0`, `Number(split)`, or a name that gets only such values.
+ * A name that `++` or `+=` changes must start at 0 and have no other change, and no loop or callback may repeat that change without starting at 0 again.
+ * This does not show that a loop or callback runs at all, so `cut = 1` in one passes. */
 function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boolean {
 	const isStep = (node: Node, seen: string[] = []): boolean => {
 		node = bare(node);
@@ -112,7 +120,7 @@ function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boole
 		if (node.type === 'CallExpression') return path(node.callee) === 'Number' && !!node.arguments[0] && isStep(node.arguments[0], seen);
 		if (node.type !== 'Identifier') return [0, 1, true, false].includes(node.value) || /^([!=]==?|[<>]=?)$/.test(node.operator);
 		if (seen.includes(node.name)) return true;
-		const values = valuesOf(scope, node.name), once = values.length === 2 && values[0]!.node.value === 0;
+		const values = valuesOf(scope, node.name), once = values.length === 2 && values[0]!.node.value === 0 && values[0]!.repeats === values[1]!.repeats;
 		return !!values[0]?.declared && values.every((value) => isStep(value.node, [...seen, node.name]) && (!value.adds || once));
 	};
 	const decides = (node: Node, seen: string[] = []): boolean => {
