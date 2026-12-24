@@ -336,6 +336,8 @@ account's devices. There is no push channel: each player polls.
 - A track or queue entry the member picks takes the same path as Play here.
   Beside other devices what was selected stays until that check has passed.
   Then the pick shows, and it starts when the API delivers the start.
+  It starts in the queue as it is by then. What the member changed meanwhile
+  stays, and a pick that they took out does not start.
   The API stops waiting for a device 45 s after its last sync, unless that
   device played alone. A request
   lasts 30 s, so Play here and a pick renew theirs with `after` before it runs
@@ -399,7 +401,8 @@ account's devices. There is no push channel: each player polls.
   lowered the limit since, that start gets `404` while too many others play.
   They play on, and the player asks for a new turn. A limit lowered after the
   grant does not stop that start any more: the play exists and is metered, so
-  it sounds beside the others until its song ends or it is paused. A
+  it sounds beside the others until its song ends or it is paused. The next
+  song of a queue gets its grant shortly before the last one ends. A
   device beside another page still stops by itself after 43 s without an
   answer, because the API gives its place away after 45 s. An older page is
   refused when the plan is full, and it is not paused before that.
