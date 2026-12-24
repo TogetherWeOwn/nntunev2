@@ -206,6 +206,15 @@ test('Save on a Daylist from before a sign-in in another tab saves nothing', asy
 	expect(api.playlists.size).toBe(0);
 });
 
+test('a song menu opened after a sign-in in another tab brings the Daylist of the new listener', async ({ page, origin }) => {
+	await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+	await open(page, origin);
+	await expect(page.getByText(`${daylist.tracks.length} songs`)).toBeVisible();
+	const next = await changeAccount(page, origin);
+	await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
+	await expect(page.getByText(`${next.length} songs`)).toBeVisible();
+});
+
 for (const [label, inside] of [['Go to song radio'], ['Add to playlist', 'New playlist'], ['Exclude from your taste profile'], ['Share'], ['Hide this song']] as const) {
 	test(`${label} in a song menu left open since before a sign-in in another tab does nothing`, async ({ page, origin }) => {
 		await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
