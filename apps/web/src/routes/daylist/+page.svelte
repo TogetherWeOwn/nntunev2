@@ -61,6 +61,7 @@
 			if (signal.aborted) return;
 			loadedAt = Date.now();
 			memberPlaylists.recheck(loaded.slot);
+			session.signal.addEventListener('abort', () => attempt++, { signal });
 			view = { kind: 'ready', daylist: loaded, session };
 		} catch (cause) {
 			if (signal.aborted) return;
