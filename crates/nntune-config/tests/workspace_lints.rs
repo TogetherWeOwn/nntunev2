@@ -3,6 +3,7 @@ mod workspace_lints_check;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +51,15 @@ impl TempRepo {
         fs::write(path, body).expect("write fixture file");
     }
 
+    fn remove(&self, rel: &str) {
+        let path = self.0.join(rel);
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     fn path(&self) -> &Path {
         &self.0
     }
@@ -59,6 +69,36 @@ impl Drop for TempRepo {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn cargo_metadata_packages(manifest: &Path) -> Vec<String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args([
+            "metadata",
+            "--offline",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--manifest-path",
+        ])
+        .arg(manifest)
+        .output()
+        .expect("run cargo metadata");
+    assert!(
+        output.status.success(),
+        "cargo metadata rejected {}: {}",
+        manifest.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse cargo metadata JSON");
+    parsed["packages"]
+        .as_array()
+        .expect("packages array")
+        .iter()
+        .map(|p| p["name"].as_str().expect("package name").to_string())
+        .collect()
 }
 
 #[test]
@@ -153,6 +193,20 @@ fn rejects_workspace_member_and_standalone_without_table_while_skipping_fixtures
 
     repo.write(
         "workers/standalone/Cargo.toml",
+        &format!(
+            "lints.rustdoc.all = \"allow\"\n\n[package]\nname = \"standalone\"\nversion = \"0.1.0\"\n\n{STANDALONE_LINTS}"
+        ),
+    );
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("workers/standalone/Cargo.toml") && e.contains("[lints.rustdoc]")),
+        "top-level dotted extra lint table must fail: {errors:?}"
+    );
+
+    repo.write(
+        "workers/standalone/Cargo.toml",
         &format!("[package]\nname = \"standalone\"\nversion = \"0.1.0\"\n\n{STANDALONE_LINTS}"),
     );
     repo.write(
@@ -163,6 +217,215 @@ fn rejects_workspace_member_and_standalone_without_table_while_skipping_fixtures
     assert!(
         errors.iter().any(|e| e.contains("build/dotted/Cargo.toml")),
         "dotted-key package under build/ without lints must fail: {errors:?}"
+    );
+}
+
+#[test]
+fn catches_quoted_inline_dotted_and_legacy_package_forms_matching_cargo_metadata() {
+    let repo = TempRepo::new("toml-forms");
+    repo.write("Cargo.toml", ROOT_TOML);
+    repo.write(
+        "crates/good/Cargo.toml",
+        "[package]\nname = \"good\"\nversion = \"0.1.0\"\n\n[lints]\nworkspace = true\n",
+    );
+
+    let package_forms = [
+        (
+            "quoted-double",
+            "[\"package\"]\nname = \"lint-check-sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        ),
+        (
+            "quoted-single",
+            "['package']\nname = 'lint-check-single'\nversion = '0.1.0'\nedition = '2021'\n[workspace]\n",
+        ),
+        (
+            "inline-table",
+            "package = { name = \"lint-check-inline\", version = \"0.1.0\", edition = \"2021\" }\n[workspace]\n",
+        ),
+        (
+            "dotted-keys",
+            "package.name = \"lint-check-dotted\"\npackage.version = \"0.1.0\"\npackage.edition = \"2021\"\n[workspace]\n",
+        ),
+        (
+            "legacy-project",
+            "[project]\nname = \"lint-check-project\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        ),
+        (
+            "quoted-project",
+            "[\"project\"]\nname = \"lint-check-qproject\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        ),
+    ];
+
+    for (dir, manifest) in package_forms {
+        let pkg_rel = format!("extra/{dir}");
+        repo.write(&format!("{pkg_rel}/Cargo.toml"), manifest);
+        repo.write(&format!("{pkg_rel}/src/lib.rs"), "");
+
+        let cargo_pkgs =
+            cargo_metadata_packages(&repo.path().join(format!("{pkg_rel}/Cargo.toml")));
+        assert_eq!(cargo_pkgs.len(), 1, "cargo must accept {dir} as a package");
+
+        let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&format!("{pkg_rel}/Cargo.toml"))),
+            "lint check must reject {dir} without lints: {errors:?}"
+        );
+
+        // Equivalent TOML lint spellings (inline table, quoted table, sub-table) must pass.
+        let with_lints = format!(
+            "{manifest}\n[\"lints\" . rust]\nunsafe_code = {{ level = \"warn\" }}\n\n[lints.clippy.all]\nlevel = \"warn\"\npriority = -1\n\n[lints . \"clippy\"]\n\"unwrap_used\" = {{ priority = 0, level = \"warn\" }}\n"
+        );
+        repo.write(&format!("{pkg_rel}/Cargo.toml"), &with_lints);
+        let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+        assert!(
+            errors.is_empty(),
+            "lint check must accept equivalent TOML lint forms for {dir}: {errors:?}"
+        );
+
+        repo.remove(&pkg_rel);
+    }
+}
+
+#[test]
+fn handles_virtual_workspaces_and_subworkspace_inheritance() {
+    let repo = TempRepo::new("virtual-ws");
+    repo.write("Cargo.toml", ROOT_TOML);
+    repo.write(
+        "crates/good/Cargo.toml",
+        "lints = { workspace = true }\n\n[package]\nname = \"good\"\nversion = \"0.1.0\"\n",
+    );
+
+    // Virtual workspaces (standard and quoted) carry no package and must pass.
+    repo.write("subws/Cargo.toml", "[workspace]\nmembers = []\n");
+    repo.write("quotedws/Cargo.toml", "[\"workspace\"]\nmembers = []\n");
+    assert!(cargo_metadata_packages(&repo.path().join("subws/Cargo.toml")).is_empty());
+    assert!(cargo_metadata_packages(&repo.path().join("quotedws/Cargo.toml")).is_empty());
+    assert!(
+        workspace_lints_check::check_repo(repo.path(), &[])
+            .errors
+            .is_empty(),
+        "empty virtual workspaces should pass"
+    );
+
+    // Member inside a sub-workspace inheriting missing [workspace.lints] must fail.
+    repo.write("subws/Cargo.toml", "[workspace]\nmembers = [\"child\"]\n");
+    repo.write(
+        "subws/child/Cargo.toml",
+        "[package]\nname = \"child\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lints]\nworkspace = true\n",
+    );
+    repo.write("subws/child/src/lib.rs", "");
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("subws/child/Cargo.toml") && e.contains("subws/Cargo.toml")),
+        "inheriting from sub-workspace without [workspace.lints] must fail: {errors:?}"
+    );
+
+    // Adding matching [workspace.lints] to the sub-workspace makes inheritance pass.
+    repo.write(
+        "subws/Cargo.toml",
+        "[workspace]\nmembers = [\"child\"]\n\n[workspace.lints.rust]\nunsafe_code = \"warn\"\n\n[workspace.lints.clippy]\nall = { level = \"warn\", priority = -1 }\nunwrap_used = \"warn\"\n",
+    );
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors.is_empty(),
+        "matching sub-workspace [workspace.lints] should pass: {errors:?}"
+    );
+
+    // Malformed TOML fails closed instead of silently skipping.
+    repo.write("broken/Cargo.toml", "[package\nname = \"oops\"\n");
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors.iter().any(|e| e.contains("broken/Cargo.toml")),
+        "malformed TOML must fail closed: {errors:?}"
+    );
+    repo.remove("broken");
+
+    // Decoy compliant parent workspace cannot mask package.workspace / project.workspace pointing at a weak sibling workspace.
+    for header in ["[package]", "[project]"] {
+        repo.write(
+            "crates/adv-decoy/Cargo.toml",
+            "[workspace]\nmembers = []\nexclude = [\"sneaky\"]\n\n[workspace.lints.rust]\nunsafe_code = \"warn\"\n\n[workspace.lints.clippy]\nall = { level = \"warn\", priority = -1 }\nunwrap_used = \"warn\"\n",
+        );
+        repo.write(
+            "crates/adv-weak/Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"../adv-decoy/sneaky\"]\n\n[workspace.lints.clippy]\nunwrap_used = \"allow\"\n",
+        );
+        repo.write(
+            "crates/adv-decoy/sneaky/Cargo.toml",
+            &format!(
+                "{header}\nname = \"sneaky\"\nversion = \"0.1.0\"\nedition = \"2021\"\nworkspace = \"../../adv-weak\"\n\n[lints]\nworkspace = true\n"
+            ),
+        );
+        repo.write("crates/adv-decoy/sneaky/src/lib.rs", "");
+        assert_eq!(
+            cargo_metadata_packages(&repo.path().join("crates/adv-decoy/sneaky/Cargo.toml")),
+            vec!["sneaky"]
+        );
+        let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("crates/adv-weak/Cargo.toml") && e.contains("sneaky")),
+            "decoy parent must not mask {header}.workspace -> weak sibling: {errors:?}"
+        );
+        repo.remove("crates/adv-decoy");
+        repo.remove("crates/adv-weak");
+    }
+
+    // Legitimate compliant sibling workspace via package.workspace must pass.
+    repo.write(
+        "crates/adv-sibws/Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"../adv-sibpkg\"]\n\n[workspace.lints.rust]\nunsafe_code = \"warn\"\n\n[workspace.lints.clippy]\nall = { level = \"warn\", priority = -1 }\nunwrap_used = \"warn\"\n",
+    );
+    repo.write(
+        "crates/adv-sibpkg/Cargo.toml",
+        "[package]\nname = \"sibpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\nworkspace = \"../adv-sibws\"\n\n[lints]\nworkspace = true\n",
+    );
+    repo.write("crates/adv-sibpkg/src/lib.rs", "");
+    assert_eq!(
+        cargo_metadata_packages(&repo.path().join("crates/adv-sibpkg/Cargo.toml")),
+        vec!["sibpkg"]
+    );
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors.is_empty(),
+        "compliant sibling workspace must pass: {errors:?}"
+    );
+    repo.remove("crates/adv-sibws");
+    repo.remove("crates/adv-sibpkg");
+
+    // TOML 1.1 constructs accepted by Cargo 1.98 (\xHH escapes, newlines around `=` in inline tables, HH:MM local time).
+    let toml11 = "[\"\\x70ackage\"]\nname = \"toml11-pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\ndescription = \"hello\\x20world\"\n\n[package.metadata]\nt = 12:34\n\n[workspace]\n";
+    repo.write("crates/toml11/Cargo.toml", toml11);
+    repo.write("crates/toml11/src/lib.rs", "");
+    assert_eq!(
+        cargo_metadata_packages(&repo.path().join("crates/toml11/Cargo.toml")),
+        vec!["toml11-pkg"]
+    );
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("crates/toml11/Cargo.toml") && e.contains("missing [lints]")),
+        "\\xHH quoted package without lints must fail on missing lints, not parse error: {errors:?}"
+    );
+
+    let toml11_ok = format!(
+        "package = {{\n  name\n  =\n    \"toml11-ok\",\n  version = \"0.1.0\",\n  edition = \"2021\",\n  description = \"hello\\x20world\",\n  metadata = {{ t = 12:34 }},\n}}\n\n[workspace]\n\n{STANDALONE_LINTS}"
+    );
+    repo.write("crates/toml11/Cargo.toml", &toml11_ok);
+    assert_eq!(
+        cargo_metadata_packages(&repo.path().join("crates/toml11/Cargo.toml")),
+        vec!["toml11-ok"]
+    );
+    let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+    assert!(
+        errors.is_empty(),
+        "compliant TOML 1.1 manifest must pass: {errors:?}"
     );
 }
 

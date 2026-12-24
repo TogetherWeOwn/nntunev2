@@ -1,6 +1,11 @@
+#[path = "toml_parser.rs"]
+pub mod toml_parser;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use toml_parser::{parse_toml, TomlValue};
 
 /// Existing packages whose lint-table enablement is blocked on open PRs.
 /// Any newly added package fails the build unless it obeys the table.
@@ -19,208 +24,6 @@ const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".svelte-kit"];
 pub struct ScanResult {
     pub watched_paths: Vec<PathBuf>,
     pub errors: Vec<String>,
-}
-
-fn strip_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '#' => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
-}
-
-fn normalize_value(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for ch in raw.trim().chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            out.push(ch);
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            out.push(ch);
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => {
-                in_double = true;
-                out.push(ch);
-            }
-            '\'' => {
-                in_single = true;
-                out.push(ch);
-            }
-            c if c.is_whitespace() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn parse_sections(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    let mut current = String::new();
-    let mut pending_key: Option<String> = None;
-    let mut pending_val = String::new();
-    let mut bracket_depth: i32 = 0;
-
-    let flush = |sections: &mut BTreeMap<String, BTreeMap<String, String>>,
-                 current: &str,
-                 key: &mut Option<String>,
-                 val: &mut String| {
-        if let Some(k) = key.take() {
-            sections
-                .entry(current.to_string())
-                .or_default()
-                .insert(k, val.trim().to_string());
-            val.clear();
-        }
-    };
-
-    for raw_line in text.lines() {
-        let line = strip_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if pending_key.is_some() {
-            pending_val.push(' ');
-            pending_val.push_str(line);
-            bracket_depth += bracket_delta(line);
-            if bracket_depth <= 0 {
-                bracket_depth = 0;
-                flush(&mut sections, &current, &mut pending_key, &mut pending_val);
-            }
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') && !line.starts_with("[[") {
-            current = line[1..line.len() - 1].trim().to_string();
-            sections.entry(current.clone()).or_default();
-            continue;
-        }
-        if line.starts_with("[[") && line.ends_with("]]") {
-            current = line.to_string();
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim().to_string();
-            let val = v.trim().to_string();
-            let delta = bracket_delta(&val);
-            if delta > 0 {
-                pending_key = Some(key);
-                pending_val = val;
-                bracket_depth = delta;
-            } else {
-                sections
-                    .entry(current.clone())
-                    .or_default()
-                    .insert(key, val);
-            }
-        }
-    }
-    flush(&mut sections, &current, &mut pending_key, &mut pending_val);
-    sections
-}
-
-fn bracket_delta(s: &str) -> i32 {
-    let mut depth = 0;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for ch in s.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '[' | '{' => depth += 1,
-            ']' | '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    depth
-}
-
-fn parse_string_array(raw: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_str = false;
-    let mut cur = String::new();
-    let mut escaped = false;
-    for ch in raw.chars() {
-        if escaped {
-            cur.push(ch);
-            escaped = false;
-            continue;
-        }
-        if in_str {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                out.push(std::mem::take(&mut cur));
-                in_str = false;
-            } else {
-                cur.push(ch);
-            }
-        } else if ch == '"' {
-            in_str = true;
-        }
-    }
-    out
 }
 
 fn is_skipped(rel: &str, name: &str) -> bool {
@@ -269,33 +72,193 @@ fn walk_manifests(
     Ok(())
 }
 
+type CanonicalLints = BTreeMap<String, BTreeMap<String, BTreeMap<String, TomlValue>>>;
+
+fn canonicalize_lints(
+    lints_table: &BTreeMap<String, TomlValue>,
+    origin: &str,
+) -> Result<CanonicalLints, String> {
+    let mut out = BTreeMap::new();
+    for (tool, tool_val) in lints_table {
+        let Some(tool_map) = tool_val.as_table() else {
+            return Err(format!("{origin}: [lints.{tool}] must be a table"));
+        };
+        let mut lint_entries = BTreeMap::new();
+        for (lint_name, spec) in tool_map {
+            let normalized = match spec {
+                TomlValue::String(level) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("level".to_string(), TomlValue::String(level.clone()));
+                    m.insert("priority".to_string(), TomlValue::Integer(0));
+                    m
+                }
+                TomlValue::Table(table) => {
+                    if !table.get("level").is_some_and(|v| v.as_str().is_some()) {
+                        return Err(format!(
+                            "{origin}: [lints.{tool}].{lint_name} missing string `level`"
+                        ));
+                    }
+                    let mut m = table.clone();
+                    m.entry("priority".to_string())
+                        .or_insert(TomlValue::Integer(0));
+                    m
+                }
+                _ => {
+                    return Err(format!(
+                        "{origin}: [lints.{tool}].{lint_name} must be a string or table"
+                    ));
+                }
+            };
+            lint_entries.insert(lint_name.clone(), normalized);
+        }
+        out.insert(tool.clone(), lint_entries);
+    }
+    Ok(out)
+}
+
+fn is_workspace_true_lints(lints_table: &BTreeMap<String, TomlValue>) -> bool {
+    lints_table.len() == 1
+        && lints_table.get("workspace").and_then(TomlValue::as_bool) == Some(true)
+}
+
+fn is_package_manifest(doc: &BTreeMap<String, TomlValue>) -> bool {
+    doc.contains_key("package") || doc.contains_key("project")
+}
+
+fn package_workspace_override<'a>(
+    doc: &'a BTreeMap<String, TomlValue>,
+    pkg_dir: &str,
+) -> Result<Option<&'a str>, String> {
+    for key in ["package", "project"] {
+        let Some(pkg) = doc.get(key).and_then(TomlValue::as_table) else {
+            continue;
+        };
+        if let Some(ws_val) = pkg.get("workspace") {
+            let Some(raw) = ws_val.as_str() else {
+                return Err(format!(
+                    "{pkg_dir}/Cargo.toml [{key}].workspace must be a string path"
+                ));
+            };
+            return Ok(Some(raw));
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_relative_dir(pkg_dir: &str, rel: &str) -> Result<String, String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
+        return Err(format!(
+            "{pkg_dir}/Cargo.toml workspace path `{rel}` must be a non-empty relative path"
+        ));
+    }
+    let mut parts: Vec<&str> = pkg_dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in rel.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(format!(
+                        "{pkg_dir}/Cargo.toml workspace path `{rel}` escapes repository root"
+                    ));
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+fn find_enclosing_subworkspace_lints<'a>(
+    pkg_dir: &str,
+    parsed_docs: &'a BTreeMap<String, BTreeMap<String, TomlValue>>,
+) -> Option<(String, Option<&'a BTreeMap<String, TomlValue>>)> {
+    // Cargo resolves `[lints] workspace = true` against the manifest's own
+    // `[workspace]` first, then the nearest ancestor `Cargo.toml` with `[workspace]`.
+    let mut cur = pkg_dir;
+    loop {
+        if let Some(doc) = parsed_docs.get(cur) {
+            if let Some(ws) = doc.get("workspace").and_then(TomlValue::as_table) {
+                let lints = ws.get("lints").and_then(TomlValue::as_table);
+                return Some((cur.to_string(), lints));
+            }
+        }
+        let Some((parent, _)) = cur.rsplit_once('/') else {
+            break;
+        };
+        cur = parent;
+    }
+    None
+}
+
+fn compare_lint_tables(
+    pkg_dir: &str,
+    actual: &CanonicalLints,
+    expected: &CanonicalLints,
+    source_label: &str,
+) -> Result<(), String> {
+    for tool in actual.keys() {
+        if !expected.contains_key(tool) {
+            return Err(format!(
+                "{source_label} defines unexpected lint table [lints.{tool}] not in root [workspace.lints.*]"
+            ));
+        }
+    }
+    for (tool, expected_table) in expected {
+        let Some(actual_table) = actual.get(tool) else {
+            return Err(format!(
+                "{pkg_dir}/Cargo.toml is a standalone package missing [lints.{tool}] matching root [workspace.lints.{tool}]"
+            ));
+        };
+        for (lint, expected_val) in expected_table {
+            let actual_val = actual_table.get(lint);
+            if actual_val != Some(expected_val) {
+                return Err(format!(
+                    "{source_label} [lints.{tool}] lint `{lint}` is {actual_val:?}, expected `{expected_val:?}` from root [workspace.lints.{tool}]"
+                ));
+            }
+        }
+        for lint in actual_table.keys() {
+            if !expected_table.contains_key(lint) {
+                return Err(format!(
+                    "{source_label} [lints.{tool}] defines extra lint `{lint}` not in root [workspace.lints.{tool}]"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_manifest(
     pkg_dir: &str,
-    manifest_path: &Path,
+    doc: &BTreeMap<String, TomlValue>,
+    parsed_docs: &BTreeMap<String, BTreeMap<String, TomlValue>>,
     members: &BTreeSet<String>,
-    expected_lints: &BTreeMap<String, BTreeMap<String, String>>,
+    expected_lints: &CanonicalLints,
     deferred: &BTreeSet<&str>,
 ) -> Result<(), String> {
-    let text = fs::read_to_string(manifest_path)
-        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
-    let sections = parse_sections(&text);
-    let is_package = sections.contains_key("package")
-        || sections
-            .get("")
-            .is_some_and(|root| root.keys().any(|k| k.starts_with("package.")));
-    if !is_package {
+    if !is_package_manifest(doc) {
+        if doc.contains_key("workspace") {
+            return Ok(());
+        }
+        return Err(format!(
+            "{pkg_dir}/Cargo.toml has neither [package] nor [workspace]"
+        ));
+    }
+
+    let lints_val = doc.get("lints");
+    if deferred.contains(pkg_dir) && lints_val.is_none() {
         return Ok(());
     }
-    let has_any_lints = sections
-        .keys()
-        .any(|k| k == "lints" || k.starts_with("lints."));
-    if deferred.contains(pkg_dir) && !has_any_lints {
-        return Ok(());
-    }
-    if members.contains(pkg_dir) {
-        let ok = sections.get("lints").is_some_and(|t| {
-            t.len() == 1 && t.get("workspace").map(String::as_str) == Some("true")
-        }) && !sections.keys().any(|k| k.starts_with("lints."));
+
+    let explicit_ws = match package_workspace_override(doc, pkg_dir)? {
+        Some(rel) => Some(resolve_relative_dir(pkg_dir, rel)?),
+        None => None,
+    };
+
+    if members.contains(pkg_dir) && explicit_ws.as_deref().is_none_or(str::is_empty) {
+        let ok = lints_val
+            .and_then(TomlValue::as_table)
+            .is_some_and(is_workspace_true_lints);
         if !ok {
             return Err(format!(
                 "{pkg_dir}/Cargo.toml is a workspace member without `[lints] workspace = true`"
@@ -304,45 +267,55 @@ fn check_manifest(
         return Ok(());
     }
 
-    let expected_sections: BTreeSet<String> = expected_lints
-        .keys()
-        .map(|suffix| format!("lints.{suffix}"))
-        .collect();
-    for section in sections.keys() {
-        if (section == "lints" || section.starts_with("lints."))
-            && !expected_sections.contains(section)
-        {
-            return Err(format!(
-                "{pkg_dir}/Cargo.toml defines unexpected lint table [{section}] not in root [workspace.lints.*]"
-            ));
-        }
-    }
+    let Some(lints_table) = lints_val.and_then(TomlValue::as_table) else {
+        return Err(format!(
+            "{pkg_dir}/Cargo.toml is a standalone package missing [lints] matching root [workspace.lints.*]"
+        ));
+    };
 
-    for (suffix, expected_table) in expected_lints {
-        let section_name = format!("lints.{suffix}");
-        let Some(actual_table) = sections.get(&section_name) else {
+    if is_workspace_true_lints(lints_table) {
+        let (ws_dir, ws_lints) = if let Some(ref target_ws) = explicit_ws {
+            if target_ws.is_empty() {
+                return Err(format!(
+                    "{pkg_dir}/Cargo.toml sets package.workspace to repo root but is not listed in root [workspace].members"
+                ));
+            }
+            let Some(ws_doc) = parsed_docs.get(target_ws) else {
+                return Err(format!(
+                    "{pkg_dir}/Cargo.toml sets package.workspace to missing manifest {target_ws}/Cargo.toml"
+                ));
+            };
+            let Some(ws_table) = ws_doc.get("workspace").and_then(TomlValue::as_table) else {
+                return Err(format!(
+                    "{pkg_dir}/Cargo.toml sets package.workspace to {target_ws}/Cargo.toml which has no [workspace] table"
+                ));
+            };
+            (
+                target_ws.clone(),
+                ws_table.get("lints").and_then(TomlValue::as_table),
+            )
+        } else {
+            let Some(found) = find_enclosing_subworkspace_lints(pkg_dir, parsed_docs) else {
+                return Err(format!(
+                    "{pkg_dir}/Cargo.toml uses `[lints] workspace = true` without being in root [workspace].members or an enclosing sub-workspace"
+                ));
+            };
+            found
+        };
+        let Some(ws_lints_table) = ws_lints else {
             return Err(format!(
-                "{pkg_dir}/Cargo.toml is a standalone package missing [{section_name}] matching root [workspace.lints.{suffix}]"
+                "{pkg_dir}/Cargo.toml inherits from {ws_dir}/Cargo.toml which is missing [workspace.lints]"
             ));
         };
-        for (lint, expected_val) in expected_table {
-            let actual_val = actual_table.get(lint).map(|v| normalize_value(v));
-            if actual_val.as_deref() != Some(expected_val.as_str()) {
-                return Err(format!(
-                    "{pkg_dir}/Cargo.toml [{section_name}] lint `{lint}` is {:?}, expected `{expected_val}` from root [workspace.lints.{suffix}]",
-                    actual_val
-                ));
-            }
-        }
-        for lint in actual_table.keys() {
-            if !expected_table.contains_key(lint) {
-                return Err(format!(
-                    "{pkg_dir}/Cargo.toml [{section_name}] defines extra lint `{lint}` not in root [workspace.lints.{suffix}]"
-                ));
-            }
-        }
+        let source =
+            format!("{ws_dir}/Cargo.toml [workspace.lints] (inherited by {pkg_dir}/Cargo.toml)");
+        let canonical = canonicalize_lints(ws_lints_table, &source)?;
+        return compare_lint_tables(pkg_dir, &canonical, expected_lints, &source);
     }
-    Ok(())
+
+    let source = format!("{pkg_dir}/Cargo.toml");
+    let canonical = canonicalize_lints(lints_table, &source)?;
+    compare_lint_tables(pkg_dir, &canonical, expected_lints, &source)
 }
 
 pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
@@ -359,29 +332,49 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
             return result;
         }
     };
-    let root_sections = parse_sections(&root_text);
-    let members: BTreeSet<String> = root_sections
-        .get("workspace")
-        .and_then(|w| w.get("members"))
-        .map(|raw| parse_string_array(raw).into_iter().collect())
-        .unwrap_or_default();
-
-    let mut expected_lints: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    for (section, table) in &root_sections {
-        if let Some(suffix) = section.strip_prefix("workspace.lints.") {
-            let normalized = table
-                .iter()
-                .map(|(k, v)| (k.clone(), normalize_value(v)))
-                .collect();
-            expected_lints.insert(suffix.to_string(), normalized);
+    let root_doc = match parse_toml(&root_text) {
+        Ok(doc) => doc,
+        Err(e) => {
+            result.errors.push(format!("Cargo.toml: {e}"));
+            return result;
         }
-    }
-    if expected_lints.is_empty() {
+    };
+    let Some(workspace_table) = root_doc.get("workspace").and_then(TomlValue::as_table) else {
         result
             .errors
-            .push("root Cargo.toml has no [workspace.lints.*] tables".to_string());
+            .push("root Cargo.toml has no [workspace] table".to_string());
         return result;
-    }
+    };
+    let members: BTreeSet<String> = workspace_table
+        .get("members")
+        .and_then(TomlValue::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let Some(root_lints_table) = workspace_table.get("lints").and_then(TomlValue::as_table) else {
+        result
+            .errors
+            .push("root Cargo.toml has no [workspace.lints] table".to_string());
+        return result;
+    };
+    let expected_lints = match canonicalize_lints(root_lints_table, "Cargo.toml [workspace.lints]")
+    {
+        Ok(lints) if !lints.is_empty() => lints,
+        Ok(_) => {
+            result
+                .errors
+                .push("root Cargo.toml has empty [workspace.lints] table".to_string());
+            return result;
+        }
+        Err(err) => {
+            result.errors.push(err);
+            return result;
+        }
+    };
 
     let mut manifests = Vec::new();
     if let Err(err) = walk_manifests(
@@ -404,9 +397,34 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
         }
     }
 
-    for (pkg_dir, path) in manifests {
-        if let Err(err) = check_manifest(&pkg_dir, &path, &members, &expected_lints, &deferred_set)
-        {
+    let mut parsed_docs = BTreeMap::new();
+    for (pkg_dir, path) in &manifests {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                result.errors.push(format!("read {}: {e}", path.display()));
+                continue;
+            }
+        };
+        match parse_toml(&text) {
+            Ok(doc) => {
+                parsed_docs.insert(pkg_dir.clone(), doc);
+            }
+            Err(e) => {
+                result.errors.push(format!("{pkg_dir}/Cargo.toml: {e}"));
+            }
+        }
+    }
+
+    for (pkg_dir, doc) in &parsed_docs {
+        if let Err(err) = check_manifest(
+            pkg_dir,
+            doc,
+            &parsed_docs,
+            &members,
+            &expected_lints,
+            &deferred_set,
+        ) {
             result.errors.push(err);
         }
     }
