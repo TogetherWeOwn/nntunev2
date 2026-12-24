@@ -1095,7 +1095,8 @@ describe('Enhance next to other edits', () => {
 		const { enhancePlaylist } = await import('../catalogue/radio.js'), { heldAccountSession } = await import('../auth-fence.js');
 		return {
 			store, enhance: () => enhancePlaylist('a', heldAccountSession()), held: () => server.held.map(label),
-			elsewhere: (...songs: number[]) => (server.held = [...server.held, ...songs.map(MBID)]),
+			/** Another device saves this order. */
+			arrange: (songs: readonly number[]) => void (server.held = songs.map(MBID)),
 			async undo() {
 				const action = (await toasts()).findLast((toast) => toast.action)?.action;
 				action?.run();
@@ -1142,22 +1143,21 @@ describe('Enhance next to other edits', () => {
 		expect(at.held()).toEqual([4, 1, 2, 3, 20]);
 	});
 
-	it('mixes in the songs but offers no Undo when only the reply was lost', async () => {
-		const at = await enhancing({ stored: once('add', lost) });
-		await at.enhance();
-		expect(at.held()).toEqual([1, 2, 11, 3, 4, 12, 13]);
-		expect((await toasts()).map(({ message, action }) => [message, action?.label])).toEqual([['Now in Mix', undefined], ['This playlist has the 3 songs we suggested.', undefined]]);
-	});
-
-	it('does not offer to delete songs that another device stored when its own request was lost', async () => {
-		const at = await enhancing({ asked: once('add', () => {
-			at.elsewhere(11, 12, 13);
+	it.each<[string, 'asked' | 'stored', number[]]>([
+		['only the reply was lost', 'stored', [1, 2, 3, 4, 11, 12, 13]],
+		['another device then moved the songs', 'stored', [13, 12, 11, 4, 3, 2, 1]],
+		['its own request was lost and another device stored the same songs', 'asked', [1, 2, 3, 4, 13, 12, 11]]
+	])('leaves the playlist as it is saved when %s', async (_, moment, order) => {
+		const at = await enhancing({ [moment]: once('add', () => {
+			at.arrange(order);
 			return lost();
 		}) });
 		await at.enhance();
+		expect((await toasts()).map(({ message }) => message)).toEqual(['Now in Mix', 'This playlist has the 3 songs we suggested.']);
 		expect(await at.undo()).toBeUndefined();
-		expect(at.held().sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 11, 12, 13]);
-		expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
+		expect(at.held()).toEqual(order);
+		expect(calls().filter((call) => !call.startsWith('GET'))).toEqual(['POST /v1/me/playlists/a/tracks']);
+		expect(at.store.tracksOf('a'), 'an order that may not be the saved one').toBeUndefined();
 	});
 
 	it('sends nothing for an account that signed in again while the suggestions were on their way', async () => {
