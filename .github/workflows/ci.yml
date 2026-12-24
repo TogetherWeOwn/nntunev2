@@ -972,7 +972,7 @@ jobs:
           set -euo pipefail
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib handlers::tests::plan_streams::)
           cargo test "${args[@]}" -- --test-threads=1 | tee "$RUNNER_TEMP/plan-streams-test.log"
-          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/plan-streams-test.log"
+          grep -F 'test result: ok. 7 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/plan-streams-test.log"
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
