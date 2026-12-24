@@ -73,6 +73,12 @@ test.each([
 	['a check of a position far from the cut', 'function short(title) { if (title.charCodeAt(60 - 59)) skip(); return title.slice(0, 60); }'],
 	['a check far from a named cut', 'function short(title) { if (title.charCodeAt(MAX_TITLE - 40)) skip(); return title.slice(0, MAX_TITLE); }'],
 	['a check that leaves out part of the position', 'function short(title) { if (title.charCodeAt(97)) skip(); return title.slice(0, 98 - words.length); }'],
+	['a check that leaves out a named part', 'function short(title) { const padding = words.length; if (title.charCodeAt(97) >> 10 === 54) return ""; return title.slice(0, 98 - padding); }'],
+	['a check that leaves out a part it was given', 'function short(title, padding) { if (title.charCodeAt(97) >> 10 === 54) return ""; return title.slice(0, 98 - padding); }'],
+	['a part that is 1 for another reason', 'function short(title) { const dots = wide ? 1 : 0; if (title.charCodeAt(59) >> 10 === 54) return ""; return title.slice(0, 60 - dots); }'],
+	['a correction that another character decides', 'function short(title) { const space = title.charCodeAt(1) === 32 ? 1 : 0; if (title.charCodeAt(59) >> 10 === 54) return ""; return title.slice(0, 60 - space); }'],
+	['a correction of more than one', 'function short(title) { return title.slice(0, 98 - (title.charCodeAt(97) >> 10 === 54 ? words.length : 0)); }'],
+	['a correction that is set again', 'function short(title) { let cut = title.charCodeAt(97) >> 10 === 54 ? 1 : 0; if (wide) cut = words.length; return title.slice(0, 98 - cut); }'],
 	['a look at the cut that decides nothing', 'function short(title) { title.charCodeAt(59); return title.slice(0, 60); }'],
 	['a guard in another function', 'const last = () => title.charCodeAt(59); const short = () => title.slice(0, MAX_TITLE);']
 ])('finds a cut through text: %s', (_, wrong) => expect(does(wrong)).toEqual(['cuts text with slice']));
@@ -96,6 +102,10 @@ test.each([
 	'const short = title.charCodeAt(98 - words.length - 1) >> 10 === 54 ? "" : title.slice(0, 98 - words.length);',
 	'const short = title.slice(0, 98 - words.length - (title.charCodeAt(97 - words.length) >> 10 === 54 ? 1 : 0));',
 	'function short() { let cut = 0; if (title.charCodeAt(59) >> 10 === 54) cut = 1; return title.slice(0, 60 - cut); }',
+	'function short() { const padding = words.length; return title.charCodeAt(97 - padding) >> 10 === 54 ? "" : title.slice(0, 98 - padding); }',
+	'function short() { const cut = title.charCodeAt(59) >> 10 === 54 ? 1 : 0; return title.slice(0, 60 - cut); }',
+	'function short() { const last = title.charCodeAt(59), split = last >= 0xd800 && last <= 0xdbff; return title.slice(0, 60 - Number(split)); }',
+	'function short() { const padding = words.length, split = title.charCodeAt(97 - padding) >> 10 === 54; return title.slice(0, 98 - padding - (split ? 1 : 0)); }',
 	'const short = title.charCodeAt(60) >> 10 === 55 ? title.slice(0, 59) : title.slice(0, 60);',
 	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);'
 ])('leaves %s alone', (right) => expect(does(right)).toEqual([]));
