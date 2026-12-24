@@ -3,7 +3,7 @@ import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixtur
 import { serveFlac, test } from './helpers/private-music-fixture.js';
 
 type Who = 'A' | 'B';
-const KINDS = ['Track', 'Popular', 'Pick', 'Chart', 'Trending', 'Search', 'Radio', 'Library'] as const;
+const KINDS = ['Track', 'Popular', 'Pick', 'Chart', 'Trending', 'Search', 'Radio', 'Library', 'Album'] as const;
 type Kind = (typeof KINDS)[number];
 const id = (who: Who, kind: number, n: number) => `${who.toLowerCase().repeat(8)}-000${kind}-4000-8000-00000000000${n}`;
 const songs = (who: Who, kind: Kind) => (kind === 'Track' || kind === 'Pick' ? [1] : [1, 2]).map((n) => {
@@ -12,6 +12,8 @@ const songs = (who: Who, kind: Kind) => (kind === 'Track' || kind === 'Pick' ? [
 });
 const track = (who: Who) => songs(who, 'Track')[0]!.mbid;
 const artist = (who: Who) => id(who, 9, 1);
+const album = 'cccccccc-0000-4000-8000-000000000001';
+const playlist = { id: 'synthetic', name: 'Synthetic playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 2, updated_at: 1_700_000_000 };
 const binding = (who: Who) => `${who.repeat(42)}A`;
 
 /** One browser, one cookie: every reply is for whoever is signed in when the request leaves. */
@@ -25,6 +27,12 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/v1/charts/albums/week': () => ({ items: [] }),
 		'/v1/charts/trending': (who) => chart(who, 'Trending'),
 		'/v1/search': (who) => ({ query: 'synthetic', artists: [], albums: [], tracks: songs(who, 'Search') }),
+		[`/v1/release-groups/${album}`]: () => ({ album: { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null }, tracks: songs('A', 'Album'), versions: [] }),
+		'/v1/me/playlists': () => ({ folders: [], playlists: [playlist] }),
+		'/v1/me/playlists/synthetic': () => ({ ...playlist, track_mbids: songs('A', 'Album').map(({ mbid }) => mbid) }),
+		...Object.fromEntries(songs('A', 'Album').map((song) => [`/v1/tracks/${song.mbid}`, () => song])),
+		'/v1/me/history': () => ({ items: songs('A', 'Album').map(({ mbid }, index) => ({ play_id: `play${index}`, track_id: mbid, played_at: 1_700_000_000 - index })) }),
+		'/v1/library': () => songs('A', 'Album').map(({ mbid, title }) => ({ id: mbid, title, duration_ms: 14_000 })),
 		'/v1/radio': (who) => ({ items: songs(who, 'Radio') }),
 		'/v1/me/likes/session': (who) => ({ session_binding: binding(who), items: [] }),
 		'/v1/me/hidden': (who) => ({ artists: [], tracks: who === 'A' || !bHidesFirstSongs ? [] : (['A', 'B'] as const).flatMap((owner) =>
@@ -45,6 +53,7 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 			await waitForHolds(pathname, token);
 			return route.fulfill({ headers: { 'set-cookie': `sid=${token}; Path=/; HttpOnly; SameSite=Lax` }, json: { ok: true, email: `${token}@example.test` } });
 		}
+		if (pathname === '/v1/session/logout') return route.fulfill({ headers: { 'set-cookie': 'sid=; Path=/; Max-Age=0' }, json: { ok: true } });
 		const who = /(?:^|; )sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
 		if (!who) return route.fulfill({ status: 401, json: { code: 'unauthorized', message: 'x', retryable: false } });
 		await waitForHolds(pathname, who);
@@ -325,4 +334,91 @@ test('a second sign-in queued behind the first still loads the last listener’s
 	await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending?.some(({ mode }) => mode === 'exclusive'))).toBe(true);
 	await finishFirst();
 	await read;
+});
+
+const leftOpen = { album: [`/album/${album}`, 'Play Synthetic album'], playlist: ['/playlist/synthetic', 'Play Synthetic playlist'], 'Recently played': ['/library/recent', 'Play'] } as const;
+
+/** Opens one of A's pages, misses the switch to B, and holds the reply that B's next press waits for. The page's timers stand still. */
+async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origin: string, name: keyof typeof leftOpen, waitsFor: string) {
+	const { plays, hold } = await serve(context, origin, 'empty', true);
+	await missSwitches(page);
+	await page.clock.install();
+	await signIn(page, origin, 'A');
+	const [path, label] = leftOpen[name];
+	await page.goto(origin + path);
+	await expect(rows(page).first()).toContainText('A Album Song 1');
+	const release = hold(waitsFor, 'B');
+	await switchToB(context, origin);
+	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+	const asked = page.waitForRequest((request) => new URL(request.url()).pathname === waitsFor);
+	const pressPlay = async () => { await main(page).getByRole('button', { name: label, exact: true }).click(); await asked; };
+	const pickSecond = async () => { await rows(page).nth(1).dblclick(); };
+	/** The page drops the earlier listener's songs once the tab knows of a new one, so this opens it again. */
+	const reopen = async () => {
+		await page.clock.resume();
+		await follow(page, surfaces.trending.path());
+		await follow(page, path);
+	};
+	return { plays, release, pressPlay, pickSecond, reopen, asked };
+}
+
+/** The player bar, with its queue button, is there only once a song can play. */
+async function expectNothingStarted(page: Page) {
+	await expect(nowPlaying(page)).toHaveCount(0);
+	await expect(page.locator('#nt-player-queue')).toHaveCount(0);
+}
+
+async function signOutElsewhere(context: BrowserContext, origin: string) {
+	const other = await context.newPage();
+	await other.goto(`${origin}/account/security`);
+	const answered = other.waitForResponse('**/v1/session/logout');
+	await main(other).getByRole('button', { name: 'Sign out', exact: true }).click();
+	await answered;
+	await other.close();
+}
+
+for (const name of Object.keys(leftOpen) as (keyof typeof leftOpen)[]) {
+	test(`Play on ${name}, pressed after one missed switch, plays for the listener who pressed`, async ({ context, page, origin }) => {
+		const { plays, release, pressPlay } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
+		await pressPlay();
+		release();
+		await expect.poll(() => plays).toEqual([`B plays ${songs('A', 'Album')[1]!.mbid}`]);
+	});
+
+	for (const [next, ends] of [['switch', 'the list arrives'], ['switch', 'the wait runs out'], ['sign-out', 'the list arrives'], ['sign-out', 'the wait runs out']] as const) {
+		test(`Play on ${name}, still waiting at a second missed ${next}, starts nothing when ${ends}, and a fresh press plays`, async ({ context, page, origin }) => {
+			const { plays, release, pressPlay, pickSecond, reopen } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
+			await pressPlay();
+			const signInAsA = async () => { const other = await context.newPage(); await signIn(other, origin, 'A'); await other.close(); };
+			await (next === 'switch' ? signInAsA() : signOutElsewhere(context, origin));
+			if (ends === 'the list arrives') release();
+			else await page.clock.runFor(2_000);
+			await page.waitForTimeout(500);
+			await expectNothingStarted(page);
+			expect(plays).toEqual([]);
+
+			if (next === 'sign-out') await signInAsA();
+			await reopen();
+			await pickSecond();
+			await expect(nowPlaying(page)).toContainText('A Album Song 2');
+			expect(plays).toEqual([`A plays ${songs('A', 'Album')[1]!.mbid}`]);
+		});
+	}
+}
+
+test('a picked song still waiting for its session at a second missed switch starts nothing', async ({ context, page, origin }) => {
+	const { plays, release, pickSecond, reopen, asked } = await openAcrossMissedSwitch(context, page, origin, 'album', '/v1/me/likes/session');
+	await pickSecond();
+	await asked;
+	const other = await context.newPage();
+	await signIn(other, origin, 'A');
+	await other.close();
+	release();
+	await page.waitForTimeout(500);
+	await expectNothingStarted(page);
+	expect(plays).toEqual([]);
+
+	await reopen();
+	await pickSecond();
+	await expect.poll(() => plays).toEqual([`A plays ${songs('A', 'Album')[1]!.mbid}`]);
 });

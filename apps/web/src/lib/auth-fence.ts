@@ -81,6 +81,20 @@ export const heldAccountSession = () => account?.scope;
 /** A sign-in in any tab holds the lock, so this waits for the account it leaves. */
 export const signInSettled = async (signal?: AbortSignal) => void await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', ...(signal && { signal }) }, () => {});
 
+export type Listener = Pick<AccountSession, 'isCurrent'>;
+
+/** Whoever is signed in right now, even in a tab that missed the switch to them and holds no session for them yet. */
+export function currentListener(): Listener {
+	const held = heldAccountSession();
+	if (held?.isCurrent()) return held;
+	const epoch = localEpoch;
+	if (!generation() && !receiptsBlocked()) invalidateGeneration(false);
+	let id = generation();
+	// The lock queue is in order: this is granted after a sign-in already under way, and before any later one.
+	void globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared' }, () => { id = generation(); }).catch(() => undefined);
+	return { isCurrent: () => epoch === localEpoch && generation() === id };
+}
+
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;
 	if (!locks || typeof window === 'undefined') return;

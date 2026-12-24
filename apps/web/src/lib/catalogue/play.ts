@@ -1,4 +1,4 @@
-import { captureAuthFence, heldAccountSession, type AccountSession } from '../auth-fence.js';
+import { captureAuthFence, currentListener, type AccountSession } from '../auth-fence.js';
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
@@ -13,10 +13,7 @@ export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (trac
 type Player = ReturnType<typeof getAppPlayer>;
 
 /** The listener at this moment. Read it at the press, before anything waits. */
-export function pressedBy(): AccountSession | undefined {
-	const held = heldAccountSession();
-	return held?.isCurrent() ? held : undefined;
-}
+export const pressedBy = currentListener;
 
 /** False if the listener who pressed has gone by the time the session is ready. */
 async function bindBrowserSession(player: Player, asker?: AccountSession): Promise<boolean> {
@@ -24,9 +21,9 @@ async function bindBrowserSession(player: Player, asker?: AccountSession): Promi
 	if (player.needsBrowserSession) {
 		const owner = asker ?? await captureAuthFence();
 		const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
-		if (owner && binding) player.bindBrowserPlayback(owner, binding);
+		if (owner && binding && presser.isCurrent()) player.bindBrowserPlayback(owner, binding);
 	}
-	return presser?.isCurrent() !== false;
+	return presser.isCurrent();
 }
 
 /** `asker` is the session that loaded the songs, when the page knows it. */
@@ -51,7 +48,7 @@ export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: r
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	await Promise.race([hidden.load(), new Promise((resolve) => { timer = setTimeout(resolve, HIDDEN_WAIT_MS); })]);
 	clearTimeout(timer);
-	if (!isLatest() || presser?.isCurrent() === false) return;
+	if (!isLatest() || !presser.isCurrent()) return;
 	await playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
 }
 
