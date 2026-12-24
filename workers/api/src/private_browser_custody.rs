@@ -91,8 +91,8 @@ pub(super) async fn play_open(
     crate::protected_player::server_pub(&reply).ok_or(StoreError)
 }
 
-/// A range no file can satisfy: Stream looks the track up, then answers without a body or a meter
-/// report.
+/// A range no file can satisfy: Stream looks the track up, then answers with an error, so it sends
+/// and meters no audio.
 const NO_BYTES_RANGE: &str = "bytes=18446744073709551615-";
 
 fn native_hold(status: u16) -> Result<bool, StoreError> {
@@ -121,8 +121,7 @@ pub(super) async fn native_stream_holds(
         .fetch(format!("https://nntune-stream/play/{track_id}"), Some(init))
         .await
         .map_err(|_| StoreError)?;
-    let reply = Response::try_from(reply).map_err(|_| StoreError)?;
-    native_hold(reply.status_code())
+    native_hold(reply.status().as_u16())
 }
 
 pub(super) fn can_open(env: &Env) -> bool {
