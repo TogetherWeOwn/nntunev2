@@ -9,10 +9,8 @@ play grant is minted.
 
 Headless playback is behind the API Worker's `HEADLESS_PLAYBACK` var, which
 is off by default. While it is off, the play routes accept only a session
-cookie, the end route does not exist, and a cookie renewal for a play that
-is no longer live may start a new play unless the session has a verified
-binding. Everything below about `ntk_` keys, ending a play and the `409` for
-stale renewals applies once it is on.
+cookie and the end route does not exist. Everything below about `ntk_` keys
+and ending a play applies once it is on.
 
 ## Authentication
 
