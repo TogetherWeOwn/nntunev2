@@ -45,4 +45,4 @@ staged:
 	copy=$$(git rev-parse --absolute-git-dir)/staged-copy; \
 	mkdir -p "$$copy"; \
 	GIT_INDEX_FILE="$$copy.index" git --work-tree="$$copy" read-tree --reset -u "$$tree"; \
-	cargo fmt --manifest-path "$$copy/Cargo.toml" --all --check | sed "s|$$copy/||"
+	diff=$$(cargo fmt --manifest-path "$$copy/Cargo.toml" --all --check) || { echo "$${diff//"$$copy/"/}"; exit 1; }
