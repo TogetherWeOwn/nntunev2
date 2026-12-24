@@ -1,5 +1,7 @@
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::poll_fn;
+use std::task::{Poll, Waker};
 
 use nntune_music_source::{
     FetchJob, FetchRequest, FileId, JobId, JobState, MatchOutcome, MusicSource, MusicSourceError,
@@ -11,8 +13,42 @@ use super::{
     PulledFile, State, StoreError, Target, TargetHints,
 };
 
+/// One database connection. It answers asks in the order they were sent, so an ask that nobody
+/// polls holds back every later one. PostgreSQL does this once an ask's rows fill its buffer.
+#[derive(Default)]
+pub struct Connection {
+    sent: Cell<u32>,
+    open: RefCell<VecDeque<(u32, Waker)>>,
+}
+
+impl Connection {
+    async fn answer(&self) {
+        let ask = self.sent.replace(self.sent.get() + 1);
+        let mut sent = false;
+        poll_fn(|cx| {
+            let mut open = self.open.borrow_mut();
+            if !std::mem::replace(&mut sent, true) {
+                open.push_back((ask, cx.waker().clone()));
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            if open.front().is_some_and(|(first, _)| *first != ask) {
+                return Poll::Pending;
+            }
+            open.pop_front();
+            if let Some((_, next)) = open.front() {
+                next.wake_by_ref();
+            }
+            Poll::Ready(())
+        })
+        .await
+    }
+}
+
 #[derive(Default)]
 pub struct MemoryMirror {
+    /// Set to answer as one connection does. Otherwise every ask is answered at once.
+    pub connection: Option<Connection>,
     pub hints: BTreeMap<String, TargetHints>,
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
@@ -24,12 +60,22 @@ pub struct MemoryMirror {
     pub tracklist: Option<nntune_music_source::MbTracklist>,
 }
 
+impl MemoryMirror {
+    async fn ask(&self) {
+        if let Some(connection) = &self.connection {
+            connection.answer().await;
+        }
+    }
+}
+
 impl Mirror for MemoryMirror {
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError> {
+        self.ask().await;
         Ok(self.hints.get(&target.mbid).cloned())
     }
 
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError> {
+        self.ask().await;
         let fallback = MatchOutcome::NeedsReview {
             reasons: vec![ReviewReason::NoCandidate],
         };
@@ -47,6 +93,7 @@ impl Mirror for MemoryMirror {
         target: &Target,
         _: &nntune_music_source::SourceTrack,
     ) -> Result<bool, StoreError> {
+        self.ask().await;
         Ok(self.carriers.contains(&target.mbid))
     }
 
@@ -55,6 +102,7 @@ impl Mirror for MemoryMirror {
         _: &Target,
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
+        self.ask().await;
         Ok(self.albums.get(track.source_id.as_str()).cloned())
     }
 
@@ -63,10 +111,12 @@ impl Mirror for MemoryMirror {
         _: &Target,
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
+        self.ask().await;
         Ok(self.barcodes.get(track.source_id.as_str()).cloned())
     }
 
     async fn other_edition(&self, _: &Target, track: &SourceTrack) -> Result<bool, StoreError> {
+        self.ask().await;
         Ok(self.other_editions.contains(track.source_id.as_str()))
     }
 
@@ -74,6 +124,7 @@ impl Mirror for MemoryMirror {
         &self,
         _: &Target,
     ) -> Result<Option<nntune_music_source::MbTracklist>, StoreError> {
+        self.ask().await;
         Ok(self.tracklist.clone())
     }
 
@@ -82,6 +133,7 @@ impl Mirror for MemoryMirror {
         release: &str,
         files: &[nntune_music_source::JobFile],
     ) -> Result<Option<super::AlbumMatch>, StoreError> {
+        self.ask().await;
         if let Some(edition) = &self.album_edition {
             return Ok(Some(edition.clone()));
         }
