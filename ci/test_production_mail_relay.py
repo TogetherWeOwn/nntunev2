@@ -137,17 +137,21 @@ class ProbeTests(unittest.TestCase):
         relay.check_responses(old, OLD, False)
 
     def test_the_probe_sends_nothing_to_the_owner_and_retries_while_the_version_propagates(self):
-        seen, answers = [], [response(401), response(204, **{"x-build-sha": OLD, "x-mail-binding": "present"}), response(403)]
-        calls = {"count": 0}
+        seen = []
+        replies = [
+            response(401),
+            response(204, **{"x-build-sha": OLD, "x-mail-binding": "present"}),
+            response(403),
+            *self.good(),
+        ]
 
         def fetch(url, method="GET", headers=None, body=None):
             seen.append((url, method, body))
-            calls["count"] += 1
-            if calls["count"] <= 3:
-                return response(502)
-            return good.pop(0)
-        good = list(self.good())
+            return replies.pop(0)
+
         relay.probe("https://relay.example", "f" * 64, NEW, True, fetch, lambda _: None)
+        self.assertEqual(replies, [])
+        self.assertEqual(len(seen), 6)
         sends = [body for _, method, body in seen if method == "POST"]
         self.assertTrue(sends and all(body["to"] != OWNER for body in sends))
 

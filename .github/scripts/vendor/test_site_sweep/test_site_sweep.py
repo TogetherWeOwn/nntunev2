@@ -213,7 +213,10 @@ def main(argv=None, cf=None, now=None, pr_lookup=None, extra_inventory=None, rem
         rc = 2
     items = inventory(cf, prefix, now)
     if extra_inventory:
-        items.extend(extra_inventory(now))
+        extra_items = list(extra_inventory(now))
+        if extra_items and remove_extra is None:
+            raise ValueError("extra_inventory returned items without remove_extra")
+        items.extend(extra_items)
     groups = {}
     for i in items:
         groups.setdefault(site_key(i["name"], prefix), []).append(i)
@@ -228,13 +231,15 @@ def main(argv=None, cf=None, now=None, pr_lookup=None, extra_inventory=None, rem
                 print(f"  would delete {it['kind']} {it['name']}")
                 continue
             if it["kind"] in ORDER:
-                ok, code, body = remove(cf, it)
+                ok, code, _body = remove(cf, it)
                 cloud_incomplete |= not ok
             elif cloud_incomplete:
                 print(f"  pending {it['kind']} {it['name']}: Cloudflare cleanup incomplete")
                 continue
             else:
-                ok, code, body = remove_extra(it)
+                if remove_extra is None:
+                    raise ValueError(f"extra item {it['kind']!r} requires remove_extra")
+                ok, code, _body = remove_extra(it)
             if not ok and it["kind"] == "r2" and code == 409:
                 print(f"  pending r2 {it['name']}: not empty, set to expire in 1 day; next sweep deletes it")
                 continue

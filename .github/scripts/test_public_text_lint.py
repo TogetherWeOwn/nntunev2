@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import public_text_lint
 from public_text_lint import (
-    FIXTURE_EXCLUSIONS,
     HOST_FIXTURE_EXCLUSIONS,
     _escape_annotation_property,
     find_violations,

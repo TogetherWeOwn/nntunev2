@@ -102,6 +102,11 @@ class RepositoryTests(unittest.TestCase):
         END $$;""")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
 
+    def test_git_grep_error_fails_closed_instead_of_approving_drop(self):
+        root = self.repo("SELECT legacy_flag FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
+        with self.assertRaisesRegex(RuntimeError, "git grep failed"):
+            safe.used_at_base(root, "refs/heads/does-not-exist", "legacy_flag")
+
 
 if __name__ == "__main__":
     unittest.main()

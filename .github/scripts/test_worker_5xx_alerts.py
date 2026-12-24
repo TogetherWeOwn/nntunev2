@@ -1,6 +1,5 @@
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
 
 import worker_5xx_alerts as alerts
 

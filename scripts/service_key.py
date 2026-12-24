@@ -64,7 +64,7 @@ def put_worker_secret(args, secret):
     if args.worker_env:
         command += ["--env", args.worker_env]
     done = subprocess.run(command, input=secret.encode(), env=env,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
     if done.returncode != 0:
         tail = done.stderr.decode(errors="replace").replace(secret, "<key>")[-400:]
         sys.exit(f"wrangler secret put failed ({done.returncode}): {tail}")

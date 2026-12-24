@@ -3,16 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import io
-import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_archive_bindings import ManifestError, _bucket_names, archive_bindings, main
+from check_archive_bindings import ManifestError, archive_bindings, main
 
 CLEAN_MANIFEST = """\
 name = "nntune-stream"
