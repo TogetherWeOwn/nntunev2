@@ -1,3 +1,4 @@
+import type { AccountSession } from '../auth-fence.js';
 import type { Suggestion } from '../player/queue.js';
 import { memberPlaylists } from '../library/member-playlists.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
@@ -24,17 +25,19 @@ export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGT
 	return parseTracks(body?.items).filter((track) => track.available && preferences.allows(track));
 }
 
-export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string): Promise<void> {
+export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string, asker?: AccountSession): Promise<void> {
+	const gone = () => asker?.isCurrent() === false;
+	if (gone()) return;
 	if (!seeds.length) return void pushToast('There is nothing to start a radio from.');
 	player.announceQueue(`Starting ${name} radio.`, true);
 	const current = claimPlay();
 	try {
 		const songs = await readRadio(seeds);
-		if (!current()) return;
+		if (!current() || gone()) return;
 		if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
-		await playAll(player, songs);
+		await playAll(player, songs, undefined, asker);
 	} catch {
-		pushToast(`We couldn’t start ${name} radio. Try again.`);
+		if (!gone()) pushToast(`We couldn’t start ${name} radio. Try again.`);
 	}
 }
 

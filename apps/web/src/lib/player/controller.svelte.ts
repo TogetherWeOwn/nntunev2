@@ -73,6 +73,10 @@ export function createPlayerController(
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
+	/** After a purge, lets in songs loaded by `owner`, once the server has verified that session. */
+	function acceptSongsFrom(owner: AccountSession): void {
+		if (browserSession?.owner === owner && owner.isCurrent()) awaitingLibrary = false;
+	}
 	function loadBrowserSession(entry: PlaybackBinding): Promise<PlaybackSession | undefined> {
 		return entry.loading ??= import('./browserPlaybackSession.js').then(({ createBrowserPlaybackSession }) => {
 			if (browserSession !== entry || !entry.owner.isCurrent()) return;
@@ -305,7 +309,7 @@ export function createPlayerController(
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
-		streamFor, bindBrowserPlayback, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		streamFor, bindBrowserPlayback, acceptSongsFrom, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
 		setPrivateListening,

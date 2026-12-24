@@ -1,3 +1,4 @@
+import type { AccountSession } from '../auth-fence.js';
 import type { MenuAction } from '../interactions/context-menu.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import type { CatalogueTrack } from './client.js';
@@ -21,7 +22,7 @@ export const playlistRadioAction = (player: AppPlayer, recordings: readonly stri
 	label: 'Start playlist radio', run: () => void import('./radio.js').then((radio) => radio.startRadio(player, radio.trackSeeds(recordings), name))
 });
 
-export const songRadio = (player: AppPlayer) => (row: TrackRow) => {
+export const songRadio = (player: AppPlayer, asker?: AccountSession) => (row: TrackRow) => {
 	const [mbid] = recordingIds([row]);
-	if (mbid) void import('./radio.js').then((radio) => radio.startRadio(player, [{ kind: 'track', mbid }], row.title));
+	if (mbid) void import('./radio.js').then((radio) => radio.startRadio(player, [{ kind: 'track', mbid }], row.title, asker));
 };
