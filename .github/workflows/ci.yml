@@ -650,6 +650,8 @@ jobs:
         run: python3 -I containers/genre-mirror/tests/test_rollup.py
       - name: Run inert synthetic genre refresh SQL tests
         run: python3 -I containers/genre-mirror/tests/test_refresh_synthetic.py
+      - name: Run offline genre input boundary tests
+        run: python3 -I containers/genre-mirror/tests/test_offline_boundaries.py
       - name: Run MB release-search bench plan-check tests
         run: python3 -I workers/mb/bench/test_search_bench.py
 
@@ -797,6 +799,9 @@ jobs:
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
+      - name: Rehearse recovery from an interrupted private trial setup
+        if: matrix.leg == 'schema'
+        run: python3 -B workers/api/tests/fixtures/test_private_trial_setup_recovery.py
       - name: Install Rust stable
         run: |
           rustup toolchain install stable --profile minimal --no-self-update

@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { readdirSync, readFileSync } = require("node:fs");
-const { join } = require("node:path");
+const { basename, join, matchesGlob } = require("node:path");
 const { test } = require("node:test");
 
 const dir = join(__dirname, "..", "workflows");
@@ -189,5 +189,76 @@ test("every job that checks out code does not keep the token unless it pushes", 
         }
       }
     }
+  }
+});
+
+const root = join(__dirname, "..", "..");
+const TEST_SCRIPT = /(^|\/)(test[-_][^/]*|[^/]*([._]test|_wasm))\.(py|sh|[cm]?js)$/;
+// Named like a test, but no test.
+const NOT_TESTS = [
+  ".github/scripts/vendor/test_site_sweep/test_site_selftest.py", // creates a live test site, so a person starts it
+  ".github/scripts/vendor/test_site_sweep/test_site_sweep.py", // is the sweep that deletes test sites
+];
+const commandsOf = (value) =>
+  Object.entries(value ?? {}).flatMap(([key, part]) => (typeof part === "object" ? commandsOf(part) : key === "run" ? [part] : []));
+
+// The test scripts in `files` that none of `commands` starts. A command can also name a script or a package script that
+// names the test, and a Rust test can. Importing a Python test does not start it, so that does not count.
+function neverRun(files, commands, read) {
+  const code = (text) => text.replace(/^\s*(#(?!\[)|\/\/).*$/gm, "");
+  let left = files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/")); // Vitest finds its own
+  let text = [...commands, ...files.filter((file) => /\.rs$|(^|\/)package\.json$/.test(file)).map(read)]
+    .map(code)
+    .join("\n")
+    .replace(/ discover ([^&|;\n]*)/g, (_, args) => ` ${/-s (\S+)/.exec(args)?.[1] ?? "."}/${/-p ["']?([^\s"']+)/.exec(args)?.[1] ?? "test*.py"} `)
+    .replace(/ unittest (?:-\w+ )*(?:\w+\.)*(test_\w+)/g, " $1.py");
+  while (text) {
+    const words = text.split(/[^\w./*-]+/).map((word) => word.replace(/^(\.{0,2}\/)+/, ""));
+    const names = new Set(words.map((word) => basename(word)));
+    const globs = words.filter((word) => /^[^*]+\/[^*]*\*[^/]*$/.test(word));
+    const started = left.filter((file) => names.has(basename(file)) || globs.some((glob) => matchesGlob(file, glob)));
+    left = left.filter((file) => !started.includes(file));
+    text = started.map((file) => code(read(file))).join("\n");
+  }
+  return left.filter((file) => TEST_SCRIPT.test(file));
+}
+
+test("every way CI starts a test script is recognised", () => {
+  const commands = [
+    "python3 -I a/test_path.py\n# python3 a/test_commented_out.py",
+    "node --test b/*.test.mjs",
+    "python3 -B -m unittest discover -s c -p test_named.py\npython3 -m unittest discover -s d",
+    "python3 -m unittest e.test_module",
+    "cd f && python3 tests/test_relative.py",
+    'docker run -v "$PWD:/src" image bash /src/g/test-import.sh',
+    'python3 "$GITHUB_WORKSPACE/h/test_absolute.py"\nbash i/run.sh\npnpm --dir k test',
+    "timeout 45s node --test l/a_wasm.cjs",
+  ];
+  const text = { "i/run.sh": 'for t in i/more/test_*.sh; do bash "$t"; done', "i/more/test_a.sh": 'python3 "$here/b/test_b.py"' };
+  Object.assign(text, { "i/more/b/test_b.py": "import test_imported", "k/package.json": '{"scripts":{"test":"node --test k.test.mjs"}}' });
+  Object.assign(text, { "l/a_wasm.cjs": 'require("./b_wasm.cjs")', "m/tests/m.rs": 'Command::new("python3").arg("tests/test_rust.py")' });
+  const run = ["a/test_path.py", "b/b.test.mjs", "c/test_named.py", "d/test_default.py", "e/test_module.py", "f/tests/test_relative.py"];
+  run.push("g/test-import.sh", "h/test_absolute.py", "k/k.test.mjs", "l/b_wasm.cjs", "m/tests/test_rust.py");
+  const missed = ["a/test_commented_out.py", "i/more/b/test_imported.py", "c/test_other.py", "l/c_wasm.cjs"];
+  assert.deepEqual(neverRun([...Object.keys(text), ...run, ...missed], commands, (file) => text[file] ?? ""), missed);
+});
+
+test("CI runs every test script", () => {
+  const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).trim().split("\n");
+  const files = tracked.filter((file) => !NOT_TESTS.includes(file));
+  // This file names tests below, and starts none.
+  const read = (file) => (join(root, file) === __filename ? "" : readFileSync(join(root, file), "utf8"));
+  const actions = files.filter((file) => /^\.github\/actions\/.*\.ya?ml$/.test(file)).map(read);
+  const commands = [...workflows.map(({ text }) => text), ...actions].flatMap((text) => commandsOf(parse(text)));
+  assert.deepEqual(
+    neverRun(files, commands, read),
+    [],
+    "No CI step starts these tests, so they can never fail. Add a step to .github/workflows/ci.yml that runs each one.",
+  );
+  // #2043 and #2323 each merged a test without a step. #2900 merged one, and deleted the only script that ran another.
+  const past = ["test_private_trial_setup_recovery.py", "test_offline_boundaries.py", "test_production_worker_state.py", "test_public_edge_ttfb.py"];
+  for (const name of [...past, "sidecar_put_wasm.cjs"]) {
+    const without = commands.map((run) => run.replaceAll(name, ""));
+    assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
   }
 });
