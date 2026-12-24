@@ -3880,6 +3880,28 @@ for (const press of ['a row', 'a row while it plays', 'Play after a pause'] as c
 	});
 }
 
+for (const [heard, both] of [[5_000, false], [5_000, true], [0, false]] as const) {
+	test(`a row picked the moment a device is back in reach waits for the one that plays (two devices at once ${both}, lost ${heard} ms after it began)`, async () => {
+		const rig = owned(1), { server, computer, phone, step, until, watch, seen, sounding } = rig, tablet = rig.all[2]!, back = both ? [phone, tablet] : [phone];
+		await playing(computer, 4, 5);
+		for (const d of back) {
+			d.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+			d.player.replaceQueue({ tracks: QUEUE, currentIndex: 9 });
+		}
+		await until(() => back.every((d) => d.connect.remote?.device_id === computer.id));
+		for (let ms = 0; ms < heard; ms += 50) await step();
+		// The API has dropped them by then, and no sync has told them so.
+		for (const d of back) server.offline.add(d.id);
+		for (let ms = 0; ms < 60_000; ms += 50) await step();
+		for (const d of back) server.offline.delete(d.id);
+		watch();
+		back.forEach((d, i) => pick(d, 12 + i));
+		for (let ms = 0; ms < 15_000; ms += 50) await step();
+		expect([seen.both, sounding()[0], sounding().filter(Boolean).length]).toEqual([0, false, 1]);
+		expect(back.filter((d, i) => d.playing() && at(d) === edition(13 + i))).toHaveLength(1);
+	});
+}
+
 test('a device that starts beside another one and is lost before its first report stops itself after 43 seconds', async () => {
 	const { server, phone, wait, sounding } = await twoStreams();
 	server.offline.add(phone.id);
