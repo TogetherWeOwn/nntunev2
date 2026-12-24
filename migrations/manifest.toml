@@ -536,3 +536,8 @@ sha256 = "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"
 file = "0106_catalogue_source_job_index.sql"
 target = "app"
 sha256 = "4cc98f467cb0ee9f6acd5178385e01a41d0074ace445526664bc74559ef4ce02"
+
+[[migration]]
+file = "0107_member_playlist_request_key.sql"
+target = "app"
+sha256 = "8ab05ea1f8ce7b1bb4ff2b05f8031c942341299d4796357f2a02f872ad9c01ac"
