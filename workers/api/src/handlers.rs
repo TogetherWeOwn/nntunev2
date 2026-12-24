@@ -22972,6 +22972,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_late_renewal_never_replaces_the_song_that_just_started() {
+        use serde_json::{json, Value};
+        let user = "user-plays-1";
+        for h in [play_harness(), headless_play_harness()] {
+            let cookie = play_user(&h);
+            seed_entitled(&h, user, "plus", 100);
+            let play = |body| {
+                let response = play_call(&h, &cookie, body);
+                let reply: Value = serde_json::from_str(&response.body).unwrap();
+                (response.status, reply)
+            };
+            let lease = || h.store.playback_leases.borrow()[user].clone();
+            let (status, old) = play(json!({"track_id": "old", "session_id": "tab-a"}));
+            assert_eq!(status, 200, "{old}");
+            let renewal =
+                json!({"track_id": "old", "session_id": "tab-a", "play_id": old["play_id"]});
+            let (status, renewed) = play(renewal.clone());
+            assert_eq!((status, &renewed["play_id"]), (200, &old["play_id"]));
+
+            let mut racing = lease();
+            racing.track_id = "next".into();
+            racing.play_id = "next-play".into();
+            racing.epoch += 1;
+            *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(racing.clone());
+            let (status, refused) = play(renewal.clone());
+            assert_eq!((status, &refused["code"]), (409, &json!("conflict")));
+            assert_eq!(lease(), racing, "the next song started during the renewal");
+
+            let (status, next) = play(json!({"track_id": "later", "session_id": "tab-a"}));
+            assert_eq!(status, 200, "{next}");
+            let started = lease();
+            let (status, refused) = play(renewal);
+            assert_eq!((status, &refused["code"]), (409, &json!("conflict")));
+            assert_eq!(lease(), started, "the next song started before the renewal");
+            assert_eq!(next["play_id"], started.play_id.as_str());
+        }
+    }
+
+    #[test]
     fn play_issue_privacy_failure_does_not_restore_a_stale_holder() {
         use serde_json::json;
         let h = play_harness();
