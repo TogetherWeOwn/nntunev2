@@ -1,4 +1,5 @@
 use mb_import_validate::Table;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -241,7 +242,10 @@ fn validate_refuses_line_numbers_beyond_bigint_before_touching_outputs() {
 fn validate_row_or_flush_write_failure_exits_2() {
     let dev_full = std::path::Path::new("/dev/full");
     if !dev_full.exists() {
-        eprintln!("SKIP: /dev/full missing on this platform");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "SKIP: /dev/full missing on this platform"
+        );
         return;
     }
     let dir = scratch_dir("devfull");
