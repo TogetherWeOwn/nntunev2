@@ -108,9 +108,9 @@ binding also sets the cookie `__Host-nntune-old-page`. With that cookie, a reque
 no `x-nntune-session-binding` header gets `503` from the three routes that finish a sign-in,
 before anything is used up, and `404` instead of `401` from `/api/library`. The web app of
 now sends the header there, so a reload is all it takes. No date makes this safe to leave
-out, because a page can stay open for any time. Release it only when the web app that sends
-the binding is out. To go back, first take back this requirement, then the web app. In the
-other order the web app from before cannot sign in browsers that have the cookie.
+out, because a page can stay open for any time. It goes out in the same deploy as the page
+check below, which decides the order. In a browser that has the cookie, a web app from before
+cannot finish a sign-in for as long as the API has this requirement.
 
 A page from before this can still show the listener before, and nothing gives it away. It can ask
 who is signed in and name that one, its Save and Hide name nobody, and a session from before
@@ -120,16 +120,14 @@ changes nothing. That starts with the first request to the new API. Every tab th
 before has to be reloaded once, also in browsers where nobody else ever signed in. Until then
 it can read, sign in and sign out. Requests with a bearer token are not affected.
 
-Release the API first and the web app right after it. In between, pages can read but not
-write. The other way round, the new web app would clear the mark that still stops some old
-pages, before the API does.
+An old page does not say any of this. Hide and Play next do nothing, Save says that it could
+not make the playlist, and music stops at the end of the song without a message, because each
+song starts with a write (`POST /v1/plays`). A reload that a cache answers with the old page
+needs a second one. What an old page already stored for the next listener stays.
 
-To go back and stay private, keep two things: this check in the API, and a web app that sends
-the header. The rest of the API can go back. An API without the check stores what old pages
-write for the next listener again, and more than before, because the mark is cleared. An older
-web app with the check can only read, so it is private and nobody can change anything. The
-header is a promise that the page acts only for the listener it shows, so do not add it to an
-older web app.
+[Releases that old pages cannot write to](ops.md#releases-that-old-pages-cannot-write-to) has
+the order of a release, what to check before it, and how to go back. The header is a promise
+that the page acts only for the listener it shows, so do not add it to an older web app.
 
 `POST /v1/me/library/import`, for saved albums and artists, works the same way, with
 `session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
