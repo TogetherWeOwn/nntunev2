@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
+import type { PickedId } from './ids.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { claimPlay, enqueueNext, playAll, playId, playTracks } from './play.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
@@ -11,12 +12,18 @@ const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrac
 	medium_no: null, track_no: null, art_url: null, available, ...(track_id && { track_id })
 });
 
+const picked = 'pressed' as PickedId;
+const firstId = playId(row('a', true));
+// @ts-expect-error Play and Shuffle could start a hidden song if the first song's id passed as a pressed one.
+const notPicked: PickedId = firstId;
+void notPicked;
+
 describe('playTracks', () => {
 	it('queues only available tracks and starts the chosen one', async () => {
 		const queue = createQueueController(createQueue([{ id: 'old', title: 'Old', artist: '', streamUrl: '' }]));
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const player = { queue, media: { playSelected } } as never;
-		await playTracks(player, [row('a', true), row('b', false), row('c', true)], row('c', true));
+		await playTracks(player, [row('a', true), row('b', false), row('c', true)], row('c', true), picked);
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['old', 'a', 'c']);
 		expect(index).toBe(2);
@@ -26,7 +33,7 @@ describe('playTracks', () => {
 	it('queues and plays the published track id when the API gives one', async () => {
 		const queue = createQueueController(createQueue([]));
 		const playSelected = vi.fn().mockResolvedValue(undefined);
-		await playTracks({ queue, media: { playSelected } } as never, [row('a', true, 'track-a'), row('b', true)], row('a', true, 'track-a'));
+		await playTracks({ queue, media: { playSelected } } as never, [row('a', true, 'track-a'), row('b', true)], row('a', true, 'track-a'), picked);
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['track-a', 'b']);
 		expect(index).toBe(0);
@@ -35,7 +42,7 @@ describe('playTracks', () => {
 
 	it('ignores an unavailable start row', async () => {
 		const playSelected = vi.fn();
-		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], row('a', false));
+		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], row('a', false), picked);
 		expect(playSelected).not.toHaveBeenCalled();
 	});
 });
@@ -47,8 +54,8 @@ describe('where a list starts', () => {
 	it.each([
 		['Play skips hidden songs', ['a'], playAll, 'b'],
 		['Play starts on the first song when all of them are hidden', ['a', 'b', 'c'], playAll, 'a'],
-		['a hidden song the member picks still plays', ['a'], (player: never, tracks: typeof rows) => playTracks(player, tracks, tracks[1]), 'a'],
-		['a pick that is not in the list starts nothing', [], (player: never, tracks: typeof rows) => playTracks(player, tracks, undefined), undefined]
+		['a hidden song the member picks still plays', ['a'], (player: never, tracks: typeof rows) => playTracks(player, tracks, tracks[1], picked), 'a'],
+		['a pick that is not in the list starts nothing', [], (player: never, tracks: typeof rows) => playTracks(player, tracks, undefined, picked), undefined]
 	] as const)('%s', async (_, blocked: readonly string[], play, start) => {
 		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => blocked.includes(recordingMbid!));
 		const playSelected = vi.fn().mockResolvedValue(undefined);
@@ -67,7 +74,7 @@ describe('where a list starts', () => {
 		const before = queue.snapshot;
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const earlier = claimPlay();
-		await playTracks({ queue, media: { playSelected } } as never, rows, pick);
+		await playTracks({ queue, media: { playSelected } } as never, rows, pick, picked);
 		expect(queue.sourceForQueuedPlay(playId(pick))).not.toBeNull();
 		expect(playSelected).not.toHaveBeenCalled();
 		expect(queue.snapshot).toBe(before);

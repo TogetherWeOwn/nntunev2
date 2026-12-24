@@ -4,6 +4,7 @@ import { createQueue } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
+import type { PickedId } from './ids.js';
 import { playTracks } from './play.js';
 import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
@@ -74,7 +75,8 @@ describe('a radio that answers after the member chose another song', () => {
 		const { player: fake, playSelected } = player();
 		const reply = late();
 		const started = start(fake);
-		await playTracks(fake, [song('chosen')], song('chosen'));
+		const picked = 'chosen' as PickedId;
+		await playTracks(fake, [song('chosen')], song('chosen'), picked);
 		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
 		await started;
 		expect(playSelected).toHaveBeenCalledOnce();

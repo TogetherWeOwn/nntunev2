@@ -28,6 +28,7 @@
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import type { PickedId } from '#lib/catalogue/ids.js';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
@@ -162,7 +163,8 @@
 		if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
 	}
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void playTracks(player, tracks, chosen);
+	// SearchResults calls this only for a row the member pressed.
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void playTracks(player, tracks, chosen, chosen?.track_id as PickedId);
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 

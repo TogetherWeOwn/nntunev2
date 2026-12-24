@@ -94,7 +94,7 @@
 			<section class="block">
 				<h2>Popular</h2>
 				<TrackTable onradio={songRadio(player)} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
-					onplay={(row) => playTracks(player, shown, trackOf(row))}
+					onplay={(row) => playTracks(player, shown, trackOf(row), row.id)}
 					onqueue={queue}
 					onshare={(row) => shareTrack(trackOf(row))} />
 				{#if popular.length > 5}

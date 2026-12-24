@@ -13,7 +13,7 @@
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
-	import type { TrackRow } from './track-table.js';
+	import type { PickedRow, TrackRow } from './track-table.js';
 
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
@@ -21,7 +21,7 @@
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
-		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
+		rows: readonly TrackRow[]; label: string; onplay: (row: PickedRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
 		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onradio?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
@@ -165,17 +165,19 @@
 		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
 	}
 
+	const pick = (row: TrackRow) => onplay(row as PickedRow);
+
 	function rowClick(event: MouseEvent, row: TrackRow) {
 		if ((event.target as Element).closest('a, button')) return;
 		selectedKey = row.key;
-		if (pointer !== 'mouse' && row.playable) onplay(row);
+		if (pointer !== 'mouse' && row.playable) pick(row);
 	}
 
 	function rowKey(event: KeyboardEvent, row: TrackRow) {
 		if (event.target !== event.currentTarget) return;
 		if (event.key === 'Enter' && row.playable) {
 			event.preventDefault();
-			onplay(row);
+			pick(row);
 		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			event.preventDefault();
 			let sibling = event.currentTarget as Element | null;
@@ -213,7 +215,7 @@
 				use:contextMenu={(invoker, point) => openMenu(row, invoker, point)}
 				onpointerdown={(event) => (pointer = event.pointerType)}
 				onclick={(event) => rowClick(event, row)}
-				ondblclick={(event) => { if (row.playable && !(event.target as Element).closest('a, button')) onplay(row); }}
+				ondblclick={(event) => { if (row.playable && !(event.target as Element).closest('a, button')) pick(row); }}
 				onkeydown={(event) => rowKey(event, row)}>
 				{#if onmove}
 					<button type="button" class="grip" aria-label={`Reorder ${row.title}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder, or press Alt and an arrow key"
@@ -223,7 +225,7 @@
 				{/if}
 				<span class="index">
 					{#if row.playable}
-						<button type="button" class="start" aria-label={`${row.number ?? index + 1}. Play ${row.title}`} onclick={() => onplay(row)}>
+						<button type="button" class="start" aria-label={`${row.number ?? index + 1}. Play ${row.title}`} onclick={() => pick(row)}>
 							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{row.number ?? index + 1}</span>{/if}
 							<span class="glyph"><Icon name="play" size={16} /></span>
 						</button>

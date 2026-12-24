@@ -5,7 +5,7 @@ import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
-import type { PlayId } from './ids.js';
+import type { PickedId, PlayId } from './ids.js';
 
 /** The API leaves `track_id` out when it plays a song by its recording. */
 export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (track.mbid as string);
@@ -28,10 +28,13 @@ export const claimPlay = latest();
 
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
 export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> =>
-	playTracks(player, tracks, firstOpen(tracks), suggestions);
+	startOn(player, tracks, firstOpen(tracks), suggestions);
 
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
-export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
+export const playTracks = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, _picked: PickedId): Promise<void> =>
+	startOn(player, tracks, chosen);
+
+async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
 	const playable = tracks.filter((track) => track.available);
 	if (!chosen?.available || !playable.some((track) => playId(track) === playId(chosen))) return;
 	const isLatest = claimPlay();

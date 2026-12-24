@@ -3,7 +3,7 @@
 	import { ApiClient } from '#lib/api/client.js';
 	import { artistImagePath, readArtistExtras, readArtistPick, readArtistSection, type ArtistAbout as About, type CatalogueAlbum, type CatalogueArtist, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
-	import { playTracks } from '#lib/catalogue/play.js';
+	import { playAll } from '#lib/catalogue/play.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import Icon from '#lib/design/Icon.svelte';
 	import { artAt } from '#lib/library/art.js';
@@ -46,7 +46,7 @@
 				<span class="title">{pick.title}</span>
 				{#if pick.release}<a href={`/album/${pick.release_mbid ?? ''}`}>{pick.release}</a>{/if}
 			</div>
-			<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => pick && playTracks(player, [pick], pick)}><Icon name="play" size={20} /></button>
+			<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => pick && playAll(player, [pick])}><Icon name="play" size={20} /></button>
 		</div>
 	</section>
 {/if}

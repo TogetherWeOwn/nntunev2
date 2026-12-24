@@ -49,7 +49,7 @@
 	<ChartState view={chart.view} retry={chart.retry}>
 		{#snippet ready()}
 			<ActionRow playLabel={`Play ${title}`} onplay={() => void playAll(player, tracks)} />
-			<TrackTable onradio={songRadio(player)} {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])} />
+			<TrackTable onradio={songRadio(player)} {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)], row.id)} />
 		{/snippet}
 	</ChartState>
 </main>

@@ -108,7 +108,7 @@
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
 		<TrackTable onradio={songRadio(player)} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => playTracks(player, tracks, tracks[rows.indexOf(row)])}
+			onplay={(row) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id)}
 			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
 			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />

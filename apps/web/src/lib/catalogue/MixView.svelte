@@ -72,7 +72,7 @@
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
-			onplay={(picked) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key))} />
+			onplay={(picked) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), picked.id)} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>

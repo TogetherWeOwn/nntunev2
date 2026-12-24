@@ -23,7 +23,7 @@
 	import EmptyState from '../ui/EmptyState.svelte';
 	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
+	import { arrangeRows, rowsSummary, sortChoices, type PickedRow, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
 	import { playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
@@ -144,10 +144,10 @@
 		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
 	}
 
-	function playFrom(index: number) {
-		const chosen = tracksByKey.get(arranged[index]!.key)!;
+	function playFrom(row: PickedRow) {
+		const chosen = tracksByKey.get(row.key)!;
 		const queue = shown.filter((track): track is CatalogueTrack => track === chosen || preferences.allows(track));
-		return playTracks(player, queue, chosen);
+		return playTracks(player, queue, chosen, row.id);
 	}
 
 	async function copyLink() {
@@ -218,7 +218,7 @@
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => playFrom(arranged.indexOf(row))}
+			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={playFrom}
 				onplaynext={(row) => enqueueNext(player, [tracksByKey.get(row.key)!])}
 				onqueue={(row) => enqueueTracks(player, [tracksByKey.get(row.key)!])}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
@@ -231,7 +231,7 @@
 		{/if}
 		{#if own && status.kind === 'ready'}
 			<RecommendedSongs tracks={recommended.filter(preferences.allows)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
-				onplay={(track) => void playTracks(player, [track], track)} />
+				onplay={(track) => void playAll(player, [track])} />
 		{/if}
 	{:else}
 		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>
