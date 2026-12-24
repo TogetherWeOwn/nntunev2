@@ -3881,6 +3881,24 @@ for (const press of ['a row', 'a row while it plays', 'Play after a pause'] as c
 	});
 }
 
+for (const plays of [false, true]) for (const ms of [0, 200]) {
+	test(`a row picked ${ms} ms after a lowered plan refused another one starts instead (on a device that plays ${plays})`, async () => {
+		const { server, computer, phone, tablet, step, wait, until, sounding } = await twoStreams(), here = plays ? computer : tablet, song = at(here);
+		await wait(5_000);
+		lowerBefore(server, here, ({ check, play_id }) => !check && !play_id);
+		pick(here, 12);
+		await until(() => server.streams === 1);
+		await wait(ms);
+		pick(here, 17);
+		let beside = 0;
+		for (let past = 0; past < 15_000; past += 50) {
+			await step();
+			if (sounding().filter(Boolean).length > 1 && here.playing() && at(here) !== song) beside++;
+		}
+		expect([beside, sounding().filter(Boolean).length, here.playing(), at(here), phone.playing()]).toEqual([0, 1, true, edition(18), false]);
+	});
+}
+
 for (const [heard, both] of [[5_000, false], [5_000, true], [0, false]] as const) {
 	test(`a row picked the moment a device is back in reach waits for the one that plays (two devices at once ${both}, lost ${heard} ms after it began)`, async () => {
 		const rig = owned(1), { server, computer, phone, step, until, watch, seen, sounding } = rig, tablet = rig.all[2]!, back = both ? [phone, tablet] : [phone];
