@@ -70,7 +70,7 @@ fn expiry_arrives_through_the_callers_wake_without_repolling() {
     });
     let waker = parker_waker(&parker);
     let mut cx = Context::from_waker(&waker);
-    let mut deadline = Box::pin(with_deadline(Never, 25, Failure("caller timeout")));
+    let mut deadline = std::pin::pin!(with_deadline(Never, 25, Failure("caller timeout")));
     let start = Instant::now();
     assert!(deadline.as_mut().poll(&mut cx).is_pending());
     let end = start + WATCHDOG;
