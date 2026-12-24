@@ -305,8 +305,9 @@ export function createMediaController(
 			if (grantBusy()) return;
 			const target = currentTrack(next);
 			const source = target && queue.sourceForQueuedPlay(target.id);
-			if (source) void playSelected(next, next.currentIndex, source);
-			return;
+			if (!source) return;
+			const play = () => playSelected(next, next.currentIndex, source);
+			return void (selection.reclaim?.('pick', play, next) ?? play());
 		}
 		if (queue.snapshot !== base) return;
 		if (origin === 'system') navigateQueue((state) => nextTrack(state, skip));
@@ -349,8 +350,10 @@ export function createMediaController(
 		if (previous === base) return;
 		const target = currentTrack(previous);
 		const source = target && queue.sourceForQueuedPlay(target.id);
-		if (target && source) void preparePlay(target.id, source.isCurrent,
+		if (!target || !source) return;
+		const play = () => preparePlay(target.id, source.isCurrent,
 			(grant) => playSelected(previous, previous.currentIndex, grant, '', grant), { retireSuperseded: true });
+		void (selection?.reclaim?.('pick', play, previous) ?? play());
 	}
 
 	const queueTransport = { playCurrent, pauseCurrent, onNext: () => nextFromQueue('system'), onPrevious: previousFromTransport };
