@@ -10,7 +10,16 @@ fn room_respects_both_caps_and_the_budget_comes_from_clamped_vars() {
         assert_eq!(budget.room(unfinished, hour), room, "{unfinished} {hour}");
     }
     for (jobs, follow_ups, room) in [(0, 0, 5), (3, 3, 2), (5, 5, 0), (8, 0, 2), (12, 2, 0)] {
-        assert_eq!(budget.follow_up_room(jobs, follow_ups), room);
+        assert_eq!(budget.follow_up_room(jobs, follow_ups, true), room);
+    }
+    for (max_jobs_per_hour, waiting, idle) in [(1, 0, 1), (2, 1, 1), (3, 1, 1), (5, 2, 2)] {
+        let budget = SourceBudget {
+            max_jobs_per_hour,
+            ..budget
+        };
+        assert_eq!(budget.follow_up_room(0, 0, true), waiting);
+        assert_eq!(budget.follow_up_room(0, 0, false), idle);
+        assert_eq!(budget.follow_up_room(max_jobs_per_hour, 0, false), 0);
     }
     let pair = |c: Option<&str>, h: Option<&str>| {
         let b = SourceBudget::from_vars(|name| match name {

@@ -124,7 +124,6 @@ pub(super) struct Release {
 
 pub(super) type Reasons = HashMap<String, Option<String>>;
 
-#[allow(async_fn_in_trait)]
 pub(super) trait Deps {
     async fn release(&self, mbid: &str) -> Result<Release, &'static str>;
     async fn playable(&self, recordings: &[&str]) -> Result<Playable, &'static str>;
@@ -304,6 +303,7 @@ mod run {
     use crate::worker_entry::{connect_fulfilment, connect_fulfilment_app, owner_playable};
 
     const TIMEOUT_SECS: u64 = 120;
+    const RECHECK_TIMEOUT_SECS: u64 = 15;
     const MIRROR_STATEMENT_MS: u64 = 5_000;
 
     const READY_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title \
@@ -344,11 +344,8 @@ mod run {
     pub(crate) async fn run(env: &Env) {
         let trace = crate::logging::resolve_trace_id(None);
         let mut totals = Totals::default();
-        let limit = worker::Delay::from(Duration::from_secs(TIMEOUT_SECS));
-        let checked = match select(std::pin::pin!(check(env, &trace, &mut totals)), limit).await {
-            Either::Left((checked, _)) => checked,
-            Either::Right(_) => Err("timeout"),
-        };
+        let checked = within(TIMEOUT_SECS, check(env, &trace, &mut totals)).await;
+        let rechecked = within(RECHECK_TIMEOUT_SECS, recheck(env)).await;
         let mut fields = json!({
             "checked": totals.checked,
             "tracks": totals.tracks,
@@ -358,6 +355,13 @@ mod run {
             "skipped": totals.skipped,
             "follow_ups_queued": totals.queued,
         });
+        match rechecked {
+            Ok(queued) => fields["weekly_rechecks_queued"] = queued.into(),
+            Err(stage) => {
+                let fields = json!({ "stage": format!("recheck_{stage}") });
+                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+            }
+        }
         match checked {
             Ok(ready) => {
                 fields["ready"] = ready.into();
@@ -368,6 +372,37 @@ mod run {
                 emit(Level::Error, "api.ready_check.failed", &trace, fields);
             }
         }
+    }
+
+    async fn within<T>(
+        secs: u64,
+        work: impl std::future::Future<Output = Result<T, &'static str>>,
+    ) -> Result<T, &'static str> {
+        let limit = worker::Delay::from(Duration::from_secs(secs));
+        match select(std::pin::pin!(work), limit).await {
+            Either::Left((done, _)) => done,
+            Either::Right(_) => Err("timeout"),
+        }
+    }
+
+    fn unix_now() -> Result<i64, &'static str> {
+        i64::try_from(worker::Date::now().as_millis() / 1000).map_err(|_| "clock")
+    }
+
+    fn budget(env: &Env) -> Option<SourceBudget> {
+        crate::music_source_runtime::source_config_from_env(env).ok()?;
+        let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
+        Some(SourceBudget::from_vars(var))
+    }
+
+    async fn recheck(env: &Env) -> Result<u32, &'static str> {
+        let Some(budget) = budget(env) else {
+            return Ok(0);
+        };
+        let app = connect_fulfilment_app(env).await.map_err(|_| "database")?;
+        let store = PgFulfilmentStore::new(app);
+        let queued = store.recheck_follow_ups(budget, unix_now()?).await;
+        queued.map_err(|_| "jobs")
     }
 
     struct Live<'a> {
@@ -442,11 +477,10 @@ mod run {
                 title: row.get(3),
             })
             .collect();
-        let now = i64::try_from(worker::Date::now().as_millis() / 1000).map_err(|_| "clock")?;
-        let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
-        let room = match crate::music_source_runtime::source_config_from_env(env) {
-            Ok(_) => follow_up_room(&app, SourceBudget::from_vars(var), now).await,
-            Err(_) => Ok(0),
+        let now = unix_now()?;
+        let room = match budget(env) {
+            Some(budget) => follow_up_room(&app, budget, now).await,
+            None => Ok(0),
         };
         let live = Live {
             env,

@@ -34,10 +34,11 @@ impl SourceBudget {
             .min(self.max_jobs_per_hour.saturating_sub(admitted_last_hour))
     }
 
-    pub fn follow_up_room(self, jobs_last_hour: u32, follow_ups_last_hour: u32) -> u32 {
-        let share = self.max_jobs_per_hour.div_ceil(2);
+    pub fn follow_up_room(self, jobs: u32, follow_ups: u32, member_waiting: bool) -> u32 {
+        // A limit of 1 has no half: the slot goes to a waiting member first.
+        let share = (self.max_jobs_per_hour / 2).max(u32::from(!member_waiting));
         share
-            .saturating_sub(follow_ups_last_hour)
-            .min(self.max_jobs_per_hour.saturating_sub(jobs_last_hour))
+            .saturating_sub(follow_ups)
+            .min(self.max_jobs_per_hour.saturating_sub(jobs))
     }
 }
