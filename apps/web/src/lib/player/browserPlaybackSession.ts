@@ -109,10 +109,14 @@ export function createBrowserPlaybackSession(
 				return (playId !== undefined || !uncertain) && current();
 			}, publish, onDiscarded, onMissing));
 		},
-		/** Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there. */
-		async check(trackId: string, playId?: string): Promise<'yes' | 'missing' | 'no'> {
+		/**
+		 * Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there.
+		 * 'room' when it can start beside the devices that play.
+		 */
+		async check(trackId: string, playId?: string): Promise<'yes' | 'room' | 'missing' | 'no'> {
 			const { reply, error } = await ask(() => ({ track_id: trackId, ...(playId ? { play_id: playId } : { check: true as const }) }));
 			if (reply?.status === 200) {
+				if (!playId && (reply.data as { room?: unknown } | null)?.room === true) return 'room';
 				return !playId || receiptFor(reply.data, { sessionBinding: binding, playbackSessionId: grant.playbackSessionId, trackId, playId }) ? 'yes' : 'no';
 			}
 			if (!(error instanceof ApiError)) return 'no';
@@ -126,9 +130,8 @@ export function createBrowserPlaybackSession(
 			return reply?.status === 200 ? 'yes' : gone(error) ? 'missing' : 'no';
 		},
 		/**
-		 * For a page whose device syncs get no answer: asks the member's other devices to pause, unless the API would not start
-		 * this track here. 'wait' while one still plays, 'unknown' without an answer or from an API that does not know this.
-		 * `solo` is one that played alone and may still sound out of reach.
+		 * For a page whose device syncs get no answer: asks the others to pause, unless the API would not start this track here.
+		 * 'wait' while one still plays, 'unknown' from an API that does not know this. `solo` played alone and is out of reach.
 		 */
 		async stopOthers(trackId: string, visit: number): Promise<{ free: 'yes' | 'no' | 'wait' | 'unknown'; solo?: SoloDevice | null }> {
 			const { reply, error } = await ask(() => ({ track_id: trackId, check: true, stop_others: true, visit }));

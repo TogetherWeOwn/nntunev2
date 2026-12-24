@@ -27,6 +27,8 @@ export type DeviceSync = {
 	older_ago_ms?: number;
 	/** Undefined with an API that does not wait for such a device. */
 	solo?: SoloDevice | null;
+	/** How many of the member's devices may play at once. */
+	max_streams?: number;
 };
 
 const DEVICES = '/v1/me/devices';
@@ -86,7 +88,7 @@ function parseDeviceSync(value: unknown): DeviceSync {
 			source: typeof value.handoff.source === 'string' ? value.handoff.source : undefined,
 			pending: value.handoff.pending === true, accepted: value.handoff.accepted === true,
 			heard: Number.isSafeInteger(value.handoff.heard) ? value.handoff.heard as number : undefined } : null;
-	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff, solo: parseSolo(value.solo), ...(isAmount(value.older_ago_ms) && { older_ago_ms: value.older_ago_ms }) };
+	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff, solo: parseSolo(value.solo), ...(isAmount(value.max_streams) && { max_streams: value.max_streams }), ...(isAmount(value.older_ago_ms) && { older_ago_ms: value.older_ago_ms }) };
 }
 
 export function createDevicesApi(client: ApiClient) {
