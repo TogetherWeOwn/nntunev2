@@ -2,7 +2,7 @@ import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
 import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { protectedPlayerAllowed } from './protected/capability.js';
-import type { UnsyncedDevice } from './devicesApi.js';
+import { parseSolo, type SoloDevice, type UnsyncedDevice } from './devicesApi.js';
 
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
 const PRIVATE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -128,12 +128,13 @@ export function createBrowserPlaybackSession(
 		/**
 		 * For a page whose device syncs get no answer: asks the member's other devices to pause, unless the API would not start
 		 * this track here. 'wait' while one still plays, 'unknown' without an answer or from an API that does not know this.
+		 * `solo` is one that played alone and may still sound out of reach.
 		 */
-		async stopOthers(trackId: string, visit: number): Promise<'yes' | 'no' | 'wait' | 'unknown'> {
+		async stopOthers(trackId: string, visit: number): Promise<{ free: 'yes' | 'no' | 'wait' | 'unknown'; solo?: SoloDevice | null }> {
 			const { reply, error } = await ask(() => ({ track_id: trackId, check: true, stop_others: true, visit }));
-			const playing = (reply?.data as { playing?: unknown } | null | undefined)?.playing;
-			if (typeof playing === 'boolean') return playing ? 'wait' : 'yes';
-			return error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown';
+			const said = reply?.data as { playing?: unknown; solo?: unknown } | null | undefined;
+			if (typeof said?.playing === 'boolean') return { free: said.playing ? 'wait' : 'yes', solo: parseSolo(said.solo) };
+			return { free: error instanceof ApiError && error.status > 400 && error.status < 500 ? 'no' : 'unknown' };
 		},
 		/**
 		 * For a page whose device syncs get no answer: says what it does, so that a start elsewhere waits until it has stopped.

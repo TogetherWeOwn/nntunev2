@@ -10,7 +10,9 @@ export type MemberDevice = {
 };
 export type DeviceQueue = { rev: string; ids: string[] };
 /** What the start route takes from a page whose device syncs fail. */
-export type UnsyncedDevice = { label: string; kind: DeviceKind; state: DeviceState };
+export type UnsyncedDevice = { label: string; kind: DeviceKind; state: DeviceState; bounded?: true };
+/** Another device that played alone when the API last heard of it. It may still sound out of reach. */
+export type SoloDevice = { device_id: string; label: string; kind: DeviceKind; seen_ago_ms: number };
 export type DeviceCommand =
 	| { kind: 'play' } | { kind: 'pause' } | { kind: 'next' } | { kind: 'previous' }
 	| { kind: 'volume'; args: { level: number } }
@@ -23,6 +25,8 @@ export type DeviceSync = {
 	devices: MemberDevice[]; commands: PendingCommand[]; poll_hint_ms: number; handoff: Handoff | null;
 	/** How long ago a page from an older version, which is not listed, last said that it plays. */
 	older_ago_ms?: number;
+	/** Undefined with an API that does not wait for such a device. */
+	solo?: SoloDevice | null;
 };
 
 const DEVICES = '/v1/me/devices';
@@ -59,6 +63,12 @@ function parseCommand({ kind, args }: Record<string, unknown>): DeviceCommand | 
 	return null;
 }
 
+export function parseSolo(value: unknown): SoloDevice | null | undefined {
+	if (value === null) return null;
+	return isRecord(value) && typeof value.device_id === 'string' && typeof value.label === 'string' && DEVICE_KINDS.includes(value.kind) && isAmount(value.seen_ago_ms)
+		? { device_id: value.device_id, label: value.label, kind: value.kind as DeviceKind, seen_ago_ms: value.seen_ago_ms } : undefined;
+}
+
 function parseDeviceSync(value: unknown): DeviceSync {
 	if (!isRecord(value) || !Array.isArray(value.devices) || !Array.isArray(value.commands) || !isAmount(value.poll_hint_ms)) {
 		throw new ApiError(502, 'request_failed', 'Invalid devices response');
@@ -76,12 +86,12 @@ function parseDeviceSync(value: unknown): DeviceSync {
 			source: typeof value.handoff.source === 'string' ? value.handoff.source : undefined,
 			pending: value.handoff.pending === true, accepted: value.handoff.accepted === true,
 			heard: Number.isSafeInteger(value.handoff.heard) ? value.handoff.heard as number : undefined } : null;
-	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff, ...(isAmount(value.older_ago_ms) && { older_ago_ms: value.older_ago_ms }) };
+	return { devices, commands, poll_hint_ms: value.poll_hint_ms, handoff, solo: parseSolo(value.solo), ...(isAmount(value.older_ago_ms) && { older_ago_ms: value.older_ago_ms }) };
 }
 
 export function createDevicesApi(client: ApiClient) {
 	return {
-		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; queue_version?: number; accepted?: number; heard?: number; visit?: number }, signal?: AbortSignal): Promise<DeviceSync> {
+		async syncDevices(body: { device_id: string; label: string; kind: DeviceKind; state?: DeviceState; queue?: DeviceQueue; queue_version?: number; accepted?: number; heard?: number; visit?: number; bounded?: true }, signal?: AbortSignal): Promise<DeviceSync> {
 			return parseDeviceSync(await client.post<unknown>(`${DEVICES}/sync`, { ...body, coordinated: true, accepted: body.accepted ?? 0 }, signal));
 		},
 		async sendDeviceCommand(deviceId: string, command: DeviceCommand): Promise<void> {
@@ -89,7 +99,7 @@ export function createDevicesApi(client: ApiClient) {
 			await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/commands`, { kind, args: 'args' in rest ? rest.args : {} });
 		},
 		/** Moves the member's playback to `deviceId` from `from`; with `after`, only while that is still the newest handoff. */
-		async requestHandoff(deviceId: string, body: { from: string; local: boolean; after?: number; displaced?: boolean; follow?: string }): Promise<number> {
+		async requestHandoff(deviceId: string, body: { from: string; local: boolean; after?: number; displaced?: boolean; follow?: string; solo?: 'wait' | 'cancel' }): Promise<number> {
 			const reply = await client.post<unknown>(`${DEVICES}/${encodeURIComponent(deviceId)}/handoff`, body);
 			if (!isRecord(reply) || !Number.isSafeInteger(reply.seq)) throw new ApiError(502, 'request_failed', 'Invalid handoff response');
 			return reply.seq as number;

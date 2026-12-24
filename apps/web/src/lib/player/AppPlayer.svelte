@@ -122,7 +122,7 @@
 	$effect.pre(() => { if (!queueClosed) spoken = player.queueAnnouncement; });
 	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
 	$effect(() => {
-		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
+		if ((player.connect.remote || player.connect.waiting || player.connect.pending) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
 	});
 	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
 	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);

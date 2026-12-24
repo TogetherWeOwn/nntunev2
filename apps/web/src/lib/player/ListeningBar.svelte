@@ -28,10 +28,29 @@
 		return () => clearInterval(tick);
 	});
 
+	// Play pressed while something waits brings up the wait. Its words take the focus, not a button: another Space or Enter
+	// must not be the press that starts here anyway.
+	let waiting = $state<HTMLElement>();
+	$effect(() => { if (connect.called) waiting?.focus(); });
+
 	const position = $derived(device ? connect.position(device, now, track?.duration_ms ?? undefined) : 0);
 </script>
 
-{#if connect.waiting}
+{#if connect.pending}
+	{@const { label, kind, away, offered } = connect.pending}
+	<section class="nt-listening-bar" class:away aria-label="Waiting for another device" data-testid="listening-bar">
+		<DeviceIcon {kind} size={18} />
+		<span bind:this={waiting} class="text" role="status" tabindex="-1" id="nt-pending-text" data-testid="pending-text">
+			<strong>{offered ? `Can’t reach ${label}` : away ? `Waiting for ${label}…` : 'Moving playback…'}</strong>
+			{#if offered}<small>It may still be playing offline. Both could play at once.</small>
+			{:else if away}<small>Starts here once it stops.</small>{/if}
+		</span>
+		{#if offered}
+			<button type="button" class="pill" data-testid="play-anyway" aria-describedby="nt-pending-text" onclick={() => connect.playAnyway()}>Play here anyway</button>
+		{/if}
+		<button type="button" class="pill" data-testid="cancel-pending" onclick={() => connect.cancelPending()}>Cancel</button>
+	</section>
+{:else if connect.waiting}
 	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar">
 		<DeviceIcon size={18} />
 		<span class="text"><strong>Listening on {connect.label}</strong></span>
@@ -71,20 +90,21 @@
 	.nt-listening-bar {
 		position: fixed;
 		inset-inline: 0;
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) - 2.75rem);
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) - var(--nt-listening-h, 2.75rem));
 		z-index: var(--nt-z-player);
 		display: flex;
 		align-items: center;
 		gap: var(--nt-space-2);
-		block-size: 2.75rem;
+		block-size: var(--nt-listening-h, 2.75rem);
 		padding-inline: var(--nt-space-3);
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
 	}
-	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: 2.75rem; }
-	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: 5.5rem; }
-	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + 2.75rem); }
+	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: var(--nt-listening-h, 2.75rem); }
+	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: calc(2.75rem + var(--nt-listening-h, 2.75rem)); }
+	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + var(--nt-listening-h, 2.75rem)); }
 	.text { display: grid; flex: 1; min-inline-size: 0; line-height: 1.2; }
+	.text:focus { outline: 2px solid currentColor; outline-offset: 2px; }
 	.text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; font-weight: 800; }
 	.text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; opacity: 0.85; }
 	button {
@@ -114,6 +134,10 @@
 		.nt-listening-bar { inset-inline: var(--nt-space-2); gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding-inline: var(--nt-space-2); }
 		.nt-listening-bar > :global(svg:first-child) { display: none; }
 		.volume { display: none; }
+		:global(html:has(.nt-listening-bar.away)) { --nt-listening-h: 6.5rem; }
+		.away { flex-wrap: wrap; align-content: center; justify-content: flex-end; }
+		.away .text { flex-basis: 100%; }
+		.away .text small { white-space: normal; }
 	}
 	@media (pointer: coarse) {
 		button { min-block-size: 2.5rem; }
