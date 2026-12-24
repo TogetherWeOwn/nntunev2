@@ -13934,7 +13934,8 @@ pub(crate) mod tests {
                     .borrow()
                     .get(actor_user_id)
                     .map(String::as_str),
-            ) {
+            ) || self.deleting_users.borrow().contains(actor_user_id)
+            {
                 return Ok(PlanFeatureOutcome::ActorNotAdmin);
             }
             if !self.plans.borrow().iter().any(|plan| plan.id == plan_id) {
@@ -14032,6 +14033,14 @@ pub(crate) mod tests {
             if self.deleting_users.borrow().contains(user_id) {
                 return Ok(CreateOutcome::AccountDeleting);
             }
+            if !matches!(allowance, Allowance::Monthly { .. })
+                && !crate::admin::is_admin_role(
+                    self.user_roles.borrow().get(user_id).map(String::as_str),
+                )
+                && !self.service_accounts.borrow().contains(user_id)
+            {
+                return Ok(CreateOutcome::NotEligible);
+            }
             let open = self
                 .track_requests
                 .borrow()
@@ -14042,6 +14051,14 @@ pub(crate) mod tests {
                         && row.status == "open"
                 })
                 .map(|row| row.id.clone());
+            if self.track_shared_audio.borrow().contains(&target.mbid)
+                || self
+                    .track_own_audio
+                    .borrow()
+                    .contains(&(user_id.to_string(), target.mbid.clone()))
+            {
+                return Ok(CreateOutcome::AlreadyAvailable);
+            }
             if let Some(id) = &open {
                 let supporters = self.track_supporters.borrow();
                 let mine = supporters
@@ -14059,14 +14076,6 @@ pub(crate) mod tests {
                 if matches!(state.as_deref(), Some("failed" | "needs_review")) {
                     return Ok(CreateOutcome::NotFindable);
                 }
-            }
-            if self.track_shared_audio.borrow().contains(&target.mbid)
-                || self
-                    .track_own_audio
-                    .borrow()
-                    .contains(&(user_id.to_string(), target.mbid.clone()))
-            {
-                return Ok(CreateOutcome::AlreadyAvailable);
             }
             if let Allowance::Monthly { plan_id, .. } = allowance {
                 let limit = match self
@@ -14217,7 +14226,8 @@ pub(crate) mod tests {
                     .borrow()
                     .get(actor_user_id)
                     .map(String::as_str),
-            ) {
+            ) || self.deleting_users.borrow().contains(actor_user_id)
+            {
                 return Ok(StatusOutcome::ActorNotAdmin);
             }
             let mut rows = self.track_requests.borrow_mut();

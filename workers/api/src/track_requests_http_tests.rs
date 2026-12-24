@@ -700,6 +700,94 @@ fn admin_reads_refuse_a_demoted_or_fenced_admin_and_sweep_nothing() {
 }
 
 #[test]
+fn admin_writes_refuse_a_fenced_admin_and_change_nothing() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &admin, "recording", SONG_A))["id"].as_str().unwrap().to_string();
+    let binding = binding_of(&h, &admin);
+    let unknown = h.call_full("GET", "/v1/no-such-route", None, None, None);
+    let writes = [
+        (
+            format!("/v1/admin/track-requests/{id}"),
+            json!({"status": "declined", "expected_status": "open", "expected_revision": 0}),
+        ),
+        (
+            "/v1/admin/plan-features/plus/track_requests".into(),
+            json!({"enabled": false, "monthly_quota": 9, "expected_revision": 0}),
+        ),
+    ];
+    let write = |path: &str, payload: &serde_json::Value| {
+        call(&h, "PUT", path, Some(payload.clone()), &admin, Some(&binding))
+    };
+    let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_plan_features.borrow()]);
+    let before = stored();
+    h.store.deleting_users.borrow_mut().insert("admin1".into());
+    for (path, payload) in &writes {
+        let resp = write(path, payload);
+        assert_eq!((resp.status, &resp.body), (404, &unknown.body), "{path}");
+        assert_eq!(stored(), before, "{path}");
+    }
+    assert!(h.store.track_audit.borrow().is_empty());
+    h.store.deleting_users.borrow_mut().clear();
+    for (path, payload) in &writes {
+        assert_eq!(write(path, payload).status, 200, "{path}");
+    }
+    assert_eq!(h.store.track_audit.borrow().len(), 2);
+}
+
+#[test]
+fn an_admin_allowance_needs_the_role_or_a_service_account_when_the_request_is_written() {
+    use crate::track_requests::{Allowance, CreateOutcome, RequestTarget};
+    let h = enabled();
+    seed_admin_user(&h, "admin1", "admin@example.com");
+    let target = |mbid: &str| RequestTarget {
+        kind: TargetKind::Recording,
+        mbid: mbid.into(),
+        title: "Fixture".into(),
+        artist_name: None,
+    };
+    let create = |mbid: &str, allowance: Allowance, id: &str| {
+        let month = crate::track_requests::month_window(NOW);
+        block_on(h.store.create_track_request("admin1", &target(mbid), allowance, month, NOW, id)).unwrap()
+    };
+    assert_eq!(create(SONG_A, Allowance::Unlimited, "req-a"), CreateOutcome::Created("req-a".into()));
+    h.store.user_roles.borrow_mut().insert("admin1".into(), "member".into());
+    for allowance in [Allowance::Unlimited, Allowance::OwnerOnly, Allowance::Service { limit: 5 }] {
+        for mbid in [SONG_A, SONG_B] {
+            assert_eq!(create(mbid, allowance, "req-b"), CreateOutcome::NotEligible, "{allowance:?} {mbid}");
+        }
+    }
+    assert_eq!(h.store.track_requests.borrow().len(), 1);
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+    h.store.service_accounts.borrow_mut().insert("admin1".into());
+    let service = create(SONG_B, Allowance::Service { limit: 5 }, "req-b");
+    assert_eq!(service, CreateOutcome::Created("req-b".into()));
+}
+
+#[test]
+fn an_available_track_is_reported_before_an_open_request_for_it() {
+    let h = enabled();
+    seed_user(&h, "pro1", "pro@example.com");
+    let pro = magic_login(&h, "pro@example.com");
+    paid(&h, "pro1", "pro");
+    assert_eq!(ask(&h, &pro, "recording", SONG_A).status, 201);
+    assert_eq!(body(&ask(&h, &pro, "recording", SONG_A))["outcome"], "already_requested");
+    let own = ("pro1".to_string(), SONG_A.to_string());
+    let available = || {
+        let resp = ask(&h, &pro, "recording", SONG_A);
+        (resp.status, body(&resp)["message"].clone())
+    };
+    let expected = (409, json!("already available"));
+    h.store.track_own_audio.borrow_mut().insert(own.clone());
+    assert_eq!(available(), expected, "own audio");
+    h.store.track_own_audio.borrow_mut().remove(&own);
+    h.store.track_shared_audio.borrow_mut().insert(SONG_A.into());
+    assert_eq!(available(), expected, "shared audio");
+    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+}
+
+#[test]
 fn a_fenced_member_who_lost_eligibility_gets_account_deleting_and_claims_no_slot() {
     let h = enabled();
     seed_user(&h, "plus1", "plus@example.com");
