@@ -1,0 +1,222 @@
+import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { serveFlac, test } from './helpers/private-music-fixture.js';
+
+type Who = 'A' | 'B';
+const KINDS = ['Track', 'Popular', 'Pick', 'Chart', 'Trending', 'Search', 'Radio', 'Library'] as const;
+type Kind = (typeof KINDS)[number];
+const id = (who: Who, kind: number, n: number) => `${who.toLowerCase().repeat(8)}-000${kind}-4000-8000-00000000000${n}`;
+const songs = (who: Who, kind: Kind) => (kind === 'Track' || kind === 'Pick' ? [1] : [1, 2]).map((n) => {
+	const mbid = id(who, KINDS.indexOf(kind), n);
+	return { mbid, track_id: mbid, title: `${who} ${kind} Song ${n}`, artist: `${who} Band`, artist_mbid: null, release_mbid: null, release: null, year: 2025, duration_ms: 14_000, art_url: null, available: true };
+});
+const track = (who: Who) => songs(who, 'Track')[0]!.mbid;
+const artist = (who: Who) => id(who, 9, 1);
+const binding = (who: Who) => `${who.repeat(42)}A`;
+
+/** One browser, one cookie: every reply is for whoever is signed in when the request leaves. */
+async function serve(context: BrowserContext, origin: string, library: 'empty' | 'populated' = 'empty') {
+	const plays: string[] = [];
+	const holds: { path: string; who: Who; gate: Promise<void> }[] = [];
+	const [{ body: audio }] = privateStagingAudio();
+	const chart = (who: Who, kind: Kind) => ({ items: songs(who, kind).map((song, index) => ({ rank: index + 1, plays: 1, track: song })) });
+	const replies: Record<string, (who: Who) => unknown> = {
+		'/v1/charts/tracks/week': (who) => chart(who, 'Chart'),
+		'/v1/charts/albums/week': () => ({ items: [] }),
+		'/v1/charts/trending': (who) => chart(who, 'Trending'),
+		'/v1/search': (who) => ({ query: 'synthetic', artists: [], albums: [], tracks: songs(who, 'Search') }),
+		'/v1/radio': (who) => ({ items: songs(who, 'Radio') }),
+		'/v1/me/likes/session': (who) => ({ session_binding: binding(who), items: [] }),
+		'/v1/me/hidden': () => ({ tracks: [], artists: [] }),
+		'/api/library': (who) => library === 'empty' ? [] : songs(who, 'Library').map(({ mbid, title }) => ({ id: mbid, title, duration_ms: 14_000 })),
+		...Object.fromEntries((['A', 'B'] as const).flatMap((owner) => [
+			[`/v1/tracks/${track(owner)}`, () => songs(owner, 'Track')[0]],
+			[`/v1/artists/${artist(owner)}`, () => ({ artist: { mbid: artist(owner), name: `${owner} Band` }, albums: [], top_tracks: songs(owner, 'Popular') })],
+			[`/v1/artists/${artist(owner)}/pick`, () => ({ pick: songs(owner, 'Pick')[0] })]
+		]))
+	};
+	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+	await context.route((url) => url.origin === origin && (url.pathname.startsWith('/v1/') || url.pathname === '/api/library'), async (route) => {
+		const request = route.request(), { pathname } = new URL(request.url());
+		if (pathname === '/v1/auth/magic/finish') {
+			const { token } = request.postDataJSON();
+			return route.fulfill({ headers: { 'set-cookie': `sid=${token}; Path=/; HttpOnly; SameSite=Lax` }, json: { ok: true, email: `${token}@example.test` } });
+		}
+		const who = /(?:^|; )sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
+		if (!who) return route.fulfill({ status: 401, json: { code: 'unauthorized', message: 'x', retryable: false } });
+		for (const hold of holds) if (hold.path === pathname && hold.who === who) await hold.gate;
+		if (pathname.startsWith('/v1/plays/media/')) return serveFlac(route, audio);
+		if (pathname === '/v1/plays') {
+			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
+			plays.push(`${who} plays ${trackId}`);
+			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: 'synthetic_play', durationMs: 14_000 } });
+		}
+		const reply = replies[pathname];
+		if (!reply) return route.fulfill({ status: 404, json: { code: 'not_found', message: 'x', retryable: false } });
+		return route.fulfill({ headers: { 'x-nntune-session-binding': binding(who) }, json: reply(who) });
+	});
+	/** Replies to `who` on `path` wait until the returned function runs. */
+	const hold = (path: string, who: Who) => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		holds.push({ path, who, gate: promise });
+		return resolve;
+	};
+	return { plays, hold };
+}
+
+async function signIn(page: Page, origin: string, who: Who) {
+	await page.goto(`${origin}/auth/magic?token=${who}`);
+	await page.getByRole('button', { name: /sign in with this link/i }).click();
+	await page.waitForURL('**/library');
+}
+
+async function switchToB(context: BrowserContext, origin: string) {
+	const other = await context.newPage();
+	await signIn(other, origin, 'B');
+	await other.close();
+}
+
+/** Opens `path` as a link in the app does, without a reload. */
+async function follow(page: Page, path: string) {
+	await page.evaluate((href) => {
+		const link = Object.assign(document.createElement('a'), { href });
+		document.body.append(link);
+		link.click();
+		link.remove();
+	}, path);
+	await page.waitForURL(`**${path}`);
+}
+
+const main = (page: Page) => page.getByRole('main');
+const play = (page: Page, name: string) => main(page).getByRole('button', { name: `Play ${name}`, exact: true }).click();
+const rows = (page: Page) => main(page).getByRole('list').getByRole('listitem').filter({ hasText: /Song \d/ });
+const doubleClick = (page: Page) => rows(page).first().dblclick();
+const nowPlaying = (page: Page) => page.getByTestId('library-now-playing').first();
+const missSwitches = (page: Page) => page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+
+/** `path` names one listener's songs on track and artist pages. Charts and Search answer whoever asks. */
+const surfaces = {
+	track: { kind: 'Track', path: (who) => `/track/${track(who)}`, press: (page, who) => play(page, `${who} Track Song 1`), read: (who) => `/v1/tracks/${track(who)}` },
+	artist: { kind: 'Popular', path: (who) => `/artist/${artist(who)}`, press: (page, who) => play(page, `${who} Band`), read: (who) => `/v1/artists/${artist(who)}` },
+	'top songs': { kind: 'Chart', path: () => '/browse/charts/songs', press: (page) => play(page, 'Top songs'), read: () => '/v1/charts/tracks/week' },
+	search: { kind: 'Search', path: () => '/search?q=synthetic', press: doubleClick, read: () => '/v1/search' },
+	'artist pick': { kind: 'Pick', path: (who) => `/artist/${artist(who)}`, press: (page, who) => play(page, `${who} Pick Song 1`), read: (who) => `/v1/artists/${artist(who)}/pick` },
+	'charts overview': { kind: 'Chart', path: () => '/browse/charts', press: doubleClick, read: () => '/v1/charts/tracks/week' },
+	trending: { kind: 'Trending', path: () => '/browse/new-and-trending', press: (page) => play(page, 'New and trending'), read: () => '/v1/charts/trending' }
+} satisfies Record<string, { kind: Kind; path: (who: Who) => string; press: (page: Page, who: Who) => Promise<void>; read: (who: Who) => string }>;
+type Surface = keyof typeof surfaces;
+const names = Object.keys(surfaces) as Surface[];
+const mainPages = names.slice(0, 4);
+
+async function expectPlaying(page: Page, list: { title: string }[]) {
+	await expect(nowPlaying(page)).toContainText(list[0]!.title);
+	const toggle = page.locator('#nt-player-queue');
+	if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+	const queued = page.getByTestId('queue-item');
+	await expect(queued).toHaveCount(list.length);
+	await expect(queued).toContainText(list.map(({ title }) => title));
+	await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('audio')].some((audio) => !audio.paused))).toBe(true);
+}
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+for (const heard of [true, false]) for (const name of names) for (const library of ['empty', 'populated'] as const) {
+	if (library === 'populated' && !mainPages.includes(name)) continue;
+	test(`the listener who signed in from another tab plays from ${name} on the first press (switch ${heard ? 'heard' : 'missed'}, ${library} library)`, async ({ context, page, origin }) => {
+		const { kind, path, press } = surfaces[name], before = surfaces[name === 'trending' ? 'track' : 'trending'];
+		const { plays } = await serve(context, origin, library);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(origin + before.path('A'));
+		await before.press(page, 'A');
+		await expect.poll(() => plays).toHaveLength(1);
+
+		await switchToB(context, origin);
+		await follow(page, path('B'));
+		await press(page, 'B');
+		await expectPlaying(page, songs('B', kind));
+		expect(plays.slice(1)).toEqual([`B plays ${songs('B', kind)[0]!.mbid}`]);
+	});
+}
+
+for (const heard of [true, false]) for (const name of mainPages) {
+	test(`${name} left open across a ${heard ? 'heard switch loads for the new listener and plays on the first press' : 'missed switch loads for the new listener on the first press and plays on the next'}`, async ({ context, page, origin }) => {
+		const { kind, path, press, read } = surfaces[name];
+		const { plays } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(origin + path('A'));
+		await expect(main(page)).toContainText(`A ${kind} Song 1`);
+		const loaded = page.waitForResponse(async (response) => new URL(response.url()).pathname === read('A') && ((await response.request().headerValue('cookie')) ?? '').includes('sid=B'));
+		await switchToB(context, origin);
+
+		if (!heard) await press(page, 'A');
+		await loaded;
+		const shown = name === 'track' || name === 'artist' ? 'A' : 'B';
+		await expect(main(page)).toContainText(`${shown} ${kind} Song 1`);
+		await expect(nowPlaying(page)).toHaveCount(0);
+		expect(plays).toEqual([]);
+
+		await press(page, shown);
+		await expectPlaying(page, songs(shown, kind));
+		expect(plays).toEqual([`B plays ${songs(shown, kind)[0]!.mbid}`]);
+	});
+}
+
+for (const heard of [true, false]) {
+	test(`a song started from search keeps playing when the library answers late in a tab that held the earlier listener’s library (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { search, trending } = surfaces, own = songs('B', 'Search');
+		const { plays, hold } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(origin + search.path());
+		await expect.poll(() => page.evaluate(() => Object.values(sessionStorage).join())).toContain(binding('A'));
+		await search.press(page);
+		await expect.poll(() => plays).toHaveLength(1);
+		await follow(page, trending.path());
+		await switchToB(context, origin);
+
+		const release = hold('/api/library', 'B');
+		await follow(page, search.path());
+		await search.press(page);
+		await expectPlaying(page, own);
+		const answered = page.waitForResponse('**/api/library');
+		release();
+		await answered;
+		await page.waitForTimeout(500);
+		await expectPlaying(page, own);
+		await expect(rows(page).first()).toContainText(own[0]!.title);
+		expect(plays.slice(1)).toEqual([`B plays ${own[0]!.mbid}`]);
+	});
+}
+
+for (const name of mainPages) for (const wait of ['Play', 'song radio'] as const) {
+	test(`the earlier listener’s ${wait} from ${name}, still waiting at the switch, leaves the new listener’s queue alone`, async ({ context, page, origin }) => {
+		const { kind, path, press } = surfaces[name], own = songs('B', kind);
+		const { plays, hold } = await serve(context, origin);
+		await signIn(page, origin, 'A');
+		await page.goto(origin + path('A'));
+		const startRadio = async () => {
+			await rows(page).first().click({ button: 'right' });
+			await page.getByRole('menuitem', { name: 'Go to song radio', exact: true }).click();
+		};
+		const slow = wait === 'Play' ? '/v1/me/likes/session' : '/v1/radio';
+		const release = hold(slow, 'A');
+		const asked = page.waitForRequest((request) => new URL(request.url()).pathname === slow);
+		await (wait === 'Play' ? press(page, 'A') : startRadio());
+		await asked;
+
+		await switchToB(context, origin);
+		await follow(page, surfaces.trending.path('B'));
+		await follow(page, path('B'));
+		await press(page, 'B');
+		await expectPlaying(page, own);
+		release();
+		await page.waitForTimeout(500);
+		await expectPlaying(page, own);
+		expect(plays).toEqual([`B plays ${own[0]!.mbid}`]);
+
+		await startRadio();
+		await expect(nowPlaying(page)).toContainText('B Radio Song 1');
+	});
+}
