@@ -690,6 +690,12 @@ function createMemberPlaylists() {
 			}, (api) => api.addPlaylistTracks(id, fresh), id, () => {
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
+			}, {
+				check: {
+					saved: (found) => !!found && fresh.every((song) => found.track_mbids.includes(song.track_mbid)),
+					unsure: fresh.length === 1 ? 'We couldn’t confirm that song was added. Check the playlist before you try again.'
+						: 'We couldn’t confirm those songs were added. Check the playlist before you try again.'
+				}
 			});
 		},
 
@@ -702,7 +708,12 @@ function createMemberPlaylists() {
 		},
 
 		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id, undefined, {
+				check: {
+					saved: (found) => found?.track_mbids.join() === order.join(),
+					unsure: 'We couldn’t confirm the new order was saved. Check the playlist before you move songs again.'
+				}
+			});
 		},
 
 		setCover(id: string, cover: Blob | null) {

@@ -78,11 +78,15 @@ export async function continueWithRadio(player: AppPlayer, recordings: readonly 
 }
 
 const ENHANCE_ADDS = 10;
+/** The Enhance under way for each playlist. Until it ends, another press would add a second batch. */
+const enhancing = new Map<string, AccountSession>();
 
 export async function enhancePlaylist(id: string, session: AccountSession | undefined): Promise<void> {
 	if (!session?.isCurrent()) return;
 	const before = memberPlaylists.tracksOf(id) ?? [];
 	if (!before.length) return void pushToast('Add a few songs first, then Enhance can suggest more.');
+	if (enhancing.get(id)?.isCurrent()) return void pushToast('Still enhancing this playlist.');
+	enhancing.set(id, session);
 	try {
 		const have = new Set(before);
 		const found = await readRadio(trackSeeds(before), ENHANCE_ADDS * 3);
@@ -92,12 +96,14 @@ export async function enhancePlaylist(id: string, session: AccountSession | unde
 		if (!(await memberPlaylists.add(id, savedSongs(songs)))) return;
 		const fresh = [...added];
 		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
-		await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
+		const mixed = await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
 		if (!session.isCurrent()) return;
-		pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
+		pushToast(`${mixed ? 'Enhanced with' : 'Added'} ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
 			action: { label: 'Undo', run: () => void (session.isCurrent() && Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid)))) }
 		});
 	} catch {
 		if (session.isCurrent()) pushToast('We couldn’t enhance this playlist. Try again.');
+	} finally {
+		if (enhancing.get(id) === session) enhancing.delete(id);
 	}
 }
