@@ -50,10 +50,12 @@
 		if (!navigator.locks) return void (view = { kind: 'unsupported' });
 		const { signal } = (abort = new AbortController());
 		if (!quiet) view = { kind: 'loading' };
+		let session: AccountSession | undefined;
 		try {
 			// A sign-in or sign-out in any tab holds this lock, so this waits for the account it leaves.
 			await navigator.locks.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
-			const session = await captureAuthFence();
+			session = await captureAuthFence();
+			if (signal.aborted) return;
 			if (!session) throw new Error('No account session');
 			void hidden.load();
 			void memberPlaylists.load();
@@ -65,6 +67,7 @@
 			view = { kind: 'ready', daylist: loaded, session };
 		} catch (cause) {
 			if (signal.aborted) return;
+			if (session?.isCurrent() === false) return void attempt++;
 			const status = cause instanceof ApiError ? cause.status : 0;
 			if (status === 401) view = { kind: 'signed-out' };
 			else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };

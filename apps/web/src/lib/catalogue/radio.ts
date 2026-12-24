@@ -7,7 +7,7 @@ import { asOwner } from '../api/client.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
 import type { RecordingId } from './ids.js';
-import { claimPlay, enqueueTracks, playAll, shuffled } from './play.js';
+import { claimPlay, enqueueTracks, playAll, pressedBy, shuffled } from './play.js';
 
 export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 
@@ -26,8 +26,9 @@ export async function readRadio(seeds: readonly RadioSeed[], limit = RADIO_LENGT
 	return parseTracks(body?.items).filter((track) => track.available && preferences.allows(track));
 }
 
-export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string, asker?: AccountSession): Promise<void> {
-	const gone = () => !!asker && !asker.isCurrent();
+/** `asker` loaded the page's songs. `presser` pressed the button, before this file had loaded. */
+export async function startRadio(player: AppPlayer, seeds: readonly RadioSeed[], name: string, asker?: AccountSession, presser = asker ?? pressedBy()): Promise<void> {
+	const gone = () => presser?.isCurrent() === false;
 	if (gone()) return;
 	if (!seeds.length) return void pushToast('There is nothing to start a radio from.');
 	player.announceQueue(`Starting ${name} radio.`, true);
@@ -48,7 +49,9 @@ export function weave(songs: readonly CatalogueTrack[], suggestions: readonly Ca
 	return shuffled(songs).flatMap((song, index) => (index % SMART_SHUFFLE_EVERY === SMART_SHUFFLE_EVERY - 1 && fresh.length ? [song, fresh.shift()!] : [song]));
 }
 
-export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[]): Promise<void> {
+export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueTrack[], presser = pressedBy()): Promise<void> {
+	const gone = () => presser?.isCurrent() === false;
+	if (gone()) return;
 	const playable = songs.filter((song) => song.available);
 	if (!playable.length) return;
 	const current = claimPlay();
@@ -56,19 +59,20 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 	try {
 		suggestions = await readRadio(trackSeeds(playable.map((song) => song.mbid)), Math.min(MAX_LIMIT, Math.ceil(playable.length / SMART_SHUFFLE_EVERY) + 2));
 	} catch {
-		pushToast('We couldn’t add suggestions, so this is a plain shuffle.');
+		if (!gone()) pushToast('We couldn’t add suggestions, so this is a plain shuffle.');
 	}
-	if (!current()) return;
+	if (!current() || gone()) return;
 	const mixed = weave(playable, suggestions);
 	const added = new Set(playable.map((song) => song.mbid));
 	const marks = new Map<string, Suggestion>(mixed.filter((song) => !added.has(song.mbid)).map((song) => [song.mbid, 'smart-shuffle']));
 	await playAll(player, mixed, marks);
 }
 
-export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string): Promise<void> {
+export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string, asker?: AccountSession): Promise<void> {
+	if (asker?.isCurrent() === false) return;
 	try {
 		const songs = await readRadio(recordings.map((mbid) => ({ kind: 'track', mbid })));
-		if (player.queue.snapshot.tracks.at(-1)?.id === lastId) await enqueueTracks(player, songs, 'autoplay');
+		if (player.queue.snapshot.tracks.at(-1)?.id === lastId) await enqueueTracks(player, songs, 'autoplay', asker);
 	} catch {}
 }
 

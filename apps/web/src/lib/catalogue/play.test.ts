@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { AccountSession } from '../auth-fence.js';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
+import { createPlayerController } from '../player/controller.svelte.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
 const session = vi.hoisted(() => ({ read: (): Promise<string | null> => Promise.resolve(null) }));
@@ -43,31 +45,6 @@ describe('playTracks', () => {
 	});
 });
 
-describe('a listener who leaves while the player reads their session', () => {
-	it.each([
-		['Play on a row', (p: never, asker: never) => playTracks(p, [row('a', true)], row('a', true), undefined, asker)],
-		['Play or Shuffle', (p: never, asker: never) => playAll(p, [row('a', true)], undefined, asker)],
-		['Add to queue', (p: never, asker: never) => enqueueTracks(p, [row('a', true)], undefined, asker)],
-		['Play next', (p: never, asker: never) => enqueueNext(p, [row('a', true)], asker)]
-	])('%s changes nothing, and still works for one who stays', async (_name, press) => {
-		for (const stays of [false, true]) {
-			const queue = createQueueController(createQueue([]));
-			const changed = vi.fn(() => true);
-			const reply = Promise.withResolvers<string | null>();
-			session.read = () => reply.promise;
-			let current = true;
-			const asker = { signal: new AbortController().signal, isCurrent: () => current };
-			const player = { needsBrowserSession: true, bindBrowserPlayback() {}, queue, replaceQueue: changed, media: { playSelected: changed }, announceQueue() {} };
-			const pressed = press(player as never, asker as never);
-			current = stays;
-			reply.resolve('binding');
-			await pressed;
-			expect(changed).toHaveBeenCalledTimes(stays ? 1 : 0);
-			expect(queue.hasLibraryTrack('a')).toBe(stays);
-		}
-	});
-});
-
 describe('where a list starts', () => {
 	afterEach(() => vi.restoreAllMocks());
 	const rows = [row('off', false), row('a', true), row('b', true), row('c', true)];
@@ -101,6 +78,93 @@ describe('where a list starts', () => {
 		expect(queue.snapshot).toBe(before);
 		expect(queue.hasLibraryTrack('a')).toBe(false);
 		expect(earlier()).toBe(true);
+	});
+});
+
+describe('after another listener signs in', () => {
+	const binding = 'A'.repeat(43);
+	function listener() {
+		const lifetime = new AbortController();
+		const account = { generation: 'synthetic', signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, run: async (work: () => unknown) => work() } as AccountSession;
+		return { account, leave: () => lifetime.abort() };
+	}
+	const actions: [string, (player: never, tracks: CatalogueTrack[], asker?: AccountSession) => Promise<void>][] = [
+		['Play', (player, tracks, asker) => playAll(player, tracks, undefined, asker)],
+		['Add to queue', (player, tracks, asker) => enqueueTracks(player, tracks, undefined, asker)],
+		['Play next', enqueueNext]
+	];
+	const open = () => {
+		const fetchFn: typeof fetch = async (_, init) => {
+			const { session_id, track_id } = JSON.parse(String(init?.body));
+			return Response.json({ sessionBinding: binding, playbackSessionId: session_id, trackId: track_id, playId: 'synthetic', durationMs: 120_000 });
+		};
+		const player = createPlayerController(createQueue([]), { flush: async () => {} }, undefined, { fetchFn });
+		onTestFinished(() => player.destroy());
+		return { player, queued: () => player.queue.snapshot.tracks.map(({ id }) => id) };
+	};
+
+	it.each(actions)('%s takes the new listener’s songs and none of the earlier one’s', async (_, press) => {
+		const { player, queued } = open(), a = listener(), b = listener();
+		session.read = async () => binding;
+		await press(player as never, [row('a', true)], a.account);
+		expect(queued()).toEqual(['a']);
+		a.leave();
+		expect(queued()).toEqual([]);
+		await press(player as never, [row('a', true)], a.account);
+		await press(player as never, [row('a', true)]);
+		expect(queued()).toEqual([]);
+		await press(player as never, [row('b', true)], b.account);
+		expect(queued()).toEqual(['b']);
+		await press(player as never, [row('a', true)], a.account);
+		expect(queued()).toEqual(['b']);
+	});
+
+	it.each(actions)('%s waiting on the server when its listener leaves changes nothing', async (_, press) => {
+		const { player, queued } = open(), a = listener(), reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const pressed = press(player as never, [row('a', true)], a.account);
+		a.leave();
+		reply.resolve(binding);
+		await pressed;
+		expect(queued()).toEqual([]);
+	});
+
+	it.each(actions)('%s stays refused until the server verifies the new listener', async (_, press) => {
+		const { player, queued } = open(), b = listener();
+		player.purgeAtAuthBoundary();
+		session.read = async () => null;
+		await press(player as never, [row('b', true)], b.account);
+		expect(queued()).toEqual([]);
+		session.read = async () => binding;
+		await press(player as never, [row('b', true)], b.account);
+		expect(queued()).toEqual(['b']);
+	});
+
+	it.each(actions)('%s works when an empty library already bound the new listener', async (_, press) => {
+		const { player, queued } = open(), b = listener();
+		player.purgeAtAuthBoundary();
+		player.bindBrowserPlayback(b.account, binding);
+		expect(player.reconcileLibrary([], () => true)).toBe(true);
+		await press(player as never, [row('b', true)], b.account);
+		expect(queued()).toEqual(['b']);
+	});
+
+	it.each(actions)('%s without an owner stays refused after the new listener plays, even for the same songs', async (_, press) => {
+		const { player, queued } = open(), b = listener();
+		session.read = async () => binding;
+		player.purgeAtAuthBoundary();
+		await playAll(player as never, [row('b', true), row('c', true)], undefined, b.account);
+		expect(player.reconcileLibrary([...player.queue.snapshot.tracks], () => true)).toBe(true);
+		await press(player as never, [row('a', true)]);
+		await press(player as never, [row('c', true)]);
+		expect(queued()).toEqual(['b', 'c']);
+		expect(player.queue.snapshot.currentIndex).toBe(0);
+		expect(player.moveQueuedTrack(1, 0)).toBe(true);
+		expect(player.removeQueuedTrack(0)).toBe(true);
+		expect(queued()).toEqual(['b']);
+		expect(player.reconcileLibrary([{ id: 'own' }, ...player.queue.snapshot.tracks], () => true)).toBe(true);
+		await press(player as never, [row('c', true)]);
+		expect(queued()).toContain('c');
 	});
 });
 
