@@ -26,7 +26,7 @@ GITHUB_REPOSITORY. Dry run unless --apply (a dry run still writes the
 first-seen marker key `__ts_sweep_seen` into ts- KV namespaces).
 """
 import argparse
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import datetime as dt
 import json
@@ -45,13 +45,16 @@ if _SCRIPTS_DIR not in sys.path:
 
 from json_boundary import (
     JsonObject,
+    canonical_json,
     decode_json,
     expect_list,
     expect_object,
+    is_object,
     optional_int,
     optional_list,
     optional_object,
     optional_str,
+    optional_value,
     require_field,
     require_str,
 )
@@ -83,7 +86,7 @@ class CloudflareClient(Protocol):
     def t(self) -> str: ...
     @property
     def http(self) -> Callable[..., tuple[int, object]]: ...
-    def get_all(self, path: str, key: str | None = None) -> list[JsonObject]: ...
+    def get_all(self, path: str, key: str | None = None) -> Sequence[object]: ...
     def kv_seen(self, ns_id: str, now: dt.datetime) -> dt.datetime | None: ...
     def delete(self, path: str) -> tuple[bool, int, object]: ...
 
@@ -133,10 +136,10 @@ def _as_item(raw: SweepItem | object) -> SweepItem:
     raw_id = require_field(obj, "id", label="extra sweep item")
     if raw_id is not None and (isinstance(raw_id, bool) or not isinstance(raw_id, (str, int))):
         raise ValueError("extra sweep item.id must be a string, integer, or null")
-    created = obj.get("created")
+    created = optional_value(obj, "created")
     if created is not None and not isinstance(created, dt.datetime):
         raise ValueError("extra sweep item.created must be a datetime or null")
-    modified = obj.get("modified")
+    modified = optional_value(obj, "modified")
     if modified is not None and not isinstance(modified, dt.datetime):
         raise ValueError("extra sweep item.modified must be a datetime or null")
     return SweepItem(kind=kind, name=name, id=raw_id, created=created, modified=modified, extra_payload=raw)
@@ -163,10 +166,10 @@ class Cloudflare:
             if code != 200:
                 raise RuntimeError(f"GET {path}: {code} {str(body)[:200]}")
             body_obj = expect_object(body, label=f"Cloudflare GET {path} response")
-            raw_res = body_obj.get("result")
+            raw_res = optional_value(body_obj, "result")
             if raw_res is None:
                 entries: list[object] = []
-            elif isinstance(raw_res, dict):
+            elif is_object(raw_res):
                 # R2 buckets wrap the list inside a result object.
                 entries = optional_list(
                     expect_object(raw_res, label=f"Cloudflare GET {path}.result"),
@@ -176,12 +179,12 @@ class Cloudflare:
             else:
                 entries = expect_list(raw_res, label=f"Cloudflare GET {path}.result")
             rows = [expect_object(row, label=f"Cloudflare GET {path}.result[]") for row in entries]
-            first = json.dumps(rows[0], sort_keys=True) if rows else None
+            first = canonical_json(rows[0]) if rows else None
             if not rows or first is None or first in seen:
                 return out
             seen.add(first)
             out.extend(rows)
-            info = optional_object(body_obj, "result_info", label=f"Cloudflare GET {path} response") or {}
+            info = optional_object(body_obj, "result_info", label=f"Cloudflare GET {path} response") or JsonObject({})
             cursor = optional_str(info, "cursor", label=f"Cloudflare GET {path}.result_info")
             if cursor:
                 continue

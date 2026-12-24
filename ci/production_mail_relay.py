@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from typing import TypedDict
 import urllib.error
 import urllib.request
 
@@ -18,8 +19,12 @@ from json_boundary import (
     decode_json,
     expect_list,
     expect_object,
+    has_field,
+    object_keys,
+    optional_bool,
     optional_list,
     optional_str,
+    optional_value,
     require_bool,
     require_field,
     require_int,
@@ -36,9 +41,14 @@ BEARER = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SECRETS = ("MAIL_RELAY_BEARER", "MAIL_RELAY_RECIPIENT")
 # Settings a deploy would reset if they were set live and left out of the config: refuse rather than lose them.
-EXTRAS_DEFAULT = {"placement": ({}, None), "tail_consumers": ([], None), "logpush": (False, None), "limits": ({}, None)}
+EXTRAS_DEFAULT: dict[str, tuple[object, ...]] = {
+    "placement": ({}, None),
+    "tail_consumers": ([], None),
+    "logpush": (False, None),
+    "limits": ({}, None),
+}
 KEPT = ("compatibility_date", "compatibility_flags", "observability", "extras", "subdomain", "domains")
-OBSERVABILITY = {
+OBSERVABILITY: dict[str, object] = {
     "enabled": True,
     "head_sampling_rate": 1,
     "redact_query_string": True,
@@ -54,6 +64,36 @@ SEND_PAYLOAD = {
 
 class Refused(Exception):
     pass
+
+
+class SubdomainState(TypedDict):
+    enabled: bool
+    previews_enabled: bool
+
+
+class LiveRelayState(TypedDict):
+    compatibility_date: str
+    compatibility_flags: list[object]
+    observability: object
+    extras: dict[str, object]
+    bindings: list[dict[str, object]]
+    subdomain: SubdomainState
+    domains: list[str]
+    deployment_id: str
+    version_id: str
+    endpoint: str
+
+
+class RenderedConfig(TypedDict):
+    name: str
+    main: str
+    compatibility_date: str
+    compatibility_flags: list[object]
+    workers_dev: bool
+    preview_urls: bool
+    observability: object
+    vars: dict[str, str]
+    send_email: list[dict[str, str | None]]
 
 
 def require(condition: object, message: str) -> None:
@@ -103,7 +143,7 @@ def _cf_result_list(raw: object, *, label: str) -> list[object]:
     return require_list(envelope, "result", label=label, error=Refused)
 
 
-def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = None) -> JsonObject:
+def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = None) -> LiveRelayState:
     account = account or os.environ["CLOUDFLARE_ACCOUNT_ID"]
     script = f"/accounts/{account}/workers/scripts/{NAME}"
     settings = _cf_result_object(fetch(script + "/settings"), label="settings response")
@@ -128,12 +168,12 @@ def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = N
     hostname = optional_str(subdomain_result, "subdomain", label="workers subdomain", error=Refused) or ""
     require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", hostname), "The Workers subdomain is missing")
     raw_bindings = require_list(settings, "bindings", label="settings", error=Refused)
-    parsed_bindings: list[JsonObject] = []
+    parsed_bindings: list[tuple[str, dict[str, object]]] = []
     for entry in raw_bindings:
         binding = expect_object(entry, label="settings.bindings[]", error=Refused)
-        require_str(binding, "name", label="settings.bindings[]", non_empty=True, error=Refused)
-        parsed_bindings.append(binding)
-    parsed_bindings.sort(key=lambda binding: str(binding["name"]))
+        name = require_str(binding, "name", label="settings.bindings[]", non_empty=True, error=Refused)
+        parsed_bindings.append((name, {key: optional_value(binding, key) for key in object_keys(binding)}))
+    parsed_bindings.sort(key=lambda pair: pair[0])
     domains = sorted(
         optional_str(expect_object(row, label="domain entry", error=Refused), "hostname", label="domain entry", error=Refused)
         or ""
@@ -142,9 +182,9 @@ def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = N
     return {
         "compatibility_date": require_str(settings, "compatibility_date", label="settings", non_empty=True, error=Refused),
         "compatibility_flags": optional_list(settings, "compatibility_flags", label="settings", error=Refused),
-        "observability": settings.get("observability"),
-        "extras": {key: settings.get(key) for key in EXTRAS_DEFAULT},
-        "bindings": parsed_bindings,
+        "observability": optional_value(settings, "observability"),
+        "extras": {key: optional_value(settings, key) for key in EXTRAS_DEFAULT},
+        "bindings": [raw_binding for _, raw_binding in parsed_bindings],
         "subdomain": {
             "enabled": require_bool(edge, "enabled", label="script subdomain", error=Refused),
             "previews_enabled": require_bool(edge, "previews_enabled", label="script subdomain", error=Refused),
@@ -181,14 +221,18 @@ def check_live(state: object) -> None:
         and all(names[secret]["type"] == "secret_text" for secret in SECRETS),
         "A live relay binding has an unexpected type",
     )
-    require(obj.get("observability") == OBSERVABILITY, "The live relay telemetry is not the reviewed full-rate setting")
+    require(
+        optional_value(obj, "observability") == OBSERVABILITY,
+        "The live relay telemetry is not the reviewed full-rate setting",
+    )
     extras = require_object(obj, "extras", label="relay state", error=Refused)
     require(
-        all(extras.get(key) in allowed for key, allowed in EXTRAS_DEFAULT.items()),
+        all(optional_value(extras, key) in allowed for key, allowed in EXTRAS_DEFAULT.items()),
         "The live relay has a placement, tail consumer, log push or limit that a redeploy would reset",
     )
     require(
-        obj.get("subdomain") == {"enabled": True, "previews_enabled": False} and obj.get("domains") == [],
+        optional_value(obj, "subdomain") == {"enabled": True, "previews_enabled": False}
+        and optional_value(obj, "domains") == [],
         "The live relay exposure is not workers.dev only",
     )
     require(
@@ -197,7 +241,7 @@ def check_live(state: object) -> None:
     )
 
 
-def render(state: object, sha: str, main: str) -> JsonObject:
+def render(state: object, sha: str, main: str) -> RenderedConfig:
     require(SHA.fullmatch(sha), "The release SHA is not a full commit")
     check_live(state)
     obj = expect_object(state, label="relay state", error=Refused)
@@ -209,15 +253,17 @@ def render(state: object, sha: str, main: str) -> JsonObject:
         "compatibility_flags": optional_list(obj, "compatibility_flags", label="relay state", error=Refused),
         "workers_dev": True,
         "preview_urls": False,
-        "observability": obj.get("observability"),
+        "observability": optional_value(obj, "observability"),
         "vars": {"BUILD_SHA": sha},
         "send_email": [{"name": "EMAIL", "destination_address": names["EMAIL"]["destination_address"]}],
     }
 
 
-def expected_after(state: Mapping[str, object], config: Mapping[str, object]) -> dict[str, dict[str, str | None]]:
-    names = shape(require_field(state, "bindings", label="relay state", error=Refused))
-    vars_obj = require_object(config, "vars", label="config", error=Refused)
+def expected_after(state: object, config: object) -> dict[str, dict[str, str | None]]:
+    state_obj = expect_object(state, label="relay state", error=Refused)
+    config_obj = expect_object(config, label="config", error=Refused)
+    names = shape(require_field(state_obj, "bindings", label="relay state", error=Refused))
+    vars_obj = require_object(config_obj, "vars", label="config", error=Refused)
     names["BUILD_SHA"] = {
         "type": "plain_text",
         "text": require_str(vars_obj, "BUILD_SHA", label="config.vars", error=Refused),
@@ -233,16 +279,17 @@ def plan(state: object, config: object) -> list[str]:
     after = expected_after(state_obj, config_obj)
     config_vars = require_object(config_obj, "vars", label="config", error=Refused)
     require(
-        config_obj.get("name") == NAME
-        and config_obj.get("compatibility_date") == state_obj.get("compatibility_date")
-        and config_obj.get("compatibility_flags") == state_obj.get("compatibility_flags")
-        and config_obj.get("observability") == state_obj.get("observability")
-        and config_obj.get("workers_dev") is True
-        and config_obj.get("preview_urls") is False
-        and "routes" not in config_obj
-        and "route" not in config_obj
-        and config_obj.get("send_email") == [{"name": "EMAIL", "destination_address": live["EMAIL"]["destination_address"]}]
-        and set(config_vars) == {"BUILD_SHA"},
+        optional_value(config_obj, "name") == NAME
+        and optional_value(config_obj, "compatibility_date") == optional_value(state_obj, "compatibility_date")
+        and optional_value(config_obj, "compatibility_flags") == optional_value(state_obj, "compatibility_flags")
+        and optional_value(config_obj, "observability") == optional_value(state_obj, "observability")
+        and optional_value(config_obj, "workers_dev") is True
+        and optional_value(config_obj, "preview_urls") is False
+        and not has_field(config_obj, "routes")
+        and not has_field(config_obj, "route")
+        and optional_value(config_obj, "send_email")
+        == [{"name": "EMAIL", "destination_address": live["EMAIL"]["destination_address"]}]
+        and set(object_keys(config_vars)) == {"BUILD_SHA"},
         "The rendered config differs from the live relay",
     )
     lines: list[str] = []
@@ -416,7 +463,7 @@ def rollback(
     fetch: Callable[..., object] = cloudflare,
     account: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
-) -> JsonObject:
+) -> LiveRelayState:
     account = account or os.environ["CLOUDFLARE_ACCOUNT_ID"]
     state_obj = expect_object(state, label="rollback state", error=Refused)
     version_id = require_str(state_obj, "version_id", label="rollback state", non_empty=True, error=Refused)
@@ -498,7 +545,9 @@ def main(argv: Sequence[str]) -> None:
                     "The relay refuses the repository bearer; dispatch with bearerless=true to accept the weaker proof",
                 )
                 probe_open(endpoint, False)
-                dump(argv[1], {**state, "bearer_ok": False})
+                updated = {key: optional_value(state, key) for key in object_keys(state)}
+                updated["bearer_ok"] = False
+                dump(argv[1], updated)
                 print("::warning::BEARERLESS RUN: the 204 and 403 checks are skipped. Prove sign-in delivery from the relay logs.")
         elif command == "verify":
             state, sha = load(argv[1]), argv[2]
@@ -511,7 +560,7 @@ def main(argv: Sequence[str]) -> None:
                 time.sleep(3)
                 now = read_live()
             check_after(state, now, sha)
-            if state.get("bearer_ok") is False:
+            if optional_bool(state, "bearer_ok", label="relay state", error=Refused) is False:
                 reference = probe_open(endpoint, True)
                 print(
                     f"Relay serves version {now['version_id']} for {sha}: 401 reference {reference}; bindings, secrets and "

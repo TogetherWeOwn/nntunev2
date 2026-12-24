@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
 const {
+  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -16,11 +17,53 @@ const SCRIPT = join(ROOT, "scripts", "lint-python.sh");
 const RUFF_TOML = join(ROOT, "ruff.toml");
 const JSON_BOUNDARY = join(ROOT, ".github", "scripts", "json_boundary.py");
 
-const SYNTHETIC_TY_TOML = `[environment]
-python-version = "3.11"
-python-platform = "linux"
-extra-paths = [".github/scripts", "scripts"]
-`;
+const SYNTHETIC_ROOT_PYRIGHT = JSON.stringify(
+  {
+    pythonVersion: "3.11",
+    pythonPlatform: "Linux",
+    typeCheckingMode: "basic",
+    extraPaths: [".github/scripts", "scripts"],
+    reportAny: "error",
+    reportUnknownVariableType: "error",
+    reportUnknownArgumentType: "error",
+    reportUnknownMemberType: "error",
+    executionEnvironments: [
+      {
+        root: ".github/scripts/json_boundary.py",
+        reportAny: "none",
+        reportUnknownVariableType: "none",
+        reportUnknownArgumentType: "none",
+        reportUnknownMemberType: "none",
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+const SYNTHETIC_GH_PYRIGHT = JSON.stringify(
+  {
+    pythonVersion: "3.11",
+    pythonPlatform: "Linux",
+    typeCheckingMode: "basic",
+    extraPaths: [".", "../../scripts"],
+    reportAny: "error",
+    reportUnknownVariableType: "error",
+    reportUnknownArgumentType: "error",
+    reportUnknownMemberType: "error",
+    executionEnvironments: [
+      {
+        root: "json_boundary.py",
+        reportAny: "none",
+        reportUnknownVariableType: "none",
+        reportUnknownArgumentType: "none",
+        reportUnknownMemberType: "none",
+      },
+    ],
+  },
+  null,
+  2,
+);
 
 function runLint(cwd, args = []) {
   return spawnSync("bash", ["scripts/lint-python.sh", ...args], {
@@ -33,90 +76,153 @@ function git(cwd, args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
+function gitCommit(cwd, message) {
+  return spawnSync("git", ["commit", "-m", message], {
+    cwd,
+    encoding: "utf8",
+  });
+}
+
 function makeSyntheticRepo(files) {
-  const dir = mkdtempSync(join(tmpdir(), "py-lint-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "nntune-py-lint-test-"));
   git(dir, ["init", "-q", "-b", "main"]);
   git(dir, ["config", "user.email", "test@example.com"]);
   git(dir, ["config", "user.name", "Test"]);
   git(dir, ["config", "commit.gpgsign", "false"]);
   mkdirSync(join(dir, "scripts"), { recursive: true });
   mkdirSync(join(dir, ".github", "scripts"), { recursive: true });
+  mkdirSync(join(dir, ".githooks"), { recursive: true });
   copyFileSync(SCRIPT, join(dir, "scripts", "lint-python.sh"));
   copyFileSync(RUFF_TOML, join(dir, "ruff.toml"));
-  writeFileSync(join(dir, "ty.toml"), SYNTHETIC_TY_TOML, "utf8");
+  writeFileSync(join(dir, "pyrightconfig.json"), `${SYNTHETIC_ROOT_PYRIGHT}\n`, "utf8");
+  writeFileSync(
+    join(dir, ".github", "scripts", "pyrightconfig.json"),
+    `${SYNTHETIC_GH_PYRIGHT}\n`,
+    "utf8",
+  );
   copyFileSync(JSON_BOUNDARY, join(dir, ".github", "scripts", "json_boundary.py"));
+  const hook = join(dir, ".githooks", "pre-commit");
+  writeFileSync(
+    hook,
+    "#!/usr/bin/env bash\nset -euo pipefail\nexec bash scripts/lint-python.sh --staged\n",
+    "utf8",
+  );
+  chmodSync(hook, 0o755);
+  git(dir, ["config", "core.hooksPath", ".githooks"]);
   for (const [relPath, content] of Object.entries(files)) {
     const absPath = join(dir, relPath);
     mkdirSync(resolve(absPath, ".."), { recursive: true });
     writeFileSync(absPath, content, "utf8");
   }
   git(dir, ["add", "."]);
-  git(dir, ["commit", "-q", "-m", "init"]);
+  const initCommit = gitCommit(dir, "init");
+  assert.equal(initCommit.status, 0, `${initCommit.stdout}\n${initCommit.stderr}`);
   return dir;
 }
 
-const GOOD_PROBE = `from collections.abc import Sequence
+const VALID_PROBE = `from __future__ import annotations
+
+from collections.abc import Sequence
 from dataclasses import dataclass
-from json_boundary import decode_json, expect_object, require_bool, require_nullable_int, require_str
+from json_boundary import (
+    decode_json,
+    expect_list,
+    expect_object,
+    require_bool,
+    require_nullable_int,
+    require_str,
+)
 
 
 @dataclass(frozen=True)
 class LiveSequence:
     table: str
-    column: str
-    sequence: str
     readable: bool
     last_value: int | None
 
 
-def parse_live_sequence(raw: str) -> LiveSequence:
-    row = expect_object(decode_json(raw), label="sequence row")
-    return LiveSequence(
-        table=require_str(row, "table", label="sequence row", non_empty=True),
-        column=require_str(row, "column", label="sequence row", non_empty=True),
-        sequence=require_str(row, "sequence", label="sequence row", non_empty=True),
-        readable=require_bool(row, "readable", label="sequence row"),
-        last_value=require_nullable_int(row, "last_value", label="sequence row"),
-    )
+def parse_live_sequences(raw: str) -> list[LiveSequence]:
+    rows: list[LiveSequence] = []
+    for item in expect_list(decode_json(raw), label="sequences"):
+        row = expect_object(item, label="sequence row")
+        rows.append(
+            LiveSequence(
+                table=require_str(row, "table", label="sequence row", non_empty=True),
+                readable=require_bool(row, "readable", label="sequence row"),
+                last_value=require_nullable_int(row, "last_value", label="sequence row"),
+            )
+        )
+    return rows
 
 
-def check_sequences(rows: Sequence[LiveSequence]) -> list[int]:
+def active_values(rows: Sequence[LiveSequence]) -> list[int]:
     return [row.last_value for row in rows if row.last_value is not None]
 `;
 
-const BAD_3580_PROBE = `from dataclasses import dataclass
-from json_boundary import decode_json, expect_object, require_bool, require_str
-
-
-@dataclass(frozen=True)
-class LiveSequence:
-    table: str
-    column: str
-    sequence: str
-    readable: bool
-    last_value: int | None
-
-
-def parse_live_sequence(raw: str) -> LiveSequence:
-    row = expect_object(decode_json(raw), label="sequence row")
-    return LiveSequence(
-        table=require_str(row, "table", label="sequence row", non_empty=True),
-        column=require_str(row, "column", label="sequence row", non_empty=True),
-        sequence=require_str(row, "sequence", label="sequence row", non_empty=True),
-        readable=require_bool(row, "readable", label="sequence row"),
-        last_value=row.get("last_value"),
-    )
-`;
-
-const BAD_RAW_JSON_SUBSCRIPT = `from json_boundary import decode_json
+const UNSAFE_JSON_LOADS = `import json
 
 
 def read_last_value(raw: str) -> object:
-    data = decode_json(raw)
-    return data["last_value"]
+    return json.loads(raw)["last_value"]
 `;
 
-const BAD_RUFF_BUG = `import subprocess
+const UNSAFE_JSON_LOAD = `import json
+from typing import IO
+
+
+def read_result_id(response: IO[str]) -> object:
+    return json.load(response)["result"]["id"]
+`;
+
+const UNSAFE_LOOP_DECODED_LIST = `from json_boundary import decode_json, expect_list
+
+
+def read_values(raw: str) -> list[object]:
+    out: list[object] = []
+    for row in expect_list(decode_json(raw), label="rows"):
+        out.append(row["last_value"])
+    return out
+`;
+
+const UNSAFE_LOOP_EXPECT_OBJECT = `from json_boundary import decode_json, expect_list, expect_object
+
+
+def read_values(raw: str) -> list[object]:
+    out: list[object] = []
+    for item in expect_list(decode_json(raw), label="rows"):
+        row = expect_object(item, label="row")
+        out.append(row["last_value"])
+    return out
+`;
+
+const UNSAFE_DICT_CHECK_LOOKUP = `from json_boundary import decode_json
+
+
+def read_value(raw: str) -> object:
+    row = decode_json(raw)
+    if isinstance(row, dict):
+        return row["last_value"]
+    return None
+`;
+
+const UNSAFE_LOOP_DICT_CHECK = `from json_boundary import decode_json
+
+
+def read_values(raw: str) -> list[object]:
+    rows = decode_json(raw)
+    if not isinstance(rows, list):
+        raise ValueError("expected list")
+    out: list[object] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("expected dict")
+        if row.get("last_value") is None:
+            continue
+        out.append(row["last_value"])
+    return out
+`;
+
+const UNSAFE_SUBPROCESS = `import subprocess
 
 
 def unsafe_gate() -> bool:
@@ -124,54 +230,106 @@ def unsafe_gate() -> bool:
     return out.returncode == 0
 `;
 
-test("repository passes pinned ruff and ty checks", () => {
+const UNSAFE_UNCLOSED_OPEN = `def read_text(path: str) -> str:
+    handle = open(path, encoding="utf-8")
+    return handle.read()
+`;
+
+test("repository passes pinned ruff and basedpyright checks", () => {
   const res = runLint(ROOT);
   assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
 });
 
-test("staged check refuses #3580 missing-key pattern and unparsed JSON indexing", () => {
-  const dir = makeSyntheticRepo({ "scripts/probe.py": GOOD_PROBE });
-  try {
-    writeFileSync(join(dir, "scripts", "probe.py"), BAD_3580_PROBE, "utf8");
-    git(dir, ["add", "scripts/probe.py"]);
-    const res3580 = runLint(dir, ["--staged"]);
-    assert.notEqual(res3580.status, 0, "expected #3580 row.get('last_value') to be refused by ty");
-    assert.match(res3580.stdout + res3580.stderr, /invalid-argument-type/);
+test("json_boundary distinguishes missing last_value from valid null at runtime", () => {
+  const script = `
+import sys
+sys.path.insert(0, ${JSON.stringify(join(ROOT, ".github", "scripts"))})
+from json_boundary import decode_json, expect_object, require_nullable_int
 
-    writeFileSync(join(dir, "scripts", "probe.py"), BAD_RAW_JSON_SUBSCRIPT, "utf8");
-    git(dir, ["add", "scripts/probe.py"]);
-    const resRaw = runLint(dir, ["--staged"]);
-    assert.notEqual(resRaw.status, 0, "expected raw decode_json subscript to be refused by ty");
-    assert.match(resRaw.stdout + resRaw.stderr, /not-subscriptable/);
+ok_null = expect_object(decode_json('{"table":"t","last_value":null}'), label="sequence row")
+assert require_nullable_int(ok_null, "last_value", label="sequence row") is None
+ok_int = expect_object(decode_json('{"table":"t","last_value":42}'), label="sequence row")
+assert require_nullable_int(ok_int, "last_value", label="sequence row") == 42
 
-    writeFileSync(join(dir, "scripts", "probe.py"), BAD_RUFF_BUG, "utf8");
-    git(dir, ["add", "scripts/probe.py"]);
-    const resRuff = runLint(dir, ["--staged"]);
-    assert.notEqual(resRuff.status, 0, "expected unchecked subprocess.run to be refused by ruff");
-    assert.match(resRuff.stdout + resRuff.stderr, /PLW1510/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+missing = expect_object(decode_json('{"table":"t"}'), label="sequence row")
+try:
+    require_nullable_int(missing, "last_value", label="sequence row")
+except ValueError as err:
+    assert "missing required field 'last_value'" in str(err), str(err)
+else:
+    raise AssertionError("expected ValueError on missing last_value")
+`;
+  const res = spawnSync("python3", ["-I", "-B", "-c", script], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
 });
 
-test("staged check inspects only staged contents and completes under 3 seconds", () => {
-  const dir = makeSyntheticRepo({ "scripts/probe.py": GOOD_PROBE });
+test("real git commit and full lint refuse unsafe JSON lookups while valid controls pass under 3 seconds", () => {
+  const dir = makeSyntheticRepo({
+    ".github/scripts/probe.py": VALID_PROBE,
+    "scripts/probe.py": VALID_PROBE,
+  });
   try {
-    // Unstaged broken edit must not fail a staged clean edit.
-    writeFileSync(join(dir, "scripts", "probe.py"), `${GOOD_PROBE}\n`, "utf8");
-    git(dir, ["add", "scripts/probe.py"]);
-    writeFileSync(join(dir, "scripts", "probe.py"), BAD_3580_PROBE, "utf8");
-    const t0 = performance.now();
-    const resClean = runLint(dir, ["--staged"]);
-    const elapsedMs = performance.now() - t0;
-    assert.equal(resClean.status, 0, `${resClean.stdout}\n${resClean.stderr}`);
-    assert.ok(elapsedMs < 3000, `staged check took ${elapsedMs.toFixed(1)} ms (>= 3000 ms)`);
+    const cases = [
+      ["json.loads subscript", UNSAFE_JSON_LOADS, /TID251|reportAny/],
+      ["json.load nested subscript", UNSAFE_JSON_LOAD, /TID251|reportAny/],
+      ["loop over decoded list subscript", UNSAFE_LOOP_DECODED_LIST, /reportIndexIssue/],
+      ["loop over expect_object subscript", UNSAFE_LOOP_EXPECT_OBJECT, /reportIndexIssue/],
+      ["dict check then unchecked lookup", UNSAFE_DICT_CHECK_LOOKUP, /reportUnknownVariableType/],
+      ["loop with list+dict check then lookup", UNSAFE_LOOP_DICT_CHECK, /reportUnknown/],
+      ["unchecked subprocess.run", UNSAFE_SUBPROCESS, /PLW1510/],
+      ["unclosed open()", UNSAFE_UNCLOSED_OPEN, /SIM115/],
+    ];
+    for (const [label, source, pattern] of cases) {
+      writeFileSync(join(dir, ".github", "scripts", "probe.py"), source, "utf8");
+      git(dir, ["add", ".github/scripts/probe.py"]);
+      const commitRes = gitCommit(dir, `bad: ${label}`);
+      assert.notEqual(commitRes.status, 0, `expected git commit to refuse: ${label}`);
+      assert.match(commitRes.stdout + commitRes.stderr, pattern, label);
 
-    // Unstaged clean edit must not hide a staged bug.
+      const fullRes = runLint(dir);
+      assert.notEqual(fullRes.status, 0, `expected full lint to refuse: ${label}`);
+      assert.match(fullRes.stdout + fullRes.stderr, pattern, label);
+    }
+
+    // Valid control with mixed index/worktree: staged valid edit commits cleanly even if worktree is broken.
+    writeFileSync(join(dir, ".github", "scripts", "probe.py"), `${VALID_PROBE}\n`, "utf8");
+    git(dir, ["add", ".github/scripts/probe.py"]);
+    writeFileSync(join(dir, ".github", "scripts", "probe.py"), UNSAFE_LOOP_DICT_CHECK, "utf8");
+
+    const t0 = performance.now();
+    const okCommit = gitCommit(dir, "valid control with broken worktree");
+    const elapsedMs = performance.now() - t0;
+    assert.equal(okCommit.status, 0, `${okCommit.stdout}\n${okCommit.stderr}`);
+    assert.ok(elapsedMs < 3000, `real git commit took ${elapsedMs.toFixed(1)} ms (>= 3000 ms)`);
+
+    // Reverse mixed index/worktree: staged broken edit fails commit even if worktree is clean.
+    git(dir, ["add", ".github/scripts/probe.py"]);
+    writeFileSync(join(dir, ".github", "scripts", "probe.py"), VALID_PROBE, "utf8");
+    const badCommit = gitCommit(dir, "broken staged with clean worktree");
+    assert.notEqual(badCommit.status, 0, "staged unsafe lookup must fail git commit even when worktree is clean");
+
+    // Reset .github/scripts/probe.py and verify root scripts/probe.py routing under real git commit + full lint.
+    git(dir, ["add", ".github/scripts/probe.py"]);
+    writeFileSync(join(dir, "scripts", "probe.py"), UNSAFE_LOOP_EXPECT_OBJECT, "utf8");
     git(dir, ["add", "scripts/probe.py"]);
-    writeFileSync(join(dir, "scripts", "probe.py"), GOOD_PROBE, "utf8");
-    const resDirty = runLint(dir, ["--staged"]);
-    assert.notEqual(resDirty.status, 0, "staged bug must still fail even when working tree is clean");
+    const rootBadCommit = gitCommit(dir, "bad root script lookup");
+    assert.notEqual(rootBadCommit.status, 0, "root scripts/probe.py unsafe lookup must fail git commit");
+    assert.match(rootBadCommit.stdout + rootBadCommit.stderr, /reportIndexIssue/);
+
+    const rootBadFull = runLint(dir);
+    assert.notEqual(rootBadFull.status, 0, "root scripts/probe.py unsafe lookup must fail full lint");
+    assert.match(rootBadFull.stdout + rootBadFull.stderr, /reportIndexIssue/);
+
+    writeFileSync(join(dir, "scripts", "probe.py"), `${VALID_PROBE}\n`, "utf8");
+    git(dir, ["add", "scripts/probe.py"]);
+    const tRoot = performance.now();
+    const rootOkCommit = gitCommit(dir, "valid root script control");
+    const rootElapsedMs = performance.now() - tRoot;
+    assert.equal(rootOkCommit.status, 0, `${rootOkCommit.stdout}\n${rootOkCommit.stderr}`);
+    assert.ok(rootElapsedMs < 3000, `root git commit took ${rootElapsedMs.toFixed(1)} ms (>= 3000 ms)`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -181,7 +339,12 @@ test("typed JSON boundary unit tests pass", () => {
   for (const [dir, pattern] of [
     [".github/scripts", "test_json_boundary.py"],
     [".github/scripts", "test_database_sessions.py"],
+    [".github/scripts", "test_worker_5xx_alerts.py"],
+    [".github/scripts/vendor/test_site_sweep", "test_test_site_sweep.py"],
+    ["ci", "test_production_api_route.py"],
+    ["ci", "test_production_mail_relay.py"],
     ["scripts", "test_service_key.py"],
+    ["scripts", "test_cf_health_check.py"],
   ]) {
     const res = spawnSync("python3", ["-I", "-B", "-m", "unittest", "discover", "-s", dir, "-p", pattern], {
       cwd: ROOT,

@@ -1,14 +1,23 @@
 from dataclasses import dataclass
+import io
 import unittest
 
 from json_boundary import (
+    JsonObject,
+    canonical_json,
     decode_json,
     expect_list,
     expect_object,
+    has_field,
+    is_object,
+    load_json_stream,
+    object_keys,
+    optional_bool,
     optional_int,
     optional_list,
     optional_object,
     optional_str,
+    optional_value,
     require_bool,
     require_field,
     require_int,
@@ -48,6 +57,7 @@ class CustomBoundaryError(Exception):
 class JsonBoundaryTests(unittest.TestCase):
     def test_decode_json_rejects_duplicate_keys_non_finite_and_deep_nesting(self) -> None:
         self.assertEqual(decode_json(b'{"ok": 1}'), {"ok": 1})
+        self.assertEqual(load_json_stream(io.StringIO('{"ok": 2}')), {"ok": 2})
         with self.assertRaisesRegex(ValueError, "duplicate JSON object key"):
             decode_json('{"a": 1, "a": 2}')
         for bad in ("NaN", "Infinity", "-Infinity", "1e9999"):
@@ -57,6 +67,21 @@ class JsonBoundaryTests(unittest.TestCase):
             decode_json("[" * 65 + "]" * 65)
         with self.assertRaisesRegex(ValueError, "nesting limit"):
             decode_json("{}", max_depth=None)
+
+    def test_json_object_is_opaque_and_re_accepted_by_expect_object(self) -> None:
+        obj = expect_object(decode_json('{"b": 2, "a": 1}'))
+        self.assertIs(expect_object(obj), obj)
+        self.assertTrue(is_object(obj))
+        self.assertTrue(is_object({"a": 1}))
+        self.assertFalse(is_object([1]))
+        self.assertFalse(hasattr(obj, "__getitem__"))
+        self.assertFalse(hasattr(obj, "get"))
+        self.assertTrue(has_field(obj, "a"))
+        self.assertFalse(has_field(obj, "missing"))
+        self.assertEqual(object_keys(obj), ("b", "a"))
+        self.assertEqual(optional_value(obj, "a"), 1)
+        self.assertIsNone(optional_value(obj, "missing"))
+        self.assertEqual(canonical_json(obj), '{"a": 1, "b": 2}')
 
     def test_missing_last_value_key_is_refused_while_null_is_allowed(self) -> None:
         # Matches #3580: an omitted last_value field must fail instead of silently becoming None.
@@ -81,7 +106,8 @@ class JsonBoundaryTests(unittest.TestCase):
         self.assertEqual(require_int(obj, "n", low=0, high=10), 5)
         self.assertEqual(require_number(obj, "f"), 2.5)
         self.assertEqual(require_nullable_number(obj, "f"), 2.5)
-        self.assertEqual(require_object(obj, "o"), {})
+        self.assertEqual(require_object(obj, "o"), JsonObject({}))
+        self.assertEqual(canonical_json(require_object(obj, "o")), "{}")
         self.assertEqual(require_list(obj, "a"), [])
         self.assertEqual(expect_list([1, 2]), [1, 2])
 
@@ -99,21 +125,29 @@ class JsonBoundaryTests(unittest.TestCase):
             require_str(obj, "missing", label="payload", error=CustomBoundaryError)
 
     def test_optional_helpers_accept_omitted_or_null_and_reject_wrong_types(self) -> None:
-        obj = expect_object(decode_json('{"s": "x", "n": 3, "a": [1], "o": {"k": 1}, "null": null}'))
+        obj = expect_object(decode_json('{"s": "x", "b": false, "n": 3, "a": [1], "o": {"k": 1}, "null": null}'))
         self.assertEqual(optional_str(obj, "s"), "x")
         self.assertIsNone(optional_str(obj, "absent"))
         self.assertIsNone(optional_str(obj, "null"))
+        self.assertIs(optional_bool(obj, "b"), False)
+        self.assertIsNone(optional_bool(obj, "absent"))
+        self.assertIsNone(optional_bool(obj, "null"))
         self.assertEqual(optional_int(obj, "n", low=0), 3)
         self.assertIsNone(optional_int(obj, "absent"))
         self.assertEqual(optional_list(obj, "a"), [1])
         self.assertEqual(optional_list(obj, "absent"), [])
         self.assertEqual(optional_list(obj, "null"), [])
-        self.assertEqual(optional_object(obj, "o"), {"k": 1})
+        opt_obj = optional_object(obj, "o")
+        self.assertIsNotNone(opt_obj)
+        assert opt_obj is not None
+        self.assertEqual(require_int(opt_obj, "k"), 1)
         self.assertIsNone(optional_object(obj, "absent"))
         self.assertIsNone(optional_object(obj, "null"))
 
         with self.assertRaisesRegex(ValueError, "string or null"):
             optional_str(obj, "n")
+        with self.assertRaisesRegex(ValueError, "boolean or null"):
+            optional_bool(obj, "n")
         with self.assertRaisesRegex(ValueError, "integer or null"):
             optional_int(obj, "s")
         with self.assertRaisesRegex(ValueError, "JSON array"):

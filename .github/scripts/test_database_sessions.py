@@ -6,7 +6,7 @@ import database_sessions as sessions
 
 class DatabaseSessionsTests(unittest.TestCase):
     def test_census_formats_typed_counts(self) -> None:
-        payload = {
+        payload: dict[str, object] = {
             "max": 100,
             "reserved": 6,
             "limit": 20,

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from json_boundary import (
     decode_json,
     expect_object,
+    object_keys,
     require_int,
     require_nullable_int,
     require_object,
@@ -30,7 +31,7 @@ def parse_session_counts(raw: str) -> SessionCounts:
     raw_previews = require_object(row, "previews", label="session census")
     previews = tuple(
         (name, require_int(raw_previews, name, label="session census.previews", low=0))
-        for name in sorted(raw_previews)
+        for name in sorted(object_keys(raw_previews))
     )
     return SessionCounts(
         max_connections=require_int(row, "max", label="session census", low=0),

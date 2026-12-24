@@ -121,12 +121,12 @@ def put_worker_secret(args: argparse.Namespace, secret: str) -> None:
     env = dict(os.environ)
     if args.cf_env_file:
         env.update(read_env_file(args.cf_env_file))
-    command = [
-        "npx", "--yes", "wrangler", "secret", "put", args.worker_secret,
-        "--config", args.worker_config,
+    command: list[str] = [
+        "npx", "--yes", "wrangler", "secret", "put", str(args.worker_secret),
+        "--config", str(args.worker_config),
     ]
     if args.worker_env:
-        command += ["--env", args.worker_env]
+        command += ["--env", str(args.worker_env)]
     done = subprocess.run(
         command,
         input=secret.encode(),

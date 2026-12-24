@@ -1,5 +1,6 @@
 import datetime as dt, io, contextlib, json, unittest
 import test_site_sweep as S
+from json_boundary import require_str
 
 NOW = dt.datetime(2026, 12, 4, 15, 0, tzinfo=dt.timezone.utc)
 def iso(h): return (NOW - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
@@ -117,7 +118,7 @@ class P(unittest.TestCase):
             return 200, {"result": [{"id": "same"}] * 100}  # ignores paging
         cf = S.Cloudflare("t", "a", http=http)
         self.assertEqual(len(cf.get_all("d1/database")), 150)
-        self.assertEqual([b["name"] for b in cf.get_all("r2/buckets")], ["b1", "b2"])
+        self.assertEqual([require_str(b, "name") for b in cf.get_all("r2/buckets")], ["b1", "b2"])
         self.assertEqual(len(cf.get_all("workers/scripts")), 100)
     def test_keys_never_merge(self):
         p = "ts-sonari-"

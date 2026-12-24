@@ -3,7 +3,7 @@
 
 import argparse
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -22,6 +22,10 @@ from json_boundary import (
     decode_json,
     expect_list,
     expect_object,
+    has_field,
+    object_keys,
+    optional_list,
+    optional_value,
     require_field,
     require_int,
     require_list,
@@ -78,27 +82,33 @@ def post(url: str, body: dict[str, object]) -> JsonObject:
             raw = decode_json(response.read())
     except HTTPError as error:
         try:
-            err_raw = decode_json(error.read())
-            err_data = err_raw if isinstance(err_raw, dict) else {}
-        except (ValueError, RecursionError):
-            err_data = {}
+            err_data = expect_object(decode_json(error.read()), label="Cloudflare error", error=Unavailable)
+        except (Unavailable, ValueError, RecursionError):
+            err_data = JsonObject({})
         raise Unavailable(f"HTTP {error.code} {message(err_data)}".strip()) from None
     except (URLError, TimeoutError, ValueError, RecursionError) as error:
         raise Unavailable(type(error).__name__) from None
     data = expect_object(raw, label="Cloudflare response", error=Unavailable)
-    if data.get("errors"):
+    if optional_value(data, "errors"):
         raise Unavailable(message(data))
     return data
 
 
-def message(data: Mapping[str, object]) -> str:
-    errors = data.get("errors")
-    if isinstance(errors, list) and errors:
-        first = errors[0]
-        if isinstance(first, dict):
-            return str(first.get("message", ""))[:120]
+def message(data: object) -> str:
+    try:
+        obj = expect_object(data, label="Cloudflare response")
+        errors = optional_list(obj, "errors", label="Cloudflare response")
+    except ValueError:
+        return ""
+    if not errors:
+        return ""
+    first = errors[0]
+    try:
+        first_obj = expect_object(first, label="Cloudflare error")
+    except ValueError:
         return str(first)[:120]
-    return ""
+    raw_msg = optional_value(first_obj, "message")
+    return "" if raw_msg is None else str(raw_msg)[:120]
 
 
 def graphql(query: str, variables: dict[str, object]) -> JsonObject:
@@ -146,14 +156,14 @@ def ratio(part: int, whole: int) -> float | None:
     return part / whole if whole else None
 
 
-def groups(aggregate: Mapping[str, object]) -> dict[str, object]:
+def groups(aggregate: JsonObject) -> JsonObject:
     raw_groups = require_list(aggregate, "groups", label="telemetry aggregate", error=Unavailable)
     result: dict[str, object] = {}
     for item in raw_groups:
         entry = expect_object(item, label="telemetry group", error=Unavailable)
         key = require_str(entry, "key", label="telemetry group", non_empty=True, error=Unavailable)
         result[key] = require_field(entry, "value", label="telemetry group", error=Unavailable)
-    return result
+    return JsonObject(result)
 
 
 def parse_edge(rows: object) -> dict[str, object]:
@@ -261,7 +271,7 @@ def fetch_edge(now: datetime, hours: int) -> dict[str, object]:
       viewer { zones(filter: {zoneTag: $z}) {
         httpRequestsAdaptiveGroups(limit: 1000, filter: $f) {
           count dimensions { requestSource cacheStatus edgeResponseStatus } } } } }"""
-    window = {
+    window: dict[str, object] = {
         "datetime_geq": iso(now - timedelta(hours=hours)),
         "datetime_leq": iso(now),
         "OR": [{"clientRequestPath_like": path} for path in ART_PATHS],
@@ -281,7 +291,7 @@ def fetch_workers(now: datetime, hours: int) -> WorkersReport:
           dimensions { scriptName } sum { requests errors } quantiles { wallTimeP50 wallTimeP95 } }
         byStatus: workersInvocationsAdaptive(limit: 500, filter: $f, orderBy: [scriptName_ASC, status_ASC]) {
           dimensions { scriptName status } sum { requests } } } } }"""
-    window = {
+    window: dict[str, object] = {
         "datetime_geq": iso(now - timedelta(hours=hours)),
         "datetime_leq": iso(now),
         "scriptName_in": list(WORKERS),
@@ -326,7 +336,7 @@ def iso(moment: datetime) -> str:
 
 
 def collect(now: datetime, hours: int) -> dict[str, object]:
-    fetchers = {
+    fetchers: dict[str, Callable[[datetime, int], object]] = {
         "art_edge": fetch_edge,
         "art_api": fetch_art_api,
         "latency_member": fetch_latency,
@@ -353,10 +363,10 @@ def breaches(report: Mapping[str, object], limits: Mapping[str, float | int | No
         if limit is None:
             continue
         data = expect_object(report[section], label=f"report.{section}")
-        if "unavailable" in data:
+        if has_field(data, "unavailable"):
             found.append(f"{flag}: {section} unavailable")
             continue
-        raw_value = data[key]
+        raw_value = require_field(data, key, label=f"report.{section}")
         if raw_value is None and kind == "max":
             continue
         if raw_value is None:
@@ -384,42 +394,69 @@ def ms(value: object) -> str:
 def render(report: Mapping[str, object]) -> str:
     lines = [f"Cloudflare health, last {report['window_hours']}h to {report['generated_at']}"]
 
-    def section(title: str, name: str, describe) -> None:
+    def section(title: str, name: str, describe: Callable[[JsonObject], str]) -> None:
         data = expect_object(report[name], label=f"report.{name}")
         lines.append(
-            f"{title}: unavailable: {data['unavailable']}"
-            if "unavailable" in data
+            f"{title}: unavailable: {require_field(data, 'unavailable', label=f'report.{name}')}"
+            if has_field(data, "unavailable")
             else f"{title}: {describe(data)}"
         )
 
-    section("Art 5xx, edge ", "art_edge", lambda d: f"{pct(d['rate_5xx'])} ({d['5xx']}/{d['requests']})")
-    section("Art 5xx, API  ", "art_api", lambda d: f"{pct(d['rate_5xx'])} ({d['5xx']}/{d['requests']})")
+    def describe_cache(data: JsonObject) -> str:
+        cache = require_object(data, "cache", label="report.art_edge")
+        pairs = ", ".join(
+            f"{k}={require_int(cache, k, label='report.art_edge.cache')}"
+            for k in sorted(object_keys(cache))
+        )
+        return (
+            f"{pct(optional_value(data, 'cache_hit_rate'))} of "
+            f"{require_int(data, 'cacheable', label='report.art_edge')} lookups; cacheStatus "
+            + (pairs or "none seen")
+        )
+
     section(
-        "Art cache hit ",
+        "Art 5xx, edge ",
         "art_edge",
         lambda d: (
-            f"{pct(d['cache_hit_rate'])} of {d['cacheable']} lookups; cacheStatus "
-            + (", ".join(f"{k}={v}" for k, v in d["cache"].items()) or "none seen")
+            f"{pct(optional_value(d, 'rate_5xx'))} "
+            f"({require_int(d, '5xx', label='report.art_edge')}/{require_int(d, 'requests', label='report.art_edge')})"
         ),
     )
     section(
+        "Art 5xx, API  ",
+        "art_api",
+        lambda d: (
+            f"{pct(optional_value(d, 'rate_5xx'))} "
+            f"({require_int(d, '5xx', label='report.art_api')}/{require_int(d, 'requests', label='report.art_api')})"
+        ),
+    )
+    section("Art cache hit ", "art_edge", describe_cache)
+    section(
         "Member latency",
         "latency_member",
-        lambda d: f"p50 {ms(d['p50_ms'])}, p95 {ms(d['p95_ms'])} ({d['requests']} requests)",
+        lambda d: (
+            f"p50 {ms(optional_value(d, 'p50_ms'))}, p95 {ms(optional_value(d, 'p95_ms'))} "
+            f"({require_field(d, 'requests', label='report.latency_member')} requests)"
+        ),
     )
     workers = expect_object(report["workers"], label="report.workers")
-    if "unavailable" in workers:
-        lines.append(f"Workers: unavailable: {workers['unavailable']}")
+    if has_field(workers, "unavailable"):
+        lines.append(f"Workers: unavailable: {require_field(workers, 'unavailable', label='report.workers')}")
     else:
-        lines.append(f"Workers: {workers['errors']} errors")
-        scripts = expect_object(workers["scripts"], label="report.workers.scripts")
-        for name, raw_stats in scripts.items():
-            s = expect_object(raw_stats, label=f"report.workers.scripts.{name}")
-            statuses = expect_object(s["statuses"], label=f"report.workers.scripts.{name}.statuses")
-            states = " ".join(f"{k}={v}" for k, v in sorted(statuses.items())) or "-"
+        lines.append(f"Workers: {require_int(workers, 'errors', label='report.workers')} errors")
+        scripts = require_object(workers, "scripts", label="report.workers")
+        for name in object_keys(scripts):
+            s = require_object(scripts, name, label="report.workers.scripts")
+            statuses = require_object(s, "statuses", label=f"report.workers.scripts.{name}")
+            states = " ".join(
+                f"{k}={require_int(statuses, k, label=f'report.workers.scripts.{name}.statuses')}"
+                for k in sorted(object_keys(statuses))
+            ) or "-"
             lines.append(
-                f"  {name:<22} {s['requests']:>6} req  wall p50 {ms(s['p50_ms'])}, "
-                f"p95 {ms(s['p95_ms'])}  errors {s['errors']}  {states}"
+                f"  {name:<22} {require_int(s, 'requests', label=f'report.workers.scripts.{name}'):>6} req  "
+                f"wall p50 {ms(optional_value(s, 'p50_ms'))}, "
+                f"p95 {ms(optional_value(s, 'p95_ms'))}  "
+                f"errors {require_int(s, 'errors', label=f'report.workers.scripts.{name}')}  {states}"
             )
     return "\n".join(lines)
 

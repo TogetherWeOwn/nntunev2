@@ -78,6 +78,39 @@ class CfHealthCheckTests(unittest.TestCase):
         self.assertIsNone(workers["scripts"]["nntune-api"]["p95_ms"])
         self.assertEqual(cf.message({"errors": ["plain string error"]}), "plain string error")
 
+    def test_render_formats_report_without_raw_json_subscripts(self) -> None:
+        report: dict[str, object] = {
+            "window_hours": 24,
+            "generated_at": "2026-12-24T00:00:00Z",
+            "art_edge": {
+                "requests": 100,
+                "5xx": 1,
+                "rate_5xx": 0.01,
+                "cache": {"hit": 8, "miss": 2},
+                "cacheable": 10,
+                "cache_hit_rate": 0.8,
+            },
+            "art_api": {"requests": 50, "5xx": 0, "rate_5xx": 0.0},
+            "latency_member": {"requests": 200, "p50_ms": 42, "p95_ms": 180},
+            "workers": {
+                "errors": 1,
+                "scripts": {
+                    "nntune-api": {
+                        "requests": 10,
+                        "errors": 1,
+                        "p50_ms": 12.0,
+                        "p95_ms": 34.0,
+                        "statuses": {"internalError": 1},
+                    },
+                },
+            },
+        }
+        rendered = cf.render(report)
+        self.assertIn("Art 5xx, edge : 1.0% (1/100)", rendered)
+        self.assertIn("hit=8, miss=2", rendered)
+        self.assertIn("nntune-api", rendered)
+        self.assertIn("internalError=1", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

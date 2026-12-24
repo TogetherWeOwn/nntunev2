@@ -20,8 +20,10 @@ if _SCRIPTS_DIR not in sys.path:
 from json_boundary import (
     decode_json,
     expect_object,
+    object_keys,
     optional_list,
     optional_str,
+    optional_value,
     require_bool,
     require_list,
     require_str,
@@ -110,7 +112,12 @@ def parse_script_settings(
     for entry in entries:
         item = expect_object(entry, label=f"{label}.tail_consumers[]")
         service = require_str(item, "service", label=f"{label}.tail_consumers[]", non_empty=True)
-        consumers.append(TailConsumer(service=service, raw=dict(item)))
+        consumers.append(
+            TailConsumer(
+                service=service,
+                raw={key: optional_value(item, key) for key in object_keys(item)},
+            )
+        )
     return WorkerScriptSettings(tail_consumers=tuple(consumers))
 
 
@@ -156,7 +163,7 @@ def api(method: str, path: str, body: object = None, *, missing: bool = False) -
         raise RuntimeError(f"Cloudflare {method} {path} malformed response: {exc}") from None
     if not success:
         raise RuntimeError(f"Cloudflare {method} {path} failed")
-    return data.get("result")
+    return optional_value(data, "result")
 
 
 def deploy(
