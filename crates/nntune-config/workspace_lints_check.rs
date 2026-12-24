@@ -125,19 +125,40 @@ fn is_package_manifest(doc: &BTreeMap<String, TomlValue>) -> bool {
     doc.contains_key("package") || doc.contains_key("project")
 }
 
+fn manifest_label(pkg_dir: &str) -> String {
+    if pkg_dir.is_empty() {
+        "Cargo.toml".to_string()
+    } else {
+        format!("{pkg_dir}/Cargo.toml")
+    }
+}
+
+fn normalize_member_dir(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    let trimmed = trimmed.strip_prefix("./").unwrap_or(&trimmed);
+    if trimmed == "." {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn package_workspace_override<'a>(
     doc: &'a BTreeMap<String, TomlValue>,
     pkg_dir: &str,
 ) -> Result<Option<&'a str>, String> {
+    let label = manifest_label(pkg_dir);
     for key in ["package", "project"] {
         let Some(pkg) = doc.get(key).and_then(TomlValue::as_table) else {
             continue;
         };
         if let Some(ws_val) = pkg.get("workspace") {
             let Some(raw) = ws_val.as_str() else {
-                return Err(format!(
-                    "{pkg_dir}/Cargo.toml [{key}].workspace must be a string path"
-                ));
+                return Err(format!("{label} [{key}].workspace must be a string path"));
             };
             return Ok(Some(raw));
         }
@@ -146,9 +167,10 @@ fn package_workspace_override<'a>(
 }
 
 fn resolve_relative_dir(pkg_dir: &str, rel: &str) -> Result<String, String> {
+    let label = manifest_label(pkg_dir);
     if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
         return Err(format!(
-            "{pkg_dir}/Cargo.toml workspace path `{rel}` must be a non-empty relative path"
+            "{label} workspace path `{rel}` must be a non-empty relative path"
         ));
     }
     let mut parts: Vec<&str> = pkg_dir.split('/').filter(|s| !s.is_empty()).collect();
@@ -158,7 +180,7 @@ fn resolve_relative_dir(pkg_dir: &str, rel: &str) -> Result<String, String> {
             ".." => {
                 if parts.pop().is_none() {
                     return Err(format!(
-                        "{pkg_dir}/Cargo.toml workspace path `{rel}` escapes repository root"
+                        "{label} workspace path `{rel}` escapes repository root"
                     ));
                 }
             }
@@ -236,13 +258,12 @@ fn check_manifest(
     expected_lints: &CanonicalLints,
     deferred: &BTreeSet<&str>,
 ) -> Result<(), String> {
+    let label = manifest_label(pkg_dir);
     if !is_package_manifest(doc) {
         if doc.contains_key("workspace") {
             return Ok(());
         }
-        return Err(format!(
-            "{pkg_dir}/Cargo.toml has neither [package] nor [workspace]"
-        ));
+        return Err(format!("{label} has neither [package] nor [workspace]"));
     }
 
     let lints_val = doc.get("lints");
@@ -255,13 +276,23 @@ fn check_manifest(
         None => None,
     };
 
+    if pkg_dir.is_empty() {
+        if let Some(ref target_ws) = explicit_ws {
+            if !target_ws.is_empty() {
+                return Err(format!(
+                    "{label} is a root package and cannot redirect package.workspace to `{target_ws}`"
+                ));
+            }
+        }
+    }
+
     if members.contains(pkg_dir) && explicit_ws.as_deref().is_none_or(str::is_empty) {
         let ok = lints_val
             .and_then(TomlValue::as_table)
             .is_some_and(is_workspace_true_lints);
         if !ok {
             return Err(format!(
-                "{pkg_dir}/Cargo.toml is a workspace member without `[lints] workspace = true`"
+                "{label} is a workspace member without `[lints] workspace = true`"
             ));
         }
         return Ok(());
@@ -345,15 +376,19 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
             .push("root Cargo.toml has no [workspace] table".to_string());
         return result;
     };
-    let members: BTreeSet<String> = workspace_table
+    let mut members: BTreeSet<String> = workspace_table
         .get("members")
         .and_then(TomlValue::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
+                .filter_map(|v| v.as_str().map(normalize_member_dir))
                 .collect()
         })
         .unwrap_or_default();
+    let root_is_package = is_package_manifest(&root_doc);
+    if root_is_package {
+        members.insert(String::new());
+    }
 
     let Some(root_lints_table) = workspace_table.get("lints").and_then(TomlValue::as_table) else {
         result
@@ -390,7 +425,14 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
     let deferred_set: BTreeSet<&str> = deferred.iter().copied().collect();
     let discovered_dirs: BTreeSet<String> = manifests.iter().map(|(d, _)| d.clone()).collect();
     for member in &members {
-        if !discovered_dirs.contains(member) {
+        if member.is_empty() {
+            if !root_is_package {
+                result.errors.push(
+                    "root Cargo.toml lists `.` in [workspace].members without declaring a root [package]"
+                        .to_string(),
+                );
+            }
+        } else if !discovered_dirs.contains(member) {
             result
                 .errors
                 .push(format!("workspace member {member}/Cargo.toml is missing"));
@@ -413,6 +455,19 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str]) -> ScanResult {
             Err(e) => {
                 result.errors.push(format!("{pkg_dir}/Cargo.toml: {e}"));
             }
+        }
+    }
+
+    if root_is_package {
+        if let Err(err) = check_manifest(
+            "",
+            &root_doc,
+            &parsed_docs,
+            &members,
+            &expected_lints,
+            &deferred_set,
+        ) {
+            result.errors.push(err);
         }
     }
 

@@ -430,6 +430,102 @@ fn handles_virtual_workspaces_and_subworkspace_inheritance() {
 }
 
 #[test]
+fn validates_root_package_as_workspace_member_while_keeping_virtual_root_valid() {
+    let repo = TempRepo::new("root-package");
+    repo.write(
+        "crates/good/Cargo.toml",
+        "[package]\nname = \"good\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lints]\nworkspace = true\n",
+    );
+    repo.write("crates/good/src/lib.rs", "");
+
+    // Virtual root workspace (no root [package]) stays valid.
+    repo.write("Cargo.toml", ROOT_TOML);
+    assert_eq!(
+        cargo_metadata_packages(&repo.path().join("Cargo.toml")),
+        vec!["good"]
+    );
+    assert!(
+        workspace_lints_check::check_repo(repo.path(), &[])
+            .errors
+            .is_empty(),
+        "virtual root workspace must pass"
+    );
+
+    // Root package with missing [lints] must fail across standard, quoted, and legacy forms.
+    repo.write("src/lib.rs", "pub fn value() -> i32 { 42 }\n");
+    for header in ["[package]", "[\"package\"]", "[project]"] {
+        let root_missing = format!(
+            "{ROOT_TOML}\n{header}\nname = \"root-sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+        );
+        repo.write("Cargo.toml", &root_missing);
+        let pkgs = cargo_metadata_packages(&repo.path().join("Cargo.toml"));
+        assert_eq!(pkgs.len(), 2, "cargo must see both root and child packages");
+
+        let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+        assert_eq!(
+            errors.len(),
+            1,
+            "missing root [lints] under {header} must fail: {errors:?}"
+        );
+        assert!(
+            errors[0].starts_with("Cargo.toml is a workspace member without"),
+            "unexpected error format for root package: {errors:?}"
+        );
+    }
+
+    // Weakened or non-inherited root [lints] must fail.
+    let weakened_variants = [
+        "[lints.clippy]\ndbg_macro = \"allow\"\nunwrap_used = \"allow\"\n",
+        "[lints]\nworkspace = false\n",
+        STANDALONE_LINTS,
+    ];
+    for lint_block in weakened_variants {
+        let root_weak = format!(
+            "{ROOT_TOML}\n[package]\nname = \"root-sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{lint_block}"
+        );
+        repo.write("Cargo.toml", &root_weak);
+        let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+        assert_eq!(
+            errors.len(),
+            1,
+            "weakened/non-inherited root lints must fail: {errors:?}"
+        );
+        assert!(
+            errors[0].starts_with("Cargo.toml is a workspace member without"),
+            "unexpected error for weakened root lints: {errors:?}"
+        );
+    }
+
+    // Inherited root lints (`[lints] workspace = true` and inline `lints = { workspace = true }`),
+    // both with and without `.` in `[workspace].members`, must pass.
+    let inherited_variants = [
+        format!(
+            "{ROOT_TOML}\n[package]\nname = \"root-sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lints]\nworkspace = true\n"
+        ),
+        format!(
+            "lints = {{ workspace = true }}\n\n{ROOT_TOML}\n[package]\nname = \"root-sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+        ),
+        format!(
+            "{}\n[package]\nname = \"root-sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lints]\nworkspace = true\n",
+            ROOT_TOML.replace(
+                "members = [\"crates/good\"]",
+                "members = [\".\", \"crates/good\"]"
+            )
+        ),
+    ];
+    for root_ok in inherited_variants {
+        repo.write("Cargo.toml", &root_ok);
+        let pkgs = cargo_metadata_packages(&repo.path().join("Cargo.toml"));
+        assert_eq!(pkgs.len(), 2, "cargo must see both packages");
+        let errors = workspace_lints_check::check_repo(repo.path(), &[]).errors;
+        assert!(
+            errors.is_empty(),
+            "inherited root lints must pass: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn real_repository_passes_lint_table_check() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
