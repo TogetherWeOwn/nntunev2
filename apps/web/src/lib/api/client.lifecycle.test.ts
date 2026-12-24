@@ -62,6 +62,7 @@ describe('component-scoped API cancellation', () => {
 		const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({ ok: true }));
 		await send(new ApiClient({ baseUrl: 'https://api.example.test', fetchFn }));
 		expect(fetchFn.mock.calls.map(([, init]) => new Headers(init?.headers).get('x-nntune-session-binding'))).toEqual([says]);
+		expect(new Headers(fetchFn.mock.calls[0]![1]?.headers).get('x-nntune-page')).toBe('1');
 	});
 
 	it('does not start a request from an already-abandoned client', async () => {

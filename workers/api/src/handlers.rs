@@ -23053,6 +23053,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
     include!("../tests/fixtures/member_playlists.rs");
+    include!("../tests/fixtures/older_page.rs");
     include!("../tests/fixtures/play_counts_daylist.rs");
     include!("../tests/fixtures/member_mixes.rs");
     include!("../tests/fixtures/radio.rs");

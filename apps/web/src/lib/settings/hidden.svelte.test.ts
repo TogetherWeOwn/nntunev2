@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const account = vi.hoisted(() => ({ clear: () => {} }));
-vi.mock('../auth-fence.js', () => ({
+vi.mock('../auth-fence.js', async (original) => ({
+	...(await original<typeof import('../auth-fence.js')>()),
 	observeAccountSession: (clear: () => void) => {
 		account.clear = clear;
 		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
