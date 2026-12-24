@@ -883,13 +883,13 @@ impl PrivatePlayback<'_> {
                 matches!(caller, PlaybackCaller::Browser(_))
                     && (!input.auto_advance || input.client_pub.is_some())
             };
-            let choose = |takeover| {
+            let decide = |takeover| {
                 playback::choose_lease_slot(&slots, tab, &reported, max_streams, takeover, start)
             };
-            let mut choice = choose(takeover);
+            let mut choice = decide(takeover);
             let room = max_streams > 1 && matches!(choice, playback::SlotChoice::Use { .. });
             if input.check && !room && service.is_none() {
-                choice = choose(true);
+                choice = decide(true);
             }
             let playback::SlotChoice::Use { slot, ends } = choice else {
                 return Ok(None);
@@ -1010,7 +1010,8 @@ impl PrivatePlayback<'_> {
                 }),
             )
         };
-        with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
+        // On the heap: its flights make this future large.
+        with_deadline(Box::pin(operation), LOOKUP_TIMEOUT_MS, StoreError).await
     }
 }
 

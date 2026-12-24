@@ -237,23 +237,25 @@ pub fn choose_lease_slot(
                 .unwrap_or(0),
         };
     }
-    others.sort_by_key(|(slot, row)| {
-        let lapse = row.expires_at.min(row.continuation_deadline);
-        (!silent(row), lapse, *slot)
-    });
-    let kept = others.split_off(others.len().saturating_sub(cap as usize - 1));
-    let free = |slot: &u32| *slot < cap && !kept.iter().any(|(taken, _)| taken == slot);
+    // The silent sessions go first, then the lease that would lapse first.
+    let mut ends: Vec<u32> = own.iter().map(|(slot, _)| *slot).collect();
+    while others.len() >= cap as usize {
+        let first = others.iter().enumerate().min_by_key(|(_, (slot, row))| {
+            let lapse = row.expires_at.min(row.continuation_deadline);
+            (!silent(row), lapse, *slot)
+        });
+        let Some((at, _)) = first else { break };
+        ends.push(others.swap_remove(at).0);
+    }
+    let free = |slot: &u32| *slot < cap && !others.iter().any(|(taken, _)| taken == slot);
     let previous = rows
         .iter()
         .filter(|(_, row)| row.session_id == session_id)
         .map(|(slot, _)| *slot)
         .find(free);
     let slot = previous.or_else(|| (0..cap).find(free)).unwrap_or(0);
-    let ends = own.iter().chain(&others).map(|(ended, _)| *ended);
-    SlotChoice::Use {
-        slot,
-        ends: ends.filter(|ended| *ended != slot).collect(),
-    }
+    ends.retain(|ended| *ended != slot);
+    SlotChoice::Use { slot, ends }
 }
 
 pub fn lease_holds(slots: &[SlotRow], play_id: &str, epoch: u64, now: u64) -> bool {
@@ -510,7 +512,7 @@ mod tests {
         )
     }
 
-    fn choose(
+    fn slot_for(
         rows: &[SlotRow],
         session: &str,
         reported: (&[&str], u32),
@@ -532,58 +534,58 @@ mod tests {
     #[test]
     fn slot_choice_fills_free_slots_up_to_the_plan_cap() {
         let free = |slot| Ok((slot, vec![]));
-        assert_eq!(choose(&[], "a", QUIET, 2, false), free(0));
+        assert_eq!(slot_for(&[], "a", QUIET, 2, false), free(0));
         let one = [slot(0, "a", "p0", NOW + 30)];
-        assert_eq!(choose(&one, "b", QUIET, 2, false), free(1));
-        assert_eq!(choose(&one, "b", QUIET, 1, false), Err(30));
-        assert_eq!(choose(&one, "b", QUIET, 1, true), free(0));
-        assert_eq!(choose(&one, "b", QUIET, 0, false), Err(30));
+        assert_eq!(slot_for(&one, "b", QUIET, 2, false), free(1));
+        assert_eq!(slot_for(&one, "b", QUIET, 1, false), Err(30));
+        assert_eq!(slot_for(&one, "b", QUIET, 1, true), free(0));
+        assert_eq!(slot_for(&one, "b", QUIET, 0, false), Err(30));
         let full = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", NOW + 10)];
-        assert_eq!(choose(&full, "b", QUIET, 2, false), free(1));
-        assert_eq!(choose(&full, "c", QUIET, 2, false), Err(10));
-        assert_eq!(choose(&full, "c", QUIET, 2, true), free(1));
+        assert_eq!(slot_for(&full, "b", QUIET, 2, false), free(1));
+        assert_eq!(slot_for(&full, "c", QUIET, 2, false), Err(10));
+        assert_eq!(slot_for(&full, "c", QUIET, 2, true), free(1));
         let freed = [slot(0, "a", "p0", 0), slot(1, "b", "p1", NOW)];
-        assert_eq!(choose(&freed, "c", QUIET, 2, false), free(0));
+        assert_eq!(slot_for(&freed, "c", QUIET, 2, false), free(0));
         let gap = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", 0)];
-        assert_eq!(choose(&gap, "c", QUIET, 2, false), free(1));
+        assert_eq!(slot_for(&gap, "c", QUIET, 2, false), free(1));
         let own = [slot(1, "a", "p1", 0)];
-        assert_eq!(choose(&own, "a", QUIET, 2, false), free(1));
+        assert_eq!(slot_for(&own, "a", QUIET, 2, false), free(1));
         let many: Vec<SlotRow> = (0..MAX_LEASE_SLOTS)
             .map(|n| slot(n, &format!("s{n}"), &format!("p{n}"), NOW + 30))
             .collect();
-        assert_eq!(choose(&many, "x", QUIET, u32::MAX, false), Err(30));
+        assert_eq!(slot_for(&many, "x", QUIET, u32::MAX, false), Err(30));
     }
 
     #[test]
     fn a_lowered_cap_ends_the_leases_that_no_longer_fit() {
         let lowered = [slot(0, "a", "p0", NOW + 30), slot(2, "b", "p2", NOW + 5)];
-        assert_eq!(choose(&lowered, "c", QUIET, 2, false), Err(5));
+        assert_eq!(slot_for(&lowered, "c", QUIET, 2, false), Err(5));
         // Only `a` plays beside it, so `b` goes on in a slot that the plan still has.
-        assert_eq!(choose(&lowered, "b", QUIET, 2, false), Ok((1, vec![2])));
-        assert_eq!(choose(&lowered, "c", QUIET, 2, true), Ok((1, vec![2])));
-        assert_eq!(choose(&lowered, "a", QUIET, 1, false), Ok((0, vec![])));
-        assert_eq!(choose(&lowered, "b", QUIET, 1, false), Err(30));
-        assert_eq!(choose(&lowered, "b", QUIET, 1, true), Ok((0, vec![2])));
-        assert_eq!(choose(&lowered, "c", QUIET, 1, true), Ok((0, vec![2])));
+        assert_eq!(slot_for(&lowered, "b", QUIET, 2, false), Ok((1, vec![2])));
+        assert_eq!(slot_for(&lowered, "c", QUIET, 2, true), Ok((1, vec![2])));
+        assert_eq!(slot_for(&lowered, "a", QUIET, 1, false), Ok((0, vec![])));
+        assert_eq!(slot_for(&lowered, "b", QUIET, 1, false), Err(30));
+        assert_eq!(slot_for(&lowered, "b", QUIET, 1, true), Ok((0, vec![2])));
+        assert_eq!(slot_for(&lowered, "c", QUIET, 1, true), Ok((0, vec![2])));
     }
 
     #[test]
     fn a_silent_session_gives_up_its_slot_and_a_device_without_a_lease_counts() {
         let full = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", NOW + 10)];
-        assert_eq!(choose(&full, "c", (&["a"], 0), 2, false), Ok((0, vec![])));
-        assert_eq!(choose(&full, "c", (&["a"], 1), 2, false), Err(10));
-        assert_eq!(choose(&full, "c", (&["a"], 1), 2, true), Ok((0, vec![])));
+        assert_eq!(slot_for(&full, "c", (&["a"], 0), 2, false), Ok((0, vec![])));
+        assert_eq!(slot_for(&full, "c", (&["a"], 1), 2, false), Err(10));
+        assert_eq!(slot_for(&full, "c", (&["a"], 1), 2, true), Ok((0, vec![])));
         // A paused session has no more right to a full plan than a new one. One that plays goes on.
-        assert_eq!(choose(&full, "a", (&["a"], 0), 2, false), Ok((0, vec![])));
-        assert_eq!(choose(&full, "a", (&["a"], 1), 2, false), Err(10));
-        assert_eq!(choose(&full, "a", (&[], 1), 2, false), Ok((0, vec![])));
+        assert_eq!(slot_for(&full, "a", (&["a"], 0), 2, false), Ok((0, vec![])));
+        assert_eq!(slot_for(&full, "a", (&["a"], 1), 2, false), Err(10));
+        assert_eq!(slot_for(&full, "a", (&[], 1), 2, false), Ok((0, vec![])));
         let three = [
             slot(0, "a", "p0", NOW + 30),
             slot(1, "b", "p1", NOW + 10),
             slot(2, "d", "p2", NOW + 20),
         ];
         assert_eq!(
-            choose(&three, "c", (&["a", "b"], 0), 2, false),
+            slot_for(&three, "c", (&["a", "b"], 0), 2, false),
             Ok((0, vec![1])),
             "no silent session keeps a lease that it could resume past the cap"
         );

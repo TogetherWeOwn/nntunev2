@@ -5772,78 +5772,81 @@ impl Store for PgStore {
             solo,
         } = handoff;
         let holds = *solo == Some(SoloRule::Wait);
+        // On the heap: a transaction makes this future large.
         Self::bounded(
-            // On the heap: a transaction makes this future large.
-            Box::pin(async {
-                let mut db = self.connect().await?;
-                if *solo == Some(SoloRule::Cancel) {
-                    let ended = db
-                        .query_typed_opt(
-                            CANCEL_SQL,
+            async {
+                Box::pin(async {
+                    let mut db = self.connect().await?;
+                    if *solo == Some(SoloRule::Cancel) {
+                        let ended = db
+                            .query_typed_opt(
+                                CANCEL_SQL,
+                                &[
+                                    (&user_id, Type::TEXT),
+                                    (&destination, Type::TEXT),
+                                    (after, Type::INT8),
+                                ],
+                            )
+                            .await
+                            .map_err(|_| StoreError)?;
+                        return Ok(match (ended, after) {
+                            (Some(_), Some(seq)) => HandoffOutcome::Accepted(*seq),
+                            _ => HandoffOutcome::Superseded,
+                        });
+                    }
+                    let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                    let (known, sounding, max_streams) = locked_streams(&tx, user_id).await?;
+                    if !known {
+                        return Ok(HandoffOutcome::Unknown);
+                    }
+                    let yielding = (max_streams > 1).then(|| {
+                        let source = (from != destination).then_some(from.as_str());
+                        sounding.yielding(destination, source, holds, max_streams)
+                    });
+                    let row = tx
+                        .query_typed_one(
+                            HANDOFF_SQL,
                             &[
                                 (&user_id, Type::TEXT),
                                 (&destination, Type::TEXT),
+                                (from, Type::TEXT),
                                 (after, Type::INT8),
+                                (local, Type::BOOL),
+                                (displaced, Type::BOOL),
+                                (follow, Type::TEXT),
+                                (&holds, Type::BOOL),
+                                (&yielding, Type::TEXT_ARRAY),
                             ],
                         )
                         .await
                         .map_err(|_| StoreError)?;
-                    return Ok(match (ended, after) {
-                        (Some(_), Some(seq)) => HandoffOutcome::Accepted(*seq),
-                        _ => HandoffOutcome::Superseded,
-                    });
-                }
-                let tx = db.read_committed().await.map_err(|_| StoreError)?;
-                let (known, sounding, max_streams) = locked_streams(&tx, user_id).await?;
-                if !known {
-                    return Ok(HandoffOutcome::Unknown);
-                }
-                let yielding = (max_streams > 1).then(|| {
-                    let source = (from != destination).then_some(from.as_str());
-                    sounding.yielding(destination, source, holds, max_streams)
-                });
-                let row = tx
-                    .query_typed_one(
-                        HANDOFF_SQL,
-                        &[
-                            (&user_id, Type::TEXT),
-                            (&destination, Type::TEXT),
-                            (from, Type::TEXT),
-                            (after, Type::INT8),
-                            (local, Type::BOOL),
-                            (displaced, Type::BOOL),
-                            (follow, Type::TEXT),
-                            (&holds, Type::BOOL),
-                            (&yielding, Type::TEXT_ARRAY),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                if row.try_get::<_, i64>("named").map_err(|_| StoreError)? == 0 {
-                    return Ok(HandoffOutcome::Unknown);
-                }
-                let Some(seq) = row
-                    .try_get::<_, Option<i64>>("seq")
-                    .map_err(|_| StoreError)?
-                else {
-                    return Ok(HandoffOutcome::Superseded);
-                };
-                if yielding.is_some() {
-                    let replaced: Vec<&str> = sounding.waiting().into_iter().collect();
-                    tx.execute_typed(
-                        CONCERNS_SQL,
-                        &[
-                            (&user_id, Type::TEXT),
-                            (&seq, Type::INT8),
-                            (&replaced, Type::TEXT_ARRAY),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                }
-                tx.commit().await.map_err(|_| StoreError)?;
-                Ok(HandoffOutcome::Accepted(seq))
-            }),
+                    if row.try_get::<_, i64>("named").map_err(|_| StoreError)? == 0 {
+                        return Ok(HandoffOutcome::Unknown);
+                    }
+                    let Some(seq) = row
+                        .try_get::<_, Option<i64>>("seq")
+                        .map_err(|_| StoreError)?
+                    else {
+                        return Ok(HandoffOutcome::Superseded);
+                    };
+                    if yielding.is_some() {
+                        let replaced: Vec<&str> = sounding.waiting().into_iter().collect();
+                        tx.execute_typed(
+                            CONCERNS_SQL,
+                            &[
+                                (&user_id, Type::TEXT),
+                                (&seq, Type::INT8),
+                                (&replaced, Type::TEXT_ARRAY),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| StoreError)?;
+                    }
+                    tx.commit().await.map_err(|_| StoreError)?;
+                    Ok(HandoffOutcome::Accepted(seq))
+                })
+                .await
+            },
             TOTAL_TIMEOUT_MS,
         )
         .await
@@ -5882,20 +5885,24 @@ impl Store for PgStore {
         device_id: &str,
         visit: u32,
     ) -> Result<(bool, Option<crate::member_devices::Solo>), StoreError> {
+        // On the heap: a transaction makes this future large.
         Self::bounded(
-            Box::pin(async {
-                use crate::member_devices::stop_others;
-                let mut db = self.connect().await?;
-                let tx = db.read_committed().await.map_err(|_| StoreError)?;
-                let (_, sounding, max_streams) = locked_streams(&tx, user_id).await?;
-                let yielding = (max_streams > 1)
-                    .then(|| sounding.yielding(device_id, None, false, max_streams));
-                let (playing, solo) =
-                    stop_others(&tx, user_id, device_id, visit, yielding.as_deref()).await?;
-                tx.commit().await.map_err(|_| StoreError)?;
-                let solo = solo.filter(|solo| max_streams == 1 || solo.lost >= max_streams);
-                Ok((playing, solo))
-            }),
+            async {
+                Box::pin(async {
+                    use crate::member_devices::stop_others;
+                    let mut db = self.connect().await?;
+                    let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                    let (_, sounding, max_streams) = locked_streams(&tx, user_id).await?;
+                    let yielding = (max_streams > 1)
+                        .then(|| sounding.yielding(device_id, None, false, max_streams));
+                    let (playing, solo) =
+                        stop_others(&tx, user_id, device_id, visit, yielding.as_deref()).await?;
+                    tx.commit().await.map_err(|_| StoreError)?;
+                    let solo = solo.filter(|solo| max_streams == 1 || solo.lost >= max_streams);
+                    Ok((playing, solo))
+                })
+                .await
+            },
             TOTAL_TIMEOUT_MS,
         )
         .await
@@ -11024,6 +11031,7 @@ fn render(
         .with_headers(headers))
 }
 
+#[cfg(not(feature = "browser-playback-worker"))]
 async fn account_export_response<M, D, N>(
     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
     req: &handlers::Request,
@@ -12038,6 +12046,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
         return finish_early(result, "/v1/{catalogue}/artwork");
     }
+    #[cfg(not(feature = "browser-playback-worker"))]
     if request.method == "POST" && request.path == handlers::account_export::PATH {
         let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
         return finish_early(result, handlers::account_export::PATH);
