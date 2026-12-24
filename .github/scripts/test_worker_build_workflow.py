@@ -1,4 +1,5 @@
 import importlib.util
+import itertools
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,9 @@ CONFIG_SPEC = importlib.util.spec_from_file_location(
 )
 STREAM_CONFIG = importlib.util.module_from_spec(CONFIG_SPEC)
 CONFIG_SPEC.loader.exec_module(STREAM_CONFIG)
+TOOLS_SPEC = importlib.util.spec_from_file_location("worker_tools", Path(__file__).with_name("worker_tools.py"))
+TOOLS = importlib.util.module_from_spec(TOOLS_SPEC)
+TOOLS_SPEC.loader.exec_module(TOOLS)
 WORKFLOW_SPEC = importlib.util.spec_from_file_location(
     "workflow_structure", Path(__file__).with_name("test_ci_pnpm_retry.py"),
 )
@@ -35,6 +39,61 @@ def job(text, name):
 
 def steps(section):
     return re.findall(r"^      - .*?(?=^      - |\Z)", section, re.M | re.S)
+
+
+def expression(text, matrix):
+    """The value of a GitHub expression that reads only the matrix. Any other one raises LookupError."""
+    text = re.sub(r"\bmatrix\.([\w-]+)", lambda name: repr(matrix[name[1]]), text)
+    try:
+        return eval(text.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
+    except Exception as error:
+        raise LookupError(text) from error
+
+
+def fill(text, matrix):
+    def value(match):
+        try:
+            return str(expression(match[1], matrix))
+        except LookupError:
+            return match[0]
+    return re.sub(r"\$\{\{ *(.+?) *\}\}", value, str(text))
+
+
+def worker_builds(workflow):
+    """Yield (job, step name, Worker, tools installed before it) for every Worker build a workflow can run.
+
+    A condition or a name that depends on more than the matrix is not known here: such a step counts as
+    run, and a build of an unknown Worker or with unknown tools is left out.
+    """
+    for name, job in workflow["jobs"].items():
+        matrix = job.get("strategy", {}).get("matrix", {})
+        matrix = matrix if isinstance(matrix, dict) else {}
+        axes = {key: values for key, values in matrix.items() if isinstance(values, list) and key not in ("include", "exclude")}
+        rows = [dict(zip(axes, row)) for row in itertools.product(*axes.values())] if axes else matrix.get("include", [{}])
+        for row in rows:
+            tools = None
+            for step in job.get("steps", ()):
+                try:
+                    if not expression(str(step.get("if", "True")), row):
+                        continue
+                except LookupError:
+                    pass
+                run = fill(step.get("run", ""), row)
+                env = {key: fill(value, row) for key, value in {**job.get("env", {}), **step.get("env", {})}.items()}
+
+                def words(text):
+                    variable = text.strip("${}")
+                    loop = re.search(rf"\bfor {re.escape(variable)} in (.+?); do", run)
+                    return (loop[1] if loop else env.get(variable, "$")).split() if text.startswith("$") else [text]
+
+                for install in re.finditer(r"""worker_tools\.py install\b *["']?([^\s"';&|)]*)""", run):
+                    tools = " ".join(words(install[1])) or "ordinary"
+                if "$" in (tools or "") or "worker-build --release" not in run and "deploy --dry-run" not in run:
+                    continue
+                for folder in re.findall(r"""\bcd ["']?workers/([^\s"')]+)""", f"cd {step.get('working-directory', '')}\n{run}"):
+                    for worker in words(folder):
+                        if (ROOT / "workers" / worker / "Cargo.toml").is_file():
+                            yield name, step.get("name"), worker, tools
 
 
 class WorkerBuildWorkflowTests(unittest.TestCase):
@@ -457,6 +516,26 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotIn("workers/api/build", owned["run"])
         sealed = items["Exercise fresh ledger build through sealed consumer (compatibility only)"]
         self.assertEqual("matrix.leg == 'trial'", sealed["if"])
+
+    def test_every_worker_is_built_with_the_tools_its_lockfile_needs(self):
+        import yaml
+
+        def fits(tools, worker):
+            try:
+                TOOLS.check_locks(TOOLS.select_profile(TOOLS.load_pins(), tools)[0], workers=(worker,))
+            except ValueError:
+                return False
+            return True
+
+        built = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for job_name, step, worker, tools in sorted(set(worker_builds(yaml.safe_load(path.read_text()))), key=str):
+                built.add(worker)
+                with self.subTest(job=f"{path.name}:{job_name}", step=step, worker=worker):
+                    needs, = [other for other in ("ordinary", "stream") if fits(other, worker)]
+                    self.assertTrue(tools and fits(tools, worker), "run `worker_tools.py install{}` in an earlier step".format(
+                        "" if needs == "ordinary" else f" {needs}"))
+        self.assertLessEqual({"api", "mb", "ingest", "stream", "repair", "transcode"}, built)
 
     def test_test_site_build_installs_canonical_tools_before_the_api_build(self):
         workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
