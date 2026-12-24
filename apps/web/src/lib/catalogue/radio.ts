@@ -96,14 +96,14 @@ export async function enhancePlaylist(id: string, session: AccountSession | unde
 		if (!songs.length) return void pushToast('We have no new songs to suggest for this playlist yet.');
 		const added = songs.map((song) => song.mbid);
 		const result = await memberPlaylists.add(id, savedSongs(songs));
-		if (!result) return;
+		if (!result || !session.isCurrent()) return;
+		const count = `${added.length} ${added.length === 1 ? 'song' : 'songs'}`;
+		// Songs found after a lost answer can come from another device, so their order and an Undo are not for this page to decide.
+		if (result === 'found') return void pushToast(`This playlist has the ${count} we suggested.`);
 		const now = memberPlaylists.tracksOf(id), fresh = added.filter((mbid) => now?.includes(mbid));
 		const order = now?.filter((mbid) => !added.includes(mbid)).flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
 		const mixed = order && await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
 		if (!session.isCurrent()) return;
-		const count = `${added.length} ${added.length === 1 ? 'song' : 'songs'}`;
-		// Songs found after a lost answer can come from another device, so Undo must not delete them.
-		if (result === 'found') return void pushToast(`This playlist has the ${count} we suggested.`);
 		pushToast(`${mixed ? 'Enhanced with' : 'Added'} ${count}.`, {
 			action: { label: 'Undo', run: () => void (session.isCurrent() && Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid)))) }
 		});

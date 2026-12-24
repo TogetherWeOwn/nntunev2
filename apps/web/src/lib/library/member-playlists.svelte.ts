@@ -693,6 +693,8 @@ function createMemberPlaylists() {
 				await api.addPlaylistTracks(id, fresh);
 				result = 'added';
 			}, id, () => {
+				// The songs are saved, but maybe in another order than shown here.
+				if (result === 'found') dropTracks(id);
 				pushToast(`${result === 'added' ? 'Added to' : 'Now in'} ${nameOf(id)}`);
 				void refresh();
 			}, {
