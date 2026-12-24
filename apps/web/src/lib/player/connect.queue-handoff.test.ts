@@ -5,7 +5,8 @@ import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack, moveTrack, type Track } from './queue.js';
 import { receipt, setup } from './fixtures/browserPlayback.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
-import { playQueue } from '../catalogue/play.js';
+import { enqueueNext, enqueueTracks, playQueue } from '../catalogue/play.js';
+import type { CatalogueTrack } from '../catalogue/client.js';
 
 // Synthetic catalogue: 25 recordings, and recording 05 again later in the queue as its second edition.
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -3931,6 +3932,70 @@ for (const away of [false, true]) {
 		expect(at(computer)).toBe(edition(5));
 	});
 }
+
+const catalogued = (n: number) => ({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', available: true }) as CatalogueTrack;
+const queueOf = (device: ReturnType<typeof devices>['computer']) => device.queue.snapshot.tracks.map(({ id }) => id);
+const place = (device: ReturnType<typeof devices>['computer'], id: string) => queueOf(device).indexOf(id);
+/** Two devices play, the plan has room for one by now, and `press` on the computer waits. Its own song goes on until then. */
+async function waitingPick(press: (computer: ReturnType<typeof devices>['computer']) => void) {
+	const rig = await twoStreams(), { computer } = rig;
+	rig.server.streams = 1;
+	await rig.wait(8_000);
+	computer.media.audio!.currentTime = 1;
+	press(computer);
+	await rig.wait(100);
+	expect([computer.playing(), at(computer)]).toEqual([true, edition(5)]);
+	return { ...rig, player: computer.player as unknown as Parameters<typeof playQueue>[0] };
+}
+
+for (const [press, act, song] of [
+	['a row of the queue', (d) => d.player.playQueued(20), 21],
+	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [entry(40), entry(41), entry(42)], 1), 41],
+	['Next', (d) => d.media.nextFromQueue(), 6],
+	['Previous', (d) => d.media.previousFromTransport(), 4]
+] as [string, (d: ReturnType<typeof devices>['computer']) => void, number][]) for (const change of ['a song is added', 'songs are moved and removed']) {
+	test(`${press} that waits on a device that plays starts, and the queue keeps its changes, when ${change} meanwhile`, async () => {
+		const { computer, player, wait, until, seen } = await waitingPick(act);
+		if (change === 'a song is added') await enqueueTracks(player, [catalogued(30)]);
+		else {
+			computer.player.removeQueuedTrack(place(computer, edition(8)));
+			computer.player.moveQueuedTrack(place(computer, edition(10)), place(computer, edition(15)));
+		}
+		const edited = queueOf(computer);
+		if (song === 41) edited.splice(5, 0, edition(40), edition(41), edition(42));
+		await until(() => at(computer) !== edition(5) && computer.playing());
+		await wait(3_000);
+		expect([at(computer), queueOf(computer), seen.unleased]).toEqual([edition(song), edited, 0]);
+	});
+}
+
+test('Next on a device that plays starts what is next once its turn comes', async () => {
+	const { computer, player, until } = await waitingPick((d) => d.media.nextFromQueue());
+	computer.player.removeQueuedTrack(place(computer, edition(6)));
+	await enqueueNext(player, [catalogued(30)]);
+	await until(() => at(computer) !== edition(5) && computer.playing());
+	expect([at(computer), queueOf(computer).slice(4, 8)]).toEqual([edition(30), [edition(5), edition(30), edition(7), edition(8)]]);
+});
+
+test('a song taken out of the queue while it waits does not start, and nobody stops for it', async () => {
+	const { server, computer, phone, wait, sounding } = await waitingPick((d) => d.player.playQueued(20));
+	const started = approvals(computer);
+	computer.player.removeQueuedTrack(20);
+	computer.connect.changed();
+	await wait(20_000);
+	expect([sounding().slice(0, 2), at(computer), at(phone), approvals(computer) - started]).toEqual([[true, true], edition(5), edition(10), 0]);
+	expect([computer.connect.moving, server.handoff?.waits ?? [], computer.player.queueAnnouncement.text]).toEqual([false, [], 'Song 21a removed from the queue.']);
+});
+
+test('a song added right after a press on a silent device stays in the queue', async () => {
+	const { computer, tablet, until } = await twoStreams();
+	tablet.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+	tablet.player.replaceQueue({ tracks: QUEUE, currentIndex: 0 });
+	tablet.player.playQueued(12);
+	await enqueueTracks(tablet.player as unknown as Parameters<typeof playQueue>[0], [catalogued(30)]);
+	await until(tablet.playing);
+	expect([at(tablet), queueOf(tablet).at(-1), computer.playing()]).toEqual([edition(13), edition(30), false]);
+});
 
 test('once the plan has room for one only, the device whose song ends first stops there, and the other one plays on', async () => {
 	const { server, computer, phone, step, wait, sounding } = await twoStreams();
