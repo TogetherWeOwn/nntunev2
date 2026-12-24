@@ -159,11 +159,11 @@ test('picking another player asks the API to move playback there from here, and 
 });
 
 test('a player that never starts is not left holding the only copy: this one asks for it back, unless the move went out, and says so', async () => {
-	const { player, connect, media, attach, play, sent, reply, tick } = connected();
+	const { player, connect, media, attach, sent, reply, tick } = connected();
 	reply.devices = [other(null)];
-	await play(0);
+	await media.playCurrent(() => undefined);
 	const audio = attach();
-	await media.playCurrent();
+	await media.playCurrent(() => undefined);
 	audio.dispatchEvent(new Event('playing'));
 	await tick(1);
 	expect(connect.playing).toBe(true);
@@ -178,7 +178,7 @@ test('a player that never starts is not left holding the only copy: this one ask
 	expect(sent.at(-1)).toEqual({ device: player.device!.id, body: { kind: 'handoff', from: player.device!.id, after: 1, local: false } });
 });
 
-test('only a fresh playing report for the selected edition confirms a move', async () => {
+test('a move is over once its start has sounded there, even if that player is paused again by then', async () => {
 	const { player, connect, reply, tick } = connected();
 	const track = { id: P2, recordingMbid: M1, title: 'Song', artist: 'Band', streamUrl: '' };
 	player.replaceQueue({ tracks: [track], currentIndex: 0 });
@@ -192,19 +192,11 @@ test('only a fresh playing report for the selected edition confirms a move', asy
 	await tick(1_000);
 	expect(stop).not.toHaveBeenCalled();
 	reply.handoff.accepted = true;
-	for (const report of [
-		playing(`${M1}_${P1}`), playing(M1), playing(`${T1}_${P2}`),
-		other({ ...exact.state!, paused: true }), other({ ...exact.state!, state_ago_ms: 20_000 })
-	]) {
-		reply.devices = [report];
-		await tick(2_000);
-		expect(stop).not.toHaveBeenCalled();
-		expect(connect.moving).toBe(true);
-	}
-	reply.devices = [exact];
+	reply.devices = [other({ ...exact.state!, paused: true, state_ago_ms: 20_000 })];
 	await tick(500);
 	await done;
 	expect(stop).toHaveBeenCalledOnce();
+	expect(connect.moving).toBe(false);
 });
 
 test('picking a third player moves the listening one\'s playback, not this tab\'s queue', async () => {
@@ -268,8 +260,8 @@ test('a hidden player with a track keeps listening for commands, slowly', async 
 	expect(syncs).toHaveLength(2);
 });
 
-test('Play here asks the API for the other player\'s playback and starts it here, from where it stopped, once handed over', async () => {
-	const { connect, player, sent, fetchFn, queue, media, reply, tick } = connected();
+test.each(['played', 'only registered'])('Play here on a tab that has %s asks the API for the other player\'s playback and starts it here, from where it stopped, once handed over', async (tab) => {
+	const { connect, player, sent, fetchFn, requests, queue, media, reply, tick } = connected(tab === 'played');
 	reply.devices = [playing('second', 30_000)];
 	await tick(1);
 	expect(connect.remote?.device_id).toBe('phone-1');
@@ -278,7 +270,7 @@ test('Play here asks the API for the other player\'s playback and starts it here
 	expect(sent).toEqual([{ device: player.device!.id, body: { kind: 'handoff', from: 'phone-1', local: false } }]);
 	expect(connect.moving).toBe(true);
 	await tick(1_000);
-	expect(fetchFn.mock.calls.some(([path]) => String(path).endsWith('/plays'))).toBe(false);
+	expect(requests().some(({ session_id, track_id }) => session_id && track_id)).toBe(false);
 	reply.handoff = { seq: 1, destination: player.device!.id };
 	reply.commands = [{ id: -1, handoff: 1, kind: 'transfer', args: { track_id: 'second', position_ms: 31_500, paused: false, queue: ['second'] } }];
 	await tick(500);

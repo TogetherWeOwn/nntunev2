@@ -964,6 +964,15 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/search-playable-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/search-playable-test.log"
+      - name: Exercise the streams of a plan and of a service account on disposable PostgreSQL
+        if: matrix.leg == 'retry'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_search_ci
+        run: |
+          set -euo pipefail
+          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib handlers::tests::plan_streams::)
+          cargo test "${args[@]}" -- --test-threads=1 | tee "$RUNNER_TEMP/plan-streams-test.log"
+          grep -F 'test result: ok. 7 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/plan-streams-test.log"
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

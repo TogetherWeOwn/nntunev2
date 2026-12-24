@@ -629,12 +629,13 @@ pub trait Store {
         async { Ok(Default::default()) }
     }
 
+    /// With whether the plan has room for this start beside the devices that play.
     fn open_browser_playback(
         &self,
         _claims: &SessionClaims,
         _start: &crate::private_playback::browser::BrowserStart,
         _config: &Config,
-    ) -> impl Future<Output = Result<Option<browser_playback_relay::BrowserReceipt>, StoreError>>
+    ) -> impl Future<Output = Result<Option<(browser_playback_relay::BrowserReceipt, bool)>, StoreError>>
     {
         async { Ok(None) }
     }
@@ -817,7 +818,27 @@ pub trait Store {
         &self,
         _user_id: &str,
         _device_id: &str,
+        _sign_off: &crate::member_devices::SignOff,
     ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    fn device_stop_others(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+        _visit: u32,
+    ) -> impl Future<Output = Result<(bool, Option<crate::member_devices::Solo>), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    fn device_unsynced(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+        _visit: u32,
+        _report: &crate::member_devices::Unsynced,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -8463,6 +8484,22 @@ where
             return invalid_request();
         }
     }
+    if let Some(device) = &input.device {
+        if device.plays() && input.play_id.is_none() {
+            return invalid_request();
+        }
+        match ctx
+            .store
+            .device_unsynced(&claims.user_id, &input.session_id, input.visit, device)
+            .await
+        {
+            // It may play on only while its play is still the member's newest one.
+            Ok(Some(false)) if device.plays() => {}
+            Ok(Some(stop)) => return json_response(200, serde_json::json!({ "stop": stop })),
+            Ok(None) => return invalid_request(),
+            Err(_) => return unavailable(),
+        }
+    }
     let challenge = if input.play_id.is_none() {
         match ctx
             .turnstile_play_gate(&claims.user_id, input.challenge.as_ref())
@@ -8474,12 +8511,12 @@ where
     } else {
         None
     };
-    let receipt = match ctx
+    let (receipt, room) = match ctx
         .store
         .open_browser_playback(&claims, &input, ctx.cfg)
         .await
     {
-        Ok(Some(receipt)) => receipt,
+        Ok(Some(opened)) => opened,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
@@ -8493,6 +8530,25 @@ where
             .is_some_and(|id| *id != receipt.lease.play_id)
     {
         return not_found();
+    }
+    if input.check {
+        // It names no play, because none was kept. A pass that this request earned still counts.
+        let pass = challenge.filter(|reply| reply.get("pass").is_some());
+        let mut reply = serde_json::json!({ "turnstile": pass, "room": room });
+        if input.stop_others {
+            match ctx
+                .store
+                .device_stop_others(&claims.user_id, &input.session_id, input.visit)
+                .await
+            {
+                Ok((playing, solo)) => {
+                    reply["playing"] = playing.into();
+                    reply["solo"] = serde_json::json!(solo);
+                }
+                Err(_) => return unavailable(),
+            }
+        }
+        return json_response(200, reply);
     }
     let server_pub = match input.client_pub.as_deref() {
         Some(client_pub) => match ctx
@@ -10438,7 +10494,7 @@ where
         }
         #[cfg(not(feature = "browser-playback-worker"))]
         DeviceRemove(target) => {
-            heap_route(|| member_devices_http::remove(ctx, &claims, target)).await
+            heap_route(|| member_devices_http::remove(ctx, req, &claims, target)).await
         }
         PlayIssue | PlayHeartbeat | PlayEnd(_) => {
             let strict = binding.is_some();
@@ -11828,10 +11884,11 @@ pub(crate) mod tests {
             _: &SessionClaims,
             _: &crate::private_playback::browser::BrowserStart,
             _: &Config,
-        ) -> Result<Option<browser_playback_relay::BrowserReceipt>, StoreError> {
+        ) -> Result<Option<(browser_playback_relay::BrowserReceipt, bool)>, StoreError> {
             self.browser_playback_opens
                 .set(self.browser_playback_opens.get() + 1);
-            Ok(self.browser_receipt.borrow().clone())
+            let receipt = self.browser_receipt.borrow().clone();
+            Ok(receipt.map(|receipt| (receipt, false)))
         }
 
         async fn open_protected_play(
@@ -12575,6 +12632,7 @@ pub(crate) mod tests {
             let slot = match crate::playback::choose_lease_slot(
                 &slots,
                 session_id,
+                &Default::default(),
                 max_streams,
                 takeover,
                 now,
@@ -12582,7 +12640,16 @@ pub(crate) mod tests {
                 crate::playback::SlotChoice::Held { retry_after_secs } => {
                     return Ok(crate::playback::LeaseAcquire::Held { retry_after_secs });
                 }
-                crate::playback::SlotChoice::Use(slot) => slot,
+                crate::playback::SlotChoice::Use { slot, ends } => {
+                    for ended in ends {
+                        let row = match ended {
+                            0 => leases.get_mut(user_id),
+                            _ => extra.get_mut(&(user_id.to_string(), ended)),
+                        };
+                        row.unwrap().expires_at = 0;
+                    }
+                    slot
+                }
             };
             let existing = if slot == 0 {
                 leases.get(user_id)
@@ -23932,6 +23999,8 @@ pub(crate) mod tests {
     include!("listen_history_receiver_tests.rs");
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
     include!("search_playable_postgres_tests.rs");
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    include!("plan_streams_postgres_tests.rs");
 
     fn assert_play_bearer_refused(
         h: &Harness,

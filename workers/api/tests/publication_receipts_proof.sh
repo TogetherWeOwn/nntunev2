@@ -209,7 +209,6 @@ echo "before: no receipt table; the publication's receipt and the writer's check
 # ---- Upgrade.
 start=$(date +%s%N)
 run -f "$receipts" >/dev/null
-for f in "${later[@]}"; do run -f "$f" >/dev/null; done
 # The new code ships before the deploy's grants step runs.
 shipped="$writer:INSERT(claim) $writer:INSERT(publisher) $writer:SELECT $app:SELECT"
 [[ $(receipt_grants) == "$shipped" ]] ||
@@ -217,6 +216,9 @@ shipped="$writer:INSERT(claim) $writer:INSERT(publisher) $writer:SELECT $app:SEL
 out=$(deploy 2>&1) || fail "grants after the migration: $out"
 echo "upgrade: the receipts migration and the deploy's grants applied in $(ms "$start") ms"
 [[ $(fingerprint) == "$state" && $(privileges) == "$grants" ]] || fail 'the upgrade changed a row or an existing grant'
+# A later migration can add a table with grants of its own.
+for f in "${later[@]}"; do run -f "$f" >/dev/null; done
+out=$(deploy 2>&1) || fail "grants after the later migrations: $out"
 shape=$(run -f - <<'SQL'
 SELECT string_agg(x, E'\n' ORDER BY x) FROM (
   SELECT format('column %s %s %s%s%s', a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),

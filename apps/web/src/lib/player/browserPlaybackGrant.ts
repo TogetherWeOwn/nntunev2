@@ -3,7 +3,7 @@ import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { ProtectedPlay } from './protected/play.js';
 import type { QueuedPlaySource } from './queueController.js';
 
-type Target = { readonly trackId: string; readonly playId?: string; readonly autoAdvance?: boolean };
+type Target = { readonly trackId: string; readonly playId?: string; readonly autoAdvance?: boolean; readonly beside?: boolean };
 type Owner = { readonly sessionBinding: string; readonly playbackSessionId: string };
 type Reply = Owner & { trackId: string; playId: string; durationMs: number };
 type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{
@@ -19,6 +19,15 @@ function validId(value: unknown): value is string {
 	return typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value);
 }
 
+/** The API's reply, when it is a whole receipt for exactly what was asked. */
+export function receiptFor(data: unknown, { sessionBinding, playbackSessionId, trackId, playId }: Owner & Target): Reply | undefined {
+	const reply = data as Reply | undefined;
+	if (!reply || Object.keys(reply).length !== 5 || reply.sessionBinding !== sessionBinding ||
+		reply.playbackSessionId !== playbackSessionId || reply.trackId !== trackId || !validId(reply.playId) ||
+		(playId !== undefined && reply.playId !== playId) || !Number.isSafeInteger(reply.durationMs) || reply.durationMs <= 0) return;
+	return reply;
+}
+
 export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding: string, prepare?: Prepare, playbackSessionId: string = crypto.randomUUID()) {
 	const lifetime = new AbortController();
 	let opening = false;
@@ -26,7 +35,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		playbackSessionId,
 		dispose: () => lifetime.abort(),
 		async open(
-			{ trackId, playId, autoAdvance }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
+			{ trackId, playId, autoAdvance, beside }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
 			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void, onMissing?: () => void
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
@@ -38,7 +47,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			let discardProtected: (() => void) | undefined;
 			try {
 				const dispatched = await owner.run(() => current() && {
-					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch((error) => {
+					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
 						if (playId && current() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) onMissing?.();
 						return undefined;
 					})
@@ -46,10 +55,8 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;
 				discardProtected = prepared?.discardProtected;
-				const reply = prepared?.data as Reply | undefined;
-				if (!reply || Object.keys(reply).length !== 5 || reply.sessionBinding !== sessionBinding ||
-					reply.playbackSessionId !== playbackSessionId || reply.trackId !== trackId || !validId(reply.playId) ||
-					(playId !== undefined && reply.playId !== playId) || !Number.isSafeInteger(reply.durationMs) || reply.durationMs <= 0) return false;
+				const reply = receiptFor(prepared?.data, { sessionBinding, playbackSessionId, trackId, playId });
+				if (!reply) return false;
 				const { playId: issuedPlayId, durationMs } = reply;
 				return (await owner.run(() => {
 					if (!ownsAccount()) return false;

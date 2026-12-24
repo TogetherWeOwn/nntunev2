@@ -82,6 +82,7 @@ impl PrivatePlayback<'_> {
             let (acquired, _) = acquire_chosen_lease_slot(
                 &tx,
                 &slots,
+                &Default::default(),
                 user,
                 session,
                 &mbid,

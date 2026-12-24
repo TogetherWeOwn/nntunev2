@@ -127,6 +127,7 @@ test.each(['wrong tab', 'server error', 'short expiry', 'TTL expiry'] as const)(
 	await player.setPrivateListening(true);
 	expect(player.privateListening?.enabled).toBe(reason.endsWith('expiry'));
 	if (reason.endsWith('expiry')) expireInsideRequestWindow(reason === 'TTL expiry' ? 21_600_000 : 60_000);
+	expect(await player.mayPlay(snapshot.tracks[1]!.id)).toBe('no');
 	await play(1);
 	expect(queue.snapshot).toBe(snapshot);
 	expect([fetchFn.mock.calls.length, src()]).toEqual([2, incumbent]);

@@ -179,58 +179,81 @@ pub const MAX_LEASE_SLOTS: u32 = 64;
 
 pub type SlotRow = (u32, LeaseRow);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotChoice {
-    Use(u32),
-    Held { retry_after_secs: u64 },
+    /// Play in `slot`. The live leases in `ends` have to end, so that no more are live than the plan allows.
+    Use {
+        slot: u32,
+        ends: Vec<u32>,
+    },
+    Held {
+        retry_after_secs: u64,
+    },
 }
 
+/// What an account's devices last said about themselves. A service account's sessions say nothing, so for them each live
+/// lease is one that plays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reported {
+    /// Sessions that have been silent since their lease began.
+    pub silent: Vec<String>,
+    /// Other devices that may sound without a live lease.
+    pub unleased: u32,
+}
+
+/// The one decision about concurrent streams, for a caller that holds the account lock. A new start takes a free slot, or
+/// that of a silent session. Once `max_streams` others play it is refused, unless it may take one over. A session that plays
+/// keeps its slot and counts only leases: each start ends those over the limit, so more are left only once that was lowered.
 pub fn choose_lease_slot(
     rows: &[SlotRow],
     session_id: &str,
+    reported: &Reported,
     max_streams: u32,
     takeover: bool,
     now: u64,
 ) -> SlotChoice {
     let cap = max_streams.clamp(1, MAX_LEASE_SLOTS);
-    let usable = |slot: u32| slot < cap;
-    let live: Vec<&SlotRow> = rows.iter().filter(|(_, row)| row.is_live(now)).collect();
-    let held = |live: &[&SlotRow]| SlotChoice::Held {
-        retry_after_secs: live
-            .iter()
-            .map(|(_, row)| row.retry_after_secs(now))
-            .min()
-            .unwrap_or(0),
-    };
-    if let Some((slot, row)) = live.iter().find(|(_, row)| row.session_id == session_id) {
-        return if usable(*slot) {
-            SlotChoice::Use(*slot)
-        } else {
-            SlotChoice::Held {
-                retry_after_secs: row.retry_after_secs(now),
-            }
+    let silent = |row: &LeaseRow| reported.silent.contains(&row.session_id);
+    let (own, mut others): (Vec<&SlotRow>, Vec<&SlotRow>) = rows
+        .iter()
+        .filter(|(_, row)| row.is_live(now))
+        .partition(|(_, row)| row.session_id == session_id);
+    let plays = own.iter().any(|(slot, row)| *slot < cap && !silent(row));
+    let playing = others.iter().filter(|(_, row)| !silent(row)).count();
+    let busy = u32::try_from(playing)
+        .unwrap_or(u32::MAX)
+        .saturating_add(if plays { 0 } else { reported.unleased });
+    if busy >= cap && !takeover {
+        return SlotChoice::Held {
+            retry_after_secs: others
+                .iter()
+                .map(|(_, row)| row.retry_after_secs(now))
+                .min()
+                .unwrap_or(0),
         };
     }
-    let is_free = |slot: &u32| !live.iter().any(|(taken, _)| taken == slot);
-    if u32::try_from(live.len()).unwrap_or(u32::MAX) < cap {
-        let own = rows
-            .iter()
-            .find(|(slot, row)| usable(*slot) && row.session_id == session_id)
-            .map(|(slot, _)| *slot);
-        if let Some(slot) = own.filter(is_free).or_else(|| (0..cap).find(is_free)) {
-            return SlotChoice::Use(slot);
-        }
+    // The silent sessions go first, then the lease that would lapse first.
+    let mut ends: Vec<u32> = own.iter().map(|(slot, _)| *slot).collect();
+    while others.len() >= cap as usize {
+        let first = others.iter().enumerate().min_by_key(|(_, (slot, row))| {
+            let lapse = row.expires_at.min(row.continuation_deadline);
+            (!silent(row), lapse, *slot)
+        });
+        let Some((at, _)) = first else { break };
+        ends.push(others.swap_remove(at).0);
     }
-    if takeover {
-        if let Some((slot, _)) = live
-            .iter()
-            .filter(|(slot, _)| usable(*slot))
-            .min_by_key(|(slot, row)| (row.expires_at.min(row.continuation_deadline), *slot))
-        {
-            return SlotChoice::Use(*slot);
-        }
-    }
-    held(&live)
+    let free = |slot: &u32| *slot < cap && !others.iter().any(|(taken, _)| taken == slot);
+    let previous = rows.iter().filter(|(_, row)| row.session_id == session_id);
+    let slot = own
+        .iter()
+        .copied()
+        .chain(previous)
+        .map(|(slot, _)| *slot)
+        .find(free)
+        .or_else(|| (0..cap).find(free))
+        .unwrap_or(0);
+    ends.retain(|ended| *ended != slot);
+    SlotChoice::Use { slot, ends }
 }
 
 pub fn lease_holds(slots: &[SlotRow], play_id: &str, epoch: u64, now: u64) -> bool {
@@ -292,8 +315,41 @@ pub fn playback_lease_slots_select_statement() -> &'static str {
     "SELECT 0 AS slot, session_id, track_id, play_id, epoch, expires_at, COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) AS continuation_deadline FROM playback_leases WHERE user_id = $1 UNION ALL SELECT slot, session_id, track_id, play_id, epoch, expires_at, continuation_deadline FROM playback_lease_slots WHERE user_id = $1 ORDER BY slot"
 }
 
+macro_rules! lease_slot_acquire_sql {
+    ($column:literal, $value:literal, $set:literal) => {
+        concat!(
+            "INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline",
+            $column,
+            ") SELECT $1, $9, $2, $3, $4, 1, LEAST($5, $8), $6, $8",
+            $value,
+            " FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id, slot) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_lease_slots.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline",
+            $set,
+            " WHERE playback_lease_slots.expires_at <= $6 OR playback_lease_slots.continuation_deadline <= $6 OR playback_lease_slots.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
+        )
+    };
+}
+
 pub fn playback_lease_slot_acquire_statement() -> &'static str {
-    "INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline) SELECT $1, $9, $2, $3, $4, 1, LEAST($5, $8), $6, $8 FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id, slot) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_lease_slots.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline WHERE playback_lease_slots.expires_at <= $6 OR playback_lease_slots.continuation_deadline <= $6 OR playback_lease_slots.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
+    lease_slot_acquire_sql!("", "", "")
+}
+
+pub fn playback_lease_slot_acquire_with_receipt_statement() -> &'static str {
+    lease_slot_acquire_sql!(
+        ", browser_receipt",
+        ", jsonb_set($10::text::jsonb, '{epoch}', '1')",
+        ", browser_receipt = jsonb_set($10::text::jsonb, '{epoch}', to_jsonb(playback_lease_slots.epoch + 1))"
+    )
+}
+
+/// The play `$2` goes on, so its session is no longer known to be silent. When its device already says that it plays, the
+/// time stays: it tells which song began first.
+pub fn playback_lease_resume_statement() -> &'static str {
+    "WITH silent AS (SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM member_devices d JOIN (SELECT session_id, play_id FROM playback_leases WHERE user_id = $1 UNION ALL SELECT session_id, play_id FROM playback_lease_slots WHERE user_id = $1) l ON l.session_id = d.device_id WHERE d.user_id = $1 AND l.play_id = $2 AND NOT d.paused)), zero AS (UPDATE playback_leases SET updated_at = GREATEST(updated_at, $3) FROM silent WHERE user_id = $1 AND play_id = $2) UPDATE playback_lease_slots SET updated_at = GREATEST(updated_at, $3) FROM silent WHERE user_id = $1 AND play_id = $2"
+}
+
+/// Ends the leases in the slots `$2`.
+pub fn playback_lease_end_statement() -> &'static str {
+    "WITH zero AS (UPDATE playback_leases SET expires_at = 0 WHERE user_id = $1 AND 0 = ANY($2)) UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1 AND slot = ANY($2)"
 }
 
 pub fn playback_lease_slots_seal_statement() -> &'static str {
@@ -454,77 +510,88 @@ mod tests {
         )
     }
 
+    fn slot_for(
+        rows: &[SlotRow],
+        session: &str,
+        reported: (&[&str], u32),
+        cap: u32,
+        takeover: bool,
+    ) -> Result<(u32, Vec<u32>), u64> {
+        let reported = Reported {
+            silent: reported.0.iter().map(ToString::to_string).collect(),
+            unleased: reported.1,
+        };
+        match choose_lease_slot(rows, session, &reported, cap, takeover, NOW) {
+            SlotChoice::Use { slot, ends } => Ok((slot, ends)),
+            SlotChoice::Held { retry_after_secs } => Err(retry_after_secs),
+        }
+    }
+
+    const QUIET: (&[&str], u32) = (&[], 0);
+
     #[test]
     fn slot_choice_fills_free_slots_up_to_the_plan_cap() {
-        use SlotChoice::{Held, Use};
-        assert_eq!(choose_lease_slot(&[], "a", 2, false, NOW), Use(0));
+        let free = |slot| Ok((slot, vec![]));
+        assert_eq!(slot_for(&[], "a", QUIET, 2, false), free(0));
         let one = [slot(0, "a", "p0", NOW + 30)];
-        assert_eq!(choose_lease_slot(&one, "b", 2, false, NOW), Use(1));
-        assert_eq!(
-            choose_lease_slot(&one, "b", 1, false, NOW),
-            Held {
-                retry_after_secs: 30
-            }
-        );
-        assert_eq!(choose_lease_slot(&one, "b", 1, true, NOW), Use(0));
-        assert_eq!(
-            choose_lease_slot(&one, "b", 0, false, NOW),
-            Held {
-                retry_after_secs: 30
-            }
-        );
+        assert_eq!(slot_for(&one, "b", QUIET, 2, false), free(1));
+        assert_eq!(slot_for(&one, "b", QUIET, 1, false), Err(30));
+        assert_eq!(slot_for(&one, "b", QUIET, 1, true), free(0));
+        assert_eq!(slot_for(&one, "b", QUIET, 0, false), Err(30));
         let full = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", NOW + 10)];
-        assert_eq!(choose_lease_slot(&full, "b", 2, false, NOW), Use(1));
-        assert_eq!(
-            choose_lease_slot(&full, "c", 2, false, NOW),
-            Held {
-                retry_after_secs: 10
-            }
-        );
-        assert_eq!(choose_lease_slot(&full, "c", 2, true, NOW), Use(1));
+        assert_eq!(slot_for(&full, "b", QUIET, 2, false), free(1));
+        assert_eq!(slot_for(&full, "c", QUIET, 2, false), Err(10));
+        assert_eq!(slot_for(&full, "c", QUIET, 2, true), free(1));
         let freed = [slot(0, "a", "p0", 0), slot(1, "b", "p1", NOW)];
-        assert_eq!(choose_lease_slot(&freed, "c", 2, false, NOW), Use(0));
+        assert_eq!(slot_for(&freed, "c", QUIET, 2, false), free(0));
         let gap = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", 0)];
-        assert_eq!(choose_lease_slot(&gap, "c", 2, false, NOW), Use(1));
-        let downgraded = [slot(0, "a", "p0", NOW + 30), slot(2, "b", "p2", NOW + 5)];
-        assert_eq!(
-            choose_lease_slot(&downgraded, "c", 2, false, NOW),
-            Held {
-                retry_after_secs: 5
-            }
-        );
-        assert_eq!(
-            choose_lease_slot(&downgraded, "b", 2, false, NOW),
-            Held {
-                retry_after_secs: 5
-            }
-        );
-        assert_eq!(choose_lease_slot(&downgraded, "c", 2, true, NOW), Use(0));
-        let lowered = [slot(0, "a", "p0", 0), slot(1, "b", "p1", NOW + 20)];
-        assert_eq!(
-            choose_lease_slot(&lowered, "c", 1, true, NOW),
-            Held {
-                retry_after_secs: 20
-            }
-        );
-        let above = [slot(2, "b", "p2", NOW + 7)];
-        assert_eq!(
-            choose_lease_slot(&above, "b", 2, false, NOW),
-            Held {
-                retry_after_secs: 7
-            }
-        );
-        assert_eq!(choose_lease_slot(&above, "c", 2, false, NOW), Use(0));
+        assert_eq!(slot_for(&gap, "c", QUIET, 2, false), free(1));
         let own = [slot(1, "a", "p1", 0)];
-        assert_eq!(choose_lease_slot(&own, "a", 2, false, NOW), Use(1));
+        assert_eq!(slot_for(&own, "a", QUIET, 2, false), free(1));
         let many: Vec<SlotRow> = (0..MAX_LEASE_SLOTS)
             .map(|n| slot(n, &format!("s{n}"), &format!("p{n}"), NOW + 30))
             .collect();
+        assert_eq!(slot_for(&many, "x", QUIET, u32::MAX, false), Err(30));
+    }
+
+    #[test]
+    fn a_lowered_cap_ends_the_leases_that_no_longer_fit() {
+        let lowered = [slot(0, "a", "p0", NOW + 30), slot(2, "b", "p2", NOW + 5)];
+        assert_eq!(slot_for(&lowered, "c", QUIET, 2, false), Err(5));
+        // Only `a` plays beside it, so `b` goes on in a slot that the plan still has.
+        assert_eq!(slot_for(&lowered, "b", QUIET, 2, false), Ok((1, vec![2])));
+        assert_eq!(slot_for(&lowered, "c", QUIET, 2, true), Ok((1, vec![2])));
+        // A device that plays keeps its place only while the others leave room for its next song.
+        assert_eq!(slot_for(&lowered, "a", QUIET, 1, false), Err(5));
+        assert_eq!(slot_for(&lowered, "a", QUIET, 1, true), Ok((0, vec![2])));
         assert_eq!(
-            choose_lease_slot(&many, "x", u32::MAX, false, NOW),
-            Held {
-                retry_after_secs: 30
-            }
+            slot_for(&lowered, "a", (&["b"], 0), 1, false),
+            Ok((0, vec![2]))
+        );
+        assert_eq!(slot_for(&lowered, "b", QUIET, 1, false), Err(30));
+        assert_eq!(slot_for(&lowered, "b", QUIET, 1, true), Ok((0, vec![2])));
+        assert_eq!(slot_for(&lowered, "c", QUIET, 1, true), Ok((0, vec![2])));
+    }
+
+    #[test]
+    fn a_silent_session_gives_up_its_slot_and_a_device_without_a_lease_counts() {
+        let full = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", NOW + 10)];
+        assert_eq!(slot_for(&full, "c", (&["a"], 0), 2, false), Ok((0, vec![])));
+        assert_eq!(slot_for(&full, "c", (&["a"], 1), 2, false), Err(10));
+        assert_eq!(slot_for(&full, "c", (&["a"], 1), 2, true), Ok((0, vec![])));
+        // A paused session has no more right to a full plan than a new one. One that plays goes on.
+        assert_eq!(slot_for(&full, "a", (&["a"], 0), 2, false), Ok((0, vec![])));
+        assert_eq!(slot_for(&full, "a", (&["a"], 1), 2, false), Err(10));
+        assert_eq!(slot_for(&full, "a", (&[], 1), 2, false), Ok((0, vec![])));
+        let three = [
+            slot(0, "a", "p0", NOW + 30),
+            slot(1, "b", "p1", NOW + 10),
+            slot(2, "d", "p2", NOW + 20),
+        ];
+        assert_eq!(
+            slot_for(&three, "c", (&["a", "b"], 0), 2, false),
+            Ok((0, vec![1])),
+            "no silent session keeps a lease that it could resume past the cap"
         );
     }
 

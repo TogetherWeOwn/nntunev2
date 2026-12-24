@@ -5,10 +5,9 @@ use crate::{
     private_catalogue_read::{lookup_scoped, PublicationScope},
     storage_digest_read::DigestReadTarget,
     worker_entry::{
-        acquire_browser_lease, acquire_chosen_lease_slot, live_extra_slot_lapse,
-        lock_playback_account, mark_private_play, playback_lease_from_row, playback_privacy_mark,
-        private_session_active, query_playback_lease_row, query_playback_lease_slots,
-        seal_lapsed_leases,
+        acquire_browser_lease, acquire_chosen_lease_slot, lock_playback_account,
+        locked_concurrency_cap, mark_private_play, playback_lease_from_row, playback_privacy_mark,
+        private_session_active, query_playback_lease_slots, seal_lapsed_leases,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +37,21 @@ pub struct BrowserStart {
     #[serde(default)]
     pub challenge: Option<crate::handlers::PlayChallenge>,
     pub client_pub: Option<String>,
+    /// Ask whether a new play may start, and start none.
+    #[serde(default)]
+    pub check: bool,
+    /// The API has said that there is room beside the devices that play. This start, or the renewal of a play that was
+    /// paused, is for that room only, because the plan can allow fewer by now.
+    #[serde(default)]
+    pub beside: bool,
+    /// With `check`, from a page whose device syncs fail: pause the member's other devices and say whether one still plays.
+    #[serde(default)]
+    pub stop_others: bool,
+    /// From a page whose device syncs fail: what it does now. It starts nothing, so one that plays names its play.
+    pub device: Option<crate::member_devices::Unsynced>,
+    /// With either of those: how often that page has signed off.
+    #[serde(default)]
+    pub visit: u32,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
@@ -94,29 +108,46 @@ impl PlaybackCaller {
     }
 }
 
-async fn current(
-    db: &impl PgQuery,
-    user: &str,
-) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
-    let Some(row) = db
-        .query_typed_opt(
-            "SELECT session_id, track_id, play_id, epoch, expires_at, \
-                    COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, \
-                             expires_at) AS continuation_deadline, browser_receipt::text AS receipt \
-             FROM public.playback_leases WHERE user_id = $1",
-            &[(&user, Type::TEXT)],
-        )
-        .await
-        .map_err(|_| StoreError)?
-    else {
-        return Ok(None);
-    };
-    let lease = playback_lease_from_row(&row)?;
-    if !is_browser_play(&lease.play_id) {
-        return Ok(None);
+struct HeldSlot {
+    slot: u32,
+    lease: LeaseRow,
+    receipt: Option<String>,
+}
+
+impl HeldSlot {
+    fn from_row(row: &tokio_postgres::Row) -> Result<Self, StoreError> {
+        let slot: i32 = row.try_get("slot").map_err(|_| StoreError)?;
+        Ok(Self {
+            slot: u32::try_from(slot).map_err(|_| StoreError)?,
+            lease: playback_lease_from_row(row)?,
+            receipt: row.try_get("receipt").map_err(|_| StoreError)?,
+        })
     }
-    let raw = row.try_get("receipt").map_err(|_| StoreError)?;
-    matching_pins(lease, raw)
+
+    fn pins(&self) -> Result<Option<ReceiptPins>, StoreError> {
+        if !is_browser_play(&self.lease.play_id) {
+            return Ok(None);
+        }
+        Ok(matching_pins(self.lease.clone(), self.receipt.as_deref())?.map(|(_, pins)| pins))
+    }
+}
+
+async fn held_slots(db: &impl PgQuery, user: &str) -> Result<Vec<HeldSlot>, StoreError> {
+    db.query_typed(
+        "SELECT 0 AS slot, session_id, track_id, play_id, epoch, expires_at, \
+                COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, \
+                         expires_at) AS continuation_deadline, browser_receipt::text AS receipt \
+         FROM public.playback_leases WHERE user_id = $1 \
+         UNION ALL SELECT slot, session_id, track_id, play_id, epoch, expires_at, \
+                continuation_deadline, browser_receipt::text \
+         FROM public.playback_lease_slots WHERE user_id = $1 ORDER BY slot",
+        &[(&user, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .iter()
+    .map(HeldSlot::from_row)
+    .collect()
 }
 
 fn matching_pins(
@@ -132,37 +163,6 @@ fn matching_pins(
         && pins.epoch == lease.epoch
         && pins.expires_at == lease.expires_at)
         .then_some((lease, pins)))
-}
-
-async fn current_slot(
-    db: &impl PgQuery,
-    user: &str,
-    play: &str,
-) -> Result<Option<(u32, LeaseRow, ReceiptPins)>, StoreError> {
-    let held = crate::worker_entry::query_playback_lease_slots(db, user)
-        .await?
-        .into_iter()
-        .find(|(slot, row)| *slot > 0 && row.play_id == play && is_browser_play(&row.play_id));
-    let Some((slot, lease)) = held else {
-        return Ok(None);
-    };
-    let row = db
-        .query_typed_opt(
-            "SELECT browser_receipt::text FROM public.playback_lease_slots WHERE user_id = $1 AND slot = $2 AND play_id = $3 AND epoch = $4",
-            &[
-                (&user, Type::TEXT),
-                (&i32::try_from(slot).map_err(|_| StoreError)?, Type::INT4),
-                (&play, Type::TEXT),
-                (&i64::try_from(lease.epoch).map_err(|_| StoreError)?, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    let raw: Option<String> = match row {
-        Some(row) => row.try_get(0).map_err(|_| StoreError)?,
-        None => return Ok(None),
-    };
-    Ok(matching_pins(lease, raw.as_deref())?.map(|(lease, pins)| (slot, lease, pins)))
 }
 
 pub enum ServiceOpen<R = PrivateReceipt> {
@@ -391,6 +391,7 @@ impl PrivatePlayback<'_> {
             accepted_seq: pins.accepted_seq,
             music,
             slot: 0,
+            room: false,
         }))
     }
 
@@ -403,37 +404,19 @@ impl PrivatePlayback<'_> {
         now: impl Fn() -> SystemTime,
         headless_enabled: bool,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let (user, play, slot_zero) = match self
-            .slot_zero_stream_receipt(db, bearer, scope, &now, headless_enabled)
-            .await?
-        {
+        let (user, slot, lease, pins) = match self.stream_receipt(db, bearer, scope, &now).await? {
             StreamLoad::Answered(receipt) => return Ok(receipt),
-            StreamLoad::Serial {
+            StreamLoad::Service {
                 user,
-                play,
-                slot_zero,
-            } => (user, play, slot_zero),
+                slot,
+                lease,
+                pins,
+            } => (user, slot, lease, pins),
         };
-        let extra_slot = slot_zero.is_none();
-        let found = match slot_zero {
-            Some((lease, pins)) => Some((0, lease, pins)),
-            None => current_slot(db, &user, &play).await?,
-        };
-        let Some((slot, lease, pins)) = found else {
+        let Some(credential) = pins.service_credential.clone().filter(|_| headless_enabled) else {
             return Ok(None);
         };
-        let caller = if let Some(id) = pins.service_credential.as_ref() {
-            if !headless_enabled {
-                return Ok(None);
-            }
-            PlaybackCaller::ServiceKey(id.clone())
-        } else {
-            let Some(caller) = Self::load_browser_caller(db, &user, &pins.account_session).await?
-            else {
-                return Ok(None);
-            };
-            caller
-        };
+        let caller = PlaybackCaller::ServiceKey(credential);
         let receipt = self
             .receipt_for(db, &caller, &user, lease, &pins, scope, seconds(now())?)
             .await?;
@@ -447,31 +430,12 @@ impl PrivatePlayback<'_> {
             return Ok(None);
         };
         receipt.slot = slot;
-        let lease = if extra_slot {
-            current_slot(db, &user, &play)
-                .await?
-                .map(|(_, lease, _)| lease)
-        } else {
-            query_playback_lease_row(db, &user).await?
-        };
+        let current = held_play(db, &user, &receipt.relay.lease.play_id).await?;
         Ok(
-            (lease.as_ref() == Some(&receipt.relay.lease) && now() < receipt.music.grant_deadline)
+            (current.is_some_and(|held| held.lease == receipt.relay.lease)
+                && now() < receipt.music.grant_deadline)
                 .then_some(receipt),
         )
-    }
-
-    async fn load_browser_caller(
-        db: &impl PgQuery,
-        user: &str,
-        session: &str,
-    ) -> Result<Option<PlaybackCaller>, StoreError> {
-        let Some(row) = db.query_typed_opt(
-            "SELECT created_at, expires_at, rotation_counter FROM public.sessions WHERE id = $1 AND user_id = $2 AND NOT revoked",
-            &[(&session, Type::TEXT), (&user, Type::TEXT)],
-        ).await.map_err(|_| StoreError)? else {
-            return Ok(None);
-        };
-        Self::browser_caller(&row, user, session).map(Some)
     }
 
     fn browser_caller(
@@ -673,6 +637,7 @@ impl PrivatePlayback<'_> {
                 acquire_chosen_lease_slot(
                     &tx,
                     &slots,
+                    &Default::default(),
                     user,
                     session,
                     track,
@@ -787,7 +752,8 @@ impl PrivatePlayback<'_> {
                     .request_id
                     .as_deref()
                     .is_some_and(|id| !crate::meter_sink::is_uuid_shaped(id))
-                || (input.play_id.is_some() && input.request_id.is_some())
+                || (input.play_id.is_some() && (input.request_id.is_some() || input.check))
+                || (input.stop_others && !input.check)
             {
                 return Ok(None);
             }
@@ -804,8 +770,8 @@ impl PrivatePlayback<'_> {
                 [(&user, Type::TEXT), (&start_i64, Type::INT8)];
             let (
                 (timeout, locked, authorized),
-                (current, publication, private),
-                (sealed_zero, sealed_extra, extra_slots_live),
+                (held, publication, private, beside),
+                (sealed_zero, sealed_extra, sounding, service),
             ) = futures_util::future::join3(
                 futures_util::future::join3(
                     timed(
@@ -816,18 +782,20 @@ impl PrivatePlayback<'_> {
                     timed(steps, "fence_ms", lock_playback_account(&tx, user)),
                     caller.authorized(&tx, policy, user, track),
                 ),
-                futures_util::future::join3(
-                    current(&tx, user),
+                futures_util::future::join4(
+                    held_slots(&tx, user),
                     lookup_scoped(&tx, track, scope.publication, None, None),
                     private_session_active(&tx, user, tab),
+                    crate::member_devices::beside(&tx, user, tab),
                 ),
-                futures_util::future::join3(
+                futures_util::future::join4(
                     tx.execute_typed(playback::playback_lease_seal_statement(), &seal_params),
                     tx.execute_typed(
                         playback::playback_lease_slots_seal_statement(),
                         &seal_params,
                     ),
-                    live_extra_slot_lapse(&tx, user, start),
+                    crate::member_devices::sounding(&tx, user, start),
+                    service_streams(&tx, user, false),
                 ),
             )
             .await;
@@ -836,38 +804,127 @@ impl PrivatePlayback<'_> {
             if !locked? || !authorized? {
                 return Ok(None);
             }
-            let mut continuation = None;
-            if let Some((lease, pins)) = current? {
-                if lease.is_live(start)
-                    && lease.session_id == *tab
-                    && !caller.compatible_with(&pins)
-                {
+            let (held, sounding, service) = (held?, sounding?, service?);
+            let mut own = None;
+            for slot in &held {
+                let Some(pins) = slot.pins()? else {
+                    continue;
+                };
+                let lease = &slot.lease;
+                let live = lease.is_live(start);
+                if live && lease.session_id == *tab && !caller.compatible_with(&pins) {
                     return Ok(None);
                 }
                 let retry = input.play_id.as_ref() == Some(&lease.play_id)
                     || (resume_range && lease.is_continuation(tab, &lease.play_id, track, start));
                 let replay = input.request_id.is_some() && input.request_id == pins.request_id;
-                if retry || replay {
-                    if lease.session_id != *tab
-                        || lease.track_id != *track
-                        || !caller.compatible_with(&pins)
-                    {
-                        return Ok(None);
-                    }
-                    let checked_at = seconds(now())?;
-                    if !retry || lease.is_live(start) {
-                        return self
-                            .receipt_for(&tx, &caller, user, lease, &pins, scope, checked_at)
-                            .await;
-                    }
-                    continuation = Some(pins);
+                // A play that moved to another slot leaves its old row behind.
+                if (retry || replay) && (live || own.is_none()) {
+                    own = Some((slot, pins, retry));
                 }
             }
+            let mut continuation = None;
+            if let Some((HeldSlot { slot, lease, .. }, pins, retry)) = own {
+                if lease.session_id != *tab
+                    || lease.track_id != *track
+                    || !caller.compatible_with(&pins)
+                {
+                    return Ok(None);
+                }
+                let checked_at = seconds(now())?;
+                if !retry || lease.is_live(start) {
+                    // A paused play kept its lease. It takes up no more room than any other start.
+                    if retry && input.beside && service.is_none() {
+                        let slots: Vec<playback::SlotRow> = held
+                            .iter()
+                            .map(|held| (held.slot, held.lease.clone()))
+                            .collect();
+                        let max_streams = locked_concurrency_cap(&tx, user, start).await?;
+                        let reported = sounding.reported(tab);
+                        if let playback::SlotChoice::Held { .. } = playback::choose_lease_slot(
+                            &slots,
+                            tab,
+                            &reported,
+                            max_streams,
+                            false,
+                            start,
+                        ) {
+                            return Ok(None);
+                        }
+                    }
+                    let receipt = self
+                        .receipt_for(&tx, &caller, user, lease.clone(), &pins, scope, checked_at)
+                        .await?;
+                    let beside = |other: &HeldSlot| {
+                        other.lease.is_live(start) && other.lease.session_id != *tab
+                    };
+                    if receipt.is_some() && held.iter().any(beside) {
+                        // It is about to sound, and its device still says paused.
+                        tx.execute_typed(
+                            playback::playback_lease_resume_statement(),
+                            &[
+                                (&user, Type::TEXT),
+                                (&lease.play_id, Type::TEXT),
+                                (&start_i64, Type::INT8),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| StoreError)?;
+                        tx.commit().await.map_err(|_| StoreError)?;
+                    }
+                    return Ok(receipt.map(|receipt| PrivateReceipt {
+                        slot: *slot,
+                        ..receipt
+                    }));
+                }
+                continuation = Some(pins);
+            }
+            let slots: Vec<playback::SlotRow> = held
+                .into_iter()
+                .map(|held| (held.slot, held.lease))
+                .collect();
+            let mut beside = beside?;
+            let mut reported = sounding.reported(tab);
+            // One device needs no look at the plan.
+            let shared = beside.outdated
+                || reported.unleased > 0
+                || slots
+                    .iter()
+                    .any(|(slot, row)| row.is_live(start) && (*slot > 0 || row.session_id != *tab));
+            let max_streams = match service {
+                Some(streams) => streams,
+                None if shared => locked_concurrency_cap(&tx, user, start).await?,
+                None => 1,
+            };
+            beside.for_plan(max_streams);
+            let takeover = if service.is_some() {
+                reported = Default::default();
+                false
+            } else if input.beside || sounding.outdated(tab, max_streams) {
+                false
+            } else if max_streams > 1 || sounding.shares(tab) {
+                sounding.turn(tab)
+            } else {
+                matches!(caller, PlaybackCaller::Browser(_))
+                    && (!input.auto_advance || input.client_pub.is_some())
+            };
+            let decide = |takeover| {
+                playback::choose_lease_slot(&slots, tab, &reported, max_streams, takeover, start)
+            };
+            let mut choice = decide(takeover);
+            let room = max_streams > 1 && matches!(choice, playback::SlotChoice::Use { .. });
+            if input.check && !room && service.is_none() {
+                choice = decide(true);
+            }
+            let playback::SlotChoice::Use { slot, ends } = choice else {
+                return Ok(None);
+            };
             let mut marked_new_play = false;
             let mut pins = if let Some(pins) = continuation {
                 pins
             } else {
-                if input.play_id.is_some() {
+                let late = beside.yielding && !input.check && !input.auto_advance;
+                if input.play_id.is_some() || beside.outdated || late {
                     return Ok(None);
                 }
                 let Some((music, row)) = publication? else {
@@ -922,9 +979,6 @@ impl PrivatePlayback<'_> {
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
             sealed_zero.map_err(|_| StoreError)?;
             sealed_extra.map_err(|_| StoreError)?;
-            if extra_slots_live?.is_some() {
-                return Ok(None);
-            }
             pins.expires_at = end;
             let Some(policy) = self.receipt_policy(&caller, end, end, &pins, seconds(now())?)
             else {
@@ -933,8 +987,6 @@ impl PrivatePlayback<'_> {
             let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
             let key =
                 derive_play_idempotency_key(user, track, &pins.play).map_err(|_| StoreError)?;
-            let takeover = matches!(caller, PlaybackCaller::Browser(_))
-                && (!input.auto_advance || input.client_pub.is_some());
             let (marked, acquired, reads) = futures_util::future::join3(
                 async {
                     if marked_new_play {
@@ -947,7 +999,7 @@ impl PrivatePlayback<'_> {
                     steps,
                     "lease_ms",
                     acquire_browser_lease(
-                        &tx, user, tab, track, &pins.play, start, end, takeover, &json,
+                        &tx, user, slot, &ends, tab, track, &pins.play, start, end, &json,
                     ),
                 ),
                 receipt_reads(&tx, &caller, policy, user, track, &pins.play, &pins, scope),
@@ -955,9 +1007,7 @@ impl PrivatePlayback<'_> {
             .await;
             mark(steps, "recheck_ms");
             marked?;
-            let Some(epoch) = acquired? else {
-                return Ok(None);
-            };
+            let epoch = acquired?;
             pins.epoch = epoch;
             let lease = LeaseRow {
                 session_id: tab.clone(),
@@ -972,11 +1022,21 @@ impl PrivatePlayback<'_> {
             else {
                 return Ok(None);
             };
-            tx.commit().await.map_err(|_| StoreError)?;
-            mark(steps, "commit_ms");
-            Ok((now() < receipt.music.grant_deadline).then_some(receipt))
+            // A check drops the transaction instead, and the playing device keeps its lease.
+            if !input.check {
+                tx.commit().await.map_err(|_| StoreError)?;
+                mark(steps, "commit_ms");
+            }
+            Ok(
+                (now() < receipt.music.grant_deadline).then_some(PrivateReceipt {
+                    slot,
+                    room,
+                    ..receipt
+                }),
+            )
         };
-        with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
+        // On the heap: its flights make this future large.
+        with_deadline(Box::pin(operation), LOOKUP_TIMEOUT_MS, StoreError).await
     }
 }
 
@@ -1017,7 +1077,7 @@ fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, S
 
 #[path = "private_receipt_flight.rs"]
 mod receipt_flight;
-use receipt_flight::StreamLoad;
+use receipt_flight::{held_play, StreamLoad};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/private_playback_offline_client.rs"]
