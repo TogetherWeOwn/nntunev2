@@ -34,7 +34,7 @@ def live(build=OLD, version=BEFORE, deployment="d1", **changes):
 
 def api(state):
     def fetch(path, method="GET", body=None):
-        if method == "POST":
+        if method == "POST" and body is not None:
             state["version_id"] = body["versions"][0]["version_id"]
             state["bindings"][0] = {"name": "BUILD_SHA", "type": "plain_text", "text": OLD}
             return {"success": True}
@@ -231,6 +231,18 @@ class RollbackTests(unittest.TestCase):
         with self.assertRaises(OSError):
             relay.rollback(live(), lost, "a" * 32, lambda _: None)
         self.assertEqual(relay.read_live(inner, "a" * 32)["version_id"], BEFORE)
+
+    def test_malformed_outside_json_raises_refused_naming_field(self):
+        with self.assertRaisesRegex(relay.Refused, "missing required field 'result'"):
+            relay.read_live(lambda *_a, **_k: {}, "a" * 32)
+        with self.assertRaisesRegex(relay.Refused, "missing required field 'version_id'"):
+            relay.rollback({"bindings": live()["bindings"]}, api(live()), "a" * 32, lambda _: None)
+        _denied, healthy, refused = ProbeTests().good()
+        for bad_body in (b"null", b"[]", b"{not-json"):
+            with self.subTest(body=bad_body), self.assertRaisesRegex(relay.Refused, "relay error body"):
+                relay.check_responses((response(401, "a" * 16, bad_body), healthy, refused), NEW, True)
+        with self.assertRaisesRegex(relay.Refused, "relay error body"):
+            relay.probe_open("https://r", True, lambda *a, **k: response(401, "a" * 16, b"null"), lambda _: None)
 
 
 if __name__ == "__main__":

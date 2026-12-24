@@ -86,7 +86,7 @@ class KV(unittest.TestCase):
     def test_real_kv_marker_roundtrip(self):
         store = {}
         def http(m, url, tok, body=None, ctype=None):
-            if m == "PUT": store[url] = json.loads(body); return 200, {}
+            if m == "PUT" and body is not None: store[url] = json.loads(body); return 200, {}
             return (200, store[url]) if url in store else (404, {})
         cf = S.Cloudflare("t", "a", http=http)
         first = cf.kv_seen("n1", NOW)
@@ -135,6 +135,15 @@ class P(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remove_extra"):
             S.main(["--project", "sonari", "--apply"], cf=cf, now=NOW,
                    pr_lookup=lambda _: "closed", extra_inventory=lambda _: [extra])
+
+    def test_malformed_cloudflare_rows_raise_value_error_naming_field(self):
+        with self.assertRaisesRegex(ValueError, "missing required field 'id'"):
+            S.inventory(FakeCF(scripts=[{"created_on": iso(1)}]), "ts-sonari-", NOW)
+        with self.assertRaisesRegex(ValueError, "missing required field 'id'"):
+            S.custom_domain_breaches(
+                FakeCF(domains=[{"service": "ts-sonari-pr1-api", "hostname": "x.example.com"}]),
+                "ts-sonari-",
+            )
 
 if __name__ == "__main__":
     unittest.main()

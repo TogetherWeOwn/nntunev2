@@ -61,6 +61,23 @@ class CfHealthCheckTests(unittest.TestCase):
         self.assertIn("art_api unavailable", found[1])
         self.assertIn("cache_hit_rate n/a", found[2])
 
+    def test_malformed_outside_json_raises_unavailable_naming_field(self):
+        with self.assertRaisesRegex(cf.Unavailable, "missing required field 'dimensions'"):
+            cf.parse_edge([{"count": 1}])
+        with self.assertRaisesRegex(cf.Unavailable, "calculations is empty"):
+            cf.parse_art_api({"calculations": []})
+        with self.assertRaisesRegex(cf.Unavailable, "missing required calculation 'p95'"):
+            cf.parse_latency({"calculations": [
+                {"calculation": "count", "aggregates": [{"value": 1}]},
+                {"calculation": "median(fields.duration_ms)", "aggregates": [{"value": 10}]},
+            ]})
+        with self.assertRaisesRegex(cf.Unavailable, "unexpected"):
+            cf.parse_workers([worker("unknown-worker", 1, 0, 1000, 2000)], [])
+        workers = cf.parse_workers([worker("nntune-api", 1, 0, None, None)], [])
+        self.assertIsNone(workers["scripts"]["nntune-api"]["p50_ms"])
+        self.assertIsNone(workers["scripts"]["nntune-api"]["p95_ms"])
+        self.assertEqual(cf.message({"errors": ["plain string error"]}), "plain string error")
+
 
 if __name__ == "__main__":
     unittest.main()
