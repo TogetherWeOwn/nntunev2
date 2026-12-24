@@ -40,21 +40,21 @@ Sync commit: the one that adds `migrations/0124_member_device_solo.sql`.
 | `workers/api/src/member_devices.rs` | `UPSERT_SQL` | Upsert, Evict | `4e4bef948849` |
 | `workers/api/src/member_devices.rs` | `STEP_SQL` | Step | `5ed7fb018066` |
 | `workers/api/src/member_devices.rs` | `BESIDE_SQL` | Step | `8f35b18a5a89` |
-| `workers/api/src/member_devices.rs` | `HANDOFF_SQL` | Request | `e7fd5b4b1931` |
+| `workers/api/src/member_devices.rs` | `HANDOFF_SQL` | Request | `ae10612b7e20` |
 | `workers/api/src/member_devices.rs` | `CANCEL_SQL` | Cancel | `3829ea3675dd` |
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `109e6c0c7749` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5f9739dfb2a6` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `e7e8b6d56afb` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `c3daa79edbe9` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `0fb8130325a2` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `940710bbbb84` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `634e934ac3a5` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `5b5b3049f496` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `0dc65ecde7b5` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `97c55fe8b84d` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `6a867b8d28b8` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `3cfbf8e51f5d` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `fc76b09cc6fc` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `d907e250f3fb` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `d9f864c8b87e` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `ad6324efd9d7` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `waitsForSolo` | Request | `72ad22680245` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
