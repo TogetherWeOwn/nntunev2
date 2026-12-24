@@ -60,6 +60,8 @@ test('editing a playlist works by keyboard after the dialog fails to load', asyn
 	const { api, errors } = await openLibrary(page);
 	const row = page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ });
 	const choose = async () => {
+		// Escape hides a dialog before its close event removes it. A late event would close the next one.
+		await expect(page.locator('dialog.nt-playlist-dialog')).toHaveCount(0);
 		await page.keyboard.press('Shift+F10');
 		await expect(page.getByRole('menuitem', { name: 'Edit details' })).toBeFocused();
 		await page.keyboard.press('Enter');
