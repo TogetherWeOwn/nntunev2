@@ -40,6 +40,10 @@ pub struct BrowserStart {
     /// Ask whether a new play may start, and start none.
     #[serde(default)]
     pub check: bool,
+    /// The API has said that there is room beside the devices that play. This start, or the renewal of a play that was
+    /// paused, is for that room only, because the plan can allow fewer by now.
+    #[serde(default)]
+    pub beside: bool,
     /// With `check`, from a page whose device syncs fail: pause the member's other devices and say whether one still plays.
     #[serde(default)]
     pub stop_others: bool,
@@ -800,7 +804,7 @@ impl PrivatePlayback<'_> {
             if !locked? || !authorized? {
                 return Ok(None);
             }
-            let held = held?;
+            let (held, sounding, service) = (held?, sounding?, service?);
             let mut own = None;
             for slot in &held {
                 let Some(pins) = slot.pins()? else {
@@ -829,6 +833,25 @@ impl PrivatePlayback<'_> {
                 }
                 let checked_at = seconds(now())?;
                 if !retry || lease.is_live(start) {
+                    // A paused play kept its lease. It takes up no more room than any other start.
+                    if retry && input.beside && service.is_none() {
+                        let slots: Vec<playback::SlotRow> = held
+                            .iter()
+                            .map(|held| (held.slot, held.lease.clone()))
+                            .collect();
+                        let max_streams = locked_concurrency_cap(&tx, user, start).await?;
+                        let reported = sounding.reported(tab);
+                        if let playback::SlotChoice::Held { .. } = playback::choose_lease_slot(
+                            &slots,
+                            tab,
+                            &reported,
+                            max_streams,
+                            false,
+                            start,
+                        ) {
+                            return Ok(None);
+                        }
+                    }
                     let receipt = self
                         .receipt_for(&tx, &caller, user, lease.clone(), &pins, scope, checked_at)
                         .await?;
@@ -860,7 +883,7 @@ impl PrivatePlayback<'_> {
                 .into_iter()
                 .map(|held| (held.slot, held.lease))
                 .collect();
-            let (mut beside, sounding, service) = (beside?, sounding?, service?);
+            let mut beside = beside?;
             let mut reported = sounding.reported(tab);
             // One device needs no look at the plan.
             let shared = beside.outdated
@@ -876,6 +899,8 @@ impl PrivatePlayback<'_> {
             beside.for_plan(max_streams);
             let takeover = if service.is_some() {
                 reported = Default::default();
+                false
+            } else if input.beside || sounding.outdated(tab, max_streams) {
                 false
             } else if max_streams > 1 || sounding.shares(tab) {
                 sounding.turn(tab)

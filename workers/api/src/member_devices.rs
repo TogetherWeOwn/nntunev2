@@ -364,6 +364,8 @@ struct Session {
     lost: bool,
     /// A handoff starts it: `false` while that one still waits, `true` once the start is on its way.
     starting: Option<bool>,
+    /// The limit that this handoff made room under, if it was more than one device.
+    max_streams: Option<u32>,
 }
 
 /// The member's sessions, the one that is to stop first at the front.
@@ -395,6 +397,14 @@ impl Sounding {
         self.0
             .iter()
             .any(|own| own.id == session && own.starting == Some(true))
+    }
+
+    /// The API made that room under a higher limit, so it has not asked every device to stop that is too much now.
+    pub fn outdated(&self, session: &str, max_streams: u32) -> bool {
+        self.turn(session)
+            && self.0.iter().any(|own| {
+                own.id == session && own.max_streams.is_some_and(|then| then > max_streams)
+            })
     }
 
     /// `session` plays on a lease, and so does another one. Where one device may play, that is left from a higher limit.
@@ -451,6 +461,9 @@ pub async fn sounding(db: &impl PgQuery, user: &str, now: u64) -> Result<Soundin
                         listed: row.try_get("listed")?,
                         lost: row.try_get("lost")?,
                         starting: row.try_get("starting")?,
+                        max_streams: row
+                            .try_get::<_, Option<i32>>("max_streams")?
+                            .and_then(|streams| u32::try_from(streams).ok()),
                     })
                 })
                 .collect::<Result<_, _>>()
@@ -788,11 +801,11 @@ WITH lease AS (
     SELECT device_id, TRUE AS listed, paused, solo, seen_at, state_at, taken_seq FROM public.member_devices WHERE user_id = $1
     UNION ALL SELECT device_id, FALSE, FALSE, TRUE, seen_at, seen_at, NULL FROM public.member_away WHERE user_id = $1
 ), h AS (
-    SELECT seq, destination, waits, delivered FROM public.member_handoffs WHERE user_id = $1
+    SELECT seq, destination, waits, delivered, max_streams FROM public.member_handoffs WHERE user_id = $1
       AND CASE WHEN delivered THEN destination = ANY(waits) ELSE created_at > now() - interval '30 seconds' END
 ), session AS (
     SELECT COALESCE(d.device_id, l.session_id) AS id, l.session_id IS NOT NULL AS leased, COALESCE(d.listed, FALSE) AS listed,
-        COALESCE(d.solo AND d.seen_at <= now() - interval '17.5 seconds', FALSE) AS lost, h.delivered AS starting,
+        COALESCE(d.solo AND d.seen_at <= now() - interval '17.5 seconds', FALSE) AS lost, h.delivered AS starting, h.max_streams,
         COALESCE(CASE WHEN d.device_id IS NULL THEN NOT starts_with(l.play_id, 'private_browser_') OR l.updated_at > $2 - 45
             WHEN NOT d.paused THEN d.solo OR d.seen_at > now() - interval '45 seconds'
             ELSE d.seen_at > now() - interval '45 seconds' AND (l.updated_at + 1 > COALESCE(EXTRACT(EPOCH FROM d.state_at), 0)
@@ -803,7 +816,7 @@ WITH lease AS (
     FROM device d FULL JOIN lease l ON l.session_id = d.device_id
         LEFT JOIN h ON h.destination = d.device_id AND h.seq IS DISTINCT FROM d.taken_seq
 )
-SELECT id, plays, leased, listed, lost, starting FROM session
+SELECT id, plays, leased, listed, lost, starting, max_streams FROM session
 ORDER BY CASE WHEN lost THEN 3 WHEN near AND asked THEN 0 WHEN near THEN 1 ELSE 2 END, CASE WHEN lost THEN seen_at END DESC, began NULLS FIRST, id
 "#;
 
@@ -919,7 +932,7 @@ WITH account AS MATERIALIZED (
                     AND (m.source = $7 OR EXISTS (SELECT 1 FROM public.member_devices p WHERE p.user_id = m.user_id AND p.device_id = m.source))
                     THEN m.source
                 ELSE $3 END AS id) origin
-        ), delivered = FALSE, created_at = now(), holds = EXCLUDED.holds, concerns = NULL
+        ), delivered = FALSE, created_at = now(), holds = EXCLUDED.holds, concerns = NULL, max_streams = NULL
     WHERE $4::int8 IS NULL OR (m.seq = $4 AND NOT m.delivered)
     RETURNING m.seq, m.waits
 ), purged AS (
@@ -931,8 +944,9 @@ WITH account AS MATERIALIZED (
 SELECT (SELECT count(*) FROM named) AS named, (SELECT seq FROM made) AS seq
 "#;
 
-/// Shows the handoff `$2` only to its own devices, and to the one whose start it replaced (`$3`).
-pub const CONCERNS_SQL: &str = "UPDATE public.member_handoffs SET concerns = waits || ARRAY[destination, source] || $3::text[] WHERE user_id = $1 AND seq = $2";
+/// Shows the handoff `$2` only to its own devices, and to the one whose start it replaced (`$3`). It made room for one more
+/// under the limit `$4`.
+pub const CONCERNS_SQL: &str = "UPDATE public.member_handoffs SET concerns = waits || ARRAY[destination, source] || $3::text[], max_streams = $4 WHERE user_id = $1 AND seq = $2";
 
 /// The member no longer wants a start that is still waiting: whoever comes back plays on.
 pub const CANCEL_SQL: &str = r#"

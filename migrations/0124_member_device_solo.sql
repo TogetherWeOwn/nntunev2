@@ -5,7 +5,7 @@
 -- handoff that waits for it.
 --
 -- A plan can let several devices play at once. A handoff then stops only some of them, and `concerns` names the devices
--- that hear of it. NULL is all of them.
+-- that hear of it, `max_streams` the limit that it made room under. NULL is all of them, and one device.
 --
 -- Rollback: a build that does not know these ignores them; drop them in a later forward migration.
 
@@ -16,7 +16,8 @@ ALTER TABLE public.member_devices
 
 ALTER TABLE public.member_handoffs
     ADD COLUMN IF NOT EXISTS holds BOOLEAN NOT NULL DEFAULT FALSE,
-    ADD COLUMN IF NOT EXISTS concerns TEXT[];
+    ADD COLUMN IF NOT EXISTS concerns TEXT[],
+    ADD COLUMN IF NOT EXISTS max_streams INTEGER;
 
 CREATE TABLE IF NOT EXISTS public.member_away (
     user_id     TEXT NOT NULL REFERENCES public.users (id) ON DELETE CASCADE

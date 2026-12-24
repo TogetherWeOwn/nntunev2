@@ -5837,6 +5837,7 @@ impl Store for PgStore {
                                 (&user_id, Type::TEXT),
                                 (&seq, Type::INT8),
                                 (&replaced, Type::TEXT_ARRAY),
+                                (&i32::try_from(max_streams).unwrap_or(i32::MAX), Type::INT4),
                             ],
                         )
                         .await

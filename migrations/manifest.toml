@@ -625,4 +625,4 @@ sha256 = "c246409c958b6723102c7f4fad1106ba31d0d3079a6a14ea40cda8b4b751c7f9"
 [[migration]]
 file = "0124_member_device_solo.sql"
 target = "app"
-sha256 = "9b2fb6e176f6868ca4d07a868eeb25749ec7652f68cc721c33901aaec34821fb"
+sha256 = "9054243b89d8d700ce47ef1a7e9e414c47d544190e1baea7c18cec23f403f0ba"
