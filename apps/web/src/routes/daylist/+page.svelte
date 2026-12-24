@@ -115,9 +115,9 @@
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid), daylist: list.slot };
 		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
-		const sent = await holdOwner(session, () => memberPlaylists.create(playlist));
+		const sent = await holdOwner(session, () => (isLatest() ? memberPlaylists.create(playlist) : undefined));
 		if (!isLatest()) return;
-		if (!sent) return void attempt++;
+		if (!sent) return void (session.isCurrent() ? memberPlaylists.notSent(list.slot) : attempt++);
 		const row = await sent.reply;
 		if (row && isLatest()) savedAs = { session, slot: list.slot, id: row.id };
 	}

@@ -169,6 +169,12 @@ function createMemberPlaylists() {
 		return pushToast(message, { requestId });
 	}
 
+	/** `takeBack` removes the message that says so, once the Daylist is saved after all. */
+	function notSaved(daylist: string, takeBack: () => void) {
+		turnedUp(daylist);
+		unsaved.set(daylist, takeBack);
+	}
+
 	function turnedUp(daylist: string | undefined) {
 		if (!daylist) return;
 		unsaved.get(daylist)?.();
@@ -406,10 +412,7 @@ function createMemberPlaylists() {
 	async function recover(at: number, cause: unknown, message: string, id?: string, daylist?: string) {
 		if (!current(at)) return;
 		const takeBack = fail(cause, message);
-		if (daylist && takeBack) {
-			turnedUp(daylist);
-			unsaved.set(daylist, takeBack);
-		}
+		if (daylist && takeBack) notSaved(daylist, takeBack);
 		if (id) dropTracks(id);
 		await refresh();
 	}
@@ -506,6 +509,8 @@ function createMemberPlaylists() {
 		isUnsettled: (slot: string) => unsettled.has(slot),
 		/** Reads the list again if this slot is still in doubt. Until there is a first list, `load` does that. */
 		recheck: (slot: string) => void (status === 'ready' && unsettled.has(slot) && refresh()),
+		/** Says that a save of this slot was never sent. */
+		notSent: (slot: string) => notSaved(slot, pushToast('We couldn’t make that playlist. Try again.')),
 		freeName,
 		load,
 		client,

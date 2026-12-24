@@ -10,6 +10,7 @@
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { pushToast } from '../shell/toasts.js';
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
@@ -64,14 +65,23 @@
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-	/** The lock keeps the account from changing until an action has captured it or, if it returns a promise, been answered. */
-	const ownedBy = (owner: AccountSession, actions: MenuAction[]): MenuAction[] => actions.map((action) => action.children
-		? { ...action, children: ownedBy(owner, action.children) }
-		: { ...action, run: () => void holdOwner(owner, action.run).then((ran) => { if (!ran) onstale?.(); }) });
+	/** A menu can outlast its listener. An action that carries their session runs at once. One that does not is `held`: the lock keeps the account from changing until it is answered. */
+	const ownedBy = (owner: AccountSession, actions: MenuAction[], held = false): MenuAction[] => actions.map((action) => action.children
+		? { ...action, children: ownedBy(owner, action.children, held) }
+		: { ...action, run: () => {
+			if (!owner.isCurrent()) return onstale?.();
+			if (!held) return action.run();
+			void holdOwner(owner, action.run).then((sent) => {
+				if (sent) return;
+				if (owner.isCurrent()) pushToast('We couldn’t add that song. Try again.');
+				else onstale?.();
+			});
+		} });
 
 	function actionsFor(row: TrackRow, owner?: AccountSession): MenuAction[] {
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
+		const add = row.playable && songs.length ? [addToPlaylistAction(songs)] : [];
 		return [
 			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
@@ -79,7 +89,7 @@
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!, owner) }] : []),
-			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
+			...(owner ? ownedBy(owner, add, true) : add),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id, owner),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),

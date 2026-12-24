@@ -1386,17 +1386,21 @@ export class ApiClient {
 	}
 }
 
-/** Sends one request as `owner`. The lock keeps another account from signing in until it has left.
+/** Starts `write` as `owner` once, or never. The lock keeps another account from signing in until it has settled, or `ms` at most: a hung write must not block a sign-out.
  *  Kept here because a file of its own adds a chunk to every page's list, and /login is at its size limit. */
+export async function holdOwner<T>(owner: AccountSession, write: () => T | Promise<T>, ms = 2000) {
+	let sent: { reply: Promise<T> } | undefined;
+	// A slow browser can take too long to say whether an account is changing. Nothing has started then, so it is asked again.
+	for (let tries = 0; !sent && tries < 3 && owner.isCurrent(); tries++) await owner.run(() => {
+		sent = { reply: (async () => write())() };
+		return Promise.race([sent.reply, new Promise((resolve) => setTimeout(resolve, ms))]);
+	});
+	return sent;
+}
+
+/** Sends one request as `owner`. */
 export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) => Promise<T>): Promise<T> {
-	const sent = await owner.run(() => ({ reply: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } })) }));
+	const sent = await holdOwner(owner, () => send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } })), 0);
 	if (!sent) throw new Error('Account changed');
 	return sent.reply;
 }
-
-/** Runs `write` with `owner`'s account kept from changing until it settles, or 2 s at most: a hung write must not block a sign-out. */
-export const holdOwner = <T>(owner: AccountSession, write: () => T | Promise<T>) => owner.run(async () => {
-	const reply = Promise.resolve(write());
-	await Promise.race([reply, new Promise((resolve) => setTimeout(resolve, 2000))]);
-	return { reply };
-});
