@@ -66,6 +66,10 @@ function createMemberPlaylists() {
 	const unsaved = new Map<string, () => void>();
 	/** Per Daylist slot: which reply last said something about its playlist, or that a save of it may have been made. */
 	const slots = new Map<string, number>();
+	/** Per Daylist slot: which reply last proved what the server has in it. */
+	const proofs = new Map<string, number>();
+	/** Slots in which any playlist is in doubt: a save may have replaced it, and the server could not be asked since. */
+	let unsettled = $state.raw<ReadonlySet<string>>(new Set());
 	/** Playlists known only from a read of their own. */
 	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
@@ -89,6 +93,8 @@ function createMemberPlaylists() {
 		unstored = new Set();
 		unlisted = new Set();
 		slots.clear();
+		proofs.clear();
+		unsettled = new Set();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -172,6 +178,20 @@ function createMemberPlaylists() {
 	const inSlot = (slot: string | undefined) => slot ? playlists.find(({ daylist }) => daylist === slot) : undefined;
 	const tell = (slot: string | undefined) => void (slot && slots.set(slot, ++replies));
 	const toldOf = (slot: string | undefined, since: number) => !!slot && (slots.get(slot) ?? 0) > since;
+	const proven = (slot: string, since: number) => Math.max(proofs.get(slot) ?? 0, listed) > since;
+
+	function settle(slot: string | undefined) {
+		if (!slot) return;
+		proofs.set(slot, ++replies);
+		unsettled = new Set([...unsettled].filter((other) => other !== slot));
+	}
+
+	/** The server may have another playlist in this slot from now on, so what it was asked before proves nothing. */
+	function shake(slot: string) {
+		tell(slot);
+		playlists.forEach(({ id, daylist }) => daylist === slot && told.set(id, ++replies));
+		return replies;
+	}
 
 	/** The server keeps one playlist per slot, so when it has this one, the others of that slot are gone. */
 	function replaceOthers({ id, daylist }: PlaylistSummary) {
@@ -182,8 +202,10 @@ function createMemberPlaylists() {
 	/** Keeps the folder of a row the list has: a reply can still name one that is being deleted. */
 	function put(id: string, playlist: PlaylistSummary | null) {
 		const row = playlists.find((row) => row.id === id);
-		if (playlist) replaceOthers(playlist);
-		else tell(row?.daylist);
+		if (playlist) {
+			replaceOthers(playlist);
+			settle(playlist.daylist);
+		} else tell(row?.daylist);
 		if (!playlist) playlists = playlists.filter((other) => other !== row);
 		else if (row) patchRow(id, { ...playlist, folder_id: row.folder_id });
 		else {
@@ -224,19 +246,21 @@ function createMemberPlaylists() {
 		throw cause;
 	}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)) || (toldOf(found?.daylist, since) && inSlot(found?.daylist)?.id !== id), signal);
 
-	/** `slot` is what the save asked for: an older API does not say it in its answer. */
-	function take(row: PlaylistSummary, slot: string | undefined) {
+	/** `slot` is what the save asked for: an older API does not say it in its answer. It is `proof` if nothing else was learned while it was under way. */
+	function take(row: PlaylistSummary, slot: string | undefined, proof = true) {
 		replaceOthers(row);
 		playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
 		unlisted = new Set([...unlisted].filter((id) => id !== row.id));
 		tell(slot);
+		if (proof) settle(slot);
 		turnedUp(slot);
 		return row;
 	}
 
 	/**
 	 * Which playlist a slot has, when the answer to a save and something else learned while it was under way disagree. The server can have taken up two saves
-	 * in either order, with a deletion in between, so neither the order of asking nor that of the answers tells. While it cannot be asked, both are unlisted.
+	 * in either order, with a deletion in between, so neither the order of asking nor that of the answers tells. Only a playlist that the server says it has
+	 * is an answer: that one is gone does not mean that the other is there.
 	 */
 	async function settleSlot(row: PlaylistSummary, slot: string, at: number): Promise<PlaylistSummary | undefined> {
 		/** `undefined`: no answer. */
@@ -245,17 +269,19 @@ function createMemberPlaylists() {
 			told.set(id, ++replies);
 			put(id, null);
 		};
-		const since = replies, other = inSlot(slot);
-		if (other?.id === row.id) return take(row, slot);
+		const shown = inSlot(slot), agreed = shown?.id === row.id;
+		if (agreed && !unsettled.has(slot)) return take(row, slot, false);
+		const since = shake(slot), other = agreed ? undefined : shown;
 		const here = await has(row.id), there = here || !other ? undefined : await has(other.id);
 		if (!current(at)) return;
 		if (here) return take(row, slot);
 		if (other && there === false) drop(other.id);
 		if (here === false || there) drop(row.id);
+		if (there) settle(slot);
 		const kept = inSlot(slot);
-		if (here === false || there || listed > since || kept?.id === row.id) return kept;
-		playlists = [row, ...playlists];
-		unlisted = new Set([...unlisted, row.id, ...(kept ? [kept.id] : [])]);
+		if (proven(slot, since)) return kept;
+		if (here === undefined && kept?.id !== row.id) playlists = [row, ...playlists];
+		if (here === undefined || kept) unsettled = new Set(unsettled).add(slot);
 	}
 
 	/** While a change can still land, the list is read again, less and less often. */
@@ -275,6 +301,7 @@ function createMemberPlaylists() {
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
 		unlisted = new Set();
+		unsettled = new Set();
 		playlists.forEach(({ daylist }) => turnedUp(daylist));
 		listed = ++replies;
 		// Another tab can have stored a change since this one asked.
@@ -477,6 +504,9 @@ function createMemberPlaylists() {
 		get status() { return status; },
 		get: (id: string) => rows.find((row) => row.id === id),
 		isListed: (id: string) => !unlisted.has(id),
+		isUnsettled: (slot: string) => unsettled.has(slot),
+		/** Reads the list again if this slot is still in doubt. Until there is a first list, `load` does that. */
+		recheck: (slot: string) => void (status === 'ready' && unsettled.has(slot) && refresh()),
 		freeName,
 		load,
 		client,
@@ -528,22 +558,25 @@ function createMemberPlaylists() {
 				done?.(row);
 				return row;
 			} catch (cause) {
+				let message = 'We couldn’t make that playlist.';
 				if (slot && current(at)) {
-					const contested = toldOf(slot, since);
-					tell(slot);
-					const failed = replies;
-					// The answer can be lost after the server has saved.
+					// Its answer can be lost after the server has saved. One that was refused changed nothing.
+					const lost = !refused(cause), contested = lost && toldOf(slot, since), failed = lost ? shake(slot) : replies;
 					await refresh();
 					const opened = current(at) ? inSlot(slot) : undefined;
-					const confirmed = opened && (unlisted.has(opened.id) || (contested && listed < failed)) && (await this.read(opened.id).catch(() => null))?.own ? opened.id : undefined;
+					if (opened && listed <= failed && (contested || unlisted.has(opened.id))) await this.read(opened.id).catch(() => {});
 					// A newer save can have been answered during that read.
-					const kept = current(at) ? inSlot(slot) : undefined;
-					if (kept && (kept.id === confirmed || !unlisted.has(kept.id))) {
+					const kept = current(at) ? inSlot(slot) : undefined, known = proven(slot, failed);
+					if (kept && (known || !(contested || unlisted.has(kept.id) || unsettled.has(slot)))) {
 						done?.(kept);
 						return kept;
 					}
+					if (lost && !known && current(at)) {
+						unsettled = new Set(unsettled).add(slot);
+						if (contested) message = 'We couldn’t check whether that playlist was saved.';
+					}
 				}
-				await recover(at, cause, 'We couldn’t make that playlist.', undefined, slot);
+				await recover(at, cause, message, undefined, slot);
 			}
 		},
 

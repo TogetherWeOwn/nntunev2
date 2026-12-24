@@ -37,8 +37,8 @@
 	/** The library knows it after a reload or a new sign-in. `savedAs` stands in where the API does not say which Daylist a playlist came from. */
 	const made = $derived(view.kind === 'ready' && savedAs?.session === view.session && savedAs.slot === view.daylist.slot ? savedAs.id : undefined);
 	const found = $derived(view.kind === 'ready' ? memberPlaylists.playlists.find((row) => row.id === made || (daylist?.slot && row.daylist === daylist.slot))?.id ?? null : null);
-	/** Known only from its own page, so another device can have deleted it since. Save is offered until a read confirms it. */
-	const unconfirmed = $derived(found && found !== made && !memberPlaylists.isListed(found) ? found : null);
+	/** Known only from its own page, or in doubt since another save, so it can be gone. Save is offered until a read confirms it. */
+	const unconfirmed = $derived(found && (memberPlaylists.isUnsettled(daylist?.slot ?? '') || (found !== made && !memberPlaylists.isListed(found))) ? found : null);
 	const playlistId = $derived(unconfirmed ? null : found);
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
@@ -60,6 +60,7 @@
 			const loaded = await readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } }), -new Date().getTimezoneOffset(), signal);
 			if (signal.aborted) return;
 			loadedAt = Date.now();
+			memberPlaylists.recheck(loaded.slot);
 			view = { kind: 'ready', daylist: loaded, session };
 		} catch (cause) {
 			if (signal.aborted) return;
