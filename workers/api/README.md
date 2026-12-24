@@ -124,7 +124,9 @@ corrected retry against the same challenge still enrolls.
 Generic errors only: auth `401 {"error":"check your email and try
 again"}`, internal
 `500 {"error":"internal error"}`. Cookie-authenticated mutations also
-require an exact `Origin` header match.
+require an exact `Origin` header match and the header `x-nntune-page`, or they
+answer `412`. Signing in, refreshing the session and signing out do not need it.
+See `docs/track-requests.md`.
 
 `PUT` and `DELETE /v1/me/likes/track/{target_id}` also require the
 `x-nntune-session-binding` request header. Use the `session_binding` verified

@@ -10758,6 +10758,7 @@ async fn account_export_response<M, D, N>(
     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
     req: &handlers::Request,
     collected: &CollectedBody,
+    names_itself: bool,
     trace: &str,
 ) -> WorkerResult<Response>
 where
@@ -10767,6 +10768,9 @@ where
 {
     let cors = |status| cors_headers(status, req.origin.as_deref(), &ctx.cfg.origin);
     let refuse = |error: handlers::Response| render(&error, &cors(error.status), trace);
+    if let Some(refusal) = handlers::refuse_older_page(req, names_itself) {
+        return refuse(refusal);
+    }
     if req.authorization.is_some() {
         return refuse(handlers::not_found());
     }
@@ -10963,7 +10967,6 @@ where
     }
     let mut response =
         handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await;
-    handlers::note_page(&request, names_itself, &mut response);
     if request.method == "GET"
         && response.status == 200
         && headers.get("if-none-match").is_some_and(|tags| {
@@ -11744,7 +11747,9 @@ pub async fn dispatch(
         return finish_early(result, "/v1/{catalogue}/artwork");
     }
     if request.method == "POST" && request.path == handlers::account_export::PATH {
-        let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
+        let names_itself = headers_map.contains_key(handlers::PAGE_HEADER);
+        let result =
+            account_export_response(&ctx, &request, &collected, names_itself, &trace_id).await;
         return finish_early(result, handlers::account_export::PATH);
     }
     if !cfg!(feature = "browser-playback-worker") {
