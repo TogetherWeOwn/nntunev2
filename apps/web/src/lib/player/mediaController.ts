@@ -3,7 +3,7 @@ import { emptySeek, readAbsoluteSeek, SEEK_READBACK_TOLERANCE, writeAbsoluteSeek
 import { displayTitle, shortTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { createPlayerSleepTimer } from './playerSleepTimer.js';
-import { currentTrack, naturalEndPolicy, nextTrack, previousTrack, selectTrack, type QueueState, type RepeatMode, type SkipTrack, type Track } from './queue.js';
+import { currentTrack, naturalEndPolicy, nextTrack, previousTrack, selectSame, selectTrack, type QueueState, type RepeatMode, type SkipTrack, type Track } from './queue.js';
 import type { createQueueController, QueuedPlaySource } from './queueController.js';
 import { describeJump, jumpMedia, RELATIVE_JUMP_SECONDS, type JumpDirection } from './relativeJump.js';
 import { createAudioGraph, type AudioChannel, type AudioGraph } from './audioGraph.js';
@@ -37,10 +37,12 @@ export type MediaSelection = {
 	announce: (message: string, replay?: boolean) => void;
 	/**
 	 * Ask Connect to arrange a start after the previous player stops. A missing play requires corroboration
-	 * from another device. A pick brings its own start and the queue it chose. Undefined if there is no handoff to make.
+	 * from another device. A pick brings its own start and what it chose. Undefined if there is no handoff to make.
 	 */
-	reclaim?: (reason: 'resume' | 'missing' | 'start' | 'pick', play?: () => Promise<void>, next?: QueueState) => Promise<void> | undefined;
+	reclaim?: (reason: 'resume' | 'missing' | 'start' | 'pick', play?: () => Promise<void>, next?: Chosen) => Promise<void> | undefined;
 };
+/** What a press chose, in the queue as it is by now. Undefined once the member has taken that out. */
+export type Chosen = () => QueueState | undefined;
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
 const PREVIOUS_RESTART_SECONDS = 3;
@@ -293,6 +295,30 @@ export function createMediaController(
 		readPlayback(audio, ownsPause, get(playbackStatus));
 	}
 
+	/**
+	 * Starts what the member picks, or lets Connect do that in its turn. That can take a while, and the queue can change until
+	 * then, so `again` finds the pick in the queue of that moment.
+	 */
+	function startPick(
+		chosen: QueueState, source: QueuedPlaySource, start: (next: QueueState, source: QueuedPlaySource) => Promise<void>,
+		again: (now: QueueState) => QueueState | undefined
+	): Promise<void> {
+		const base = queue.snapshot;
+		const pick = () => queue.snapshot === base ? chosen : again(queue.snapshot);
+		return selection?.reclaim?.('pick', async () => {
+			const next = pick(), target = next && currentTrack(next);
+			const evidence = next === chosen && source.isCurrent() ? source
+				: target && queue.sourceForQueuedPlay(target.id, resolveStreamUrl(target) || undefined);
+			if (next && evidence) await start(next, evidence);
+		}, pick) ?? start(chosen, source);
+	}
+
+	/** The step from the entry that was current at the press, wherever that one is now. */
+	const stepFrom = (base: QueueState, step: (state: QueueState, skip?: SkipTrack) => QueueState) => (now: QueueState) => {
+		const from = selectSame(base, now), next = from && step(from, skip);
+		return next === from ? undefined : next;
+	};
+
 	function nextFromQueue(origin: 'button' | 'system' = 'button'): void {
 		if (!selection) return;
 		transition.settle();
@@ -306,8 +332,7 @@ export function createMediaController(
 			const target = currentTrack(next);
 			const source = target && queue.sourceForQueuedPlay(target.id);
 			if (!source) return;
-			const play = () => playSelected(next, next.currentIndex, source);
-			return void (selection.reclaim?.('pick', play, next) ?? play());
+			return void startPick(next, source, (to, evidence) => playSelected(to, to.currentIndex, evidence), stepFrom(base, nextTrack));
 		}
 		if (queue.snapshot !== base) return;
 		if (origin === 'system') navigateQueue((state) => nextTrack(state, skip));
@@ -351,9 +376,8 @@ export function createMediaController(
 		const target = currentTrack(previous);
 		const source = target && queue.sourceForQueuedPlay(target.id);
 		if (!target || !source) return;
-		const play = () => preparePlay(target.id, source.isCurrent,
-			(grant) => playSelected(previous, previous.currentIndex, grant, '', grant), { retireSuperseded: true });
-		void (selection?.reclaim?.('pick', play, previous) ?? play());
+		void startPick(previous, source, (to, evidence) => preparePlay(currentTrack(to)!.id, evidence.isCurrent,
+			(grant) => playSelected(to, to.currentIndex, grant, '', grant), { retireSuperseded: true }), stepFrom(base, previousTrack));
 	}
 
 	const queueTransport = { playCurrent, pauseCurrent, onNext: () => nextFromQueue('system'), onPrevious: previousFromTransport };
@@ -879,11 +903,13 @@ export function createMediaController(
 			try { storage?.setItem(REPEAT_KEY, value); } catch {}
 		},
 		sleepTimer,
-		/** What the member picks. Another device may be playing, and then Connect starts it here in its turn. */
-		playSelected(base: QueueState, index: number, source: QueuedPlaySource, suffix?: string): Promise<void> {
+		/** What the member picks. Another device may be playing, and then Connect starts it here in its turn. A pick that brings
+		 * other songs passes `again`, which puts them into a queue that has changed by then. */
+		playSelected(base: QueueState, index: number, source: QueuedPlaySource, suffix?: string, again?: (now: QueueState) => QueueState | undefined): Promise<void> {
 			void graph.wake();
-			const play = () => playSelected(base, index, source, suffix);
-			return selection?.reclaim?.('pick', play, selectTrack(base, index)) ?? play();
+			if (!base.tracks[index]) return Promise.resolve();
+			const chosen = selectTrack(base, index);
+			return startPick(chosen, source, (next, evidence) => playSelected(next, next.currentIndex, evidence, suffix), again ?? ((now) => selectSame(chosen, now)));
 		},
 		restart,
 		jump,

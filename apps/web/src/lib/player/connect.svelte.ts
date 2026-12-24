@@ -6,6 +6,7 @@ import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand, SoloDevice } from './devicesApi.js';
+import type { Chosen } from './mediaController.js';
 import { currentTrack, selectTrack, type QueueState, type Track } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
@@ -181,7 +182,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 type Asked = { seq: number; since: number; held?: boolean; sent?: boolean; anyway?: boolean; displaced?: boolean; canceled?: boolean; gone?: boolean };
 /** `seq` stays 0 while its handoff is not known, and `queue` holds a pick that is not selected yet. Once `shown`, a new pick is selected at once.
  * Before that, one more of the member's own `pauses` takes it back. */
-type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: QueueState; shown?: boolean };
+type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: Chosen; shown?: boolean };
 
 export function createDeviceConnect(player: Player, makeApi: (device: NonNullable<Player['device']>) => Api = defaultApi) {
 	const { media, queue } = player;
@@ -406,7 +407,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	/** Takes back what waits here. A start for it that is on its way already does nothing here. */
-	function drop(said: string): void {
+	function drop(said?: string): void {
 		const asked = wanted;
 		if (!asked) return;
 		asked.canceled = true;
@@ -416,7 +417,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (asked.seq) withdraw(asked.seq);
 		else if (asked.sent) refusing = Date.now() + LAPSED_MS;
 		watch?.cancel();
-		player.announceQueue(said, true);
+		if (said !== undefined) player.announceQueue(said, true);
 		kick(0);
 	}
 
@@ -852,6 +853,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	/** What plays here is another song, or was paused or resumed. */
 	function changed(): void {
+		if (picked?.queue && !picked.queue()) drop();
 		if (playing) { resumableId = undefined; waiting = false; }
 		// Another device's newer press stops this one as well, and replaces the pick on its own.
 		else if (picked && !picked.shown && !interrupted && picked.pauses !== media.pauses) drop('Canceled.');
@@ -1037,7 +1039,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	/** The API refused a start whose room is gone. It needs another turn, and until then whoever plays goes on. */
-	function askAgain(play: () => Promise<void>, next?: QueueState): Promise<void> | undefined {
+	function askAgain(play: () => Promise<void>, next?: Chosen): Promise<void> | undefined {
 		player.announceQueue('');
 		return take(play, next) ?? play();
 	}
@@ -1046,7 +1048,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * A place is free. Nobody has to stop for this start, so the API needs no handoff on record. An older word that this device
 	 * is silent must not arrive after the start, or the API would give its place away.
 	 */
-	async function startBeside(play = goOnHere, next?: QueueState): Promise<void> {
+	async function startBeside(play = goOnHere, next?: Chosen): Promise<void> {
 		const session = mine, before = player.selection.streamUrl, on = plays(), { pauses } = media;
 		confirmedReceiver = follow = undefined;
 		apart = seen;
@@ -1057,25 +1059,32 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const over = () => mine !== session || !!picked || !!wanted || (on ? media.pauses !== pauses : plays());
 		if (over() || (streamUrl && streamUrl !== before)) return;
 		// Another device was faster and has the last place now, or the plan has fewer, so this start needs a turn after all.
-		if (await player.mayPlay((next ? currentTrack(next) : track)?.id) !== 'yes' || over()) return;
+		if (await player.mayPlay((next ? songOf(next) : track)?.id) !== 'yes' || over()) return;
 		await askAgain(play, next);
 	}
+
+	/** The song that a pick starts by now, or the one that is selected here. */
+	const songOf = (next?: Chosen) => {
+		const chosen = next?.();
+		return next ? chosen && currentTrack(chosen) : player.selection.track;
+	};
 
 	/** The wait for another device can be long, so what was picked shows at once, unless a song plays here until the turn comes.
 	 * The API also lists this page only with a track. */
 	function selectPicked(turn: Picked): void {
 		if (plays()) return;
 		turn.shown = true;
-		if (!turn.queue) return;
+		const next = turn.queue?.();
+		if (!next) return;
 		player.stopPlayback();
-		if (player.replaceQueue(turn.queue)) turn.play = playSelection;
+		if (player.replaceQueue(next)) turn.play = playSelection;
 		turn.queue = undefined;
 	}
 
 	/** A pick, or the first Play on this page, starts in its turn while this device is silent. It waits only for devices that can
 	 * still answer, or one gone for good would silence every pick. `unheard` goes on over the start route. Where this device
 	 * plays, it asks only beside another one that may sound: the member's plan can have room for fewer by now. */
-	function take(play = playSelection, next?: QueueState, unheard?: Asked): Promise<void> | undefined {
+	function take(play = playSelection, next?: Chosen, unheard?: Asked): Promise<void> | undefined {
 		if (!mine || stopped || starting || media.preparing || media.advancing) return;
 		if (playing && !picked && (risked || !(others.some(isPlaying) || older !== undefined || unsure()))) return;
 		waiting = false;
@@ -1138,12 +1147,13 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (alone() && !seen && !held(turn)) return true;
 		}
 		// Nobody is asked to stop for a start that the API then refuses. What was selected here stays as well.
-		let next: QueueState | undefined, may: 'yes' | 'room' | 'missing' | 'no';
+		let next: Chosen | undefined, song: string | undefined, may: 'yes' | 'room' | 'missing' | 'no';
 		do {
 			next = turn.queue;
-			may = await player.mayPlay((next ? currentTrack(next) : player.selection.track)?.id, !next);
+			song = songOf(next)?.id;
+			may = await player.mayPlay(song, !next);
 			if (over()) return;
-		} while (next !== turn.queue);
+		} while (next !== turn.queue || song !== songOf(next)?.id);
 		if (may !== 'yes') return may;
 		selectPicked(turn);
 		if (!listed) {
@@ -1223,7 +1233,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	async function arrangeUnheard(turn: Picked): Promise<boolean | 'room' | 'missing' | 'no' | undefined> {
 		const client = api!, session = mine!, until = Date.now() + (others.some(isPlaying) || older !== undefined ? RIGHT_MS - UNHEARD_MS : 0);
 		for (const asked = Date.now(); ;) {
-			const { free, solo: other } = await player.stopOthers((turn.queue ? currentTrack(turn.queue) : player.selection.track)?.id, visit);
+			const { free, solo: other } = await player.stopOthers(songOf(turn.queue)?.id, visit);
 			if (client !== api || picked !== turn) return;
 			if (free !== 'unknown') returned = false;
 			if (free === 'no') return 'no';
@@ -1399,7 +1409,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * Play here with this device's own track: the API pauses whatever may be sounding, then hands this device its start.
 	 * A missing play alone does not establish a takeover. Play waits for a move under way, and a pick replaces it.
 	 */
-	function reclaim(reason: 'start' | 'resume' | 'missing' | 'pick', play?: () => Promise<void>, next?: QueueState): Promise<void> | undefined {
+	function reclaim(reason: 'start' | 'resume' | 'missing' | 'pick', play?: () => Promise<void>, next?: Chosen): Promise<void> | undefined {
 		const holder = active, session = mine;
 		if (!session) return;
 		if (reason === 'pick') return take(play, next);

@@ -1,7 +1,7 @@
 import { captureAuthFence } from '../auth-fence.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { insertTracks, insertTracksNext, type QueueState, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 
@@ -45,12 +45,19 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	if (!startId) return;
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
-	const current = queue.snapshot;
 	const chosen = new Set(playable.map((track) => track.id));
-	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
-	const base = insertTracks(current, playable, boundary?.id ?? null);
-	const evidence = queue.sourceForQueuedPlay(startId);
-	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => chosen.has(track.id)) + start, evidence);
+	const from = queue.snapshot, before = new Set(from.tracks.map((track) => track.id));
+	const into = (now: QueueState): QueueState | undefined => {
+		// What the member has taken out of the queue since the press stays out.
+		const left = new Set(now.tracks.map((track) => track.id)), stays = ({ id }: Track) => left.has(id) || !before.has(id);
+		if (!stays(playable[start]!)) return;
+		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
+		const { tracks } = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
+		return { tracks, currentIndex: tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
+	};
+	const base = into(from), evidence = queue.sourceForQueuedPlay(startId);
+	// A list that is in the queue already keeps the order that it has there by the time it starts.
+	if (base && evidence) await media.playSelected(base, base.currentIndex, evidence, undefined, base.tracks === from.tracks ? undefined : into);
 }
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion): Promise<void> {

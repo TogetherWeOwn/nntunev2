@@ -3950,7 +3950,8 @@ async function waitingPick(press: (computer: ReturnType<typeof devices>['compute
 
 for (const [press, act, song] of [
 	['a row of the queue', (d) => d.player.playQueued(20), 21],
-	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [entry(40), entry(41), entry(42)], 1), 41],
+	['a row of the list that plays', (d) => pick(d, 20), 21],
+	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [40, 41, 8, 42].map((n) => entry(n)), 1), 41],
 	['Next', (d) => d.media.nextFromQueue(), 6],
 	['Previous', (d) => d.media.previousFromTransport(), 4]
 ] as [string, (d: ReturnType<typeof devices>['computer']) => void, number][]) for (const change of ['a song is added', 'songs are moved and removed']) {
@@ -3961,8 +3962,12 @@ for (const [press, act, song] of [
 			computer.player.removeQueuedTrack(place(computer, edition(8)));
 			computer.player.moveQueuedTrack(place(computer, edition(10)), place(computer, edition(15)));
 		}
-		const edited = queueOf(computer);
-		if (song === 41) edited.splice(5, 0, edition(40), edition(41), edition(42));
+		let edited = queueOf(computer);
+		if (song === 41) {
+			const list = [40, 41, 8, 42].map((n) => edition(n)).filter((id) => id !== edition(8) || edited.includes(id));
+			edited = edited.filter((id) => id !== edition(8));
+			edited.splice(5, 0, ...list);
+		}
 		await until(() => at(computer) !== edition(5) && computer.playing());
 		await wait(3_000);
 		expect([at(computer), queueOf(computer), seen.unleased]).toEqual([edition(song), edited, 0]);
@@ -3977,14 +3982,18 @@ test('Next on a device that plays starts what is next once its turn comes', asyn
 	expect([at(computer), queueOf(computer).slice(4, 8)]).toEqual([edition(30), [edition(5), edition(30), edition(7), edition(8)]]);
 });
 
-test('a song taken out of the queue while it waits does not start, and nobody stops for it', async () => {
-	const { server, computer, phone, wait, sounding } = await waitingPick((d) => d.player.playQueued(20));
+test.each(['queue', 'list'])('a song taken out of the queue while it waits does not start, and nobody stops for it (picked in the %s)', async (picked) => {
+	const { computer, phone, step, sounding } = await waitingPick((d) => picked === 'queue' ? d.player.playQueued(20) : pick(d, 20));
 	const started = approvals(computer);
 	computer.player.removeQueuedTrack(20);
 	computer.connect.changed();
-	await wait(20_000);
-	expect([sounding().slice(0, 2), at(computer), at(phone), approvals(computer) - started]).toEqual([[true, true], edition(5), edition(10), 0]);
-	expect([computer.connect.moving, server.handoff?.waits ?? [], computer.player.queueAnnouncement.text]).toEqual([false, [], 'Song 21a removed from the queue.']);
+	let silent = 0;
+	for (let ms = 0; ms < 20_000; ms += 50) {
+		await step();
+		if (!sounding()[0] || !sounding()[1]) silent++;
+	}
+	expect([silent, at(computer), at(phone), approvals(computer) - started]).toEqual([0, edition(5), edition(10), 0]);
+	expect([computer.connect.moving, computer.player.queueAnnouncement.text]).toEqual([false, 'Song 21a removed from the queue.']);
 });
 
 test('a song added right after a press on a silent device stays in the queue', async () => {
