@@ -3,11 +3,12 @@ import { fileURLToPath } from 'node:url';
 import { expect, test as base, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
+import { deviceStore } from './helpers/device-store.js';
 import { openQueue } from './helpers/library-page.js';
 import { fixtureCookie, serveRangedAudio } from './helpers/private-music-fixture.js';
 
-// Two of a member's devices, a desktop and a phone-sized Chromium, share one in-memory /v1/me/devices store that answers
-// as member_devices.rs does, handoffs included. Audio is runtime-generated tones; nothing leaves the loopback origin.
+// Two of a member's devices, a desktop and a phone-sized Chromium, share one in-memory device store. Audio is
+// runtime-generated tones; nothing leaves the loopback origin.
 const binding = 'A'.repeat(43);
 const { library, player: contract } = PRIVATE_MUSIC;
 const SECONDS = 120;
@@ -25,100 +26,6 @@ function tone(hz: number): Buffer {
 	wav.writeUInt32LE(samples * 2, 40);
 	for (let n = 0; n < samples; n++) wav.writeInt16LE(Math.round(3_000 * Math.sin((2 * Math.PI * hz * n) / rate)), 44 + n * 2);
 	return wav;
-}
-
-type Queue = { rev: string; ids: string[] };
-type Row = { label: string; kind: string; state: Record<string, any> | null; stateAt: number; seenAt: number; queue?: Queue;
-	reported?: number; takenSeq?: number; taken?: number };
-type Handoff = { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number };
-function deviceStore() {
-	const rows = new Map<string, Row>();
-	const inbox = new Map<string, (Record<string, unknown> & { at: number })[]>();
-	// The starts handoffs delivered, in order.
-	const transfers: { queue: string[]; track_id: string; position_ms: number }[] = [];
-	let id = 0, clock = 0, current: Handoff | undefined;
-	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
-	const paused = (row: Row | undefined) => row?.state?.paused ?? true;
-	// As STEP_SQL: a device answers handoff `seq` with a paused report that has heard of it, or without `heard`, with
-	// one after the sync that first showed it.
-	const answered = (device: string, seq: number) => {
-		const row = rows.get(device);
-		return !!row && (row.takenSeq ?? 0) >= seq && paused(row) && (row.reported ?? 0) > (row.taken ?? Infinity);
-	};
-	const post = (target: string, body: Record<string, unknown>) =>
-		inbox.set(target, [...(inbox.get(target) ?? []), { ...body, id: ++id, at: Date.now() }]);
-	return {
-		rows, transfers,
-		sync(body: { device_id: string; label: string; kind: string; state?: Record<string, unknown>; queue?: Queue; accepted?: number; heard?: number }) {
-			const now = Date.now(), self = body.device_id, row = rows.get(self);
-			const mine: Row = { ...row, label: body.label, kind: body.kind, state: body.state ?? row?.state ?? null,
-				stateAt: body.state ? now : row?.stateAt ?? now, seenAt: now, queue: body.queue ?? row?.queue,
-				reported: body.state ? ++clock : row?.reported };
-			rows.set(self, mine);
-			const h = current, knows = body.heard === undefined || (paused(mine) && body.heard >= (h?.seq ?? 0));
-			if (h && h.destination !== self && mine.takenSeq !== h.seq && knows) Object.assign(mine, { takenSeq: h.seq, taken: body.heard === undefined ? ++clock : 0 });
-			if (h?.delivered && h.destination === self && body.accepted === h.seq) mine.takenSeq = h.seq;
-			if (h?.delivered && h.destination === self && body.state && (knows || !paused(mine))) h.waits = paused(mine) ? [] : [self];
-			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
-			let start: Record<string, unknown> | undefined;
-			if (h && rows.get(h.source)?.state?.track_id && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => !live(wait) || answered(wait, h.seq))) {
-				h.delivered = true;
-				h.waits = [self];
-				const source = rows.get(h.source), track = source?.state?.track_id as string | undefined;
-				if (h.source === self) start = { id: -h.seq, kind: 'play', args: {}, handoff: h.seq };
-				else if (track) {
-					const args = { track_id: track, position_ms: source!.state!.position_ms, paused: false, queue: source!.queue?.ids ?? [] };
-					transfers.push(args);
-					start = { id: -h.seq, kind: 'transfer', args, handoff: h.seq };
-				}
-			}
-			const commands = [...(inbox.get(self) ?? []).filter(({ at }) => now - at < 30_000).map(({ at, ...command }) => command),
-				...(start ? [start] : [])];
-			inbox.delete(self);
-			const devices = [...rows].filter(([device_id]) => live(device_id)).map(([device_id, row]) => ({
-				device_id, label: row.label, kind: row.kind, is_self: device_id === self, seen_ago_ms: now - row.seenAt,
-				state: row.state && { ...row.state, state_ago_ms: now - row.stateAt }, queue_rev: row.queue?.rev ?? null }));
-			return { devices, commands, poll_hint_ms: devices.length > 1 ? 2_000 : 15_000,
-				handoff: h ? { seq: h.seq, destination: h.destination, source: h.source, heard: h.destination !== self || h.delivered ? h.seq : h.seq - 1,
-				accepted: h.delivered && rows.get(h.destination)?.takenSeq === h.seq,
-				pending: h.delivered ? h.waits.includes(h.destination) : now - h.at < 30_000 } : null };
-		},
-		command(target: string, body: Record<string, any>) {
-			post(target, body);
-		},
-		// As UNSYNCED_SQL: what a device says on the start route while its device syncs fail, and whether it has to stop.
-		report(self: string, said: { label: string; kind: string; state: Record<string, any> }): boolean {
-			const now = Date.now(), asked = inbox.get(self) ?? [];
-			rows.set(self, { ...rows.get(self), ...said, stateAt: now, seenAt: now, reported: ++clock });
-			if (!said.state.paused) return asked.some(({ kind, at }) => kind === 'pause' && now - at < 30_000);
-			inbox.set(self, asked.filter(({ kind }) => kind !== 'pause'));
-			if (current && !(current.delivered && current.destination === self)) current.waits = current.waits.filter((id) => id !== self);
-			return false;
-		},
-		// As HANDOFF_SQL: 404 for a device that is not live (or a source with no track), 409 for a stale fallback.
-		handoff(to: string, { from, after, local, follow }: { follow?: string; from: string; after?: number; local: boolean }): { status: number; seq?: number } {
-			if (typeof local !== 'boolean') return { status: 400 };
-			if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return { status: 404 };
-			const prev = current;
-			if (after !== undefined && (prev?.seq !== after || prev.delivered)) return { status: 409 };
-			const startHeld = (device: string) => (inbox.get(device) ?? [])
-				.some(({ kind, at }) => (kind === 'play' || kind === 'transfer') && Date.now() - at < 30_000);
-			const sounding = [...rows.keys()].filter((device) => !paused(rows.get(device)) || startHeld(device));
-			const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
-			let source = from;
-			if (prev?.delivered && !local && (prev.source === from || follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
-				((rows.get(prev.destination)?.takenSeq === prev.seq && rows.get(prev.destination)?.state?.track_id) || (follow === prev.destination &&
-					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
-				source = prev.destination;
-			} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
-				source = prev.source;
-			}
-			const waits = [...new Set([source, ...sounding, ...carried])].filter((wait) => wait !== to).sort();
-			current = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now() };
-			for (const wait of waits) post(wait, { kind: 'pause', args: {} });
-			return { status: 200, seq: current.seq };
-		}
-	};
 }
 
 const test = base.extend<{ origin: string }>({
@@ -163,16 +70,7 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 	});
 	await context.route(`${origin}/v1/me/devices/**`, (route) => {
 		if (!link.up || !link.devices) return route.abort('internetdisconnected');
-		const call = route.request(), path = new URL(call.url()).pathname;
-		if (path === '/v1/me/devices/sync') return route.fulfill({ json: store.sync(call.postDataJSON()) });
-		const target = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path)?.[1];
-		if (target) { store.command(target, call.postDataJSON()); return route.fulfill({ status: 202, json: { ok: true } }); }
-		const to = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path)?.[1];
-		if (to) {
-			const { status, seq } = store.handoff(to, call.postDataJSON());
-			return route.fulfill(seq ? { json: { seq } } : { status, json: { code: status === 409 ? 'conflict' : 'not_found', message: 'refused', retryable: false } });
-		}
-		return route.fulfill({ status: 204 });
+		return store.answer(route);
 	});
 	await context.route(origin + contract.plays, (route) => {
 		if (!link.up) return route.abort('internetdisconnected');
