@@ -20,12 +20,12 @@ def executable(path, text):
 
 
 class SetupHooksTests(unittest.TestCase):
-    def new_repo(self):
+    def new_repo(self, name="it's a repo"):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         temp = pathlib.Path(temp_dir.name).resolve()
         for tool in ("cargo", "pnpm"):
-            executable(temp / "bin" / tool, "#!/bin/sh\n")
+            executable(temp / "bin" / tool, f"#!/bin/sh\necho {tool} >>\"$HOME/installed\"\n")
         self.env = {
             "PATH": f"{temp / 'bin'}:{os.environ['PATH']}",
             "HOME": str(temp),
@@ -35,7 +35,7 @@ class SetupHooksTests(unittest.TestCase):
         self.git("config", "--global", "user.email", "setup-hooks-test@example.invalid", cwd=temp)
         self.git("config", "--global", "user.name", "Setup Hooks Test", cwd=temp)
         self.temp = temp
-        self.repo = temp / "it's a repo"
+        self.repo = temp / name
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=temp)
         for name in ("Makefile", ".githooks", "scripts", ".github/scripts/comment_block_lint.py"):
             source, target = ROOT / name, self.repo / name
@@ -154,6 +154,56 @@ class SetupHooksTests(unittest.TestCase):
                     self.assertEqual(0, self.run_in("bash", "-c", advice).returncode)
                     self.assertNotIn("NOT active", self.setup_hooks(command))
                     self.assert_check_active()
+
+    def test_a_linked_worktree_does_not_break_or_replace_relative_hooks(self):
+        for command in SETUPS:
+            with self.subTest(setup=command[-1]):
+                self.new_repo()
+                main, folder = self.repo, self.repo / ".git/hooks"
+                executable(folder / "pre-push", SENTINEL)
+                self.git("config", "core.hooksPath", ".git/hooks")
+                self.repo = self.temp / "linked"
+                self.git("worktree", "add", "-q", "-b", "linked", str(self.repo), cwd=main)
+                config = self.git("config", "--list", "--show-origin", cwd=main)
+                output = self.setup_hooks(command)
+                self.assertIn("cargo", (self.temp / "installed").read_text())
+                self.assertIn("NOT active", output)
+                self.assertNotIn("core.hooksPath .githooks", output)
+                self.assertEqual(config, self.git("config", "--list", "--show-origin", cwd=main))
+                self.assertEqual(SENTINEL, (folder / "pre-push").read_text())
+                self.assertFalse((folder / "pre-commit").exists())
+                advice = re.search(r"^ +(git config .*)$", output, re.M).group(1)
+                self.assertEqual(0, self.run_in("bash", "-c", advice).returncode)
+                self.follow_advice(self.setup_hooks(command), folder)
+                self.assertNotIn("NOT active", self.setup_hooks(command))
+                self.assert_check_active()
+                self.assert_push_refused()
+                self.repo = main
+                self.assert_check_active()
+                self.assert_push_refused()
+
+    def test_a_relative_folder_that_another_worktree_may_use_is_flagged(self):
+        for command in SETUPS:
+            with self.subTest(setup=command[-1]):
+                self.new_repo()
+                self.git("config", "core.hooksPath", "my hooks")
+                output = self.setup_hooks(command)
+                self.assertIn("NOT active", output)
+                self.assertIn("another worktree", output)
+                self.assertEqual("my hooks", self.git("config", "core.hooksPath").strip())
+
+    def test_the_advice_works_for_unusual_clone_paths(self):
+        for name in ("a\ttab", "z\u00e9", "it's", "two\nlines", "$(x) `y` \"z\""):
+            for command in SETUPS:
+                with self.subTest(name=name, setup=command[-1]):
+                    self.new_repo(name)
+                    self.env["LC_ALL"] = "C"
+                    folder = self.repo / ".git/hooks"
+                    executable(folder / "pre-push", SENTINEL)
+                    self.follow_advice(self.setup_hooks(command), folder)
+                    self.assertNotIn("NOT active", self.setup_hooks(command))
+                    self.assert_check_active()
+                    self.assert_push_refused()
 
 
 if __name__ == "__main__":
