@@ -86,6 +86,32 @@ it('never starts a write again after it failed, and none for an account that lef
 	expect(await pending).toBeUndefined();
 	expect(write).not.toHaveBeenCalled();
 });
+it.each([['in time', 0], ['late', 700]])('lets go of an account once the caches tell, even %s, that another sign-in is under way', async (_, wait) => {
+	setup();
+	const owner = (await captureAuthFence())!, write = vi.fn(), list = caches.keys.bind(caches);
+	await caches.open('nntune.auth.pending.v1.other');
+	vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+		return list();
+	});
+	expect(await owner.run(write)).toBeUndefined();
+	await vi.waitFor(() => expect(owner.signal.aborted).toBe(true));
+	expect(owner.isCurrent()).toBe(false);
+	expect(await captureAuthFence()).toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+});
+it('keeps the next account when the caches tell late about the sign-in that began it', async () => {
+	const { write: store } = setup();
+	const owner = (await captureAuthFence())!, listed = Promise.withResolvers<string[]>();
+	vi.spyOn(caches, 'keys').mockReturnValueOnce(listed.promise);
+	expect(await owner.run(() => true)).toBeUndefined();
+	store(AUTH_GENERATION_KEY, 'next-account');
+	const next = (await captureAuthFence())!;
+	listed.resolve(['nntune.auth.pending.v1.other']);
+	await listed.promise;
+	expect(await next.run(() => true)).toBe(true);
+	expect(next.signal.aborted).toBe(false);
+});
 it.each([null, '', 'established'])('captures read-only only with an established generation (%s)', async (id) => {
 	const { setItem, removeItem, write } = setup();
 	if (id !== null) write(AUTH_GENERATION_KEY, id);

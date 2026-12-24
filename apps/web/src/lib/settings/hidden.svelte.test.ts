@@ -67,6 +67,22 @@ it('drops a hide still waiting its turn when the member who asked has gone', asy
 	expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
+it.each([['says so when a hide from a menu fails', false, ['We couldn’t do that. Try again.']], ['tells the next member nothing of it', true, []]] as const)('%s', async (_, left, told) => {
+	const { hidden, hiddenMenuActions } = await import('./hidden.svelte.js');
+	const { onToasts } = await import('../shell/toasts.js');
+	let said: string[] = [];
+	onToasts((toasts) => { said = toasts.map(({ message }) => message); });
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await hidden.load();
+	const asker = { signal: new AbortController().signal, isCurrent: () => true, run: async () => { if (left) account.clear(); } } as never;
+	hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd' }, asker)[0]!.run();
+	expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(true);
+	await vi.waitFor(() => expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(false));
+	await new Promise((resolve) => setTimeout(resolve));
+	expect(said).toEqual(told);
+	expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/v1/me/hidden/'), expect.anything());
+});
+
 it('forgets the list when the account changes', async () => {
 	const hidden = await store();
 	fetchMock.mockResolvedValueOnce(list());

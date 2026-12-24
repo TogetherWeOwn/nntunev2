@@ -344,9 +344,12 @@ const writes = (page: Page) => {
 /** What a listener presses, once the page is done loading and has no more caches to list. */
 async function press(page: Page, label: string) {
 	await page.waitForLoadState('networkidle');
-	if (label !== 'Save as playlist') await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
-	return page.getByRole(label === 'Save as playlist' ? 'button' : 'menuitem', { name: label });
+	const all = label === 'Add all to queue';
+	if (all) await page.getByRole('main').getByRole('button', { name: 'More options', exact: true }).first().click();
+	else if (label !== 'Save as playlist') await page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first().click({ button: 'right' });
+	return page.getByRole(label === 'Save as playlist' ? 'button' : 'menuitem', { name: all ? 'Add to queue' : label, exact: true });
 }
+const playing = (page: Page) => page.getByRole('listitem').filter({ hasText: ', now playing' });
 
 for (const label of ['Play next', 'Add to queue', 'Go to song radio', 'Add to new playlist', 'Save as playlist']) {
 	test(`${label} still happens, once, when the browser is slow to list its caches`, async ({ page, origin }) => {
@@ -367,6 +370,46 @@ for (const label of ['Play next', 'Add to queue', 'Go to song radio', 'Add to ne
 		expect(sent).toEqual(writing ? ['/v1/me/playlists'] : []);
 		expect(api.playlists.size).toBe(writing ? 1 : 0);
 		expect(radio).toHaveLength(label === 'Go to song radio' ? 1 : 0);
+	});
+}
+
+for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to song radio', 'Hide this song']) {
+	test(`${label} says so when the browser never lists its caches, and works once it does`, async ({ page, origin }) => {
+		const api = await open(page, origin), asked: string[] = [];
+		await page.route('**/v1/radio?**', (route) => route.fulfill({ json: { items: daylist.tracks.slice(2, 5) } }));
+		page.on('request', (request) => { if (/\/v1\/(radio|me\/hidden\/)/.test(request.url())) asked.push(request.method()); });
+		const item = await press(page, label);
+		await slowCaches(page, Infinity);
+		await item.click();
+		await expect(toasts(page)).toContainText('Try again.');
+		await expect(page.getByText(`${daylist.tracks.length} songs`)).toBeVisible();
+		await expect(playing(page)).toHaveCount(0);
+		expect(asked).toEqual([]);
+		await slowCaches(page, 0);
+		await (await press(page, label)).click();
+		if (label === 'Hide this song') await expect(page.getByText(`${daylist.tracks.length - 1} songs`)).toBeVisible();
+		else await expect(playing(page)).toHaveCount(1);
+		await expect.poll(() => asked).toEqual({ 'Go to song radio': ['GET'], 'Hide this song': ['PUT'] }[label] ?? []);
+		expect(api.playlists.size).toBe(0);
+	});
+}
+
+for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to song radio', 'Hide this song', 'Add to new playlist', 'Save as playlist']) {
+	for (const late of [false, true]) test(`${label} does nothing for a listener whom only the caches know to have left${late ? ', even if they tell late' : ''}`, async ({ page, origin }) => {
+		const api = await open(page, origin), asked: string[] = [];
+		page.on('request', (request) => { if (request.method() !== 'GET' || request.url().includes('/v1/radio')) asked.push(new URL(request.url()).pathname); });
+		const item = await press(page, label);
+		await expect(item).toBeVisible();
+		await page.evaluate(() => caches.open('nntune.auth.pending.v1.other'));
+		if (late) await slowCaches(page, Infinity);
+		await item.click();
+		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+		await expect(page.getByRole('list', { name: 'Wednesday morning songs' })).toHaveCount(0);
+		await expect(page.getByRole('menuitem')).toHaveCount(0);
+		await expect(playing(page)).toHaveCount(0);
+		await expect(toasts(page)).toHaveCount(0);
+		expect(asked).toEqual([]);
+		expect(api.playlists.size).toBe(0);
 	});
 }
 
