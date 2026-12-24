@@ -27,7 +27,7 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/v1/charts/albums/week': () => ({ items: [] }),
 		'/v1/charts/trending': (who) => chart(who, 'Trending'),
 		'/v1/search': (who) => ({ query: 'synthetic', artists: [], albums: [], tracks: songs(who, 'Search') }),
-		[`/v1/release-groups/${album}`]: () => ({ album: { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null }, tracks: songs('A', 'Album'), versions: [] }),
+		[`/v1/release-groups/${album}`]: (who) => ({ album: { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null }, tracks: songs(who, 'Album'), versions: [] }),
 		'/v1/me/playlists': () => ({ folders: [], playlists: [playlist] }),
 		'/v1/me/playlists/synthetic': () => ({ ...playlist, track_mbids: songs('A', 'Album').map(({ mbid }) => mbid) }),
 		...Object.fromEntries(songs('A', 'Album').map((song) => [`/v1/tracks/${song.mbid}`, () => song])),
@@ -239,8 +239,9 @@ const radio = async (page: Page) => {
 	await page.getByRole('menuitem', { name: 'Go to artist radio', exact: true }).click();
 };
 const pickHidden = (page: Page) => rows(page).filter({ hasText: 'Song 1' }).dblclick();
-const listRead = (page: Page, who: Who) => page.waitForResponse(async (response) =>
-	new URL(response.url()).pathname === '/v1/me/hidden' && ((await response.request().headerValue('cookie')) ?? '').includes(`sid=${who}`));
+const answered = (page: Page, path: string, who: Who) => page.waitForResponse(async (response) =>
+	new URL(response.url()).pathname === path && ((await response.request().headerValue('cookie')) ?? '').includes(`sid=${who}`));
+const listRead = (page: Page, who: Who) => answered(page, '/v1/me/hidden', who);
 
 /** Signs `who` in from another tab. When the switch is heard, the reply waits until this tab has reacted to it. */
 async function switchWhilePageReacts(context: BrowserContext, page: Page, origin: string, who: Who, hold: (path: string, who: Who) => () => void, heard = true) {
@@ -338,28 +339,26 @@ test('a second sign-in queued behind the first still loads the last listener’s
 
 const leftOpen = { album: [`/album/${album}`, 'Play Synthetic album'], playlist: ['/playlist/synthetic', 'Play Synthetic playlist'], 'Recently played': ['/library/recent', 'Play'] } as const;
 
-/** Opens one of A's pages, misses the switch to B, and holds the reply that B's next press waits for. The page's timers stand still. */
-async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origin: string, name: keyof typeof leftOpen, waitsFor: string) {
-	const { plays, hold } = await serve(context, origin, 'empty', true);
-	await missSwitches(page);
-	await page.clock.install();
-	await signIn(page, origin, 'A');
-	const [path, label] = leftOpen[name];
-	await page.goto(origin + path);
-	await expect(rows(page).first()).toContainText('A Album Song 1');
-	const release = hold(waitsFor, 'B');
-	await switchToB(context, origin);
-	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
-	const asked = page.waitForRequest((request) => new URL(request.url()).pathname === waitsFor);
-	const pressPlay = async () => { await main(page).getByRole('button', { name: label, exact: true }).click(); await asked; };
-	const pickSecond = async () => { await rows(page).nth(1).dblclick(); };
-	/** The page drops the earlier listener's songs once the tab knows of a new one, so this opens it again. */
-	const reopen = async () => {
-		await page.clock.resume();
-		await follow(page, surfaces.trending.path());
-		await follow(page, path);
-	};
-	return { plays, release, pressPlay, pickSecond, reopen, asked };
+type LeftOpen = keyof typeof leftOpen;
+/** The album answers whoever asks. The other two pages list the same songs for both listeners. */
+const listed = (name: LeftOpen, who: Who) => songs(name === 'album' ? who : 'A', 'Album');
+const SESSION = '/v1/me/likes/session';
+
+/** Counts the presses of Play that are waiting for the hidden list: that wait alone sets a two-second timer, and clears it when the list arrives. */
+async function watchWaitingPlays(page: Page) {
+	await page.evaluate(() => {
+		const waiting = new Set<number>(), set = window.setTimeout.bind(window), clear = window.clearTimeout.bind(window);
+		Object.assign(window, {
+			waiting,
+			setTimeout: (run: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+				const timer = set(() => { waiting.delete(timer); run(...args); }, ms);
+				if (ms === 2_000) waiting.add(timer);
+				return timer;
+			},
+			clearTimeout: (timer?: number) => { waiting.delete(timer!); clear(timer); }
+		});
+	});
+	return () => page.evaluate(() => (window as unknown as { waiting: Set<number> }).waiting.size);
 }
 
 /** The player bar, with its queue button, is there only once a song can play. */
@@ -368,57 +367,130 @@ async function expectNothingStarted(page: Page) {
 	await expect(page.locator('#nt-player-queue')).toHaveCount(0);
 }
 
+/** Opens one of A's pages, misses the switch to B, and holds the reply that B's press waits for. The page's timers stand still. */
+async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origin: string, name: LeftOpen, waitsFor: string) {
+	const { plays, hold } = await serve(context, origin, 'empty', true);
+	await missSwitches(page);
+	await page.clock.install();
+	await signIn(page, origin, 'A');
+	const [path, label] = leftOpen[name];
+	await page.goto(origin + path);
+	await expect(rows(page).first()).toContainText('A Album Song 1');
+	const waitingPlays = await watchWaitingPlays(page);
+	let sessionReads = 0;
+	page.on('request', (request) => { if (new URL(request.url()).pathname === SESSION) sessionReads++; });
+	const release = hold(waitsFor, 'B');
+	await switchToB(context, origin);
+	await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+
+	const clickPlay = () => main(page).getByRole('button', { name: label, exact: true }).click();
+	const pickSecond = () => rows(page).nth(1).dblclick();
+	/** A press on A's album plays nothing and loads the album for B, whose own press then counts. The other pages have no such step. */
+	const refreshStaleAlbum = async (press: () => Promise<void>) => {
+		if (name !== 'album') return;
+		const loaded = answered(page, `/v1/release-groups/${album}`, 'B');
+		await press();
+		await loaded;
+		await expect(main(page)).toHaveAttribute('aria-busy', 'false');
+		await expect(rows(page).first()).toContainText('B Album Song 1');
+		await page.waitForTimeout(500);
+		expect(await waitingPlays()).toBe(0);
+		await expectNothingStarted(page);
+		expect(plays).toEqual([]);
+	};
+	const pressPlay = async () => {
+		await refreshStaleAlbum(clickPlay);
+		expect(await waitingPlays()).toBe(0);
+		await clickPlay();
+		await expect.poll(waitingPlays).toBe(1);
+	};
+	const pickAndWait = async () => {
+		await refreshStaleAlbum(pickSecond);
+		const before = sessionReads;
+		await pickSecond();
+		await expect.poll(() => sessionReads).toBe(before + 1);
+	};
+	/** Opens the page again for A, then makes one press on the second song, which a late start on the first would show up beside. */
+	const playAfresh = async () => {
+		await page.clock.resume();
+		await follow(page, surfaces.trending.path());
+		await expect(rows(page).first()).toContainText('A Trending Song 1');
+		await follow(page, path);
+		await expect(rows(page).first()).toContainText('A Album Song 1');
+		await pickSecond();
+		await expect(nowPlaying(page)).toContainText('A Album Song 2');
+		expect(plays).toEqual([`A plays ${listed(name, 'A')[1]!.mbid}`]);
+	};
+	return { plays, release, pressPlay, pickAndWait, playAfresh, waitingPlays };
+}
+
+async function signInElsewhere(context: BrowserContext, origin: string, who: Who) {
+	const other = await context.newPage();
+	await signIn(other, origin, who);
+	await other.close();
+}
+
 async function signOutElsewhere(context: BrowserContext, origin: string) {
 	const other = await context.newPage();
 	await other.goto(`${origin}/account/security`);
-	const answered = other.waitForResponse('**/v1/session/logout');
+	const done = other.waitForResponse('**/v1/session/logout');
 	await main(other).getByRole('button', { name: 'Sign out', exact: true }).click();
-	await answered;
+	await done;
 	await other.close();
 }
 
-for (const name of Object.keys(leftOpen) as (keyof typeof leftOpen)[]) {
-	test(`Play on ${name}, pressed after one missed switch, plays for the listener who pressed`, async ({ context, page, origin }) => {
-		const { plays, release, pressPlay } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
-		await pressPlay();
-		release();
-		await expect.poll(() => plays).toEqual([`B plays ${songs('A', 'Album')[1]!.mbid}`]);
-	});
-
-	for (const [next, ends] of [['switch', 'the list arrives'], ['switch', 'the wait runs out'], ['sign-out', 'the list arrives'], ['sign-out', 'the wait runs out']] as const) {
-		test(`Play on ${name}, still waiting at a second missed ${next}, starts nothing when ${ends}, and a fresh press plays`, async ({ context, page, origin }) => {
-			const { plays, release, pressPlay, pickSecond, reopen } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
+for (const name of Object.keys(leftOpen) as LeftOpen[]) {
+	for (const ends of ['the list arrives', 'the wait runs out'] as const) {
+		test(`Play on ${name}, pressed after one missed switch, plays for the listener who pressed when ${ends}`, async ({ context, page, origin }) => {
+			const { plays, release, pressPlay, waitingPlays } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
 			await pressPlay();
-			const signInAsA = async () => { const other = await context.newPage(); await signIn(other, origin, 'A'); await other.close(); };
-			await (next === 'switch' ? signInAsA() : signOutElsewhere(context, origin));
+			await expectNothingStarted(page);
 			if (ends === 'the list arrives') release();
 			else await page.clock.runFor(2_000);
-			await page.waitForTimeout(500);
-			await expectNothingStarted(page);
-			expect(plays).toEqual([]);
-
-			if (next === 'sign-out') await signInAsA();
-			await reopen();
-			await pickSecond();
-			await expect(nowPlaying(page)).toContainText('A Album Song 2');
-			expect(plays).toEqual([`A plays ${songs('A', 'Album')[1]!.mbid}`]);
+			const song = listed(name, 'B')[ends === 'the list arrives' ? 1 : 0]!;
+			await expect.poll(() => plays).toEqual([`B plays ${song.mbid}`]);
+			await expect(nowPlaying(page)).toContainText(song.title);
+			expect(await waitingPlays()).toBe(0);
 		});
+
+		for (const next of ['switch', 'sign-out'] as const) {
+			test(`Play on ${name}, still waiting at a second missed ${next}, starts nothing when ${ends}, and a fresh press plays`, async ({ context, page, origin }) => {
+				const { plays, release, pressPlay, playAfresh, waitingPlays } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
+				await pressPlay();
+				await (next === 'switch' ? signInElsewhere(context, origin, 'A') : signOutElsewhere(context, origin));
+				expect(await waitingPlays()).toBe(1);
+				if (ends === 'the list arrives') release();
+				else await page.clock.runFor(2_000);
+				await expect.poll(waitingPlays).toBe(0);
+				await page.waitForTimeout(500);
+				await expectNothingStarted(page);
+				expect(plays).toEqual([]);
+
+				if (next === 'sign-out') await signInElsewhere(context, origin, 'A');
+				await playAfresh();
+			});
+		}
 	}
 }
 
-test('a picked song still waiting for its session at a second missed switch starts nothing', async ({ context, page, origin }) => {
-	const { plays, release, pickSecond, reopen, asked } = await openAcrossMissedSwitch(context, page, origin, 'album', '/v1/me/likes/session');
-	await pickSecond();
-	await asked;
-	const other = await context.newPage();
-	await signIn(other, origin, 'A');
-	await other.close();
+test('a picked song waiting for its session after one missed switch plays for the listener who pressed', async ({ context, page, origin }) => {
+	const { plays, release, pickAndWait } = await openAcrossMissedSwitch(context, page, origin, 'album', SESSION);
+	await pickAndWait();
+	await expectNothingStarted(page);
 	release();
+	await expect(nowPlaying(page)).toContainText('B Album Song 2');
+	expect(plays).toEqual([`B plays ${listed('album', 'B')[1]!.mbid}`]);
+});
+
+test('a picked song still waiting for its session at a second missed switch starts nothing, and a fresh press plays', async ({ context, page, origin }) => {
+	const { plays, release, pickAndWait, playAfresh } = await openAcrossMissedSwitch(context, page, origin, 'album', SESSION);
+	await pickAndWait();
+	await signInElsewhere(context, origin, 'A');
+	const late = answered(page, SESSION, 'B');
+	release();
+	await late;
 	await page.waitForTimeout(500);
 	await expectNothingStarted(page);
 	expect(plays).toEqual([]);
-
-	await reopen();
-	await pickSecond();
-	await expect.poll(() => plays).toEqual([`A plays ${songs('A', 'Album')[1]!.mbid}`]);
+	await playAfresh();
 });
