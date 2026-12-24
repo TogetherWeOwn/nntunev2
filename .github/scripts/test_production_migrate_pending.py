@@ -100,7 +100,7 @@ def refusal(reason="connect-too-many-connections"):
 class WaitForSlot(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
-        self.pauses = []
+        self.pauses, self.tries = [], []
         self.enterContext(patch.object(production_migrate.time, "monotonic", lambda: self.now))
         self.enterContext(patch.object(production_migrate.time, "sleep", self.sleep))
         self.log = self.enterContext(patch.object(production_migrate, "log"))
@@ -113,6 +113,7 @@ class WaitForSlot(unittest.TestCase):
         remaining = iter(outcomes)
 
         def run(connection, sql):
+            self.tries.append(self.now)
             outcome = next(remaining)
             if isinstance(outcome, Exception):
                 raise outcome
@@ -140,11 +141,14 @@ class WaitForSlot(unittest.TestCase):
         self.assertEqual(sum(self.pauses), 240)
         self.assertLessEqual(max(self.pauses), 60)
 
-    def test_a_sleep_that_ends_late_leaves_one_last_attempt(self):
-        with patch.object(production_migrate.time, "sleep", lambda seconds: self.sleep(seconds + 3600)):
-            with self.assertRaises(ApplyError):
-                self.query(*[refusal()] * 20)({}, "SELECT 1")
-        self.assertEqual(self.pauses, [3605])
+    def test_a_sleep_that_ends_late_leaves_exactly_one_more_attempt(self):
+        self.enterContext(patch.object(production_migrate.time, "sleep", lambda seconds: self.sleep(seconds + 3600)))
+        self.assertEqual(self.query(refusal(), "last", "third")({}, "SELECT 1"), "last")
+        self.assertEqual(self.tries, [0, 3605])
+        self.tries.clear()
+        with self.assertRaises(ApplyError):
+            self.query(refusal(), refusal(), "third")({}, "SELECT 1")
+        self.assertEqual(self.tries, [3605, 7210])
 
     def test_every_check_before_the_first_migration_waits_for_a_free_session(self):
         ledgers, refused, applied = iter((LEDGER[:-1], LEDGER)), [], []

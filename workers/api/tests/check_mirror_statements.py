@@ -166,7 +166,11 @@ def fill(sql, types, given, text):
 
 
 def whole_reads(plan):
-    """The tables a plan reads from end to end. The planner's total already allows for a LIMIT that stops early."""
+    """The tables a plan reads from end to end.
+
+    With a LIMIT, the total is what the planner expects to read before it can stop. It takes a text to be common, so this
+    misses `title ILIKE '%…%' LIMIT 20`, which reads the whole table when few titles match.
+    """
     if plan["Total Cost"] < WHOLE:
         return set()
     found, pending = set(), [plan]

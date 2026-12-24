@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { readdirSync, readFileSync } = require("node:fs");
-const { basename, join, matchesGlob } = require("node:path");
+const { basename, join, matchesGlob, normalize } = require("node:path");
 const { test } = require("node:test");
 
 const dir = join(__dirname, "..", "workflows");
@@ -199,28 +199,62 @@ const NOT_TESTS = [
   ".github/scripts/vendor/test_site_sweep/test_site_selftest.py", // creates a live test site, so a person starts it
   ".github/scripts/vendor/test_site_sweep/test_site_sweep.py", // is the sweep that deletes test sites
 ];
-const commandsOf = (value) =>
-  Object.entries(value ?? {}).flatMap(([key, part]) => (typeof part === "object" ? commandsOf(part) : key === "run" ? [part] : []));
+const OFF = /^(\$\{\{)?\s*false\s*(\}\})?$/i;
+// The text of each `run` in a parsed workflow or action, after the directory it runs in and the `env` and matrix values it can
+// use. A job or step whose `if` is just `false` runs nothing. No other condition is judged.
+const commandsOf = (value, around = [], outer = "") => {
+  if (OFF.test(value.if)) return [];
+  const settings = [...around, ...[value.env ?? [], value.strategy ?? []].flatMap(lines)];
+  const dir = value["working-directory"] ?? value.defaults?.run?.["working-directory"] ?? outer;
+  return Object.entries(value).flatMap(([key, part]) =>
+    typeof part === "object" ? commandsOf(part, settings, dir) : key === "run" ? [[...settings, dir, part].join("\n")] : [],
+  );
+};
+// "a/b/c" -> "a/b/c", "b/c", "c"
+const endings = (path) => path.split("/").map((_, i, parts) => parts.slice(i).join("/"));
+// "a/b/c" -> "a/b/c", "a/b", "a", ""
+const upward = (path) => [...path.split("/").map((_, i, parts) => parts.slice(0, parts.length - i).join("/")), ""];
 
 // The test scripts in `files` that none of `commands` starts. A command can also name a script or a package script that
 // names the test, and a Rust test can. Importing a Python test does not start it, so that does not count.
 function neverRun(files, commands, read) {
   const code = (text) => text.replace(/^\s*(#(?!\[)|\/\/).*$/gm, "");
-  let left = files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/")); // Vitest finds its own
-  let text = [...commands, ...files.filter((file) => /\.rs$|(^|\/)package\.json$/.test(file)).map(read)]
-    .map(code)
-    .join("\n")
-    .replace(/ discover ([^&|;\n]*)/g, (_, args) => ` ${/-s (\S+)/.exec(args)?.[1] ?? "."}/${/-p ["']?([^\s"']+)/.exec(args)?.[1] ?? "test*.py"} `)
-    .replace(/ unittest (?:-\w+ )*(?:\w+\.)*(test_\w+)/g, " $1.py");
-  while (text) {
-    const words = text.split(/[^\w./*-]+/).map((word) => word.replace(/^(\.{0,2}\/)+/, ""));
-    const names = new Set(words.map((word) => basename(word)));
-    const globs = words.filter((word) => /^[^*]+\/[^*]*\*[^/]*$/.test(word));
-    const started = left.filter((file) => names.has(basename(file)) || globs.some((glob) => matchesGlob(file, glob)));
-    left = left.filter((file) => !started.includes(file));
-    text = started.map((file) => code(read(file))).join("\n");
-  }
-  return left.filter((file) => TEST_SCRIPT.test(file));
+  const inFolder = Object.groupBy(files, (file) => upward(file)[1]);
+  const sameName = Object.groupBy(files, (file) => basename(file));
+  const folders = new Set(files.flatMap((file) => upward(file).slice(1)));
+  const folderEndings = new Set([...folders].flatMap(endings));
+
+  // The files that `text` names. `from` is the file it is in, if any.
+  const namedIn = (text, from = "") => {
+    const words = code(text)
+      .replace(/ discover ([^&|;\n]*)/g, (_, args) => ` ${/-s (\S+)/.exec(args)?.[1] ?? "."}/${/-p ["']?([^\s"']+)/.exec(args)?.[1] ?? "test*.py"} `)
+      .replace(/ unittest (?:-\w+ )*((?:\w+\.)*test_\w+)/g, (_, name) => ` ${name.replaceAll(".", "/")}.py`)
+      .split(/[^\w./*-]+/)
+      .map((word) => normalize(word).replace(/^(\.{0,2}\/)+|\/$/g, ""));
+    // Where the text can run: the root, beside `from`, in a directory it names, or in `a/b` after `cd a && cd b`.
+    const named = new Set(words.flatMap((word) => endings(word).find((ending) => folderEndings.has(ending)) ?? []));
+    const places = new Set(["", upward(from)[1] ?? ""]);
+    for (const place of places) for (const name of named) if (folders.has(join(place, name))) places.add(join(place, name));
+
+    return words.flatMap((word) => {
+      if (/^[^*]+\/[^*]*\*[^/]*$/.test(word)) {
+        return [...places].flatMap((place) => inFolder[join(place, upward(word)[1])] ?? []).filter((file) => matchesGlob(basename(file), basename(word)));
+      }
+      const same = sameName[basename(word)] ?? [];
+      if (same.length < 2) return same;
+      // Files share this name, so take the nearest one to each place. The word can start outside the repository.
+      const nearest = (path) => [...places].flatMap((place) => upward(place).map((folder) => join(folder, path)).find((file) => same.includes(file)) ?? []);
+      return endings(word).map(nearest).find((found) => found.length) ?? [];
+    });
+  };
+
+  const left = new Set(files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/"))); // Vitest finds its own
+  let found = [
+    ...commands.flatMap((text) => namedIn(text)),
+    ...files.filter((file) => /\.rs$|(^|\/)package\.json$/.test(file)).flatMap((file) => namedIn(read(file), file)),
+  ];
+  while (found.length) found = found.filter((file) => left.delete(file)).flatMap((file) => namedIn(read(file), file));
+  return [...left].filter((file) => TEST_SCRIPT.test(file) && !NOT_TESTS.includes(file));
 }
 
 test("every way CI starts a test script is recognised", () => {
@@ -233,19 +267,66 @@ test("every way CI starts a test script is recognised", () => {
     'docker run -v "$PWD:/src" image bash /src/g/test-import.sh',
     'python3 "$GITHUB_WORKSPACE/h/test_absolute.py"\nbash i/run.sh\npnpm --dir k test',
     "timeout 45s node --test l/a_wasm.cjs",
+    "cd n && node --test tests/*.test.mjs",
   ];
   const text = { "i/run.sh": 'for t in i/more/test_*.sh; do bash "$t"; done', "i/more/test_a.sh": 'python3 "$here/b/test_b.py"' };
   Object.assign(text, { "i/more/b/test_b.py": "import test_imported", "k/package.json": '{"scripts":{"test":"node --test k.test.mjs"}}' });
   Object.assign(text, { "l/a_wasm.cjs": 'require("./b_wasm.cjs")', "m/tests/m.rs": 'Command::new("python3").arg("tests/test_rust.py")' });
   const run = ["a/test_path.py", "b/b.test.mjs", "c/test_named.py", "d/test_default.py", "e/test_module.py", "f/tests/test_relative.py"];
-  run.push("g/test-import.sh", "h/test_absolute.py", "k/k.test.mjs", "l/b_wasm.cjs", "m/tests/test_rust.py");
+  run.push("g/test-import.sh", "h/test_absolute.py", "k/k.test.mjs", "l/b_wasm.cjs", "m/tests/test_rust.py", "n/tests/n.test.mjs");
   const missed = ["a/test_commented_out.py", "i/more/b/test_imported.py", "c/test_other.py", "l/c_wasm.cjs"];
   assert.deepEqual(neverRun([...Object.keys(text), ...run, ...missed], commands, (file) => text[file] ?? ""), missed);
 });
 
+test("a job or step that is switched off starts no test", () => {
+  const job = (condition, step) => `jobs:\n  a:\n    if: ${condition}\n    steps:\n      - run: python3 test_a.py\n        if: ${step}\n`;
+  const missed = (text) => neverRun(["test_a.py"], commandsOf(parse(text)), () => "");
+  for (const off of ["false", "${{ false }}", "'${{false}}'", '"false"', "False"]) {
+    assert.deepEqual(missed(job(off, "always()")), ["test_a.py"], `job: ${off}`);
+    assert.deepEqual(missed(job("always()", off)), ["test_a.py"], `step: ${off}`);
+  }
+  for (const on of ["true", "github.event.pull_request.draft == false", "${{ steps.a.outputs.hit == 'false' }}", "'!false'", "false || always()"]) {
+    assert.deepEqual(missed(job(on, on)), [], on);
+  }
+});
+
+// At #2734, a test in .github/scripts hid one of the same name in workers/api/tests/fixtures that no step ran.
+test("starting a test does not start another one of the same name", () => {
+  const files = ["a/tests/test_same.py", "a/tests/run.sh", "b/tests/test_same.py", "b/c/tests/test_same.py", "a/tests/m.rs"];
+  const same = files.filter((file) => file.endsWith(".py"));
+  const missed = (run, text = {}) => neverRun(files, [run].flat(), (file) => text[file] ?? "");
+  for (const run of [
+    "python3 a/tests/test_same.py",
+    "cd a && python3 tests/test_same.py",
+    "cd a/tests\npython3 -I ./test_same.py",
+    "cd b && python3 ../a/tests/test_same.py",
+    'python3 "$GITHUB_WORKSPACE/a/tests/test_same.py"',
+    'docker run -v "$PWD/a:/src" image python3 /src/tests/test_same.py',
+    "python3 -m unittest a.tests.test_same",
+    "cd a && python3 -m unittest tests.test_same",
+    "python3 -m unittest discover -s a/tests -p test_same.py",
+    "python3 a/tests/test_*.py",
+  ]) {
+    assert.deepEqual(missed(run), same.slice(1), run);
+  }
+  assert.deepEqual(missed("bash a/tests/run.sh", { "a/tests/run.sh": 'python3 "$here/test_same.py"' }), same.slice(1));
+  assert.deepEqual(missed([], { "a/tests/m.rs": '.arg("tests/test_same.py")' }), same.slice(1));
+  assert.deepEqual(missed("cd b/c && python3 tests/test_same.py"), [same[0], same[1]]);
+  assert.deepEqual(missed("cd b && cd c && python3 tests/test_same.py"), [same[0]]); // counts both, as it could run in either
+  assert.deepEqual(missed('for dir in a b/c; do python3 "$dir/tests/test_same.py"; done'), [same[1]]);
+  assert.deepEqual(missed("python3 test_same.py"), same);
+
+  const inJob = (text) => missed(commandsOf(parse(`jobs:\n  a:\n${text}`)));
+  const step = "    steps:\n      - run: python3 tests/test_same.py\n";
+  assert.deepEqual(inJob(`${step}        working-directory: a\n`), same.slice(1));
+  assert.deepEqual(inJob(`    defaults: { run: { working-directory: b/c } }\n${step}        working-directory: a\n`), same.slice(1));
+  assert.deepEqual(inJob(`    defaults: { run: { working-directory: ./a } }\n${step}`), same.slice(1));
+  assert.deepEqual(inJob(`    env: { DIR: a }\n${step.replace("tests/", '"$DIR/tests/').replace(".py", '.py"')}`), same.slice(1));
+  assert.deepEqual(inJob(`    strategy: { matrix: { dir: [a, b/c] } }\n${step.replace("tests/", "${{ matrix.dir }}/tests/")}`), [same[1]]);
+});
+
 test("CI runs every test script", () => {
-  const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).trim().split("\n");
-  const files = tracked.filter((file) => !NOT_TESTS.includes(file));
+  const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).trim().split("\n");
   // This file names tests below, and starts none.
   const read = (file) => (join(root, file) === __filename ? "" : readFileSync(join(root, file), "utf8"));
   const actions = files.filter((file) => /^\.github\/actions\/.*\.ya?ml$/.test(file)).map(read);
@@ -260,5 +341,9 @@ test("CI runs every test script", () => {
   for (const name of [...past, "sidecar_put_wasm.cjs"]) {
     const without = commands.map((run) => run.replaceAll(name, ""));
     assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
+  }
+  // Three tests share this name. Each one needs its own step.
+  for (const file of files.filter((path) => basename(path) === "test_runtime_user.sh")) {
+    assert.deepEqual(neverRun(files, commands.map((run) => run.replaceAll(file, "")), read), [file]);
   }
 });
