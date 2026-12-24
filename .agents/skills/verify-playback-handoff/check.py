@@ -21,14 +21,16 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
 JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-SECONDS = 1200
+SECONDS = 2400
 
 SQL = "workers/api/src/member_devices.rs"
 PLAYER = "apps/web/src/lib/player/connect.svelte.ts"
 COVERED = {
     (SQL, "UPSERT_SQL"): "Upsert, Evict",
     (SQL, "STEP_SQL"): "Step",
+    (SQL, "BESIDE_SQL"): "Step",
     (SQL, "HANDOFF_SQL"): "Request",
+    (SQL, "CANCEL_SQL"): "Cancel",
     (SQL, "REMOVE_SQL"): "Leave, SignOff",
     ("workers/api/src/worker_entry.rs", "device_sync"): "Upsert, then Step",
     (PLAYER, "localState"): "Send",
@@ -42,6 +44,7 @@ COVERED = {
     (PLAYER, "bringBack"): "Request",
     (PLAYER, "take"): "Request",
     (PLAYER, "arrange"): "Request",
+    (PLAYER, "waitsForSolo"): "Request",
 }
 # The clause each guard stands for, and how many moves it takes to miss it.
 GUARDS = {
@@ -55,7 +58,7 @@ GUARDS = {
     "WaitsForSounding": (SQL, "HANDOFF_SQL", "SELECT device_id FROM sounding UNION SELECT origin.id", 2),
     "WaitsForSource": (SQL, "HANDOFF_SQL", "UNION SELECT origin.id WHERE origin.id <> $2", 2),
     "CarriesWaits": (SQL, "HANDOFF_SQL", "UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)", 2),
-    "KeepsOwnStart": (SQL, "HANDOFF_SQL", "WHERE CASE WHEN m.delivered THEN w.device_id = m.destination", 3),
+    "KeepsOwnStart": (SQL, "HANDOFF_SQL", "AND CASE WHEN m.delivered THEN w.device_id = m.destination", 3),
     "StartCountsAsSound": (PLAYER, "localState", "&& !starting,", 2),
     "AsksAfterPause": (PLAYER, "sync", "(delivered?.seq === seen || beside || releases)", 1),
     "AsksAfterLeaving": (PLAYER, "start", "yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };", 1),
@@ -63,6 +66,14 @@ GUARDS = {
     "DropsOldReplies": (PLAYER, "sync", "if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;", 2),
     "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "AND ($3::int8 IS NULL OR visit <= $3)", 2),
     "KeepsNewestVisit": (SQL, "UPSERT_SQL", "visit = GREATEST(d.visit, EXCLUDED.visit)", 2),
+    "KeepsNames": (SQL, "UPSERT_SQL", "SELECT $1, device_id, label, kind, visit, seen_at FROM evicted WHERE solo", 1),
+    "AloneUnlessItKnows": (SQL, "UPSERT_SQL", "AND ($14 OR NOT EXISTS (", 1),
+    "KeepsNewerNames": (SQL, "REMOVE_SQL", "AND NOT (holds AND EXISTS (SELECT 1 FROM public.member_away", 2),
+    "KeepsItsLimit": (SQL, "BESIDE_SQL", "OR NOT me.paused AND NOT me.solo", 1),
+    "WaitsForNames": (SQL, "HANDOFF_SQL", "UNION SELECT device_id FROM public.member_away WHERE user_id = $1 AND device_id <> $2 AND $8", 1),
+    "HoldsForAlone": (SQL, "STEP_SQL", "OR (m.holds AND d.solo AND NOT d.paused)", 1),
+    "AsksToWait": (PLAYER, "arrange", "...(solos && { solo: 'wait' })", 1),
+    "AsksWhenUnsure": (PLAYER, "reclaim", "if (risked || !unsure()) return;", 2),
 }
 # What else must happen to miss a guard, where one departure is not enough.
 NEEDS = {
@@ -74,6 +85,10 @@ NEEDS = {
     "AsksAfterLeaving": dict(departures=1, anytime=True),
     "IgnoresOldSignOffs": dict(departures=1, signoffs=True),
     "KeepsNewestVisit": dict(departures=1, late=1, signoffs=True),
+    **{name: dict(departures=1, alone=True) for name in ("KeepsNames", "AloneUnlessItKnows", "WaitsForNames", "HoldsForAlone", "AsksToWait")},
+    "KeepsNewerNames": dict(departures=2, signoffs=True, alone=True),
+    "KeepsItsLimit": dict(departures=2, alone=True),
+    "AsksWhenUnsure": dict(alone=True, lost=True, anyway=True, invariant="OnlyWhatWasChosen"),
 }
 # A player from before `heard` skips these clauses, and only such a player still needs ONLY_OLDER.
 OLDER = {"TakesOnlyAnswers": False, "AnswersThisMove": False, "AsksAfterPause": False, "AsksAfterLeaving": False, "IgnoresOldSignOffs": False}
@@ -120,8 +135,9 @@ def jar():
     return cache
 
 
-def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, signoffs=False, devices="ab", invariant="OneDevicePlays"):
-    constants = {"MaxSeq": moves, "Departures": departures, "LateSyncs": late, "LateSignOffs": signoffs, "ResumeAnytime": anytime, **guards}
+def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, signoffs=False, alone=False, lost=False, anyway=False, devices="ab", invariant="OneDevicePlays"):
+    constants = {"MaxSeq": moves, "Departures": departures, "LateSyncs": late, "LateSignOffs": signoffs, "ResumeAnytime": anytime,
+                 "Alone": alone, "Lost": lost, "Anyway": anyway, **guards}
     named = " ".join(f"{device} = {device}" for device in devices)
     config = ["SPECIFICATION Spec", f"INVARIANT {invariant}", "CHECK_DEADLOCK FALSE", "SYMMETRY Others",
               f"CONSTANTS {named} Device = {{{', '.join(devices)}}} First = a"]
@@ -180,6 +196,13 @@ def main(argv):
         "2 devices, 2 moves, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, departures=1, anytime=True, signoffs=True)),
         "3 devices, 1 move, 1 departure, play pressed at any time": (True, dict(workers=2, guards=guards, moves=1, departures=1, anytime=True, signoffs=True, devices="abc")),
         "3 devices, 1 move, a late sync": (True, dict(workers=3, guards=guards, moves=1, late=1, devices="abc")),
+        "2 devices, 2 moves, 1 departure, the first was alone, play pressed at any time": (True, dict(workers=2, guards=guards, moves=2, departures=1, anytime=True, signoffs=True, alone=True)),
+        "2 devices, 1 move, 2 departures, the first was alone": (True, dict(workers=2, guards=guards, moves=1, departures=2, signoffs=True, alone=True)),
+        "2 devices, 1 move, 1 departure, the first was alone, a late sync": (True, dict(workers=2, guards=guards, moves=1, departures=1, late=1, signoffs=True, alone=True)),
+        "3 devices, 1 move, 1 departure, the first was alone": (True, dict(workers=4, guards=guards, moves=1, departures=1, signoffs=True, alone=True, devices="abc")),
+        "2 devices, 2 moves, the first was alone and is lost, the member starts anyway": (True, dict(workers=2, guards=guards, moves=2, alone=True, lost=True, anyway=True, invariant="OnlyWhatWasChosen")),
+        "3 devices, 1 move, the first was alone and is lost, the member starts anyway": (True, dict(workers=4, guards=guards, moves=1, alone=True, lost=True, anyway=True, devices="abc", invariant="OnlyWhatWasChosen")),
+        "a start that waits for nobody can overlap": (False, dict(workers=1, guards=guards, moves=1, alone=True, lost=True, anyway=True)),
         "playback can move": (False, dict(workers=1, guards=guards, moves=1, invariant="NeverMoves")),
     }
     if argv:
