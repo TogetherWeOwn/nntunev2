@@ -45,16 +45,16 @@ Sync commit: the one that adds `migrations/0124_member_device_solo.sql`.
 | `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `109e6c0c7749` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5f9739dfb2a6` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `9814337b4314` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `cbb177bd775f` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `c145b60ce41c` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `e7e8b6d56afb` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `0fb8130325a2` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `940710bbbb84` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `634e934ac3a5` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `5b5b3049f496` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `297eb7d38187` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `30bbd08d0efb` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `16a97d167e33` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `cdb292f8ce11` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `6e57e05678a3` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `0dc65ecde7b5` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `97c55fe8b84d` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `3cfbf8e51f5d` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `take` | Request | `fc76b09cc6fc` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `arrange` | Request | `d907e250f3fb` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `waitsForSolo` | Request | `72ad22680245` |
 
 Each Rust constant is one SQL statement, so each is one step in the model. A player step is code that runs without an `await`.
@@ -76,7 +76,7 @@ A device can lose any request or reply.
 - In the runs without "play pressed at any time", a paused device plays again only while no move is under way, and the next move either starts from that device or comes after its next sync.
 - In the runs without "a late sync", requests from one device reach the database in the order the device sent them.
 
-**One stream.** The model is an account whose plan has one stream, as every plan has now. With more, a second device may start beside the first, and the promise is that no more play than the plan allows. The slot choice under the account lock keeps that one (`choose_lease_slot` with `SOUNDING_SQL`), not the order of messages. `plan_streams_postgres_tests.rs` in `workers/api/src` and the player tests named "with two streams" cover it. What a handoff then leaves out (`$9` in `HANDOFF_SQL`, `CONCERNS_SQL`) is not in the model.
+**One stream.** The model is an account whose plan has one stream, as every plan has now. With more, or while more still play after the owner lowered the plan, a second device may sound beside the first, and the promise is that none starts beyond what the plan allows. The slot choice under the account lock keeps that one (`choose_lease_slot` with `SOUNDING_SQL`), not the order of messages. `plan_streams_postgres_tests.rs` in `workers/api/src` and the player tests named "with two streams" cover it. What a handoff then leaves out (`$9` in `HANDOFF_SQL`, `CONCERNS_SQL`) is not in the model.
 
 **Not covered:** pages from other versions, which the API pauses and refuses by itself (`BESIDE_SQL`), a start and a player while only device sync fails (`STOP_OTHERS_SQL`, `UNSYNCED_SQL`), a member with more than seven such names, a late sync from a device that played alone, if another page closes and opens again before that sync arrives, a third device that asks and cancels, or gets lost, before a player that the member just told to start anyway has heard of it (the lost device is then not told to stop when it is back), a member who pauses that player, moves the lost device's music there, cancels and presses play while the first sync of the lost device and one of that player both still run (it then sounds beside the other until its next sync), a name that ends 25 hours after its device was last heard of and a player that no longer waits after 24, which track, position and queue move, plain Play and Pause sent to another device, the stream lease's own refusals, which the player asks about before a request, a member with more than eight open pages, where the API can drop one that still plays, account changes, and how long a step takes.
 

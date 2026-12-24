@@ -85,8 +85,10 @@ PlaysAlone(d) == row[d].solo /\ ~row[d].paused
 \* that waits asking again before its request ends. `back` has the devices that played or were about to.
 \* A request holds for the devices that played alone when they were last heard of, unless the member chose to start beside
 \* them, or moves what plays now: that adds no second device. One that plays or starts already waits for nothing.
-Request(dst, src, after, anyway) ==
+Request(dst, src, after, anyway, picks) ==
     /\ h.seq < MaxSeq
+    \* A song picked on a device that plays asks like any other pick, and that device plays on until its turn.
+    /\ picks => src = dst /\ sounding[dst] /\ risked = {}
     /\ row[dst].live /\ (row[src].live \/ (after /\ row[src].kept /\ PlaysAlone(src)))
     /\ ResumeAnytime \/ unsaid \subseteq {src}
     \* A page can name another device only once a reply has listed it.
@@ -95,7 +97,7 @@ Request(dst, src, after, anyway) ==
     /\ LET lost == {d \in Device \ {dst} : row[d].named \/ (row[d].kept /\ PlaysAlone(d))}
            moves == src # dst /\ row[src].live /\ ~row[src].paused /\ lost # {}
            playsHere == sounding[dst] \/ starting[dst] # "no"
-           holds == AsksToWait /\ ~anyway /\ ~moves /\ ~playsHere
+           holds == AsksToWait /\ ~anyway /\ ~moves /\ (picks \/ ~playsHere)
            sound == {d \in Device \ {dst} : row[d].live /\ (~row[d].paused \/ (dst = src /\ ~after /\ d \in lease))}
                     \cup (IF WaitsForNames /\ holds THEN lost ELSE {})
            \* A device whose row is gone is waited for only when the request comes from the one that sent it the music.
@@ -328,7 +330,7 @@ SignOff ==
                             /\ UNCHANGED <<lease, player, sync, late, lates>>
 
 Next ==
-    \/ \E dst, src \in Device, after \in BOOLEAN, anyway \in {FALSE, Anyway} : Request(dst, src, after, anyway)
+    \/ \E dst, src \in Device, after, picks \in BOOLEAN, anyway \in {FALSE, Anyway} : Request(dst, src, after, anyway, picks)
     \/ Expire \/ Cancel \/ Lapse \/ SignOff
     \/ \E d \in Device : Send(d) \/ Upsert(d) \/ Step(d) \/ Receive(d) \/ Lose(d) \/ LateUpsert(d) \/ LateStep(d)
                          \/ Finish(d) \/ Pause(d) \/ Resume(d) \/ Evict(d) \/ Leave(d)
