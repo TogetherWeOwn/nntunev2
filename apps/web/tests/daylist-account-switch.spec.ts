@@ -95,6 +95,47 @@ for (const heard of [true, false]) {
 	}
 }
 
+/** Storage takes nothing and gives nothing up, so a sign-in in this tab leaves only its sign in the caches. */
+const refuseStorage = () => {
+	for (const name of ['setItem', 'removeItem'] as const) {
+		const real = Storage.prototype[name] as (...args: string[]) => void;
+		Storage.prototype[name] = function (this: Storage, ...args: string[]) {
+			if (this === window.localStorage) throw new DOMException('refused', 'QuotaExceededError');
+			real.apply(this, args);
+		};
+	}
+};
+const signs = (page: Page) => page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith('nntune.auth.pending.')).length);
+
+for (const before of ['nobody', 'A'] as const) {
+	test(`the Daylist comes back after a sign-in that storage refused, with ${before} signed in before`, async ({ context, page, origin }) => {
+		const { plays } = await serve(context, origin);
+		if (before === 'A') {
+			await signIn(page, origin, 'A');
+			await page.goto(`${origin}/daylist`);
+			await play(page);
+			await expect.poll(() => plays).toEqual([{ who: 'A', song: songs('A')[0]!.mbid }]);
+		}
+		const other = await context.newPage();
+		await other.addInitScript(refuseStorage);
+		await signIn(other, origin, 'B');
+		expect(await signs(other)).toBe(1);
+		await other.close();
+
+		const next = await context.newPage();
+		await next.goto(`${origin}/daylist`);
+		await expect(list(next).first()).toContainText('B Song 1');
+		expect(await signs(next)).toBe(0);
+		await play(next);
+		await expect(next.getByTestId('library-now-playing').first()).toContainText('B Song 1');
+		if (before === 'A') {
+			await expect(list(page).first()).toContainText('B Song 1');
+			await expect(page.locator('body')).not.toContainText('A Song');
+		}
+		expect(plays.slice(before === 'A' ? 1 : 0)).toEqual([{ who: 'B', song: songs('B')[0]!.mbid }]);
+	});
+}
+
 async function follow(page: Page, path: string) {
 	await page.evaluate((href) => {
 		const link = Object.assign(document.createElement('a'), { href });

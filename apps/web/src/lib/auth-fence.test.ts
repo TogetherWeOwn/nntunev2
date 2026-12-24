@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { API_REQUEST_TIMEOUT_MS, ApiClient, holdOwner } from './api/client.js';
-import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence } from './auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence, subscribeAuthFenceInvalidation } from './auth-fence.js';
 import { createBrowserPlaybackGrant } from './player/browserPlaybackGrant.js';
 import { createPlayerController } from './player/controller.svelte.js';
 import { createQueue } from './player/queue.js';
@@ -89,7 +89,7 @@ it('never starts a write again after it failed, and none for an account that lef
 it.each([['in time', 0], ['late', 700]])('lets go of an account once the caches tell, even %s, that another sign-in is under way', async (_, wait) => {
 	setup();
 	const owner = (await captureAuthFence())!, write = vi.fn(), list = caches.keys.bind(caches);
-	await caches.open('nntune.auth.pending.v1.other');
+	await caches.open('nntune.auth.pending.v1.unlocked.other');
 	vi.spyOn(caches, 'keys').mockImplementation(async () => {
 		if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
 		return list();
@@ -111,6 +111,89 @@ it('keeps the next account when the caches tell late about the sign-in that bega
 	await listed.promise;
 	expect(await next.run(() => true)).toBe(true);
 	expect(next.signal.aborted).toBe(false);
+});
+/** A sign-in in another tab whose storage took nothing, so only the caches know of it. */
+async function signInUnstored({ setItem, removeItem, write, remove }: ReturnType<typeof setup>) {
+	setItem.mockImplementation(fail(full));
+	removeItem.mockImplementation(fail(full));
+	await (await startWriter())();
+	expect(await caches.keys()).toEqual([expect.stringMatching(/^nntune\.auth\.pending\.v1\.[\w-]{36}$/)]);
+	return () => { setItem.mockImplementation(write); removeItem.mockImplementation(remove); };
+}
+async function otherTab() {
+	vi.resetModules();
+	return import('./auth-fence.js');
+}
+it.each(['this tab', 'another tab'])('knows the account again once storage works after a sign-in it refused, found by %s', async (finder) => {
+	const browser = setup(), before = (await captureAuthFence())!, heard = vi.fn();
+	const repaired = await signInUnstored(browser);
+	expect(await captureAuthFence()).toBeUndefined();
+	expect(await caches.keys()).toHaveLength(1);
+	repaired();
+	subscribeAuthFenceInvalidation(heard, signal());
+	const tab = finder === 'this tab' ? { captureAuthFence } : await otherTab();
+	const next = (await tab.captureAuthFence())!;
+	expect(await next.run(() => true)).toBe(true);
+	expect(next.generation).not.toBe(before.generation);
+	expect(await caches.keys()).toEqual([]);
+	expect(await before.run(() => true)).toBeUndefined();
+	expect(before.isCurrent()).toBe(false);
+	expect(heard).toHaveBeenCalledTimes(finder === 'this tab' ? 1 : 0);
+	expect((await captureAuthFence())?.generation).toBe(next.generation);
+});
+it('knows the account again when storage took only the sign of a sign-in, and nothing before or after', async () => {
+	const { setItem, removeItem, write, remove, read } = setup();
+	write(AUTH_GENERATION_KEY, 'before');
+	setItem.mockImplementation((key, value) => { if (key === AUTH_GENERATION_KEY) throw full(); write(key, value); });
+	removeItem.mockImplementation(fail(full));
+	await (await startWriter())();
+	expect(Object.keys(window.localStorage)).toContainEqual(expect.stringMatching(/^nntune\.auth\.pending\./));
+	expect(await captureAuthFence()).toBeUndefined();
+	setItem.mockImplementation(write);
+	removeItem.mockImplementation(remove);
+	expect((await captureAuthFence())?.generation).toBe(read());
+	expect(read()).not.toBe('before');
+	expect(Object.keys(window.localStorage)).not.toContainEqual(expect.stringMatching(/^nntune\.auth\.pending\./));
+});
+it('ends the session of a tab that never heard of the refused sign-in, also once its sign is gone', async () => {
+	const browser = setup(), stale = (await captureAuthFence())!, write = vi.fn();
+	(await signInUnstored(browser))();
+	expect(stale.isCurrent()).toBe(true);
+	expect(await (await otherTab()).captureAuthFence()).toBeDefined();
+	expect(await caches.keys()).toEqual([]);
+	expect(stale.isCurrent()).toBe(false);
+	expect(await holdOwner(stale, write)).toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+});
+it('leaves the sign of a refused sign-in alone while storage only seems to work, for a read-only look and during the next sign-in', async () => {
+	const browser = setup();
+	browser.write(AUTH_GENERATION_KEY, 'before');
+	const repaired = await signInUnstored(browser);
+	browser.setItem.mockImplementation(() => {});
+	expect(await captureAuthFence()).toBeUndefined();
+	repaired();
+	expect(await captureAuthFence({ readOnly: true })).toBeUndefined();
+	expect(browser.read()).toBe('before');
+	const finish = await startWriter(), during = browser.read(), waiting = captureAuthFence();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(browser.read()).toBe(during);
+	expect(await caches.keys()).toHaveLength(1);
+	await finish();
+	await waiting;
+	expect((await captureAuthFence())?.isCurrent()).toBe(true);
+	expect(await caches.keys()).toEqual([]);
+});
+it.each(['is refused', 'never ends'])('changes the generation once when removing the sign of a refused sign-in %s', async (what) => {
+	const browser = setup();
+	(await signInUnstored(browser))();
+	const remove = vi.spyOn(caches, 'delete').mockImplementation(() => what === 'is refused' ? Promise.reject(denied()) : new Promise(() => {}));
+	expect(await captureAuthFence()).toBeUndefined();
+	const replaced = browser.read();
+	expect(await captureAuthFence()).toBeUndefined();
+	expect(browser.read()).toBe(replaced);
+	expect((await navigator.locks.query()).held).toEqual([]);
+	remove.mockRestore();
+	expect((await captureAuthFence())?.generation).toBe(replaced);
 });
 it.each([null, '', 'established'])('captures read-only only with an established generation (%s)', async (id) => {
 	const { setItem, removeItem, write } = setup();

@@ -400,7 +400,7 @@ for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to son
 		page.on('request', (request) => { if (request.method() !== 'GET' || request.url().includes('/v1/radio')) asked.push(new URL(request.url()).pathname); });
 		const item = await press(page, label);
 		await expect(item).toBeVisible();
-		await page.evaluate(() => caches.open('nntune.auth.pending.v1.other'));
+		await page.evaluate(() => caches.open('nntune.auth.pending.v1.unlocked.other'));
 		if (late) await slowCaches(page, Infinity);
 		await item.click();
 		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
