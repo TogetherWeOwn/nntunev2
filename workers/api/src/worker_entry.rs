@@ -9376,10 +9376,16 @@ impl Store for PgStore {
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
-                    .await
-                    .map_err(|_| StoreError)
+                let mut client = self.connect().await?;
+                crate::request_fulfilment::retry_owner_request(
+                    &mut client,
+                    owner,
+                    id,
+                    version,
+                    now,
+                )
+                .await
+                .map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )

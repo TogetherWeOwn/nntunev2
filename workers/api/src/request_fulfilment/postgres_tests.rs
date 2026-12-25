@@ -160,6 +160,73 @@ async fn store_admits_joins_and_fulfils_open_requests() {
 }
 
 #[tokio::test]
+async fn an_owner_retry_leaves_one_live_job_for_its_target() {
+    const MBID: &str = "c0c00000-0000-4000-8000-000000000003";
+    const WEEK: i64 = 7 * 86_400;
+    let (pg, store) = (connect().await, PgFulfilmentStore::new(connect().await));
+    let seed = format!(
+        "INSERT INTO users (id, email, created_at, role) \
+           VALUES ('rt-owner', 'rt-owner@example.test', 1, 'admin'); \
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+           VALUES ('rt-request', 'recording', '{MBID}', 'Song', 1); \
+         INSERT INTO track_request_supporters VALUES ('rt-request', 'rt-owner', 1);"
+    );
+    pg.batch_execute(&seed).await.unwrap();
+    let live = "SELECT string_agg(request_id || ':' || state, ',' ORDER BY request_id) \
+                FROM fulfilment_jobs WHERE target_mbid LIKE 'c0c%3' AND state <> 'failed'";
+    let stop = async |id: &str, reason: &str, now| {
+        let mut job = store.get(id).await.unwrap().unwrap();
+        job.state = State::Failed {
+            reason: reason.into(),
+        };
+        (job.due_at, job.updated_at) = (now, now);
+        assert!(store.save(&job, job.version).await.unwrap());
+    };
+    let client = futures_util::lock::Mutex::new(connect().await);
+    let retry = async |now: i64| {
+        let version = store.get("rt-request").await.unwrap().unwrap().version;
+        let client = &mut *client.lock().await;
+        super::retry_owner_request(client, "rt-owner", "rt-request", version, now as u64)
+            .await
+            .unwrap()
+    };
+
+    // A follow-up for the song stopped first, then the owner's own request did.
+    let follow_up = super::follow_up(MBID, NOW).request_id;
+    assert!(store.queue_follow_up(MBID, NOW).await.unwrap());
+    stop(&follow_up, "not_on_source", NOW + WEEK).await;
+    assert!(admit(&store, "rt-request", MBID, Origin::Human).await);
+    stop("rt-request", "source_job_failed", NOW).await;
+
+    assert!(store.queue_follow_up(MBID, NOW + WEEK).await.unwrap());
+    let running = format!("{follow_up}:queued");
+    assert!(!retry(NOW + WEEK).await, "the follow-up is on it already");
+    assert_eq!(text(&pg, live).await, running);
+
+    stop(&follow_up, "not_on_source", NOW + 2 * WEEK).await;
+    assert!(retry(NOW + WEEK).await, "nothing else works on the song");
+    assert_eq!(text(&pg, live).await, "rt-request:queued");
+    assert!(!store.queue_follow_up(MBID, NOW + 2 * WEEK).await.unwrap());
+
+    // A retry waits for an admission that holds the target, then sees its job.
+    stop("rt-request", "source_job_failed", NOW).await;
+    let rival = connect().await;
+    let admit_first = format!(
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:recording:{MBID}')); \
+         UPDATE fulfilment_jobs SET job = jsonb_set(job, '{{state}}', '{{\"state\": \"queued\"}}') \
+         WHERE request_id = '{follow_up}'"
+    );
+    rival.batch_execute(&admit_first).await.unwrap();
+    let commit = async {
+        await_blocked(&rival).await;
+        rival.batch_execute("COMMIT").await.unwrap();
+    };
+    assert!(!tokio::join!(retry(NOW + 2 * WEEK), commit).0);
+    assert_eq!(text(&pg, live).await, running);
+    stop(&follow_up, "source_rejected", NOW).await;
+}
+
+#[tokio::test]
 async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     let (observer, store) = (connect().await, PgFulfilmentStore::new(connect().await));
     let other = "0e0e0e0e-0000-4000-8000-00000000000e";
@@ -326,8 +393,9 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         all.jobs_waiting_above(follow_up.priority).await.unwrap(),
     );
     assert_eq!(ahead, (1, 2));
-    let retry = |actor, version| {
-        super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
+    let retry = async |actor, version| {
+        let mut client = connect_to(database).await;
+        super::retry_owner_request(&mut client, actor, &only.request_id, version, NOW as u64).await
     };
     let mut stopped = only.clone();
     for (version, reason, can_retry) in
