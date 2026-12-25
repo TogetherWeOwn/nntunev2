@@ -7,7 +7,7 @@
 	import './dialog.css';
 	import { MAX_PLAYLIST_DESCRIPTION, MAX_PLAYLIST_NAME, playlistsFor } from './member-playlists.svelte.js';
 
-	let { id, owner, onclose }: { id: string; owner: ListenerOwner; onclose: () => void } = $props();
+	let { id, owner, onclose }: { id: string; owner: ListenerOwner; onclose: (event?: Event) => void } = $props();
 
 	const MAX_PHOTO_BYTES = 20_000_000;
 	// svelte-ignore state_referenced_locally

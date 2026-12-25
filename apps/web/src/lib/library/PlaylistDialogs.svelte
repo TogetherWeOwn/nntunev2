@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import EditPlaylistDialog from './EditPlaylistDialog.svelte';
 	import './dialog.css';
 	import { listener } from '../listener/index.svelte.js';
@@ -11,6 +12,14 @@
 		return () => { if (node.open) node.close(); };
 	};
 
+	// The close event is queued, so a new request can replace this dialog before it arrives.
+	const closed = (event?: Event) => {
+		if (event && !(event.currentTarget as HTMLDialogElement).isConnected) return;
+		playlistDialogs.close();
+	};
+	// Leaving Library removes an open dialog, so `closed` ignores its event.
+	onDestroy(playlistDialogs.close);
+
 	$effect(() => {
 		void listener.revision;
 		if (request && !request.owner.isCurrent()) playlistDialogs.close();
@@ -18,7 +27,7 @@
 </script>
 
 {#if request?.kind === 'edit'}
-	{#key request}<EditPlaylistDialog id={request.id} owner={request.owner} onclose={playlistDialogs.close} />{/key}
+	{#key request}<EditPlaylistDialog id={request.id} owner={request.owner} onclose={closed} />{/key}
 {:else if request?.kind === 'folder'}
 	{@const { owner, submit } = request}
 	{#key request}
@@ -49,7 +58,7 @@
 {/if}
 
 {#snippet folderName(title: string, label: string, initial: string, submit: (name: string) => void)}
-	<dialog class="nt-playlist-dialog" aria-labelledby="folder-title" {@attach ask} onclose={playlistDialogs.close}>
+	<dialog class="nt-playlist-dialog" aria-labelledby="folder-title" {@attach ask} onclose={closed}>
 		<form method="dialog" onsubmit={(event) => {
 			const name = new FormData(event.currentTarget).get('name');
 			if (typeof name === 'string' && name.trim()) submit(name);
@@ -67,7 +76,7 @@
 {/snippet}
 
 {#snippet confirm(title: string, message: string, run: () => void)}
-	<dialog class="nt-playlist-dialog" aria-labelledby="confirm-title" {@attach ask} onclose={playlistDialogs.close}>
+	<dialog class="nt-playlist-dialog" aria-labelledby="confirm-title" {@attach ask} onclose={closed}>
 		<form method="dialog">
 			<h1 id="confirm-title">{title}</h1>
 			<p>{message}</p>
