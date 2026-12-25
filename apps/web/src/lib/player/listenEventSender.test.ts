@@ -61,6 +61,7 @@ it('sends only for the matching grant and orders the terminal after its accepted
 	for (const [, init] of fetchFn.mock.calls) {
 		expect(init).toMatchObject({ method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
 		expect(new Headers(init?.headers).has('authorization')).toBe(false);
+		expect(new Headers(init?.headers).get('x-nntune-page')).toBe('1');
 	}
 });
 

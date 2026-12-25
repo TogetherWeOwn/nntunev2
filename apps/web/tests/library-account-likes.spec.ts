@@ -15,7 +15,11 @@ async function seedLibrary(page: Page, ids: string[] = [], verified = true): Pro
 	await page.addInitScript(({ context, key, ids, verified, binding }) => {
 		if (location.pathname !== '/library/liked') return;
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
-		if (verified) sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
+		if (verified) {
+			sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
+			localStorage.setItem('nntune.auth.generation.v1', 'seeded');
+			localStorage.setItem('nntune.library.owner.v1', `seeded ${binding}`);
+		}
 		localStorage.setItem(key, JSON.stringify(ids));
 	}, { context: CONTEXT, key: KEY, ids, verified, binding: BINDING });
 	await page.route('**/api/library', (route) => route.fulfill({

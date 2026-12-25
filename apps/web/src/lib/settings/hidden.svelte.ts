@@ -1,13 +1,12 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, type HiddenArtist, type HiddenTrack } from '../api/client.js';
-import { observeAccountSession, signInSettled } from '../auth-fence.js';
+import { accountClient, ApiError, bindPress, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
+import { pushToast } from '../shell/toasts.js';
 
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
-const SIGN_IN_TURNS = 3;
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function createHidden() {
@@ -21,46 +20,38 @@ function createHidden() {
 	const account = observeAccountSession(() => {
 		const wanted = pending !== undefined;
 		epoch++;
+		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		tracks = new Map();
 		artists = new Map();
-		if (wanted) queueMicrotask(() => void load());
+		if (wanted) reload.start();
 	});
-
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
-
-	/** Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
-	async function settledClient() {
-		for (let turn = 1; ; turn++) {
-			await signInSettled();
-			try { return await client(); } catch (cause) { if (turn === SIGN_IN_TURNS) throw cause; }
-		}
-	}
+	const reload = reloadAfterSwitch(() => load());
 
 	function load() {
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await (await settledClient()).getHidden();
+				const list = await (await accountClient(account)).getHidden();
 				if (run !== epoch) return;
 				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
 				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);
 				loaded = true;
+				reload.done();
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (run !== epoch) return;
+				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				reload.failed(cause);
 			}
 		})());
 	}
 
-	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null): Promise<boolean> {
+	/** False if it failed, and undefined if the listener who pressed has gone while it waited. */
+	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
 		const key = id.toLowerCase();
+		const presser = bindPress(account, asker);
 		const run = epoch;
 		const map = () => (kind === 'track' ? tracks : artists) as ReadonlyMap<string, HiddenTrack | HiddenArtist>;
 		const write = (value: HiddenTrack | HiddenArtist | undefined) => {
@@ -74,10 +65,11 @@ function createHidden() {
 		write(next ?? undefined);
 		const save = saves.then(async () => {
 			if (run !== epoch) throw new Error('Account changed');
-			const api = await client();
-			if (next && kind === 'track') await api.hide({ kind, id: key, title: (next as HiddenTrack).title, artist: (next as HiddenTrack).artist });
-			else if (next) await api.hide({ kind: 'artist', id: key, name: (next as HiddenArtist).name });
-			else await api.unhide(kind, key);
+			await presser.send<unknown>((api) => {
+				if (!next) return api.unhide(kind, key);
+				return api.hide(kind === 'track' ? { kind, id: key, title: (next as HiddenTrack).title, artist: (next as HiddenTrack).artist }
+					: { kind, id: key, name: (next as HiddenArtist).name });
+			});
 		});
 		saves = save.catch(() => {});
 		try {
@@ -85,7 +77,7 @@ function createHidden() {
 			return true;
 		} catch {
 			if (run === epoch && map().get(key) === (next ?? undefined)) write(before);
-			return false;
+			return await presser.tells(run === epoch) ? false : undefined;
 		}
 	}
 
@@ -105,10 +97,10 @@ function createHidden() {
 		isTrackHidden: (target: HideTarget) => has(tracks, target.recordingMbid),
 		isArtistHidden: (target: HideTarget) => has(artists, target.artistMbid),
 		isBlocked: (target: HideTarget) => has(tracks, target.recordingMbid) || has(artists, target.artistMbid),
-		hideTrack: (id: RecordingId, title: string, artist: string) => change('track', id, { id: id.toLowerCase(), title, artist }),
-		unhideTrack: (id: RecordingId) => change('track', id, null),
-		hideArtist: (id: string, name: string) => change('artist', id, { id: id.toLowerCase(), name }),
-		unhideArtist: (id: string) => change('artist', id, null)
+		hideTrack: (id: RecordingId, title: string, artist: string, asker?: AccountSession) => change('track', id, { id: id.toLowerCase(), title, artist }, asker),
+		unhideTrack: (id: RecordingId, asker?: AccountSession) => change('track', id, null, asker),
+		hideArtist: (id: string, name: string, asker?: AccountSession) => change('artist', id, { id: id.toLowerCase(), name }, asker),
+		unhideArtist: (id: string, asker?: AccountSession) => change('artist', id, null, asker)
 	};
 	return api;
 }
@@ -121,20 +113,26 @@ export const isQueueTrackBlocked = (track: Track) =>
 export const queueTrackMenuActions = (track: Track) =>
 	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
 
-export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
+const say = (saved: Promise<boolean | undefined>) => void saved.then((done) => { if (done === false) pushToast('We couldn’t do that. Try again.'); });
+
+/** For a button that shows a hidden song again, or a song of a hidden artist. */
+export const showAgain = (target: HideTarget) =>
+	say(hidden.isTrackHidden(target) ? hidden.unhideTrack(target.recordingMbid!) : hidden.unhideArtist(target.artistMbid!));
+
+export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }, asker?: AccountSession): { label: string; run: () => void }[] {
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
 	const artistMbid = MBID.test(song.artistMbid ?? '') ? song.artistMbid : null;
 	const artist = song.artist?.trim() ?? '';
 	return [
 		...(recordingMbid
 			? [hidden.isTrackHidden({ recordingMbid })
-				? { label: 'Show this song', run: () => void hidden.unhideTrack(recordingMbid) }
-				: { label: 'Hide this song', run: () => void hidden.hideTrack(recordingMbid, song.title, artist) }]
+				? { label: 'Show this song', run: () => say(hidden.unhideTrack(recordingMbid, asker)) }
+				: { label: 'Hide this song', run: () => say(hidden.hideTrack(recordingMbid, song.title, artist, asker)) }]
 			: []),
 		...(artistMbid && artist
 			? [hidden.isArtistHidden({ artistMbid })
-				? { label: 'Play this artist again', run: () => void hidden.unhideArtist(artistMbid) }
-				: { label: 'Don’t play this artist', run: () => void hidden.hideArtist(artistMbid, artist) }]
+				? { label: 'Play this artist again', run: () => say(hidden.unhideArtist(artistMbid, asker)) }
+				: { label: 'Don’t play this artist', run: () => say(hidden.hideArtist(artistMbid, artist, asker)) }]
 			: [])
 	];
 }
