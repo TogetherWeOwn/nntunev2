@@ -104,7 +104,10 @@ fn par2_set(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, String) 
 fn par2_set_split(name: &str, data: &[u8], recovery_blocks: u32) -> (Vec<u8>, Vec<u8>, String) {
     let (full, set_hex) = par2_set(name, data, recovery_blocks);
     let (index, _) = par2_set(name, data, 0);
-    let set_id: [u8; 16] = hex::decode(&set_hex).expect("set hex").try_into().unwrap();
+    let set_id: [u8; 16] = hex::decode(&set_hex)
+        .expect("set hex")
+        .try_into()
+        .expect("test fixture");
     let mut vol = Vec::new();
     for exp in 0..recovery_blocks {
         let mut body = Vec::new();

@@ -518,7 +518,7 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     .await;
     let packed = mirror().await;
     requests_keep_their_edition().await;
-    // The one accepted difference: see the comment on compact::RECORDING_HINTS.
+    // The one accepted difference, #3285: see the comment on compact::RECORDING_HINTS.
     evidence(&packed, &[]).await;
     editions(&packed).await;
     run("REVOKE SELECT ON mb_release_barcode FROM fulfilment_reader").await;

@@ -1,9 +1,9 @@
 //! The packed mirror's twins of the statements in `mirror.rs`.
 //!
-//! Barcodes have no packed copy: `mb_release_barcode` stays a table of its own, and its
-//! rows count only for releases the packed mirror still holds.
+//! Barcodes have no packed copy yet (#3288): `mb_release_barcode` stays a table of its own,
+//! and its rows count only for releases the packed mirror still holds.
 
-use super::{TITLE_KEY, VARIOUS_ARTISTS, WHITESPACE};
+use super::{title_key_sql, various_artists, whitespace};
 
 macro_rules! release_group {
     ($release:literal) => {
@@ -20,9 +20,9 @@ macro_rules! release_group {
     };
 }
 
-// The packed mirror has no recording-to-releases index, so a recording's barcodes come
-// from its own release and that release's group. The row layout also finds the recording
-// on releases of other groups, such as a compilation.
+// #3285: the packed mirror has no recording-to-releases index, so a recording's barcodes
+// come from its own release and that release's group. The row layout also finds the
+// recording on releases of other groups, such as a compilation.
 pub(super) const RECORDING_HINTS: &str = "
     SELECT rec.title, a.name AS artist_name,
            ARRAY(SELECT i.isrc FROM mb_pruned.mb_recording_isrcs(rec.mbid) AS i(isrc)
@@ -73,13 +73,14 @@ pub(super) const ISRC: &str = "
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
     ORDER BY rec.mbid";
 
-pub(super) fn artist_title() -> String {
-    let key = |col: &str| TITLE_KEY.replace("{}", col);
-    let (rec_key, src_key) = (key("rec.title"), key("$2"));
-    format!(
-        "WITH artists AS MATERIALIZED (
+pub(super) const ARTIST_TITLE: &str = concat!(
+    "WITH artists AS MATERIALIZED (
             SELECT mbid, name FROM mb_pruned.mb_artist_like('%' || $1 || '%')
-            WHERE btrim(name, '{WHITESPACE}') ILIKE $1 AND mbid <> '{VARIOUS_ARTISTS}'::uuid
+            WHERE btrim(name, '",
+    whitespace!(),
+    "') ILIKE $1 AND mbid <> '",
+    various_artists!(),
+    "'::uuid
             ORDER BY mbid LIMIT 21
         ), releases AS MATERIALIZED (
             SELECT r.mbid, a.mbid AS artist_mbid, a.name AS artist_name
@@ -96,7 +97,11 @@ pub(super) fn artist_title() -> String {
             JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM appearances)) rec
               ON rec.mbid = t.recording_mbid
             LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) home ON true
-            WHERE {rec_key} = {src_key}
+            WHERE ",
+    title_key_sql!("rec.title"),
+    " = ",
+    title_key_sql!("$2"),
+    "
             ORDER BY rec.mbid, t.artist_name LIMIT $3 + 1
         )
         SELECT (SELECT count(*) FROM artists) > 20 OR (SELECT count(*) FROM releases) > 1000
@@ -106,16 +111,13 @@ pub(super) fn artist_title() -> String {
                ARRAY(SELECT i.isrc FROM mb_pruned.mb_recording_isrcs(h.mbid) AS i(isrc)
                      ORDER BY coalesce(i.isrc = $4, false) DESC, i.isrc LIMIT 20) AS isrcs
         FROM (SELECT 1) one LEFT JOIN hits h ON true"
-    )
-}
+);
 
-pub(super) fn album_at() -> String {
-    let key = |col: &str| TITLE_KEY.replace("{}", col);
-    let (release_key, source_key, bare_key) = (key("r.title"), key("$6"), key("$9"));
-    let group = release_group!("$2");
-    format!(
-        "WITH wanted AS (
-            SELECT g.mbid FROM ({group}) g WHERE $1
+pub(super) const ALBUM_AT: &str = concat!(
+    "WITH wanted AS (
+            SELECT g.mbid FROM (",
+    release_group!("$2"),
+    ") g WHERE $1
             UNION ALL
             SELECT own.release_mbid
             FROM mb_pruned.mb_recording_lookup(ARRAY[$2::text::uuid]) own WHERE NOT $1
@@ -129,12 +131,19 @@ pub(super) fn album_at() -> String {
         WHERE ($1 OR rec.mbid = $2::text::uuid)
           AND t.medium_no = $3 AND t.track_no = $4
           AND $5 IN (SELECT mb_pruned.mb_recording_isrcs(rec.mbid))
-          AND {release_key} <> '' AND {release_key} IN ({source_key}, {bare_key})
+          AND ",
+    title_key_sql!("r.title"),
+    " <> '' AND ",
+    title_key_sql!("r.title"),
+    " IN (",
+    title_key_sql!("$6"),
+    ", ",
+    title_key_sql!("$9"),
+    ")
           AND ($7::int8 IS NULL OR rec.duration_ms IS NULL OR
                abs(rec.duration_ms::bigint - $7) <= $8)
         ORDER BY 1, rec.mbid LIMIT 2"
-    )
-}
+);
 
 pub(super) const BARCODE_AT: &str = concat!(
     "
@@ -250,7 +259,7 @@ pub(super) const OCCURRENCE: &str = "
     CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(rel.mbid) t
     CROSS JOIN LATERAL mb_pruned.mb_recording_lookup(ARRAY[t.recording_mbid]) rec
     WHERE t.medium_no > 0 AND t.track_no > 0
-      AND (rec.mbid = $1::text::uuid OR ($1 IS NULL AND $2 IS NOT NULL AND ($5 IS NOT NULL
+      AND (rec.mbid = $1::text::uuid OR ($1 IS NULL AND $2 IS NOT NULL AND ($5::text IS NOT NULL
            OR NOT EXISTS (SELECT FROM mb_pruned.mb_recording_isrcs(rec.mbid)))))
       AND ($2 IS NULL OR (t.medium_no = $3 AND t.track_no = $4))
       AND ($5::text IS NULL OR $5 IN (SELECT mb_pruned.mb_recording_isrcs(rec.mbid))

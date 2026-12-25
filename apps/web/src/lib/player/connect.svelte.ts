@@ -2,6 +2,7 @@ import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError } from '../api/client.js';
 import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
+import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
@@ -11,10 +12,10 @@ import { selectTrack, type QueueState } from './queue.js';
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
 
-const wireId = ({ id, recordingMbid }: { id: string; recordingMbid?: string }) => recordingMbid && recordingMbid !== id ? `${recordingMbid}_${id}` : id;
-const parseWire = (wire: string) => {
+const wireId = ({ id, recordingMbid }: { id: PlayId; recordingMbid?: RecordingId }): DeviceTrackId => recordingMbid && recordingMbid !== (id as string) ? `${recordingMbid}_${id}` : (id as string);
+const parseWire = (wire: DeviceTrackId): { recording: RecordingId; edition?: PlayId } => {
 	const at = wire.indexOf('_');
-	return at < 0 ? { recording: wire } : { recording: wire.slice(0, at), edition: wire.slice(at + 1) };
+	return at < 0 ? { recording: wire as string } : { recording: wire.slice(0, at), edition: wire.slice(at + 1) };
 };
 
 const QUICK_MS = 400;
@@ -103,7 +104,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (pin && pin.paused === undefined && pin.volume === undefined) pinned = undefined;
 		receivedAt = performance.now();
 		watch?.check(devices);
-		for (const command of reply.commands) commands = commands.then(() => apply(command)).catch(() => undefined);
+		const session = mine;
+		for (const command of reply.commands) commands = commands.then(() => (session === mine ? apply(command) : undefined)).catch(() => undefined);
 	}
 
 	async function sync(): Promise<void> {
@@ -183,7 +185,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		kick();
 	}
 
-	async function playHere(trackId: string, positionMs: number, ids?: readonly string[]): Promise<void> {
+	async function playHere(trackId: DeviceTrackId, positionMs: number, ids?: readonly DeviceTrackId[]): Promise<void> {
 		const session = mine, client = api;
 		if (!session || !client) return;
 		const here = () => mine === session && !queue.purging;
@@ -211,8 +213,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (!current || !source) return;
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
+		if (!here()) return;
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
-		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
+		waiting = !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
 	}
 
@@ -223,7 +226,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		devices = devices.map((row) => row.device_id === device.device_id && row.state ? { ...row, state: { ...row.state, ...patch } } : row);
 	}
 
-	function confirm(target: MemberDevice, trackId: string): Promise<boolean | undefined> {
+	function confirm(target: MemberDevice, trackId: DeviceTrackId): Promise<boolean | undefined> {
 		const sentAt = Date.now();
 		fastUntil = sentAt + CONFIRM_MS;
 		kick(0);
@@ -260,7 +263,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		get moving() { return moving; },
 		position: (device: MemberDevice, now: number, durationMs?: number) => positionAfter(device, now - receivedAt, durationMs),
 		refresh: () => kick(0),
-		track: async (id: string): Promise<CatalogueTrack | null> => {
+		track: async (id: DeviceTrackId): Promise<CatalogueTrack | null> => {
 			const client = api;
 			if (!client) return null;
 			const { recording } = parseWire(id);
@@ -269,7 +272,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 		async transferTo(device: MemberDevice): Promise<void> {
 			if (moving || !mine || device.device_id === mine.id) return;
-			const from = remote;
+			const from = remote, session = mine;
 			if (device.device_id === from?.device_id) return;
 			const { tracks, currentIndex } = queue.snapshot;
 			const current = tracks[currentIndex];
@@ -288,6 +291,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
 				moved = await confirm(device, trackId);
 			} catch {}
+			if (session !== mine) return;
 			moving = false;
 			if (moved === undefined) return;
 			if (moved) {
@@ -315,13 +319,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		},
 
 		async control(kind: 'play' | 'pause' | 'next' | 'previous'): Promise<void> {
-			const device = remote;
+			const device = remote, session = mine;
 			if (moving || !device?.state) return;
 			try {
 				await send(device, { kind });
 			} catch {
 				return player.announceQueue(`Could not reach ${device.label}.`, true);
 			}
+			if (session !== mine) return;
 			if (kind === 'play' || kind === 'pause') pin(device, { paused: kind === 'pause' });
 			if (kind === 'pause') resumableId = device.device_id;
 			kick(0);

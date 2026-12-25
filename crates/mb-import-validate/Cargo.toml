@@ -13,3 +13,6 @@ path = "src/main.rs"
 [lib]
 name = "mb_import_validate"
 path = "src/lib.rs"
+
+[lints]
+workspace = true
