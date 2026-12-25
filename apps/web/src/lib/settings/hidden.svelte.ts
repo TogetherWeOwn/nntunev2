@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { accountClient, ApiError, bindPress, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
@@ -25,8 +25,9 @@ function createHidden() {
 		loaded = false;
 		tracks = new Map();
 		artists = new Map();
-		if (wanted) queueMicrotask(() => void load());
+		if (wanted) reload.start();
 	});
+	const reload = reloadAfterSwitch(() => load());
 
 	function load() {
 		account.prepare();
@@ -38,8 +39,11 @@ function createHidden() {
 				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
 				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);
 				loaded = true;
+				reload.done();
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (run !== epoch) return;
+				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				reload.failed(cause);
 			}
 		})());
 	}

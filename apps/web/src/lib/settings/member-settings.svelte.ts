@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, type MemberSettings } from '../api/client.js';
+import { accountClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 
 function createMemberSettings() {
@@ -15,13 +15,17 @@ function createMemberSettings() {
 		value = next;
 	};
 	const account = observeAccountSession(() => {
+		const wanted = pending !== undefined;
 		epoch++;
 		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		confirmed = DEFAULT_MEMBER_SETTINGS;
 		publish(DEFAULT_MEMBER_SETTINGS);
+		// A page that shows them stays open.
+		if (wanted) reload.start();
 	});
+	const reload = reloadAfterSwitch(() => load());
 
 	function load() {
 		account.prepare();
@@ -33,9 +37,12 @@ function createMemberSettings() {
 					loaded = true;
 					confirmed = settings;
 					publish(settings);
+					reload.done();
 				}
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (run !== epoch) return;
+				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				reload.failed(cause);
 			}
 		})());
 	}

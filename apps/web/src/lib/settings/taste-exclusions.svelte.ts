@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, type TasteKind } from '../api/client.js';
+import { accountClient, ApiError, bindPress, reloadAfterSwitch, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
@@ -12,12 +12,15 @@ function createTasteExclusions() {
 	let saves: Promise<unknown> = Promise.resolve();
 
 	const account = observeAccountSession(() => {
+		const wanted = pending !== undefined;
 		epoch++;
 		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		excluded = new Set();
+		if (wanted) reload.start();
 	});
+	const reload = reloadAfterSwitch(() => load());
 
 	const write = (key: string, on: boolean) => {
 		const next = new Set(excluded);
@@ -35,9 +38,12 @@ function createTasteExclusions() {
 				if (run === epoch) {
 					excluded = new Set(items.map(({ kind, target_id }) => keyOf(kind, target_id)));
 					loaded = true;
+					reload.done();
 				}
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (run !== epoch) return;
+				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				reload.failed(cause);
 			}
 		})());
 	}

@@ -1437,7 +1437,8 @@ export function bindPress(account: ObservedAccount, asker?: AccountSession) {
 	};
 }
 
-const SIGN_IN_TURNS = 3;
+class NoAccountSession extends Error {}
+const SIGN_IN_TURNS = 3, FIRST_RETRY_MS = 1_000, LAST_RETRY_MS = 30_000;
 
 /** For a store that keeps something of the listener. Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
 export async function accountClient(account: ObservedAccount): Promise<ApiClient> {
@@ -1447,5 +1448,27 @@ export async function accountClient(account: ObservedAccount): Promise<ApiClient
 		const owner = await account.capture();
 		if (owner) return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
-	throw new Error('No account session');
+	throw new NoAccountSession('No account session');
+}
+
+/** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
+export function reloadAfterSwitch(load: () => unknown) {
+	let wait = 0, timer: ReturnType<typeof setTimeout> | undefined;
+	return {
+		start() {
+			clearTimeout(timer);
+			wait = FIRST_RETRY_MS;
+			queueMicrotask(load);
+		},
+		failed(cause: unknown) {
+			clearTimeout(timer);
+			if (!wait || !(cause instanceof NoAccountSession)) return void (wait = 0);
+			timer = setTimeout(load, wait);
+			wait = Math.min(2 * wait, LAST_RETRY_MS);
+		},
+		done() {
+			clearTimeout(timer);
+			wait = 0;
+		}
+	};
 }
