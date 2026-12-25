@@ -3,14 +3,12 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import { onMount, tick, untrack } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
-		ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
-		type RequestFulfilment, type TrackRequest, type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
+		ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
+		type ApiClient, type RequestFulfilment, type TrackRequest, type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
 		type TrackRequestState, type TrackRequestSummary
 	} from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
@@ -18,7 +16,6 @@
 		requestArt, requestChip, requestLibraryHref
 	} from '#lib/trackRequests.js';
 
-	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests aren’t available right now.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	const [queryMin, queryMax] = TRACK_REQUEST_QUERY_BOUNDS;
@@ -51,7 +48,7 @@
 		if (summary && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		owner = binding = undefined;
+		owner = activeOwner = binding = undefined;
 		restart = false;
 		summary = results = release = null;
 		notice = actionError = queryError = query = opener = '';
@@ -93,10 +90,14 @@
 		return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', check); };
 	});
 
+	let activeOwner: Fence | undefined;
+
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		void load(undefined);
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		return () => { offSwitch(); clear(); };
 	});
 
 	async function load(fence: Fence | undefined, kept?: () => void) {
@@ -132,18 +133,18 @@
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
-		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const guard = fence ?? await account.capture();
-			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
+			const guard = fence ?? await listener.acquire(attempt.signal);
+			if (guard && !attempt.signal.aborted) activeOwner = guard;
+			const sent = guard && await guard.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(guard.boundApi(binding), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await guard?.run(() => {
+			const applied = publish && await guard?.session.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});

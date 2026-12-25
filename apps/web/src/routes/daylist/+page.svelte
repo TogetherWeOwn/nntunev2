@@ -1,95 +1,62 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { AUTH_LOCK, captureAuthFence, type AccountSession } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
-	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { readDaylist, type OwnedDaylist } from '#lib/catalogue/daylist.js';
+	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playCollection, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import { latest } from '#lib/latest.js';
-	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
+	import { playlistsFor } from '#lib/library/member-playlists.svelte.js';
+	import { listener, ownerOf, useListenerLoad } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
-	import { hidden } from '#lib/settings/hidden.svelte.js';
+	import { hiddenFor } from '#lib/settings/hidden.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
-	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 
-	type View =
-		| { kind: 'loading' }
-		| { kind: 'signed-out' }
-		| { kind: 'ready'; daylist: Daylist; session?: AccountSession }
-		| { kind: 'error'; reference?: string };
 	const STALE_MS = 10 * 60_000;
 
 	const player = getAppPlayer();
-	let view = $state.raw<View>({ kind: 'loading' });
-	let attempt = $state(0);
 	let loadedAt = 0;
-	let abort: AbortController | undefined;
 	let savedAs = $state.raw<{ slot: string; id: string } | null>(null);
 
-	const daylist = $derived(view.kind === 'ready' ? view.daylist : undefined);
+	const pageData = useListenerLoad(
+		() => null,
+		async (owner, _key, signal) => {
+			void hiddenFor(owner).load();
+			const loaded = await readDaylist(owner, -new Date().getTimezoneOffset(), signal);
+			loadedAt = Date.now();
+			return loaded;
+		},
+		{ probeUnauthorizedOnNoOwner: true }
+	);
+
+	$effect(() => {
+		void listener.revision;
+		savedAs = null;
+	});
+
+	const view = $derived(pageData.view);
+	const daylist = $derived(view.kind === 'ready' ? view.data : undefined);
 	const playlistId = $derived(daylist && savedAs?.slot === daylist.slot ? savedAs.id : null);
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));
 	const playing = $derived(inList && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 
-	async function load(quiet: boolean) {
-		abort?.abort();
-		const { signal } = (abort = new AbortController());
-		if (!quiet) view = { kind: 'loading' };
-		let session: AccountSession | undefined;
-		try {
-			// A sign-in in any tab holds this lock, so this waits for the account it leaves.
-			await navigator.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
-			session = await captureAuthFence();
-			if (signal.aborted) return;
-			void hidden.load();
-			const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, ...(session && { session: { owner: session } }) });
-			const loaded = await readDaylist(api, -new Date().getTimezoneOffset(), signal);
-			if (signal.aborted) return;
-			loadedAt = Date.now();
-			view = { kind: 'ready', daylist: loaded, session };
-		} catch (cause) {
-			if (signal.aborted) return;
-			if (session?.isCurrent() === false) return void attempt++;
-			const status = cause instanceof ApiError ? cause.status : 0;
-			if (status === 401) view = { kind: 'signed-out' };
-			else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
-		}
-	}
-
-	$effect(() => {
-		void attempt;
-		void load(false);
-		return () => abort?.abort();
-	});
-
-	onMount(() => subscribeLocalAuthTransition(() => attempt++));
-
 	function refreshIfStale() {
-		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) void load(true);
-	}
-
-	/** Another tab can change the account while this list stays open. A press then loads the new listener's list instead. */
-	function act(run: (session?: AccountSession) => unknown) {
-		if (view.kind !== 'ready') return;
-		if (view.session?.isCurrent() === false) attempt++;
-		else void run(view.session);
+		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) pageData.refresh(true);
 	}
 
 	const claimSave = latest();
-	async function saveAsPlaylist(list: Daylist) {
+	async function saveAsPlaylist(list: OwnedDaylist) {
+		const owner = ownerOf(tracks);
+		if (!owner?.ensureCurrent()) return;
 		const isLatest = claimSave();
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-		const row = await memberPlaylists.create({ name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) });
-		if (row && isLatest()) savedAs = { slot: list.slot, id: row.id };
+		const row = await playlistsFor(owner).create({ name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) });
+		if (row && isLatest() && owner.isCurrent()) savedAs = { slot: list.slot, id: row.id };
 	}
 </script>
 
@@ -112,16 +79,16 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => act((session) => (inList ? player.media.playCurrent() : playAll(player, tracks, undefined, session)))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => act((session) => playAll(player, shuffled(tracks), undefined, session))}
+			onplay={() => void playCollection(player, tracks, inList)} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => void playAll(player, shuffled(tracks))}
 			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => !playlistId && saveAsPlaylist(daylist)}
-			menu={[{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, tracks, undefined, session)) }]}
+			menu={[{ label: 'Add to queue', run: () => void enqueueTracks(player, tracks) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
-		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))}
-			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
-			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
+		<TrackTable onradio={songRadio(player)} {rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
+			onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])}
+			onplaynext={(row) => void enqueueNext(player, [tracks[rows.indexOf(row)]!])}
+			onqueue={(row) => void enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />
 	{:else if daylist}
 		<h1 class="nt-visually-hidden">Daylist</h1>
@@ -139,7 +106,7 @@
 			{#if view.kind === 'error'}
 				<h1>Couldn’t load your Daylist</h1>
 				<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
-				<button type="button" class="pill" onclick={() => attempt++}>Try again</button>
+				<button type="button" class="pill" onclick={pageData.retry}>Try again</button>
 			{:else}
 				<h1>Sign in to see your Daylist</h1>
 				<p class="note"><a href="/login">Sign in</a></p>

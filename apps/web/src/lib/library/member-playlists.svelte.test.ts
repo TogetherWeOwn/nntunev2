@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-vi.mock('../auth-fence.js', () => ({
-	observeAccountSession: () => {
-		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-		return { prepare() {}, capture: async () => owner, dispose() {} };
-	}
-}));
+const gotoMock = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('$app/navigation', () => ({ goto: gotoMock }));
+vi.mock('../auth-fence.js', () => {
+	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
+	return {
+		signInSettled: async () => {},
+		captureAuthFence: async () => owner,
+		subscribeAuthFenceInvalidation: () => {}
+	};
+});
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][] }));
 vi.mock('./saved.svelte.js', () => ({
 	saved: { sync() {}, settled: async () => {}, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
@@ -23,6 +27,7 @@ const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].bod
 beforeEach(() => {
 	vi.resetModules();
 	fetchMock.mockReset();
+	gotoMock.mockReset();
 	legacy.list = [];
 	legacy.dropped = [];
 	vi.stubGlobal('fetch', fetchMock);
@@ -117,4 +122,66 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+});
+
+it('closes open playlist dialogs and refuses update/remove when no current listener owns the playlist', async () => {
+	const store = await loaded([row('a', 'Private A')]);
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	const { listener } = await import('../listener/index.svelte.js');
+
+	playlistDialogs.edit('a');
+	expect(playlistDialogs.request?.kind).toBe('edit');
+	listener.reset();
+	expect(playlistDialogs.request).toBeNull();
+
+	expect(await store.update('a', { name: 'Renamed by B' })).toBe(false);
+	expect(await store.remove('a')).toBe(false);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+});
+
+it('preserves folder dialog initial name with empty fallback and enforces owner checks', async () => {
+	await loaded([], [{ id: 'f1', name: 'Road trips' }]);
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	const { listener } = await import('../listener/index.svelte.js');
+	const owner = listener.current;
+	expect(owner).toBeTruthy();
+
+	const submit = vi.fn();
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', title: 'Create folder', label: 'Name', initial: 'New folder', owner });
+
+	playlistDialogs.folder({ title: 'Rename folder', label: 'Name', initial: 'Road trips', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', title: 'Rename folder', initial: 'Road trips', owner });
+
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', initial: '', owner });
+
+	listener.reset();
+	expect(playlistDialogs.request).toBeNull();
+
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
+	expect(playlistDialogs.request).toBeNull();
+	expect(submit).not.toHaveBeenCalled();
+});
+
+it('createPlaylistAndOpen refuses a stale explicit owner and creates for a fresh top-level press', async () => {
+	vi.stubGlobal('window', { location: { pathname: '/library' } });
+	await loaded([row('a', 'A Secret Mix')]);
+	const { createPlaylistAndOpen } = await import('./playlist-menu.js');
+	const { listener } = await import('../listener/index.svelte.js');
+	const staleOwner = listener.current;
+	expect(staleOwner).toBeTruthy();
+
+	listener.reset();
+	await createPlaylistAndOpen(undefined, staleOwner);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(gotoMock).not.toHaveBeenCalled();
+
+	fetchMock
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
+		.mockResolvedValueOnce(Response.json(row('b1', 'My playlist #1'), { status: 201 }));
+	await createPlaylistAndOpen(undefined, null);
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists', 'POST /v1/me/playlists']);
+	expect(bodyOf(2)).toEqual({ name: 'My playlist #1' });
+	expect(gotoMock).toHaveBeenCalledWith('/playlist/b1');
 });

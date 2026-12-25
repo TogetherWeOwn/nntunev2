@@ -8,7 +8,7 @@
 	import { rowsFromLibrary } from '#lib/library/library-rows.js';
 	import type { MenuAction } from '#lib/interactions/context-menu.js';
 	import { SNOOZE_DAYS } from '#lib/library/taste.js';
-	import { addRowsToQueue, copyRowLink, playableRow, playRows } from '#lib/library/play-rows.js';
+	import { addRowsToQueue, copyRowLink, playableRow, playRowCollection, playRows } from '#lib/library/play-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { addTrack, currentTrack, selectTrack } from '#lib/player/queue.js';
@@ -40,7 +40,7 @@
 	});
 
 	const inList = $derived(playingId !== null && listing.items.some((item) => item.id === playingId));
-	const rows = $derived(rowsFromLibrary(listing.items));
+	const rows = $derived(rowsFromLibrary(listing.ownedItems));
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
@@ -137,10 +137,10 @@
 		{#if listing.loading}<p role="status" class="nt-visually-hidden">Loading new songs…</p>{/if}
 		<ActionRow
 			canPlay={shown.length > 0} playLabel="Play New on NNTune" playing={playing && inList}
-			onplay={() => (inList ? void player.media.playCurrent() : playAll())} onpause={() => player.media.pauseCurrent()}
+			onplay={() => void playRowCollection(player, shown, inList)} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => playAll(shuffled(shown))}
 			menu={[
-				{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },
+				{ label: 'Add all to queue', run: () => void addRowsToQueue(player, shown) },
 				{ label: 'Refresh', disabled: listing.loading, run: () => void listing.refresh() }
 			]}
 			bind:query bind:sort bind:view sorts={sortChoices(rows)} />
@@ -161,7 +161,7 @@
 				rows={shown} label="New on NNTune" {view} {playingId} {playing} {highlightId}
 				listTestId="library-list" itemTestId="library-item"
 				onplay={(row) => void playRows(player, shown, row.id)}
-				onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
+				onqueue={(row) => void addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
 				likes={(row) => (row.likeTargetId ? likes?.controls(row.id) : undefined)} extraActions={(row) => preferenceActions(row.id)} />
 		{/if}
 	{/if}

@@ -1,14 +1,11 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { flushSync, onMount, tick } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError, isAdminInviteTreeDenial, isInviteTreeUserId, type AdminInviteTreePage } from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { ApiError, isAdminInviteTreeDenial, isInviteTreeUserId, type AdminInviteTreePage } from '#lib/api/client.js';
+	import { listener, type ListenerOwner } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
 	const invalidate = () => reset(unavailable);
-	const account = observeAccountSession(invalidate);
 	const unavailable = 'Invite tree unavailable for this lookup. Check the user ID and your admin session.';
 	let ready = $state(false);
 	let input = $state('');
@@ -16,7 +13,7 @@
 	let error = $state('');
 	let retryId = $state<string>();
 	let node = $state.raw<AdminInviteTreePage>();
-	let resultOwner: AccountSession | undefined;
+	let resultOwner: ListenerOwner | undefined;
 	let pending = $state.raw<AbortController>();
 	let heading: HTMLHeadingElement;
 	let selectedHeading = $state<HTMLHeadingElement>();
@@ -26,15 +23,19 @@
 		if (heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		pending?.abort();
 		pending = node = retryId = undefined;
-		resultOwner = undefined;
+		resultOwner = activeOwner = undefined;
 		input = inputError = '';
 		error = message;
 	}
 
+	let activeOwner: ListenerOwner | undefined;
+
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(invalidate);
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) invalidate();
+		});
 		ready = true;
-		return () => { account.dispose(); unsubscribe(); pending?.abort(); };
+		return () => { offSwitch(); pending?.abort(); };
 	});
 
 	function lookup(event: SubmitEvent) {
@@ -50,8 +51,7 @@
 		if (resultOwner) void load(id, previous, resultOwner);
 	}
 
-	async function load(id: string, previous?: AdminInviteTreePage, owner?: AccountSession) {
-		account.prepare();
+	async function load(id: string, previous?: AdminInviteTreePage, owner?: ListenerOwner) {
 		if ((owner && resultOwner !== owner) || (previous && node !== previous)) return;
 		if (!previous) {
 			heading.focus();
@@ -61,16 +61,17 @@
 		pending = attempt;
 		const current = () => pending === attempt && !attempt.signal.aborted;
 		try {
-			const fence = owner ?? await account.capture({ readOnly: true });
-			const sent = fence && await fence.run(() => current() ? {
-				result: new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } })
+			const fence = owner ?? await listener.acquire(attempt.signal, { readOnly: true });
+			if (fence && !attempt.signal.aborted) activeOwner = fence;
+			const sent = fence && await fence.session.run(() => current() ? {
+				result: fence.api
 					.readAdminInviteTree(id, previous?.next_cursor ?? null, attempt.signal).then(
 					(page) => ({ page, cause: null }), (cause: unknown) => ({ page: null, cause })
 				)
 			} : undefined);
 			const result = sent && await sent.result;
 			if (!current()) return;
-			const published = result && await fence?.run(() => {
+			const published = result && await fence?.session.run(() => {
 				if (!current()) return;
 				const { page, cause } = result;
 				if (page) {

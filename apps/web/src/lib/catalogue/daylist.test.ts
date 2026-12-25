@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createTestListener } from '../listener/testing.js';
 import { parseDaylist, readDaylist } from './daylist.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -18,9 +19,10 @@ describe('daylist', () => {
 
 	it('sends the UTC offset and refuses one the API would reject', async () => {
 		const get = vi.fn().mockResolvedValue({ title: 'Wednesday morning', tracks: [] });
+		const { owner } = createTestListener({ get });
 		const signal = new AbortController().signal;
-		await readDaylist({ get }, -300, signal);
+		await readDaylist(owner, -300, signal);
 		expect(get).toHaveBeenCalledWith('/v1/me/daylist?utc_offset=-300', undefined, signal);
-		await expect(readDaylist({ get }, 900, signal)).rejects.toThrow('Invalid UTC offset');
+		await expect(readDaylist(owner, 900, signal)).rejects.toThrow('Invalid UTC offset');
 	});
 });

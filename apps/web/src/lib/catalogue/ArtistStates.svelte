@@ -17,7 +17,7 @@
 			<h1>Couldn’t load this artist</h1>
 			<p role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
 			<button type="button" onclick={onretry}>Try again</button>
-		{:else if view.kind === 'signed-out'}
+		{:else if view.kind === 'signin'}
 			<h1>Sign in to see this artist</h1>
 			<p><a href="/login">Sign in</a></p>
 		{:else}

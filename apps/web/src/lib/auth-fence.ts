@@ -76,24 +76,8 @@ async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
 		});
 	} catch { return undefined; }
 }
-export const heldAccountSession = () => account?.scope;
-
 /** A sign-in in any tab holds the lock, so this waits for the account it leaves. */
 export const signInSettled = async (signal?: AbortSignal) => void await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', ...(signal && { signal }) }, () => {});
-
-export type Listener = Pick<AccountSession, 'isCurrent'>;
-
-/** Whoever is signed in right now, even in a tab that missed the switch to them and holds no session for them yet. */
-export function currentListener(): Listener {
-	const held = heldAccountSession();
-	if (held?.isCurrent()) return held;
-	const epoch = localEpoch;
-	if (!generation() && !receiptsBlocked()) invalidateGeneration(false);
-	let id = generation();
-	// The lock queue is in order: this is granted after a sign-in already under way, and before any later one.
-	void globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared' }, () => { id = generation(); }).catch(() => undefined);
-	return { isCurrent: () => epoch === localEpoch && generation() === id };
-}
 
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;
@@ -127,32 +111,6 @@ export function captureAuthFence({ readOnly = false } = {}) {
 		}, { signal: scope.signal });
 		return scope;
 	});
-}
-
-export function observeAccountSession(clear: () => void) {
-	const lifetime = new AbortController();
-	let observed: AccountSession | undefined;
-	const retire = () => {
-		observed?.signal.removeEventListener('abort', retire);
-		observed = undefined;
-		clear();
-	};
-	return {
-		prepare() {
-			if (observed && !observed.isCurrent()) retire();
-		},
-		async capture(options?: Parameters<typeof captureAuthFence>[0]) {
-			if (lifetime.signal.aborted) return;
-			const scope = await captureAuthFence(options);
-			if (lifetime.signal.aborted || !scope?.isCurrent()) return;
-			if (scope !== observed) {
-				observed = scope;
-				scope.signal.addEventListener('abort', retire, { signal: lifetime.signal, once: true });
-			}
-			return scope;
-		},
-		dispose: () => lifetime.abort()
-	};
 }
 
 type AuthIntent = { stale: Error; revocation?: { generation: string | undefined } };

@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { latest } from '../latest.js';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import { parseTimestampParam } from '../player/shareTimestamp.js';
 	import { pushToast } from '../shell/toasts.js';
 	import { qrMatrix, qrPngBlob, qrSvg } from './qr.js';
@@ -14,6 +15,7 @@
 	} = $props();
 
 	let dialog = $state<HTMLDialogElement>();
+	let originOwner: ListenerOwner | null = null;
 	let linkField = $state<HTMLInputElement>();
 	let embedField = $state<HTMLTextAreaElement>();
 	let accent = $state('');
@@ -41,6 +43,12 @@
 	});
 
 	onMount(() => {
+		originOwner = untrack(() => listener.current);
+		if (originOwner && !originOwner.isCurrent()) {
+			originOwner.ensureCurrent();
+			onclose();
+			return;
+		}
 		accent = getComputedStyle(dialog!).getPropertyValue('--nt-accent').trim();
 		canShare = typeof navigator.share === 'function';
 		if (target.kind === 'track' && currentSeconds > 0) {
@@ -48,11 +56,25 @@
 			startText = formatClock(currentSeconds);
 		}
 		dialog!.showModal();
+		const off = listener.onSwitch((reason) => {
+			if (reason !== 'expired' && dialog?.open) dialog.close();
+		});
+		return () => {
+			off();
+			if (dialog?.open) dialog.close();
+		};
 	});
 
 	const claim = latest();
 
+	function stale(): boolean {
+		if (!originOwner || originOwner.ensureCurrent()) return false;
+		if (dialog?.open) dialog.close();
+		return true;
+	}
+
 	async function copy(value: string, field: HTMLInputElement | HTMLTextAreaElement | undefined, done: string) {
+		if (stale()) return;
 		const isLatest = claim();
 		try {
 			if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('No clipboard');
@@ -68,6 +90,7 @@
 	}
 
 	async function more() {
+		if (stale()) return;
 		const isLatest = claim();
 		try {
 			await navigator.share({ title: target.title, text, url });
@@ -77,7 +100,7 @@
 	}
 
 	async function download() {
-		if (!qr) return;
+		if (!qr || stale()) return;
 		const isLatest = claim();
 		try {
 			const blob = await qrPngBlob(qr);

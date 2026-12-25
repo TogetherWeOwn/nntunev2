@@ -1,5 +1,6 @@
 import type { CatalogueTrack } from '../catalogue/client.js';
 import { playId } from '../catalogue/play.js';
+import { preserveOwner, type Owned } from '../listener/ownership.js';
 import { libraryArt } from './art.js';
 import { libraryItemKey, type LibraryItem } from './cache.js';
 import { trackLikeTarget } from './likes.js';
@@ -9,18 +10,23 @@ import type { TrackRow } from '../ui/track-table.js';
 const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const href = (route: string, mbid: unknown) => (typeof mbid === 'string' && MBID.test(mbid) ? `/${route}/${mbid.toLowerCase()}` : undefined);
 
+export function rowFromCatalogue(target: string, track: Owned<CatalogueTrack>): Owned<TrackRow>;
+export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRow;
 export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRow {
 	const artistHref = href('artist', track.artist_mbid);
 	const albumHref = track.release ? href('album', track.release_mbid) : undefined;
-	return {
+	const row: TrackRow = {
 		key: target, id: playId(track), title: track.title, artist: track.artist,
 		...(artistHref && { artistHref }), album: track.release, ...(albumHref && { albumHref }),
 		artUrl: track.art_url, durationMs: track.duration_ms, likeTargetId: target, playable: track.available,
 		recordingMbid: track.mbid, ...(track.artist_mbid && { artistMbid: track.artist_mbid }),
 		unlinkable: true
 	};
+	return preserveOwner(track, row);
 }
 
+export function rowsFromLibrary(items: readonly Owned<LibraryItem>[]): Owned<TrackRow>[];
+export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[];
 export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 	return items.map((item) => {
 		const release = typeof item.release === 'string' && item.release.trim() ? item.release : null;
@@ -28,7 +34,7 @@ export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 		const target = trackLikeTarget(item.id, item.like_target_id);
 		const artistHref = href('artist', item.artist_mbid);
 		const albumHref = release ? href('album', item.release_mbid) : undefined;
-		return {
+		const row: TrackRow = {
 			key: libraryItemKey(item),
 			id: item.id,
 			recordingMbid: item.id,
@@ -43,5 +49,6 @@ export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 			...(target && { likeTargetId: target }),
 			playable: true
 		};
+		return preserveOwner(item, row);
 	});
 }

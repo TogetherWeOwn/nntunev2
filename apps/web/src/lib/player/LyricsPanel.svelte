@@ -5,10 +5,9 @@
 </script>
 
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { ApiError } from '#lib/api/client.js';
 	import Icon from '#lib/design/Icon.svelte';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import { activeLyricIndex, isLyricsTrackId, parseTrackLyrics, type Lyrics } from './lyrics.js';
 
 	let { trackId, lyrics, positionMs, startOpen = false }: {
@@ -20,19 +19,11 @@
 	let remote = $state.raw<Lyrics | null>(null);
 	let status = $state('');
 	let followPausedUntil = 0;
-	let active: AbortController | undefined;
 	const local = $derived(lyrics?.trackId === trackId ? lyrics.result : null);
 	const lines = $derived(remote?.lines ?? local?.cues.map(({ atMs, text }) => ({ tMs: atMs, text })) ?? []);
 	const hasLines = $derived(lines.some(({ text }) => text.trim() !== ''));
 	const lyricIndex = $derived(activeLyricIndex(lines, positionMs));
 	const supported = $derived(isLyricsTrackId(trackId));
-	const session = observeAccountSession(() => {
-		active?.abort();
-		remote = null;
-		status = 'Lyrics are unavailable right now.';
-	});
-
-	$effect(() => () => session.dispose());
 	$effect(() => {
 		const panel = disclosure;
 		if (!panel) return;
@@ -53,11 +44,10 @@
 	});
 	$effect(() => {
 		const panel = disclosure;
+		void listener.revision;
 		if (!open || !panel || local || !supported) return;
 		const id = trackId;
 		const request = new AbortController();
-		session.prepare();
-		active = request;
 		status = 'Loading lyrics…';
 		const current = () => !request.signal.aborted && panel.open && trackId === id;
 		let next: ReturnType<typeof setTimeout>;
@@ -68,17 +58,16 @@
 			clearTimeout(next);
 			loading = true;
 			try {
-				const owner = await session.capture();
+				const owner = await listener.acquire(request.signal);
 				if (!current()) return;
 				if (!owner) throw new Error('Session unavailable');
-				const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal: request.signal, session: { owner } });
-				const sent = await owner.run(() => current()
-					? { response: api.get<unknown>(`/v1/tracks/${id.toLowerCase()}/lyrics`) }
+				const sent = await owner.session.run(() => current()
+					? { response: owner.api.get<unknown>(`/v1/tracks/${id.toLowerCase()}/lyrics`, undefined, request.signal) }
 					: undefined);
 				if (!sent) throw new Error('Session unavailable');
 				const result = parseTrackLyrics(id, await sent.response);
-				const applied = await owner.run(() => {
-					if (!current()) return;
+				const applied = await owner.session.run(() => {
+					if (!current() || !owner.isCurrent()) return;
 					remote = result;
 					status = result ? '' : 'Lyrics are unavailable right now.';
 					return true;
@@ -106,7 +95,6 @@
 		return () => {
 			request.abort();
 			clearTimeout(next);
-			active = undefined;
 			remote = null;
 			status = '';
 		};
