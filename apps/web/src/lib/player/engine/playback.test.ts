@@ -329,3 +329,56 @@ test('listening on without a jump holds no more pieces than the cache keeps', as
 	expect(pieces.filter((piece) => piece.deref()).length).toBeLessThanOrEqual(CACHE_PIECES);
 	expect(playback.positionMs()).toBe(160_000);
 });
+
+test('a paused report that arrives after play() does not emit paused', async () => {
+	let playMsg: boolean | undefined;
+	const link = {
+		handlers: null as WorkletLink['handlers'],
+		post: (msg: Scoped) => {
+			if (msg.type === 'play') playMsg = msg.playing;
+		}
+	};
+	const base: WorkletStatus = {
+		state: 'paused', fault: 0, positionMs: 0, decodedUntilMs: 0, hasInfo: true, starved: true, queued: 1, seekReady: false, seekSeq: 0, lateMs: -1, at: 0
+	};
+	const playback = new Playback({
+		playId: 'play',
+		session: 1,
+		durationMs: DURATION_MS,
+		link: link as unknown as WorkletLink,
+		context: { state: 'running', currentTime: 0, resume: async () => {} } as unknown as AudioContext,
+		setVolume: () => {},
+		idle: () => {},
+		fetchPiece: () => new Promise<PlayPiece>(() => {})
+	});
+	const states: string[] = [];
+	playback.addEventListener('state', (event) => states.push((event as CustomEvent<string>).detail));
+
+	const started = playback.start();
+	link.handlers!.onStatus({ ...base, decodedUntilMs: 0 });
+	await started;
+	expect(playback.state).toBe('loading');
+
+	const playing = playback.play();
+	expect(playMsg).toBe(true);
+	link.handlers!.onStatus({ ...base, state: 'paused', decodedUntilMs: 400 });
+	expect(playback.state).toBe('buffering');
+	expect(states).not.toContain('paused');
+
+	await Promise.resolve();
+	await Promise.resolve();
+	link.handlers!.onStatus({ ...base, state: 'paused', decodedUntilMs: 500 });
+	expect(playback.state).toBe('buffering');
+	expect(states).not.toContain('paused');
+
+	link.handlers!.onStatus({ ...base, state: 'playing', decodedUntilMs: 500 });
+	await playing;
+	expect(playback.state).toBe('playing');
+	expect(states).toEqual(['buffering', 'playing']);
+
+	playback.pause();
+	expect(playMsg).toBe(false);
+	link.handlers!.onStatus({ ...base, state: 'paused', decodedUntilMs: 500 });
+	expect(playback.state).toBe('paused');
+	playback.close();
+});

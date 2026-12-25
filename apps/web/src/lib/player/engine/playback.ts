@@ -292,7 +292,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			case 'playing':
 				return 'playing';
 			default:
-				return 'paused';
+				return this.wantsPlay ? 'buffering' : 'paused';
 		}
 	}
 
