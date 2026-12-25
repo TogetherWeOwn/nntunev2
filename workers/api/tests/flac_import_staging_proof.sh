@@ -53,7 +53,6 @@ published='FROM public.ingest_jobs j
           (w.environment_id, w.library_id, s.track_id, w.object_id)
      WHERE j.user_id = $1 AND j.status = '"'done'"'
        AND (w.environment_id, w.library_id) = ($2::text::uuid, $3::text::uuid)
-       AND w.retain_until > clock_timestamp()
        AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()'
 cat >"$work/statements.sql" <<SQL
 PREPARE record(text, text, text, text, text, text, int4, int4, text, bytea, int8, text, text, bytea, text,

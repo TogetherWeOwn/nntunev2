@@ -422,6 +422,7 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
         release_mbid: release.map(str::to_string),
         place,
         published,
+        start_unconfirmed: release == Some(RELEASE),
         edition: None,
     };
     let at = |medium_no, track_no| Some(Place { medium_no, track_no });
@@ -432,9 +433,9 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     ]);
     let wanted = |edition: serde_json::Value| {
         json!([
-            {"release_mbid": RELEASE, "place": {"medium_no": 2, "track_no": 1}, "published": false, "edition": edition},
-            {"release_mbid": unlisted, "place": null, "published": true, "edition": null},
-            {"release_mbid": null, "place": null, "published": false, "edition": null},
+            {"release_mbid": RELEASE, "place": {"medium_no": 2, "track_no": 1}, "published": false, "start_unconfirmed": true, "edition": edition},
+            {"release_mbid": unlisted, "place": null, "published": true, "start_unconfirmed": false, "edition": null},
+            {"release_mbid": null, "place": null, "published": false, "start_unconfirmed": false, "edition": null},
         ])
     };
     let queue = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
@@ -450,7 +451,9 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     assert_eq!(body(&queue)["requests"][0]["wanted"], wanted(name));
     assert!(!queue.body.contains("plus1") && !queue.body.contains("plus@example.com"));
     let mine = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
-    assert!(mine["requests"][0].get("wanted").is_none(), "{mine}");
+    for key in ["wanted", "start_unconfirmed"] {
+        assert!(mine["requests"][0].get(key).is_none(), "{mine}");
+    }
 
     let item = format!("/v1/admin/track-requests/{id}");
     let bad = put(&h, &item, Some(json!({"status": "done", "expected_status": "open", "expected_revision": 0})), &admin);

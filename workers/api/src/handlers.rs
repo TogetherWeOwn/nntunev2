@@ -14398,6 +14398,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(|request| crate::track_requests::AdminRequestRow {
                     reopened: false,
+                    start_unconfirmed: false,
                     wanted: wanted.get(&request.id).cloned().unwrap_or_default(),
                     request,
                 })

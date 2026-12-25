@@ -8,7 +8,7 @@
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
-	import { TRACK_REQUEST_STATUS_LABELS, wantedLabel } from '#lib/trackRequests.js';
+	import { TRACK_REQUEST_STATUS_LABELS, uploadInstead, wantedLabel } from '#lib/trackRequests.js';
 	import AlbumUpload from '#lib/admin-albums/AlbumUpload.svelte';
 
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
@@ -250,7 +250,7 @@
 									<td class="nt-num">{row.supporters}</td>
 									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}{row.reopened ? ' (reopened)' : ''}</td>
 									<td>{dateFormat.format(row.created_at * 1000)}</td>
-									<td rowspan={song ? 2 : 1}>
+									<td rowspan={song || row.start_unconfirmed ? 2 : 1}>
 										<div class="nt-actions">
 											{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
 												<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
@@ -274,6 +274,8 @@
 											{:else}Nobody is waiting for this song.{/if}
 										</td>
 									</tr>
+								{:else if row.start_unconfirmed}
+									<tr><td class="waiting" colspan="6"><p>Members are waiting for this album: {uploadInstead('it')}.</p></td></tr>
 								{/if}
 							{/each}
 						</tbody>
@@ -371,8 +373,8 @@
 	.nt-table td { white-space: nowrap; }
 	.nt-table tbody th { overflow-wrap: break-word; }
 	.nt-table td.waiting { vertical-align: top; white-space: normal; }
-	/* The table scrolls sideways on a phone; its longest text must not. */
-	.waiting ul { max-inline-size: calc(100vw - 6rem); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+	/* The table scrolls sideways on a phone; its longest text must not. It fills the columns above it and never widens them. */
+	.waiting :is(ul, p) { inline-size: 0; min-inline-size: min(100%, 100vw - 6rem); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 	#usage-member { inline-size: 16rem; }
 	.num { font-variant-numeric: tabular-nums; }
 	dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--nt-space-px-4) var(--nt-space-px-12); margin-block: var(--nt-space-px-8); }

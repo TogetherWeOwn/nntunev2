@@ -108,11 +108,11 @@ describe('what an edition would do for the request', () => {
 	const edition = (release: string, tracks = [at(1, 1), at(1, 2, CLEAN), at(2, 1)]): ListedRelease =>
 		({ release, title: 'Night Edition', artist: 'Night Quartet', year: 2024, tracks });
 	const choice = (release_mbid: string | null, place: [number, number] | null = null, published = false) => ({
-		release_mbid, place: place && { medium_no: place[0], track_no: place[1] }, published, edition: null
+		release_mbid, place: place && { medium_no: place[0], track_no: place[1] }, published, start_unconfirmed: false, edition: null
 	});
 	const request = (wanted: ReturnType<typeof choice>[], over = {}) => ({
 		id: 'abc', kind: 'recording' as const, mbid: SONG, title: 'Opening', artist_name: null, status: 'open' as const, created_at: 1,
-		resolved_at: null, supporters: 2, revision: 0, reopened: false, wanted, ...over
+		resolved_at: null, supporters: 2, revision: 0, reopened: false, start_unconfirmed: false, wanted, ...over
 	});
 	const others = 'The request stays open until the other editions listed above are published too.';
 

@@ -142,12 +142,12 @@ UNPLANNED = (
     ('relation "public.request_fulfilment_references" does not exist',
      "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
      """
-     request_fulfilment/import_store.rs:cfad23b2 request_fulfilment/publication.rs:0e3e49c8
+     request_fulfilment/import_store.rs:cfad23b2 request_fulfilment/publication.rs:0e401582
      """),
     ('relation "public.request_fulfilment_decoded" does not exist',
      "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
      """
-     request_fulfilment/import_store.rs:d8c20adb request_fulfilment/publication.rs:ee2b53fa
+     request_fulfilment/import_store.rs:d8c20adb request_fulfilment/publication.rs:a5dbac63
      """),
     ('relation "public.ingest_session_completion_claims" does not exist', "No migration creates it yet.",
      """

@@ -1705,7 +1705,7 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
     let release = |n: u32| format!("5e770000-0000-4000-8000-0000000002{n:02}");
     // Release, position, recording, owner, library, accepted: A, B and C are
     // the owner's; D waits unreleased, E is in another library, F is
-    // another account's.
+    // another account's. G to J are the owner's but no longer whole objects.
     let (x, y) = (rec(1), rec(2));
     let other = "5e770000-0000-4000-8000-0000000000e3";
     let rows = [
@@ -1716,6 +1716,10 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
         (4, 1, &x, "st-owner", library, -5),
         (5, 1, &x, "st-owner", other, 6),
         (6, 1, &x, "st-a", library, 7),
+        (7, 1, &x, "st-owner", library, 8),
+        (8, 1, &x, "st-owner", library, 9),
+        (9, 1, &x, "st-owner", library, 10),
+        (10, 1, &x, "st-owner", library, 11),
     ];
     let mut seed = "SET session_replication_role = replica;
         CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID PRIMARY KEY,
@@ -1741,7 +1745,21 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
             release(at)
         );
     }
-    seed += "SET session_replication_role = origin;";
+    // B was uploaded two days ago. Its window lets storage delete it only while nothing plays it.
+    let object = |n: u32| format!("object_id = '5e770000-0000-4000-8000-0000000004{n:02}'");
+    seed += &format!(
+        "UPDATE storage_validated_digest_winners SET retain_until = now() - interval '1 day' WHERE {};
+         UPDATE storage_validated_digest_winners SET quarantined = true WHERE {};
+         UPDATE storage_validated_digest_winners SET deleting_at = now() WHERE {};
+         UPDATE storage_validated_digest_winners SET delete_until = now() + interval '1 hour' WHERE {};
+         DELETE FROM storage_validated_digest_references WHERE {};
+         SET session_replication_role = origin;",
+        object(2),
+        object(8),
+        object(9),
+        object(10),
+        object(11),
+    );
     observer.batch_execute(&seed).await.unwrap();
 
     let target = |kind, mbid: &str| Target {
