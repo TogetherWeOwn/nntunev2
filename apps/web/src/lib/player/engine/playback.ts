@@ -7,6 +7,8 @@ import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch, PieceRea
 
 export const PIECE_MS = 10_000;
 const FETCH_WHEN_AHEAD_MS = 5_000;
+/** Someone who stays this long after a jump is listening. Until then the next piece may be paid for and never heard. */
+const STAYED_MS = 2_000;
 /** Jumps closer together than this are one drag. Only the place where it rests is fetched. */
 const DRAG_REST_MS = 200;
 const NETWORK_RETRIES = 3;
@@ -72,6 +74,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private pushed = -1;
 	/** The worklet reports after every push. Until then its last report describes the queue before the piece. */
 	private unreported = false;
+	/** How long the last piece took to arrive. */
+	private loadMs = 0;
+	/** Where the last jump landed. A start is not a jump. */
+	private landedMs = Infinity;
 	private flight: { n: number; reply: ReturnType<PieceFetch>; abort: AbortController; parts: Uint8Array<ArrayBuffer>[]; take: TakePart } | null = null;
 	private soughtAt = -Infinity;
 	private inputFinished = false;
@@ -414,9 +420,13 @@ export class Playback extends EventTarget implements EnginePlayback {
 					if (this.flight?.abort === abort) this.flight.take(value);
 				}
 			};
+			const sentAt = performance.now();
 			const reply = this.fetchPiece(n, abort.signal, read)
 				.then((piece) => {
-					if (piece.kind === 'piece') this.cache.put(n, piece.bytes);
+					if (piece.kind === 'piece') {
+						this.cache.put(n, piece.bytes);
+						this.loadMs = performance.now() - sentAt;
+					}
 					return piece;
 				})
 				.finally(() => {
@@ -471,7 +481,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 		const ahead = this.bufferedUntilMs() - s.positionMs;
-		if (ahead <= FETCH_WHEN_AHEAD_MS || (s.starved && s.queued === 0)) {
+		const stayed = s.positionMs - this.landedMs >= STAYED_MS;
+		const enough = FETCH_WHEN_AHEAD_MS + (stayed ? this.loadMs * this.rate : 0);
+		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
 			this.again = true;
 		}
@@ -487,6 +499,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			job.dragged = false;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
+			this.landedMs = job.ms;
 			job.done();
 			this.refresh();
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {

@@ -56,7 +56,7 @@ The left channel of the file counts hundredths of a second, so the sound itself 
 
 ## What goes wrong today
 
-Issue #3299 tracks these. "Today" means the player this experiment measured. Its first fix came later. The player now asks for a piece only where a drag rests, learns where pieces start, and no longer asks for an extra piece after a jump. With the same seeds, before and after that fix:
+Issue #3299 tracks these. "Today" means the player this experiment measured. Its first fix came later. The player now asks for a piece only where a drag rests, learns where pieces start, and no longer asks for an extra piece after a jump. Once the listener has stayed 2 seconds, it asks for the next piece earlier by the time the last one took to load. With the same seeds, before and after that fix:
 
 | | Even CD audio | CD song | 96 kHz, 24-bit song |
 | --- | --- | --- | --- |
@@ -64,6 +64,17 @@ Issue #3299 tracks these. "Today" means the player this experiment measured. Its
 | Longest silence after a drag | 9.5 to 1.6 s | 19.1 to 2.0 s | 10.0 to 3.0 s |
 | Bytes for ten quick jumps | 15.9 to 13.1 MB | 24.2 to 13.8 MB | 52.3 to 36.6 MB |
 | Longest silence after a quick jump | 18.4 to 18.4 s | 24.4 to 19.2 s | 20.2 to 17.2 s |
+
+One jump, then 45 seconds of listening, on slower links. Each cell is 40 jumps: how many listens stop again after the sound starts, and their silence added up.
+
+| | Even CD audio | CD song | 96 kHz, 24-bit song |
+| --- | --- | --- | --- |
+| 3 Mbps | 16 to 16, 28.3 to 28.3 s | 14 to 4, 21.9 to 4.4 s | 40 to 40, 534.9 to 498.9 s |
+| 5 Mbps | 8 to 8, 10.2 to 10.2 s | 10 to 2, 2.7 to 1.7 s | 40 to 27, 162.1 to 77.1 s |
+| 10 Mbps | 4 to 4, 2.3 to 2.3 s | 1 to 1, 0.6 to 0.6 s | 9 to 9, 14.7 to 14.7 s |
+| 20 Mbps | 2 to 2, 0.6 to 0.6 s | 1 to 1, 0.1 to 0.1 s | 5 to 5, 2.0 to 2.0 s |
+
+The 96 kHz song averages 3.7 Mbps, so a 3 Mbps link can't keep it playing.
 
 - **It guesses the piece from the average bitrate.** On the CD song, a jump needs 1.7 pieces on average and up to 3.
 - **It starts before it has enough.** A jump near the end of a piece plays, then stops for up to 1.2 s until the next piece arrives.
@@ -95,6 +106,7 @@ node --no-warnings run.mjs --candidate --lead-ms 100
 node --no-warnings run.mjs --mbps 10 --first-byte-ms 260
 node --no-warnings run.mjs --candidate --mbps 10 --first-byte-ms 260
 node --no-warnings run.mjs --admit-ms 20
+node --no-warnings run.mjs --mbps 3 --listen-ms 45000
 ```
 
 Repeat runs print the same numbers, because one virtual clock drives the timers, the network and the audio thread. `results/` holds every jump, including the browser's own player in `default-player.jsonl`.
