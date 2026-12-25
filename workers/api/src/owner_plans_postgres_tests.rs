@@ -826,7 +826,7 @@ async fn assigned_member_requests_on_the_owner_plan_quota_until_the_term_ends() 
             month,
             NOW,
             "oph-req",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -846,7 +846,7 @@ async fn assigned_member_requests_on_the_owner_plan_quota_until_the_term_ends() 
             month,
             NOW + 2,
             "oph-req-2",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
