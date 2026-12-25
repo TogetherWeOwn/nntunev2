@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-vi.mock('../auth-fence.js', () => ({
+vi.mock('../auth-fence.js', async (original) => ({
+	...(await original<typeof import('../auth-fence.js')>()),
 	observeAccountSession: () => {
 		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
 		return { prepare() {}, capture: async () => owner, dispose() {} };
@@ -202,4 +203,56 @@ it.each([
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', created: true })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }));
 	await store.importExport('f'.repeat(64), name, [{ title: 'Home demo', artist: '', album: '' }], await store.client(), 'receipt');
 	expect(bodyOf(1).name).toBe(sent);
+});
+
+/** The API's side of Enhance: it appends songs, and takes an order only when it names every entry once. */
+async function enhanced(entries: { id: string; track_mbid?: string; [field: string]: unknown }[], refuse = false) {
+	const store = await loaded([row('a', 'Road', { track_count: entries.length })]);
+	let stored = entries;
+	const suggested = [MBID(11), MBID(12)].map((mbid) => ({ mbid, title: 'New', available: true, track_id: mbid }));
+	fetchMock.mockImplementation(async (url: string | URL, init: { method: string; body?: string }) => {
+		const path = String(url).replace('https://api.example.test', '');
+		if (path.startsWith('/v1/radio?')) return Response.json({ items: suggested });
+		if (init.method === 'POST') stored = [...stored, ...JSON.parse(init.body!).tracks.map((song: { track_mbid: string }) => ({ id: song.track_mbid, ...song }))];
+		if (init.method === 'DELETE') stored = stored.filter(({ id }) => id !== path.split('/').at(-1));
+		if (init.method === 'PUT') {
+			const order: string[] = JSON.parse(init.body!).track_mbids;
+			if (refuse || order.length !== stored.length || !stored.every(({ id }) => order.includes(id))) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			stored = order.map((id) => stored.find((entry) => entry.id === id)!);
+		}
+		if (init.method !== 'GET') return new Response(null, { status: 204 });
+		if (path === '/v1/me/playlists') return Response.json({ folders: [], playlists: [row('a', 'Road', { track_count: stored.length })] });
+		return Response.json({ ...row('a', 'Road'), track_mbids: stored.filter(({ id, track_mbid }) => id === track_mbid).map(({ id }) => id), entries: stored });
+	});
+	await store.read('a');
+	const { clearToasts } = await import('../shell/toasts.js');
+	clearToasts();
+	await (await import('../catalogue/radio.js')).enhancePlaylist('a');
+	return { store, stored: () => stored, messages: (await toasts()).map(({ message }) => message), undo: (await toasts()).at(-1)?.action };
+}
+
+const ordinary = [1, 2, 3, 4].map((n) => ({ id: MBID(n), track_mbid: MBID(n), release_mbid: MBID(91) }));
+const imported = [
+	{ ...ordinary[0]!, place: { medium_no: 1, track_no: 1 } }, ordinary[1]!,
+	{ id: 'aaaaaaaa-0000-4000-8000-000000000001', title: 'Home demo', artist: 'Someone', release_mbid: null },
+	{ id: 'aaaaaaaa-0000-4000-8000-000000000002', track_mbid: MBID(1), release_mbid: MBID(92), place: { medium_no: 2, track_no: 5 } },
+	ordinary[2]!, ordinary[3]!
+];
+
+it.each([['an ordinary', ordinary, [2, 5]], ['an imported', imported, [2, 5]]])('Enhance mixes songs into %s playlist and keeps every entry as it was', async (_name, entries, places) => {
+	const { store, stored, messages, undo } = await enhanced(entries);
+	expect(stored().flatMap(({ id }, at) => ([MBID(11), MBID(12)].includes(id) ? [at] : []))).toEqual(places);
+	expect(stored().filter(({ id }) => ![MBID(11), MBID(12)].includes(id))).toEqual(entries);
+	expect(store.entriesOf('a')?.map(({ id }) => id)).toEqual(stored().map(({ id }) => id));
+	expect(messages).toEqual(['Added to Road', 'Enhanced with 2 songs.']);
+	undo!.run();
+	await vi.waitFor(() => expect(stored()).toEqual(entries));
+});
+
+it('Enhance says the songs were only added when their new order is refused', async () => {
+	const { stored, messages, undo } = await enhanced(imported, true);
+	expect(stored().slice(0, imported.length)).toEqual(imported);
+	expect(messages).toEqual(['Added to Road', 'We couldn’t save the new order.', 'Added 2 songs.']);
+	undo!.run();
+	await vi.waitFor(() => expect(stored()).toEqual(imported));
 });

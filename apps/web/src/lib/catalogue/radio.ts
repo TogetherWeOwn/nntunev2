@@ -88,10 +88,13 @@ export async function enhancePlaylist(id: string): Promise<void> {
 		if (!songs.length) return void pushToast('We have no new songs to suggest for this playlist yet.');
 		const added = songs.map((song) => song.mbid);
 		if (!(await memberPlaylists.add(id, savedSongs(songs)))) return;
-		const fresh = [...added];
-		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
-		await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
-		pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
+		// An order names every entry. A repeat or a row with no match has its own id, and is not among the recordings.
+		const entries = (memberPlaylists.entriesOf(id) ?? (await memberPlaylists.read(id).catch(() => null))?.playlist.entries ?? []).map((entry) => entry.id);
+		const fresh = entries.filter((entry) => added.includes(entry));
+		const order = entries.filter((entry) => !added.includes(entry))
+			.flatMap((entry, index) => (index % 2 === 1 && fresh.length ? [entry, fresh.shift()!] : [entry]));
+		const mixed = entries.length > 0 && await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
+		pushToast(`${mixed ? 'Enhanced with' : 'Added'} ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
 			action: { label: 'Undo', run: () => void Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid))) }
 		});
 	} catch {
