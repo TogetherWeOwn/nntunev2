@@ -1,9 +1,20 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
+import { compileModule } from 'svelte/compiler';
+import { fromStore } from 'svelte/store';
+import ts from 'typescript';
 import { ApiClient } from '../api/client.js';
+import { validSessionBinding, type AccountSession } from '../auth-fence.js';
+import { displayArtist, displayTitle } from '../library/order.js';
+import { resolveStreamUrl } from '../library/stream-url.js';
+import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
+import { createBrowserPlaybackSession } from './browserPlaybackSession.js';
 import { createDeviceConnect } from './connect.svelte.js';
+import type { createPlayerController } from './controller.svelte.js';
 import { createDevicesApi, type DeviceState } from './devicesApi.js';
-import { currentTrack, insertTracks } from './queue.js';
-import { receipt, setup } from './fixtures/browserPlayback.js';
+import { createMediaController } from './mediaController.js';
+import { clearQueue, currentTrack, insertTracks, moveTrack, removeTrack } from './queue.js';
+import { createQueueController } from './queueController.js';
+import { binding, initial, receipt, setup } from './fixtures/browserPlayback.js';
 
 type Fixture = ReturnType<typeof setup>;
 type FakeAudio = ReturnType<Fixture['attach']> & { buffered?: unknown; currentTime: number };
@@ -165,7 +176,6 @@ test('one press of Play replays the ended song when a dropped early grant supers
 	first.currentTime = 116.8;
 	first.dispatchEvent(new Event('timeupdate'));
 	await vi.waitFor(() => expect(fixture.media.transition.phase).toBe('armed'));
-	// Rewinding drops the armed early grant, leaving lease-1 already replaced on the server.
 	first.currentTime = 60;
 	first.dispatchEvent(new Event('timeupdate'));
 	expect(fixture.media.transition.phase).toBe('idle');
@@ -248,7 +258,6 @@ test.each(['first answer lost', 'second answer lost'] as const)('one press of Pl
 });
 
 test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over the Play retry after a lost answer', async (interruption) => {
-	// Interrupt while the fresh Play retry grant is in flight.
 	{
 		const fixture = setup();
 		const leases = trackLeases(fixture);
@@ -264,7 +273,10 @@ test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over t
 		const playing = fixture.media.playCurrent();
 		await check.started;
 		check.reply(undefined);
-		await fresh.started;
+		await expect(Promise.race([
+			fresh.started.then(() => 'retrying'),
+			playing.then(() => 'stopped')
+		])).resolves.toBe('retrying');
 
 		let pick: Promise<void> | undefined;
 		if (interruption === 'pause') fixture.media.pauseCurrent();
@@ -290,7 +302,6 @@ test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over t
 		}
 	}
 
-	// Interrupt earlier, while the missing-lease 404 check is still in flight.
 	{
 		const fixture = setup();
 		const leases = trackLeases(fixture);
@@ -333,4 +344,200 @@ test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over t
 			expect(fixture.requests().filter(({ play_id }) => play_id === 'lease-1')).toHaveLength(1);
 		}
 	}
+});
+
+const controllerSources = import.meta.glob('./controller.svelte.ts', {
+	query: '?raw', import: 'default', eager: true
+}) as Record<string, string>;
+
+type ReactiveSignal<T> = { value: T; subscribers: Set<() => void> };
+
+function setupClientReactiveController() {
+	const raw = controllerSources['./controller.svelte.ts'];
+	const js = ts.transpileModule(raw, {
+		compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: false }
+	}).outputText;
+	const compiled = compileModule(js, { filename: 'controller.svelte.ts', generate: 'client' }).js.code
+		.replace(/^import\b[^\n]*;\n/gm, '')
+		.replace("import('./browserPlaybackSession.js')", 'Promise.resolve({ createBrowserPlaybackSession })')
+		.replace('export function createPlayerController', 'function createPlayerController');
+
+	let activeDeps: Set<Set<() => void>> | undefined;
+	const pending = new Set<() => void>();
+	let scheduled = false;
+	const errors: unknown[] = [];
+	const flushSignals = () => {
+		scheduled = false;
+		const run = [...pending];
+		pending.clear();
+		for (const callback of run) {
+			try { callback(); } catch (error) { errors.push(error); }
+		}
+	};
+	const runtime = {
+		state: <T>(value: T): ReactiveSignal<T> => ({ value, subscribers: new Set() }),
+		get: <T>(signal: ReactiveSignal<T> | (() => T)): T => {
+			if (typeof signal === 'function') return signal();
+			activeDeps?.add(signal.subscribers);
+			return signal.value;
+		},
+		set: <T>(signal: ReactiveSignal<T>, value: T): T => {
+			if (!Object.is(signal.value, value)) {
+				signal.value = value;
+				for (const callback of signal.subscribers) pending.add(callback);
+				if (!scheduled && pending.size) {
+					scheduled = true;
+					queueMicrotask(flushSignals);
+				}
+			}
+			return value;
+		},
+		derived: <T>(fn: () => T) => fn
+	};
+
+	const bindings = {
+		$: runtime, fromStore, displayArtist, displayTitle, resolveStreamUrl,
+		clearMiniPlayerHint, setMiniPlayerHint, validSessionBinding,
+		createBrowserPlaybackSession, createMediaController,
+		clearQueue, currentTrack, moveTrack, removeTrack, createQueueController
+	};
+	const createClientController = new Function(...Object.keys(bindings), `${compiled}\nreturn createPlayerController;`)(
+		...Object.values(bindings)
+	) as typeof createPlayerController;
+
+	const lifetime = new AbortController();
+	const account: AccountSession = {
+		generation: 'first', signal: lifetime.signal,
+		isCurrent: () => !lifetime.signal.aborted,
+		run: async (work) => (!lifetime.signal.aborted ? work() : undefined)
+	};
+	let active: { tab: string; track: string; play: string } | undefined;
+	let count = 0;
+	const respond: typeof fetch = async (_path, init) => {
+		const body = JSON.parse(String(init?.body));
+		if (body.check) return Response.json({});
+		if (body.play_id) {
+			if (!active || active.play !== body.play_id || active.track !== body.track_id || active.tab !== body.session_id) {
+				return Response.json({ code: 'not_found', message: 'Not found', retryable: false }, { status: 404 });
+			}
+			return Response.json(receipt(body.session_id, body.track_id, body.play_id));
+		}
+		const play = `lease-${++count}`;
+		active = { tab: body.session_id, track: body.track_id, play };
+		return Response.json(receipt(body.session_id, body.track_id, play));
+	};
+	const fetchFn = vi.fn(respond);
+
+	let mounted: { audio: FakeAudio; revision: number; deps: Set<Set<() => void>>; detach: () => void; onSignal: () => void } | undefined;
+	const unmount = () => {
+		if (!mounted) return;
+		const previous = mounted;
+		mounted = undefined;
+		pending.delete(previous.onSignal);
+		for (const dep of previous.deps) dep.delete(previous.onSignal);
+		previous.detach();
+	};
+	const mountAudio = () => {
+		const locator = player.streamFor(currentTrack(player.queue.snapshot));
+		if (!locator) return;
+		if (mounted && mounted.revision === player.mediaRevision) return;
+		unmount();
+		const revision = player.mediaRevision;
+		const audio = Object.assign(new EventTarget(), {
+			paused: true, ended: false, error: null as MediaError | null,
+			isConnected: true, currentTime: 0, duration: 120, buffered: wholeTrack,
+			getAttribute: () => locator,
+			play: vi.fn(async () => { audio.paused = false; }),
+			pause: vi.fn(() => { audio.paused = true; }),
+			load: vi.fn(() => { audio.error = null; audio.currentTime = 0; }),
+			finish() {
+				audio.dispatchEvent(new Event('play'));
+				audio.ended = true;
+				audio.dispatchEvent(new Event('ended'));
+			}
+		}) as unknown as FakeAudio;
+		const deps = new Set<Set<() => void>>();
+		activeDeps = deps;
+		let detach!: () => void;
+		try {
+			detach = player.media.attach(audio as unknown as HTMLAudioElement);
+		} finally {
+			activeDeps = undefined;
+		}
+		const onSignal = () => {
+			if (!mounted || mounted.audio !== audio || player.mediaRevision !== revision) return;
+			for (const dep of mounted.deps) dep.delete(onSignal);
+			mounted.detach();
+			const nextDeps = new Set<Set<() => void>>();
+			activeDeps = nextDeps;
+			try {
+				const nextDetach = player.media.attach(audio as unknown as HTMLAudioElement);
+				mounted.deps = nextDeps;
+				mounted.detach = nextDetach;
+				for (const dep of nextDeps) dep.add(onSignal);
+			} finally {
+				activeDeps = undefined;
+			}
+		};
+		mounted = { audio, revision, deps, detach, onSignal };
+		for (const dep of deps) dep.add(onSignal);
+	};
+
+	const player = createClientController(
+		initial,
+		{ flush: async () => { mountAudio(); } },
+		(node, source) => node.getAttribute('src') === source,
+		{ fetchFn }
+	);
+	onTestFinished(() => { unmount(); player.destroy(); });
+	player.bindBrowserPlayback(account, binding);
+	player.reconcileLibrary(initial.tracks, () => true);
+
+	const requests = () => fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body))).filter(({ check }) => !check);
+	return { player, fetchFn, errors, requests, flushSignals };
+}
+
+test.each(['plain Next', 'plain natural end'] as const)('%s advances without re-running the native audio attachment and keeps a current lease', async (how) => {
+	const { player, errors, requests, flushSignals } = setupClientReactiveController();
+	await player.media.playCurrent();
+	await vi.waitFor(() => expect(player.media.audio?.paused).toBe(false));
+	const first = player.media.audio as unknown as FakeAudio;
+
+	if (how === 'plain Next') player.media.nextFromQueue();
+	else first.finish();
+
+	await vi.waitFor(() => expect(currentTrack(player.queue.snapshot)?.id).toBe('second'));
+	flushSignals();
+	expect(errors).toEqual([]);
+	expect(player.streamFor(currentTrack(player.queue.snapshot))).toMatch(/\/second\/[^/]+\/lease-2$/);
+	await vi.waitFor(() => expect(player.media.audio?.paused).toBe(false));
+
+	player.media.pauseCurrent();
+	await player.media.playCurrent();
+	flushSignals();
+	expect(errors).toEqual([]);
+	expect(requests().at(-1)).toMatchObject({ track_id: 'second', play_id: 'lease-2' });
+	expect(player.media.audio?.paused).toBe(false);
+});
+
+test('a refused early grant leaves the current audio attached and plain natural end still advances', async () => {
+	const { player, fetchFn, errors, flushSignals } = setupClientReactiveController();
+	await player.media.playCurrent();
+	await vi.waitFor(() => expect(player.media.audio?.paused).toBe(false));
+	const first = player.media.audio as unknown as FakeAudio;
+
+	fetchFn.mockResolvedValueOnce(new Response(null, { status: 403 }));
+	first.currentTime = 116.8;
+	first.dispatchEvent(new Event('timeupdate'));
+	await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2));
+	flushSignals();
+	expect(errors).toEqual([]);
+	expect(player.media.audio).toBe(first);
+
+	first.finish();
+	await vi.waitFor(() => expect(currentTrack(player.queue.snapshot)?.id).toBe('second'));
+	flushSignals();
+	expect(errors).toEqual([]);
+	expect(player.streamFor(currentTrack(player.queue.snapshot))).toMatch(/\/second\/[^/]+\/lease-2$/);
+	await vi.waitFor(() => expect(player.media.audio?.paused).toBe(false));
 });
