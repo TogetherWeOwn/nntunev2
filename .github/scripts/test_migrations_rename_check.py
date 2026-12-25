@@ -1216,27 +1216,32 @@ class GitFixture(unittest.TestCase):
 
 
 class ReviewedUnappliedPolicy(unittest.TestCase):
-    def test_music_p1_pin_is_scoped_to_its_pr_and_denies_an_applied_alias(self):
+    def test_a_single_pin_is_scoped_to_its_pr_and_denies_an_applied_alias(self):
         repository = {"id": 1417703572, "full_name": "TogetherWeOwn/nntunev2"}
-        expected = {
-            "number": 2667,
-            "base": {"repo": repository, "ref": "main"},
-            "head": {"repo": repository, "ref": "feat/headless-kofra-playback"},
-        }
-        policy = migrations_rename_check.unapplied_policy(expected)
-        pin, = policy["unapplied"]
-        alias = (pin.old_path.removeprefix("migrations/"), pin.sha256)
-        self.assertEqual(alias[0], "0071_service_accounts.sql")
-        self.assertEqual(pin.new_path, "migrations/0072_service_accounts.sql")
-        self.assertIn(alias, policy["unapplied_aliases"])
+        for number, branch, old, new in (
+                (2667, "feat/headless-kofra-playback", "0071_service_accounts.sql", "0072_service_accounts.sql"),
+                (3379, "feat/devices-per-plan-3281", "0106_member_playback_handoff.sql",
+                 "0107_member_playback_handoff.sql")):
+            with self.subTest(number=number):
+                expected = {
+                    "number": number,
+                    "base": {"repo": repository, "ref": "main"},
+                    "head": {"repo": repository, "ref": branch},
+                }
+                policy = migrations_rename_check.unapplied_policy(expected)
+                pin, = policy["unapplied"]
+                alias = (pin.old_path.removeprefix("migrations/"), pin.sha256)
+                self.assertEqual(alias[0], old)
+                self.assertEqual(pin.new_path, "migrations/" + new)
+                self.assertIn(alias, policy["unapplied_aliases"])
 
-        other_pr = migrations_rename_check.unapplied_policy(dict(expected, number=2668))
-        fork = migrations_rename_check.unapplied_policy(
-            dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
-        )
-        for unrelated in (other_pr, fork):
-            self.assertEqual(unrelated["unapplied"], ())
-            self.assertIn(alias, unrelated["unapplied_aliases"])
+                other_pr = migrations_rename_check.unapplied_policy(dict(expected, number=number + 1))
+                fork = migrations_rename_check.unapplied_policy(
+                    dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
+                )
+                for unrelated in (other_pr, fork):
+                    self.assertEqual(unrelated["unapplied"], ())
+                    self.assertIn(alias, unrelated["unapplied_aliases"])
 
 
 class WorkflowBoundary(unittest.TestCase):
