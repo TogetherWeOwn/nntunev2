@@ -469,6 +469,14 @@ impl<const N: usize> From<[(String, Option<String>); N]> for Playable {
     }
 }
 
+/// The place that tells `track` apart on its release. None for a song the release lists once, which
+/// stays that song when MusicBrainz renumbers it.
+fn place_apart(track: &ReleaseTrackDbRow, tracks: &[ReleaseTrackDbRow]) -> Option<(i16, i16)> {
+    let mut same = (tracks.iter()).filter(|t| t.recording_mbid == track.recording_mbid);
+    let repeated = same.nth(1).is_some();
+    track.medium_no.zip(track.track_no).filter(|_| repeated)
+}
+
 pub fn assemble_release_detail(
     release: &ReleaseWithGroup,
     tracks: &[ReleaseTrackDbRow],
@@ -477,11 +485,7 @@ pub fn assemble_release_detail(
     let detail = release_response(release);
     let release = &release.row;
     let copy = |track: &ReleaseTrackDbRow| {
-        let mut same = tracks
-            .iter()
-            .filter(|t| t.recording_mbid == track.recording_mbid);
-        let repeated = same.nth(1).is_some();
-        let position = track.medium_no.zip(track.track_no).filter(|_| repeated);
+        let position = place_apart(track, tracks);
         available.exact(&track.recording_mbid, &release.mbid, position)
     };
     ReleaseDetail {
@@ -1143,20 +1147,21 @@ impl Edition {
         }
     }
 
-    /// The song `ids` names as this edition lists it: at its place, or where the release lists it
-    /// once. A release that lists it twice and a save that named no place say neither.
+    /// The song `ids` names as this edition lists it, and the place its copy must have. A song
+    /// the release lists once needs none, as on the album page, and is found whatever its number.
+    /// One it lists twice is found only at the place saved.
     pub fn track(
         &self,
         release: &ReleaseWithGroup,
         tracks: &[ReleaseTrackDbRow],
         ids: &[&str],
-    ) -> Option<TrackResponse> {
+    ) -> Option<(TrackResponse, Option<(i16, i16)>)> {
         let detail = assemble_release_detail(release, tracks, &Playable::default());
-        let mut on = (detail.tracks.into_iter()).filter(|t| ids.contains(&t.mbid.as_str()));
-        match self.place {
-            Some(place) => on.find(|t| t.medium_no.zip(t.track_no) == Some(place)),
-            None => on.next().filter(|_| on.next().is_none()),
-        }
+        let mut on = (tracks.iter().zip(detail.tracks))
+            .filter(|(row, _)| ids.contains(&row.recording_mbid.as_str()))
+            .map(|(row, shown)| (shown, place_apart(row, tracks)))
+            .filter(|(_, apart)| apart.is_none() || *apart == self.place);
+        on.next().filter(|_| on.next().is_none())
     }
 }
 

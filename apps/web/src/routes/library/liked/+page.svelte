@@ -12,7 +12,7 @@
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
 	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
 	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
-	import { savedSongs, unavailable } from '#lib/library/playlist-rows.js';
+	import { requestedPlace, savedSongs, unavailable } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
@@ -121,8 +121,9 @@
 				{#snippet request(row: TrackRow)}
 					{#if row.recordingMbid && row.releaseMbid}
 						{@const song = { mbid: row.recordingMbid, release_mbid: row.releaseMbid, place: row.place }}
-						{#if found.get(songKey(song))?.release_mbid === song.release_mbid}
-							<RequestButton kind="recording" mbid={song.mbid} release={song.release_mbid} place={song.place} title={row.title} />
+						{@const track = found.get(songKey(song))}
+						{#if track && track.release_mbid === song.release_mbid}
+							<RequestButton kind="recording" mbid={song.mbid} release={song.release_mbid} place={requestedPlace(song, track)} title={row.title} />
 						{/if}
 					{/if}
 				{/snippet}

@@ -5773,16 +5773,25 @@ where
                 };
                 if saved_on.is_some() && !matches!(on, Some(None)) {
                     let (release, place) = (&edition.release, edition.place);
-                    copy = match place {
-                        Some(at) => ids.iter().flat_map(|id| found.copies(id)).find(|a| {
-                            a.release.as_ref() == Some(release) && a.position == Some(at)
-                        }),
-                        None => (found.exact(&saved, release, None))
+                    let copy_at = |at| {
+                        ids.iter()
+                            .flat_map(|id| found.copies(id))
+                            .find(|a| a.release.as_ref() == Some(release) && a.position == Some(at))
+                    };
+                    // Renumbering moves the listing and not the copy, so a song listed once
+                    // plays its release's copy from any place.
+                    let any = match &on {
+                        Some(on) => matches!(on, Some((_, None))),
+                        None => place.is_none(),
+                    };
+                    copy = match place.and_then(copy_at) {
+                        None if any => (found.exact(&saved, release, None))
                             .or_else(|| found.exact(&lower, release, None)),
+                        exact => exact,
                     };
                 }
                 match on {
-                    Some(Some(on)) => track = on,
+                    Some(Some((on, _))) => track = on,
                     // The copy still plays, so the song shows without an album, cover or place.
                     None if copy.is_some() => {
                         (track.release_mbid, track.release, track.art_url) = (None, None, None);
@@ -5801,14 +5810,14 @@ where
             // Without a browser playback index the recording row can still name
             // another edition. Resolve a placed link even on a catalogue-only site.
             if let Some(edition) = saved_on.filter(|e| e.place.is_some()) {
-                let mut on = match on_edition(&edition).await {
+                let (mut on, apart) = match on_edition(&edition).await {
                     Ok(Some(Some(on))) => on,
                     Ok(_) => return not_found(),
                     Err(_) => return unavailable(),
                 };
                 on.available = track.available
                     && track.release_mbid.as_ref() == Some(&edition.release)
-                    && track.medium_no.zip(track.track_no) == edition.place;
+                    && (apart.is_none() || track.medium_no.zip(track.track_no) == apart);
                 track = on;
             }
         }

@@ -32,7 +32,7 @@
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { createSongLikes } from './song-likes.svelte.js';
-	import { moved, savedSongs, trackRow, unavailable } from './playlist-rows.js';
+	import { moved, requestedPlace, savedSongs, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	let { id }: { id: string } = $props();
@@ -252,7 +252,7 @@
 			{@const song = selected(row.key)}
 			{@const track = resolved.get(songKey(song))}
 			{#if track && (!song.release_mbid || song.release_mbid === track.release_mbid)}
-				<RequestButton kind="recording" mbid={row.mbid ?? row.key} release={row.releaseMbid} place={row.releaseMbid ? row.place : undefined} title={row.title} />
+				<RequestButton kind="recording" mbid={row.mbid ?? row.key} release={row.releaseMbid} place={song.release_mbid ? requestedPlace(song, track) : undefined} title={row.title} />
 			{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}

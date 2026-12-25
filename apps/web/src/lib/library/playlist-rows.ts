@@ -43,6 +43,12 @@ export function rowSelection(track: CatalogueTrack, saved?: SavedSong) {
 	};
 }
 
+/** Where to ask for a missing song saved at a place: where its release lists it now, since MusicBrainz can renumber it after the save. */
+export function requestedPlace(saved: SavedSong, track: CatalogueTrack): Place | undefined {
+	const { medium_no, track_no } = track;
+	return saved.place && medium_no != null && track_no != null ? { medium_no, track_no } : undefined;
+}
+
 export function trackRow(track: CatalogueTrack, saved?: SavedSong): TrackRow {
 	const selection = rowSelection(track, saved);
 	return {
