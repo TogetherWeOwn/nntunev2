@@ -377,6 +377,7 @@ for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to son
 	test(`${label} says so when the browser never lists its caches, and works once it does`, async ({ page, origin }) => {
 		const api = await open(page, origin), asked: string[] = [];
 		await page.route('**/v1/radio?**', (route) => route.fulfill({ json: { items: daylist.tracks.slice(2, 5) } }));
+		await page.route('**/v1/me/hidden/**', (route) => route.fulfill({ json: { ok: true } }));
 		page.on('request', (request) => { if (/\/v1\/(radio|me\/hidden\/)/.test(request.url())) asked.push(request.method()); });
 		const item = await press(page, label);
 		await slowCaches(page, Infinity);
