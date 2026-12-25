@@ -1376,7 +1376,7 @@ class MirrorPostgresTest(unittest.TestCase):
     """The release command's grants and title clear before and after confirmation and edition search."""
 
     def setUp(self):
-        port = int(os.environ.get("MB_REFRESH_TEST_PORT", "5432"))
+        port = int(os.environ.get("PGPORT", "5432"))
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1", "PGPORT": str(port),
                  "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci", "PGPASSWORD": "synthetic-fixture-only"}
         self.env = admin
@@ -1410,7 +1410,7 @@ class MirrorPostgresTest(unittest.TestCase):
                               check=True, capture_output=True, timeout=30).stdout.strip()
 
     def add_writer_columns(self):
-        self.sql((Path(__file__).resolve().parents[3] / "migrations/0118_mb_title_confirmation.sql").read_text())
+        self.sql((Path(__file__).resolve().parents[3] / "migrations/0119_mb_title_confirmation.sql").read_text())
 
     def apply(self):
         """The readers' grant as every apply commits it, beside the replay role's grants."""
@@ -1467,7 +1467,7 @@ class MirrorPostgresTest(unittest.TestCase):
             UPDATE mb_track SET title = (SELECT string_agg(md5(i::text), '') FROM generate_series(1,250) i)
                 WHERE title IS NOT NULL;""")
         self.apply()
-        migration = (migrations / "0119_mb_search_edition.sql").read_text()
+        migration = (migrations / "0120_mb_search_edition.sql").read_text()
         self.sql(migration)
 
         def search(reader):

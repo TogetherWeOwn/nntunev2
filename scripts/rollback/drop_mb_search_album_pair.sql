@@ -1,4 +1,4 @@
--- Rollback asset for the album pair view (0114), mirror target. It is not a migration and no mirror step sees it here:
+-- Rollback asset for the album pair view (0115), mirror target. It is not a migration and no mirror step sees it here:
 -- stage_rollback.py copies it to the next free migration number only once production serves an API that no longer
 -- reads the view, because that API's album search fails without it. It drops the view and restores 0083's
 -- mb_refresh_search(). restore_mb_search_album_pair.sql builds the view again.

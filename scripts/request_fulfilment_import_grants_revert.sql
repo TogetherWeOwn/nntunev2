@@ -1,7 +1,7 @@
 -- Withdraws scripts/request_fulfilment_import_grants.sql. The request
 -- fulfilment grants apply it whenever new imports are not switched on, so it
 -- removes only what that file adds, and does nothing when it is already
--- withdrawn or migration 0109 is absent. Imports already published keep playing.
+-- withdrawn or migration 0110 is absent. Imports already published keep playing.
 DROP VIEW IF EXISTS public.request_fulfilment_references, public.request_fulfilment_decoded;
 DROP TRIGGER IF EXISTS request_fulfilment_import_scope ON public.flac_imports;
 DROP TRIGGER IF EXISTS request_fulfilment_import_scope ON public.flac_import_pictures;

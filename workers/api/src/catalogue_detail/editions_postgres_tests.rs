@@ -178,7 +178,8 @@ async fn each_release_shows_its_own_title_discs_positions_and_copies() {
     assert_eq!(versions(&two), all);
     let hidden = open(&db, TWO_DISCS, true).await;
     assert_eq!(rows(&hidden), rows(&two)[..3]);
-    assert_eq!(versions(&hidden), all);
+    // The twin has nothing to play, so it is listed only while it is the release that is open.
+    assert_eq!(versions(&hidden), all[..2]);
 
     // Identical title, discs and songs, a different release: none of the others' copies.
     let twin = open(&db, TWIN, false).await;

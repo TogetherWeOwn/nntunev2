@@ -183,6 +183,12 @@ def api_config(env, *, verified_hyperdrive_ids):
         if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
             variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
                 env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS", r"-1|[0-9]{1,6}|1000000")
+        # Read only while fulfilment is on, so its `false` alone switches everything off whatever these still say.
+        rights = optional_arm(env, "REQUEST_FULFILMENT_PRODUCTION_IMPORTS")
+        if optional_arm(env, "REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS"):
+            if not rights or "MB_PLACEMENT_DB" not in bindings:
+                raise ValueError("Starting new imports requires the import rights and the placement coordinator")
+            variables["REQUEST_FULFILMENT_START_IMPORTS"] = "1"
     return {
         "name": API,
         "main": "build/worker/shim.mjs",
