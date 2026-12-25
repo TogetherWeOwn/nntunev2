@@ -67,6 +67,7 @@ LOOKUPS = (
     "mb_release_search('Album', 1, 0)", "mb_recording_search('Track', 1, 0)", f"mb_artist_lookup('{{{ID}}}')",
     f"mb_release_lookup('{{{ID}}}')", f"mb_recording_lookup('{{{ID}}}')", f"mb_release_group_lookup('{ID}')",
     f"mb_linked_releases('{ID}', 'artist')", f"mb_tracks_for_release('{ID}')", f"mb_tracks_for_recording('{ID}')",
+    f"mb_credits_for_recording('{ID}')",
     f"mb_recording_isrcs('{ID}')", "mb_isrc_recordings('{USAAA2600001}')", f"mb_url_lookup('{ID}')",
     f"mb_artist_urls('{ID}')", f"mb_recording_urls('{ID}')", f"mb_music_video_relatives('{ID}')",
 )

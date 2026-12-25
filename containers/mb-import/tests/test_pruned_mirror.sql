@@ -152,6 +152,19 @@ BEGIN
             RAISE EXCEPTION 'track membership or edition title changed in the % read', wanted;
         END IF;
     END LOOP;
+    IF EXISTS (
+        WITH expected AS (
+            SELECT t.recording_mbid, t.release_mbid, t.medium_no, t.track_no, r.artist_mbid, r.year, r.release_group_mbid
+            FROM public.mb_track t JOIN public.mb_release r ON r.mbid = t.release_mbid
+        ), actual AS (
+            SELECT r.mbid, c.* FROM public.mb_recording r CROSS JOIN LATERAL mb_pruned.mb_credits_for_recording(r.mbid) c
+        )
+        (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+        UNION ALL
+        (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    ) THEN
+        RAISE EXCEPTION 'a release credit changed in the recording read';
+    END IF;
     IF (SELECT array_agg(medium_no ORDER BY medium_no, track_no)
         FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[1, 2]::smallint[]
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000003'))

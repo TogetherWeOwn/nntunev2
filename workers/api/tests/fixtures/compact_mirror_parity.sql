@@ -65,6 +65,61 @@ FROM mb_recording WHERE release_mbid = '00000000-0000-0000-0000-000000000006';
 -- An edition can print another title. No reader here shows it.
 UPDATE mb_track SET title = 'Track (radio edit)' WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
 
+-- Each recording on release a is credited to two performers one release apart, so leaving out any credit can name
+-- the wrong one. 'Fewer' has the earlier releases, so it also wins a tie. The release IDs follow the row order.
+INSERT INTO mb_artist (mbid, name) VALUES
+    ('a0000000-0000-0000-0000-000000000004', 'Fewer'),
+    ('a0000000-0000-0000-0000-000000000005', 'More');
+INSERT INTO mb_release (mbid, title, artist_mbid)
+VALUES ('c0000000-0000-0000-0000-00000000000a', 'Counted', '89ad4ac3-39f7-470e-963a-56509c546377');
+CREATE TEMP TABLE counted AS
+SELECT c.credits, o.name AS row_order, n,
+       ('f0000000-0000-0000-0000-' || lpad(dense_rank() OVER (ORDER BY c.credits, o.name)::text, 12, '0'))::uuid AS recording,
+       row_number() OVER (ORDER BY c.credits, o.name,
+                          CASE o.name WHEN 'rising' THEN n WHEN 'falling' THEN -n ELSE hashint4(n) END) AS place
+FROM (VALUES (199), (200), (201), (1000)) c(credits)
+CROSS JOIN (VALUES ('rising'), ('falling'), ('mixed')) o(name)
+CROSS JOIN LATERAL generate_series(1, c.credits) n;
+ALTER TABLE counted ADD release uuid;
+UPDATE counted SET release = ('e' || lpad(to_hex(place * 64), 7, '0') || '-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid;
+INSERT INTO mb_recording (mbid, title) SELECT DISTINCT recording, credits || ' ' || row_order FROM counted;
+INSERT INTO mb_release (mbid, title, artist_mbid, year)
+SELECT release, 'Counted', CASE WHEN n < credits / 2.0 THEN 'a0000000-0000-0000-0000-000000000004'
+                                ELSE 'a0000000-0000-0000-0000-000000000005' END::uuid, 1000 + n
+FROM counted ORDER BY place;
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT release, recording, 1, 1 FROM counted ORDER BY place;
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT 'c0000000-0000-0000-0000-00000000000a', recording, 1, row_number() OVER (ORDER BY recording)
+FROM (SELECT DISTINCT recording FROM counted) r;
+
+-- How one performer is chosen over another. 'Single groups' has two artists on several releases of one group each.
+-- The other two tie on release groups: in 'Earlier' the higher artist ID has the earlier year, in 'Lower ID' the
+-- years tie too.
+INSERT INTO mb_release (mbid, title, artist_mbid)
+VALUES ('c0000000-0000-0000-0000-00000000000b', 'Chosen', '89ad4ac3-39f7-470e-963a-56509c546377');
+INSERT INTO mb_recording (mbid, title) VALUES
+    ('f1000000-0000-0000-0000-000000000001', 'Single groups'),
+    ('f1000000-0000-0000-0000-000000000002', 'Earlier'),
+    ('f1000000-0000-0000-0000-000000000003', 'Lower ID');
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT 'c0000000-0000-0000-0000-00000000000b', mbid, 1, right(mbid::text, 1)::smallint
+FROM mb_recording WHERE mbid::text LIKE 'f1%';
+CREATE TEMP TABLE chosen (n integer, recording integer, artist integer, year integer, release_group integer);
+INSERT INTO chosen VALUES
+    (1, 1, 5, 1990, 1), (2, 1, 5, 1991, 1), (3, 1, 4, 1992, 2), (4, 1, 4, 1993, 2),
+    (5, 2, 5, 1990, NULL), (6, 2, 5, 1999, NULL), (7, 2, 4, 1991, NULL), (8, 2, 4, 1992, NULL),
+    (9, 3, 5, 1990, NULL), (10, 3, 5, 1991, NULL), (11, 3, 4, 1990, NULL), (12, 3, 4, 1999, NULL);
+INSERT INTO mb_release (mbid, title, artist_mbid, year, release_group_mbid)
+SELECT ('f1000000-0000-0000-0001-' || lpad(n::text, 12, '0'))::uuid, 'Chosen',
+       ('a0000000-0000-0000-0000-00000000000' || artist)::uuid, year,
+       ('90000000-0000-0000-0000-00000000000' || release_group)::uuid
+FROM chosen ORDER BY n;
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT ('f1000000-0000-0000-0001-' || lpad(n::text, 12, '0'))::uuid,
+       ('f1000000-0000-0000-0000-00000000000' || recording)::uuid, 1, 1
+FROM chosen ORDER BY n;
+
 INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES
     ('10000000-0000-0000-0000-000000000001', 'USABC2400001'),
     ('ffff0000-0000-0000-0000-000000000005', 'USABC2400001'),
