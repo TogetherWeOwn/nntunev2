@@ -1053,8 +1053,7 @@ jobs:
       - name: Every PostgreSQL test has a CI step that runs it
         run: python3 workers/api/tests/run_postgres_tests.py --check ingest
       - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --all-targets -- -D warnings
-      # This build already warns about an unused import, so only the calls that clippy.toml refuses fail it.
-      - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown -- -D clippy::disallowed_methods
+      - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/ingest/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
