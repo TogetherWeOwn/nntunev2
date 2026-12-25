@@ -8,6 +8,7 @@ import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
+import { attempt } from '../latest.js';
 import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
@@ -161,7 +162,7 @@ export function createPlayerController(
 		const track = snapshot.tracks[index];
 		if (!track) return;
 		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
-		if (source) void media.playSelected(snapshot, index, source);
+		if (source) void attempt(media.playSelected(snapshot, index, source));
 	}
 
 	function announceQueue(text: string, replay = false): void {

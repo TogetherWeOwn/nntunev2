@@ -1,5 +1,6 @@
-import { playQueue } from '../catalogue/play.js';
+import { playQueue, startFirstOpen } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
+import { attempt, type Claim } from '../latest.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
 import { addTrack, currentTrack, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
@@ -27,8 +28,9 @@ const unique = (rows: readonly TrackRow[]) => [...new Map(rows.filter((row) => r
 
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: PickedId): Promise<void> {
 	const playable = unique(rows);
-	const start = playable.find((row) => row.id === startId) ?? playable.find((row) => !hidden.isBlocked(row)) ?? playable[0];
-	if (start) await playQueue(player, playable.map(queuedRow), start.id);
+	const start = (row: TrackRow, claim?: Claim) => playQueue(player, playable.map(queuedRow), row.id, undefined, claim);
+	const picked = playable.find((row) => row.id === startId);
+	await (picked ? attempt(start(picked)) : startFirstOpen(playable, hidden.isBlocked, start));
 }
 
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {

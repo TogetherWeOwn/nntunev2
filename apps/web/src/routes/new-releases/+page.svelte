@@ -11,6 +11,7 @@
 	import { playAll } from '#lib/catalogue/play.js';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
+	import { attempt as tryPlay, claimPlay } from '#lib/latest.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
@@ -31,7 +32,6 @@
 	let attempt = $state(0);
 	let notice = $state('');
 	let abort: AbortController | undefined;
-	let playing = 0;
 	const account = observeAccountSession(() => { abort?.abort(); releases = []; cursor = null; phase = 'sign-in'; });
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
@@ -86,19 +86,20 @@
 
 	async function play(release: CatalogueRelease) {
 		notice = '';
-		const latest = ++playing;
+		const isLatest = claimPlay();
+		let tracks: CatalogueTrack[];
 		const api = await client();
 		const signal = abort?.signal;
 		try {
 			if (!api || !signal) throw new Error('No session');
-			const { tracks } = await readAlbum(api, release.mbid, signal, true);
-			if (latest !== playing) return;
+			tracks = (await readAlbum(api, release.mbid, signal, true)).tracks as CatalogueTrack[];
 			if (!tracks.length) throw new Error('Nothing to play');
-			// Play here does not follow Allow explicit content.
-			await playAll(player, tracks as CatalogueTrack[]);
 		} catch {
-			if (latest === playing && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
+			if (isLatest() && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
+			return;
 		}
+		// Play here does not follow Allow explicit content.
+		if (isLatest()) await playAll(player, tracks, undefined, undefined, isLatest);
 	}
 </script>
 
@@ -132,7 +133,7 @@
 		<p role="status" class="notice">Loading new releases…</p>
 	{:else if releases.length}
 		<div class="grid">
-			{#each releases as release (release.mbid)}<NewReleaseCard {release} onplay={play} />{/each}
+			{#each releases as release (release.mbid)}<NewReleaseCard {release} onplay={(picked) => tryPlay(play(picked))} />{/each}
 		</div>
 		{#if phase === 'error'}
 			<p role="alert" class="notice">Couldn’t load more.{#if reference} <ErrorReference {reference} />{/if}</p>

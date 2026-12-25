@@ -52,6 +52,47 @@ it('hides at once, saves, and puts the song back when saving fails', async () =>
 	expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false);
 });
 
+it('tells an empty list from one that failed or is late, and asks again after a failure', async () => {
+	const hidden = await store();
+	fetchMock.mockResolvedValueOnce(new Response('{}', { status: 503 }));
+	expect(await hidden.known(1_000)).toBe(false);
+	const reply = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValueOnce(reply.promise);
+	expect(await hidden.known(1)).toBe(false);
+	reply.resolve(list({ tracks: [], artists: [] }));
+	expect(await hidden.known(1_000)).toBe(true);
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	account.clear();
+	expect(hidden.loaded).toBe(false);
+});
+
+it('after a 401 asks again only for a press, and works once the session answers', async () => {
+	const hidden = await store();
+	fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));
+	await hidden.load();
+	await hidden.load();
+	expect(fetchMock).toHaveBeenCalledTimes(1);
+	expect(await hidden.known(1_000)).toBe(false);
+	expect(hidden.signedOut).toBe(true);
+	await hidden.load();
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	fetchMock.mockImplementation(async () => list());
+	expect(await hidden.known(1_000)).toBe(true);
+	expect(hidden.signedOut).toBe(false);
+	expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(true);
+});
+
+it('forgets a 401 when the account changes', async () => {
+	const hidden = await store();
+	fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+	expect(await hidden.known(1_000)).toBe(false);
+	account.clear();
+	expect(hidden.signedOut).toBe(false);
+	expect(hidden.tracks).toEqual([]);
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await vi.waitFor(() => expect(hidden.loaded).toBe(true));
+});
+
 it('forgets the list when the account changes', async () => {
 	const hidden = await store();
 	fetchMock.mockResolvedValueOnce(list());
