@@ -808,20 +808,33 @@ python3 release_barcode_load.py load barcodes.tsv
 
 `extract` streams the `release` table out of the archive (or an extracted
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
-upserts it through `psql` in 20000-row chunks, one transaction each, skipping
+upserts it through `psql` in 500-row chunks, one transaction each, skipping
 releases the mirror lacks, so rerunning is safe. Credentials come from
-the `PG*` environment, as for the other loaders; run it as the table owner. A
-barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
-rerun both steps with a newer dump. Rollback is to stop running the loader and
-ship a forward migration dropping the table.
+the `PG*` environment, as for the other loaders; run it as the table owner,
+which also needs `UPDATE` on `mb_cc0_refresh_state` to lock its row. A barcode
+MusicBrainz later removes stays until the table is rebuilt. To refresh, rerun
+both steps with a newer dump. Rollback is to stop running the loader and ship a
+forward migration dropping the table.
 
-The dormant compact layout has its own copy, `mb_pruned.mb_release_barcode`.
-`compact-delta.sql` fills it from the row table, then `load` writes every layout
-the mirror has, so the copy that readers are not using stays ready for a switch
-or an undo. A packed release cannot be the target of a foreign key, so triggers
-refuse a barcode without its release and remove it with its release. Releases
-that replay adds have no barcode until the next `load`; after an undo, run
-`load` again for those that arrived while the compact layout was live.
+The dormant compact layout shows the same barcodes in `mb_pruned.mb_release_barcode`.
+It keeps no copy, because one would not fit the size cap. The row table stays the
+base, and `mb_pruned.delta_release_barcode` holds only what that table cannot: the
+barcodes of releases that replay added while the layout was live, and a mark for
+each release it removed. `load` always writes the rows, and the overlay as well where
+there is one, so the overlay grows with replay and not with the size of a load. A
+packed release cannot be the target of a foreign key, so triggers refuse a barcode
+without its release and remove it with its release. Releases that replay adds or
+brings back have no barcode until the next `load`. After an undo, the rows take back
+the barcodes they lack when replay brings them to the compact layout's checkpoint,
+so keep `mb_pruned` until then. A `load` run before the rows catch up misses newer
+releases, so run it again afterwards.
+
+The login that builds the compact layout owns that view and hands the barcodes
+back. Beside the rights in [0086](#credited-artists-0086), it needs `SELECT`,
+`INSERT` and `UPDATE` on `mb_release_barcode`. Without them `compact-build` refuses
+with `compact_barcode_rights_missing`, before it changes anything.
+The row barcodes must outlive the other row tables, so `compact-retire` does not
+drop them. Their foreign key to `mb_release` refuses it until that key is dropped.
 
 ## Dormant CC0 export refresh
 
@@ -1087,6 +1100,13 @@ another working reader from the API's. Before changing anything, it refuses when
 (`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
 the API's packed reads as that role, and compares a credited artist and a display title with the row tables. If one
 fails, activation reports `psql_failed` and commits neither.
+
+`compact-activate` compares every row of `mb_pruned.delta_release_barcode` with the row table. A barcode that is hidden,
+different or without a row refuses the switch with `compact_barcode_entry_missing` before the host changes, and the
+transaction that sets the marker asks again. The overlay is empty after a first `compact-build`, and after an earlier
+switch it may be large. A comparison that does not finish in 20 seconds refuses with `psql_failed`. A barcode load mends a
+hidden or different barcode. For one without a row, or an overlay too large to compare, drop `mb_pruned` and run
+`compact-build` again. After an undo, wait until the rows have caught up, or what only the packed copy holds is lost.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only

@@ -285,8 +285,28 @@ class ReplayTest(unittest.TestCase):
             INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
         packed = "55555555-5555-4555-8555-555555555555"
         sql(f"INSERT INTO mb_release_barcode VALUES ('{packed}', '{9:014}')")
-        for script in ("prune-mirror.sql", "compact-delta.sql"):
-            sql((TESTS.parent / script).read_text())
+        # Neither login is a superuser or owns the rows, and only the migrator may write barcodes.
+        migrator, runtime = (f"mb_{name}_{os.getpid()}" for name in ("migrator", "runtime"))
+        catalogue = ",".join(f"mb_{table}" for table in TABLES)
+        sql(f"""CREATE ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
+            CREATE ROLE {runtime} LOGIN PASSWORD 'synthetic-fixture-only';
+            GRANT CREATE ON DATABASE nntune_mb_prune_rehearsal TO {migrator};
+            GRANT SELECT ON {catalogue} TO {migrator};
+            GRANT SELECT, TRIGGER, UPDATE ON {replay.STATE} TO {migrator};
+            GRANT SELECT, INSERT, UPDATE ON mb_release_barcode TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON mb_recording_credit, mb_recording_display_title TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {catalogue} TO {runtime};
+            GRANT SELECT, UPDATE ON {replay.STATE} TO {runtime};""")
+        self.addCleanup(sql, f"DROP OWNED BY {migrator}, {runtime} CASCADE; DROP ROLE {migrator}, {runtime}")
+
+        def login(role):
+            return patch.dict(os.environ, PGUSER=role)
+
+        def build():
+            with login(migrator):
+                for script in ("prune-mirror.sql", "compact-delta.sql"):
+                    sql((TESTS.parent / script).read_text())
+        build()
         self.db.execute("VACUUM INTO ?", (str(self.work / "rows.sqlite"),))
         rows_store = connect(self.work / "rows.sqlite")
         self.addCleanup(rows_store.close)
@@ -357,6 +377,15 @@ class ReplayTest(unittest.TestCase):
         source.write_text(f"{packed}\t{1:014}\n{added}\t{2:014}\n")
         new = {"id": "39", "gid": added, "name": "Added", "artist_credit": "300", "release_group": "40"}
         barcodes = "SELECT string_agg(ltrim(barcode, '0'), ',' ORDER BY barcode) FROM mb_pruned.mb_release_barcode"
+        rows = barcodes.replace("mb_pruned", "public")
+        for right in (f"UPDATE ON {replay.STATE}", "INSERT ON mb_release_barcode", "UPDATE ON mb_release_barcode"):
+            with self.subTest(f"a load without {right}"):
+                sql(f"REVOKE {right} FROM {migrator}")
+                with login(migrator), self.assertRaises(SystemExit):
+                    load_barcodes(source, 20000, 0)
+                self.assertEqual((sql(rows), sql(barcodes)), ("9", "9"))
+                sql(f"GRANT {right} TO {migrator}")
+        packets = []
         for step, (edit, replayed, loaded) in enumerate((
             (change("release", "i", {}, new), "9", "1,2"),
             (change("release", "d", {"id": "39"}, {}), "1", "1"),
@@ -364,14 +393,45 @@ class ReplayTest(unittest.TestCase):
             (change("release", "d", {"id": "30"}, {}), "2", "2"),
         ), 1):
             before = replay.local_state(self.db)
-            replay.stage_packet(self.db, packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64,
-                                                (edit,)), self.work, True)
+            packets.append(packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64, (edit,)))
+            replay.stage_packet(self.db, packets[-1], self.work, True)
             replay.publish(self.db, self.work, True)
             self.assertEqual(sql(barcodes), replayed)
-            load_barcodes(source, 20000, 0)
+            with login(migrator):
+                load_barcodes(source, 20000, 0)
             self.assertEqual(sql(barcodes), loaded)
+            # The size cap leaves room only for what the rows cannot hold, here the added release.
+            self.assertEqual(sql("SELECT count(barcode) FROM mb_pruned.delta_release_barcode"), str(loaded.count("2")))
         with self.assertRaises(subprocess.CalledProcessError):
-            sql(f"INSERT INTO mb_pruned.mb_release_barcode VALUES ('{packed}', '{3:014}')")
+            sql(f"UPDATE mb_pruned.delta_release_barcode SET barcode = '{3:014}' WHERE release_mbid = '{packed}'")
+
+        # After an undo the rows replay the same packets as a login that cannot write barcodes.
+        self.assertEqual(sql(f"SELECT has_any_column_privilege('{runtime}', 'mb_release_barcode', 'INSERT')"), "f")
+        sql(f"""CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
+            CREATE CONSTRAINT TRIGGER lose_commit AFTER UPDATE ON {replay.STATE} DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW WHEN (NEW.sequence = {packets[-1].sequence}) EXECUTE FUNCTION lose_commit();""")
+        for step in packets:
+            replay.stage_packet(rows_store, step, self.work)
+            if step is packets[-1]:
+                with login(runtime), self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+                    replay.publish(rows_store, self.work)
+                self.assertEqual((sql(rows), replay.mirror_state()[0]), ("1", step.sequence - 1))
+                sql("DROP FUNCTION lose_commit() CASCADE")
+            with login(runtime):
+                replay.publish(rows_store, self.work)
+        self.assertEqual(sql("TABLE mb_release_barcode"), f"{added}|{2:014}")
+        self.assertEqual(replay.mirror_state(), (packets[-1].sequence, packets[-1].digest))
+        sql("DROP SCHEMA mb_pruned CASCADE")
+        build()
+        self.assertEqual(sql(barcodes), "2")
+        for edit in (change("release", "d", {"id": "39"}, {}), change("release", "i", {}, new)):
+            before = replay.local_state(rows_store)
+            replay.stage_packet(rows_store, packet(before[0][0] + 1, before[1] + timedelta(hours=1), "8" * 64, (edit,)),
+                                self.work)
+            with login(runtime):
+                replay.publish(rows_store, self.work)
+            self.assertEqual(sql(rows), "")
 
         with self.db:
             self.db.execute("UPDATE track_title SET state='published'")
