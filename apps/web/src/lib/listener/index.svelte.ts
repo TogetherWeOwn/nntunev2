@@ -63,23 +63,26 @@ function createListenerHost() {
 		}
 	}
 
+	const peek = () => untrack(() => current);
+	const bumpRevision = () => { revision = untrack(() => revision) + 1; };
+
 	function retire(target?: ManagedListenerOwner, reason: SwitchReason = 'transition'): void {
-		if (target && current !== target) return;
-		const previous = current;
+		const previous = peek();
+		if (target && previous !== target) return;
 		current = null;
 		if (previous) previous._dispose();
-		revision += 1;
+		bumpRevision();
 		notifySwitch(reason, previous);
 	}
 
 	function handleStaleOwner(stale: ManagedListenerOwner): void {
-		if (current === stale) retire(stale, 'stale');
+		if (peek() === stale) retire(stale, 'stale');
 		notifyStalePress(stale);
 	}
 
 	function install(session: AccountSession): ManagedListenerOwner {
-		if (current?.session === session && current.isCurrent()) return current;
-		const previous = current;
+		const previous = peek();
+		if (previous?.session === session && previous.isCurrent()) return previous;
 		if (previous) {
 			current = null;
 			previous._dispose();
@@ -97,7 +100,7 @@ function createListenerHost() {
 		}
 		current = scope;
 		if (previous) {
-			revision += 1;
+			bumpRevision();
 			notifySwitch('fence', previous);
 		}
 		session.signal.addEventListener('abort', () => retire(scope, 'fence'), { once: true });
@@ -106,8 +109,9 @@ function createListenerHost() {
 
 	async function acquire(signal?: AbortSignal, options?: Parameters<typeof captureAuthFence>[0]): Promise<ListenerOwner | undefined> {
 		ensureWatched();
-		if (current && !current.isCurrent()) {
-			retire(current, 'expired');
+		const existing = peek();
+		if (existing && !existing.isCurrent()) {
+			retire(existing, 'expired');
 		}
 		for (let turn = 1; turn <= SIGN_IN_TURNS; turn++) {
 			await signInSettled(signal).catch(() => undefined);
@@ -127,7 +131,8 @@ function createListenerHost() {
 
 	function fromSession(session: AccountSession): ListenerOwner {
 		ensureWatched();
-		if (current?.session === session && current.isCurrent()) return current;
+		const existing = peek();
+		if (existing?.session === session && existing.isCurrent()) return existing;
 		if (session.isCurrent()) return install(session);
 		const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } });
 		const boundApi = (binding?: string, baseUrl = PUBLIC_API_BASE_URL) =>
@@ -138,7 +143,8 @@ function createListenerHost() {
 	function fixtureOwner(): ListenerOwner | undefined {
 		if (import.meta.env.MODE !== 'test' && import.meta.env.MODE !== 'browser-fixtures') return undefined;
 		ensureWatched();
-		if (current?.isCurrent()) return current;
+		const existing = peek();
+		if (existing?.isCurrent()) return existing;
 		const controller = new AbortController();
 		const session: AccountSession = {
 			generation: 'legacy-fixture',

@@ -9,9 +9,10 @@ interface MemberSettingsStore {
 	update(patch: Partial<MemberSettings>): Promise<void>;
 }
 
+let catalogueVersion = $state(0);
+
 function createOwnerMemberSettings(owner: ListenerOwner): MemberSettingsStore {
 	let value = $state.raw<MemberSettings>(DEFAULT_MEMBER_SETTINGS);
-	let catalogueVersion = $state(0);
 	let loaded = $state(false);
 	let confirmed = DEFAULT_MEMBER_SETTINGS;
 	let pending: Promise<void> | undefined;
@@ -78,13 +79,12 @@ const emptySettings = (): MemberSettingsStore => ({
 });
 
 const settingsStore = defineListenerStore(createOwnerMemberSettings, emptySettings);
-const currentCatalogueVersion = $derived(settingsStore.current.catalogueVersion);
 
 export const settingsFor = (owner: ListenerOwner): MemberSettingsStore => settingsStore.forOwner(owner);
 
 export const memberSettings: MemberSettingsStore = {
 	get value() { return settingsStore.current.value; },
-	get catalogueVersion() { return currentCatalogueVersion; },
+	get catalogueVersion() { return catalogueVersion; },
 	get loaded() { return settingsStore.current.loaded; },
 	async load() {
 		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();

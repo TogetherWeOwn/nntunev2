@@ -112,6 +112,12 @@ test('catches forging Owned values by cast or importing listener internals outsi
 	const testingMistake = `import { createTestListener } from '../listener/testing.js';
 		export const forge = createTestListener;`;
 	expect(rules(testingMistake, '/src/lib/catalogue/bad.ts')).toEqual(['forged-owned']);
+
+	const fixtureMistake = `import { listener } from '../listener/index.svelte.js';
+		export const a = listener.fixtureOwner();
+		export const b = listener['fixtureOwner']();`;
+	expect(rules(fixtureMistake, '/src/lib/catalogue/bad.ts')).toEqual(['forged-owned', 'forged-owned']);
+	expect(rules(fixtureMistake, '/src/lib/library/listing.svelte.ts')).toEqual([]);
 });
 
 test('allows public auth pages and non-listener onMount calls without false positives', () => {

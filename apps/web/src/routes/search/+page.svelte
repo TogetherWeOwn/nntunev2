@@ -83,7 +83,7 @@
 		}
 	});
 	onMount(() => mountLibraryRefresher(refresher));
-	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
+	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; awaitCrossTabTransition = false; }));
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
@@ -104,11 +104,19 @@
 	let reference = $state<string>();
 	let attempt = $state(0);
 	let reload = $state(0);
-	let lastGeneration: string | undefined;
+	let awaitCrossTabTransition = false;
 
 	$effect(() => listener.onSwitch((reason) => {
 		shown = browse = undefined;
-		if (reason !== 'transition') reload += 1;
+		if (reason === 'transition') {
+			if (awaitCrossTabTransition && !signedOutHere) {
+				awaitCrossTabTransition = false;
+				reload += 1;
+			}
+		} else {
+			if (reason === 'fence') awaitCrossTabTransition = true;
+			reload += 1;
+		}
 	}));
 
 	$effect(() => {
@@ -122,10 +130,8 @@
 		phase = 'loading';
 		reference = undefined;
 		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
-		const retryLibraryAfterCrossTabSignIn = (generation: string) => {
-			const changed = generation !== lastGeneration;
-			lastGeneration = generation;
-			if (changed && requiresSignIn && !signedOutHere) void refresher.refresh();
+		const retryLibraryAfterCrossTabSignIn = () => {
+			if (requiresSignIn && !signedOutHere) void refresher.refresh();
 		};
 		void (async () => {
 			let owner: ListenerOwner | undefined;
@@ -141,7 +147,7 @@
 					if (!owner.ensureCurrent()) return;
 					shown = { tab: active.id, q, ...hit.found };
 					phase = 'idle';
-					retryLibraryAfterCrossTabSignIn(owner.session.generation);
+					retryLibraryAfterCrossTabSignIn();
 					return;
 				}
 				let complete = true;
@@ -157,7 +163,7 @@
 				if (complete) remember(owner, key, found);
 				shown = { tab: active.id, q, ...found };
 				phase = 'idle';
-				retryLibraryAfterCrossTabSignIn(owner.session.generation);
+				retryLibraryAfterCrossTabSignIn();
 			} catch (cause: unknown) {
 				if (signal.aborted) return;
 				if (owner && !owner.ensureCurrent()) return;

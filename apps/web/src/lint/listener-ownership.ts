@@ -181,7 +181,11 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 
 		if (!inListener && file !== '/src/lib/library/listing.svelte.ts' && node.type === 'CallExpression') {
 			const callee = node.callee;
-			if (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.name === 'fixtureOwner') {
+			const isFixture =
+				callee?.type === 'MemberExpression' &&
+				((!callee.computed && callee.property?.name === 'fixtureOwner') ||
+					(callee.computed && callee.property?.type === 'Literal' && callee.property.value === 'fixtureOwner'));
+			if (isFixture) {
 				record(
 					node.start,
 					'forged-owned',
