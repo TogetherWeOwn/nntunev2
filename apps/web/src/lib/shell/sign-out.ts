@@ -1,25 +1,25 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { notifyLocalAuthTransition } from '#lib/auth-transition.js';
 import { clearSignedInEmail } from '#lib/signed-in-email.js';
+import { signingOut } from './signing-out.svelte.js';
 import { clearToasts, pushToast, showRequestReference } from './toasts.js';
 
-let signingOut = false;
-
 export async function signOut(): Promise<void> {
-	if (signingOut) return;
-	signingOut = true;
+	if (signingOut.now) return;
+	signingOut.now = true;
 	let cache!: typeof import('#lib/library/cache.js');
 	try {
-		const [{ ApiClient, ApiError }, loaded, { afterEdits }] = await Promise.all([
+		const [{ ApiClient, ApiError }, loaded, playlists] = await Promise.all([
 			import('#lib/api/client.js'),
 			import('#lib/library/cache.js'),
-			import('#lib/library/member-playlists.svelte.js')
+			import('#lib/library/member-playlists.svelte.js').catch(() => null)
 		]);
 		cache = loaded;
-		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
+		const logout = (fetchFn?: typeof fetch) =>
+			new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, fetchFn }).logout().then(() => true);
 		try {
-			if (!await afterEdits(() => client.logout().then(() => true))) {
-				signingOut = false;
+			if (!await (playlists ? playlists.afterEdits('/v1/session/logout', logout) : logout())) {
+				signingOut.now = false;
 				return;
 			}
 		} catch (error) {
@@ -28,7 +28,7 @@ export async function signOut(): Promise<void> {
 		}
 	} catch {
 		pushToast('Could not sign out. Please try again.');
-		signingOut = false;
+		signingOut.now = false;
 		return;
 	}
 	clearToasts();
@@ -36,6 +36,6 @@ export async function signOut(): Promise<void> {
 	clearSignedInEmail();
 	notifyLocalAuthTransition();
 	await purge;
-	signingOut = false;
+	signingOut.now = false;
 	window.location.href = '/login';
 }

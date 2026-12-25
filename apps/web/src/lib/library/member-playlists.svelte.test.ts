@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, PENDING_PREFIX } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
@@ -59,7 +59,7 @@ const newBrowser = () => {
 	// The keys of a browser's storage are its own properties.
 	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
-		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
+		setItem: (key: string, value: string) => void (key === AUTH_GENERATION_KEY ? (generation = value) : kept.set(key, value)), removeItem: (key: string) => void kept.delete(key)
 	}, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }), sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
@@ -187,6 +187,65 @@ it.each([true, false])('does not end the session of someone who signed in while 
 	await out;
 	expect(writes()).not.toContain(LOGOUT);
 	expect(window.location.href).toBe('/library');
+});
+
+it('signs out at once and only once when the member leaves the page during the wait', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	// Nothing runs after this event in a page that is closed, so the request has to be out already.
+	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ keepalive: true, credentials: 'include' });
+	// Back brings the page back as it was.
+	window.dispatchEvent(new Event('pagehide'));
+	window.dispatchEvent(new Event('pageshow'));
+	answer(0);
+	await out;
+	await turn();
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(window.location.href).toBe('/login');
+});
+
+it.each([true, false])('sends no sign-out for someone who signed in before the page was left (heard of it: %s)', async (heard) => {
+	const { answer, out, writes } = await signOutAfterEdits();
+	await turn();
+	switchAccount(heard);
+	window.dispatchEvent(new Event('pagehide'));
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+it('reloads instead of redirecting to login when someone else signed in before pageshow', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	switchAccount(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await turn();
+	expect(reload).toHaveBeenCalledOnce();
+	expect(window.location.href).toBe('/library');
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	answer(0);
+	await out;
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(window.location.href).toBe('/library');
+});
+
+it('sends no sign-out on pagehide while an auth transition marker is pending', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	kept.set(`${PENDING_PREFIX}pending-1`, '');
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).not.toContain(LOGOUT);
+	kept.delete(`${PENDING_PREFIX}pending-1`);
+	switchAccount(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
 });
 
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {

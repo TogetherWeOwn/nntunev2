@@ -3,7 +3,7 @@ import { ApiError } from '../api/client.js';
 import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
-import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, generation, heldAccountSession, KEEPS_UNSENT, observeAccountSession, PAGE, PENDING_PREFIX, signingIn } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { openedBy } from '../interactions/opened-by.js';
@@ -736,18 +736,90 @@ function createMemberPlaylists() {
 
 export const memberPlaylists = createMemberPlaylists();
 
+/** Whether this browser's storage takes writes. If not, it cannot say at once that someone else has signed in. */
+function storageWrites() {
+	try {
+		window.localStorage.setItem('nntune.probe', '');
+		window.localStorage.removeItem('nntune.probe');
+		return true;
+	} catch { return false; }
+}
+
+/** Whether storage marks an in-flight sign-in transition. */
+function authPending() {
+	try {
+		return Object.keys(window.localStorage).some((key) => key.startsWith(PENDING_PREFIX));
+	} catch { return true; }
+}
+
 /**
- * Runs a sign-out once the edits made before it have their answers, because the server refuses them afterwards.
- * Does nothing if someone else has signed in by then: it would end their session.
+ * Sends the sign-out of one press, with the `fetch` that `signOut` is given. The server refuses edits afterwards, so it first waits for their answers.
+ * A member who leaves the page before that is signed out as they leave. It goes out once, or never (false) if `signIn` is over: that would end someone else's session.
  */
-export async function afterEdits<T>(signOut: () => Promise<T>): Promise<T | undefined> {
-	const answered = memberPlaylists.answered();
-	if (!answered) return signOut();
-	const forPresser = openedBy();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
-	clearTimeout(timer);
-	const sent: Promise<T>[] = [];
-	await forPresser(() => void sent.push(signOut()));
-	return sent[0];
+export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revoke-all', signOut: (send: typeof fetch) => Promise<boolean>, signIn = generation()): Promise<boolean> {
+	const pending = memberPlaylists.answered();
+	const canTell = !!pending && storageWrites();
+	const answered = canTell ? pending : undefined;
+	if (canTell && signIn && generation() !== signIn) return false;
+	const forPresser = answered && openedBy();
+	const held = heldAccountSession();
+	let sent = false, left = false, known = Boolean(held?.isCurrent() && signIn && held.generation === signIn), back!: (signedOut: boolean) => void;
+	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
+	if (answered) void signingIn().then((during) => (known = !during));
+	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
+	/** Nothing here may wait: the page does not run on after it. */
+	const leave = () => {
+		if (sent || !canTell || !known || !signIn || generation() !== signIn || authPending()) return;
+		sent = left = true;
+		const reply = fetch(`${base}${path}`, {
+			method: 'POST', keepalive: true, credentials: 'include', cache: 'no-store', redirect: 'error', body: '{}',
+			headers: { ...PAGE, ...KEEPS_UNSENT, accept: 'application/json', 'content-type': 'application/json' }
+		}).then(({ ok }) => ok, () => false);
+		const next = crypto.randomUUID();
+		let expected = signIn;
+		try { window.localStorage.setItem(AUTH_GENERATION_KEY, next); expected = next; } catch {}
+		// Back can bring the page back as it was. If it cannot tell what became of the request, or someone else signed in, a new load can.
+		window.addEventListener('pageshow', () => {
+			if (generation() !== expected) {
+				window.location.reload();
+				back(false);
+				return;
+			}
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			void Promise.race([
+				reply,
+				new Promise<false>((resolve) => (timer = setTimeout(resolve, 1500, false)))
+			]).then((signedOut) => {
+				clearTimeout(timer);
+				if (signedOut && generation() === expected) back(true);
+				else {
+					window.location.reload();
+					back(false);
+				}
+			});
+		}, { once: true });
+	};
+	const send: typeof fetch = (url, init) => {
+		if (sent) return Promise.reject(new Error('This sign-out was sent already'));
+		sent = true;
+		return fetch(url, { ...init, keepalive: true });
+	};
+	const inTurn = async () => {
+		if (!answered || !forPresser) return signOut(send);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
+		clearTimeout(timer);
+		const sending: Promise<boolean>[] = [];
+		if (!left) await forPresser(() => void sending.push(signOut(send)));
+		return sending[0] ?? false;
+	};
+	if (answered) window.addEventListener?.('pagehide', leave);
+	try {
+		return await Promise.race([cameBack, inTurn().then((done) => left ? cameBack : done, (cause) => {
+			if (left) return cameBack;
+			throw cause;
+		})]);
+	} finally {
+		if (answered) window.removeEventListener?.('pagehide', leave);
+	}
 }
