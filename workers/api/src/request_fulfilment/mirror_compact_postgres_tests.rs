@@ -436,6 +436,7 @@ async fn editions(mirror: &Mirrored) {
 
     let second = |upc| on(upc, song(2, (1, 2), 200_000));
     let first = |upc| on(upc, song(2, (1, 1), 200_000));
+    let other_disc = on(1, song(2, (2, 2), 200_000));
     for (target, track, expected, elsewhere) in [
         (release(1), second(1), at(1, 2, (1, 2)), false),
         (release(1), second(2), at(1, 2, (1, 2)), true),
@@ -445,6 +446,7 @@ async fn editions(mirror: &Mirrored) {
         (recording(2), first(5), at(5, 2, (1, 1)), false),
         (recording(2), second(5), Ok(None), false),
         (release(1), second(999), Ok(None), false),
+        (release(1), other_disc, Ok(None), false),
     ] {
         let found = mirror.barcode_at(&target, &track).await;
         assert_eq!(found, expected, "{target:?} {track:?}");

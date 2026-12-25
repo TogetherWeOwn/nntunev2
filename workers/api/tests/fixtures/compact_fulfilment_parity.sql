@@ -85,9 +85,10 @@ SELECT pg_temp.id('e', 10), pg_temp.id('c', n), 1, n - 100 FROM generate_series(
 UNION ALL SELECT pg_temp.id('e', 9), pg_temp.id('c', n), 1, n - 200 FROM generate_series(201, 401) n;
 
 -- Recording n has ISRC n, except 22. Recordings 9 and 10 share one, and 14 has more than are read.
+-- 15 sits at position 0 of an album, so its ISRC is not one of the album's.
 INSERT INTO mb_recording_isrc (recording_mbid, isrc)
 SELECT pg_temp.id('c', n), pg_temp.isrc(n)
-FROM unnest(ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 21] || ARRAY(SELECT generate_series(101, 151))) n
+FROM unnest(ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 18, 19, 21] || ARRAY(SELECT generate_series(101, 151))) n
 UNION ALL SELECT pg_temp.id('c', n), pg_temp.isrc(90) FROM unnest(ARRAY[9, 10]) n
 UNION ALL SELECT pg_temp.id('c', 14), pg_temp.isrc(n) FROM generate_series(1401, 1421) n;
 
