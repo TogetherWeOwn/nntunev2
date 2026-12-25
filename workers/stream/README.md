@@ -374,15 +374,10 @@ meanwhile.
 ## Test
 
 Full workspace tests, clippy and wasm checks run in GitHub Actions
-[CI](../../.github/workflows/ci.yml). Push the PR branch and
-open a draft PR while incomplete; cite the exact-head run/job links rather
-than running a local workspace checklist.
+[CI](../../.github/workflows/ci.yml).
 
-Local execution is only for one failing test or crate, using the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
 Small Rust reproductions use the bounded Cargo pool; heavy focused work
-uses guarded Boat with `--no-env`, source-only export and cleanup. Neither
-Boat fallback nor a free pool authorizes full workspace verification.
+uses guarded Boat with `--no-env`, source-only export and cleanup.
 
 No Cloudflare account, no secrets: the play-path synthetic NNTP server lives
 in `tests/stream_integration.rs` and serves canned yEnc multipart articles;

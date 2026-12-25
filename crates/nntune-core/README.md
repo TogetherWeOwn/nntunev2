@@ -43,7 +43,7 @@ Local:
 
 ## Checks
 
-CI runs on GitHub Actions (see repo `AGENTS.md`); the engine's own tests,
+CI runs on GitHub Actions; the engine's own tests,
 benches and bench gate run in velmora's CI. A focused local reproduction of
 one failing test here goes through the bounded Cargo pool:
 

@@ -245,7 +245,7 @@ class ReplayTest(unittest.TestCase):
 
     def postgres_mirror(self, legacy=False, titles="named", gate=True):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
-                 "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
+                 "PGPORT": os.environ.get("PGPORT", "5432"), "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
         self.enterContext(patch.dict(os.environ, admin, clear=True))
         self.assertEqual(sql("SELECT current_database(), current_user, pg_is_in_recovery()"),
@@ -257,8 +257,8 @@ class ReplayTest(unittest.TestCase):
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
                           "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql", "0105_mb_track_title.sql",
-                          "0111_mb_release_disambiguation.sql", "0118_mb_title_confirmation.sql",
-                          "0119_mb_search_edition.sql"):
+                          "0112_mb_release_disambiguation.sql", "0119_mb_title_confirmation.sql",
+                          "0120_mb_search_edition.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
@@ -493,7 +493,7 @@ class ReplayTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_replay_keeps_each_release_disambiguation(self):
-        """Replay rewrites a release's own columns and leaves 0111's, which only the loader writes."""
+        """Replay rewrites a release's own columns and leaves 0112's, which only the loader writes."""
         self.postgres_mirror()
         sql("UPDATE mb_release SET disambiguation='clean'")
         renamed = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest, (

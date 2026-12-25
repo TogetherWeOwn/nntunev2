@@ -64,8 +64,7 @@ where
         Err(_) => return unavailable(),
     };
     let recordings = candidates.recordings();
-    let mixes = match browser_playable(ctx.store, ctx.cfg, &claims.user_id, Some(&recordings)).await
-    {
+    let mixes = match browser_playable(ctx.store, ctx.cfg, &claims.user_id, &recordings).await {
         Ok(Some(found)) => {
             let playable = found
                 .recordings()

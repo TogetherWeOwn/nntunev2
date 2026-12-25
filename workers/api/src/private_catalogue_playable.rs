@@ -1,13 +1,137 @@
 use tokio_postgres::types::Type;
 
 use crate::{
-    catalogue::Audio, handlers::StoreError, postgres::PgQuery, private_listening::PrivateListening,
-    private_playback::browser::BrowserScope, storage_digest_read::uuid_text,
+    catalogue::Audio, handlers::StoreError, lyrics_search::EveryPlayable, postgres::PgQuery,
+    private_listening::PrivateListening, private_playback::browser::BrowserScope,
+    storage_digest_read::uuid_text,
 };
 
 pub(crate) const CATALOGUE_MAX: usize = 40_000;
 
+// Playback and lyrics both read the published tracks through private_catalogue_published_*.sql.
+// Playback adds what it needs to open the file. Lyrics add nothing, so every track that plays has them.
+const PLAYABLE: &str = concat!(
+    "WITH access(allowed) AS (",
+    include_str!("private_listening_access.sql"),
+    ") SELECT t.mbid::text AS mbid, t.release_id::text AS release_mbid, t.id::text AS track_id,\n\
+     t.medium_no::smallint AS medium_no, t.track_no::smallint AS track_no\n",
+    include_str!("private_catalogue_published_from.sql"),
+    include_str!("private_catalogue_playable.sql"),
+    include_str!("private_catalogue_published_rule.sql"),
+    "  AND ($5::text[] IS NULL OR t.mbid = ANY($5::text[]::uuid[]))\n\
+     ORDER BY t.mbid, s.accepted_seq LIMIT $11"
+);
+
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
+))]
+const PUBLISHED: &str = concat!(
+    "WITH access(allowed) AS (",
+    include_str!("private_listening_access.sql"),
+    ") SELECT t.id::text, t.mbid::text, t.release_id::text, t.duration_ms\n",
+    include_str!("private_catalogue_published_from.sql"),
+    "WHERE t.id IN (SELECT $5::text::uuid UNION ALL \
+     SELECT m.id FROM public.tracks m WHERE m.mbid = $5::text::uuid)\n",
+    include_str!("private_catalogue_published_rule.sql"),
+    "ORDER BY s.accepted_seq, t.id LIMIT 1"
+);
+
+/// A published track that the caller may read about. Only this module makes one, so what is looked
+/// up for a track, such as its lyrics, cannot follow a rule of its own for which tracks exist.
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
+))]
+pub(crate) struct PublishedTrack {
+    id: String,
+    recording: Option<String>,
+    release: Option<String>,
+    duration_ms: Option<i32>,
+}
+
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
+))]
+impl PublishedTrack {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The release and recording that name it in the mirror.
+    pub(crate) fn pair(&self) -> Option<(String, String)> {
+        self.release.clone().zip(self.recording.clone())
+    }
+
+    pub(crate) fn duration_ms(&self) -> Option<i32> {
+        self.duration_ms
+    }
+}
+
+/// The published track for `id`, a track id or a recording MBID. The earliest publication wins, so
+/// a recording keeps one cache key.
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
+))]
+pub(crate) async fn published_track(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: crate::private_catalogue_read::PublicationScope<'_>,
+    id: &str,
+) -> Result<Option<PublishedTrack>, StoreError> {
+    let expires_at = i64::try_from(policy.expires_at).map_err(|_| StoreError)?;
+    let rows = db
+        .query_typed(
+            PUBLISHED,
+            &[
+                (&user, Type::TEXT),
+                (&policy.owner_user_id, Type::TEXT),
+                (&policy.invite_ids, Type::INT8_ARRAY),
+                (&expires_at, Type::INT8),
+                (&id, Type::TEXT),
+                (&uuid_text(scope.environment), Type::TEXT),
+                (&uuid_text(scope.library), Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.first()
+        .map(|row| {
+            Ok(PublishedTrack {
+                id: row.try_get(0).map_err(|_| StoreError)?,
+                recording: row.try_get(1).map_err(|_| StoreError)?,
+                release: row.try_get(2).map_err(|_| StoreError)?,
+                duration_ms: row.try_get(3).map_err(|_| StoreError)?,
+            })
+        })
+        .transpose()
+}
+
 pub(crate) async fn playable_tracks(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+    recordings: &[&str],
+) -> Result<Vec<(String, Audio)>, StoreError> {
+    read(db, user, policy, scope, Some(recordings)).await
+}
+
+/// `None` when the catalogue has outgrown `CATALOGUE_MAX`.
+pub(crate) async fn every_playable(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+) -> Result<Option<EveryPlayable>, StoreError> {
+    let all = read(db, user, policy, scope, None).await?;
+    Ok((all.len() <= CATALOGUE_MAX).then(|| EveryPlayable::new(all.into_iter().collect())))
+}
+
+async fn read(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
@@ -17,12 +141,7 @@ pub(crate) async fn playable_tracks(
     let publication = scope.publication;
     let rows = db
         .query_typed(
-            concat!(
-                "WITH access(allowed) AS (",
-                include_str!("private_listening_access.sql"),
-                ") ",
-                include_str!("private_catalogue_playable.sql"),
-            ),
+            PLAYABLE,
             &[
                 (&user, Type::TEXT),
                 (&policy.owner_user_id, Type::TEXT),

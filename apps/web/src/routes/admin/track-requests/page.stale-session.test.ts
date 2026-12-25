@@ -258,6 +258,24 @@ describe('admin track-request page', () => {
 		expect(calls.slice(4)).toEqual(['readAdminTrackRequests', 'readAdminPlanFeatures']);
 	});
 
+	it('does not read the queue for an album published during another change once the page is hidden', async () => {
+		let save: (saved: object) => void = () => {};
+		const { page, calls, source } = await mount({
+			readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS(),
+			writeAdminPlanFeature: () => new Promise((resolve) => { save = resolve; })
+		});
+		const form = planForm(page, source, () => page.read().plans[0]);
+		form.type('5');
+		void form.submit();
+		await flush();
+		(page.attr(attribute(source, '<AlbumUpload', 'onpublished')) as () => void)();
+		(page.attr(windowHandler(source, 'onpagehide')) as () => void)();
+		save({ enabled: false, monthly_quota: 5 });
+		await flush();
+		expect(calls.at(-1)).toBe('writeAdminPlanFeature');
+		expect(page.read()).toMatchObject({ ...cleared, request: undefined });
+	});
+
 	it('saves the unlimited allowance as -1 from the Unlimited checkbox and shows it as unlimited', async () => {
 		const { page, source, sent } = await mount({
 			readAdminTrackRequests: QUEUE,

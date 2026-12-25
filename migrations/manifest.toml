@@ -533,86 +533,91 @@ target = "mirror"
 sha256 = "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"
 
 [[migration]]
-file = "0106_owner_plans.sql"
+file = "0106_catalogue_source_job_index.sql"
+target = "app"
+sha256 = "4cc98f467cb0ee9f6acd5178385e01a41d0074ace445526664bc74559ef4ce02"
+
+[[migration]]
+file = "0107_owner_plans.sql"
 target = "app"
 sha256 = "02e5e7f6c96c4bee0bc0766373ac9c61587092457fed59369b954d6f6405d2ff"
 
 [[migration]]
-file = "0107_track_request_release.sql"
+file = "0108_track_request_release.sql"
 target = "app"
 sha256 = "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"
 
 [[migration]]
-file = "0108_ingest_part_receipt.sql"
+file = "0109_ingest_part_receipt.sql"
 target = "app"
 sha256 = "28c36e9e017e8932061653c0e4690b1ac42580a25e25424313fbff26931d4355"
 
 [[migration]]
-file = "0109_flac_import_identity.sql"
+file = "0110_flac_import_identity.sql"
 target = "app"
 sha256 = "c80f2f6d8e068d3ec27d4d432c44a453a2be3af3971666e2d797e61705f713b8"
 
 [[migration]]
-file = "0110_member_device_queue.sql"
+file = "0111_member_device_queue.sql"
 target = "app"
 sha256 = "ee0c60276d45d83f6e7f41134517cc435821eccf9b31f2b3636050cc01f03963"
 
 [[migration]]
-file = "0111_mb_release_disambiguation.sql"
+file = "0112_mb_release_disambiguation.sql"
 target = "mirror"
 sha256 = "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"
 
 [[migration]]
-file = "0112_mb_release_group_title_prefix.sql"
+file = "0113_mb_release_group_title_prefix.sql"
 target = "mirror"
 sha256 = "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"
 
 [[migration]]
-file = "0113_mb_artist_title_indexes.sql"
+file = "0114_mb_artist_title_indexes.sql"
 target = "mirror"
 sha256 = "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"
 
 [[migration]]
-file = "0114_mb_search_album_pair.sql"
+file = "0115_mb_search_album_pair.sql"
 target = "mirror"
 sha256 = "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"
 
 [[migration]]
-file = "0115_member_playlist_import.sql"
+file = "0116_member_playlist_import.sql"
 target = "app"
 sha256 = "c335c67de23cc9f00fda1d8b003928564b9cf43264c9da0e98808ba691eaaba1"
 
 [[migration]]
-file = "0116_member_handoffs.sql"
+file = "0117_member_handoffs.sql"
 target = "app"
 sha256 = "91e063b0e3d1ab7a13fa77ee6ccdf31ea44b4a7ae6379a71d2c0fc0dd701d081"
 
 [[migration]]
-file = "0117_liked_song_edition.sql"
+file = "0118_liked_song_edition.sql"
 target = "app"
 sha256 = "b3240470e1de830ef4dcae71c8fb672811e5764b64c6dbf52ff130fc51084877"
 
 [[migration]]
-file = "0118_mb_title_confirmation.sql"
+file = "0119_mb_title_confirmation.sql"
 target = "mirror"
 sha256 = "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"
 
 [[migration]]
-file = "0119_mb_search_edition.sql"
+file = "0120_mb_search_edition.sql"
 target = "mirror"
 sha256 = "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"
 
 [[migration]]
-file = "0120_track_request_place.sql"
+file = "0121_track_request_place.sql"
 target = "app"
 sha256 = "bc8fc92d4257588ae14308359ffd8411dacbd21ca5fcc66d78a1fb7a4494e352"
 
 [[migration]]
-file = "0121_flac_import_staging.sql"
+file = "0122_flac_import_staging.sql"
 target = "app"
 sha256 = "99246aef023278a75da39bce93988d90253c39b8410b0c4e4bf70b93bb179c12"
 
 [[migration]]
-file = "0122_publication_receipts.sql"
+file = "0123_publication_receipts.sql"
 target = "app"
 sha256 = "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"

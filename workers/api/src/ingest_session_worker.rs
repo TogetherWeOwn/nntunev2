@@ -189,6 +189,7 @@ async fn operate(
                     Ok((200, status_json(id, status_of(writer, id).await?)))
                 }
                 CreateResult::New(created) => {
+                    let created = *created;
                     let id = created.context.identities[3];
                     let header = native_rest::lowercase_hex(&created.context.header);
                     let geometry =

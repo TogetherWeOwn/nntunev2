@@ -198,7 +198,7 @@ impl RewrapStore for RotationStore {
 }
 
 fn claim(user: &str, version: u32) -> RewrapClaim {
-    let blob = encrypt_vault(KEY, version, user, b"synthetic").unwrap();
+    let blob = encrypt_vault(KEY, version, user, b"synthetic").expect("test fixture");
     RewrapClaim {
         user_id: user.into(),
         kek_version: version,

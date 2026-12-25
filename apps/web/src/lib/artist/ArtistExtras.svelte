@@ -3,17 +3,14 @@
 	import { ApiClient } from '#lib/api/client.js';
 	import { artistImagePath, readArtistExtras, readArtistPick, readArtistSection, type ArtistAbout as About, type CatalogueAlbum, type CatalogueArtist, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
-	import { playTracks } from '#lib/catalogue/play.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import Icon from '#lib/design/Icon.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import Artwork from '#lib/player/Artwork.svelte';
-	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ArtistAbout from './ArtistAbout.svelte';
 
 	const SHELF = 6;
-	let { mbid }: { mbid: string } = $props();
-	const player = getAppPlayer();
+	let { mbid, onplay }: { mbid: string; onplay: (track: CatalogueTrack) => void } = $props();
 	const pickId = $props.id();
 	let about = $state.raw<About | null>(null);
 	let pick = $state.raw<CatalogueTrack | null>(null);
@@ -25,13 +22,13 @@
 		[about, pick, fans, appearsOn] = [null, null, [], []];
 		const abort = new AbortController();
 		const [client, signal, ignore] = [new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), abort.signal, () => {}];
-		readArtistExtras(client, id, signal).then((loaded) => (about = loaded), ignore);
-		readArtistPick(client, id, signal).then((loaded) => (pick = loaded), ignore);
+		readArtistExtras(client, id, signal).then((loaded) => { if (!signal.aborted) about = loaded; }, ignore);
+		readArtistPick(client, id, signal).then((loaded) => { if (!signal.aborted) pick = loaded; }, ignore);
 		readArtistSection(client, id, 'fans-also-like', signal).then((found) => {
-			if (found.section === 'fans-also-like') fans = found.items;
+			if (!signal.aborted && found.section === 'fans-also-like') fans = found.items;
 		}, ignore);
 		readArtistSection(client, id, 'appears-on', signal).then((found) => {
-			if (found.section === 'appears-on') appearsOn = found.items;
+			if (!signal.aborted && found.section === 'appears-on') appearsOn = found.items;
 		}, ignore);
 		return () => abort.abort();
 	});
@@ -46,7 +43,7 @@
 				<span class="title">{pick.title}</span>
 				{#if pick.release}<a href={`/album/${pick.release_mbid ?? ''}`}>{pick.release}</a>{/if}
 			</div>
-			<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => pick && playTracks(player, [pick], 0)}><Icon name="play" size={20} /></button>
+			<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => pick && onplay(pick)}><Icon name="play" size={20} /></button>
 		</div>
 	</section>
 {/if}
