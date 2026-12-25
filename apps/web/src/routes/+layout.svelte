@@ -7,7 +7,7 @@
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from '#lib/library/storage-keys.js';
-	import { clearToasts, dismissToast, onToasts, type Toast } from '#lib/shell/toasts.js';
+	import { clearToasts, onToasts, type Toast } from '#lib/shell/toasts.js';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -47,21 +47,10 @@
 	let appearance = $state<Appearance>('dark');
 	let systemDark = $state(true);
 
-	function readStoredAppearance(): Appearance {
-		try {
-			const raw = window.localStorage.getItem(APPEARANCE_KEY);
-			return raw === 'light' || raw === 'system' ? raw : 'dark';
-		} catch {
-			return 'dark';
-		}
-	}
-
 	function applyAppearance(value: Appearance): void {
-		if (value === 'system') {
-			document.documentElement.removeAttribute(APPEARANCE_ATTRIBUTE);
-		} else {
-			document.documentElement.setAttribute(APPEARANCE_ATTRIBUTE, value);
-		}
+		const root = document.documentElement;
+		if (value === 'system') root.removeAttribute(APPEARANCE_ATTRIBUTE);
+		else root.setAttribute(APPEARANCE_ATTRIBUTE, value);
 	}
 
 	function onAppearanceChange(event: Event): void {
@@ -77,7 +66,9 @@
 	}
 
 	$effect(() => {
-		const initial = readStoredAppearance();
+		let raw: string | null = null;
+		try { raw = window.localStorage.getItem(APPEARANCE_KEY); } catch {}
+		const initial: Appearance = raw === 'light' || raw === 'system' ? raw : 'dark';
 		appearance = initial;
 		applyAppearance(initial);
 		const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -153,17 +144,19 @@
 		};
 	});
 
+	function focusNode(target: HTMLElement | null): void {
+		if (!target) return;
+		if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+		target.focus();
+	}
+
 	function restoreFocus() {
 		if (opener?.isConnected && !opener.matches(':disabled, [inert]') && opener.getClientRects().length) {
 			opener.focus();
 			if (document.activeElement === opener) return;
 		}
-		const fallback = document.querySelector<HTMLElement>('main')
-			?? document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)');
-		if (fallback) {
-			if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
-			fallback.focus();
-		}
+		focusNode(document.querySelector<HTMLElement>('main')
+			?? document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)'));
 	}
 
 	async function dismissPaywall(retry?: () => void, navigating = false) {
@@ -187,40 +180,26 @@
 		else if (data?.shellPlayer) retainedPlayer = data.shellPlayer;
 	});
 
-	type PrimaryDestination = 'home' | 'search' | 'library';
-
-	const primaryDestination = $derived.by((): PrimaryDestination | null => {
-		const pathname = page.url.pathname;
-		if (matchesBoundary(pathname, '/home')) return 'home';
-		if (matchesBoundary(pathname, '/search')) return 'search';
-		if (matchesBoundary(pathname, '/library')) return 'library';
-		return null;
-	});
-
-	const accountEntryCurrent = $derived.by((): boolean =>
-		matchesBoundary(page.url.pathname, '/account')
-	);
-	const settingsEntryCurrent = $derived.by((): boolean =>
-		matchesBoundary(page.url.pathname, '/settings')
+	const primaryDestination = $derived(
+		(['home', 'search', 'library'] as const).find((dest) => matchesBoundary(page.url.pathname, `/${dest}`)) ?? null
 	);
 
-	let openMenu = $state<'account' | null>(null);
+	let accountOpen = $state(false);
 	let menuOpener = $state<HTMLElement | null>(null);
 
-	async function toggleMenu(kind: 'account', event: MouseEvent): Promise<void> {
-		const trigger = event.currentTarget as HTMLElement;
-		if (openMenu === kind) {
+	async function toggleMenu(event: MouseEvent): Promise<void> {
+		if (accountOpen) {
 			closeMenus();
 		} else {
-			openMenu = kind;
-			menuOpener = trigger;
+			accountOpen = true;
+			menuOpener = event.currentTarget as HTMLElement;
 			await tick();
 			member?.focusFirstMenuItem('nt-account-menu');
 		}
 	}
 
 	function closeMenus(refocusOpener = false): void {
-		openMenu = null;
+		accountOpen = false;
 		if (refocusOpener && menuOpener?.isConnected) menuOpener.focus();
 		menuOpener = null;
 	}
@@ -237,19 +216,14 @@
 	}
 
 	function onDocumentClick(event: MouseEvent): void {
-		if (!openMenu) return;
-		if (!(event.target as HTMLElement).closest('[data-menu-root]')) closeMenus();
+		if (accountOpen && !(event.target as HTMLElement).closest('[data-menu-root]')) closeMenus();
 	}
 
 	let playerOpener: string | undefined;
 	let expandedFromOpener = false;
 
-	function ordinaryLinkClick(event: MouseEvent): boolean {
-		return !event.defaultPrevented && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-	}
-
 	function openNowPlaying(event: MouseEvent): void {
-		if (!ordinaryLinkClick(event)) return;
+		if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 		event.preventDefault();
 		const link = event.currentTarget as HTMLElement;
 		playerOpener = link.id || undefined;
@@ -277,78 +251,25 @@
 
 	let toasts = $state<Toast[]>([]);
 	let ToastHost = $state.raw<typeof import('#lib/shell/ToastHost.svelte').default | null>(null);
-	let fallbackIds = $state.raw<ReadonlySet<number>>(new Set());
-	let fallbackHost = $state<HTMLDivElement | undefined>();
-	let loadingToastHost = false;
-	const fallbackNodes = new Map<number, HTMLDivElement>();
-	const fallbackToasts = $derived(toasts.filter((toast) => fallbackIds.has(toast.id)));
-	const hostToasts = $derived(toasts.filter((toast) => !fallbackIds.has(toast.id)));
+	let fallbackUpTo = $state(0);
+	let loadingToast = false;
+	const fallback = $derived(toasts.filter((toast) => toast.id <= fallbackUpTo).at(-1));
+	const hosted = $derived(toasts.filter((toast) => toast.id > fallbackUpTo));
 	let rightSnippet: Snippet | null = $state(null);
 
-	function renderFallbackToast(toast: Toast): HTMLDivElement {
-		const item = document.createElement('div');
-		item.className = 'nt-toast';
-		item.dataset.testid = 'toast';
-		if (toast.message) {
-			const text = document.createElement('span');
-			text.textContent = toast.message;
-			item.append(text);
-		}
-		if (toast.requestId) {
-			const ref = document.createElement('span');
-			ref.textContent = `Give us this code if you contact support. ${toast.requestId}`;
-			item.append(ref);
-		}
-		if (toast.action) {
-			const button = document.createElement('button');
-			button.type = 'button';
-			button.textContent = toast.action.label;
-			button.onclick = () => {
-				toast.action?.run();
-				dismissToast(toast.id);
-			};
-			item.append(button);
-		}
-		return item;
-	}
-
 	$effect(() => {
-		if (hostToasts.length === 0 || ToastHost || loadingToastHost) return;
-		loadingToastHost = true;
+		if (ToastHost || loadingToast || !hosted.length) return;
+		loadingToast = true;
 		void import('#lib/shell/ToastHost.svelte').then(
 			(loaded) => {
-				loadingToastHost = false;
+				loadingToast = false;
 				ToastHost = loaded.default;
 			},
 			() => {
-				loadingToastHost = false;
-				const current = untrack(() => toasts);
-				if (current.length > 0) {
-					fallbackIds = new Set([...untrack(() => fallbackIds), ...current.map((toast) => toast.id)]);
-				}
+				loadingToast = false;
+				fallbackUpTo = untrack(() => toasts.at(-1)?.id ?? fallbackUpTo);
 			}
 		);
-	});
-
-	$effect(() => {
-		const host = fallbackHost;
-		if (!host) {
-			fallbackNodes.clear();
-			return;
-		}
-		const keep = new Set(fallbackToasts.map((toast) => toast.id));
-		for (const [id, node] of fallbackNodes) {
-			if (!keep.has(id)) {
-				node.remove();
-				fallbackNodes.delete(id);
-			}
-		}
-		for (const toast of fallbackToasts) {
-			if (fallbackNodes.has(toast.id)) continue;
-			const node = renderFallbackToast(toast);
-			host.append(node);
-			fallbackNodes.set(toast.id, node);
-		}
 	});
 
 	function clearShellAtAuthBoundary(): void {
@@ -366,12 +287,6 @@
 	$effect(() => {
 		const offToasts = onToasts((list) => {
 			toasts = [...list];
-			const current = untrack(() => fallbackIds);
-			if (current.size > 0) {
-				const active = new Set(list.map((toast) => toast.id));
-				const kept = [...current].filter((id) => active.has(id));
-				if (kept.length !== current.size) fallbackIds = new Set(kept);
-			}
 		});
 		const offPanel = onRightPanel((panel) => {
 			rightSnippet = panel;
@@ -390,11 +305,10 @@
 	});
 
 	function focusMain(event?: MouseEvent): void {
-		const main = document.querySelector('main');
+		const main = document.querySelector<HTMLElement>('main');
 		if (!main) return;
 		event?.preventDefault();
-		if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
-		main.focus();
+		focusNode(main);
 	}
 </script>
 
@@ -461,18 +375,19 @@
 				class="nt-round"
 				aria-label="Account menu"
 				aria-haspopup="menu"
-				aria-expanded={openMenu === 'account'}
+				aria-expanded={accountOpen}
 				aria-controls="nt-account-menu"
-				onclick={(event) => toggleMenu('account', event)}
+				onclick={toggleMenu}
 				onkeydown={onMenuKeydown}
 			>
 				<Icon name="user" size={18} />
 			</button>
-			{#if openMenu === 'account'}
+			{#if accountOpen}
 				<div class="nt-menu" role="menu" tabindex="-1" id="nt-account-menu" onkeydown={onMenuKeydown}>
 					{#if member}
-						<member.AccountMenuItems appearance={appearance} choose={chooseAppearance}
-							accountCurrent={accountEntryCurrent} settingsCurrent={settingsEntryCurrent} close={closeMenus} />
+						<member.AccountMenuItems {appearance} choose={chooseAppearance}
+							accountCurrent={matchesBoundary(page.url.pathname, '/account')}
+							settingsCurrent={matchesBoundary(page.url.pathname, '/settings')} close={closeMenus} />
 					{/if}
 				</div>
 			{/if}
@@ -536,13 +451,13 @@
 	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
 {/snippet}
 
-{#if toasts.length > 0 && (ToastHost || fallbackToasts.length > 0)}
+{#if fallback || (ToastHost && hosted.length)}
 	<div class="nt-toasts" role="status" aria-live="polite">
-		{#if fallbackToasts.length > 0}
-			<div class="nt-toast-fallback" bind:this={fallbackHost}></div>
+		{#if fallback}
+			<div class="nt-toast" data-testid="toast">{fallback.message || fallback.requestId}</div>
 		{/if}
-		{#if ToastHost && hostToasts.length > 0}
-			<ToastHost toasts={hostToasts} bare />
+		{#if ToastHost && hosted.length}
+			<ToastHost toasts={hosted} bare />
 		{/if}
 	</div>
 {/if}
@@ -770,9 +685,7 @@
 		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
 	}
 
-	.nt-toast-fallback { display: contents; }
-
-	.nt-toast-fallback :global(.nt-toast) {
+	.nt-toast {
 		display: flex;
 		align-items: center;
 		gap: var(--nt-space-2) var(--nt-space-3);
@@ -782,15 +695,6 @@
 		border-radius: var(--nt-radius);
 		background: var(--nt-bg-raised);
 		color: var(--nt-fg);
-	}
-
-	.nt-toast-fallback :global(.nt-toast > button) {
-		padding: var(--nt-space-1) var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		white-space: nowrap;
 	}
 
 	.nt-body:has(> .nt-right-panel) > :global(main) { width: 100%; }
