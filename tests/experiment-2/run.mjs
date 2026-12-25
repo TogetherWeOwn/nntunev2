@@ -24,6 +24,7 @@ const { values: args } = parseArgs({ options: {
 const FIRST_BYTE_MS = Number(args['first-byte-ms']);
 const BYTES_PER_MS = Number(args.mbps) * 125;
 const EXTRA_STORAGE_READ_MS = 50;
+const ARRIVES_EVERY_MS = 10;
 const ADMIT_MS = Number(args['admit-ms']);
 const LISTEN_MS = Number(args['listen-ms']);
 const HOPS = 10;
@@ -57,11 +58,11 @@ async function loadPlayer(candidate) {
 }
 
 function connect(host, server, log) {
-	return (n, signal, asked) => new Promise((done, refuse) => {
+	return (n, signal, receive, asked) => new Promise((done, refuse) => {
 		const read = asked && 'atMs' in asked && args['lead-ms'] ? { ...asked, leadMs: Number(args['lead-ms']) } : asked;
 		const entry = { n, sent: host.now, bytes: 0, stored: 0, kind: 'cancelled' };
 		log.push(entry);
-		let [size, firstAt] = [0, Infinity];
+		let [size, firstAt, body] = [0, Infinity, null];
 		let timer = host.after(FIRST_BYTE_MS / 2, () => {
 			const answer = !read ? server.piece(n, host.now)
 				: 'atMs' in read ? server.sliceAt(n, read.atMs, read.leadMs, host.now) : server.sliceFrom(n, read.from, read.length, host.now);
@@ -70,11 +71,23 @@ function connect(host, server, log) {
 			size = answer.sealed?.length ?? 0;
 			const wait = FIRST_BYTE_MS / 2 + EXTRA_STORAGE_READ_MS * ((answer.reads ?? 1) - 1);
 			firstAt = entry.firstAt = host.now + wait;
-			timer = host.after(wait + size / BYTES_PER_MS, () => {
-				entry.bytes = size;
+			const lastAt = firstAt + size / BYTES_PER_MS;
+			const received = answer.sealed && receive(new Response(new ReadableStream({ start: (stream) => void (body = stream) })));
+			received?.catch(() => {});
+			let sent = 0;
+			const arrive = async () => {
+				const until = host.now >= lastAt ? size : Math.floor((host.now - firstAt) * BYTES_PER_MS);
+				if (until > sent) body.enqueue(Uint8Array.from(answer.sealed.subarray(sent, until)));
+				entry.bytes = sent = until;
+				if (host.now < lastAt) {
+					timer = host.after(Math.min(ARRIVES_EVERY_MS, lastAt - host.now), arrive);
+					return;
+				}
 				entry.done = host.now;
-				done(answer.sealed ? { kind: 'piece', bytes: Uint8Array.from(answer.sealed).buffer, next: answer.next } : answer);
-			});
+				body?.close();
+				done(answer.sealed ? { kind: 'piece', bytes: await received, next: answer.next } : answer);
+			};
+			timer = host.after(wait, arrive);
 		});
 		signal.addEventListener('abort', () => {
 			if (entry.done !== undefined) return;
@@ -86,6 +99,7 @@ function connect(host, server, log) {
 			}
 			entry.bytes = Math.min(size, Math.max(0, Math.floor((host.now - firstAt) * BYTES_PER_MS)));
 			entry.done = host.now;
+			body?.error(signal.reason);
 			refuse(signal.reason);
 		});
 	});

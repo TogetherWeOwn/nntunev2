@@ -37,7 +37,7 @@ afterEach(() => void vi.useRealTimers());
 
 /** A worklet that reports after every message and every 250 ms, and decodes a moment after each piece. `starts` holds where each piece begins. The
  * frame on that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces a test sends by hand,
- * one entry for each time the piece is asked for. */
+ * one entry for each time the piece is asked for. The first part of a piece holds its first second. */
 async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}) {
 	const requests: number[] = [];
 	const sent: string[] = [];
@@ -87,6 +87,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 				} else {
 					status.hasInfo = true;
 					if (msg.n === first && starts[msg.n]! + FRAME_MS > target && !allowLate) status.lateMs = starts[msg.n]! + FRAME_MS;
+					else if (target >= starts[msg.n]! && target < starts[msg.n]! + 1_000) Object.assign(status, { seekReady: true, positionMs: target });
 				}
 			}
 			report();
@@ -253,6 +254,18 @@ test('a jump away from a piece on its way sends no more of it, also while the fi
 	await away;
 	expect(sent).toEqual(['0:first 1', 'seek', '3:first 1', 'seek']);
 	expect(requests).toEqual([0, 3, 10]);
+});
+
+test('a jump is over once its sound is ready, while the rest of the piece still arrives', async () => {
+	const answer = arriving();
+	const { playback, requests } = await open(EVEN.with(4, 38_000), 100, { 4: [answer] });
+	const landed = vi.fn();
+	void playback.seek(38_500).then(landed);
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(requests).toEqual([0, 3, 4]);
+	expect(landed).not.toHaveBeenCalled();
+	await answer.part(1);
+	expect(landed).toHaveBeenCalledOnce();
 });
 
 test('a jump that lands late waits for the rest of its piece, so that piece is not asked for twice', async () => {

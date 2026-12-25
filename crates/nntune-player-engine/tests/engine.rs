@@ -435,6 +435,28 @@ fn a_piece_plays_while_the_rest_of_it_is_still_arriving() {
 }
 
 #[test]
+fn a_jump_out_of_playing_audio_needs_no_more_than_a_first_play() {
+    let server = Server::new();
+    let sealed = server.seal(0, &flac(&Spec::stereo16()));
+    let mut s = server.open(3000, 44_100);
+    s.set_playing(true);
+    s.push_piece(0, sealed.clone(), NOW).unwrap();
+    assert!(!play_what_arrived(&mut s).is_empty());
+
+    s.seek(0.0, true).unwrap();
+    let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
+    for _ in 0..8 {
+        s.render(&mut l, &mut r);
+    }
+    s.push_part(0, sealed[..120_000].to_vec(), NOW, true, false)
+        .unwrap();
+    assert!(
+        !play_what_arrived(&mut s).is_empty(),
+        "0.6 s is enough to start on"
+    );
+}
+
+#[test]
 fn a_piece_that_breaks_off_goes_on_from_its_repeat_without_losing_or_repeating_audio() {
     let bytes = flac(&Spec::stereo16());
     let want = reference(&bytes);

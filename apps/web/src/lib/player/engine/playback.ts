@@ -457,6 +457,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private async pump(): Promise<void> {
 		if (this.pumping) {
+			// It may be waiting for the end of a piece whose first part already holds the sound of a jump.
+			if (this.seekJob && this.status?.seekReady && this.status.seekSeq === this.seekJob.seq) this.land(this.seekJob);
 			this.again = true;
 			return;
 		}
@@ -499,12 +501,16 @@ export class Playback extends EventTarget implements EnginePlayback {
 			job.dragged = false;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
-			this.landedMs = job.ms;
-			job.done();
-			this.refresh();
+			this.land(job);
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
 			await this.feed(this.pushed + 1);
 			this.again = true;
 		}
+	}
+
+	private land(job: SeekJob): void {
+		this.landedMs = job.ms;
+		job.done();
+		this.refresh();
 	}
 }

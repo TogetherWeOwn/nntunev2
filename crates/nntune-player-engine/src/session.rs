@@ -602,8 +602,9 @@ impl Session {
                     if self.input_done() && self.ring.is_empty() {
                         self.ended = true;
                     } else {
+                        // After a jump the old sound fades over an empty buffer. That is not a slow link.
+                        self.ran_dry |= !self.buffering;
                         self.buffering = true;
-                        self.ran_dry = true;
                     }
                     left[i] = 0.0;
                     right[i] = 0.0;
