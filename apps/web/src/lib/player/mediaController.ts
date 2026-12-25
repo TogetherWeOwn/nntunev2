@@ -76,6 +76,7 @@ export function createMediaController(
 ) {
 	let current: (MediaAttachment & { listeners: AbortController; channel?: AudioChannel }) | undefined;
 	let pausedTransport: AbortController | undefined;
+	const retired = new Set<HTMLAudioElement>();
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
@@ -107,6 +108,23 @@ export function createMediaController(
 
 	function pause(audio: PlaybackElement | undefined): void {
 		if (audio && !audio.paused && !transition.keeps(audio)) audio.pause();
+	}
+
+	/** The browser shows its system controls only while an element holds a song, so a retired one keeps its song for now. */
+	function keepRetired(audio: PlaybackElement | undefined): void {
+		if (audio && isNativeAudio(audio)) retired.add(audio);
+	}
+
+	/** The browser's own system Play resumes a paused element, even one that has left the page. */
+	function releaseRetired(): void {
+		for (const audio of retired) {
+			if (transition.keeps(audio)) continue;
+			retired.delete(audio);
+			try {
+				audio.removeAttribute('src');
+				audio.load();
+			} catch {}
+		}
 	}
 
 	const streamFor = selection?.streamFor ?? resolveStreamUrl;
@@ -389,6 +407,7 @@ export function createMediaController(
 			transition.settle();
 			previous?.channel?.disconnect();
 		}
+		keepRetired(previous?.audio);
 		return previous?.audio;
 	}
 
@@ -406,14 +425,8 @@ export function createMediaController(
 			clearHint();
 			clearSeekFeedback();
 		} finally {
-			try {
-				pause(audio);
-				// The browser's own system Play resumes a paused element, even one that has left the page.
-				if (audio && isNativeAudio(audio) && !transition.keeps(audio)) {
-					audio.removeAttribute('src');
-					audio.load();
-				}
-			} catch {}
+			try { pause(audio); } catch {}
+			releaseRetired();
 		}
 	}
 
@@ -985,6 +998,7 @@ export function createMediaController(
 					audio.addEventListener(type, (event) => {
 						const settlement = observe(event);
 						if (event.currentTarget === audio && type !== 'play' && type !== 'playing' && type !== 'pause') observePosition(type);
+						if (type === 'playing' && current === receipt && isNativeAudio(audio)) releaseRetired();
 						if (type === 'play' && current === receipt && !receipt.channel) void graph.wake().then(capture);
 						transition.observe(type);
 						return settlement;
@@ -1011,6 +1025,7 @@ export function createMediaController(
 			capture();
 			if (isNativeAudio(audio)) transition.watch(audio, receipt.listeners.signal);
 			if (previous && !transition.keeps(previous.audio)) previous.channel?.disconnect();
+			keepRetired(previous?.audio);
 			pause(previous?.audio);
 			return () => {
 				if (current === receipt) reset();
@@ -1024,6 +1039,7 @@ export function createMediaController(
 			sleepTimer.cancel();
 			clearShareSeek();
 			reset();
+			releaseRetired();
 			graph.destroy();
 		}
 	};
