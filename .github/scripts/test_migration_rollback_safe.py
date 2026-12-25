@@ -1,7 +1,10 @@
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import migration_rollback_safe as safe
 
@@ -32,7 +35,16 @@ class ViolationTests(unittest.TestCase):
             "ALTER TABLE users RENAME TO members;": "ALTER TABLE ... RENAME",
             "ALTER TABLE users RENAME COLUMN a TO b;": "ALTER TABLE ... RENAME",
             "ALTER TABLE users ALTER COLUMN a SET NOT NULL;": "SET NOT NULL",
+            "ALTER TABLE users ALTER COLUMN a TYPE INT;": "ALTER COLUMN TYPE",
             "ALTER TABLE users ADD COLUMN a text NOT NULL;": "ADD COLUMN NOT NULL without DEFAULT",
+            "DROP VIEW IF EXISTS public.mb_search_track;": "DROP VIEW",
+            "DROP MATERIALIZED VIEW public.mb_search_track;": "DROP VIEW",
+            "ALTER MATERIALIZED VIEW public.mb_search_track RENAME TO old_track;": "ALTER VIEW ... RENAME",
+            "DROP FUNCTION IF EXISTS public.mb_refresh_search();": "DROP FUNCTION",
+            "ALTER FUNCTION public.mb_refresh_search() RENAME TO old_refresh;": "ALTER FUNCTION ... RENAME",
+            "ALTER FUNCTION public.mb_refresh_search RENAME TO old_refresh;": "ALTER FUNCTION ... RENAME",
+            "DROP TYPE IF EXISTS public.plan_tier;": "DROP TYPE",
+            "ALTER TYPE public.plan_tier RENAME VALUE 'plus' TO 'pro';": "ALTER TYPE ... RENAME",
         }
         for sql, reason in cases.items():
             with self.subTest(sql=sql):
@@ -46,6 +58,10 @@ class ViolationTests(unittest.TestCase):
     def test_drop_table_names_every_table_in_the_list(self):
         self.assertEqual(safe.violations("DROP TABLE IF EXISTS public.old_things, \"public\".tracks CASCADE;"),
                          [("DROP TABLE", "old_things"), ("DROP TABLE", "tracks")])
+        self.assertEqual(
+            safe.violations('DROP FUNCTION IF EXISTS public.fn_one(int, text), "public".fn_two(bigint) CASCADE;'),
+            [("DROP FUNCTION", "fn_one"), ("DROP FUNCTION", "fn_two")],
+        )
 
     def test_ddl_inside_a_do_block_is_still_refused(self):
         rename = """DO $$
@@ -101,6 +117,27 @@ class RepositoryTests(unittest.TestCase):
             IF EXISTS (SELECT 1 FROM users) THEN ALTER TABLE users RENAME COLUMN a TO b; END IF;
         END $$;""")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
+
+    def assert_failed_git_call_is_not_approval(self, call, output=""):
+        root = self.repo("SELECT legacy_flag FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
+        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+        wrapper = root / ".git/wrapper/git"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f'#!/bin/sh\ncase " $* " in {call}) echo "{output}"; echo "fatal: injected failure" >&2; exit 128;; esac\n'
+            f'exec "{shutil.which("git")}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"):
+            with self.assertRaisesRegex(RuntimeError, "fatal: injected failure"):
+                safe.check(root, "HEAD~1")
+
+    def test_failed_search_is_not_taken_for_an_unused_name(self):
+        self.assert_failed_git_call_is_not_approval('*" grep "*')
+
+    def test_failed_listing_does_not_narrow_the_search(self):
+        self.assert_failed_git_call_is_not_approval('*" ls-tree "*', output="crates")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,8 @@ class SetupHooksTests(unittest.TestCase):
         self.temp = temp
         self.repo = temp / name
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=temp)
-        for name in ("Makefile", ".githooks", "scripts", ".github/scripts/comment_block_lint.py"):
+        hook_scripts = ("comment_block_lint.py", "migration_sql_lint.py", "migration_rollback_safe.py")
+        for name in ("Makefile", ".githooks", "scripts", *(f".github/scripts/{script}" for script in hook_scripts)):
             source, target = ROOT / name, self.repo / name
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_dir():
