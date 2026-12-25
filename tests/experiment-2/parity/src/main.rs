@@ -34,6 +34,7 @@ fn main() {
                     .map(|page| u64::from(digests.page(page).expect("page").encoded_len))
                     .sum();
                 let reply = PieceReply {
+                    protocol: nntune_piece::PROTOCOL_VERSION,
                     salt: "00".repeat(16),
                     piece_key: "11".repeat(32),
                 };
