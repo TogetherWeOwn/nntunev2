@@ -456,7 +456,7 @@ def check_checkout_hourly_overlap(base, observe):
 
 def first_session_pids(proc, port, deadline):
     while True:
-        routing.check(proc.poll() is None, f"wrangler exited before test response (status {proc.returncode})")
+        routing.check(proc.poll() is None, "wrangler exited before test response")
         routing.check(time.monotonic() < deadline, "test Worker timed out")
         try:
             status, _, body = routing.http("GET", f"http://127.0.0.1:{port}/")
@@ -479,16 +479,17 @@ def start_worker(command, tmp, env, log):
         try:
             return proc, port, first_session_pids(proc, port, deadline)
         except BaseException as err:
-            exited = proc.poll() is not None
+            status = proc.poll()
             routing.process_group.shutdown_process_group(proc)
             if not isinstance(err, routing.Failure):
                 raise
             output = re.sub(r"\x1b\[[0-9;]*m", "", Path(log.name).read_text(encoding="utf-8", errors="replace"))
-            taken = exited and starts_left and PORT_TAKEN.search(output)
-            if not taken:
+            taken = PORT_TAKEN.search(output)
+            if status is None or not taken or not starts_left or time.monotonic() >= deadline:
+                state = "was still running" if status is None else f"exited with status {status}"
                 tail = "\n".join(output.splitlines()[-40:])
-                raise routing.Failure(f"{err}\nend of wrangler.log:\n{tail}") from None
-            print(f"RETRY: wrangler exited: {taken[1]}; starting again on a new port", flush=True)
+                raise routing.Failure(f"{err}\nwrangler {state}; end of wrangler.log:\n{tail}") from None
+            print(f"RETRY: {err}: {taken[1]}; starting again on a new port", flush=True)
 
 
 def main():
