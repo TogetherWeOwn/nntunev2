@@ -27,6 +27,13 @@ BEGIN
         SELECT 'catalogue-other', id, 0, 1, CASE WHEN state = 'ended-term' THEN 2 END
         FROM public.plans WHERE id = 'plus';
     END IF;
+    DELETE FROM public.subscriptions WHERE user_id = 'catalogue-other';
+    IF state IN ('paid', 'run-out') THEN
+        INSERT INTO public.subscriptions (user_id, stripe_subscription_id, stripe_customer_id,
+            stripe_subscription_item_id, stripe_price_id, plan_id, status, cancel_at_period_end, paid_through_at)
+        VALUES ('catalogue-other', 'sub_playback', 'cus_playback', 'si_playback', 'price_playback', 'plus', 'active',
+            TRUE, now() + CASE WHEN state = 'paid' THEN interval '1 day' ELSE interval '-1 day' END);
+    END IF;
     IF state = 'race' THEN
         CREATE TRIGGER test_private_playback_revision_race
             AFTER INSERT OR UPDATE ON public.playback_leases FOR EACH ROW

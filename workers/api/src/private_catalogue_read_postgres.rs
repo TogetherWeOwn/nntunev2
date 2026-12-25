@@ -442,8 +442,8 @@ async fn resolves_only_the_committed_scoped_publication() {
         root.version,
     )
     .await;
-    // An open term plays on with the invite withdrawn. An ended term stops the
-    // current track with the invite, session and lease all still good.
+    // An open term plays on with the invite withdrawn. An ended term or a run-out payment
+    // stops the current track with the invite, session and lease all still good.
     for state in [
         "invite",
         "session",
@@ -451,6 +451,8 @@ async fn resolves_only_the_committed_scoped_publication() {
         "revision",
         "open-term",
         "ended-term",
+        "paid",
+        "run-out",
         "race",
         "lease",
     ] {
@@ -463,7 +465,7 @@ async fn resolves_only_the_committed_scoped_publication() {
             .unwrap();
         if matches!(
             state,
-            "invite" | "session" | "rotation" | "ended-term" | "race"
+            "invite" | "session" | "rotation" | "ended-term" | "run-out" | "race"
         ) {
             assert!(issue(&mut reader, configured, session, &original_pins)
                 .await
@@ -472,7 +474,7 @@ async fn resolves_only_the_committed_scoped_publication() {
         let playback = resolve(&mut reader, configured, token, current).await;
         assert_eq!(
             playback.is_some(),
-            matches!(state, "race" | "open-term"),
+            matches!(state, "race" | "open-term" | "paid"),
             "{state}"
         );
         assert_eq!(session_state(&reader).await, idle, "{state}");

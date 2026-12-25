@@ -105,8 +105,8 @@ export const load: PageLoad = async ({ fetch }) => {
 					: subscription.state === 'no_subscription'
 					? "You don't have a subscription yet — see plans to start listening. Browsing and your library are fully usable."
 					: canResubscribe
-						? 'Your subscription has ended — see plans to subscribe again. Browsing and your library are fully usable.'
-						: `Subscription ${standing(subscription.status ?? 'lapsed')} — manage billing to resolve; playback resumes once your subscription is active again.`
+						? 'Your subscription has ended — see plans to subscribe again. Your library and catalogue stay unavailable until you do.'
+						: `Subscription ${standing(subscription.status ?? 'lapsed')} — manage billing to resolve; ${subscription.status === 'incomplete' ? 'playback resumes' : 'your library, the catalogue and playback resume'} once your subscription is active again.`
 			);
 		} else if (manageBillingOnly && subscription)
 			notices.push(

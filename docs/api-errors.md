@@ -79,7 +79,7 @@ emit the code.
 | `reauth_required` | 401 | false | api | Session is valid for ordinary operations but too old for a vault credential change; complete a fresh authentication proof. |
 | `provider_auth_expired` | 401 | false | api, stream | Provider credentials expired; prompts inline credential refresh rather than signing the user out. |
 | `plan_limit_exceeded` | 402 | false | api, ingest, stream | The plan quota (monthly stream hours; the fixed daily ingest guard) is exhausted; upgrade or wait for the period reset. Defined ahead of server-side enforcement so clients can build the upgrade path now. |
-| `subscription_required` | 402 | false | api | Playback requires an active subscription and the account has none current. The body carries `reason`: `never_subscribed` (no subscription ever; → `/pricing`) or `lapsed` (a subscription exists but confers no entitlement; → billing portal), plus `upgrade_url`. Browsing, search, and library remain available in both states — only playback refuses. The one exception is a member whose owner-assigned term ended and who has no current payment: their catalogue, library, playlist, like, listening history, mix and Daylist requests get the same `lapsed` body, and nothing saved is deleted. Subscribing or reactivating changes the answer; retrying unchanged does not. |
+| `subscription_required` | 402 | false | api | Playback requires an active subscription and the account has none current. The body carries `reason`: `never_subscribed` (no subscription ever; → `/pricing`) or `lapsed` (a subscription exists but confers no entitlement; → billing portal), plus `upgrade_url`. A `never_subscribed` member keeps browsing, search and library; only playback refuses. Once a paid term ran out or an owner-assigned term ended, catalogue, library, playlist, like, listening history, mix and Daylist requests get the same `lapsed` body until a payment or term is current, and nothing saved is deleted. Subscribing or reactivating changes the answer; retrying unchanged does not. |
 | `forbidden` | 403 | false | api, stream | Authenticated, but the resource belongs to someone else (or the grant names a different track). While listening is private, an account without access gets this with `reason` `private_listening` from the library, catalogue and playback routes. The body is the same for every such account and does not say why. Tell them apart by `reason`, never by `message`. |
 | `turnstile_required` | 403 | false | api | A Turnstile challenge is required and none valid came with the request (sign-in starts and new play starts, only while the matching admin switch is on). The body adds `site_key`, the public widget key; solve the challenge and send the same request again with the token. |
 | `api_playback_not_approved` | 403 | false | api | `POST /v1/plays` with a member API key while the admin switch for API-key playback is on and an admin has not approved this member. Nothing was started; cookie sessions and plays already running are unaffected. Retrying unchanged does not help. |
@@ -254,8 +254,8 @@ Refusal bodies stay names-only: no account, credential, or provider
 material — the e2e legs fail a refusal that echoes the capped account's
 email/session or carries credential-shaped keys.
 
-The subscription gate refuses playback (and browsing only after an
-owner-assigned term ended) with the same
+The subscription gate refuses playback (and browsing once a paid or
+owner-assigned term is over) with the same
 names-only discipline — one code plus a `reason` so clients can route
 never-subscribed listeners to pricing and lapsed subscribers to the
 billing portal (`/account/billing`) without a second code:

@@ -115,7 +115,7 @@ describe('billing loader with a lapsed subscription', () => {
 			expect(data.hadFetchError).toBe(false);
 			expect(data.signedOut).toBe(false);
 			expect(data.loadError).toMatch(/manage billing to resolve/i);
-			expect(data.loadError).toMatch(/playback resumes/i);
+			expect(data.loadError).toContain('your library, the catalogue and playback resume once');
 			expectReadOnlyBillingCalls(calls);
 
 			const body = await renderPage(data);
@@ -145,6 +145,7 @@ describe('billing loader with a lapsed subscription', () => {
 		expect(data.usageStatus).toBeNull();
 		expect(data.loadError).toMatch(/subscription has ended/i);
 		expect(data.loadError).toMatch(/see plans to subscribe again/i);
+		expect(data.loadError).toContain('Your library and catalogue stay unavailable until you do');
 		expectReadOnlyBillingCalls(calls);
 
 		const body = await renderPage(data);
@@ -167,6 +168,8 @@ describe('billing loader with a lapsed subscription', () => {
 			};
 			const data = await loadPage(loaderFetch(subscription, []));
 
+			// A first payment that never finished closes nothing, so the notice must not say so.
+			expect(data.loadError?.includes('library')).toBe(status !== 'incomplete');
 			expect(data.canResubscribe).toBe(false);
 			const body = await renderPage(data);
 			expect(body).not.toContain('See plans');

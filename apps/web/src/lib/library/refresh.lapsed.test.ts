@@ -11,7 +11,7 @@ const storage = (): SnapshotStorage => {
 let stop = () => {};
 afterEach(() => stop());
 
-describe('library read for a member whose term ended', () => {
+describe('library read for a member whose plan has ended', () => {
 	it('shows the billing paywall and says why, instead of a generic failure', async () => {
 		const shown: PaywallModel[] = [];
 		stop = onPaywall((model) => shown.push(model));

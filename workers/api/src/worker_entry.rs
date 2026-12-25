@@ -6431,17 +6431,17 @@ impl Store for PgStore {
                     })
                 };
                 let subscription = rows.first().map(get).transpose()?;
-                let term = client
+                let standing = client
                     .query_typed_one(
-                        crate::billing::member_term_statement(),
+                        &crate::billing::member_standing_statement(),
                         &[(&user_id, Type::TEXT)],
                     )
                     .await
                     .map_err(|_| StoreError)?;
                 Ok(crate::playback::MemberAccess {
                     subscription,
-                    term_ends_at: term.try_get("term_ends_at").map_err(|_| StoreError)?,
-                    admin: term.try_get("admin").map_err(|_| StoreError)?,
+                    ever_paid: standing.try_get("ever_paid").map_err(|_| StoreError)?,
+                    admin: standing.try_get("admin").map_err(|_| StoreError)?,
                 })
             },
             TOTAL_TIMEOUT_MS,

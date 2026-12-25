@@ -2575,8 +2575,8 @@ where
     Ok(pair)
 }
 
-/// For what a member saved or played. It closes, and keeps its rows, once their owner
-/// term has ended. Settings, export and billing use `preference_authenticate` and stay open.
+/// For what a member saved or played. It closes, and keeps its rows, once their payment or
+/// owner term is over. Settings, export and billing use `preference_authenticate` and stay open.
 async fn member_data_authenticate<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -2589,7 +2589,7 @@ where
     N: AsyncDns,
 {
     let pair = preference_authenticate(ctx, req, mutation).await?;
-    match ctx.ended_term_refusal(&pair.0.user_id).await {
+    match ctx.lapsed_refusal(&pair.0.user_id).await {
         Ok(None) => Ok(pair),
         Ok(Some(refusal)) => Err(refusal),
         Err(_) => Err(unavailable()),
@@ -3472,22 +3472,22 @@ where
     }
 
     /// Library, catalogue and browser-play access. With a cohort this is the
-    /// cohort gate. Without one, only a member whose owner term ended is
-    /// refused, like a lapsed play (402 `subscription_required`).
+    /// cohort gate. Without one, only a member whose payment or owner term is
+    /// over is refused, like a lapsed play (402 `subscription_required`).
     async fn member_access_deadline(&self, user_id: &str) -> Result<Option<u64>, Response> {
         if self.cfg.private_listening.is_some() {
             return self.private_listening_deadline(user_id).await;
         }
-        match self.ended_term_refusal(user_id).await {
+        match self.lapsed_refusal(user_id).await {
             Ok(None) => Ok(None),
             Ok(Some(refusal)) => Err(refusal),
             Err(_) => Err(internal()),
         }
     }
 
-    /// The answer for a member whose owner term ended and whom nothing else covers.
-    /// It never asks about the cohort, so members without a term are not refused.
-    async fn ended_term_refusal(&self, user_id: &str) -> Result<Option<Response>, StoreError> {
+    /// The answer for a member who had a plan and whom nothing covers now. It never
+    /// asks about the cohort, so members who never had a plan are not refused.
+    async fn lapsed_refusal(&self, user_id: &str) -> Result<Option<Response>, StoreError> {
         let access = self.store.member_access(user_id).await?;
         let now = i64::try_from(self.now).unwrap_or(i64::MAX);
         Ok(access.browse_refusal(now).map(subscription_refusal))
@@ -12388,6 +12388,7 @@ pub(crate) mod tests {
             owner_user_id: &str,
             invite_ids: &[i64],
         ) -> Result<bool, StoreError> {
+            let access = self.member_access(user_id).await?;
             let users = self.users.borrow();
             let Some(user) = users.get(user_id) else {
                 return Ok(false);
@@ -12397,6 +12398,9 @@ pub(crate) mod tests {
             }
             if let Some(term) = self.owner_assignments.borrow().get(user_id) {
                 return Ok(term.active(NOW));
+            }
+            if access.browse_refusal(NOW as i64).is_some() {
+                return Ok(false);
             }
             Ok(self.invites.borrow().values().any(|invite| {
                 invite_ids.contains(&invite.id)
@@ -12749,11 +12753,7 @@ pub(crate) mod tests {
             let role = self.user_role(user_id).await?;
             Ok(crate::playback::MemberAccess {
                 subscription: self.live_subscription(user_id).await?,
-                term_ends_at: self
-                    .owner_assignments
-                    .borrow()
-                    .get(user_id)
-                    .and_then(|term| term.ends_at),
+                ever_paid: self.ever_subscribed(user_id).await?,
                 admin: crate::admin::is_admin_role(role.as_deref()),
             })
         }
@@ -26563,7 +26563,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_an_ended_owner_term_closes_browsing_and_paid_history_never_does() {
+    fn missing_payment_closes_browsing_until_a_payment_or_term_is_current() {
         const DAY: i64 = 86_400;
         let now = i64::try_from(NOW).unwrap();
         let h = owner_harness();
@@ -26590,14 +26590,32 @@ pub(crate) mod tests {
         // name, payment row, paid before, owner term, may browse, play refusal
         let cases = [
             ("never", None, false, None, true, Some("never_subscribed")),
-            ("canceled", None, true, None, true, Some("lapsed")),
-            ("past-grace", past_grace(), true, None, true, Some("lapsed")),
+            ("canceled", None, true, None, false, Some("lapsed")),
+            (
+                "canceled-in-term",
+                payment("active", now + DAY, None).map(|row| crate::playback::SubscriptionRow {
+                    cancel_at_period_end: true,
+                    ..row
+                }),
+                true,
+                None,
+                true,
+                None,
+            ),
+            (
+                "past-grace",
+                past_grace(),
+                true,
+                None,
+                false,
+                Some("lapsed"),
+            ),
             (
                 "unpaid",
                 payment("unpaid", old, None),
                 true,
                 None,
-                true,
+                false,
                 Some("lapsed"),
             ),
             ("ended", None, false, ended, false, Some("lapsed")),
@@ -26682,11 +26700,12 @@ pub(crate) mod tests {
         h.store
             .owner_assignments
             .borrow_mut()
-            .insert(owner_id, term);
+            .insert(owner_id.clone(), term);
+        h.store.ever_paid_users.borrow_mut().insert(owner_id);
         assert_eq!(
             owner_call(&h, "GET", "/v1/library", &owner, None).status,
             200,
-            "an ended term never closes an admin's library"
+            "missing payment never closes an admin's library"
         );
     }
 
@@ -26703,10 +26722,18 @@ pub(crate) mod tests {
         let (ended, ended_id) = member_with_term(&h, "ended", Some(Some(now)));
         let (assigned, _) = member_with_term(&h, "assigned", Some(None));
         let (listed, listed_id) = member_with_term(&h, "listed", None);
+        let (run_out, run_out_id) = member_with_term(&h, "run-out", None);
         let (stranger, _) = member_with_term(&h, "stranger", None);
         let (payer, payer_id) = member_with_term(&h, "payer", None);
-        h.store.ever_paid_users.borrow_mut().insert(payer_id);
-        for (id, member, name) in [(7, &ended_id, "ended"), (8, &listed_id, "listed")] {
+        h.store
+            .ever_paid_users
+            .borrow_mut()
+            .extend([payer_id, run_out_id.clone()]);
+        for (id, member, name) in [
+            (7, &ended_id, "ended"),
+            (8, &listed_id, "listed"),
+            (9, &run_out_id, "run-out"),
+        ] {
             let invite: auth::InviteRecord = serde_json::from_value(serde_json::json!({
                 "id": id, "code_hash": format!("hash-{id}"), "used": true, "created_at": 1,
                 "issued_by": owner_id, "kind": "admin", "email": format!("{name}@example.test"),
@@ -26719,7 +26746,7 @@ pub(crate) mod tests {
                 .insert(invite.code_hash.clone(), invite);
         }
         h.config.private_listening = crate::private_listening::PrivateListening::parse(
-            &serde_json::json!({"owner_user_id": owner_id, "invite_ids": [7, 8], "expires_at": NOW + 30})
+            &serde_json::json!({"owner_user_id": owner_id, "invite_ids": [7, 8, 9], "expires_at": NOW + 30})
                 .to_string(),
         );
         assert!(h.config.private_listening.is_some());
@@ -26735,6 +26762,7 @@ pub(crate) mod tests {
             }
             for (name, cookie) in [
                 ("ended", &ended),
+                ("run-out", &run_out),
                 ("stranger", &stranger),
                 ("payer", &payer),
             ] {
@@ -26743,7 +26771,8 @@ pub(crate) mod tests {
             }
         }
         let play = serde_json::json!({"track_id": "track-9", "session_id": "tab-a"});
-        assert_eq!(refusal(&play_call(&h, &ended, play)), expected);
+        assert_eq!(refusal(&play_call(&h, &ended, play.clone())), expected);
+        assert_eq!(refusal(&play_call(&h, &run_out, play)), expected);
         assert_eq!(
             owner_call(&h, "GET", "/v1/me/subscription", &ended, None).status,
             200,

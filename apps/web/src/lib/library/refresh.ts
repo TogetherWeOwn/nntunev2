@@ -263,7 +263,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			}
 			activeResponse = response;
 			if (response.status === 402) {
-				// A member whose term ended: show the same paywall the API client shows, not a generic failure.
+				// A member whose plan has ended: show the same paywall the API client shows, not a generic failure.
 				const body = await Promise.race([readJsonBody(response), timeout, aborted]).catch(() => null);
 				activeResponse = null;
 				if (!isCurrent()) return;

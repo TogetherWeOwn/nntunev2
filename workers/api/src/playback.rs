@@ -55,23 +55,19 @@ pub fn subscription_refusal(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberAccess {
     pub subscription: Option<SubscriptionRow>,
-    /// When the member's owner-assigned term ends or ended. `None` without a
-    /// term, or while it has no end date.
-    pub term_ends_at: Option<i64>,
+    /// They paid once, or the owner gave them a term.
+    pub ever_paid: bool,
     pub admin: bool,
 }
 
 impl MemberAccess {
-    /// Only an ended owner term closes browsing, and only until a payment is
-    /// current. Paid history never does: a lapsed subscriber loses playback
-    /// and requests, not the library or catalogue.
+    /// Missing payment ends access (decision N18), so browsing closes with playback once a
+    /// payment or owner term is over. A member who never had either keeps browsing.
     pub fn browse_refusal(&self, now_unix: i64) -> Option<SubscriptionRefusal> {
-        let ended = self.term_ends_at.is_some_and(|ends| ends <= now_unix);
-        if self.admin || !ended {
-            return None;
-        }
         let current = self.subscription.as_ref().map(SubscriptionRow::as_view);
-        subscription_refusal(&resolve_effective_plan(current, now_unix), true)
+        let effective = resolve_effective_plan(current, now_unix);
+        subscription_refusal(&effective, self.ever_paid)
+            .filter(|refusal| *refusal == SubscriptionRefusal::Lapsed && !self.admin)
     }
 }
 

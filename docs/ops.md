@@ -1082,8 +1082,9 @@ lapsed paywall; a current paid subscription opens them again. While a cohort is
 set they answer 403 with `reason` `private_listening` instead, and the artist
 page says the account has no access and how to reach support. Requests
 answer 403 `track requests need a paid plan` either way. A subscriber whose
-payment lapsed and who never had a term here loses only playback and requests:
-Library and catalogue stay open unless a cohort is set. The plan and every other
+paid term ran out gets the same answers, including when the cohort lists their
+invite, until they have a current payment or a new term. Cancelling changes
+nothing before the paid term is over. The plan and every other
 assignment stay as they were. Each assignment keeps the price it was given, so
 a later price edit applies only to new assignments and plan changes. Member
 requests also need `REQUEST_FULFILMENT_PAID_MEMBERS=1` on the API Worker.

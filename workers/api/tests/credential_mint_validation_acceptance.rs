@@ -53,7 +53,7 @@ impl handlers::Store for FakeStore {
     ) -> Result<nntune_api::playback::MemberAccess, handlers::StoreError> {
         Ok(nntune_api::playback::MemberAccess {
             subscription: None,
-            term_ends_at: None,
+            ever_paid: false,
             admin: false,
         })
     }

@@ -374,8 +374,8 @@ async fn member_access(client: &Client, user: &str) -> MemberAccess {
         .query_opt(billing::subscription_live_select_statement(), &[&user])
         .await
         .unwrap();
-    let term = client
-        .query_one(billing::member_term_statement(), &[&user])
+    let standing = client
+        .query_one(&billing::member_standing_statement(), &[&user])
         .await
         .unwrap();
     MemberAccess {
@@ -387,13 +387,13 @@ async fn member_access(client: &Client, user: &str) -> MemberAccess {
             grace_until_unix: row.get("grace_until_unix"),
             current_period_end_unix: row.get("current_period_end_unix"),
         }),
-        term_ends_at: term.get("term_ends_at"),
-        admin: term.get("admin"),
+        ever_paid: standing.get("ever_paid"),
+        admin: standing.get("admin"),
     }
 }
 
 #[tokio::test]
-async fn only_an_ended_term_closes_browsing_whatever_was_paid() {
+async fn missing_payment_closes_browsing_with_or_without_a_term() {
     const DAY: i64 = 86_400;
     // The database compares payments with its own clock, so these times are real.
     let clock = std::time::SystemTime::now()
@@ -411,11 +411,11 @@ async fn only_an_ended_term_closes_browsing_whatever_was_paid() {
             "opi-canceled",
             Some(("canceled", old, None)),
             None,
-            false,
+            true,
             true,
         ),
-        ("opi-unpaid", Some(("unpaid", old, None)), None, false, true),
-        ("opi-past-grace", past_grace, None, false, true),
+        ("opi-unpaid", Some(("unpaid", old, None)), None, true, true),
+        ("opi-past-grace", past_grace, None, true, true),
         ("opi-ended", None, Some(Some(now)), true, true),
         (
             "opi-ended-canceled",
@@ -461,7 +461,7 @@ async fn only_an_ended_term_closes_browsing_whatever_was_paid() {
             false,
         ),
     ];
-    let mut client = database("owner_plans_only_an_ended_term_closes_browsing").await;
+    let mut client = database("owner_plans_missing_payment_closes_browsing").await;
     fresh(&client, "opi", &cases.map(|(user, ..)| user)).await;
     put(&mut client, "opi-vip", input(0)).await;
     for (user, payment, term, ..) in cases {

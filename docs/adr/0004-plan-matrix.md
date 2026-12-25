@@ -116,13 +116,14 @@ Free.
 
 There is no trial and no free tier. Browsing the catalogue, search,
 library/playlist management, and account pages work for a member who has
-never had a plan, or whose paid subscription lapsed; only **playback** and
-track requests are paywalled for them. Once an owner-assigned term ends, only
-sign-in, account and billing pages work until that member has a current paid
-subscription or a new term. Their saved library, playlists, likes, listening
-history, mixes and Daylist close with it. Nothing saved is deleted, and data
-export, clearing the history and deleting the account stay open. This narrows the 2026-12-14 decision N18, which
-closed the library and catalogue to lapsed subscribers too.
+never had a plan; only **playback** and track requests are paywalled for them.
+Missing payment ends access (2026-12-14 decision N18). Once a paid term runs
+out or an owner-assigned term ends, only sign-in, account and billing pages
+work until that member has a current payment or a new term. Cancelling keeps
+everything open through the paid term. The catalogue, saved library,
+playlists, likes, listening history, mixes and Daylist all close. Nothing
+saved is deleted, and data export, clearing the history and deleting the
+account stay open.
 The first purchase goes through
 Stripe Checkout Sessions (`mode=subscription`); ADR 0005 is the normative
 lifecycle: a real Stripe subscription id precedes entitlement, and paid caps

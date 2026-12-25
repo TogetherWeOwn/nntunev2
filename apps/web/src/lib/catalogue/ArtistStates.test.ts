@@ -17,7 +17,7 @@ async function shown(status: number, body: unknown) {
 	return { kind: view.kind, html: render(ArtistStates, { props: { view, onretry: () => {} } }).body };
 }
 
-test('a member whose term ended sees why the artist is paused and where to manage billing', async () => {
+test('a member whose plan has ended sees why the artist is paused and where to manage billing', async () => {
 	const { status, body } = refusals['lapsed']!;
 	const { kind, html } = await shown(status, body);
 	expect(kind).toBe('paused');

@@ -1,4 +1,4 @@
-// What a member keeps and loses when an owner term ends (ADR 0004, "Payment gate").
+// What a member keeps and loses when their paid time or owner term is over (ADR 0004, "Payment gate").
 
 mod owner_term {
     use super::*;
@@ -12,7 +12,7 @@ mod owner_term {
     const SECOND: &str = "/v1/me/library/artist/bbbbbbbb-0000-4000-8000-000000000002";
     const SAVED: &str = r#"{"title":"Artist","subtitle":"","art_path":null}"#;
 
-    // Every request here is valid, so only the ended term can refuse it. Likes are taste rows, so
+    // Every request here is valid, so only the missing payment can refuse it. Likes are taste rows, so
     // the taste routes list them too and can overwrite or remove one.
     const READS: [Route; 7] = [
         ("GET", "/v1/me/library", ""),
@@ -67,7 +67,7 @@ mod owner_term {
 
     /// Mixes and the Daylist hold songs only with a listening cohort, as in production.
     #[test]
-    fn a_cohort_closes_member_data_only_for_the_ended_member() {
+    fn a_cohort_closes_member_data_only_for_lapsed_members() {
         use crate::{listen_history as listens, mixes};
 
         let now = i64::try_from(NOW).unwrap();
@@ -109,6 +109,7 @@ mod owner_term {
         let (paying, paying_id) = member_with_term(&h, "paying", Some(Some(now)));
         seed_entitled(&h, &paying_id, "plus", 100);
         let (stranger, stranger_id) = member_with_term(&h, "stranger", None);
+        let (run_out, run_out_id) = member_with_term(&h, "run-out", None);
         let admin = mint_cookie(&h, "admin@example.test", Some("admin"));
         let admin_id = block_on(h.store.user_by_email("admin@example.test"))
             .unwrap()
@@ -132,6 +133,7 @@ mod owner_term {
             (&ended_id, &ended),
             (&paying_id, &paying),
             (&stranger_id, &stranger),
+            (&run_out_id, &run_out),
             (&admin_id, &admin),
         ] {
             for route in [
@@ -218,9 +220,19 @@ mod owner_term {
                 wrong.push(format!("ended: after {what}, a new term shows other data"));
             }
         }
+        h.store.ever_paid_users.borrow_mut().insert(run_out_id);
+        for route in READS.into_iter().chain(WRITES) {
+            let got = refusal(&call(route, &run_out));
+            if got != contract_refusal("lapsed") {
+                wrong.push(format!(
+                    "run-out: {} {} answers {}",
+                    route.0, route.1, got.0
+                ));
+            }
+        }
         for (name, cookie) in [
             ("ended term, current payment", &paying),
-            ("no term, outside the cohort", &stranger),
+            ("never had a plan, outside the cohort", &stranger),
             ("admin with an ended term", &admin),
         ] {
             for route in READS.into_iter().chain(WRITES) {
@@ -267,9 +279,10 @@ mod owner_term {
             own: Option<Own>,
             /// What `/v1/me/subscription` answers: state, plan, status, billing status.
             answer: [Option<&'static str>; 4],
+            closes: bool,
         }
 
-        const fn case(
+        const fn keeps(
             name: &'static str,
             term: Term,
             own: Option<Own>,
@@ -280,6 +293,19 @@ mod owner_term {
                 term,
                 own,
                 answer,
+                closes: false,
+            }
+        }
+
+        const fn closes(
+            name: &'static str,
+            term: Term,
+            own: Option<Own>,
+            answer: [Option<&'static str>; 4],
+        ) -> Case {
+            Case {
+                closes: true,
+                ..keeps(name, term, own, answer)
             }
         }
 
@@ -317,33 +343,39 @@ mod owner_term {
             [Some(state), Some("plus"), Some(status), None]
         }
 
-        const ADMIN: &str = "admin, ended term";
         const PAID: Option<Own> = stripe(false, Some(2 * DAY));
         #[rustfmt::skip]
-        const CASES: [Case; 23] = [
-            case("open term", OPEN, None, owner(ACTIVE, None)),
-            case("open term, own set to end, paid time over", OPEN, stripe(true, Some(-2 * DAY)), owner(ACTIVE, Some(ACTIVE))),
-            case("open term, own renews, settlement over", OPEN, stripe(false, Some(-4 * HOUR)), owner(ACTIVE, Some(ACTIVE))),
-            case("open term, own never paid", OPEN, stripe(false, None), owner(ACTIVE, Some(ACTIVE))),
-            case("open term, own set to end, still paid", OPEN, stripe(true, Some(2 * DAY)), plus(ACTIVE, ACTIVE)),
-            case("open term, own renews, in settlement", OPEN, stripe(false, Some(-HOUR)), plus(ACTIVE, ACTIVE)),
-            case("open term, own past due", OPEN, unpaid("past_due", 1, None), owner(ACTIVE, Some("past_due"))),
-            case("open term, own in grace", OPEN, unpaid("past_due", 1, Some(5 * DAY)), owner(ACTIVE, Some("past_due"))),
-            case("ended term", ENDED, None, owner(LAPSED, None)),
-            case(ADMIN, ENDED, None, owner(LAPSED, None)),
-            case("ended term, own set to end, paid time over", ENDED, stripe(true, Some(-2 * DAY)), owner(LAPSED, Some(ACTIVE))),
-            case("ended term, own renews, settlement over", ENDED, stripe(false, Some(-4 * HOUR)), owner(LAPSED, Some(ACTIVE))),
-            case("ended term, own never paid", ENDED, stripe(false, None), owner(LAPSED, Some(ACTIVE))),
-            case("ended term, own grace over", ENDED, unpaid("past_due", 8, Some(-DAY)), plus(LAPSED, "past_due")),
-            case("ended term, own unpaid", ENDED, unpaid("unpaid", 1, None), owner(LAPSED, Some("unpaid"))),
-            case("ended term, still paid", ENDED, PAID, plus(ACTIVE, ACTIVE)),
-            case("ended term, own renews, in settlement", ENDED, stripe(false, Some(-HOUR)), plus(ACTIVE, ACTIVE)),
-            case("ended term, own in grace", ENDED, unpaid("past_due", 1, Some(5 * DAY)), plus(ACTIVE, "past_due")),
-            case("no term, never paid", NONE, None, [Some("no_subscription"), None, None, None]),
-            case("no term, canceled long ago", NONE, unpaid("canceled", 90, None), [Some(LAPSED), None, None, None]),
-            case("no term, own set to end, paid time over", NONE, stripe(true, Some(-HOUR)), plus(LAPSED, ACTIVE)),
-            case("no term, own renews, settlement over", NONE, stripe(false, Some(-4 * HOUR)), plus(LAPSED, ACTIVE)),
-            case("no term, own renews, in settlement", NONE, stripe(false, Some(-HOUR)), plus(ACTIVE, ACTIVE)),
+        const CASES: [Case; 30] = [
+            keeps("open term", OPEN, None, owner(ACTIVE, None)),
+            keeps("open term, own set to end, paid time over", OPEN, stripe(true, Some(-2 * DAY)), owner(ACTIVE, Some(ACTIVE))),
+            keeps("open term, own renews, settlement over", OPEN, stripe(false, Some(-4 * HOUR)), owner(ACTIVE, Some(ACTIVE))),
+            keeps("open term, own never paid", OPEN, stripe(false, None), owner(ACTIVE, Some(ACTIVE))),
+            keeps("open term, own set to end, still paid", OPEN, stripe(true, Some(2 * DAY)), plus(ACTIVE, ACTIVE)),
+            keeps("open term, own renews, in settlement", OPEN, stripe(false, Some(-HOUR)), plus(ACTIVE, ACTIVE)),
+            keeps("open term, own past due", OPEN, unpaid("past_due", 1, None), owner(ACTIVE, Some("past_due"))),
+            keeps("open term, own in grace", OPEN, unpaid("past_due", 1, Some(5 * DAY)), owner(ACTIVE, Some("past_due"))),
+            closes("ended term", ENDED, None, owner(LAPSED, None)),
+            keeps("admin, ended term", ENDED, None, owner(LAPSED, None)),
+            closes("ended term, own set to end, paid time over", ENDED, stripe(true, Some(-2 * DAY)), owner(LAPSED, Some(ACTIVE))),
+            closes("ended term, own renews, settlement over", ENDED, stripe(false, Some(-4 * HOUR)), owner(LAPSED, Some(ACTIVE))),
+            closes("ended term, own never paid", ENDED, stripe(false, None), owner(LAPSED, Some(ACTIVE))),
+            closes("ended term, own grace over", ENDED, unpaid("past_due", 8, Some(-DAY)), plus(LAPSED, "past_due")),
+            closes("ended term, own unpaid", ENDED, unpaid("unpaid", 1, None), owner(LAPSED, Some("unpaid"))),
+            keeps("ended term, still paid", ENDED, PAID, plus(ACTIVE, ACTIVE)),
+            keeps("ended term, own renews, in settlement", ENDED, stripe(false, Some(-HOUR)), plus(ACTIVE, ACTIVE)),
+            keeps("ended term, own in grace", ENDED, unpaid("past_due", 1, Some(5 * DAY)), plus(ACTIVE, "past_due")),
+            keeps("no term, never paid", NONE, None, [Some("no_subscription"), None, None, None]),
+            closes("no term, canceled long ago", NONE, unpaid("canceled", 90, None), [Some(LAPSED), None, None, None]),
+            closes("no term, own set to end, paid time over", NONE, stripe(true, Some(-HOUR)), plus(LAPSED, ACTIVE)),
+            closes("no term, own renews, settlement over", NONE, stripe(false, Some(-4 * HOUR)), plus(LAPSED, ACTIVE)),
+            keeps("no term, own renews, in settlement", NONE, stripe(false, Some(-HOUR)), plus(ACTIVE, ACTIVE)),
+            keeps("no term, own set to end, still paid", NONE, stripe(true, Some(2 * DAY)), plus(ACTIVE, ACTIVE)),
+            keeps("no term, still paid", NONE, PAID, plus(ACTIVE, ACTIVE)),
+            keeps("no term, own never paid", NONE, stripe(false, None), plus(LAPSED, ACTIVE)),
+            keeps("no term, own in grace", NONE, unpaid("past_due", 1, Some(5 * DAY)), plus(ACTIVE, "past_due")),
+            closes("no term, own grace over", NONE, unpaid("past_due", 8, Some(-DAY)), plus(LAPSED, "past_due")),
+            closes("no term, own unpaid", NONE, unpaid("unpaid", 1, None), plus(LAPSED, "unpaid")),
+            keeps("admin, canceled long ago", NONE, unpaid("canceled", 90, None), [Some(LAPSED), None, None, None]),
         ];
 
         async fn connect(database: &str) -> Result<Client, StoreError> {
@@ -451,7 +483,7 @@ mod owner_term {
         }
 
         #[tokio::test]
-        async fn only_an_uncovered_ended_term_closes_member_data_and_never_billing() {
+        async fn missing_payment_closes_member_data_and_never_billing() {
             let db = fresh_database().await;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -473,18 +505,42 @@ mod owner_term {
                 now,
                 source_ip: h.ctx().source_ip,
             };
+            // The same answers with a private-listening cohort that lists every member's invite.
+            let mut cohort = stripe_harness().config;
+            db.execute(
+                "INSERT INTO users (id, email, created_at, role) \
+                 VALUES ('term-owner', 'term-owner@example.test', 1, 'admin')",
+                &[],
+            )
+            .await
+            .unwrap();
             let mut wrong = Vec::new();
             for (index, case) in CASES.iter().enumerate() {
                 let name = case.name;
                 let user = format!("term-{index}");
-                let role = if name == ADMIN { "admin" } else { "member" };
+                let role = if name.starts_with("admin") {
+                    "admin"
+                } else {
+                    "member"
+                };
                 db.execute(
-                    "INSERT INTO users (id, email, created_at, role) \
-                     VALUES ($1::text, $1 || '@example.test', 1, $2)",
+                    "INSERT INTO users (id, email, created_at, role, invite_code_hash) \
+                     VALUES ($1::text, $1 || '@example.test', 1, $2, $1)",
                     &[&user, &role],
                 )
                 .await
                 .unwrap();
+                let invite: i64 = db
+                    .query_one(
+                        "INSERT INTO invite_codes (code_hash, used, created_at, issued_by, kind, \
+                           email, expires_at, redeemed_by, redeemed_at) \
+                         VALUES ($1::text, TRUE, 1, 'term-owner', 'admin', $1 || '@example.test', \
+                           3, $1, 2) RETURNING id",
+                        &[&user],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
                 let cookie = cookie_of(&ctx.start_session(&user).await.unwrap());
                 let session = handle(&ctx, &request(STAYS_OPEN[0], &cookie, "")).await;
                 assert_eq!(session.status, 200, "{name}: {}", session.body);
@@ -566,10 +622,10 @@ mod owner_term {
                 if portal != want {
                     wrong.push(format!("{name}: portal answers {portal}, not {want}"));
                 }
-                // Checkout refuses an unfinished subscription and serves a member whose term ended.
+                // Checkout refuses an unfinished subscription and serves a member whose access ended.
                 let want = match &case.own {
                     Some(own) if own.status != "canceled" => Some(409),
-                    None if case.term == ENDED => Some(200),
+                    _ if case.closes => Some(200),
                     _ => None,
                 };
                 if let Some(want) = want {
@@ -580,8 +636,45 @@ mod owner_term {
                     }
                 }
 
-                let closes = case.term == ENDED && case.answer[0] == Some(LAPSED) && name != ADMIN;
-                if !closes {
+                // The owner ending a term overrides a listed invite, even a paying member's or an admin's.
+                let admits = !case.closes && case.term != ENDED;
+                let admitted = store
+                    .private_listening_access(&user, "term-owner", &[invite])
+                    .await
+                    .unwrap();
+                if admitted != admits {
+                    wrong.push(format!(
+                        "{name}: the cohort admits {admitted}, not {admits}"
+                    ));
+                }
+                cohort.private_listening = crate::private_listening::PrivateListening::parse(
+                    &json!({"owner_user_id": "term-owner", "invite_ids": [invite], "expires_at": now + 600})
+                        .to_string(),
+                );
+                for route in [
+                    ("GET", ARTIST_PATH, ""),
+                    (
+                        "POST",
+                        "/v1/plays",
+                        r#"{"track_id":"Job_A","session_id":"tab-a"}"#,
+                    ),
+                ] {
+                    let ctx = Ctx {
+                        cfg: &cohort,
+                        source_ip: ctx.source_ip.clone(),
+                        ..ctx
+                    };
+                    let reply = handle(&ctx, &request(route, &cookie, "")).await;
+                    let body: Value = serde_json::from_str(&reply.body).unwrap_or_default();
+                    if ((reply.status, body) == contract_refusal("private-listening")) == admits {
+                        wrong.push(format!(
+                            "{name}: {} with a cohort answers {}",
+                            route.1, reply.status
+                        ));
+                    }
+                }
+
+                if !case.closes {
                     for (method, path, body) in reads().chain(WRITES).chain(writes) {
                         let status = send(method, path, body).await.status;
                         if !matches!(status, 200 | 201 | 204) {
