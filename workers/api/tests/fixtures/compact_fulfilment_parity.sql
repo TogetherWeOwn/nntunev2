@@ -12,10 +12,11 @@ INSERT INTO mb_artist (mbid, name) VALUES
     (pg_temp.id('a', 3), 'Prolific Band'), (pg_temp.id('a', 4), 'Many Takes'),
     ('89ad4ac3-39f7-470e-963a-56509c546377', 'Various Artists');
 INSERT INTO mb_artist (mbid, name) SELECT pg_temp.id('a', n), 'Common Name' FROM generate_series(101, 121) n;
-INSERT INTO mb_release_group (mbid, name) SELECT pg_temp.id('9', n), 'Group' FROM generate_series(1, 3) n;
+INSERT INTO mb_release_group (mbid, name) SELECT pg_temp.id('9', n), 'Group' FROM generate_series(1, 4) n;
 
 -- 1 to 4 are editions of one album: 2 is the same edition as 1, 3 a remaster, and 4 swaps the
 -- first two songs. 5 is a compilation, 6 has no artist, 7 has no ISRC and 8 is a single.
+-- 13 is a compilation whose barcode sorts before those of 14 and 15, two editions of one album.
 INSERT INTO mb_release (mbid, artist_mbid, title, year, release_group_mbid) VALUES
     (pg_temp.id('e', 1), pg_temp.id('a', 1), 'Night Drive', 2001, pg_temp.id('9', 1)),
     (pg_temp.id('e', 2), pg_temp.id('a', 1), 'Night Drive', 2001, pg_temp.id('9', 1)),
@@ -28,14 +29,17 @@ INSERT INTO mb_release (mbid, artist_mbid, title, year, release_group_mbid) VALU
     (pg_temp.id('e', 9), pg_temp.id('a', 2), 'Endless', NULL, NULL),
     (pg_temp.id('e', 10), pg_temp.id('a', 4), 'Takes', NULL, NULL),
     (pg_temp.id('e', 11), pg_temp.id('a', 3), 'First', NULL, NULL),
-    (pg_temp.id('e', 12), pg_temp.id('a', 101), 'Common', NULL, NULL);
+    (pg_temp.id('e', 12), pg_temp.id('a', 101), 'Common', NULL, NULL),
+    (pg_temp.id('e', 13), '89ad4ac3-39f7-470e-963a-56509c546377', 'Road Hits', 2003, NULL),
+    (pg_temp.id('e', 14), pg_temp.id('a', 1), 'Day Drive', 2002, pg_temp.id('9', 4)),
+    (pg_temp.id('e', 15), pg_temp.id('a', 1), 'Day Drive', 2002, pg_temp.id('9', 4));
 INSERT INTO mb_release (mbid, artist_mbid, title)
 SELECT md5('prolific' || n)::uuid, pg_temp.id('a', 3), 'More' FROM generate_series(1, 1000) n;
 INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid)
 SELECT pg_temp.id('e', n), pg_temp.id('a', 1), 'Crowded', pg_temp.id('9', 3) FROM generate_series(1000, 1201) n;
 INSERT INTO mb_release_barcode (release_mbid, barcode)
 SELECT pg_temp.id('e', n), '00602577' || lpad(n::text, 6, '0')
-FROM unnest(ARRAY[1, 2, 3, 4, 5, 6, 8] || ARRAY(SELECT generate_series(1000, 1012))) n;
+FROM unnest(ARRAY[1, 2, 3, 4, 5, 6, 8, 13, 14, 15, 1201] || ARRAY(SELECT generate_series(1000, 1012))) n;
 
 INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES
     (pg_temp.id('c', 1), pg_temp.id('e', 1), 'Intro', 60000),
@@ -57,7 +61,9 @@ INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES
     (pg_temp.id('c', 17), pg_temp.id('e', 12), 'Common Song', 100000),
     (pg_temp.id('c', 18), pg_temp.id('e', 1199), 'Near', 100000),
     (pg_temp.id('c', 19), pg_temp.id('e', 1201), 'Far', 100000),
-    (pg_temp.id('c', 20), pg_temp.id('e', 7), 'Coda', 40000);
+    (pg_temp.id('c', 20), pg_temp.id('e', 7), 'Coda', 40000),
+    (pg_temp.id('c', 21), pg_temp.id('e', 15), 'Detour', 110000),
+    (pg_temp.id('c', 22), pg_temp.id('e', 15), 'Unmarked', 115000);
 INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms)
 SELECT pg_temp.id('c', n), pg_temp.id('e', 10), 'Take', n * 10000 FROM generate_series(101, 151) n;
 INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms)
@@ -71,16 +77,17 @@ SELECT pg_temp.id('e', release), pg_temp.id('c', recording), medium, track FROM 
     (4, 2, 1, 1), (4, 1, 1, 2), (4, 5, 1, 3),
     (5, 2, 1, 1), (5, 7, 1, 2), (6, 8, 1, 1), (7, 11, 1, 1), (7, 12, 1, 2), (7, 13, 1, 3), (7, 20, 2, 1),
     (8, 2, 1, 1), (8, 7, 1, 2), (8, 9, 1, 3), (8, 10, 1, 4),
-    (11, 16, 1, 1), (12, 17, 1, 1), (1199, 18, 1, 1), (1201, 19, 1, 1)
+    (11, 16, 1, 1), (12, 17, 1, 1), (1199, 18, 1, 1), (1201, 19, 1, 1), (1201, 18, 1, 2),
+    (13, 21, 1, 1), (13, 22, 1, 2), (14, 21, 1, 1), (14, 22, 1, 2), (15, 21, 1, 1), (15, 22, 1, 2)
 ) t(release, recording, medium, track);
 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 SELECT pg_temp.id('e', 10), pg_temp.id('c', n), 1, n - 100 FROM generate_series(101, 151) n
 UNION ALL SELECT pg_temp.id('e', 9), pg_temp.id('c', n), 1, n - 200 FROM generate_series(201, 401) n;
 
--- Recording n has ISRC n. Recordings 9 and 10 share one, and 14 has more than are read.
+-- Recording n has ISRC n, except 22. Recordings 9 and 10 share one, and 14 has more than are read.
 INSERT INTO mb_recording_isrc (recording_mbid, isrc)
 SELECT pg_temp.id('c', n), pg_temp.isrc(n)
-FROM unnest(ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19] || ARRAY(SELECT generate_series(101, 151))) n
+FROM unnest(ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 21] || ARRAY(SELECT generate_series(101, 151))) n
 UNION ALL SELECT pg_temp.id('c', n), pg_temp.isrc(90) FROM unnest(ARRAY[9, 10]) n
 UNION ALL SELECT pg_temp.id('c', 14), pg_temp.isrc(n) FROM generate_series(1401, 1421) n;
 
