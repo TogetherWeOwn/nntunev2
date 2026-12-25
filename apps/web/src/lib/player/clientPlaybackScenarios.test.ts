@@ -9,13 +9,14 @@ import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import type { AppPlayer } from './appPlayerContext.js';
 import { handleAppShortcut } from './appShortcuts.js';
 import { createPlayerController } from './controller.svelte.js';
+import { captureSystemActions } from './fixtures/browserPlayback.js';
 import type { PlaybackElement } from './playbackElement.js';
 import { createQueue, currentTrack, selectTrack } from './queue.js';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 type State = { queue: string[]; current: string | null; playback: string; position: number | 'end' };
-type Expected = State & { upcomingInAnyOrder?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
+type Expected = State & { upcomingReordered?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
 type Step = { do: string; expect: Expected; release?: string; from?: string; song?: string; songs?: string[]; to?: number; seconds?: number };
 type Song = { id: string; recording: string; title: string; artist: string; seconds: number; available: boolean };
 type Fixture = {
@@ -80,7 +81,7 @@ class Deck extends EventTarget {
 
 const binding = 'A'.repeat(43);
 
-function openClient() {
+function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'fixture', signal: lifetime.signal, isCurrent: () => true, run: async (work) => work() };
 	const saved = new Map([[LIBRARY_AUTH_CONTEXT_KEY, 'fixture']]);
@@ -139,6 +140,13 @@ function openClient() {
 		handleAppShortcut(event, player as AppPlayer, { isOpen: () => false, open() {} }, scope);
 	}
 
+	/** A shuffle can bring back the same order by chance, so this presses again until the order is another one. */
+	function shuffleUpcoming() {
+		const order = () => player.queue.snapshot.tracks.map(({ id }) => id).join();
+		const before = order();
+		for (let presses = 0; presses < 10 && order() === before; presses++) press('s');
+	}
+
 	const deck = () => {
 		if (!mounted) throw new Error('No song is open');
 		return mounted.deck;
@@ -149,11 +157,16 @@ function openClient() {
 		'play': () => player.media.playCurrent(),
 		'pause': () => player.media.pauseCurrent(),
 		'next': () => press('n'),
+		'system-next': () => {
+			const next = systemActions?.get('nexttrack');
+			if (!next) throw new Error('The lock screen has no Next');
+			next();
+		},
 		'previous': () => press('p'),
 		'restart': () => press('0'),
 		'jump-back': () => press('j'),
 		'jump-forward': () => press('l'),
-		'shuffle-upcoming': () => press('s'),
+		'shuffle-upcoming': shuffleUpcoming,
 		'press-repeat': () => press('r'),
 		'seek': ({ to }) => player.media.seek(player.media.attachmentVersion, to!),
 		'press-mute': () => press('m'),
@@ -224,9 +237,12 @@ const upcomingSorted = ({ queue, current }: State) => {
 	return [...queue.slice(0, next), ...queue.slice(next).sort()];
 };
 
-function check(actual: ReturnType<ReturnType<typeof openClient>['observe']>, { upcomingInAnyOrder, ...want }: Expected, step: string) {
+function check(actual: ReturnType<ReturnType<typeof openClient>['observe']>, { upcomingReordered, ...want }: Expected, step: string) {
 	const sounding = want.playback === 'playing' ? [want.current] : [];
-	if (upcomingInAnyOrder) [actual.queue, want.queue] = [upcomingSorted(actual), upcomingSorted(want)];
+	if (upcomingReordered) {
+		expect(actual.queue, `${step} changes the order`).not.toEqual(want.queue);
+		[actual.queue, want.queue] = [upcomingSorted(actual), upcomingSorted(want)];
+	}
 	expect(actual, step).toMatchObject({ ...want, sounding });
 }
 
@@ -236,7 +252,8 @@ afterEach(() => vi.restoreAllMocks());
 
 test.each(scenarios)('$id: $title', async ({ given, steps }) => {
 	vi.spyOn(hidden, 'load').mockResolvedValue(undefined);
-	const client = openClient();
+	// The others also prove that the player works in a browser without lock screen controls.
+	const client = openClient(steps.some((step) => step.do === 'system-next') ? captureSystemActions() : undefined);
 	await client.given(given);
 	check(client.observe(), given, 'given');
 	for (const [index, step] of steps.entries()) {
