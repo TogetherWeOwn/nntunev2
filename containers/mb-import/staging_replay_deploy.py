@@ -188,6 +188,10 @@ RETIRED_RELATIONS = (
     "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
 )
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
+# compact-delta.sql puts this one trigger on a row table, and it goes with the packed copy. The mirror's schema leaves out
+# exactly it, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
+RECORDINGS_RETURN = ("CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                     "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return()")
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
     SELECT concat_ws('|','col',c.relname,a.attnum,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
@@ -200,6 +204,7 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
+      AND pg_catalog.pg_get_triggerdef(t.oid) <> '{RECORDINGS_RETURN}'
     ) lines), 'UTF8')), 'hex')"""
 # Whether relation c holds a row, read without scanning past the first. Only inside a CASE does PostgreSQL run it
 # after the conditions that pick c.
@@ -1169,6 +1174,13 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
         if mode == "compact-build":
             require(not active and original and source_state(original) == original, "compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            # This login owns the packed views of both tables and the hand-back after an undo, and runs their loads.
+            require(sql(migrator, f"""SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
+                    ('{CHECKPOINT}', '{{TRIGGER,UPDATE}}'::text[]),
+                    ('public.mb_recording_credit', '{{SELECT,INSERT,UPDATE,DELETE}}'),
+                    ('public.mb_recording_display_title', '{{SELECT,INSERT,UPDATE,DELETE}}')
+                ) needed(name, privileges) CROSS JOIN LATERAL unnest(privileges) privilege;""") == "t",
+                    "compact_recording_rights_missing")
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
             if candidate is None:

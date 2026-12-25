@@ -221,6 +221,88 @@ AS $$
     WHERE d.isrc = ANY(wanted) AND NOT d.deleted
 $$;
 
+-- Replay carries no credits or display titles, so their loaders write these overlays. The row tables stay
+-- the base: a copy of the credits would not fit the size cap, and an undo needs them as the switch left them.
+CREATE TABLE mb_pruned.delta_recording_credit AS
+SELECT *, false AS deleted FROM public.mb_recording_credit WITH NO DATA;
+ALTER TABLE mb_pruned.delta_recording_credit ADD PRIMARY KEY (recording_mbid, position);
+CREATE INDEX ON mb_pruned.delta_recording_credit (artist_mbid, recording_mbid) WHERE NOT deleted;
+CREATE VIEW mb_pruned.mb_recording_credit AS
+SELECT b.recording_mbid, b.position, b.artist_mbid, b.credited_name, b.join_phrase
+FROM public.mb_recording_credit b
+WHERE NOT EXISTS (
+    SELECT FROM mb_pruned.delta_recording_credit d
+    WHERE (d.recording_mbid, d.position) = (b.recording_mbid, b.position)
+)
+UNION ALL
+SELECT d.recording_mbid, d.position, d.artist_mbid, d.credited_name, d.join_phrase
+FROM mb_pruned.delta_recording_credit d WHERE NOT d.deleted;
+
+CREATE TABLE mb_pruned.delta_recording_display_title AS
+SELECT *, false AS deleted FROM public.mb_recording_display_title WITH NO DATA;
+ALTER TABLE mb_pruned.delta_recording_display_title ADD PRIMARY KEY (recording_mbid);
+CREATE VIEW mb_pruned.mb_recording_display_title AS
+SELECT b.recording_mbid, b.title FROM public.mb_recording_display_title b
+WHERE NOT EXISTS (
+    SELECT FROM mb_pruned.delta_recording_display_title d WHERE d.recording_mbid = b.recording_mbid
+)
+UNION ALL
+SELECT d.recording_mbid, d.title FROM mb_pruned.delta_recording_display_title d WHERE NOT d.deleted;
+
+-- A removed recording takes its credits and title with it, as the row tables' foreign keys do. This runs as
+-- its owner, as a cascade does: the replay role cannot write these overlays.
+CREATE FUNCTION mb_pruned.mb_follow_recording() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+DECLARE
+    gone CONSTANT uuid[] := ARRAY(SELECT mbid FROM changed WHERE deleted);
+BEGIN
+    INSERT INTO mb_pruned.delta_recording_credit
+    SELECT c.*, true FROM mb_pruned.mb_recording_credit c WHERE c.recording_mbid = ANY(gone)
+    ON CONFLICT (recording_mbid, position) DO UPDATE SET deleted = true;
+    INSERT INTO mb_pruned.delta_recording_display_title
+    SELECT t.*, true FROM mb_pruned.mb_recording_display_title t WHERE t.recording_mbid = ANY(gone)
+    ON CONFLICT (recording_mbid) DO UPDATE SET deleted = true;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_follow_recording() FROM PUBLIC;
+CREATE TRIGGER follow_recording_on_insert AFTER INSERT ON mb_pruned.delta_recording
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_follow_recording();
+CREATE TRIGGER follow_recording_on_update AFTER UPDATE ON mb_pruned.delta_recording
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_follow_recording();
+
+-- After an undo only the overlays have what was loaded while this layout was live. Give it to the rows when
+-- replay brings them to this checkpoint, the one place where both layouts hold the same recordings.
+CREATE FUNCTION mb_pruned.mb_recordings_return() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF EXISTS (SELECT FROM mb_pruned.mb_cc0_refresh_state s
+               WHERE (s.sequence, s.snapshot_sha256) = (NEW.sequence, NEW.snapshot_sha256)) THEN
+        DELETE FROM public.mb_recording_credit c USING mb_pruned.delta_recording_credit d
+        WHERE d.deleted AND (d.recording_mbid, d.position) = (c.recording_mbid, c.position);
+        INSERT INTO public.mb_recording_credit
+        SELECT d.recording_mbid, d.position, d.artist_mbid, d.credited_name, d.join_phrase
+        FROM mb_pruned.delta_recording_credit d JOIN public.mb_recording r ON r.mbid = d.recording_mbid
+        WHERE NOT d.deleted
+        ON CONFLICT (recording_mbid, position) DO UPDATE
+        SET artist_mbid = EXCLUDED.artist_mbid, credited_name = EXCLUDED.credited_name, join_phrase = EXCLUDED.join_phrase;
+        DELETE FROM public.mb_recording_display_title t USING mb_pruned.delta_recording_display_title d
+        WHERE d.deleted AND d.recording_mbid = t.recording_mbid;
+        INSERT INTO public.mb_recording_display_title
+        SELECT d.recording_mbid, d.title
+        FROM mb_pruned.delta_recording_display_title d JOIN public.mb_recording r ON r.mbid = d.recording_mbid
+        WHERE NOT d.deleted
+        ON CONFLICT (recording_mbid) DO UPDATE SET title = EXCLUDED.title;
+    END IF;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_recordings_return() FROM PUBLIC;
+CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_cc0_refresh_state
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return();
+
 ALTER FUNCTION mb_pruned.mb_linked_releases(uuid, text) RENAME TO base_linked_releases;
 CREATE FUNCTION mb_pruned.mb_linked_releases(wanted uuid, kind text)
 RETURNS SETOF uuid LANGUAGE sql STABLE PARALLEL SAFE

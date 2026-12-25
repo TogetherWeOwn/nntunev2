@@ -741,6 +741,24 @@ Run `load` as the table owner (the migrator role, not the replay role) with `nnt
 To refresh, rerun both steps with a newer dump. Rollback is to stop running the
 loader and ship a forward migration dropping the table.
 
+The dormant compact layout reads this table and the next through the views
+`mb_pruned.mb_recording_credit` and `mb_pruned.mb_recording_display_title`. Each
+shows the row table under an overlay that `load` writes, so a recording that only
+the compact layout holds gets its rows too. While that layout is live, `load`
+leaves the row tables as the switch found them. After an undo they take the
+overlay when replay brings them to its checkpoint, so keep `mb_pruned` until then.
+`mb_search_track` stops changing at the switch, so while the compact layout is
+live add what was replayed since to the keep list:
+
+```
+psql -Atc 'SELECT mbid FROM mb_search_track UNION SELECT mbid FROM mb_pruned.delta_recording WHERE NOT deleted ORDER BY mbid' > keep.txt
+```
+
+These writes lock the checkpoint rows, and the views and the hand-back run as the
+login that built them, so `compact-build` refuses with `compact_recording_rights_missing`,
+before it changes anything, unless `migrator` has `TRIGGER` and `UPDATE` on
+`mb_cc0_refresh_state` and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables.
+
 ## Display titles (0088)
 
 0088 adds `mb_recording_display_title`: the alias that replaces a recording
@@ -769,6 +787,7 @@ TSV; it refuses an empty TSV. Credentials come from the `PG*` environment, as
 for 0086. To refresh, rerun both steps with a newer dump and `load --prune`, so a
 recording MusicBrainz has since retitled does not keep its old alias. Rollback
 is to stop running the loader and ship a forward migration dropping the table.
+The compact layout shows it as in [0086](#credited-artists-0086).
 
 ## Release barcodes (0091)
 
