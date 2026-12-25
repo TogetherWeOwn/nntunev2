@@ -5,6 +5,8 @@ import type { EnginePlayback, PlayerEngine, PieceFetch } from './types.js';
 
 export const DEFAULT_ASSET_BASE = '/player-engine/';
 const IDLE_SUSPEND_MS = 1000;
+// The wait can be silence between two songs. A connection that can stream FLAC (about 1 Mbit/s) fetches the 165 KB engine in 1.3 s.
+const UPGRADE_LIMIT_MS = 2000;
 
 interface Manifest {
 	wasm: string;
@@ -26,6 +28,17 @@ const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padSt
 function unhex(text: string): Uint8Array | null {
 	if (!/^(?:[0-9a-f]{2})+$/.test(text)) return null;
 	return Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+}
+
+/** Wait for `step`, but only until `signal` aborts: the browser cannot cancel a worklet that is loading or starting. */
+function within<T>(signal: AbortSignal | undefined, step: Promise<T>): Promise<T> {
+	if (!signal) return step;
+	return new Promise((resolve, reject) => {
+		const stop = () => reject(signal.reason);
+		if (signal.aborted) stop();
+		signal.addEventListener('abort', stop, { once: true });
+		void step.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+	});
 }
 
 async function fetchChecked(url: string, init?: RequestInit): Promise<Response> {
@@ -68,7 +81,7 @@ function supported(): boolean {
 }
 
 /** Start the worklet with the compiled module; a browser that cannot clone a module into a worklet gets the bytes instead. */
-async function spawn(context: AudioContext, module: WebAssembly.Module, bytes: ArrayBuffer): Promise<{ node: AudioWorkletNode; link: WorkletLink; protocol: number; transport: 'module' | 'bytes' }> {
+async function spawn(context: AudioContext, module: WebAssembly.Module, bytes: ArrayBuffer, signal?: AbortSignal): Promise<{ node: AudioWorkletNode; link: WorkletLink; protocol: number; transport: 'module' | 'bytes' }> {
 	const attempts: Array<['module' | 'bytes', Record<string, unknown>]> = [['module', { module }], ['bytes', { bytes: bytes.slice(0) }]];
 	let last: unknown;
 	for (const [transport, processorOptions] of attempts) {
@@ -76,9 +89,10 @@ async function spawn(context: AudioContext, module: WebAssembly.Module, bytes: A
 		try {
 			node = new AudioWorkletNode(context, 'nntune-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions });
 			const link = new WorkletLink(node);
-			return { node, link, protocol: await link.started(), transport };
+			return { node, link, protocol: await within(signal, link.started()), transport };
 		} catch (error) {
 			node?.disconnect();
+			if (signal?.aborted) throw error;
 			last = error;
 		}
 	}
@@ -111,25 +125,25 @@ export class EngineClient implements PlayerEngine {
 		this.transport = transport;
 	}
 
-	static async load(options: LoadOptions = {}, update?: Manifest): Promise<EngineClient> {
+	static async load(options: LoadOptions = {}, update?: Manifest, signal?: AbortSignal): Promise<EngineClient> {
 		if (!supported()) throw new EngineError('unsupported');
 		const base = options.assetBase ?? DEFAULT_ASSET_BASE;
 		const ownsContext = !options.context;
 		const context = options.context ?? new AudioContext({ latencyHint: 'playback' });
 		try {
 			const manifest = update ?? await loadManifest(base);
-			const bytes = await (await fetchChecked(`${base}${manifest.wasm}`)).arrayBuffer();
+			const bytes = await within(signal, fetchChecked(`${base}${manifest.wasm}`, { signal }).then((response) => response.arrayBuffer()));
 			if ((await sha256Hex(bytes)) !== manifest.sha256) throw new EngineError('wasm_failed', 'engine hash mismatch');
-			const module = await WebAssembly.compile(bytes).catch((cause) => {
+			const module = await within(signal, WebAssembly.compile(bytes)).catch((cause) => {
 				throw new EngineError('wasm_failed', undefined, { cause });
 			});
 			if (!modulesAdded.has(context)) {
-				await context.audioWorklet.addModule(`${base}${manifest.worklet}`).catch((cause) => {
+				await within(signal, context.audioWorklet.addModule(`${base}${manifest.worklet}`)).catch((cause) => {
 					throw new EngineError('worklet_failed', undefined, { cause });
 				});
 				modulesAdded.add(context);
 			}
-			const { node, link, protocol, transport } = await spawn(context, module, bytes);
+			const { node, link, protocol, transport } = await spawn(context, module, bytes, signal);
 			if (protocol !== manifest.protocol) throw new EngineError('wasm_failed', 'manifest protocol differs from the engine');
 			const volume = context.createGain();
 			node.connect(volume);
@@ -140,18 +154,21 @@ export class EngineClient implements PlayerEngine {
 		}
 	}
 
+	/** A newer engine that is ready to play, or this one when there is none or it takes too long. */
 	async forNextTrack(): Promise<EngineClient> {
+		const limit = new AbortController();
+		const timer = setTimeout(() => limit.abort(), UPGRADE_LIMIT_MS);
 		try {
 			const next = await loadManifest(this.base, AbortSignal.timeout(1500));
 			if (next.wasm === this.manifest.wasm && next.worklet === this.manifest.worklet) return this;
 			// The unlocked context can suspend before or during the download.
 			// Retire it only once the replacement has actually started.
-			const replacement = await EngineClient.load({ assetBase: this.base }, next);
+			const replacement = await EngineClient.load({ assetBase: this.base }, next, limit.signal);
 			let timeout: ReturnType<typeof setTimeout> | undefined;
 			let ready = false;
 			try {
 				await Promise.race([
-					replacement.context.resume(),
+					within(limit.signal, replacement.context.resume()),
 					new Promise<void>((resolve) => { timeout = setTimeout(resolve, 500); })
 				]);
 				ready = replacement.context.state === 'running';
@@ -162,6 +179,8 @@ export class EngineClient implements PlayerEngine {
 			return ready ? replacement : this;
 		} catch {
 			return this;
+		} finally {
+			clearTimeout(timer);
 		}
 	}
 
