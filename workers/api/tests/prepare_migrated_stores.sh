@@ -86,6 +86,9 @@ psql_run -d ts-nntunev2-parity-db < "$root/containers/mb-import/prune-mirror.sql
 psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-fulfil-db" TEMPLATE nntune_mirror_ci'
 psql_run -d ts-nntunev2-fulfil-db < "$fixtures/compact_fulfilment_parity.sql"
 psql_run -d ts-nntunev2-fulfil-db < "$root/containers/mb-import/prune-mirror.sql"
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-worker-db" TEMPLATE nntune_mirror_ci'
+psql_run -d ts-nntunev2-worker-db < "$root/workers/mb/tests/fixtures/compact_worker_parity.sql"
+psql_run -d ts-nntunev2-worker-db < "$root/containers/mb-import/prune-mirror.sql"
 
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
@@ -99,6 +102,8 @@ NNTUNE_TEST_COMPACT_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.
   python3 "$root/workers/api/tests/run_postgres_tests.py" worker_entry::catalogue_compact_postgres_tests::
 NNTUNE_TEST_COMPACT_FULFILMENT_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-fulfil-db" \
   python3 "$root/workers/api/tests/run_postgres_tests.py" request_fulfilment::mirror_compact_postgres_tests::
+NNTUNE_TEST_COMPACT_WORKER_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-worker-db" \
+  python3 "$root/workers/api/tests/run_postgres_tests.py" --crate mb compact_postgres_tests::
 NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
 NNTUNE_TEST_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_mirror_ci" \
   python3 "$root/workers/api/tests/run_postgres_tests.py" --test meter_meta_store_postgres
