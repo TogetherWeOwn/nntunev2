@@ -17,6 +17,7 @@ const { values: args } = parseArgs({ options: {
 	mbps: { type: 'string', default: '20' },
 	'admit-ms': { type: 'string', default: '10' },
 	'lead-ms': { type: 'string' },
+	'listen-ms': { type: 'string', default: '10000' },
 	out: { type: 'string' }
 } });
 
@@ -24,7 +25,7 @@ const FIRST_BYTE_MS = Number(args['first-byte-ms']);
 const BYTES_PER_MS = Number(args.mbps) * 125;
 const EXTRA_STORAGE_READ_MS = 50;
 const ADMIT_MS = Number(args['admit-ms']);
-const LISTEN_MS = 10_000;
+const LISTEN_MS = Number(args['listen-ms']);
 const HOPS = 10;
 const HOP_LISTEN_MS = 1_000;
 const DRAG_MS = 1_000;

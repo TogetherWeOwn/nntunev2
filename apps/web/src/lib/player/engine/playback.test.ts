@@ -80,7 +80,7 @@ async function open(starts = EVEN, fetchMs = 100) {
 	});
 	setInterval(report, 250);
 	void playback.start();
-	await vi.advanceTimersByTimeAsync(1_000);
+	await vi.advanceTimersByTimeAsync(1_000 + fetchMs);
 	const jump = async (ms: number) => {
 		const landed = vi.fn();
 		void playback.seek(ms).then(landed);
@@ -88,7 +88,12 @@ async function open(starts = EVEN, fetchMs = 100) {
 		expect(landed).toHaveBeenCalledOnce();
 		expect(playback.positionMs()).toBe(ms);
 	};
-	return { playback, requests, jump };
+	const listen = async (ms: number) => {
+		status.positionMs += ms;
+		status.decodedUntilMs += ms;
+		await vi.advanceTimersByTimeAsync(300);
+	};
+	return { playback, requests, jump, listen };
 }
 
 test('a report sent before the first piece arrives does not ask for the second one', async () => {
@@ -119,6 +124,22 @@ test('a jump asks for one piece while that piece still holds enough audio', asyn
 	const { requests, jump } = await open();
 	await jump(31_000);
 	expect(requests).toEqual([0, 3]);
+});
+
+test.each([
+	{ loadMs: 6_000, rate: 1 },
+	{ loadMs: 3_000, rate: 2 }
+])('a listener who stays after a jump gets the next piece $loadMs ms earlier at speed $rate', async ({ loadMs, rate }) => {
+	const { playback, requests, listen } = await open(EVEN, loadMs);
+	playback.setRate(rate);
+	await listen(3_000);
+	expect(requests).toEqual([0]);
+	void playback.seek(31_000);
+	await vi.advanceTimersByTimeAsync(loadMs + 1_000);
+	await listen(1_900);
+	expect(requests).toEqual([0, 3]);
+	await listen(100);
+	expect(requests).toEqual([0, 3, 4]);
 });
 
 test('a jump reads on when its place lies past the end of the first piece', async () => {
