@@ -1425,14 +1425,21 @@ json.dump(state, open({str(db)!r}, "w"))
         base = seq_digest(190900)
         store_path = work / "source.sqlite"
 
-        def write_store(seq, outbox=None):
+        def write_store(seq, outbox=None, titled=False):
             store_path.unlink(missing_ok=True)
+            track_name = "'A recording (live)'" if titled else "NULL"
             with contextlib.closing(sqlite3.connect(store_path)) as db, db:
                 db.executescript(f"""CREATE TABLE state (seq INTEGER, digest TEXT, timestamp TEXT, sql BLOB);
+                    CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT);
+                    CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT, name TEXT);
+                    CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER, position INTEGER);
                     CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER, name TEXT);
                     CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);
                     INSERT INTO state VALUES ({seq}, '{hex(seq)[2:].zfill(64)}', '2026-12-01T00:00:00+00:00', NULL);
-                    INSERT INTO track VALUES (1, 1, 1, 1, NULL);
+                    INSERT INTO release VALUES (1, '55555555-5555-4555-8555-555555555555');
+                    INSERT INTO recording VALUES (1, '88888888-8888-4888-8888-888888888888', 'A recording');
+                    INSERT INTO medium VALUES (1, 1, 1);
+                    INSERT INTO track VALUES (1, 1, 1, 1, {track_name});
                     INSERT INTO track_title VALUES ({seq}, 'untitled');""")
                 if outbox is not None:
                     db.execute("UPDATE state SET sql = ?", (outbox,))
@@ -1539,7 +1546,7 @@ json.dump(state, open({str(db)!r}, "w"))
             command=Mock(side_effect=command), publish=Mock(side_effect=publish),
         ))
         stack.enter_context(patch.object(deploy.time, "sleep"))
-        return SimpleNamespace(ref=ref, deploy_dir=deploy_dir, state=state, printed=printed,
+        return SimpleNamespace(ref=ref, deploy_dir=deploy_dir, code=code, state=state, printed=printed,
                                seq_digest=seq_digest, write_store=write_store)
 
     def test_packed_marker_refuses_plan_and_apply_before_and_after_packed_packet(self):
@@ -1572,6 +1579,18 @@ json.dump(state, open({str(db)!r}, "w"))
                     deploy.run(request)
                 self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
                                  before)
+
+        h.write_store(190900, titled=True)
+        self.assertIsNotNone(deploy.pending_titles(state["row_seq"]))
+        for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+            with self.subTest(waiting_titles=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+                self.assertFalse((h.code / deploy.GRANT).exists())
+                self.assertEqual(deploy.title_state(), "untitled")
+                self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
+                                 before)
+        h.write_store(190900)
 
         deploy.run(f"compact-activate {ref} {active_plan}")
         self.assertEqual((state["active"], state["timer"]), (True, "disabled"))
@@ -2110,14 +2129,21 @@ class MirrorPostgresTest(unittest.TestCase):
         store_path = work / "source.sqlite"
         next_digest = "e" * 64
 
-        def write_store(seq, digest, outbox=None):
+        def write_store(seq, digest, outbox=None, titled=False):
             store_path.unlink(missing_ok=True)
+            track_name = "'A recording (live)'" if titled else "NULL"
             with contextlib.closing(sqlite3.connect(store_path)) as db, db:
                 db.executescript(f"""CREATE TABLE state (seq INTEGER, digest TEXT, timestamp TEXT, sql BLOB);
+                    CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT);
+                    CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT, name TEXT);
+                    CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER, position INTEGER);
                     CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER, name TEXT);
                     CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);
                     INSERT INTO state VALUES ({seq}, '{digest}', '2026-12-01T00:00:00+00:00', NULL);
-                    INSERT INTO track VALUES (1, 1, 1, 1, NULL);
+                    INSERT INTO release VALUES (1, '55555555-5555-4555-8555-555555555555');
+                    INSERT INTO recording VALUES (1, '88888888-8888-4888-8888-888888888888', 'A recording');
+                    INSERT INTO medium VALUES (1, 1, 1);
+                    INSERT INTO track VALUES (1, 1, 1, 1, {track_name});
                     INSERT INTO track_title VALUES ({seq}, 'untitled');""")
                 if outbox is not None:
                     db.execute("UPDATE state SET sql = ?", (outbox,))
@@ -2217,6 +2243,15 @@ class MirrorPostgresTest(unittest.TestCase):
             self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
             self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
 
+            write_store(190900, "d" * 64, titled=True)
+            self.assertIsNotNone(deploy.pending_titles(self.remote))
+            for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+            self.assertFalse((code / deploy.GRANT).exists())
+            self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
+            write_store(190900, "d" * 64)
+
             deploy.run(f"rollback {ref}")
             with self.assertRaisesRegex(deploy.Refused, r"stale_compact_plan.*compact-status"):
                 deploy.run(f"compact-resume {ref} {active_plan}")
@@ -2235,6 +2270,15 @@ class MirrorPostgresTest(unittest.TestCase):
                     deploy.run(request)
             self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
             self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
+
+            write_store(190900, "d" * 64, titled=True)
+            self.assertIsNotNone(deploy.pending_titles(self.remote))
+            for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+            self.assertFalse((code / deploy.GRANT).exists())
+            self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
+            write_store(190900, "d" * 64)
 
             self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900, snapshot_sha256 = '{'d' * 64}'")
             write_store(190900, "d" * 64)
