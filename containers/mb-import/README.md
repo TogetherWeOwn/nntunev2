@@ -21,7 +21,7 @@ The [Live Data Feed job](#live-data-feed-replay) uses a separate entry point.
 
 | Job | Trigger | Script | SLO |
 |---|---|---|---|
-| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. (Sources: `import.sh:27` (`MB_IMPORT_CHUNK_LINES`, default 2000); `:46-74` (all-file and sequence admission); `:186-187` (SHA-256 `dump_id` + cursor insert); `:188-346` (alias-aware whole-file dupe refusal); `:347-360` (cursor read/ahead/complete); `:406-430` (per-chunk dupe check); `:507-536` (one-transaction chunk); `:543-557` (`DUMP_SEQ` forward-only seed); `Dockerfile:48-49` (scheduler overrides default CMD).) |
+| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. A dump whose `artist_url`, `recording_url`, `recording_music_video` or `recording_isrc` rows are older than a stored row of that table, or whose loadable rows of one such table carry more than one timestamp, is refused before any write. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. (Sources: `import.sh:27` (`MB_IMPORT_CHUNK_LINES`, default 2000); `:46-74` (all-file and sequence admission); `:214-215` (SHA-256 `dump_id` + cursor insert); `:216-374` (alias-aware whole-file dupe refusal); `:375-388` (cursor read/ahead/complete); `:434-458` (per-chunk dupe check); `:557-576` (one-transaction chunk); `:587-601` (`DUMP_SEQ` forward-only seed); `Dockerfile:48-49` (scheduler overrides default CMD).) |
 | Replication | retired (no schedule) | `replicate.sh` refuses every invocation | Hourly Live Data Feed packets carry the NC licence variant and never enter the CC0-only mirror; product reads come from the twice-weekly CC0 core dumps via the initial-import job above. The retired script exits 2 **before** reading secrets, touching the network, or writing any state, preserving the old pending-apply refusal signal for callers that branch on it. The per-packet SLO contract in ADR 0007 (each applied packet within 2 h of publication, evidence in `mb_replication_packet.lag_secs`) stands for whenever packet application returns under a CC0-compatible feed. (Sources: `replicate.sh:1-7` (retirement, exit 2, no state); `docs/adr/0007-mb-mirror.md:24-26` (SLO); `migrations/0017_mb_replication_packet_ledger.sql`; `migrations/0001_mb_mirror.sql:57-65` (state columns).) |
 
 ## Initial dump ETL
@@ -246,7 +246,7 @@ Optional `DUMP_SEQ` must contain only ASCII decimal digits and fit PostgreSQL
 before a bounded range check, so arbitrarily long digit strings cannot wrap
 Bash arithmetic. Invalid input is refused before writes. Unset or empty leaves
 replication state alone; zero, equal and older sequences never seed backwards.
-A valid forward sequence seeds only after every table finishes (`import.sh:548-562`).
+A valid forward sequence seeds only after every table finishes (`import.sh:587-601`).
 
 The ETL's positional mapping follows the official
 [MusicBrainz `CreateTables.sql`](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateTables.sql)
@@ -283,7 +283,7 @@ field order; use an extract from the matching schema revision. Derivations:
   validator's normalized IDs while the DLQ keeps the exact original dump
   bytes. (Sources: `etl.py` `main`
   (canonical recording, membership rows); `migrations/0016_mb_track.sql`;
-  `import.sh:436-448` (FK specs);
+  `import.sh:460-472` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
   pinned GIDs (`ALLOWLISTED_LINKS` in `etl.py`: artist `youtube` / `youtube music` / `free streaming` /
@@ -341,7 +341,7 @@ check every parent) — as `fk_missing_artist` / `fk_missing_release_group` /
 aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:60-76`
 (reason codes), `:229-239` (`bad_escape` rule);
 `crates/mb-import-validate/src/main.rs:115` (`invalid_encoding` on
-non-UTF-8 bytes); `import.sh:435-510`
+non-UTF-8 bytes); `import.sh:459-534`
 (FK orphan split); `migrations/0014_mb_import_resume_dlq.sql`;
 `migrations/0001_mb_mirror.sql:57-65`.)
 
@@ -464,12 +464,18 @@ forward-only guard skips its updates and the prune deletes any
 older-timestamp rows it inserts), so recovery is a corrected dump stamped
 with a newer `DUMP_TS`, or a database restore. A position whose
 replacement row landed in the DLQ (poison or FK orphan) also loses its
-old row, leaving a visible gap rather than a stale recording. No
-data-destroying migrations in this path; 0014/0016 swap constraints in
-place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
-tables the same way (extending the cursor/DLQ `table_name` checks in
-place). (Sources: `import.sh:178-182`
-(prune, DLQ gap), `:511-541` (single transaction, forward-only
+old row, leaving a visible gap rather than a stale recording.
+`mb_artist_url`, `mb_recording_url`, `mb_recording_music_video` and
+`mb_recording_isrc` prune in the same final transaction, but only rows older
+than the dump's own timestamp, and only for artists or recordings the dump
+file lists on a row that did not land in the DLQ. Any other stored link stays.
+Every chunk of these tables, under one lock, refuses to commit once a newer
+row is stored, so recovery is again a newer dump. No data-destroying
+migrations in this path; 0014/0016 swap constraints in place (cursor PK, DLQ
+unique, `table_name` checks), and 0030 adds its six tables the same way
+(extending the cursor/DLQ `table_name` checks in
+place). (Sources: `import.sh:202-207`
+(prune, DLQ gap), `:538-576` (single transaction, forward-only
 guard, final-chunk prune); `test-import.sh:512-524` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
@@ -1193,9 +1199,9 @@ Restore a pair as [replay](#live-data-feed-replay) describes when you have one;
 it also names the pair's titles again or backs them out. Otherwise re-import
 into a new database, and keep the old mirror and its store as they are until
 the new one replays. Never import over a mirror that replay
-has kept: `import.sh` moves rows only forward, so it exits 0 but keeps every row
-replay made newer and the old checkpoint, and a store prepared from the export
-then stops with `checkpoint_diverged`.
+has kept: `import.sh` refuses a dump older than a stored link, and a newer dump
+exits 0 but keeps every row replay made newer and the old checkpoint, and a
+store prepared from the export then stops with `checkpoint_diverged`.
 
 Only the mirror steps build a new mirror, and only in a database that reads as
 new: no role made an object in it, or its objects are exactly those earlier

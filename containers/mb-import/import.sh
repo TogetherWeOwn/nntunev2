@@ -83,21 +83,36 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$script_dir/pg-env.sh"
 configure_pg_env_from_database_url
 
-if [[ " ${tables[*]} " == *" recording_artist "* ]]; then
-  ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$'
-  credit_ts="$(awk -F'\t' '{ print $NF }' "$dump_dir/mbdump-recording_artist.tsv" | { grep -E "$ts_re" || true; } | sort -u)"
-  if [[ ! "$credit_ts" =~ $ts_re ]]; then
-    echo "import: refusing recording_artist dump without one curated timestamp" >&2
-    exit 1
-  fi
-  if [[ "$(psql -v ON_ERROR_STOP=1 -tAX -c "SELECT coalesce(max(updated_at) > '$credit_ts', false) FROM mb_recording_artist;")" != "f" ]]; then
-    echo "import: refusing recording_artist dump older than stored credits; re-run the newer dump" >&2
-    exit 1
-  fi
-fi
-
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+declare -A prune_ts
+ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$'
+for table in "${tables[@]}"; do
+  case "$table" in
+    artist_url|recording_url|recording_music_video|recording_isrc|recording_artist) ;;
+    *) continue ;;
+  esac
+  ts="$(awk -F'\t' '{ print $NF }' "$dump_dir/mbdump-$table.tsv" | { grep -E "$ts_re" || true; } | sort -u)"
+  if [[ ! "$ts" =~ $ts_re ]]; then
+    echo "import: refusing $table dump without one curated timestamp" >&2
+    exit 1
+  fi
+  # The validator loads more spellings than ts_re matches, so ask it about the rest.
+  awk -F'\t' -v ts="$ts" '$NF != ts' "$dump_dir/mbdump-$table.tsv" >"$work/other-ts.tsv"
+  if [[ "$table" != "recording_artist" && -s "$work/other-ts.tsv" ]]; then
+    "$VALIDATE_BIN" --table "$table" --in "$work/other-ts.tsv" --valid-out "$work/valid.tsv" --poison-out "$work/poison.tsv" --line-offset 0 >/dev/null
+    if ! awk -F'\t' -v ts="$ts" '$(NF - 1) != ts { exit 1 }' "$work/valid.tsv"; then
+      echo "import: refusing $table dump with more than one timestamp" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$(psql -v ON_ERROR_STOP=1 -tAX -c "SELECT coalesce(max(updated_at) > '$ts', false) FROM mb_$table;")" != "f" ]]; then
+    echo "import: refusing $table dump older than stored rows; re-run the newer dump" >&2
+    exit 1
+  fi
+  prune_ts[$table]="$ts"
+done
 
 refuse_all_poison_dump() {
   local table="$1" dump_id="$2" total="$3" poison_n
@@ -116,7 +131,12 @@ for table in "${tables[@]}"; do
   tsv="$dump_dir/mbdump-$table.tsv"
   prune_sql=""
   final_prune_sql=""
+  subject_columns=()
   chunk_guard_sql=""
+  ts="${prune_ts[$table]:-}"
+  if [[ -n "$ts" ]]; then
+    chunk_guard_sql="DO \$g\$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('mb_$table')); IF EXISTS (SELECT 1 FROM mb_$table WHERE updated_at > '$ts') THEN RAISE EXCEPTION '$table: newer rows stored; re-run the newer dump'; END IF; END \$g\$;"
+  fi
   case "$table" in
     artist)
       columns="mbid, name, sort_name, \"type\", country, updated_at"
@@ -147,32 +167,31 @@ for table in "${tables[@]}"; do
       columns="artist_mbid, url_mbid, link_name, updated_at"
       upsert="updated_at = EXCLUDED.updated_at"
       conflict="(artist_mbid, url_mbid, link_name)"
-      final_prune_sql="DELETE FROM mb_artist_url old WHERE old.updated_at < (SELECT max(x.updated_at) FROM mb_artist_url x WHERE x.artist_mbid = old.artist_mbid);"
+      subject_columns=(artist_mbid)
       ;;
     recording_url)
       columns="recording_mbid, url_mbid, link_name, is_video, updated_at"
       upsert="is_video = EXCLUDED.is_video, updated_at = EXCLUDED.updated_at"
       conflict="(recording_mbid, url_mbid, link_name)"
-      final_prune_sql="DELETE FROM mb_recording_url old WHERE old.updated_at < (SELECT max(x.updated_at) FROM mb_recording_url x WHERE x.recording_mbid = old.recording_mbid);"
+      subject_columns=(recording_mbid)
       ;;
     recording_music_video)
       columns="recording_a_mbid, recording_b_mbid, updated_at"
       upsert="updated_at = EXCLUDED.updated_at"
       conflict="(recording_a_mbid, recording_b_mbid)"
-      final_prune_sql="DELETE FROM mb_recording_music_video old WHERE old.updated_at < (SELECT max(x.updated_at) FROM mb_recording_music_video x WHERE x.recording_a_mbid IN (old.recording_a_mbid, old.recording_b_mbid) OR x.recording_b_mbid IN (old.recording_a_mbid, old.recording_b_mbid));"
+      subject_columns=(recording_a_mbid recording_b_mbid)
       ;;
     recording_isrc)
       columns="recording_mbid, isrc, updated_at"
       upsert="updated_at = EXCLUDED.updated_at"
       conflict="(recording_mbid, isrc)"
-      final_prune_sql="DELETE FROM mb_recording_isrc old WHERE old.updated_at < (SELECT max(x.updated_at) FROM mb_recording_isrc x WHERE x.recording_mbid = old.recording_mbid);"
+      subject_columns=(recording_mbid)
       ;;
     recording_artist)
       columns="recording_mbid, position, artist_mbid, updated_at"
       upsert="artist_mbid = EXCLUDED.artist_mbid, updated_at = EXCLUDED.updated_at"
       conflict="(recording_mbid, position)"
-      final_prune_sql="DELETE FROM mb_recording_artist old WHERE old.updated_at < '$credit_ts' AND old.recording_mbid IN (SELECT w.recording_mbid FROM mb_recording_artist w WHERE w.updated_at = '$credit_ts');"
-      chunk_guard_sql="DO \$g\$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('mb_recording_artist')); IF EXISTS (SELECT 1 FROM mb_recording_artist WHERE updated_at > '$credit_ts') THEN RAISE EXCEPTION 'recording_artist: newer credits stored; re-run the newer dump'; END IF; END \$g\$;"
+      final_prune_sql="DELETE FROM mb_recording_artist old WHERE old.updated_at < '$ts' AND old.recording_mbid IN (SELECT w.recording_mbid FROM mb_recording_artist w WHERE w.updated_at = '$ts');"
       ;;
     recording_redirect|artist_redirect)
       parent="${table%_redirect}"
@@ -519,6 +538,21 @@ EOF
     prune_sql=""
     if (( 10#$end == 10#$total )); then
       prune_sql="$final_prune_sql"
+      if (( ${#subject_columns[@]} > 0 )); then
+        # A stored timestamp cannot show that this dump listed a subject: replay
+        # may have stamped it at the same instant. Read the dump, minus its DLQ rows.
+        psql -v ON_ERROR_STOP=1 -tAX -c "SELECT line_no FROM mb_import_dlq WHERE table_name = '$table' AND dump_id = '$dump_id';" >"$work/poison.lines"
+        cut -f 2 "$work/poison.tsv" >>"$work/poison.lines"
+        awk -F'\t' -v n="${#subject_columns[@]}" 'FILENAME == ARGV[1] { poison[$1]; next } !(FNR in poison) { for (i = 1; i <= n; i++) print $i }' \
+          "$work/poison.lines" "$tsv" >"$work/subjects.tsv"
+        prune_sql="CREATE TEMP TABLE subject (mbid uuid) ON COMMIT DROP;
+\\copy subject FROM '$work/subjects.tsv' WITH (FORMAT text)
+ANALYZE subject;"
+        for column in "${subject_columns[@]}"; do
+          prune_sql+="
+DELETE FROM mb_$table WHERE updated_at < '$ts' AND $column IN (SELECT mbid FROM subject);"
+        done
+      fi
     fi
     advanced="$(psql -q -v ON_ERROR_STOP=1 -tAX <<SQL
 BEGIN;
