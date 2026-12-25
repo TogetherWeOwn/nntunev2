@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { albumRows, catalogueRow } from '../catalogue/track-rows.js';
 import { queuedTrack } from '../catalogue/play.js';
 import { rowFromCatalogue } from './library-rows.js';
-import { moved, recordingIds, savedSongs, trackRow, unavailable } from './playlist-rows.js';
+import { moved, recordingIds, requestedPlace, savedSongs, trackRow, unavailable } from './playlist-rows.js';
 
 it('moves one entry and leaves the list alone when the move goes nowhere', () => {
 	expect(moved(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd']);
@@ -60,4 +60,11 @@ it('keeps the saved place on a Liked Songs row and in bulk even when the song di
 		expect(savedSongs([row])).toEqual([expected]);
 		expect(savedSongs([row, trackRow(unavailable(LIBRARY_TRACK))])).toEqual([expected, { track_mbid: LIBRARY_TRACK }]);
 	}
+});
+
+it('asks for a missing song where its release lists it now, after MusicBrainz renumbered it', () => {
+	const listed = { ...unavailable(MBID), release_mbid: release, medium_no: 2, track_no: 9 };
+	expect(requestedPlace(placed, listed)).toEqual({ medium_no: 2, track_no: 9 });
+	expect(requestedPlace(unplaced, listed)).toBeUndefined();
+	expect(requestedPlace({ mbid: MBID }, listed)).toBeUndefined();
 });

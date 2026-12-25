@@ -33855,6 +33855,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_renumbered_song_stays_available_without_a_playback_index_unless_listed_twice() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let (release, recording) = paged_ids(0xe1);
+        own_paged_track(&h, "u1", &release, &recording, 1, 9);
+        (h.store.catalogue_releases.borrow_mut()).push(crate::catalogue::ReleaseWithGroup {
+            row: crate::catalogue::ReleaseDbRow {
+                mbid: release.clone(),
+                title: "Paged".into(),
+                release_type: None,
+                year: None,
+                artist_mbid: None,
+                artist_name: None,
+            },
+            release_group_mbid: None,
+        });
+        let list = |numbers: &[i16]| {
+            let listed = numbers.iter().map(|n| crate::catalogue::ReleaseTrackDbRow {
+                recording_mbid: recording.clone(),
+                title: format!("Listed at {n}"),
+                duration_ms: None,
+                medium_no: Some(1),
+                track_no: Some(*n),
+                artist_mbid: None,
+                artist_name: None,
+            });
+            (h.store.catalogue_release_tracks.borrow_mut())
+                .insert(release.clone(), listed.collect());
+        };
+        let read = |number: i16| {
+            let path = format!("/v1/tracks/{recording}?release={release}&disc=1&track={number}");
+            let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+            let song: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            (
+                resp.status,
+                song["title"].clone(),
+                song["available"].clone(),
+            )
+        };
+        // Saved at 1.2, and the release lists the song once, at 1.9.
+        list(&[9]);
+        assert_eq!(read(2), (200, "Listed at 9".into(), true.into()));
+        // Listed twice, the number says which one was saved.
+        list(&[4, 9]);
+        assert_eq!(read(9), (200, "Listed at 9".into(), true.into()));
+        assert_eq!(read(4), (200, "Listed at 4".into(), false.into()));
+        assert_eq!(read(2).0, 404);
+    }
+
+    #[test]
     fn track_read_flags_member_tracks_available_for_sessions_and_scoped_bearers() {
         let mut h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
