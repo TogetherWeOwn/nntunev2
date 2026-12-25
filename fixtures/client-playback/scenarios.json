@@ -134,7 +134,9 @@
       "steps": [
         { "do": "remove", "song": "harbour-3", "expect": { "queue": ["harbour-1", "harbour-2", "signal-1"], "current": "signal-1", "playback": "paused", "position": 0, "opens": [] } },
         { "do": "remove", "song": "signal-1", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "paused", "position": 0, "opens": [] } },
-        { "do": "play", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } }
+        { "do": "play", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } },
+        { "do": "remove", "song": "harbour-2", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "paused", "position": 0, "opens": [] } },
+        { "do": "play", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
       ]
     },
     {

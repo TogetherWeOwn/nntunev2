@@ -81,7 +81,7 @@ class Deck extends EventTarget {
 
 const binding = 'A'.repeat(43);
 
-function openClient() {
+function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'fixture', signal: lifetime.signal, isCurrent: () => true, run: async (work) => work() };
 	const saved = new Map([[LIBRARY_AUTH_CONTEXT_KEY, 'fixture']]);
@@ -91,7 +91,6 @@ function openClient() {
 	let opens: string[] = [], refused: string[] = [];
 	let player: ReturnType<typeof createPlayerController>;
 	let mounted: { revision: number; deck: Deck; detach: () => void } | undefined;
-	const systemActions = captureSystemActions();
 
 	const fetchFn: typeof fetch = async (_path, init) => {
 		const { session_id, track_id, play_id } = JSON.parse(String(init?.body));
@@ -159,7 +158,7 @@ function openClient() {
 		'pause': () => player.media.pauseCurrent(),
 		'next': () => press('n'),
 		'system-next': () => {
-			const next = systemActions.get('nexttrack');
+			const next = systemActions?.get('nexttrack');
 			if (!next) throw new Error('The lock screen has no Next');
 			next();
 		},
@@ -253,7 +252,8 @@ afterEach(() => vi.restoreAllMocks());
 
 test.each(scenarios)('$id: $title', async ({ given, steps }) => {
 	vi.spyOn(hidden, 'load').mockResolvedValue(undefined);
-	const client = openClient();
+	// The others also prove that the player works in a browser without lock screen controls.
+	const client = openClient(steps.some((step) => step.do === 'system-next') ? captureSystemActions() : undefined);
 	await client.given(given);
 	check(client.observe(), given, 'given');
 	for (const [index, step] of steps.entries()) {
