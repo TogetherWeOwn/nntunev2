@@ -124,6 +124,9 @@ def api_config(env, *, verified_hyperdrive_ids):
         bindings["REQUEST_FULFILMENT_INGEST_DB"] = checked(env, "PRODUCTION_REQUEST_FULFILMENT_DB_ID", HYPERDRIVE_ID)
     if fulfilment_arm and (fixture_arm or not mirror_db):
         raise ValueError("Production fulfilment requires the mirror with the fixture off")
+    # The placement coordinator on the mirror's writable primary. Unset, the API publishes nothing from the source.
+    if fulfilment_arm and env.get("PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID"):
+        bindings["MB_PLACEMENT_DB"] = checked(env, "PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID", HYPERDRIVE_ID)
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {

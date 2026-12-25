@@ -101,7 +101,18 @@ class ProductionLaunchConfig(unittest.TestCase):
                 launch.api_config(env | {key: ""}, verified_hyperdrive_ids=bindings)
         with self.assertRaises(ValueError):
             launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
+        placement = env | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32}
+        self.assertEqual(launch.api_config(env | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": ""},
+                                           verified_hyperdrive_ids=bindings), rendered)
+        self.assertEqual(launch.api_config(placement, verified_hyperdrive_ids=(*bindings, "9" * 32))["hyperdrive"],
+                         [*rendered["hyperdrive"], {"binding": "MB_PLACEMENT_DB", "id": "9" * 32}])
+        for wrong, verified in (("9" * 32, bindings), (MB_DB, bindings), (APP_DB, bindings), ("9" * 31, bindings)):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                launch.api_config(placement | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": wrong},
+                                  verified_hyperdrive_ids=verified)
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
+        self.assertNotIn("MB_PLACEMENT_DB", json.dumps(launch.api_config(
+            fixture | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32}, verified_hyperdrive_ids=bindings)))
         self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
         self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
         with self.assertRaises(ValueError):
