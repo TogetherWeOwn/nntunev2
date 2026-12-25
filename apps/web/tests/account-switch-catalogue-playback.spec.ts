@@ -242,7 +242,7 @@ test('a song started on another page keeps playing when search reads the library
 });
 
 test('songs the earlier listener queued without a session are gone after a missed switch, and the new listener’s song keeps playing', async ({ context, page, origin }) => {
-	const { hold } = await serve(context, origin);
+	const { plays, hold } = await serve(context, origin);
 	const queued = page.getByRole('link', { name: 'A Track Song 1 — A Band Now Playing' });
 	await missSwitches(page);
 	await leaveSearchThenSwitch(context, page, origin, searchTabs.All.path, async () => {
@@ -261,6 +261,15 @@ test('songs the earlier listener queued without a session are gone after a misse
 	await answerLibrary(page, release);
 	await expectPlaying(page, songs('B', 'Search'));
 	await expect(page.getByText('A Track Song 1')).toHaveCount(0);
+
+	// The queue panel lists the current song and what comes next, so go back to find a song left before it.
+	// Previous restarts a song that has played for three seconds. The second press then goes back.
+	const previous = page.getByRole('button', { name: 'Previous track', exact: true });
+	await previous.click();
+	await previous.click();
+	await page.waitForTimeout(500);
+	await expectPlaying(page, songs('B', 'Search'));
+	expect(plays).toEqual([`B plays ${songs('B', 'Search')[0]!.mbid}`]);
 });
 
 for (const name of tabNames) {
