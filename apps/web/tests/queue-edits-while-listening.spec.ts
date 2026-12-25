@@ -262,6 +262,29 @@ test('Play on a selected song still starts it when the queue is edited before it
 	await follows([2, 3, 4]);
 });
 
+for (const [name, song, rest] of [['Next track', 3, [3]], ['Previous track', 1, [1, 2, 3]]] as const) {
+	test(`${name} pressed while Play still opens the selected song starts the other song`, async ({ context, page, origin }) => {
+		const { asked, hold, edits, follows, active, sounding } = await listen(context, page, origin);
+		const control = (label: string) => page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: label, exact: true });
+		if (song === 3) await edits.remove(1);
+		else {
+			await control('Pause').click();
+			await expect.poll(sounding).toEqual([]);
+			await control('Next track').click();
+		}
+		await expect.poll(active).toEqual([2]);
+		expect(await sounding(), 'without Play, the song is only selected').toEqual([]);
+		const release = hold();
+		await control('Play').click();
+		await expect.poll(() => asked).toEqual([1, 2]);
+		await control(name).click();
+		await expect.poll(active).toEqual([song]);
+		release();
+		await follows([...rest]);
+		expect(asked).toEqual([1, 2, song]);
+	});
+}
+
 test('Previous still goes back when the queue is edited before that song opens', async ({ context, page, origin }) => {
 	const { asked, hold, edits, follows } = await listen(context, page, origin);
 	await nextButton(page).click();
