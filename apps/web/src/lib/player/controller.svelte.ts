@@ -26,6 +26,11 @@ type PlaybackBinding = {
 	active?: PlaybackSession;
 	loading?: Promise<PlaybackSession | undefined>;
 };
+type GrantLease =
+	| { readonly kind: 'none' }
+	| { readonly kind: 'current'; readonly source: BrowserPlaybackSource }
+	| { readonly kind: 'contested'; readonly source: BrowserPlaybackSource }
+	| { readonly kind: 'superseded'; readonly source: BrowserPlaybackSource };
 
 export function createPlayerController(
 	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: PlaybackElement, source: string) => boolean,
@@ -36,14 +41,16 @@ export function createPlayerController(
 	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
 	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
-	let activeGrant = $state.raw<BrowserPlaybackSource>();
+	let lease = $state.raw<GrantLease>({ kind: 'none' });
 	let reclaim: MediaSelection['reclaim'];
+	const activeGrant = () => lease.kind === 'none' ? undefined : lease.source;
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
-		activeGrant = grant;
+		lease = grant ? { kind: 'current', source: grant } : { kind: 'none' };
 	}
 	function streamFor(track: Track | null): string {
 		if (!browserPlayback) return resolveStreamUrl(track);
-		return activeGrant && activeGrant.trackId === track?.id && activeGrant.isCurrent() ? activeGrant.streamUrl : '';
+		const grant = activeGrant();
+		return grant && grant.trackId === track?.id && grant.isCurrent() ? grant.streamUrl : '';
 	}
 	function retireBrowserPlayback() {
 		const previous = browserSession;
@@ -124,26 +131,52 @@ export function createPlayerController(
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
 		reclaim: (reason, play, next) => reclaim?.(reason, play, next),
+		retireSuperseded: browserPlayback ? retireSupersededGrant : undefined,
 		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
-			const before = activeGrant;
+			const held = lease;
+			const before = held.kind === 'none' ? undefined : held.source;
 			const playId = retry && before?.trackId === id ? before.playId : undefined;
-			if (retry && !playId) return false;
+			if (retry && (!playId || held.kind === 'superseded')) {
+				if (held.kind === 'superseded' && before?.trackId === id && current()) onMissing?.('superseded');
+				return false;
+			}
 			const session = entry.active ?? await loadBrowserSession(entry);
 			if (!session || browserSession !== entry || !current()) return false;
-			return session.open(id, current, publish, playId,
-				retireSuperseded && before && (() => {
+			if (retry && lease.kind === 'superseded' && lease.source === before) {
+				onMissing?.('superseded');
+				return false;
+			}
+			return session.open(id, current, (source) => {
+				if (retry && lease.kind === 'contested' && lease.source === before) lease = { kind: 'current', source: lease.source };
+				publish(source);
+			}, {
+				playId, autoAdvance, beside: besides,
+				onDispatched: before ? () => {
+					if (lease.kind === 'current' && lease.source === before) lease = { kind: 'contested', source: lease.source };
+				} : undefined,
+				onIssued: before ? (issuedPlayId) => {
+					if (lease.kind !== 'none' && lease.source === before && issuedPlayId !== before.playId) {
+						lease = { kind: 'superseded', source: lease.source };
+					}
+				} : undefined,
+				onDiscarded: retireSuperseded && before ? () => {
 					const track = currentTrack(queue.snapshot);
-					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
-					setActiveGrant();
-					retireNativeHost();
-					media.clearSeekFeedback();
-					if (before.isCurrent() && currentTrack(queue.snapshot)?.id === track.id && !activeGrant) {
-						media.bindPausedTransport(track);
+					if (!retireSuperseded() || activeGrant() !== before || track?.id !== before.trackId) return;
+					if (retireActiveGrant(track, before.isCurrent)) {
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}), autoAdvance, onMissing, besides);
+				} : undefined,
+				onMissing: retry && before ? (stillCurrent) => {
+					if ((lease.kind === 'contested' || lease.kind === 'superseded') && lease.source === before) {
+						lease = { kind: 'superseded', source: lease.source };
+						if (stillCurrent) onMissing?.('superseded');
+					} else if (stillCurrent) {
+						onMissing?.('foreign');
+					}
+				} : undefined
+			});
 		} : undefined
 	}, matchesNative, skip);
 	/** A start for which the API has said that there is room beside the devices that play. It is refused once there is none. */
@@ -154,9 +187,22 @@ export function createPlayerController(
 	/** What the API would answer to a new start of this track here, or with `resume` to the play that is selected, if there is one. */
 	async function mayPlay(trackId: string | undefined, resume = false): Promise<'yes' | 'room' | 'missing' | 'no'> {
 		ensurePlaybackSession();
-		const entry = browserSession, playId = resume ? activeGrant?.playId : undefined;
+		const entry = browserSession;
 		const session = entry && (entry.active ?? await loadBrowserSession(entry));
-		return session && trackId && browserSession === entry ? session.check(trackId, playId) : 'no';
+		if (!session || !trackId || browserSession !== entry) return 'no';
+		const held = lease;
+		if (resume && (held.kind === 'current' || held.kind === 'contested') && held.source.trackId === trackId) {
+			const result = await session.check(trackId, held.source.playId);
+			if (browserSession !== entry) return 'no';
+			if (result === 'yes' && lease.kind === 'contested' && lease.source === held.source) {
+				lease = { kind: 'current', source: held.source };
+			}
+			if (result !== 'missing' || (held.kind !== 'contested' && lease.kind !== 'superseded') || lease.kind === 'none' || lease.source !== held.source) {
+				return result;
+			}
+			lease = { kind: 'superseded', source: held.source };
+		}
+		return session.check(trackId);
 	}
 	/** The same for a new start while device sync gives no answer. It also asks the member's other devices to pause. */
 	async function stopOthers(trackId: string | undefined, visit: number): ReturnType<PlaybackSession['stopOthers']> {
@@ -175,7 +221,8 @@ export function createPlayerController(
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
 		const streamUrl = streamFor(track);
-		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
+		const grant = activeGrant();
+		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? grant?.protectedPlay : undefined };
 	});
 
 	function playQueued(index: number): void {
@@ -198,13 +245,25 @@ export function createPlayerController(
 		media.reset();
 	}
 
-	function stopPlayback(): void {
-		const track = currentTrack(queue.snapshot);
-		if (!activeGrant || !track) return;
+	function retireActiveGrant(track: Track | null, stillCurrent = () => true): boolean {
 		setActiveGrant();
 		retireNativeHost();
 		media.clearSeekFeedback();
-		media.bindPausedTransport(track);
+		const retained = !!track && stillCurrent() && currentTrack(queue.snapshot)?.id === track.id && lease.kind === 'none';
+		if (retained) media.bindPausedTransport(track);
+		return retained;
+	}
+
+	function stopPlayback(): void {
+		const track = currentTrack(queue.snapshot);
+		if (lease.kind === 'none' || !track) return;
+		retireActiveGrant(track);
+	}
+
+	function retireSupersededGrant(): boolean {
+		if (lease.kind !== 'superseded') return false;
+		retireActiveGrant(currentTrack(queue.snapshot));
+		return true;
 	}
 
 	function purgeAtAuthBoundary(): void {

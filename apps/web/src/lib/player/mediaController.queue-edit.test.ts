@@ -165,7 +165,6 @@ test('one press of Play replays the ended song when a dropped early grant supers
 	first.currentTime = 116.8;
 	first.dispatchEvent(new Event('timeupdate'));
 	await vi.waitFor(() => expect(fixture.media.transition.phase).toBe('armed'));
-	// Rewinding drops the armed early grant, leaving lease-1 already replaced on the server.
 	first.currentTime = 60;
 	first.dispatchEvent(new Event('timeupdate'));
 	expect(fixture.media.transition.phase).toBe('idle');
@@ -248,7 +247,6 @@ test.each(['first answer lost', 'second answer lost'] as const)('one press of Pl
 });
 
 test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over the Play retry after a lost answer', async (interruption) => {
-	// Interrupt while the fresh Play retry grant is in flight.
 	{
 		const fixture = setup();
 		const leases = trackLeases(fixture);
@@ -264,7 +262,10 @@ test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over t
 		const playing = fixture.media.playCurrent();
 		await check.started;
 		check.reply(undefined);
-		await fresh.started;
+		await expect(Promise.race([
+			fresh.started.then(() => 'retrying'),
+			playing.then(() => 'stopped')
+		])).resolves.toBe('retrying');
 
 		let pick: Promise<void> | undefined;
 		if (interruption === 'pause') fixture.media.pauseCurrent();
@@ -290,7 +291,6 @@ test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over t
 		}
 	}
 
-	// Interrupt earlier, while the missing-lease 404 check is still in flight.
 	{
 		const fixture = setup();
 		const leases = trackLeases(fixture);

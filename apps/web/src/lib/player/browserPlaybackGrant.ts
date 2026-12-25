@@ -15,6 +15,13 @@ export type BrowserPlaybackSource = QueuedPlaySource & {
 	readonly protectedPlay?: ProtectedPlay;
 };
 
+export type GrantOpenHooks = {
+	readonly onDispatched?: () => void;
+	readonly onIssued?: (playId: string) => void;
+	readonly onDiscarded?: () => void;
+	readonly onMissing?: (current: boolean) => void;
+};
+
 function validId(value: unknown): value is string {
 	return typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value);
 }
@@ -36,7 +43,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		dispose: () => lifetime.abort(),
 		async open(
 			{ trackId, playId, autoAdvance, beside }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
-			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void, onMissing?: () => void
+			publish: (source: BrowserPlaybackSource, durationMs: number) => void, hooks?: GrantOpenHooks
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
 			const ownsAccount = () => !signal.aborted && owner.isCurrent();
@@ -46,11 +53,17 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			opening = true;
 			let discardProtected: (() => void) | undefined;
 			try {
-				const dispatched = await owner.run(() => current() && {
-					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
-						if (playId && current() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) onMissing?.();
-						return undefined;
-					})
+				const dispatched = await owner.run(() => {
+					if (!current()) return;
+					if (playId === undefined) hooks?.onDispatched?.();
+					return {
+						pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
+							if (playId && ownsAccount() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) {
+								hooks?.onMissing?.(current());
+							}
+							return undefined;
+						})
+					};
 				});
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;
@@ -60,8 +73,9 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 				const { playId: issuedPlayId, durationMs } = reply;
 				return (await owner.run(() => {
 					if (!ownsAccount()) return false;
+					if (playId === undefined) hooks?.onIssued?.(issuedPlayId);
 					if (!isCurrent()) {
-						onDiscarded?.();
+						hooks?.onDiscarded?.();
 						return false;
 					}
 					const protectedPlay = prepared?.protectedPlay;
