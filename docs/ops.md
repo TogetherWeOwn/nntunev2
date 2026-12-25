@@ -1648,13 +1648,16 @@ at the start. Use a dedicated account because each probe takes over its playback
 lease, records a play and consumes listening budget. Missing inputs stop the
 job before migrations. An expired session or an interactive challenge fails the probe.
 
-From one live web version, the deploy sends 10% to the candidate. Chromium
-pins requests with a version override and checks the build SHA and the
-`WEB_VERSION` metadata ID on `/api/build` before and after playback. It checks
-the engine files against the build, requests a fresh session-bound member
-grant and plays three authenticated pieces from Stream through the API relay.
-Promotion requires audible output across piece boundaries for this run,
-candidate and commit. Synthetic upgrade and rollback tests cannot authorize it.
+From one live web version, the deploy sends 10% to the candidate. The probe's
+Chromium page pins its requests with a version override. Chromium leaves that
+header off the audio worklet request, so the page fetches the worklet itself
+and starts it from those bytes. Anything but a `200` JavaScript response fails
+the probe. The probe checks the build SHA and the `WEB_VERSION` metadata ID on
+`/api/build` before and after playback. It checks the engine files against the
+build, requests a fresh session-bound member grant and plays three
+authenticated pieces from Stream through the API relay. Promotion requires
+audible output across piece boundaries for this run, candidate and commit.
+Synthetic upgrade and rollback tests cannot authorize it.
 
 The job checks the split again before changing traffic. On a confirmed 90/10
 split, missing, failed or stale proof (over 60 seconds old) restores the previous
