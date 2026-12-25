@@ -10,7 +10,7 @@
  
  export const PIECE_MS = 10_000;
  const FETCH_WHEN_AHEAD_MS = 5_000;
--/** Someone who stays this long after a jump is listening. Until then the next piece may be paid for and never heard. */
+-/** Someone who stays this long after a start or jump is listening. Until then the next piece may be paid for and never heard. */
 -const STAYED_MS = 2_000;
 -/** Jumps closer together than this are one drag. Only the place where it rests is fetched. */
 -const DRAG_REST_MS = 200;
@@ -61,8 +61,8 @@
 -	private unreported = false;
 -	/** How long the last piece took to arrive. */
 -	private loadMs = 0;
--	/** Where the last jump landed. A start is not a jump. */
--	private landedMs = Infinity;
+-	/** Where playback started or the last jump landed. */
+-	private landedMs = 0;
 -	private flight: { n: number; reply: ReturnType<PieceFetch>; abort: AbortController; parts: Uint8Array<ArrayBuffer>[]; take: TakePart } | null = null;
 -	private soughtAt = -Infinity;
 +	private slices: Slices | null = null;
