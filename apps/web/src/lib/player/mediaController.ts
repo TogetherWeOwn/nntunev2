@@ -3,7 +3,7 @@ import { emptySeek, readAbsoluteSeek, SEEK_READBACK_TOLERANCE, writeAbsoluteSeek
 import { displayTitle, shortTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { createPlayerSleepTimer } from './playerSleepTimer.js';
-import { currentTrack, mergeTrackIdentity, naturalEndPolicy, nextTrack, previousTrack, selectTrack, withTrackStream, type QueueState, type RepeatMode, type SkipTrack, type Track } from './queue.js';
+import { currentTrack, mergeTrackIdentity, naturalEndPolicy, nextTrack, previousTrack, selectTrack, withTrackStream, type NaturalEndContext, type QueueState, type RepeatMode, type SkipTrack, type Track } from './queue.js';
 import type { createQueueController, QueuedPlaySource } from './queueController.js';
 import { describeJump, jumpMedia, RELATIVE_JUMP_SECONDS, type JumpDirection } from './relativeJump.js';
 import { createAudioGraph, type AudioChannel, type AudioGraph } from './audioGraph.js';
@@ -680,7 +680,7 @@ export function createMediaController(
 	}
 
 	async function handleEnded(
-		attachment: MediaAttachment, source: string, matchesOrigin: () => boolean, listeners?: AbortSignal
+		attachment: MediaAttachment, source: string, matchesOrigin: () => boolean, listeners?: AbortSignal, end?: NaturalEndContext
 	): Promise<void> {
 		listeners ??= current === attachment ? current.listeners.signal : undefined;
 		if (attachment.audio.ended && matchesOrigin()) {
@@ -717,10 +717,11 @@ export function createMediaController(
 		generation = ++endGeneration;
 		announce('');
 		if (!ownsOrigin()) return;
-		const result = naturalEndPolicy(base, {
+		const context = end ?? {
 			repeat: get(repeat), radioActive: false, continueRadio: false,
 			sleepComplete: sleepTimer.observeEnd(natural), playing: true, validEnd: true, skip
-		});
+		};
+		const result = naturalEndPolicy(base, context);
 		if (result.action !== 'play' || !ownsOrigin()) return;
 		const track = currentTrack(result.queue);
 		if (selection.prepare && track) {
@@ -731,13 +732,20 @@ export function createMediaController(
 			const failureMessage = index !== base.currentIndex
 				? 'Could not start the next track. Choose a track to continue.' : undefined;
 			let held = transition.claim(track.id);
-			const handoff = () => {
+			// The member can hide this song while it waits for permission to play.
+			const upNext = () => naturalEndPolicy(queue.snapshot, context);
+			const passed = () => upNext().queue.currentIndex !== index;
+			const handoff = async () => {
 				const early = held;
 				held = undefined;
-				return early ? playSelected(result.queue, index, early, '', early) : preparePlay(track.id,
-					() => audio.ended && evidence.isCurrent() && ownsOrigin(),
-					(grant) => playSelected(result.queue, index, grant, '', grant),
+				if (early) return playSelected(result.queue, index, early, '', early);
+				if (!passed()) await preparePlay(track.id,
+					() => audio.ended && evidence.isCurrent() && ownsOrigin() && upNext().action === 'play',
+					async (grant) => { if (!passed()) await playSelected(upNext().queue, index, grant, '', grant); },
 					{ autoAdvance: true, failureMessage, retireSuperseded: true });
+				if (!passed() || !ownsOrigin()) return;
+				attachment.playing = true;
+				await handleEnded(attachment, source, matchesOrigin, listeners, context);
 			};
 			const armed = playIntent;
 			let onlineSeen = false, retryStarted = false, listenerArmed = false;

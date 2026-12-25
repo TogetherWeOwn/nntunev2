@@ -17,6 +17,8 @@ export interface TrackRow {
 	addedAt?: number;
 	recordingMbid?: RecordingId;
 	artistMbid?: string;
+	/** The API credits this song itself with `artistMbid`. Without it, that can be the release's artist. */
+	ownArtist?: true;
 	likeTargetId?: string;
 	group?: string;
 	number?: number;
