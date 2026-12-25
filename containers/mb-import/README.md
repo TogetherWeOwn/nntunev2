@@ -748,7 +748,8 @@ the compact layout holds gets its rows too. While that layout is live, `load`
 writes the row tables too until replay applies the first packet there, so an undo
 before that loses nothing. From then on it leaves them alone. After an undo they
 take the overlay when replay brings them to its checkpoint, so keep `mb_pruned`
-until then.
+until then. An undo does not wait for a running `load`. Replay does, so what the
+load was writing reaches the row tables too.
 `mb_search_track` stops changing at the switch, so while the compact layout is
 live add what was replayed since to the keep list:
 

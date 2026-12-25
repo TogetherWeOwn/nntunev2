@@ -1614,31 +1614,58 @@ class MirrorPostgresTest(unittest.TestCase):
         deploy.undo_compact(coordinator)
         self.assertEqual(packed(), "f|")
         self.assertEqual(shown("public"), f"{recording}|New\nNew")  # Before any packet, replay has nothing to hand back.
-        for table in loaded:
+
+        def until(reached, running):
+            limit = time.monotonic() + 30
+            while self.sql(reached) != "t":
+                self.assertTrue(running(), "it ended too early")
+                self.assertLess(time.monotonic(), limit)
+                time.sleep(0.05)
+
+        @contextlib.contextmanager
+        def held(table, mode):
+            with subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as holder:
+                try:
+                    holder.stdin.write(f"BEGIN; LOCK TABLE {table} IN {mode} MODE;\n")
+                    holder.stdin.flush()
+                    until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE relation = '{table}'::regclass AND granted "
+                          f"AND mode = '{mode.title().replace(' ', '')}Lock')", lambda: holder.poll() is None)
+                    yield
+                finally:
+                    holder.kill()
+
+        def waits(work, lock):
+            until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND {lock})", lambda: not work.done())
+
+        for table, packet in ((table, packet) for packet in (False, True) for table in loaded):
             overlay = table.replace("public.mb_", "mb_pruned.delta_")
-            with self.subTest(loading=overlay):  # An undo gives up after 5 s. A full chunk can take longer than that.
+            name = f"{overlay} {packet}"
+            with self.subTest(loading=overlay, packet=packet), ThreadPoolExecutor() as pool:
                 deploy.activate_compact(coordinator, replay, api)
-                with (ThreadPoolExecutor() as pool,
-                      subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as held):
-                    held.stdin.write(f"BEGIN; LOCK TABLE {overlay} IN SHARE MODE;\n")
-                    held.stdin.flush()
-                    try:
-                        limit = time.monotonic() + 30
-                        while self.sql(f"""SELECT count(*) FROM pg_locks WHERE relation = '{overlay}'::regclass
-                                AND mode = 'ShareLock' AND granted""") == "0":
-                            self.assertIsNone(held.poll(), "psql ended before it had the lock")
-                            self.assertLess(time.monotonic(), limit, "psql never had the lock")
-                            time.sleep(0.05)
-                        loading = pool.submit(load, overlay)
-                        while not loading.done() and self.sql(f"""SELECT count(*) FROM pg_locks
-                                WHERE relation = '{overlay}'::regclass AND NOT granted""") == "0":
-                            time.sleep(0.05)
-                        self.assertFalse(loading.done())
-                        deploy.undo_compact(coordinator)
-                    finally:
-                        held.kill()
-                    loading.result()
-                self.assertEqual(shown("public"), f"{recording}|{overlay}\n{overlay}")
+                if packet:
+                    self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence + 1")
+                # An undo gives up after 5 s. A full chunk can take longer than that.
+                with held(overlay, "SHARE"):
+                    loading = pool.submit(load, name)
+                    waits(loading, f"relation = '{overlay}'::regclass")
+                    deploy.undo_compact(coordinator)
+                    if packet:  # Replay hands the rows the overlay here, so it has to wait for what the chunk adds.
+                        replaying = pool.submit(self.sql, f"UPDATE {deploy.CHECKPOINT} SET sequence = sequence + 1")
+                        waits(replaying, "locktype = 'transactionid'")
+                loading.result()
+                if packet:
+                    replaying.result()
+                self.assertEqual(shown("public"), f"{recording}|{name}\n{name}")
+        with self.subTest("a load while a switch compares the layouts"), ThreadPoolExecutor() as pool:
+            with held("mb_pruned.mb_title_trigrams", "ACCESS EXCLUSIVE"):
+                switching = pool.submit(deploy.activate_compact, coordinator, replay, api)
+                waits(switching, "relation = 'mb_pruned.mb_title_trigrams'::regclass")
+                loading = pool.submit(load, "Switch")
+                waits(loading, "locktype = 'advisory'")
+            switching.result()
+            loading.result()
+            deploy.undo_compact(coordinator)
+            self.assertEqual(shown("public"), f"{recording}|Switch\nSwitch")
         self.sql(f"TRUNCATE {', '.join(loaded)}")
         deploy.activate_compact(coordinator, replay, api)  # Healthy before the first load of either.
 
