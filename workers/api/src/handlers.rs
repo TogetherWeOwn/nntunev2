@@ -3321,20 +3321,23 @@ where
         Ok(resp)
     }
 
-    async fn private_listening_deadline(&self, user_id: &str) -> Result<Option<u64>, Response> {
+    async fn private_listening_allowed(&self, user_id: &str) -> Result<bool, StoreError> {
         let Some(policy) = &self.cfg.private_listening else {
-            return Ok(None);
+            return Ok(true);
         };
-        if self.now < policy.expires_at
+        Ok(self.now < policy.expires_at
             && self
                 .store
                 .private_listening_access(user_id, &policy.owner_user_id, &policy.invite_ids)
-                .await
-                .map_err(|_| internal())?
-        {
-            return Ok(Some(policy.expires_at));
+                .await?)
+    }
+
+    async fn private_listening_deadline(&self, user_id: &str) -> Result<Option<u64>, Response> {
+        match self.private_listening_allowed(user_id).await {
+            Ok(true) => Ok(self.cfg.private_listening.as_ref().map(|p| p.expires_at)),
+            Ok(false) => Err(private_listening_required()),
+            Err(_) => Err(internal()),
         }
-        Err(private_listening_required())
     }
 
     async fn authenticate(
@@ -15680,6 +15683,39 @@ pub(crate) mod tests {
         );
         h.config.stripe_portal_configuration = Some("bpc_fixture".into());
         h
+    }
+
+    /// `POST /v1/live-requests` from `user`'s service key, over a PostgreSQL store.
+    #[cfg(feature = "postgres-tests")]
+    pub(crate) async fn live_request_on(
+        store: &(impl Store + SingleUseStore),
+        policy: Option<crate::private_listening::PrivateListening>,
+        (user, mbid): (&str, &str),
+        now: u64,
+    ) -> Response {
+        let mut h = harness();
+        h.config.headless_playback = true;
+        h.config.private_listening = policy;
+        let ctx = Ctx {
+            cfg: &h.config,
+            store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now,
+            source_ip: h.ctx().source_ip,
+        };
+        let req = Request {
+            method: "POST".into(),
+            path: live_requests_http::PATH.into(),
+            cookie: None,
+            origin: None,
+            authorization: None,
+            stripe_signature: None,
+            body: serde_json::json!({"mbid": mbid}).to_string().into_bytes(),
+        };
+        live_requests_http::create(&ctx, &req, Some((user, "synthetic-key"))).await
     }
 
     impl Harness {

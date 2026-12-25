@@ -1239,3 +1239,91 @@ async fn a_live_play_follows_the_private_listening_cohort_and_its_deadline() {
         [Some(900), Some(60), None, None, None]
     );
 }
+
+#[tokio::test]
+async fn a_live_request_is_charged_and_started_only_inside_the_private_listening_cohort() {
+    use super::fixtures::{deps, isrc_match, REC as SONG};
+    use crate::handlers::tests::live_request_on;
+    use crate::private_listening::PrivateListening;
+    use crate::worker_entry::{search_store_for_postgres_test, TEST_LIVE_SOURCE};
+
+    let database = "nntune_request_quota_ci";
+    let client = connect_to(database).await;
+    client
+        .batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID,
+               source_job_id TEXT, accepted_seq BIGINT, object_id UUID);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('ask-owner', 'ask-owner@example.test', 1, 'admin', NULL),
+               ('ask-bot', 'ask-bot@example.test', 1, 'member', 'h-ask-bot');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('ask-bot', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (721, 'h-ask-bot', TRUE, 1, 'ask-owner', 'admin', 'ask-bot@example.test', 100,
+                'ask-bot', 2);
+             INSERT INTO mb_artist (mbid, name)
+               VALUES ('0a0a0a0a-0000-4000-8000-0000000000d1', 'Artist');
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES
+               ('0a0a0a0a-0000-4000-8000-0000000000d2', '0a0a0a0a-0000-4000-8000-0000000000d1',
+                'Album');
+             INSERT INTO mb_recording (mbid, release_mbid, title)
+               VALUES ('{SONG}', '0a0a0a0a-0000-4000-8000-0000000000d2', 'Song');"
+        ))
+        .await
+        .unwrap();
+    let source = std::rc::Rc::new(deps(isrc_match()));
+    TEST_LIVE_SOURCE.set(Some(source.clone()));
+    let connect = move || async move { Ok(connect_to(database).await) };
+    let scope = ([1; 16], [2; 16], [3; 16], "synthetic-bucket", [4; 16]);
+    let store = search_store_for_postgres_test(connect, scope);
+
+    let now = u64::try_from(NOW).unwrap();
+    let ask = async |cohort: Option<(&str, u64)>| {
+        let policy = cohort.map(|(invites, deadline)| {
+            PrivateListening::parse(&format!(
+                r#"{{"owner_user_id":"ask-owner","invite_ids":{invites},"expires_at":{deadline}}}"#
+            ))
+            .unwrap()
+        });
+        let response = live_request_on(&store, policy, ("ask-bot", SONG), now).await;
+        let said: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let charged =
+            "SELECT count(*)::text FROM track_request_supporters WHERE user_id = 'ask-bot'";
+        let charged = text(&client, charged).await;
+        let started = source.source.started.borrow_mut().drain(..).count();
+        client
+            .batch_execute(&format!(
+                "DELETE FROM fulfilment_jobs WHERE target_mbid = '{SONG}';
+                 DELETE FROM track_requests WHERE target_mbid = '{SONG}';"
+            ))
+            .await
+            .unwrap();
+        let status = said["status"].as_str().unwrap_or_default();
+        format!(
+            "{} {status}, charged {charged}, started {started}",
+            response.status
+        )
+    };
+    let far = now + 86_400;
+    let unset = ask(None).await;
+    let named = ask(Some(("[721]", far))).await;
+    let after_the_deadline = ask(Some(("[721]", now))).await;
+    let removed_from_the_cohort = ask(Some(("[]", far))).await;
+    let revoke = "UPDATE invite_codes SET revoked_at = 3 WHERE id = 721";
+    client.batch_execute(revoke).await.unwrap();
+    let revoked_invite = ask(Some(("[721]", far))).await;
+    TEST_LIVE_SOURCE.set(None);
+
+    let live = "200 live, charged 1, started 1";
+    let refused = "200 not_available, charged 0, started 0";
+    assert_eq!(
+        [
+            unset,
+            named,
+            after_the_deadline,
+            removed_from_the_cohort,
+            revoked_invite
+        ],
+        [live, live, refused, refused, refused]
+    );
+}
