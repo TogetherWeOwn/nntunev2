@@ -1,7 +1,7 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
-import { playTracks } from '../catalogue/play.js';
+import { enqueueNext, playTracks } from '../catalogue/play.js';
 import { startRadio } from '../catalogue/radio.js';
 import { createDevicesApi, type DeviceCommand, type DeviceState, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
@@ -135,7 +135,7 @@ function store(queues = true) {
 			}
 			const track = /^\/v1\/tracks\/(.+)$/.exec(path);
 			const n = track && Number(track[1]!.slice(-12));
-			if (n) return Response.json({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', available: true, duration_ms: 200_000 });
+			if (n) return Response.json({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', artist_mbid: mbid(90), available: true, duration_ms: 200_000 });
 			return new Response(null, { status: 404 });
 		}
 	};
@@ -2197,4 +2197,26 @@ test('a later phone pick waiting for its own grant wins before either song has s
 	expect(phone.requests().map((r) => r.track_id)).toEqual([other.track_id]);
 	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
 	expect(phone.ids()[0]).toBe(other.track_id);
+});
+
+test('an edition the catalogue cannot name still arrives with its recording and artist, so a hidden song stays skipped', async () => {
+	const { computer, phone, move } = devices();
+	await playing(computer, 21, 27);
+	await move(computer, phone);
+	expect(phone.queue.snapshot.tracks[1]).toMatchObject({ id: edition(5, 'b'), titleIsFallback: true, recordingMbid: mbid(5), artistMbid: mbid(90) });
+});
+
+test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (_, tracks) => {
+	const { server, computer, phone, tick, move } = devices();
+	await playing(computer, 0, 27, tracks);
+	const slow = Promise.withResolvers<void>();
+	server.beforeRead = async (path) => { if (Number(path.slice(-12)) > 8) await slow.promise; };
+	await move(computer, phone);
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	const again = { mbid: mbid(1), track_id: edition(1), title: 'Song 1', artist: 'Fixture Band', artist_mbid: mbid(90), available: true } as CatalogueTrack;
+	await enqueueNext(phone.player as never, [again]);
+	slow.resolve();
+	await tick(20_000);
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(2), edition(1), ...QUEUE.slice(2).map(({ id }) => id)]);
 });

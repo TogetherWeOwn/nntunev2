@@ -139,7 +139,8 @@ export function insertTracks(
 	incoming: readonly Track[],
 	beforeId: string | null = null
 ): QueueState {
-	const existing = new Map(state.tracks.map((track) => [track.id, track]));
+	// Of a song queued twice, the first copy: a move whose queue is still loading is known by its first entry.
+	const existing = new Map([...state.tracks].reverse().map((track) => [track.id, track]));
 	if (beforeId !== null && !existing.has(beforeId)) return state;
 	// A repeat in `incoming` stays: a playlist can hold one song in several places.
 	const moving = incoming.filter((track) => track.id).map((track) => {

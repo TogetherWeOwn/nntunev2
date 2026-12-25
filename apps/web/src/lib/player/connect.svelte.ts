@@ -3,7 +3,7 @@ import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError } from '../api/client.js';
 import { isMbid, readAlbum, readTrack, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { DeviceQueueId, DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
-import { claimPlay, queuedTrack } from '../catalogue/play.js';
+import { claimPlay, creditFields, queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand } from './devicesApi.js';
@@ -129,8 +129,10 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 		if (!row?.available || row.mbid !== song.mbid) return null;
 		// A recording-only response can describe another edition. Keep the sender's playable ID
 		// for the grant, without borrowing the other edition's title, duration, album or artwork.
+		// Its artist belongs to the recording, and says whether the member hid the song.
+		const { artistMbid } = creditFields(row);
 		const track = edition && row.track_id !== edition
-			? { id: edition, recordingMbid: song.mbid, title: 'Unknown track', titleIsFallback: true, artist: '', streamUrl: '' }
+			? { id: edition, recordingMbid: song.mbid, title: 'Unknown track', titleIsFallback: true, artist: '', streamUrl: '', ...(artistMbid && { artistMbid }) }
 			: queuedTrack(row);
 		return wireId(track) === wire ? track : null;
 	}
