@@ -1155,6 +1155,86 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
 }
 
 #[tokio::test]
+async fn a_live_play_starts_on_a_stream_its_revoked_key_still_held() {
+    use crate::private_listening::PrivateListening;
+    use crate::private_playback::{browser::ServiceOpen, PrivatePlayback};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut client = connect_to("nntune_admission_ci").await;
+    let mbid = "0a0a0a0a-0000-4000-8000-0000000000c2";
+    let held = |play: &str| {
+        format!(
+            r#"'t', '{play}', 1, {end}, 1, '{{"play":"{play}","epoch":1,"service_credential":"ntc-old"}}'"#,
+            end = NOW + 900
+        )
+    };
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('rotate-owner', 'rotate-owner@example.test', 1, 'admin', NULL),
+               ('rotate-bot', 'rotate-bot@example.test', 1, 'member', 'h-rotate-bot');
+             INSERT INTO service_accounts (user_id, created_at, max_concurrent_streams)
+               VALUES ('rotate-bot', 1, 2);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (712, 'h-rotate-bot', TRUE, 1, 'rotate-owner', 'admin',
+                'rotate-bot@example.test', 100, 'rotate-bot', 2);
+             INSERT INTO native_rest_credentials (id, user_id, key_prefix, key_hmac,
+                 pepper_version, scopes, created_at, expires_at, created_from_ip) VALUES
+               ('ntc-old', 'rotate-bot', 'ntk_fixture', 'ntc-old', 1, ARRAY['stream:read'], 1,
+                4000000000, '192.0.2.1');
+             INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch,
+                 expires_at, updated_at, browser_receipt)
+               VALUES ('rotate-bot', 'guild-1', {});
+             INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch,
+                 expires_at, updated_at, browser_receipt, continuation_deadline)
+               VALUES ('rotate-bot', 1, 'guild-2', {}, {end});
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('rotate-play', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES ('rotate-play', 'rotate-bot', 1);",
+            held("private_browser_a"),
+            held("private_browser_b"),
+            end = NOW + 900,
+        ))
+        .await
+        .unwrap();
+    let observer = connect_to("nntune_admission_ci").await;
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    let mut live = job("rotate-play", "recording", mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-rotate-play"));
+    assert!(store.insert(&live).await.unwrap());
+
+    let policy = PrivateListening::parse(
+        r#"{"owner_user_id":"rotate-owner","invite_ids":[712],"expires_at":4000000000}"#,
+    );
+    let service = PrivatePlayback {
+        policy: policy.as_ref(),
+        grant_secret: b"synthetic live play grant secret 02",
+    };
+    let mut start = async || {
+        let at = || UNIX_EPOCH + Duration::from_secs(u64::try_from(NOW).unwrap());
+        service
+            .open_live_key(&mut client, "rotate-bot", mbid, "guild-3", at)
+            .await
+            .unwrap()
+    };
+    assert!(matches!(
+        start().await,
+        ServiceOpen::Held {
+            max_streams: 2,
+            retry_after_secs: 900
+        }
+    ));
+    let revoke = "UPDATE native_rest_credentials SET revoked_at = 2 WHERE id = 'ntc-old'";
+    observer.batch_execute(revoke).await.unwrap();
+    assert!(
+        matches!(start().await, ServiceOpen::Opened(_)),
+        "a revoked key's library plays no longer hold the streams"
+    );
+}
+
+#[tokio::test]
 async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_it() {
     use super::service_admission::{admit_recording, admit_requesters};
     use super::Admission;
