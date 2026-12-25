@@ -1,3 +1,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
+# workers/api/clippy/clippy.toml repeats this for the API Worker.
+disallowed-methods = [
+    { path = "worker::Fetch::send", reason = "it waits without a limit: use send_with_signal and abort when the time is up", allow-invalid = true },
+]
