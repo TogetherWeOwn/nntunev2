@@ -11,13 +11,16 @@
 	const MAX_PHOTO_BYTES = 20_000_000;
 	// svelte-ignore state_referenced_locally
 	const playlist = memberPlaylists.get(id);
+	// svelte-ignore state_referenced_locally
+	const unsaved = memberPlaylists.unsavedDetails(id);
+	const chosen = (blob: Blob) => ({ blob, url: URL.createObjectURL(blob) });
 	let dialog = $state<HTMLDialogElement>();
 	let picker = $state<HTMLInputElement>();
-	let name = $state(playlist?.name ?? '');
-	let description = $state(playlist?.description ?? '');
+	let name = $state(unsaved.name ?? playlist?.name ?? '');
+	let description = $state(unsaved.description ?? playlist?.description ?? '');
 	let picked = $state<File>();
 	let problem = $state('');
-	let cover = $state.raw<{ blob: Blob; url: string } | 'remove'>();
+	let cover = $state.raw<{ blob: Blob; url: string } | 'remove' | undefined>(unsaved.cover === null ? 'remove' : unsaved.cover && chosen(unsaved.cover));
 	const shown = $derived(cover === 'remove' ? null : cover?.url ?? playlist?.cover_url ?? null);
 
 	onMount(() => dialog?.showModal());
@@ -34,17 +37,20 @@
 
 	function use(blob: Blob) {
 		if (cover && cover !== 'remove') URL.revokeObjectURL(cover.url);
-		cover = { blob, url: URL.createObjectURL(blob) };
+		cover = chosen(blob);
 		picked = undefined;
 	}
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		dialog?.close();
-		const changes = { ...(name.trim() !== playlist?.name && { name }), ...(description.trim() !== playlist?.description && { description: description.trim() }) };
-		// Both take their turn now, so a cover chosen later cannot be overtaken by this one.
-		if (Object.keys(changes).length) void memberPlaylists.update(id, changes);
-		if (cover) void memberPlaylists.setCover(id, cover === 'remove' ? null : cover.blob);
+		// The page can already show text that was not saved, so that counts as changed too. It is asked for now because an earlier save can have failed since this opened.
+		const typed = { name: name.trim(), description: description.trim() }, failed = memberPlaylists.unsavedDetails(id);
+		memberPlaylists.saveDetails(id, {
+			...((typed.name !== playlist?.name || 'name' in failed) && { name: typed.name }),
+			...((typed.description !== playlist?.description || 'description' in failed) && { description: typed.description }),
+			...(cover && { cover: cover === 'remove' ? null : cover.blob })
+		});
 	}
 </script>
 
@@ -75,7 +81,7 @@
 			<input bind:this={picker} type="file" accept="image/*" hidden onchange={choose} />
 			{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 			<div class="buttons">
-				<button type="button" class="ghost" onclick={() => dialog?.close()}>Cancel</button>
+				<button type="button" class="ghost" onclick={() => { memberPlaylists.discardDetails(id); dialog?.close(); }}>Cancel</button>
 				<button type="submit" disabled={!name.trim()}>Save</button>
 			</div>
 		</form>

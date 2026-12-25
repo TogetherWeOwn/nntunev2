@@ -102,6 +102,62 @@ it('shows a change at once and reads the list again when the server refuses it',
 	expect((await toasts())[0]).toMatchObject({ message: 'We couldn’t save that change.', requestId: '0123456789abcdef' });
 });
 
+/** Answers the edits in turn, then every read with `held`. */
+const editing = async (held: () => object, ...edits: (() => Response | Promise<Response>)[]) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementation(async (_: string, init: RequestInit) => init.method === 'GET' ? Response.json({ folders: [], playlists: [held()] }) : edits.shift()!());
+	return store;
+};
+const cutOff = () => Promise.reject(new TypeError('Failed to fetch')), took = () => new Response(null, { status: 204 });
+const patches = () => calls().filter((call) => call.startsWith('PATCH')).length;
+
+it('has what Edit details could not save as soon as that is known, also while the page still shows it as saved', async () => {
+	const store = await loaded([row('a', 'Mix')]), photo = new Blob(['photo']);
+	fetchMock.mockImplementation((_: string, init: RequestInit) => init.method === 'GET' ? new Promise(() => {}) : cutOff());
+	store.saveDetails('a', { description: 'Hills', cover: photo });
+	expect(store.unsavedDetails('a')).toEqual({});
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo }));
+	expect(store.get('a')?.description).toBe('Hills');
+	expect(store.unsavedDetails('b')).toEqual({});
+	store.discardDetails('a');
+	expect(store.unsavedDetails('a')).toEqual({});
+});
+
+it('keeps only the newest text of Edit details, and nothing once that is saved', async () => {
+	const store = await editing(() => row('a', 'Mix', { description: 'Newer' }), cutOff, took, cutOff);
+	store.saveDetails('a', { name: 'Run', description: 'Older' });
+	store.saveDetails('a', { description: 'Newer' });
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Run' }));
+	await vi.waitFor(() => expect(patches()).toBe(2));
+	await turn();
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+	store.saveDetails('a', { name: 'Long run' });
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Long run' }));
+});
+
+it('forgets text of Edit details that was saved although its answer was lost', async () => {
+	const store = await editing(() => row('a', 'Mix', { description: 'Hills' }), cutOff);
+	store.saveDetails('a', { name: 'Run', description: 'Hills' });
+	await vi.waitFor(() => expect(store.get('a')?.name).toBe('Mix'));
+	expect(patches()).toBe(1);
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+});
+
+it.each([['failed', true], ['is still on its way', false]])('keeps no text of Edit details for the next account when the save %s', async (_, ended) => {
+	let end = () => {};
+	const store = await editing(() => row('a', 'Mix'), () => new Promise((_, reject) => (end = () => reject(new TypeError('Failed to fetch')))));
+	store.saveDetails('a', { description: 'Mine' });
+	await vi.waitFor(() => expect(patches()).toBe(1));
+	if (ended) {
+		end();
+		await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Mine' }));
+	}
+	switchAccount();
+	end();
+	await turn();
+	expect(store.unsavedDetails('a')).toEqual({});
+});
+
 it('adds a song once and says when it is already there', async () => {
 	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1)] }));
