@@ -728,7 +728,9 @@ fn file_request(h: &Harness, id: &str, mbid: &str, status: &str, user: &str, at:
 
 #[test]
 fn request_lists_order_ties_by_id_and_stop_at_their_row_limit() {
-    for (path, max) in [("/v1/me/track-requests", 100), ("/v1/admin/track-requests", 200)] {
+    for (path, max, newest_first) in
+        [("/v1/me/track-requests", 100, true), ("/v1/admin/track-requests", 200, false)]
+    {
         for count in [max - 1, max, max + 1] {
             let h = enabled();
             let admin = seed_admin(&h, "admin1", "admin@example.com");
@@ -739,12 +741,13 @@ fn request_lists_order_ties_by_id_and_stop_at_their_row_limit() {
             }
             let listed = body(&send(&h, "GET", path, None, &admin));
             let ids: Vec<_> = listed["requests"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
-            let newest_then_by_id: Vec<_> = std::iter::once(count - 1)
-                .chain(0..count - 1)
-                .take(max)
-                .map(|n| json!(format!("req-{n:03}")))
-                .collect();
-            assert_eq!(ids, newest_then_by_id, "{path} with {count} requests");
+            let mut order: Vec<_> = (0..count).collect();
+            if newest_first {
+                order.rotate_right(1);
+            }
+            let expected: Vec<_> =
+                order.iter().take(max).map(|n| json!(format!("req-{n:03}"))).collect();
+            assert_eq!(ids, expected, "{path} with {count} requests");
         }
     }
 }
