@@ -871,6 +871,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-postgres",
+ "unicode-normalization",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

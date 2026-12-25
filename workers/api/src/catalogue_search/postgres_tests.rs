@@ -118,6 +118,46 @@ async fn a_turkish_capital_i_with_a_dot_finds_the_names_that_have_it() {
 }
 
 #[tokio::test]
+async fn a_name_typed_with_separate_accents_finds_what_its_usual_form_finds() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("Déjàzz", 0), ("ポケモンzz", 0), ("İzzmir", 0)]).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, name) in [
+        ("Déjàzz", "Déjàzz"),
+        ("De\u{301}ja\u{300}zz", "Déjàzz"),
+        ("ポケモンzz", "ポケモンzz"),
+        ("ホ\u{309a}ケモンzz", "ポケモンzz"),
+        ("I\u{307}zzmir", "İzzmir"),
+    ] {
+        let expected = set([name]);
+        let found = search(&tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&format!("q={typed}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &suggest)
+            .await
+            .unwrap();
+        let tagged = search(&tx, &format!("artist:{typed}")).await;
+        for (place, titles) in [
+            ("artists", set(found.artists.iter().map(|a| &*a.name))),
+            ("albums", set(found.albums.iter().map(|a| &*a.title))),
+            ("songs", set(found.tracks.iter().map(|t| &*t.title))),
+            ("suggest", set(suggested.iter().map(|s| &*s.title))),
+            ("artist:", set(tagged.tracks.iter().map(|t| &*t.title))),
+        ] {
+            if titles != expected {
+                wrong.push(format!("{typed:?} in {place}: {titles:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn punctuation_matches_its_own_spellings_and_no_other_character() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
