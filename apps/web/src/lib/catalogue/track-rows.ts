@@ -54,8 +54,8 @@ const duration = (item: LibraryItem) => (typeof item.duration_ms === 'number' &&
 /** A library song plays by its id, which is its recording only when the API found the song by recording. */
 type LibrarySong = LibraryItem & { id: PlayId };
 
-function libraryRecording({ id, recording_mbids: ids }: LibrarySong): RecordingId | undefined {
-	if (!Array.isArray(ids)) return id as string;
+export function libraryRecording({ id, occurrence_key, recording_mbids: ids }: LibrarySong): RecordingId | undefined {
+	if (!Array.isArray(ids)) return occurrence_key === `private:${id}` ? undefined : (id as string);
 	const recording: unknown = ids.length === 1 ? ids[0] : ids.find((other) => other === id);
 	return typeof recording === 'string' ? recording : undefined;
 }
