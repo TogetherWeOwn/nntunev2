@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
+	import { savedSongs } from '../library/playlist-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -47,7 +48,7 @@
 		if (!mix) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		const made = await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) });
+		const made = await memberPlaylists.create({ name, tracks: savedSongs(mix.tracks) });
 		if (made) pushToast(`Saved ${name} to Your Library`);
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');

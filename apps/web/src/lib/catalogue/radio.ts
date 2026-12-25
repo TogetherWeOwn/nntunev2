@@ -1,6 +1,7 @@
 import type { AccountSession, Listener } from '../auth-fence.js';
 import type { Suggestion } from '../player/queue.js';
 import { memberPlaylists } from '../library/member-playlists.svelte.js';
+import { savedSongs } from '../library/playlist-rows.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
@@ -86,7 +87,7 @@ export async function enhancePlaylist(id: string): Promise<void> {
 		const songs = [...new Map(found.map((song) => [song.mbid, song])).values()].filter((song) => !have.has(song.mbid)).slice(0, ENHANCE_ADDS);
 		if (!songs.length) return void pushToast('We have no new songs to suggest for this playlist yet.');
 		const added = songs.map((song) => song.mbid);
-		if (!(await memberPlaylists.add(id, added))) return;
+		if (!(await memberPlaylists.add(id, savedSongs(songs)))) return;
 		const fresh = [...added];
 		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
 		await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
