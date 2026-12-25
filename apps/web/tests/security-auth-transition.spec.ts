@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { hideNoSongs } from './helpers/hidden-list.js';
 import { visitNewSongs } from './helpers/library-page.js';
 
 const SNAPSHOT = 'nntune.library.snapshot.v1';
@@ -261,7 +262,8 @@ const servePlaybackLibrary = (page: Page, multi = false) => page.route('**/api/l
 	route.fulfill({ json: multi ? [playbackFixture, { id: 'moss', title: 'Moss' }] : [playbackFixture] }));
 
 async function startNativePlayback(page: Page) {
-	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+	// A picked row starts at once. Play waits for the hidden list, which cannot load while a sign-out is still in flight.
+	await page.getByTestId('library-item').first().dblclick();
 	const player = page.locator(`audio[data-testid="audio-player"][controls=""][src="${playbackFixture.streamUrl}"]`);
 	await expect(player).toBeVisible();
 	const audio = (await player.elementHandle())!;
@@ -288,6 +290,25 @@ test('a terminal native resource error offers explicit recovery and keeps native
 	const native = player.locator('audio[controls][data-testid="audio-player"]');
 	await expect(native).toBeVisible();
 	expect(await native.evaluate((node: HTMLAudioElement) => node.error !== null)).toBe(true);
+});
+
+test('Play on a one-song Library starts nothing while a sign-out is pending, and works on the next press once it fails', async ({ page }) => {
+	await servePlaybackLibrary(page);
+	const endpoint = '/v1/session/logout';
+	await fixtures(page, [endpoint]);
+	await hideNoSongs(page);
+	await beginSecurity(page, 'logout');
+	await clientNavigate(page, '/library/tracks');
+	const play = page.getByRole('button', { name: 'Play New on NNTune' });
+	const audio = page.getByTestId('audio-player');
+	await play.click();
+	await expect(page.getByTestId('toast').filter({ hasText: 'We couldn’t check your hidden songs, so nothing started. Try again.' })).toBeVisible();
+	await expect(audio).toHaveCount(0);
+	await release(page, endpoint, 500, { code: 'request_failed', message: 'x', retryable: true });
+	await page.waitForTimeout(2_500); // past the wait of the refused press
+	await expect(audio).toHaveCount(0);
+	await play.click();
+	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
 });
 
 for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {

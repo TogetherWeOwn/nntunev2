@@ -298,14 +298,17 @@ test('Play pressed before the new listener’s hidden list arrives waits for it,
 	expect(plays).toEqual([hiddenSong, open].map((song) => `B plays ${song!.mbid}`));
 });
 
-test('Play still starts when the hidden list never answers', async ({ context, page, origin }) => {
+test('Play starts nothing and says so when the hidden list never answers, and a picked song still plays', async ({ context, page, origin }) => {
 	const { plays, hold } = await serve(context, origin, 'empty', true);
 	await openTrendingAsA(page, origin);
 	hold('/v1/me/hidden', 'B');
 	await switchToB(context, origin);
 	await follow(page, surfaces['top songs'].path());
 	await surfaces['top songs'].press(page);
-	await expect.poll(() => plays).toHaveLength(1);
+	await expect(page.getByTestId('toast')).toContainText('so nothing started');
+	expect(plays).toEqual([]);
+	await pickHidden(page);
+	await expect.poll(() => plays).toEqual([`B plays ${songs('B', 'Chart')[0]!.mbid}`]);
 });
 
 test('a hidden list that arrives after a second switch is not used for the next listener', async ({ context, page, origin }) => {
@@ -441,13 +444,27 @@ async function signOutElsewhere(context: BrowserContext, origin: string) {
 
 for (const name of Object.keys(leftOpen) as LeftOpen[]) {
 	for (const ends of ['the list arrives', 'the wait runs out'] as const) {
-		test(`Play on ${name}, pressed after one missed switch, plays for the listener who pressed when ${ends}`, async ({ context, page, origin }) => {
+		test(`Play on ${name}, pressed after one missed switch, ${ends === 'the list arrives' ? 'plays for the listener who pressed when the list arrives' : 'starts nothing when the wait runs out, and plays once the list is there'}`, async ({ context, page, origin }) => {
 			const { plays, release, pressPlay, waitingPlays } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
 			await pressPlay();
 			await expectNothingStarted(page);
-			if (ends === 'the list arrives') release();
-			else await page.clock.runFor(2_000);
-			const song = listed(name, 'B')[ends === 'the list arrives' ? 1 : 0]!;
+			if (ends === 'the wait runs out') {
+				await page.clock.runFor(2_000);
+				await expect(page.getByTestId('toast').filter({ hasText: 'We couldn’t check your hidden songs, so nothing started.' })).toBeVisible();
+				await expectNothingStarted(page);
+				expect(plays).toEqual([]);
+				const arrived = listRead(page, 'B');
+				release();
+				await arrived;
+				// Some of these pages let go of A's songs once the press finds B, so B opens the page again.
+				const [path, label] = leftOpen[name];
+				await page.clock.resume();
+				await follow(page, surfaces.trending.path());
+				await expect(rows(page).first()).toContainText('B Trending Song 1');
+				await follow(page, path);
+				await main(page).getByRole('button', { name: label, exact: true }).click();
+			} else release();
+			const song = listed(name, 'B')[1]!;
 			await expect.poll(() => plays).toEqual([`B plays ${song.mbid}`]);
 			await expect(nowPlaying(page)).toContainText(song.title);
 			expect(await waitingPlays()).toBe(0);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { hideNoSongs } from './helpers/hidden-list.js';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 async function mockLibrary(page: Page, status: number, body: unknown): Promise<void> {
@@ -10,6 +11,7 @@ async function mockLibrary(page: Page, status: number, body: unknown): Promise<v
 test('history buttons follow app navigation and the player bar switches the right pane', async ({ page }) => {
 	const first = '11111111-2222-4333-8444-555555555551';
 	const artist = '33333333-3333-4333-8333-333333333333';
+	await hideNoSongs(page);
 	await mockLibraryAudio(page);
 	await mockLibrary(page, 200, [
 		{ id: first, title: 'Pane Song One', artist: 'Shell Band', streamUrl: libraryAudioUrl('one') },

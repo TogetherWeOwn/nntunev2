@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { hideNoSongs } from './helpers/hidden-list.js';
 import { openQueue, pageAction, visitNewSongs } from './helpers/library-page.js';
 
 const current = 'A'.repeat(43);
@@ -13,6 +14,7 @@ test.beforeEach(({ page }) => page.addInitScript(({ current, contextKey, favorit
 
 test('a verifier outage allows Retry; replacement retires the player and keeps device data', async ({ page }) => {
 	let binding = current, outage = false;
+	await hideNoSongs(page);
 	await page.route('**/api/library', (r) => r.fulfill({ headers: { 'x-nntune-session-binding': binding },
 		json: [{ id: 'track', title: 'Scoped track', streamUrl: '/api/demo/audio' }] }));
 	await page.route(verifier, (r) => r.fulfill({ status: outage ? 503 : 200, json: { session_binding: binding } }));
