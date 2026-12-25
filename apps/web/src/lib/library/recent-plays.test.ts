@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { loadRecentPlays, recentPlayTitles } from './recent-plays.js';
+import { ApiError } from '../api/client.js';
+import type { ListenerOwner } from '../listener/ownership.js';
+import { loadRecentPlays, recentPlayTitles, unlistedPlayItems } from './recent-plays.js';
 
 const play = { play_id: 'Play_A', track_id: 'Job_A', played_at: 1_700_000_000, stream_seconds: 0 };
 
@@ -43,4 +45,41 @@ it('drops conflicting titles for an exact recording ID', () => {
 		{ id: recordingA, occurrence_key: 'Job_B:1', recording_mbids: [recordingA], title: 'Second' }
 	]);
 	expect(titles.has(recordingA)).toBe(false);
+});
+
+describe('unlistedPlayItems', () => {
+	const mbid = (n: number) => `00000000-0000-4000-8000-00000000001${n}`;
+	const played = (trackId: string, recordingMbid?: string) => ({ key: trackId, trackId, ...(recordingMbid && { recordingMbid }), playedAt: new Date(0) });
+	const refusal = (status: number) => new ApiError(status, 'refused', 'refused');
+	const lookUp = (answers: Record<string, unknown>, plays: ReturnType<typeof played>[], listed = new Map<string, unknown>()) => {
+		const get = vi.fn(async (path: string) => {
+			const answer = answers[path.slice('/v1/tracks/'.length)] ?? refusal(404);
+			if (answer instanceof Error) throw answer;
+			return answer;
+		});
+		const owner = { api: { get }, own: <T>(value: T) => value } as unknown as ListenerOwner;
+		return { get, items: unlistedPlayItems(owner, plays, listed, new AbortController().signal) };
+	};
+
+	it('looks up only the songs the library leaves out, by recording or else by the played id', async () => {
+		const { get, items } = lookUp({
+			[mbid(1)]: { mbid: mbid(1), track_id: mbid(9), title: 'Published', available: true },
+			[mbid(2)]: { mbid: mbid(2), title: 'By recording', available: true }
+		}, [played('track', mbid(1)), played('track', mbid(1)), played(mbid(2)), played('listed', mbid(3)), played('Job_A')], new Map([['listed', {}]]));
+		expect([...await items].map(([id, item]) => [id, item.id, item.title])).toEqual([['track', mbid(9), 'Published'], [mbid(2), mbid(2), 'By recording']]);
+		expect(get.mock.calls.map(([path]) => path)).toEqual([`/v1/tracks/${mbid(1)}`, `/v1/tracks/${mbid(2)}`]);
+	});
+
+	it('leaves out a song that no longer plays and keeps the rest when one lookup fails', async () => {
+		const { items } = lookUp({
+			[mbid(1)]: { mbid: mbid(1), title: 'Found', available: true },
+			[mbid(2)]: { mbid: mbid(2), title: 'Withdrawn', available: false },
+			[mbid(3)]: refusal(503)
+		}, [played(mbid(1)), played(mbid(2)), played(mbid(3))]);
+		expect([...(await items).keys()]).toEqual([mbid(1)]);
+	});
+
+	it('reports a session that ended', async () => {
+		await expect(lookUp({ [mbid(1)]: refusal(401) }, [played(mbid(1))]).items).rejects.toMatchObject({ status: 401 });
+	});
 });
