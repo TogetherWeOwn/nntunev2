@@ -56,7 +56,14 @@ The left channel of the file counts hundredths of a second, so the sound itself 
 
 ## What goes wrong today
 
-Issue #3299 tracks these.
+Issue #3299 tracks these. "Today" means the player this experiment measured. Its first fix came later. The player now asks for a piece only where a drag rests, learns where pieces start, and no longer asks for an extra piece after a jump. With the same seeds, before and after that fix:
+
+| | Even CD audio | CD song | 96 kHz, 24-bit song |
+| --- | --- | --- | --- |
+| Requests per drag | 61 to 1.8 | 63.4 to 2.6 | 61 to 1.6 |
+| Longest silence after a drag | 9.5 to 1.6 s | 19.1 to 2.0 s | 10.0 to 3.0 s |
+| Bytes for ten quick jumps | 15.9 to 13.1 MB | 24.2 to 13.8 MB | 52.3 to 36.6 MB |
+| Longest silence after a quick jump | 18.4 to 18.4 s | 24.4 to 19.2 s | 20.2 to 17.2 s |
 
 - **It guesses the piece from the average bitrate.** On the CD song, a jump needs 1.7 pieces on average and up to 3.
 - **It starts before it has enough.** A jump near the end of a piece plays, then stops for up to 1.2 s until the next piece arrives.
@@ -114,12 +121,12 @@ test('measure what a seek costs in the default player', async ({ browser }) => {
 });
 ```
 
-To run the existing player tests on the prototype, apply the patch, test and undo it. All 934 pass.
+To run the existing player tests on the prototype, apply the patch, test and undo it. All 934 passed. `playback.test.ts` came later and counts whole pieces, so leave it out.
 
 ```sh
 cd ../..
 git apply tests/experiment-2/candidate.patch
-pnpm --dir apps/web exec vitest run src/lib/player
+pnpm --dir apps/web exec vitest run src/lib/player --exclude '**/engine/playback.test.ts'
 git apply --reverse tests/experiment-2/candidate.patch
 ```
 

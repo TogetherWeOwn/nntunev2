@@ -2,10 +2,13 @@ import { ApiError } from '../../api/errors.js';
 import { EngineError, faultCode } from './errors.js';
 import type { LinkHandlers, Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { PieceCache } from './pieceCache.js';
+import { PieceMap } from './pieceMap.js';
 import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch } from './types.js';
 
 export const PIECE_MS = 10_000;
 const FETCH_WHEN_AHEAD_MS = 5_000;
+/** Jumps closer together than this are one drag. Only the place where it rests is fetched. */
+const DRAG_REST_MS = 200;
 const NETWORK_RETRIES = 3;
 const MIN_BUDGET_WAIT_S = 1;
 const MAX_BUDGET_WAIT_S = 60;
@@ -32,6 +35,7 @@ interface SeekJob {
 	ms: number;
 	piece: number;
 	seq: number;
+	dragged: boolean;
 	done: () => void;
 }
 
@@ -56,6 +60,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private readonly setVolumeNode: (v: number) => void;
 	private readonly idle: (resting: boolean) => void;
 	private readonly cache = new PieceCache();
+	private readonly map: PieceMap;
 	private readonly lastIndex: number;
 	private readonly maxIndex: number;
 
@@ -64,6 +69,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private wantsPlay = false;
 	private rate = 1;
 	private pushed = -1;
+	/** The worklet reports after every push. Until then its last report describes the queue before the piece. */
+	private unreported = false;
+	private flight: { n: number; reply: ReturnType<PieceFetch>; abort: AbortController } | null = null;
+	private soughtAt = -Infinity;
 	private inputFinished = false;
 	private budgetWait = false;
 	private failure: EngineErrorCode | null = null;
@@ -85,6 +94,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.fetchPiece = args.fetchPiece;
 		this.setVolumeNode = args.setVolume;
 		this.idle = args.idle;
+		this.map = new PieceMap(args.durationMs, PIECE_MS);
 		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
 		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
 		this.handlers = {
@@ -115,7 +125,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	bufferedUntilMs(): number {
-		const queued = this.pushed < 0 ? 0 : (this.pushed + 1) * PIECE_MS;
+		const queued = this.pushed < 0 ? 0 : this.map.startOf(this.pushed + 1);
 		return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, queued));
 	}
 
@@ -148,17 +158,23 @@ export class Playback extends EventTarget implements EnginePlayback {
 	seek(ms: number): Promise<void> {
 		this.guard();
 		const target = Math.min(Math.max(0, ms), Math.max(0, this.durationMs - 1));
+		const piece = this.map.pieceAt(target);
+		const now = performance.now();
+		const dragged = now - this.soughtAt < DRAG_REST_MS;
+		this.soughtAt = now;
 		this.seekJob?.done();
 		if (this.status?.hasInfo) {
 			this.abort.abort();
+			if (this.flight?.n !== piece) this.dropFlight();
 			this.abort = new AbortController();
 			this.budgetWait = false;
 		}
 		return new Promise<void>((resolve) => {
 			const job: SeekJob = {
 				ms: target,
-				piece: Math.min(Math.floor(target / PIECE_MS), this.lastIndex),
+				piece,
 				seq: ++this.seekCalls,
+				dragged,
 				done: () => {
 					if (this.seekJob === job) this.seekJob = null;
 					resolve();
@@ -184,6 +200,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.closed) return;
 		this.closed = true;
 		this.abort.abort();
+		this.dropFlight();
 		this.seekJob?.done();
 		this.cache.clear();
 		if (this.link.handlers === this.handlers) this.link.handlers = null;
@@ -227,6 +244,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private onStatus(status: WorkletStatus): void {
 		this.status = status;
+		if (status.queued > 0) this.unreported = false;
 		const code = faultCode(status.fault);
 		if (code) return this.fail(code);
 		this.refresh();
@@ -280,6 +298,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.failure || this.closed) return;
 		this.failure = code;
 		this.abort.abort();
+		this.dropFlight();
 		this.seekJob?.done();
 		this.refresh();
 		this.dispatchEvent(new CustomEvent('error', { detail: code }));
@@ -300,8 +319,13 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (code) return this.fail(code);
 		if (this.seekJob !== job) return;
 		this.pushed = -1;
+		this.unreported = false;
 		this.inputFinished = false;
 		this.refresh();
+		if (job.dragged && !this.cache.has(job.piece)) {
+			await new Promise((resolve) => setTimeout(resolve, DRAG_REST_MS));
+			if (this.seekJob !== job) return;
+		}
 		await this.feed(job.piece);
 	}
 
@@ -316,6 +340,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			}
 			this.pushed = n;
 			this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000) }, [fetched.bytes]);
+			this.unreported = this.status?.hasInfo === true;
 			if (n >= this.maxIndex) this.finishInput();
 		} catch (error) {
 			if (!signal.aborted) this.crashed(error);
@@ -333,12 +358,11 @@ export class Playback extends EventTarget implements EnginePlayback {
 		let failures = 0;
 		for (;;) {
 			try {
-				const piece = await this.fetchPiece(n, signal);
+				const piece = await this.request(n, signal);
 				switch (piece.kind) {
 					case 'piece':
-						this.cache.put(n, piece.bytes.slice(0));
 						this.setBudgetWait(false);
-						return { kind: 'piece', bytes: piece.bytes };
+						return { kind: 'piece', bytes: piece.bytes.slice(0) };
 					case 'budget': {
 						this.setBudgetWait(true);
 						const seconds = Math.min(MAX_BUDGET_WAIT_S, Math.max(MIN_BUDGET_WAIT_S, piece.retryAfterSeconds ?? MIN_BUDGET_WAIT_S));
@@ -358,6 +382,32 @@ export class Playback extends EventTarget implements EnginePlayback {
 				await sleep(500 * 2 ** failures, signal);
 			}
 		}
+	}
+
+	/** A jump into the piece already on its way joins that request, because the server charges for every piece it sends. */
+	private request(n: number, signal: AbortSignal): ReturnType<PieceFetch> {
+		if (this.flight?.n !== n) {
+			const abort = new AbortController();
+			const reply = this.fetchPiece(n, abort.signal)
+				.then((piece) => {
+					if (piece.kind === 'piece') this.cache.put(n, piece.bytes);
+					return piece;
+				})
+				.finally(() => {
+					if (this.flight?.abort === abort) this.flight = null;
+				});
+			this.flight = { n, reply, abort };
+		}
+		const { reply } = this.flight;
+		return new Promise((resolve, reject) => {
+			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+			reply.then(resolve, reject);
+		});
+	}
+
+	private dropFlight(): void {
+		this.flight?.abort.abort();
+		this.flight = null;
 	}
 
 	private setBudgetWait(on: boolean): void {
@@ -384,7 +434,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private async step(): Promise<void> {
 		const s = this.status;
-		if (!s || this.closed || this.failure) return;
+		if (!s || this.unreported || this.closed || this.failure) return;
+		if (s.starved && s.queued === 0 && this.pushed >= 0 && (!this.seekJob || s.seekReady)) this.map.learn(this.pushed + 1, s.decodedUntilMs);
 		const job = this.seekJob;
 		if (job) return this.stepSeek(job, s);
 		if (this.inputFinished) return;
@@ -400,7 +451,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private async stepSeek(job: SeekJob, s: WorkletStatus): Promise<void> {
 		if (s.seekSeq !== job.seq) return;
 		if (s.lateMs >= 0 && job.piece > 0) {
-			job.piece -= 1;
+			this.map.learn(job.piece, s.lateMs);
+			job.piece = Math.min(job.piece - 1, this.map.pieceAt(job.ms));
+			job.dragged = false;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
 			job.done();
