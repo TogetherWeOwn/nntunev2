@@ -24655,11 +24655,14 @@ pub(crate) mod tests {
         );
         let second = mint_secret(&serde_json::from_str(&minted.body).unwrap());
         let call = |key: &str, n: u64, now: u64, play: &serde_json::Value| {
-            let id = &play["play_id"];
+            // Calls 4 to 7 of every 8 repeat the four live calls for an unknown track or play.
+            let unknown = serde_json::json!("noPlay");
+            let id = if n % 8 < 4 { &play["play_id"] } else { &unknown };
+            let track = if n % 8 == 4 { "nope" } else { "track-9" };
             let (path, body) = match n % 4 {
                 0 => (
                     "/v1/plays".into(),
-                    serde_json::json!({"track_id": "track-9", "session_id": "p"}),
+                    serde_json::json!({"track_id": track, "session_id": "p"}),
                 ),
                 1 => (
                     "/v1/plays".into(),
@@ -24693,21 +24696,29 @@ pub(crate) mod tests {
         let mut play = serde_json::Value::Null;
         for n in 0..300 {
             let resp = call(&secret, n, NOW, &play);
-            assert_eq!(resp.status, 200, "call {n}: {}", resp.body);
-            if n % 4 == 0 {
-                play = serde_json::from_str(&resp.body).unwrap();
+            let status = match n % 8 {
+                4 => 404,
+                5 => 409,
+                _ => 200,
+            };
+            assert_eq!(resp.status, status, "call {n}: {}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            match n % 8 {
+                0 => play = body,
+                6 | 7 => assert_eq!(body["lease"], "expired", "call {n}"),
+                _ => {}
             }
         }
         let resp = call(&second, 0, NOW + 59, &play);
         assert_eq!(resp.status, 200, "{}", resp.body);
         let play = serde_json::from_str(&resp.body).unwrap();
         let held = h.store.playback_leases.borrow().clone();
-        for n in 0..4 {
+        for n in 0..8 {
             let refused = call(&secret, n, NOW + 59, &play);
             assert_eq!(
                 refused.status,
                 crate::rate_limit::RATE_LIMIT_STATUS,
-                "route {n}"
+                "call {n}"
             );
             assert_eq!(refused.retry_after, Some(60));
         }
