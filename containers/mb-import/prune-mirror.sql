@@ -460,6 +460,7 @@ CROSS JOIN LATERAL unnest(p.mbids, p.release_ids, p.missing_release_mbids, p.tit
 JOIN mb_pruned.mb_recording_title_pages name ON name.page = rec.title_id / 256
 LEFT JOIN mb_pruned.mb_release_pages rel ON rel.bucket = rec.release_id >> 15;
 
+-- OFFSET 0 stops the planner from searching the page again for every column.
 CREATE FUNCTION mb_pruned.mb_recording_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, release_mbid uuid, title text, track_no smallint, duration_ms integer)
 LANGUAGE sql STABLE PARALLEL SAFE
@@ -468,7 +469,7 @@ AS $$
            name.titles[p.title_ids[s.slot] % 256 + 1], p.track_nos[s.slot], p.durations[s.slot]
     FROM (SELECT DISTINCT unnest(wanted) AS mbid) ids
     JOIN mb_pruned.mb_recording_pages p ON p.bucket = mb_pruned.mb_bucket(ids.mbid)
-    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot) s
+    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot OFFSET 0) s
     JOIN mb_pruned.mb_recording_title_pages name ON name.page = p.title_ids[s.slot] / 256
     LEFT JOIN mb_pruned.mb_release_pages rel ON rel.bucket = p.release_ids[s.slot] >> 15
 $$;

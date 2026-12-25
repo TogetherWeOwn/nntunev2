@@ -174,6 +174,8 @@ pub(super) const GROUP_BARCODE: &str = "
            AND NOT EXISTS (SELECT FROM mb_pruned.mb_release_barcode
              WHERE release_mbid = $1::text::uuid AND barcode = $2) AS known";
 
+/// The files' own ISRCs name their recordings once. Asking each track of each edition for its
+/// ISRCs would open a whole page every time.
 pub(super) const ALBUM_FILES: &str = concat!(
     "
     WITH expected AS MATERIALIZED (
@@ -183,12 +185,14 @@ pub(super) const ALBUM_FILES: &str = concat!(
     ") g
         CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(g.mbid) t
         WHERE t.medium_no > 0 AND t.track_no > 0
+    ), files AS MATERIALIZED (
+        SELECT * FROM jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text)
     ), hits AS (
         SELECT DISTINCT e.release_mbid, e.medium_no::int8 AS disc, e.track_no::int8 AS track
         FROM expected e
-        JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text)
-          ON (e.medium_no, e.track_no) = (f.disc, f.track)
-        WHERE f.isrc IN (SELECT mb_pruned.mb_recording_isrcs(e.recording_mbid))
+        JOIN files f ON (e.medium_no, e.track_no) = (f.disc, f.track)
+        JOIN mb_pruned.mb_isrc_recordings(ARRAY(SELECT isrc FROM files)) i
+          ON (i.recording_mbid, i.isrc) = (e.recording_mbid, f.isrc)
     )
     SELECT h.release_mbid::text AS release, array_agg(h.disc ORDER BY h.disc, h.track) AS discs,
            array_agg(h.track ORDER BY h.disc, h.track) AS tracks,
