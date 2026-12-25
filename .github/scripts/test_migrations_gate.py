@@ -1027,6 +1027,144 @@ class TestConstraintEffects(MigrationsGateTestCase):
             self.assertIn("drops nothing", messages[0])
 
 
+# Statements that lock or rewrite a table in use, with the rule that refuses each.
+CHECK_KEY = "ALTER TABLE public.catalogue_s3_sources ADD CONSTRAINT keyed CHECK (track_id IS NOT NULL)"
+LOCKING_DDL = {
+    CHECK_KEY: "constraint-missing-not-valid",
+    "ALTER TABLE public.sessions ADD CONSTRAINT owned FOREIGN KEY (user_id) REFERENCES public.users (id)":
+        "adding-foreign-key-constraint",
+    "ALTER TABLE public.users ADD COLUMN key UUID DEFAULT gen_random_uuid()": "large-table-volatile-default",
+    "ALTER TABLE public.users ADD CONSTRAINT mailed CHECK (email <> 'it''s')": "constraint-missing-not-valid",
+    "CREATE INDEX by_email ON public.users (email)": "large-table-index-not-concurrent",
+    "DROP INDEX public.by_name": "drop-index-not-predropped",
+}
+HARMLESS_DDL = "ALTER TABLE public.small ADD COLUMN note TEXT;\nDROP INDEX IF EXISTS public.gone;\n"
+HARMLESS_ACKS = "-- concurrent-index-predropped: gone\n"
+IGNORE_DROP = "-- squawk-ignore require-concurrent-index-deletion\n"
+
+
+def quoted(sql):
+    return "'" + sql.replace("'", "''") + "'"
+
+
+# Ways to run a statement that PostgreSQL treats alike.
+WRAPPERS = {
+    "plain": lambda ddl: f"{ddl};\n",
+    "block": lambda ddl: do_block(f"{ddl};\n"),
+    "production-only block": lambda ddl: do_block(f"{PRODUCTION_ONLY}{ddl};\n"),
+    "condition": lambda ddl: do_block(f"IF NOT EXISTS (SELECT 1 FROM public.library) THEN\n{ddl};\nEND IF;\n"),
+    "EXECUTE of a string": lambda ddl: do_block(f"EXECUTE {quoted(ddl)};\n"),
+    "EXECUTE of a dollar-quoted string": lambda ddl: do_block(f"EXECUTE $ddl${ddl}$ddl$;\n"),
+    "quoted block": lambda ddl: f"DO {quoted(f'BEGIN {ddl}; END')};\n",
+    "after harmless statements": lambda ddl: HARMLESS_ACKS + do_block(
+        HARMLESS_DDL.replace("DROP", IGNORE_DROP + "DROP") + f"{ddl};\n"),
+}
+
+
+class TestLocksInsideDoBlocks(MigrationsGateTestCase):
+    """A DO block takes the same locks as the statements in it, so it gets the same verdict."""
+
+    def setUp(self):
+        super().setUp()
+        import sys
+        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
+        import migration_sql_lint
+        self.sql_lint = migration_sql_lint
+        self.write_migration("0001_base.sql", "".join(
+            f"CREATE TABLE public.{table} (id TEXT PRIMARY KEY);\n"
+            for table in ("catalogue_s3_sources", "library", "sessions", "users")))
+        self.init_git_base()
+
+    def findings(self, migrations):
+        """Lint every migration in one run and return the (rule, message) pairs of each."""
+        names = [f"{number:04}_change.sql" for number in range(2, 2 + len(migrations))]
+        for name, sql in zip(names, migrations):
+            self.write_migration(name, sql)
+        self.git("add", "-A")
+        ci = self.sql_lint.check_working_tree(self.root, "HEAD")
+        self.assertEqual(ci, self.sql_lint.check_staged(self.root))
+        return [
+            [(code, message) for code, path, message in ci if path == f"migrations/{name}"] for name in names
+        ]
+
+    def test_locking_statement_is_refused_however_it_is_run(self):
+        cases = [(ddl, how) for ddl in LOCKING_DDL for how in WRAPPERS]
+        found = self.findings([WRAPPERS[how](ddl) for ddl, how in cases])
+        for (ddl, how), problems in zip(cases, found):
+            with self.subTest(ddl=ddl, how=how):
+                self.assertIn(LOCKING_DDL[ddl], {code for code, _ in problems})
+
+    def test_statement_without_a_lock_passes_however_it_is_run(self):
+        cases = [(ddl, how) for how in WRAPPERS for ddl in (
+            f"{CHECK_KEY} NOT VALID",
+            "ALTER TABLE public.users ADD COLUMN seen TIMESTAMPTZ DEFAULT now()",
+            "CREATE TABLE public.fresh (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), CHECK (id IS NOT NULL))",
+        )]
+        found = self.findings([WRAPPERS[how](ddl) for ddl, how in cases])
+        for (ddl, how), problems in zip(cases, found):
+            with self.subTest(ddl=ddl, how=how):
+                self.assertEqual(problems, [])
+
+    def test_rules_follow_the_block_and_its_comments(self):
+        cases = {
+            "table made in the block": PRODUCTION_ONLY + CHECK_KEY.replace("ALTER", "CREATE TABLE public.fresh (id TEXT);\nALTER")
+            .replace("catalogue_s3_sources", "fresh") + ";\n",
+            "skipped in production": PRODUCTION_ONLY.replace("<>", "=") + CHECK_KEY + ";\n",
+            "ignored by name": f"-- squawk-ignore constraint-missing-not-valid\n{CHECK_KEY};\n",
+            "in a string and a comment": f"RAISE NOTICE '%', $q${CHECK_KEY}$q$;\n-- {CHECK_KEY};\n",
+        }
+        for case, problems in zip(cases, self.findings([do_block(body) for body in cases.values()])):
+            with self.subTest(case=case):
+                self.assertEqual(problems, [])
+
+    def test_refusal_gives_the_line_in_the_file(self):
+        before = "SET search_path = public, pg_catalog;\n/* two\nlines */\n"
+        after = f"DO $$ BEGIN\nPERFORM 1; END -- done$$; {CHECK_KEY};\n"
+        [problems] = self.findings([before + do_block(f"{PRODUCTION_ONLY}-- note\n{CHECK_KEY};\n") + after])
+        self.assertEqual([message.split(":")[0] for _, message in problems], ["line 8", "line 12"])
+
+
+class TestRuntimeQueryEdits(MigrationsGateTestCase):
+    """A deploy ships query files inside the Worker, so only files that define schema need a migration."""
+
+    def test_only_schema_files_need_a_migration(self):
+        import sys
+        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
+        import migration_sql_lint as sql_lint
+        self.write_migration("0001_base.sql")
+        watched = {}
+        for path in sorted(REPO_ROOT.glob("workers/*/src/**/*.sql")):
+            name = path.relative_to(REPO_ROOT).as_posix()
+            if sql_lint.is_watched_non_migration_sql(name):
+                watched[name] = path.read_text(encoding="utf-8")
+        self.assertIn("workers/api/src/library_page.sql", watched)
+        for name, text in watched.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text, encoding="utf-8")
+        self.init_git_base()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "SQL files")
+        for name, text in watched.items():
+            (self.root / name).write_text(f"{text}\n;UPDATE public.users SET email = email;\n", encoding="utf-8")
+        self.git("add", "-A")
+        for problems in (sql_lint.check_working_tree(self.root, "HEAD"), sql_lint.check_staged(self.root)):
+            self.assertEqual({path for _, path, _ in problems}, sql_lint.WATCHED_SCHEMA_SQL)
+
+    def test_changed_limit_in_a_query_passes_the_gate(self):
+        name = "workers/api/src/library_page.sql"
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        self.assertIn("LIMIT $2", text)
+        (self.root / name).parent.mkdir(parents=True)
+        (self.root / name).write_text(text, encoding="utf-8")
+        self.write_migration("0001_base.sql")
+        self.write_manifest([self.manifest_entry("0001_base.sql")])
+        self.init_git_base()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "query file")
+        (self.root / name).write_text(text.replace("LIMIT $2", "LIMIT 7"), encoding="utf-8")
+        result = self.run_gate("--base-ref", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class TestGitFailureIsNotApproval(MigrationsGateTestCase):
     """The lint refuses each change below, and must still refuse it when one of its Git calls fails."""
