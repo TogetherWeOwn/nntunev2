@@ -9,13 +9,14 @@ import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import type { AppPlayer } from './appPlayerContext.js';
 import { handleAppShortcut } from './appShortcuts.js';
 import { createPlayerController } from './controller.svelte.js';
+import { captureSystemActions } from './fixtures/browserPlayback.js';
 import type { PlaybackElement } from './playbackElement.js';
 import { createQueue, currentTrack, selectTrack } from './queue.js';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 type State = { queue: string[]; current: string | null; playback: string; position: number | 'end' };
-type Expected = State & { upcomingInAnyOrder?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
+type Expected = State & { upcomingReordered?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
 type Step = { do: string; expect: Expected; release?: string; from?: string; song?: string; songs?: string[]; to?: number; seconds?: number };
 type Song = { id: string; recording: string; title: string; artist: string; seconds: number; available: boolean };
 type Fixture = {
@@ -90,6 +91,7 @@ function openClient() {
 	let opens: string[] = [], refused: string[] = [];
 	let player: ReturnType<typeof createPlayerController>;
 	let mounted: { revision: number; deck: Deck; detach: () => void } | undefined;
+	const systemActions = captureSystemActions();
 
 	const fetchFn: typeof fetch = async (_path, init) => {
 		const { session_id, track_id, play_id } = JSON.parse(String(init?.body));
@@ -139,6 +141,13 @@ function openClient() {
 		handleAppShortcut(event, player as AppPlayer, { isOpen: () => false, open() {} }, scope);
 	}
 
+	/** A shuffle can bring back the same order by chance, so this presses again until the order is another one. */
+	function shuffleUpcoming() {
+		const order = () => player.queue.snapshot.tracks.map(({ id }) => id).join();
+		const before = order();
+		for (let presses = 0; presses < 10 && order() === before; presses++) press('s');
+	}
+
 	const deck = () => {
 		if (!mounted) throw new Error('No song is open');
 		return mounted.deck;
@@ -149,11 +158,16 @@ function openClient() {
 		'play': () => player.media.playCurrent(),
 		'pause': () => player.media.pauseCurrent(),
 		'next': () => press('n'),
+		'system-next': () => {
+			const next = systemActions.get('nexttrack');
+			if (!next) throw new Error('The lock screen has no Next');
+			next();
+		},
 		'previous': () => press('p'),
 		'restart': () => press('0'),
 		'jump-back': () => press('j'),
 		'jump-forward': () => press('l'),
-		'shuffle-upcoming': () => press('s'),
+		'shuffle-upcoming': shuffleUpcoming,
 		'press-repeat': () => press('r'),
 		'seek': ({ to }) => player.media.seek(player.media.attachmentVersion, to!),
 		'press-mute': () => press('m'),
@@ -224,9 +238,12 @@ const upcomingSorted = ({ queue, current }: State) => {
 	return [...queue.slice(0, next), ...queue.slice(next).sort()];
 };
 
-function check(actual: ReturnType<ReturnType<typeof openClient>['observe']>, { upcomingInAnyOrder, ...want }: Expected, step: string) {
+function check(actual: ReturnType<ReturnType<typeof openClient>['observe']>, { upcomingReordered, ...want }: Expected, step: string) {
 	const sounding = want.playback === 'playing' ? [want.current] : [];
-	if (upcomingInAnyOrder) [actual.queue, want.queue] = [upcomingSorted(actual), upcomingSorted(want)];
+	if (upcomingReordered) {
+		expect(actual.queue, `${step} changes the order`).not.toEqual(want.queue);
+		[actual.queue, want.queue] = [upcomingSorted(actual), upcomingSorted(want)];
+	}
 	expect(actual, step).toMatchObject({ ...want, sounding });
 }
 

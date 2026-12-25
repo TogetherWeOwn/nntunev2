@@ -34,7 +34,8 @@ is about to play, so selecting a song while paused opens nothing and counts no p
 | Speed | | 0.5 to 2 times. Applies at once and stays for the next songs | The same |
 | Sleep at end of track | | Stops at the end of this song, then turns itself off | The same |
 
-Restart, jump and the seek bar do nothing until the current song has been opened. Next on the last song
+Restart, jump and the seek bar do nothing until the current song has been opened, for example after a
+reload. On the web the same goes for mute, volume, speed and sleep at end of track. Next on the last song
 and Previous on the first do nothing, also with repeat on. Lock screen and headset controls follow Play,
 Pause, Next, Previous and seek above.
 
@@ -66,6 +67,9 @@ The first line that applies decides:
 4. Repeat queue: play the first song that is not hidden.
 5. Otherwise: stop at the end of this song. It stays selected.
 
+On the web, moving the seek bar to the very end while playing does not count as an end for sleep at end of
+track. Lines 2 to 5 decide what follows, usually the next song, and the timer waits for the next end.
+
 With autoplay on, similar songs join the queue while the last one plays, so line 3 applies. The web
 player may open the next song a few seconds early to avoid a gap.
 
@@ -83,13 +87,16 @@ was playing. The listener can pick the song again.
 `position` is in seconds, and `"end"` is the length of the song. Compare it exactly where the test controls
 the clock. On a real device allow 2 seconds, and for `previous` check the 3 second limit from both sides.
 `opens` lists the songs the client asked the server to open during the step, refused ones included. Where
-the client can't show that, skip it and say so. With `upcomingInAnyOrder`, the songs after the current one
-may be in any order. Only what `expect` names is checked, so `repeat`, `volume`, `muted`, `speed` and `opens` can be missing.
+the client can't show that, skip it and say so. With `upcomingReordered`, the same songs follow the current
+one, in any order except the one in `queue`. Only what `expect` names is checked, so `repeat`, `volume`,
+`muted`, `speed` and `opens` can be missing.
 
 | Step | Meaning |
 | --- | --- |
-| `play`, `pause`, `next`, `previous`, `restart`, `jump-back`, `jump-forward`, `shuffle-upcoming`, `clear`, `sleep-at-end-of-song` | Use that control once |
+| `play`, `pause`, `next`, `previous`, `restart`, `jump-back`, `jump-forward`, `clear`, `sleep-at-end-of-song` | Use that control once |
 | `press-repeat` | Press Repeat once |
+| `system-next` | Press Next on the lock screen or a headset once |
+| `shuffle-upcoming` | Press Shuffle. If the order is still the same, which can happen by chance, press it again, up to 10 times |
 | `seek` | Drag the seek bar to `to` seconds |
 | `set-volume`, `press-mute`, `set-speed` | Set the volume (0 to 1) or speed to `to`, or press Mute once |
 | `pick`, `remove` | Pick or remove `song` in the queue |
