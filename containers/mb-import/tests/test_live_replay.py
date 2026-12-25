@@ -241,14 +241,13 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
             self.backfill()
 
-    def postgres_mirror(self, legacy=False, titles="named"):
+    def postgres_mirror(self, legacy=False, titles="named", dbname=f"mb_live_fixture_{os.getpid()}"):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": os.environ.get("PGPORT", "5432"), "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
         self.enterContext(patch.dict(os.environ, admin, clear=True))
         self.assertEqual(sql("SELECT current_database(), current_user, pg_is_in_recovery()"),
                          "nntune_mb_import_ci|postgres|f")
-        dbname = f"mb_live_fixture_{os.getpid()}"
         sql(f"CREATE DATABASE {dbname}")
         self.addCleanup(sql, f"DROP DATABASE {dbname}", env=admin)
         os.environ["PGDATABASE"] = dbname
@@ -269,6 +268,39 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
         elif titles == "absent":
             sql("UPDATE mb_track SET title=NULL")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_replay_shows_what_changed(self):
+        self.postgres_mirror(titles="absent", dbname="nntune_mb_prune_rehearsal")
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+        sql("CREATE EXTENSION roaringbitmap")
+        for script in ("prune-mirror.sql", "compact-delta.sql"):
+            sql((TESTS.parent / script).read_text())
+        renamed, video = "https://renamed.example/", {"link": "204", "attribute_type": "600"}
+        steps = (
+            (change("l_recording_url", "d", {"id": "310"}, {}), ""),  # Leaves the URL one audio-only link.
+            (change("url", "u", {"id": "92"}, {"url": renamed}), ""),
+            (change("link_attribute", "i", {}, video), renamed),
+            (change("track", "u", {"id": "71"}, {"recording": "51"}), renamed),
+            (change("link_attribute", "d", video, {}), ""),
+        )
+        packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n}" * 64, (edit,))
+                   for n, (edit, _) in enumerate(steps, 1)]
+        for step, (_, shown) in zip(packets, steps):
+            self.assertTrue(replay.stage_packet(self.db, step, self.work, True))
+            self.assertEqual(replay.publish(self.db, self.work, True)[0], step.sequence)
+            self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), shown)
+        self.assertEqual(sql("SELECT medium_no, track_no FROM mb_pruned.mb_tracks_for_release("
+                             "'55555555-5555-4555-8555-555555555555') "
+                             "WHERE recording_mbid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'"), "1|2")
+
+        with self.db:
+            self.db.execute("UPDATE track_title SET state='published'")
+        before = replay.local_state(self.db)
+        titled = packet(before[0][0] + 1, before[1] + timedelta(hours=1), "9" * 64, ())
+        with self.assertRaisesRegex(RefreshError, "compact_track_titles_unsupported"):
+            replay.stage_packet(self.db, titled, self.work, True)
+        self.assertEqual(replay.local_state(self.db), before)
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_link_backfill_lets_replay_remove_backfilled_links(self):
