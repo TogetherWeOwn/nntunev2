@@ -4,7 +4,7 @@ import { installSearchMocks } from './fixtures/search-mocks.js';
 
 const reference = '0123456789abcdef';
 const [artist] = artists;
-const request = 'Request Static Bloom';
+const request = 'Request Glass Harbor';
 
 type Case = { place: string; path: string; api: RegExp; message: string; before?: (page: Page) => Promise<unknown> };
 const cases: Case[] = [
@@ -19,8 +19,8 @@ const cases: Case[] = [
 		before: (page) => page.getByRole('button', { name: 'Show more' }).click()
 	},
 	{
-		place: 'a song request', path: '/search?q=Static&type=songs', api: /^\/v1\/track-requests$/, message: 'The request wasn’t sent. Try again.',
-		before: (page) => page.getByRole('main').getByRole('button', { name: request }).click()
+		place: 'a song request', path: `/artist/${artist.mbid}`, api: /^\/v1\/track-requests$/, message: 'The request wasn’t sent. Try again.',
+		before: (page) => page.getByRole('main').getByRole('button', { name: request, exact: true }).click()
 	}
 ];
 
