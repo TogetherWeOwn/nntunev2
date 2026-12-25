@@ -22,7 +22,7 @@ sys.path.append(str(ROOT / "containers/mb-import"))
 from staging_replay_deploy import READERS  # noqa: E402
 
 SRC = ROOT / "workers/api/src"
-PRUNE = ROOT / "containers/mb-import/prune-mirror.sql"
+PACK = [ROOT / "containers/mb-import" / name for name in ("prune-mirror.sql", "compact-delta.sql")]
 CATALOGUE = ROOT / "workers/api/tests/fixtures/packed_mirror_catalogue.sql"
 ADMIN = os.environ["DATABASE_URL"]
 # The migrations grant to the role only in a database with this name.
@@ -54,7 +54,7 @@ MIRROR_INFERRED = (
     "mb_artist", "mb_artist_url", "mb_recording", "mb_recording_isrc", "mb_release", "mb_release_group", "mb_track",
     "mb_search_album", "mb_search_artist", "mb_search_track", "mb_url",
 )
-# prune-mirror.sql makes this schema on the mirror, not a migration, and grants nobody anything in it. So the grants
+# PACK makes this schema on the mirror, not a migration, and grants nobody anything in it. So the grants
 # below are synthetic: no file here makes them for the live login, and nobody has read which ones it has.
 PACKED = "mb_pruned"
 PACKED_GRANTS = (f"GRANT USAGE ON SCHEMA {PACKED} TO {MIRROR_ROLE}",
@@ -359,7 +359,7 @@ def databases():
         migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_INFERRED)} TO {MIRROR_ROLE}")
         # Every release of the mirror runs this, which lets its readers see the checkpoint row.
         psql(mirror, "-v", f"replay_role={ROLE}", script=READERS)
-        psql(mirror, "-f", str(CATALOGUE), "-f", str(PRUNE), "-c", ";".join(PACKED_GRANTS))
+        psql(mirror, *(f"--file={path}" for path in (CATALOGUE, *PACK)), "-c", ";".join(PACKED_GRANTS))
         yield app, mirror
     finally:
         psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",
@@ -420,7 +420,7 @@ def check(app, mirror):
     for call, (code, message) in lookups(mirror):
         if code != "00000":
             failures.append(
-                f"containers/mb-import/prune-mirror.sql: the API's mirror login cannot run {PACKED}.{call}: {message}. "
+                f"containers/mb-import: the API's mirror login cannot run {PACKED}.{call}: {message}. "
                 "Grant it what the lookup reads, or fix the lookup."
             )
     for target in sorted(WRITER_ONLY - refused):

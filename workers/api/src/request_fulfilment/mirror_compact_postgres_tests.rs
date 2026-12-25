@@ -547,8 +547,8 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     // A reader still on the row layout now fails instead of agreeing by accident.
     run(
         "CREATE TABLE mb_pruned.mb_cutover_active (singleton boolean PRIMARY KEY);
-         REVOKE SELECT ON mb_artist, mb_release, mb_recording, mb_track, mb_recording_isrc
-             FROM fulfilment_reader",
+         REVOKE SELECT ON mb_artist, mb_release, mb_recording, mb_track, mb_recording_isrc,
+             mb_release_barcode FROM fulfilment_reader",
     )
     .await;
     fails(rows).await;
@@ -561,7 +561,7 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     a_song_is_found_under_a_barcode_of_another_release().await;
     evidence(&packed).await;
     editions(&packed).await;
-    run("REVOKE SELECT ON mb_release_barcode FROM fulfilment_reader").await;
+    run("REVOKE SELECT ON mb_pruned.mb_release_barcode FROM fulfilment_reader").await;
     assert_eq!(packed.target_hints(&release(1)).await, Err(StoreError));
 
     run(
