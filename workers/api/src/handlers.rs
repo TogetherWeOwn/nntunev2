@@ -11179,6 +11179,68 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn fake_request_store(
+        seed: &crate::track_requests::store_contract::RequestStoreSeed,
+    ) -> impl Store {
+        let store = FakeStore::default();
+        *store.plans.borrow_mut() = seed.plans.clone();
+        *store.track_plan_features.borrow_mut() = seed.plan_features.clone();
+        for u in &seed.users {
+            store.users.borrow_mut().insert(
+                u.id.clone(),
+                UserRecord {
+                    id: u.id.clone(),
+                    email: format!("{}@example.test", u.id),
+                    created_at: 1,
+                },
+            );
+            store
+                .user_roles
+                .borrow_mut()
+                .insert(u.id.clone(), u.role.clone());
+            if u.deleting {
+                store.deleting_users.borrow_mut().insert(u.id.clone());
+            }
+        }
+        *store.track_requests.borrow_mut() = seed
+            .requests
+            .iter()
+            .map(|r| crate::track_requests::TrackRequestRow {
+                id: r.id.clone(),
+                kind: r.kind.as_str().to_string(),
+                mbid: r.mbid.clone(),
+                title: r.title.clone(),
+                artist_name: r.artist_name.clone(),
+                status: r.status.clone(),
+                created_at: r.created_at,
+                resolved_at: r.resolved_at,
+                supporters: 0,
+                revision: r.revision,
+            })
+            .collect();
+        *store.track_supporters.borrow_mut() = seed
+            .supporters
+            .iter()
+            .map(|s| (s.request_id.clone(), s.user_id.clone(), s.requested_at))
+            .collect();
+        *store.track_job_states.borrow_mut() = seed
+            .job_states
+            .iter()
+            .map(|j| (j.request_id.clone(), j.state.clone()))
+            .collect();
+        *store.track_shared_audio.borrow_mut() = seed
+            .shared_audio
+            .iter()
+            .map(|(_, mbid)| mbid.clone())
+            .collect();
+        *store.track_own_audio.borrow_mut() = seed
+            .own_audio
+            .iter()
+            .map(|(user, _, mbid)| (user.clone(), mbid.clone()))
+            .collect();
+        store
+    }
+
     impl FakeStore {
         async fn pause(&self, read: &'static str) {
             let ms = self.delays.borrow().get(read).copied().unwrap_or(0);
@@ -14070,32 +14132,32 @@ pub(crate) mod tests {
             user_id: &str,
         ) -> Result<Vec<crate::track_requests::TrackRequestRow>, StoreError> {
             let supporters = self.track_supporters.borrow();
-            let mut mine: Vec<_> = supporters
-                .iter()
-                .filter(|(_, user, _)| user == user_id)
-                .collect();
-            mine.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
             let requests = self.track_requests.borrow();
-            Ok(mine
-                .iter()
-                .filter_map(|(id, _, _)| requests.iter().find(|row| &row.id == id))
-                .map(|row| crate::track_requests::TrackRequestRow {
-                    supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
-                    ..row.clone()
-                })
-                .take(crate::track_requests::MEMBER_LIST_MAX as usize)
-                .collect())
+            Ok(
+                crate::track_requests::top_member_request_ids(&supporters, user_id)
+                    .into_iter()
+                    .filter_map(|id| requests.iter().find(|row| row.id == id))
+                    .map(|row| crate::track_requests::TrackRequestRow {
+                        supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
+                        ..row.clone()
+                    })
+                    .collect(),
+            )
         }
         async fn member_request_job_states(
             &self,
             user_id: &str,
         ) -> Result<HashMap<String, String>, StoreError> {
             let supporters = self.track_supporters.borrow();
+            let top: HashSet<&str> =
+                crate::track_requests::top_member_request_ids(&supporters, user_id)
+                    .into_iter()
+                    .collect();
             Ok(self
                 .track_job_states
                 .borrow()
                 .iter()
-                .filter(|(id, _)| supporters.iter().any(|s| &s.0 == *id && s.1 == user_id))
+                .filter(|(id, _)| top.contains(id.as_str()))
                 .map(|(id, state)| (id.clone(), state.clone()))
                 .collect())
         }

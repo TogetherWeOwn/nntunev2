@@ -1263,3 +1263,223 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         CreateOutcome::Created("rq-b4".into())
     );
 }
+
+const CONTRACT_DB: &str = "nntune_track_requests_contract_ci";
+
+async fn seed_contract_db(
+    client: &Client,
+    seed: &crate::track_requests::store_contract::RequestStoreSeed,
+) {
+    client
+        .batch_execute(
+            "DELETE FROM fulfilment_job_requests; \
+             DELETE FROM fulfilment_jobs; \
+             DELETE FROM track_request_supporters; \
+             DELETE FROM track_requests; \
+             DELETE FROM library; \
+             DELETE FROM plan_features; \
+             DELETE FROM plan_prices; \
+             DELETE FROM subscriptions; \
+             DELETE FROM users; \
+             DELETE FROM plans;",
+        )
+        .await
+        .unwrap();
+    let mut sql = String::new();
+    for plan in &seed.plans {
+        sql.push_str(&format!(
+            "INSERT INTO plans (id, price_cents, stream_hours_month, max_concurrent_streams) \
+             VALUES ('{}', {}, {}, {});\n",
+            plan.id, plan.price_cents, plan.stream_hours_month, plan.max_concurrent_streams
+        ));
+    }
+    for row in &seed.plan_features {
+        let quota = row
+            .monthly_quota
+            .map_or_else(|| "NULL".to_string(), |q| q.to_string());
+        sql.push_str(&format!(
+            "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, \
+             updated_by, revision) VALUES ('{}', 'track_requests', {}, {}, {}, NULL, {});\n",
+            row.plan_id, row.enabled, quota, row.updated_at, row.revision
+        ));
+    }
+    for user in &seed.users {
+        let deleting = if user.deleting { "now()" } else { "NULL" };
+        sql.push_str(&format!(
+            "INSERT INTO users (id, email, created_at, role, deleting_at) \
+             VALUES ('{}', '{}@example.test', 1, '{}', {deleting});\n",
+            user.id, user.id, user.role
+        ));
+    }
+    for req in &seed.requests {
+        let artist = req
+            .artist_name
+            .as_deref()
+            .map_or_else(|| "NULL".to_string(), |a| format!("'{a}'"));
+        let resolved = req
+            .resolved_at
+            .map_or_else(|| "NULL".to_string(), |t| t.to_string());
+        sql.push_str(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, artist_name, \
+             status, created_at, resolved_at, revision) VALUES \
+             ('{}', '{}', '{}', '{}', {artist}, '{}', {}, {resolved}, {});\n",
+            req.id,
+            req.kind.as_str(),
+            req.mbid,
+            req.title,
+            req.status,
+            req.created_at,
+            req.revision
+        ));
+    }
+    for sup in &seed.supporters {
+        sql.push_str(&format!(
+            "INSERT INTO track_request_supporters (request_id, user_id, requested_at) \
+             VALUES ('{}', '{}', {});\n",
+            sup.request_id, sup.user_id, sup.requested_at
+        ));
+    }
+    for job in &seed.job_states {
+        let req = seed
+            .requests
+            .iter()
+            .find(|r| r.id == job.request_id)
+            .expect("job_state must reference a seeded request");
+        let payload = serde_json::json!({
+            "request_id": job.request_id,
+            "target": {"kind": req.kind.as_str(), "mbid": req.mbid},
+            "origin": "human",
+            "priority": 100,
+            "state": {"state": job.state},
+            "attempts": 0,
+            "due_at": req.created_at,
+            "created_at": req.created_at,
+            "updated_at": req.created_at,
+            "version": 0,
+            "last_error": null,
+        });
+        sql.push_str(&format!(
+            "INSERT INTO fulfilment_jobs (request_id, job, holds_slot) \
+             VALUES ('{}', '{}', FALSE);\n\
+             INSERT INTO fulfilment_job_requests (request_id, job_id) \
+             VALUES ('{}', '{}');\n",
+            job.request_id, payload, job.request_id, job.request_id
+        ));
+    }
+    for (idx, (kind, mbid)) in seed.shared_audio.iter().enumerate() {
+        let (rel, recs) = match kind {
+            TargetKind::Release => (format!("'{mbid}'"), "'{}'::text[]".to_string()),
+            TargetKind::Recording => ("NULL".to_string(), format!("ARRAY['{mbid}']")),
+        };
+        sql.push_str(&format!(
+            "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+             VALUES ('contract-shared-{idx}', 'contract-shared-{idx}', NULL, {rel}, {recs});\n"
+        ));
+    }
+    for (idx, (user, kind, mbid)) in seed.own_audio.iter().enumerate() {
+        let (rel, recs) = match kind {
+            TargetKind::Release => (format!("'{mbid}'"), "'{}'::text[]".to_string()),
+            TargetKind::Recording => ("NULL".to_string(), format!("ARRAY['{mbid}']")),
+        };
+        sql.push_str(&format!(
+            "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+             VALUES ('contract-own-{idx}', 'contract-own-{idx}', '{user}', {rel}, {recs});\n"
+        ));
+    }
+    if !sql.is_empty() {
+        client.batch_execute(&sql).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn fake_and_postgres_request_stores_obey_the_shared_contract() {
+    use crate::track_requests::store_contract::{diff_observations, observe, scenarios};
+
+    let admin = connect_to("postgres").await;
+    admin
+        .batch_execute(&format!(
+            "DROP DATABASE IF EXISTS {CONTRACT_DB} WITH (FORCE)"
+        ))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!(
+            "CREATE DATABASE {CONTRACT_DB} TEMPLATE nntune_track_requests_ci"
+        ))
+        .await
+        .unwrap();
+
+    let mut all_diffs = Vec::new();
+    let result = async {
+        let client = connect_to(CONTRACT_DB).await;
+        let pg_store = crate::worker_entry::unpooled_playback_store_for_postgres_test(|| async {
+            Ok(connect_to(CONTRACT_DB).await)
+        });
+        let mut verify_queue = Vec::new();
+        for scenario in scenarios() {
+            seed_contract_db(&client, &scenario.seed).await;
+            let fake_store = crate::handlers::tests::fake_request_store(&scenario.seed);
+            let pg_obs = observe(&pg_store, &scenario.query).await;
+            let fake_obs = observe(&fake_store, &scenario.query).await;
+            all_diffs.extend(diff_observations(
+                scenario.name,
+                "fake",
+                &fake_obs,
+                "postgres",
+                &pg_obs,
+            ));
+            verify_queue.push((scenario.verify, pg_obs, fake_obs));
+        }
+        assert!(
+            all_diffs.is_empty(),
+            "FakeStore and Postgres diverged:\n{}",
+            all_diffs.join("\n")
+        );
+        for (verify, pg_obs, fake_obs) in verify_queue {
+            verify(&pg_obs);
+            verify(&fake_obs);
+        }
+        let member_scenario = scenarios()
+            .into_iter()
+            .find(|s| s.name == "member_bounds_ties_and_isolation")
+            .unwrap();
+        seed_contract_db(&client, &member_scenario.seed).await;
+        client
+            .batch_execute("UPDATE users SET role = 'admin' WHERE id = 'member-a'")
+            .await
+            .unwrap();
+        let owner_progress = crate::request_fulfilment::owner_progress(&client, "member-a")
+            .await
+            .unwrap();
+        let mut progress_keys: Vec<&str> = owner_progress.keys().map(String::as_str).collect();
+        progress_keys.sort();
+        assert_eq!(
+            progress_keys,
+            ["req--0", "req--1", "req-0a", "req-9z", "req-A1"]
+        );
+        drop(client);
+    };
+
+    let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(result)).await;
+    let _ = admin
+        .batch_execute(&format!(
+            "DROP DATABASE IF EXISTS {CONTRACT_DB} WITH (FORCE)"
+        ))
+        .await;
+    match outcome {
+        Ok(()) => assert!(
+            all_diffs.is_empty(),
+            "FakeStore and Postgres diverged:\n{}",
+            all_diffs.join("\n")
+        ),
+        Err(payload) => {
+            if !all_diffs.is_empty() {
+                eprintln!(
+                    "FakeStore vs Postgres divergences:\n{}",
+                    all_diffs.join("\n")
+                );
+            }
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
