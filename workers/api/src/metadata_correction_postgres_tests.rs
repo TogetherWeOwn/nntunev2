@@ -268,7 +268,8 @@ mod metadata_correction {
         };
 
         let history = get("/v1/me/history").await;
-        assert_eq!(history.1["items"].as_array().unwrap().len(), 3);
+        let named: Vec<_> = history.1["items"].as_array().unwrap().iter().map(|play| play["recording_mbid"].clone()).collect();
+        assert_eq!(named, [song(12), song(11), song(10)]);
         let mut heard = Vec::new();
         for n in 1..=6 {
             heard.push(plays(&mut db, n).await);
@@ -321,7 +322,12 @@ mod metadata_correction {
         assert_eq!(liked().await, [song(13), song(41), song(40)]);
         assert_eq!(opens(40).await, (200, Some(uid(TRACK, 1))));
         assert_eq!(opens(41).await, (200, Some(uid(TRACK, 2))));
-        assert_eq!(get("/v1/me/history").await, history);
+        // The same plays at the same times, and the two corrected songs name their new recording.
+        let mut renamed = history.clone();
+        for (play, n) in renamed.1["items"].as_array_mut().unwrap().iter_mut().zip([12, 41, 40]) {
+            play["recording_mbid"] = song(n).into();
+        }
+        assert_eq!(get("/v1/me/history").await, renamed);
         let kept = rows(&db, &STATE).await;
         assert_eq!((&kept[0], &kept[5], &kept[6]), (&saved[0], &saved[5], &saved[6]));
         assert_eq!(kept[3][0]["target_id"], song(40));
