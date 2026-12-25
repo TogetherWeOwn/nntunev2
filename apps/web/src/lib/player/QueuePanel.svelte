@@ -23,7 +23,9 @@
 
 	function close(): void {
 		shellQueue.open = false;
-		document.getElementById('nt-player-queue')?.focus();
+		const target = document.getElementById('nt-player-queue') ?? document.querySelector<HTMLElement>('main');
+		if (target?.localName === 'main' && !target.hasAttribute('tabindex')) target.tabIndex = -1;
+		target?.focus();
 	}
 </script>
 

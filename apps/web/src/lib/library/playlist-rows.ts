@@ -1,10 +1,11 @@
 import type { NewSong, Place } from '../api/playlist-client.js';
-import { isMbid, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
+import { isMbid, type CatalogueTrack, type ListedTrack, type SavedSong } from '../catalogue/client.js';
+import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { creditFields, playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
 
-export const unavailable = (mbid: string): CatalogueTrack => ({
-	mbid, title: 'Unavailable track', artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
+export const unavailable = (mbid: RecordingId, title = 'Unavailable track'): CatalogueTrack => ({
+	mbid, title, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
 	duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
 });
 
@@ -33,7 +34,7 @@ export function placeChoices({ tracks }: Edition, recording: string, place: Plac
 	const listed = tracks.filter((track) => track.mbid === recording && track.medium_no !== null && track.track_no !== null);
 	return !place && listed.length > 1 ? listed : [];
 }
-type AlbumRead = { album: { release_mbid?: string | null }; tracks: CatalogueTrack[]; versions: { release_mbid: string }[] };
+type AlbumRead = { album: { release_mbid?: string | null }; tracks: ListedTrack[]; versions: { release_mbid: string }[] };
 
 /** Reads each release once, four at a time. A release that cannot be read shows its songs as unavailable. */
 export async function readEditions(releases: readonly string[], cache: Map<string, Edition | null>, read: (release: string) => Promise<AlbumRead>) {
@@ -44,7 +45,8 @@ export async function readEditions(releases: readonly string[], cache: Map<strin
 			try {
 				const { album, tracks, versions } = await read(release);
 				const later = versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
-				cache.set(release, { tracks, later });
+				// The member saved these rows, so they stay whatever Allow explicit content says. Play and queue still filter.
+				cache.set(release, { tracks: tracks as CatalogueTrack[], later });
 			} catch (cause) {
 				if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
 				cache.set(release, null);
@@ -54,7 +56,7 @@ export async function readEditions(releases: readonly string[], cache: Map<strin
 	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
 }
 
-type Shown = { mbid?: string; recordingMbid?: string; id?: string; track_id?: string; releaseMbid?: string; release_mbid?: string | null; place?: Place; medium_no?: number | null; track_no?: number | null };
+type Shown = { mbid?: RecordingId; recordingMbid?: RecordingId; id?: PlayId; track_id?: PlayId; releaseMbid?: string; release_mbid?: string | null; place?: Place; medium_no?: number | null; track_no?: number | null };
 /** Each song once, as the page has it: the copy it plays and the edition it shows, so a save keeps that edition. */
 export function savedSongs(songs: readonly (Shown | undefined)[]): NewSong[] {
 	const saved = new Map<string, NewSong>();
@@ -71,7 +73,7 @@ export function savedSongs(songs: readonly (Shown | undefined)[]): NewSong[] {
 	return [...saved.values()];
 }
 
-export const recordingIds = (songs: readonly ({ mbid?: string; recordingMbid?: string } | undefined)[]): string[] => [
+export const recordingIds = (songs: readonly ({ mbid?: RecordingId; recordingMbid?: RecordingId } | undefined)[]): RecordingId[] => [
 	...new Set(songs.flatMap((song) => { const id = song?.mbid ?? song?.recordingMbid; return id && isMbid(id) ? [id] : []; }))
 ];
 
@@ -83,7 +85,7 @@ export function rowSelection(track: CatalogueTrack, saved?: SavedSong) {
 	const place = missing ? missing.place : track.medium_no != null && track.track_no != null
 		? { medium_no: track.medium_no, track_no: track.track_no } : undefined;
 	return {
-		mbid, id: missing ? mbid : playId(track),
+		mbid, id: missing ? (mbid as string) : playId(track),
 		...(release && { releaseMbid: release, ...(place && { place }) })
 	};
 }

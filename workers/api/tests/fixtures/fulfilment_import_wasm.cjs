@@ -1,6 +1,6 @@
 'use strict';
 
-// New FLAC imports through the real handoff, fulfilment upload and 0109
+// New FLAC imports through the real handoff, fulfilment upload and 0110
 // statements in the Worker runtime, against a disposable database and an
 // in-memory S3. Every file and image is generated here; nothing is real.
 
@@ -102,7 +102,7 @@ function seed() {
       public.flac_import_publish(TEXT, UUID, UUID, TIMESTAMPTZ),
       public.flac_import_record_picture(TEXT, UUID, SMALLINT, BYTEA, BIGINT),
       public.flac_import_link_artwork(TEXT, UUID, SMALLINT, TIMESTAMPTZ) TO ${writer};
-    -- What 0109 grants the API runtime, which the intake runs on.
+    -- What 0110 grants the API runtime, which the intake runs on.
     GRANT SELECT ON public.flac_imports, public.flac_import_pictures, public.flac_import_uploads,
       public.flac_decoded_objects, public.flac_import_tracks, public.flac_release_artwork TO ${api};
     GRANT EXECUTE ON FUNCTION
@@ -507,6 +507,8 @@ test('new FLAC imports store exact audio once and publish each release on its ow
     concurrent: flac(samples({ seconds: 2, wave: 659 }), {}),
     erased: flac(samples({ seconds: 2, wave: 698 }), {}),
     member: flac(samples({ seconds: 2, wave: 784 }), {}),
+    obsolete: flac(samples({ seconds: 2, wave: 880 }), {}),
+    replacement: flac(samples({ seconds: 2, wave: 932 }), {}),
     unproven: flac(samples({ seconds: 2, wave: 466 }), { tags: ['TITLE=Echo'] }),
     long: flac(samples({ seconds: 32, seed: 0x9e3779b9 }), { tags: ['TITLE=Noise'] }),
   };
@@ -640,6 +642,40 @@ test('new FLAC imports store exact audio once and publish each release on its ow
     assert.equal(await imports(F), 0);
     assert.equal(await reference(F), '', 'nothing is published');
     assert.deepEqual(await approved(F), { Ok: 0 });
+  });
+
+  await t.test('a pin that names the reference a catalogue change made obsolete replaces it and keeps it', async () => {
+    const W = release('W');
+    const [old, now] = [W.recording, randomUUID()];
+    await mb(W, [[1, 1, old, W.title, null, null]]);
+    assert.deepEqual(await original(W, files.obsolete), { Ok: true });
+    await sql(`BEGIN;
+      INSERT INTO public.mb_recording (mbid, release_mbid, title, duration_ms) VALUES ('${now}', '${W.release}', 'W', NULL);
+      UPDATE public.mb_track SET recording_mbid = '${now}' WHERE release_mbid = '${W.release}' AND recording_mbid = '${old}';
+      COMMIT;`);
+    const named = { recording: old, sha256: sha(files.obsolete).toString('hex') };
+    const replace = async (withdraws, fields = {}) => {
+      const pin = master(W, files.replacement, { recording: now, ...(withdraws && { withdraws }) });
+      return (await intake('W', [pin], [files.replacement], fields)).references[0];
+    };
+    const kept = () => sql(`SELECT string_agg(recording_id::text, ',' ORDER BY captured_at) FROM public.flac_imports
+      WHERE release_id = '${W.release}' AND metadata ? 'reference'`);
+    const counted = () => sql(`SELECT string_agg(recording_id::text, ',') FROM public.request_fulfilment_references
+      WHERE release_id = '${W.release}'`);
+    assert.deepEqual(await replace(null), { Err: 'fulfilment_reference_occupied' }, 'a new pin alone');
+    const replacementSha = sha(files.replacement).toString('hex');
+    for (const stale of [{ ...named, sha256: replacementSha }, { ...named, recording: randomUUID() }]) {
+      assert.deepEqual(await replace(stale), { Err: 'fulfilment_reference_occupied' }, JSON.stringify(stale));
+    }
+    assert.deepEqual(await replace(named, { claimed: true }), { Err: 'fulfilment_reference_claimed' });
+    assert.deepEqual([await kept(), await counted()], [old, old]);
+    assert.deepEqual(await replace(named), { Ok: true });
+    assert.deepEqual(await replace(named), { Ok: false }, 'a replay records nothing');
+    assert.deepEqual([await kept(), await counted()], [`${old},${now}`, now], 'the obsolete reference stays recorded');
+    assert.deepEqual(await original(W, files.obsolete), { Err: 'fulfilment_reference_occupied' }, 'the old pin stays out');
+    assert.equal(await sql(`SELECT has_table_privilege('${api}', 'public.flac_imports', 'SELECT')
+      AND NOT has_table_privilege('${api}', 'public.flac_imports', 'INSERT, UPDATE, DELETE, TRUNCATE')`), 't',
+      'the API login only reads and records through the entry point');
   });
 
   await t.test('an image through the fulfilment upload path is refused by the FLAC-only readback', async () => {
@@ -1259,11 +1295,11 @@ test('new FLAC imports store exact audio once and publish each release on its ow
       GROUP BY 1 ORDER BY 1`);
   });
 
-  await t.test('the 0109 rollback runs with uploads stopped and leaves published tracks playing', async () => {
+  await t.test('the 0110 rollback runs with uploads stopped and leaves published tracks playing', async () => {
     storage.stopped = true;
     const calls = storage.calls.length;
     const rollback = join(__dirname, 'flac_import_identity_rollback.sql');
-    const migration = join(__dirname, '../../../../migrations/0109_flac_import_identity.sql');
+    const migration = join(__dirname, '../../../../migrations/0110_flac_import_identity.sql');
     const file = (path, ...vars) => promisify(execFile)('psql', [...psqlArgs, ...vars, '-f', path], { env: psqlEnv });
     await assert.rejects(file(rollback), /new-import rows exist/);
     assert.equal(await sql("SELECT to_regclass('public.flac_imports') IS NOT NULL"), 't');

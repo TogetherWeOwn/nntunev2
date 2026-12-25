@@ -2,15 +2,16 @@
 	import '../design/signed-in.css';
 	import { onDestroy, tick } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiError } from '../api/client.js';
-	import type { ImportChoice, ImportPreviewRow, PlaylistClient } from '../api/playlist-client.js';
+	import { PlaylistClient, type ImportChoice, type ImportPreviewRow } from '../api/playlist-client.js';
 	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { memberPlaylists } from './member-playlists.svelte.js';
 	import {
-		MAX_IMPORT_ROWS, confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportPlaylist, type Pick, type PreviewEntry
+		MAX_IMPORT_ROWS, canLookUp, confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportPlaylist, type Pick, type PreviewEntry
 	} from './playlist-export.js';
 
 	const CHUNK = 50;
@@ -93,7 +94,7 @@
 		busy = true;
 		problem = null;
 		try {
-			const api = await memberPlaylists.client(owner);
+			const api = new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			const source = await sourceOf(playlist);
 			const wanted = lookups(playlist.rows);
 			const answers = new Map<string, ImportPreviewRow>();
@@ -194,6 +195,7 @@
 								</select>
 							{:else if repeatOf !== null}Repeat of row {repeatOf + 1}{#if choice}: {edition(choice)}{/if}
 							{:else if match === 'matched' && choice}{edition(choice)}
+							{:else if !canLookUp(row.names)}Name too long to look up, kept without a song
 							{:else}Not in the catalogue, kept without a song{/if}
 						</span>
 					</li>

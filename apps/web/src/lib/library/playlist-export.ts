@@ -2,6 +2,8 @@ import type { ExportNames, ImportChoice, ImportPreviewRow, ImportRow } from '../
 
 /** The most rows one imported playlist can hold, as the API allows. */
 export const MAX_IMPORT_ROWS = 5000;
+/** The longest name the API looks up, in characters. */
+const MAX_LOOKUP_NAME = 300;
 
 /** One row of an exported playlist. Only a song is matched to the catalogue; an episode or a local file keeps its place unmatched. */
 export type ExportRow = { kind: 'song' | 'episode' | 'local'; uri: string | null; names: ExportNames };
@@ -9,7 +11,8 @@ export type ExportPlaylist = { name: string; rows: ExportRow[] };
 
 const record = (value: unknown): Record<string, unknown> | null =>
 	typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-const field = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+/** A file can cut a name through an emoji, and the API refuses the half left behind. */
+const field = (value: unknown) => (typeof value === 'string' ? value.trim().toWellFormed() : '');
 
 function row(value: unknown): ExportRow | null {
 	const item = record(value);
@@ -59,10 +62,13 @@ export const nameKey = ({ title, artist, album }: ExportNames) => JSON.stringify
 /** Rows the file marks as one song share a decision; a song without a URI is known only by its names. */
 export const songKey = (row: ExportRow) => row.uri ?? nameKey(row.names);
 
+/** Whether the API can look a song up. A longer name is never cut to fit, because the cut one could find another song. */
+export const canLookUp = ({ title, artist, album }: ExportNames) => [title, artist, album].every((name) => [...name].length <= MAX_LOOKUP_NAME);
+
 /** The distinct songs to look up, in file order. */
 export function lookups(rows: readonly ExportRow[]): ExportNames[] {
 	const seen = new Map<string, ExportNames>();
-	for (const row of rows) if (row.kind === 'song' && row.names.title) seen.set(nameKey(row.names), row.names);
+	for (const row of rows) if (row.kind === 'song' && row.names.title && canLookUp(row.names)) seen.set(nameKey(row.names), row.names);
 	return [...seen.values()];
 }
 

@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error};
 
 use crate::{
-    catalogue::{display_title, display_title_join, Playable, VARIOUS_ARTISTS_MBID},
+    catalogue::{display_title, display_title_join, Playable},
     member_playlists::Place,
     postgres::PgQuery,
-    request_fulfilment::{artist_pattern, title_key},
+    request_fulfilment::{artist_pattern, title_key_sql},
 };
 
 /// Rows one preview request may ask about.
@@ -100,20 +100,31 @@ fn name_pattern(artist: &str) -> String {
 // Each artist name is looked up on its own so its pattern reaches the trigram index; `OFFSET 0`
 // keeps the planner from folding the lookup into one scan of every artist. The lookup stays
 // unordered and unlimited: a LIMIT there makes the planner walk the primary key instead.
-fn match_sql() -> String {
-    let key = title_key;
-    format!(
-        "WITH want AS MATERIALIZED (SELECT w.n, w.pattern, {artist} AS artist, {title} AS title, \
-             {base} AS base, {album} AS album, {bare} AS bare_album \
+const MATCH_SQL: &str = concat!(
+    "WITH want AS MATERIALIZED (SELECT w.n, w.pattern, ",
+    title_key_sql!("w.artist"),
+    " AS artist, ",
+    title_key_sql!("w.title"),
+    " AS title, ",
+    title_key_sql!("w.base"),
+    " AS base, ",
+    title_key_sql!("w.album"),
+    " AS album, ",
+    title_key_sql!("w.bare_album"),
+    " AS bare_album \
            FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) \
              WITH ORDINALITY AS w(pattern, artist, title, base, album, bare_album, n)), \
          names AS (SELECT DISTINCT pattern, artist FROM want WHERE pattern <> '' AND artist <> ''), \
          artists AS MATERIALIZED (SELECT names.artist, a.mbid, a.name FROM names \
            CROSS JOIN LATERAL (SELECT a.mbid, a.name FROM mb_artist a \
-             WHERE a.name ILIKE names.pattern AND {mb_artist} = names.artist \
-               AND a.mbid <> '{VARIOUS_ARTISTS_MBID}'::uuid OFFSET 0) a), \
+             WHERE a.name ILIKE names.pattern AND ",
+    title_key_sql!("a.name"),
+    " = names.artist \
+               AND a.mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'::uuid OFFSET 0) a), \
          releases AS MATERIALIZED (SELECT artists.artist, artists.name, r.mbid, r.year, \
-             r.release_group_mbid AS gid, {mb_album} AS title, \
+             r.release_group_mbid AS gid, ",
+    title_key_sql!("r.title"),
+    " AS title, \
              row_number() OVER (PARTITION BY artists.artist ORDER BY r.mbid) AS nth \
            FROM artists JOIN mb_release r ON r.artist_mbid = artists.mbid \
            WHERE r.release_group_mbid IS NOT NULL), \
@@ -121,13 +132,17 @@ fn match_sql() -> String {
              rec.mbid AS recording \
            FROM want w JOIN releases rel ON rel.artist = w.artist AND rel.title = w.album \
            JOIN mb_track t ON t.release_mbid = rel.mbid \
-           JOIN mb_recording rec ON rec.mbid = t.recording_mbid AND {mb_title} = w.title \
+           JOIN mb_recording rec ON rec.mbid = t.recording_mbid AND ",
+    title_key_sql!("rec.title"),
+    " = w.title \
            WHERE w.album <> '' AND w.title <> ''), \
          loose AS (SELECT DISTINCT w.n, rel.name, rel.gid, rel.mbid AS release, \
              rec.mbid AS recording, rel.title = w.bare_album AS near, rel.year \
            FROM want w JOIN releases rel ON rel.artist = w.artist AND rel.nth <= 1000 \
            JOIN mb_track t ON t.release_mbid = rel.mbid \
-           JOIN mb_recording rec ON rec.mbid = t.recording_mbid AND {mb_title} IN (w.title, w.base) \
+           JOIN mb_recording rec ON rec.mbid = t.recording_mbid AND ",
+    title_key_sql!("rec.title"),
+    " IN (w.title, w.base) \
            WHERE w.title <> '' AND NOT EXISTS (SELECT 1 FROM exact WHERE exact.n = w.n)), \
          hits AS MATERIALIZED (SELECT n, name, gid, release, recording, true AS exact, true AS near \
              FROM exact \
@@ -147,34 +162,25 @@ fn match_sql() -> String {
          SELECT c.n, c.exact, c.recording::text AS track_mbid, c.name AS artist, c.title AS album, \
            c.year, c.track_count, c.disc_count, c.mbid::text AS release_mbid, info.country::text AS country, \
            CASE WHEN c.label IN ('clean', 'clean version') THEN 'clean' \
-                WHEN c.label IN ('explicit', 'explicit version') THEN 'explicit' END AS edition_label, \
-           {shown} AS title, rec.duration_ms, place.medium_no, place.track_no \
-         FROM choice c JOIN mb_recording rec ON rec.mbid = c.recording{join} \
-           LEFT JOIN mb_release_info info ON info.release_mbid = c.mbid \
+                WHEN c.label IN ('explicit', 'explicit version') THEN 'explicit' END AS edition_label, ",
+    display_title!(),
+    " AS title, rec.duration_ms, place.medium_no, place.track_no \
+         FROM choice c JOIN mb_recording rec ON rec.mbid = c.recording",
+    display_title_join!(),
+    " LEFT JOIN mb_release_info info ON info.release_mbid = c.mbid \
            LEFT JOIN LATERAL (SELECT t.medium_no, t.track_no FROM mb_track t \
              WHERE t.release_mbid = c.mbid AND t.recording_mbid = c.recording \
                AND (SELECT count(*) FROM mb_track u \
                  WHERE u.release_mbid = c.mbid AND u.recording_mbid = c.recording) > 1) place ON true \
          WHERE c.k <= $7 ORDER BY c.n, c.k, place.medium_no, place.track_no",
-        artist = key("w.artist"),
-        title = key("w.title"),
-        base = key("w.base"),
-        album = key("w.album"),
-        bare = key("w.bare_album"),
-        mb_artist = key("a.name"),
-        mb_album = key("r.title"),
-        mb_title = key("rec.title"),
-        shown = display_title!(),
-        join = display_title_join!(),
-    )
-}
+);
 
 pub async fn choices(db: &impl PgQuery, rows: &[Names]) -> Result<Vec<Vec<Choice>>, Error> {
     let column = |of: fn(&Names) -> String| rows.iter().map(of).collect::<Vec<_>>();
     let bare = |row: &Names| nntune_music_source::without_edition(&row.album);
     let found = db
         .query_typed(
-            &match_sql(),
+            MATCH_SQL,
             &[
                 (&column(|r| name_pattern(&r.artist)), Type::TEXT_ARRAY),
                 (&column(|r| r.artist.clone()), Type::TEXT_ARRAY),

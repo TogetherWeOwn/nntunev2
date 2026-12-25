@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseAlbum } from '../catalogue/client.js';
+import { parseAlbum, type CatalogueTrack } from '../catalogue/client.js';
 import { albumRows, catalogueRow } from '../catalogue/track-rows.js';
 import { queuedTrack } from '../catalogue/play.js';
 import { rowFromCatalogue } from './library-rows.js';
@@ -106,7 +106,7 @@ it('does not file the first occurrence when the other choice is past the 500th r
 	const at = (medium_no: number) => ({ ...song, release_mbid: release, medium_no, track_no: 1 });
 	const middle = Array.from({ length: 499 }, (_, i) => ({ ...at(1), mbid: release, track_no: i + 2 }));
 	const { tracks } = parseAlbum({ album: { mbid: release, title: 'Box' }, tracks: [at(1), ...middle, at(2)] });
-	const edition = { tracks, later: false };
+	const edition = { tracks: tracks as CatalogueTrack[], later: false };
 	expect(placeChoices(edition, MBID, null).map((t) => t.medium_no)).toEqual([1, 2]);
 	const copy = (place: Place | null) => savedSongs([trackRow(editionTrack(edition, MBID, place)!)])[0]!;
 	expect(copy(null).place).toBeUndefined();

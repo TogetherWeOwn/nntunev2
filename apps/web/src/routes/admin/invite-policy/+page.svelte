@@ -122,7 +122,7 @@
 		(cause) => { if (!denied(cause)) playbackError = 'Couldn’t read API playback. Reload to see current approvals.'; });
 
 	async function writePlayback(send: (client: ApiClient, signal: AbortSignal) => Promise<unknown>, done: string) {
-		if (request || !owner) return;
+		if (writing || request || !owner) return;
 		const fence = owner;
 		notice = playbackError = '';
 		writing = true;
@@ -137,7 +137,7 @@
 		(cause) => { if (!denied(cause)) rippingError = 'Couldn’t read the ripping detector. Reload to see current suspects.'; });
 
 	async function setDetector(on: boolean) {
-		if (request || !owner) return;
+		if (rippingWriting || request || !owner) return;
 		const fence = owner;
 		rippingNotice = rippingError = '';
 		rippingWriting = true;

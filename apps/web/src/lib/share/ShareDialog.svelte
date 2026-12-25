@@ -1,15 +1,18 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import type { AccountSession } from '../auth-fence.js';
+	import { latest } from '../latest.js';
 	import { parseTimestampParam } from '../player/shareTimestamp.js';
 	import { pushToast } from '../shell/toasts.js';
 	import { qrMatrix, qrPngBlob, qrSvg } from './qr.js';
 	import { embedCode, embedSizes, embedUrl, formatClock, shareUrl, socialLinks, type ShareTarget } from './target.js';
 
-	let { target, origin, currentSeconds = 0, onclose }: {
+	let { target, origin, currentSeconds = 0, onclose, asker }: {
 		target: ShareTarget;
 		origin: string;
 		currentSeconds?: number;
 		onclose: () => void;
+		asker?: AccountSession;
 	} = $props();
 
 	let dialog = $state<HTMLDialogElement>();
@@ -49,13 +52,17 @@
 		dialog!.showModal();
 	});
 
+	const claim = latest();
+
 	async function copy(value: string, field: HTMLInputElement | HTMLTextAreaElement | undefined, done: string) {
+		const isLatest = claim();
 		try {
 			if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('No clipboard');
 			await navigator.clipboard.writeText(value);
-			status = done;
+			if (isLatest()) status = done;
 			pushToast(done);
 		} catch {
+			if (!isLatest()) return;
 			field?.focus();
 			field?.select();
 			status = 'Selected. Press Ctrl+C (or Cmd+C) to copy.';
@@ -63,24 +70,27 @@
 	}
 
 	async function more() {
+		const isLatest = claim();
 		try {
 			await navigator.share({ title: target.title, text, url });
 		} catch (error) {
-			if (!(error instanceof DOMException && error.name === 'AbortError')) status = 'Could not open sharing. Copy the link instead.';
+			if (isLatest() && !(error instanceof DOMException && error.name === 'AbortError')) status = 'Could not open sharing. Copy the link instead.';
 		}
 	}
 
 	async function download() {
 		if (!qr) return;
+		const isLatest = claim();
 		try {
 			const blob = await qrPngBlob(qr);
+			if (asker && !asker.isCurrent()) return;
 			const link = document.createElement('a');
 			link.href = URL.createObjectURL(blob);
 			link.download = `${target.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'share'}-nntune.png`;
 			link.click();
 			setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 		} catch {
-			status = 'Could not save the image. Try again.';
+			if (isLatest()) status = 'Could not save the image. Try again.';
 		}
 	}
 </script>

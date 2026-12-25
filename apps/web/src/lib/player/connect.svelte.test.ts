@@ -6,6 +6,10 @@ import { currentTrack } from './queue.js';
 import { binding, initial, setup } from './fixtures/browserPlayback.js';
 import { createPlayerController } from './controller.svelte.js';
 
+const fence = vi.hoisted(() => ({ held: undefined as unknown }));
+vi.mock('../auth-fence.js', async (real) => ({ ...await real<object>(), heldAccountSession: () => fence.held }));
+vi.mock('../library/session-verification.js', () => ({ readSessionBinding: async () => 'A'.repeat(43) }));
+
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const [M1, P1, P2] = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
@@ -45,9 +49,10 @@ function connected(bound = true) {
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
 		return { ...createDevicesApi(client), get: client.get.bind(client) };
 	});
-	onTestFinished(connect.start(fixture.player.device!));
+	const end = connect.start(fixture.player.device!);
+	onTestFinished(end);
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-	return { ...fixture, connect, syncs, sent, reply, tick };
+	return { ...fixture, connect, syncs, sent, reply, tick, end };
 }
 
 test('it reports this player, then polls at the pace the server asks for', async () => {
@@ -170,6 +175,33 @@ test('a player that never starts is not left holding the only copy: this one tak
 	expect(sent.at(-1)).toEqual({ device: 'phone-1', body: { kind: 'pause', args: {} } });
 });
 
+test('a command that waited behind another does not run once the session it was sent to has ended', async () => {
+	const { player, media, reply, tick, end } = connected();
+	await tick(1);
+	const play = vi.spyOn(media, 'playCurrent').mockResolvedValue();
+	const stop = vi.spyOn(player, 'stopPlayback').mockImplementationOnce(() => end());
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 0, paused: false, queue: [T1] } }, { id: 2, kind: 'play' }];
+	await tick(15_000);
+	expect(stop).toHaveBeenCalled();
+	expect(play).not.toHaveBeenCalled();
+});
+
+test('a move that fails after the session has ended does not start this player again', async () => {
+	const { connect, sent, media, play, reply, tick, end } = connected();
+	reply.devices = [other(null)];
+	await tick(1);
+	await play(0);
+	media.audio!.dispatchEvent(new Event('playing'));
+	await tick(1);
+	expect(connect.playing).toBe(true);
+	const resume = vi.spyOn(media, 'playCurrent');
+	void connect.transferTo(connect.others[0]!);
+	end();
+	await tick(25_000);
+	expect(sent.map(({ body }) => body.kind)).toEqual(['transfer']);
+	expect(resume).not.toHaveBeenCalled();
+});
+
 test('picking a third player moves what the listening player has, not this tab\'s queue', async () => {
 	const { connect, sent, reply, tick } = connected();
 	reply.devices = [playing('second', 30_000), { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' }];
@@ -279,4 +311,37 @@ test('a transfer to a tab that has only registered binds its playback session an
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
 	expect(player.device?.id).toBe(id);
+});
+
+test('nothing is reported or sent for a listener that the browser cannot vouch for', async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
+	vi.stubGlobal('window', new EventTarget());
+	const { player, account } = setup(), run = account.run, sent: string[] = [];
+	vi.stubGlobal('fetch', async (path: string) => {
+		sent.push(path);
+		return Response.json({ devices: [other(null)], commands: [], poll_hint_ms: 1_000 });
+	});
+	const connect = createDeviceConnect(player);
+	const end = connect.start(player.device!);
+	onTestFinished(() => { end(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+	await vi.waitFor(() => expect(sent).toEqual(['/v1/me/devices/sync']));
+	account.run = async () => undefined;
+	await vi.advanceTimersByTimeAsync(40_000);
+	expect(sent).toHaveLength(1);
+	account.run = run;
+	await vi.advanceTimersByTimeAsync(20_000);
+	expect(sent.length).toBeGreaterThan(1);
+});
+
+test('an idle player is registered only for a listener that the browser vouches for', async () => {
+	const { registerIdleDevice } = await import('./registerIdleDevice.js');
+	const { player, account } = setup(60, false), run = account.run;
+	fence.held = account;
+	account.run = async () => undefined;
+	await registerIdleDevice(player);
+	expect(player.device).toBeUndefined();
+	account.run = run;
+	await registerIdleDevice(player);
+	expect(player.device).toMatchObject({ owner: account, binding });
 });

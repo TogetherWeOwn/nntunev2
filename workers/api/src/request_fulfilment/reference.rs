@@ -19,13 +19,15 @@ use super::stored_import::{self, delivered, Imported};
 use super::worker::slots;
 use super::{Download, HandoffError, Mirror, Target, TargetKind, VerifiedFile};
 use crate::ingest_session_caller::{fresh_uuid, UploadError};
-use crate::postgres::PgQuery;
+use crate::postgres::{PgConnect, PgQuery};
 use crate::storage_digest_read::uuid_text;
 
 pub(crate) const PLAN: &str = "REQUEST_FULFILMENT_REFERENCES";
 /// A login lacks a privilege new imports need, or what it names is not there
 /// yet: new imports stay off, and nothing is refused.
 pub(crate) const NOT_READY: &str = "fulfilment_imports_not_ready";
+/// A publication is in flight or a catalogue change under way: the next tick tries again.
+const CLAIMED: &str = "fulfilment_reference_claimed";
 /// No master starts downloading this long after the intake began.
 const INTAKE_SECS: u64 = 60;
 
@@ -44,6 +46,18 @@ pub(crate) struct Master {
     licence: Licence,
     /// How it was generated, or where its CC0 dedication is.
     source: String,
+    /// The reference a catalogue change made obsolete at this position, which
+    /// this master replaces once it is confirmed.
+    #[serde(default)]
+    withdraws: Option<Pinned>,
+}
+
+/// A recorded reference, as maintainers pinned it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pinned {
+    recording: String,
+    sha256: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -62,6 +76,20 @@ pub(crate) enum Recorded {
     Already,
 }
 
+/// The placement gate, as a withdrawal consults and holds it.
+pub(crate) trait PlacementGate {
+    /// Whether no publication is in flight and no catalogue change is under
+    /// way. False when that cannot be confirmed.
+    async fn idle(&self) -> bool;
+    /// Closes the gate to both for the reference `import` that `tx` is about
+    /// to write, until [`PlacementGate::settle`] proves that write ended.
+    /// False when either is in flight or the hold is unconfirmed.
+    async fn hold(&self, tx: &impl PgQuery, import: &str) -> bool;
+    /// Reopens the gate a hold closed once its write has provably committed
+    /// or aborted, whichever attempt took it.
+    async fn settle(&self, app: &mut impl PgConnect);
+}
+
 fn uuid(value: &str) -> bool {
     crate::meter_sink::is_uuid_shaped(value) && !value.bytes().any(|b| b.is_ascii_uppercase())
 }
@@ -78,6 +106,13 @@ fn https(value: &str) -> bool {
         })
 }
 
+fn sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The plan, or `None` when any master is malformed or two name one position.
 pub(crate) fn plan(raw: &str) -> Option<Vec<Master>> {
     let masters: Vec<Master> = serde_json::from_str(raw).ok()?;
@@ -87,13 +122,13 @@ pub(crate) fn plan(raw: &str) -> Option<Vec<Master>> {
             && (1..=999).contains(&m.disc)
             && (1..=999).contains(&m.track)
             && check_size(m.bytes).is_ok()
-            && m.sha256.len() == 64
-            && m.sha256
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && sha256_hex(&m.sha256)
             && https(&m.url)
             && (1..=256).contains(&m.source.len())
             && !m.source.chars().any(char::is_control)
+            && m.withdraws.as_ref().is_none_or(|w| {
+                uuid(&w.recording) && w.recording != m.recording && sha256_hex(&w.sha256)
+            })
     };
     let at = |m: &Master| (m.release.clone(), m.disc, m.track);
     let unique =
@@ -106,14 +141,15 @@ pub(crate) fn plan(raw: &str) -> Option<Vec<Master>> {
 /// recorded, or a position another reference holds, needs no download.
 /// Nothing is fetched until `app` may look up and record originals.
 pub(crate) async fn intake<M: Mirror, D: Download>(
-    app: &impl PgQuery,
+    app: &mut impl PgConnect,
     mirror: &M,
     scope: Scope<'_>,
     masters: &[Master],
     download: &D,
     fingerprint: impl Fn(&Imported) -> Option<Fingerprint>,
+    gate: &impl PlacementGate,
 ) -> Result<Vec<Result<Recorded, HandoffError>>, HandoffError> {
-    match import_store::intake_ready(app).await {
+    match import_store::intake_ready(&*app).await {
         Ok(true) => {}
         Ok(false) => return Err(retry(NOT_READY)),
         Err(_) => return Err(retry("fulfilment_reference_unconfirmed")),
@@ -126,28 +162,78 @@ pub(crate) async fn intake<M: Mirror, D: Download>(
             sha256: master.sha256.clone(),
         };
         let at = (master.release.as_str(), master.disc, master.track);
-        let outcome =
-            match import_store::reference_at(app, scope, at, &master.recording, &pin).await {
+        let withdrawn =
+            match import_store::reference_at(&*app, scope, at, &master.recording, &pin).await {
                 Err(_) => Err(retry("fulfilment_reference_unconfirmed")),
-                Ok(Some(true)) => current(mirror, master).await.map(|_| Recorded::Already),
-                Ok(Some(false)) => Err(refuse("fulfilment_reference_occupied")),
-                Ok(None) if clock() >= until => Err(retry("fulfilment_reference_deferred")),
-                Ok(None) => {
-                    let open = async || {
-                        let request = HttpRequest {
-                            method: Method::Get,
-                            url: master.url.clone(),
-                            headers: Vec::new(),
-                            body: None,
-                        };
-                        Ok(held_to(download.open(request).await?, &pin))
-                    };
-                    record_reference(app, mirror, scope, master, open, &fingerprint).await
+                Ok(Some(true)) => {
+                    outcomes.push(current(mirror, master).await.map(|_| Recorded::Already));
+                    continue;
                 }
+                Ok(Some(false)) => withdrawable(&*app, scope, master, gate).await,
+                Ok(None) => Ok(Vec::new()),
             };
+        let outcome = match withdrawn {
+            Err(e) => Err(e),
+            Ok(_) if clock() >= until => Err(retry("fulfilment_reference_deferred")),
+            Ok(withdrawn) => {
+                let open = async || {
+                    let request = HttpRequest {
+                        method: Method::Get,
+                        url: master.url.clone(),
+                        headers: Vec::new(),
+                        body: None,
+                    };
+                    Ok(held_to(download.open(request).await?, &pin))
+                };
+                record_reference(
+                    app,
+                    mirror,
+                    scope,
+                    master,
+                    &withdrawn,
+                    gate,
+                    open,
+                    &fingerprint,
+                )
+                .await
+            }
+        };
         outcomes.push(outcome);
     }
     Ok(outcomes)
+}
+
+/// The references a master withdraws from its occupied position: every one
+/// there, each exactly as its `withdraws` names it, while no publication is
+/// in flight. Anything else there keeps the position occupied.
+async fn withdrawable(
+    app: &impl PgQuery,
+    scope: Scope<'_>,
+    master: &Master,
+    gate: &impl PlacementGate,
+) -> Result<Vec<String>, HandoffError> {
+    let occupied = || refuse("fulfilment_reference_occupied");
+    let named = master.withdraws.as_ref().ok_or_else(occupied)?;
+    let at = (master.release.as_str(), master.disc, master.track);
+    let held = import_store::references_at(app, scope, at).await;
+    let held = held.map_err(|_| retry("fulfilment_reference_unconfirmed"))?;
+    let obsolete = |(_, recording, sha256): &(String, Option<String>, String)| {
+        recording.as_deref() == Some(named.recording.as_str()) && *sha256 == named.sha256
+    };
+    if held.is_empty() || !held.iter().all(obsolete) {
+        return Err(occupied());
+    }
+    if !gate.idle().await {
+        return Err(retry(CLAIMED));
+    }
+    Ok(ids(&held))
+}
+
+/// The import ids of references, in order.
+fn ids(held: &[(String, Option<String>, String)]) -> Vec<String> {
+    let mut ids: Vec<String> = held.iter().map(|(id, ..)| id.clone()).collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// The pin identifies a file. Only the current release listing can confirm
@@ -178,12 +264,16 @@ async fn current(mirror: &impl Mirror, master: &Master) -> Result<MbTracklist, H
 
 /// Check the pinned bytes, complete decode, comments and edition claims.
 /// A position accepts only one reference, and its samples cannot already
-/// serve as another recording's reference.
+/// serve as another recording's reference. The reference names the ones it
+/// withdraws, so they stop counting only once it is recorded.
+#[allow(clippy::too_many_arguments)]
 async fn record_reference<M, B, O>(
-    app: &impl PgQuery,
+    app: &mut impl PgConnect,
     mirror: &M,
     scope: Scope<'_>,
     master: &Master,
+    withdrawn: &[String],
+    gate: &impl PlacementGate,
     open: O,
     fingerprint: impl Fn(&Imported) -> Option<Fingerprint>,
 ) -> Result<Recorded, HandoffError>
@@ -195,7 +285,7 @@ where
     let unavailable = || retry("fulfilment_reference_unconfirmed");
     let release = &master.release;
     let listed = current(mirror, master).await?;
-    let approved = import_store::references(app, scope, release).await;
+    let approved = import_store::references(&*app, scope, release).await;
     let slots = slots(&listed, &approved.map_err(|_| unavailable())?);
     let at = (master.disc, master.track);
     let slot =
@@ -232,21 +322,59 @@ where
         title: &slot.title,
     };
     let id = fresh_uuid().map(uuid_text).map_err(|_| unavailable())?;
-    let provenance = json!({ "licence": master.licence, "source": master.source });
-    // Reading and decoding the original can span a catalogue refresh.
-    current(mirror, master).await?;
-    let recorded = import_store::record_reference(
-        app,
-        scope,
-        &id,
-        &position,
-        &imported,
-        &provenance,
-        &fingerprint,
-    );
-    recorded.await.map_err(|e| match e {
-        UploadError::Refused => refuse("fulfilment_reference_refused"),
-        UploadError::Unconfirmed => unavailable(),
-    })?;
-    Ok(Recorded::New)
+    let mut provenance = json!({ "licence": master.licence, "source": master.source });
+    if !withdrawn.is_empty() {
+        provenance["withdraws"] = json!(withdrawn);
+    }
+    // Reading and decoding the original can span a catalogue refresh, a
+    // publication or another attempt here, so the write checks again alone.
+    let tx = app.transaction().await.map_err(|_| unavailable())?;
+    let alone = import_store::lock_position(&tx, scope, &position).await;
+    alone.map_err(|_| unavailable())?;
+    let here = (release.as_str(), at.0, at.1);
+    let held = import_store::references_at(&tx, scope, here).await;
+    let held = held.map_err(|_| unavailable())?;
+    if ids(&held) != withdrawn {
+        let this = |(_, recording, sha256): &(String, Option<String>, String)| {
+            recording.as_deref() == Some(master.recording.as_str()) && *sha256 == master.sha256
+        };
+        return match !held.is_empty() && held.iter().all(this) {
+            true => Ok(Recorded::Already),
+            false => Err(refuse("fulfilment_reference_occupied")),
+        };
+    }
+    // A withdrawal keeps publications and catalogue changes out until its
+    // write has provably ended, even if this attempt is lost first.
+    let withdrawing = !withdrawn.is_empty();
+    let written = match !withdrawing || gate.hold(&tx, &id).await {
+        false => {
+            drop(tx);
+            Err(retry(CLAIMED))
+        }
+        true => {
+            async move {
+                current(mirror, master).await?;
+                let recorded = import_store::record_reference(
+                    &tx,
+                    scope,
+                    &id,
+                    &position,
+                    &imported,
+                    &provenance,
+                    &fingerprint,
+                );
+                recorded.await.map_err(|e| match e {
+                    UploadError::Refused => refuse("fulfilment_reference_refused"),
+                    UploadError::Unconfirmed => unavailable(),
+                })?;
+                tx.commit().await.map_err(|_| unavailable())?;
+                Ok(Recorded::New)
+            }
+            .await
+        }
+    };
+    if withdrawing {
+        gate.settle(app).await;
+    }
+    written
 }

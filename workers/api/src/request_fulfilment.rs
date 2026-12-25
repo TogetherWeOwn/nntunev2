@@ -34,7 +34,7 @@ pub mod memory;
 #[cfg(test)]
 mod memory_tests;
 mod mirror;
-pub(crate) use mirror::{artist_pattern, title_key};
+pub(crate) use mirror::{artist_pattern, title_key_sql};
 #[cfg(all(test, feature = "postgres-tests"))]
 mod mirror_postgres_tests;
 #[cfg(test)]
@@ -71,6 +71,8 @@ mod queue;
 mod queue_tests;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 pub(crate) mod ready_check;
+#[cfg(test)]
+mod ready_check_tests;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) mod reference;
 mod regrant;
@@ -396,6 +398,8 @@ pub struct FulfilmentJob {
     /// transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle: Option<Settle>,
+    #[serde(default)]
+    pub requeues: u32,
 }
 
 /// How far the automatic check has walked a held job's releases, so that no
@@ -461,6 +465,9 @@ pub fn auto_popular_request_id(target: &Target) -> String {
 const FOLLOW_UP: &str = "follow-up.";
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+const TRANSIENT: [&str; 2] = ["source_unavailable", "source_throttled"];
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
     let mbid = recording_mbid.to_ascii_lowercase();
     FulfilmentJob {
@@ -480,6 +487,7 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         last_error: None,
         releasing: None,
         settle: None,
+        requeues: 0,
     }
 }
 

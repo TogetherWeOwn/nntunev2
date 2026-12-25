@@ -1,19 +1,23 @@
+import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { MAX_SERIALIZED_CHARS } from './localStateBounds.js';
 
 export interface Track {
-	id: string;
+	id: PlayId;
 	title: string;
 	titleIsFallback?: boolean;
 	artist: string;
 	album?: string;
 	artistMbid?: string;
 	artistName?: string;
-	recordingMbid?: string;
+	recordingMbid?: RecordingId;
 	streamUrl: string;
 	artworkUrl?: string | null;
 	durationMs?: number;
 	suggestion?: Suggestion;
 }
+
+/** A Library song, or a queue saved by an older version, has only `id`, which can be either. */
+export const recordingOf = (track: Track): RecordingId => track.recordingMbid ?? (track.id as string);
 
 export type Suggestion = 'smart-shuffle' | 'autoplay';
 
@@ -117,6 +121,19 @@ export function addTrack(state: QueueState, track: Track): QueueState {
 	};
 }
 
+/** `queued`, plus the recording and artist it lacks, so a hidden song that is queued again is still skipped. A recording equal to `id` may only be a play id. */
+function withIdentity(queued: Track, again: Track): Track {
+	const recording = recordingOf(queued) === (queued.id as string) && recordingOf(again) !== recordingOf(queued);
+	const artist = !queued.artistMbid && again.artistMbid;
+	if (!recording && !artist) return queued;
+	const artistName = queued.artistName ?? again.artistName;
+	return {
+		...queued,
+		...(recording && { recordingMbid: recordingOf(again) }),
+		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
+	};
+}
+
 export function insertTracks(
 	state: QueueState,
 	incoming: readonly Track[],
@@ -127,7 +144,8 @@ export function insertTracks(
 	const moving = new Map<string, Track>();
 	for (const track of incoming) {
 		if (!track.id || moving.has(track.id)) continue;
-		moving.set(track.id, existing.get(track.id) ?? track);
+		const queued = existing.get(track.id);
+		moving.set(track.id, queued ? withIdentity(queued, track) : track);
 	}
 	if (moving.size === 0 || (beforeId !== null && moving.has(beforeId))) return state;
 	const remaining = state.tracks.filter((track) => !moving.has(track.id));

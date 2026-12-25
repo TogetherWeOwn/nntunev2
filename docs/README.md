@@ -20,11 +20,6 @@
 Start with the [development runbook](./operations/00_development.md),
 [contribution policy](../CONTRIBUTING.md), and [trademark policy](../TRADEMARK.md).
 
-Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting
-traps that the source alone does not explain. Most code changes do not need an internal
-documentation update. Follow the [documentation rules](../AGENTS.md#documentation) before adding
-anything.
-
 ### Internals (in reading order)
 
 - [00 · Glossary](./internals/00_glossary.md)
@@ -36,3 +31,4 @@ anything.
 - [00 · Development and local builds](./operations/00_development.md)
 - [03 · Release](./operations/03_release.md)
 - [Operations runbook (Cloudflare, PlanetScale, staging and production)](./ops.md)
+- [Recover the mail relay after a failed release](./mail-relay-recovery-runbook.md)

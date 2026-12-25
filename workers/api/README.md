@@ -62,7 +62,7 @@ the core and require exactly one row before any response.
 | `GET /v1/tracks/{recording_mbid}` | one recording in the `/v1/tracks` item shape (session or `library:read` bearer). A recording browser play can open reads `available: true` with its `track_id`; a recording in the caller's ledger that browser play cannot open reads the caller's first member occurrence with `available: false`; any other mirror recording reads its first mirror occurrence with `available: false` (with browser playback off, the caller's first member occurrence reads `available: true` and no `track_id`; a service key reads its private publication). `release_mbid`, `release`, `medium_no` and `track_no` are null when the copy that plays is on a release the mirror lacks. Malformed ids and ids the mirror lacks are the same 404. `explicit` (boolean) is present only when known, as on `/v1/search` |
 | `GET /v1/releases/{mbid}` | any mirror release and its tracks in album order (session or `library:read` bearer); the release carries its nullable `release_group_mbid`, the `/v1/release-groups/{mbid}` id of its album, each track in the `/v1/tracks` item shape with `available` and, where browser play would open it, `track_id` set for the caller (a service key reads its private publication; with browser playback off, any other caller reads the library ledger). Malformed ids and releases the mirror lacks are the same 404 |
 | `GET /v1/me/library`, `PUT` / `DELETE /v1/me/library/{kind}/{id}`, `PUT /v1/me/library/{kind}/{id}/pin`, `POST /v1/me/library/import` | the member's saved albums, followed artists (`kind` `album` or `artist`, id a lowercase MusicBrainz UUID) and saved playlists (`kind` `playlist`, id the client's UUID), newest saved first, with pin to top; cookie session only (writes also need the exact Origin), at most 500 items per member (a new one past that is 409 `library_full`). `PUT` upserts and keeps `saved_at` and `pinned_at`; `DELETE` is idempotent; pin of an unsaved item is 404. `import` adds only what is absent, keeps the device `saved_at` (ms), fills up to the cap newest first, and returns the whole list. Rows live in `member_library_items` and cascade with the account. A saved album's `art_path` is read as the cover its page shows today (`/v1/art/release/{id}/{size}`, the saved size kept); the stored value is not changed |
-| `/v1/me/playlists`, `/v1/me/playlist-folders`, `/v1/public-playlists/{id}`, `/v1/playlist-covers/{id}/{n}` | a member's playlists and folders on their account (migration 0095), cookie session only (writes need the exact Origin; never an API key). Create, edit (name, description, public or private, folder), delete, duplicate, add, remove and reorder tracks (a non-permutation is 409), a 512x512 JPEG cover of at most 100 KiB stored in Postgres, a one-time idempotent import of device-local playlists, at most 50,000 tracks across a member's playlists (over it is `validation_failed` 422), `GET /v1/search/playlists?q=&limit=` (public playlists whose name holds every word, newest first after names that start with the query; no owner, no folder), and `GET /v1/me/playlists/{id}/recommendations?limit=` (other tracks by the playlist's artists from the mirror, playable first, in the artist page's `top_tracks` row shape). Another member reads only a public playlist, with no owner identity; a private playlist or cover answers 404. The contract and limits are in the PARITY-PLAYLISTS handoff `API.md`; the code is `member_playlists.rs` (data), `member_playlists_http.rs` (routes) |
+| `/v1/me/playlists`, `/v1/me/playlist-folders`, `/v1/public-playlists/{id}`, `/v1/playlist-covers/{id}/{n}` | a member's playlists and folders on their account (migration 0095), cookie session only (writes need the exact Origin; never an API key). Create, edit (name, description, public or private, folder), delete, duplicate, add, remove and reorder tracks (a non-permutation is 409), `POST /v1/me/playlists?daylist={slot}` (a saved Daylist: one playlist per slot, so a repeat answers 201 with the first one, unchanged; `daylist` is the slot in the owner's list and reads only), a 512x512 JPEG cover of at most 100 KiB stored in Postgres, a one-time idempotent import of device-local playlists, at most 50,000 tracks across a member's playlists (over it is `validation_failed` 422), `GET /v1/search/playlists?q=&limit=` (public playlists whose name holds every word, newest first after names that start with the query; no owner, no folder), and `GET /v1/me/playlists/{id}/recommendations?limit=` (other tracks by the playlist's artists from the mirror, playable first, in the artist page's `top_tracks` row shape). Another member reads only a public playlist, with no owner identity; a private playlist or cover answers 404. The contract and limits are in the PARITY-PLAYLISTS handoff `API.md`; the code is `member_playlists.rs` (data), `member_playlists_http.rs` (routes) |
 | `GET /v1/me/daylist?utc_offset=` | the Daylist: tracks for this part of the member's day (cookie session only, `private, no-store`). `utc_offset` is minutes east of UTC, -840 to 840, required (otherwise 422). Built from the member's own plays (30 seconds or more, outside private sessions, as in `/v1/me/history`) of the 90 days before the slot began, so it is stable within a slot (`morning` 05:00, `afternoon` 12:00, `evening` 17:00, `night` 22:00 local). Answers `{slot, part, title, subtitle, tracks, reason}`; `tracks` are 8 to 30 playable `/v1/tracks` rows, or empty with `reason` `no_history` or `not_enough_history` |
 | `POST /v1/me/devices/sync` / `POST /v1/me/devices/{device_id}/commands` / `DELETE /v1/me/devices/{device_id}` | Connect to a device, cookie session and exact Origin only, scoped to the caller's account: a player's presence poll, remote commands to another live device, and best-effort sign-off. See [Connected devices](../../docs/playback-leases.md#connected-devices) |
 | `GET /v1/me/settings` / `PUT /v1/me/settings` | the member's saved choices, cookie session only (a `PUT` also needs the exact Origin). Reads `{show_unavailable, tailored_recommendations, streaming_quality, mono_audio, country, birthday, gender, email_news, email_new_music, autoplay}`: true, true, `"auto"` (`"lossless"`, `"data_saver"`), false, null, null, null, false, false, true until saved. `PUT` is a partial update of at least one key (unknown keys, `null` on a flag and bad values answer 422; `null` clears `country`, `birthday` and `gender`) and returns the full object. `show_unavailable` is "Show songs we don't have yet": the web app sends `playable=1` on catalogue reads when it is false. `autoplay` is whether a queue that runs out keeps playing similar songs (`GET /v1/radio`). `tailored_recommendations` is the switch personal-mix builders honour (false means no listening history read for them): `GET /v1/me/daylist` and `GET /v1/me/mixes` answer an empty list with `reason` `tailored_off` |
@@ -124,7 +124,9 @@ corrected retry against the same challenge still enrolls.
 Generic errors only: auth `401 {"error":"check your email and try
 again"}`, internal
 `500 {"error":"internal error"}`. Cookie-authenticated mutations also
-require an exact `Origin` header match.
+require an exact `Origin` header match and the header `x-nntune-page`, or they
+answer `412`. Signing in, refreshing the session and signing out do not need it.
+See `docs/track-requests.md`.
 
 `PUT` and `DELETE /v1/me/likes/track/{target_id}` also require the
 `x-nntune-session-binding` request header. Use the `session_binding` verified
@@ -324,21 +326,22 @@ and backend account-pool reuse. Existing account-admission and signup-reaper
 protections for legacy rows remain until the separate forward purge migration.
 This API change does not purge or migrate user credential data.
 
-### Inline magic-link delivery deadline
+### Magic-link delivery after the response
 
-After admission and token storage, registration/magic-start wait at most five
-seconds for one mail send. Expiry cancels the send future; the Worker mailer
-attaches an AbortSignal and aborts its fetch when that future is dropped
-(including cancellation of the enclosing request). Fast success and failure
-still return immediately. Delivery errors and timeouts remain ignored, with
-the same generic public envelope and no retry, replacement token, or refund
-of the per-IP/global/per-address admission slots. A timeout does not revoke
-the issued token: abort cannot retract a request already accepted by the
-provider. Synthetic staging-code capture still happens before delivery.
+After admission and token storage, registration/magic-start hand one mail send
+to the Worker's `waitUntil` and answer without waiting for it, so mail delivery
+does not lengthen the reply. The send runs for at most five seconds. Expiry
+cancels the send future; the Worker mailer attaches an AbortSignal and aborts
+its fetch when that future is dropped. Delivery errors and timeouts remain
+ignored, with the same generic public envelope and no retry, replacement token,
+or refund of the per-IP/global/per-address admission slots. A timeout does not
+revoke the issued token: abort cannot retract a request already accepted by the
+provider. Synthetic staging-code capture still happens before the reply.
 
-This bounds only the admitted send, not preceding storage operations, and
-is not a delivery guarantee. Native pending-mail tests prove cancellation of
-the Rust future; wasm compilation alone does not prove runtime fetch abort.
+This bounds only the admitted send, not preceding storage operations, which
+still run before the reply, and is not a delivery guarantee. Native pending-mail
+tests prove cancellation of the Rust future; wasm compilation alone does not
+prove runtime fetch abort.
 
 ### Staging-only test-code seam (not part of the production surface)
 
