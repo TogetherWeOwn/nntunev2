@@ -121,12 +121,12 @@ test('catches forging Owned values by cast or importing listener internals outsi
 });
 
 test('allows public auth pages and non-listener onMount calls without false positives', () => {
-	const publicLogin = `<script lang="ts">
+	const publicSignup = `<script lang="ts">
 		import { ApiClient } from '#lib/api/client.js';
 		const client = new ApiClient({ baseUrl: '' });
 		void client;
 	</script>`;
-	expect(rules(publicLogin, '/src/routes/login/+page.svelte')).toEqual([]);
+	expect(rules(publicSignup, '/src/routes/signup/+page.svelte')).toEqual([]);
 
 	const localPrefsMount = `<script lang="ts">
 		import { onMount } from 'svelte';
