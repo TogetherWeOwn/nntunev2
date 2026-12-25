@@ -353,7 +353,8 @@ jobs:
             [[ "$PREVIOUS_VERSION" != "$version" ]]
             npx wrangler versions deploy "$PREVIOUS_VERSION@90%" "$version@10%" --env production --yes
             proof=$(mktemp -d "$RUNNER_TEMP/playback.XXXXXXXX")
-            PLAYER_STARTED=$(date +%s%3N)
+            # Not date: on Ubuntu 26.04 its %3N drops leading zeros, up to 0.9 s in the future.
+            PLAYER_STARTED=$(jq -n 'now * 1000 | floor')
             PLAYER_TAB=$(cat /proc/sys/kernel/random/uuid)
             export PLAYER_CANDIDATE="$version" PLAYER_STARTED PLAYER_TAB
             passed=false
