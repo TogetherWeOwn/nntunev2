@@ -9,9 +9,18 @@ use super::{AlbumMatch, Mirror, StoreError, Target, TargetHints, TargetKind};
 use crate::catalogue::is_catalogue_mbid;
 use crate::postgres::PgQuery;
 
+#[path = "mirror_compact.rs"]
+mod compact;
+
 pub(super) const MAX_RECORDINGS: i64 = 50;
 
-const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+macro_rules! various_artists {
+    () => {
+        "89ad4ac3-39f7-470e-963a-56509c546377"
+    };
+}
+use various_artists;
+const VARIOUS_ARTISTS: &str = various_artists!();
 
 fn isrcs(rec: &str, src: &str) -> String {
     format!(
@@ -64,11 +73,26 @@ pub(super) fn isrc_sql() -> String {
 
 // Rust and Postgres `lower` disagree on these characters (U+0130 lowers to `i` plus
 // U+0307), so they are translated before lowering.
-const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
-     '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
+macro_rules! title_key_sql {
+    ($col:literal) => {
+        concat!(
+            "regexp_replace(lower(translate(",
+            $col,
+            ", '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')"
+        )
+    };
+}
+use title_key_sql;
+const TITLE_KEY: &str = title_key_sql!("{}");
 
-const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
-     \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+macro_rules! whitespace {
+    () => {
+        "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+     \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+    };
+}
+use whitespace;
+const WHITESPACE: &str = whitespace!();
 
 pub(super) fn artist_title_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
@@ -295,8 +319,14 @@ impl<C: PgQuery> PgMirror<C> {
         Self { trace, ..self }
     }
 
-    async fn rows(&self, kind: &'static str, sql: &str, params: &[Param<'_>]) -> Res<Vec<Row>> {
+    async fn rows(
+        &self,
+        kind: &'static str,
+        [row_sql, packed_sql]: [&str; 2],
+        params: &[Param<'_>],
+    ) -> Res<Vec<Row>> {
         let mut timed = Timed::new(kind, self.trace.as_deref());
+        let sql = self.client.mirror_statement(row_sql, packed_sql);
         let rows = self.client.query_typed(sql, params).await;
         let rows = rows.map_err(|_| StoreError)?;
         timed.rows = Some(rows.len());
@@ -305,7 +335,9 @@ impl<C: PgQuery> PgMirror<C> {
 
     async fn by_isrc(&self, isrc: &str) -> Res<Found> {
         let params: [Param; 2] = [(&isrc, Type::TEXT), (&MAX_RECORDINGS, Type::INT8)];
-        let rows = self.rows("isrc", &isrc_sql(), &params).await?;
+        let rows = self
+            .rows("isrc", [&isrc_sql(), compact::ISRC], &params)
+            .await?;
         let over = rows.len() as i64 > MAX_RECORDINGS;
         Ok((rows.iter().map(recording).collect::<Res<_>>()?, over))
     }
@@ -318,7 +350,7 @@ impl<C: PgQuery> PgMirror<C> {
         let rows = self
             .rows(
                 "album_positions",
-                ALBUM_POSITIONS_SQL,
+                [ALBUM_POSITIONS_SQL, compact::ALBUM_POSITIONS],
                 &[(&release, Type::TEXT)],
             )
             .await?;
@@ -355,7 +387,11 @@ impl<C: PgQuery> PgMirror<C> {
             (&isrc, Type::TEXT),
         ];
         let rows = self
-            .rows("artist_title", &artist_title_sql(), &params)
+            .rows(
+                "artist_title",
+                [&artist_title_sql(), compact::ARTIST_TITLE],
+                &params,
+            )
             .await?;
         let over = rows.first().map(|r| get(r, "over")).transpose()?;
         let hits = rows.iter().filter(|r| {
@@ -409,11 +445,12 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         if !is_catalogue_mbid(&mbid) {
             return Ok(None);
         }
+        let recording_hints = recording_hints_sql();
         let sql = match target.kind {
-            TargetKind::Recording => recording_hints_sql(),
-            TargetKind::Release => RELEASE_HINTS_SQL.to_owned(),
+            TargetKind::Recording => [recording_hints.as_str(), compact::RECORDING_HINTS],
+            TargetKind::Release => [RELEASE_HINTS_SQL, compact::RELEASE_HINTS],
         };
-        let rows = self.rows("hints", &sql, &[(&mbid, Type::TEXT)]).await?;
+        let rows = self.rows("hints", sql, &[(&mbid, Type::TEXT)]).await?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
@@ -457,7 +494,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "carries",
-                TARGET_CARRIES_SQL,
+                [TARGET_CARRIES_SQL, compact::TARGET_CARRIES],
                 &[
                     (&mbid, Type::TEXT),
                     (&isrc.as_str(), Type::TEXT),
@@ -483,7 +520,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "album_at",
-                &album_at_sql(),
+                [&album_at_sql(), compact::ALBUM_AT],
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
@@ -523,7 +560,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "barcode_at",
-                BARCODE_AT_SQL,
+                [BARCODE_AT_SQL, compact::BARCODE_AT],
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
@@ -554,7 +591,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "other_edition",
-                GROUP_BARCODE_SQL,
+                [GROUP_BARCODE_SQL, compact::GROUP_BARCODE],
                 &[(&target.mbid, Type::TEXT), (&upc.gtin14(), Type::TEXT)],
             )
             .await?;
@@ -573,7 +610,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "tracklist",
-                TRACKLIST_SQL,
+                [TRACKLIST_SQL, compact::TRACKLIST],
                 &[(&release, Type::BOOL), (&mbid, Type::TEXT)],
             )
             .await?;
@@ -608,7 +645,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "album_files",
-                ALBUM_FILES_SQL,
+                [ALBUM_FILES_SQL, compact::ALBUM_FILES],
                 &[
                     (&release, Type::TEXT),
                     (&manifest, Type::TEXT),
@@ -630,23 +667,12 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
     }
 }
 
-#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-impl<C: PgQuery> PgMirror<C> {
-    pub(super) async fn fulfilment_tags(
-        &self,
-        file: super::SinkFile<'_>,
-    ) -> Result<super::runtime_ingest::Tags, super::HandoffError> {
-        use super::pull::{refuse, retry};
-
-        let recording = &file.file.recording_mbid;
-        let release = file.release_mbid;
-        let disc = file.file.disc_number.and_then(|n| i32::try_from(n).ok());
-        let track = file.file.track_number.and_then(|n| i32::try_from(n).ok());
-        let isrc = &file.file.isrc;
-        let rows = self
-            .client
-            .query_typed(
-                "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+const OCCURRENCE_SQL: &str =
+    "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
                     rec.title, a.name, rel.title
              FROM public.mb_track t
              JOIN public.mb_recording rec ON rec.mbid = t.recording_mbid
@@ -662,7 +688,29 @@ impl<C: PgQuery> PgMirror<C> {
                     OR ($2 IS NOT NULL AND NOT EXISTS (SELECT FROM public.mb_recording_isrc n
                          WHERE n.recording_mbid = rec.mbid)
                        AND NOT EXISTS (SELECT FROM public.mb_recording_isrc k WHERE k.isrc = $5)))
-             LIMIT 2",
+             LIMIT 2";
+
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+impl<C: PgQuery> PgMirror<C> {
+    pub(super) async fn occurrence(
+        &self,
+        file: super::SinkFile<'_>,
+    ) -> Result<Row, super::HandoffError> {
+        use super::pull::{refuse, retry};
+
+        let recording = &file.file.recording_mbid;
+        let release = file.release_mbid;
+        let disc = file.file.disc_number.and_then(|n| i32::try_from(n).ok());
+        let track = file.file.track_number.and_then(|n| i32::try_from(n).ok());
+        let isrc = &file.file.isrc;
+        let rows = self
+            .client
+            .query_typed(
+                self.client
+                    .mirror_statement(OCCURRENCE_SQL, compact::OCCURRENCE),
                 &[
                     (recording, Type::TEXT),
                     (&release, Type::TEXT),
@@ -673,9 +721,21 @@ impl<C: PgQuery> PgMirror<C> {
             )
             .await
             .map_err(|_| retry("fulfilment_mirror_unavailable"))?;
-        let [row] = rows.as_slice() else {
-            return Err(refuse("fulfilment_occurrence_unconfirmed"));
-        };
+        let mut rows = rows.into_iter();
+        match (rows.next(), rows.next()) {
+            (Some(row), None) => Ok(row),
+            _ => Err(refuse("fulfilment_occurrence_unconfirmed")),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+impl<C: PgQuery> PgMirror<C> {
+    pub(super) async fn fulfilment_tags(
+        &self,
+        file: super::SinkFile<'_>,
+    ) -> Result<super::runtime_ingest::Tags, super::HandoffError> {
+        let row = self.occurrence(file).await?;
         Ok(super::runtime_ingest::Tags {
             release: row.get(0),
             recording: row.get(1),
