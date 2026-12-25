@@ -251,6 +251,8 @@ nothing otherwise; the web Worker allows WebAssembly in its CSP only while its o
   demoted role stops new passes at once and a held one at its end. It differs in three ways: a lease that no longer holds the play is
   `409` `superseded` (media keeps `404`), a client `Range` is never forwarded,
   and the reply is an opaque `application/octet-stream`, never audio.
+  Stream seals and sends a piece while it reads storage, so a storage failure
+  after the first byte ends the body early and the player asks for the piece again.
 - **Pace.** Stream charges each granted piece to the account's listening clock
   and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
   no room; the API passes it through. The Durable Object keeps each play's

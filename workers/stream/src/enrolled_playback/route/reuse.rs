@@ -230,6 +230,7 @@ mod tests {
     use std::{
         cell::Cell,
         ops::Range,
+        task::{Context, Poll},
         time::{Duration, UNIX_EPOCH},
     };
 
@@ -237,6 +238,7 @@ mod tests {
         digest_enrollment::{DigestEnrollment, OriginManifest, PlaybackManifest},
         digest_read_snapshot::DigestReadSnapshot,
         media_envelope::{wrap_scheme2, EnvelopeContext},
+        original_source::SourceError,
         s3_locator::{S3Locator, S3MediaMetadata},
     };
 
@@ -244,7 +246,7 @@ mod tests {
     use crate::{
         api_error::ApiError,
         enrolled_playback::{route::serve_verified, EnrolledMedia},
-        piece::CollectingWriter,
+        original_play::OriginalWriter,
         play_route::PlayRouteRequest,
     };
 
@@ -275,6 +277,29 @@ mod tests {
         lease: Cell<bool>,
         media_reads: RefCell<Vec<Range<u64>>>,
         page_reads: Cell<usize>,
+    }
+
+    struct CollectingWriter(Rc<RefCell<Vec<u8>>>);
+
+    impl OriginalWriter for CollectingWriter {
+        fn poll_cancel(&mut self, _: &mut Context<'_>) -> Poll<SourceError> {
+            Poll::Pending
+        }
+
+        fn poll_write(
+            &mut self,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<Result<usize, SourceError>> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn abort(&mut self) {}
     }
 
     struct Bytes(io::Cursor<Vec<u8>>);
@@ -361,7 +386,7 @@ mod tests {
                 Some(&reusing),
                 now,
                 async |_, _| Ok(Some(format!("bytes={}-{}", range.start, range.end - 1))),
-                |head| Ok(Some(CollectingWriter::new(out.clone(), head.len))),
+                |_| Ok(Some(CollectingWriter(out.clone()))),
                 |_| {},
             )
             .await
