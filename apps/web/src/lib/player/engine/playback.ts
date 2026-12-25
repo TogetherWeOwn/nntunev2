@@ -434,7 +434,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private async step(): Promise<void> {
 		const s = this.status;
-		if (!s || this.unreported || this.closed || this.failure) return;
+		if (!s?.hasInfo || this.unreported || this.closed || this.failure) return;
 		if (s.starved && s.queued === 0 && this.pushed >= 0 && (!this.seekJob || s.seekReady)) this.map.learn(this.pushed + 1, s.decodedUntilMs);
 		const job = this.seekJob;
 		if (job) return this.stepSeek(job, s);
