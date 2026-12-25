@@ -2,7 +2,7 @@
 	import { dismissToast, type Toast } from '#lib/shell/toasts.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
-	let { toasts }: { toasts: Toast[] } = $props();
+	let { toasts, bare = false }: { toasts: Toast[]; bare?: boolean } = $props();
 
 	function onToastAction(toast: Toast): void {
 		toast.action?.run();
@@ -10,7 +10,7 @@
 	}
 </script>
 
-<div class="nt-toasts" role="status" aria-live="polite">
+{#snippet items()}
 	{#each toasts as toast (toast.id)}
 		<div class="nt-toast" data-testid="toast">
 			{#if toast.message}<span>{toast.message}</span>{/if}
@@ -20,7 +20,15 @@
 			{/if}
 		</div>
 	{/each}
-</div>
+{/snippet}
+
+{#if bare}
+	{@render items()}
+{:else}
+	<div class="nt-toasts" role="status" aria-live="polite">
+		{@render items()}
+	</div>
+{/if}
 
 <style>
 	.nt-toasts {

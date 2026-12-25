@@ -7,7 +7,7 @@
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from '#lib/library/storage-keys.js';
-	import { clearToasts, onToasts, type Toast } from '#lib/shell/toasts.js';
+	import { clearToasts, dismissToast, onToasts, type Toast } from '#lib/shell/toasts.js';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -276,7 +276,80 @@
 	});
 
 	let toasts = $state<Toast[]>([]);
+	let ToastHost = $state.raw<typeof import('#lib/shell/ToastHost.svelte').default | null>(null);
+	let fallbackIds = $state.raw<ReadonlySet<number>>(new Set());
+	let fallbackHost = $state<HTMLDivElement | undefined>();
+	let loadingToastHost = false;
+	const fallbackNodes = new Map<number, HTMLDivElement>();
+	const fallbackToasts = $derived(toasts.filter((toast) => fallbackIds.has(toast.id)));
+	const hostToasts = $derived(toasts.filter((toast) => !fallbackIds.has(toast.id)));
 	let rightSnippet: Snippet | null = $state(null);
+
+	function renderFallbackToast(toast: Toast): HTMLDivElement {
+		const item = document.createElement('div');
+		item.className = 'nt-toast';
+		item.dataset.testid = 'toast';
+		if (toast.message) {
+			const text = document.createElement('span');
+			text.textContent = toast.message;
+			item.append(text);
+		}
+		if (toast.requestId) {
+			const ref = document.createElement('span');
+			ref.textContent = `Give us this code if you contact support. ${toast.requestId}`;
+			item.append(ref);
+		}
+		if (toast.action) {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.textContent = toast.action.label;
+			button.onclick = () => {
+				toast.action?.run();
+				dismissToast(toast.id);
+			};
+			item.append(button);
+		}
+		return item;
+	}
+
+	$effect(() => {
+		if (hostToasts.length === 0 || ToastHost || loadingToastHost) return;
+		loadingToastHost = true;
+		void import('#lib/shell/ToastHost.svelte').then(
+			(loaded) => {
+				loadingToastHost = false;
+				ToastHost = loaded.default;
+			},
+			() => {
+				loadingToastHost = false;
+				const current = untrack(() => toasts);
+				if (current.length > 0) {
+					fallbackIds = new Set([...untrack(() => fallbackIds), ...current.map((toast) => toast.id)]);
+				}
+			}
+		);
+	});
+
+	$effect(() => {
+		const host = fallbackHost;
+		if (!host) {
+			fallbackNodes.clear();
+			return;
+		}
+		const keep = new Set(fallbackToasts.map((toast) => toast.id));
+		for (const [id, node] of fallbackNodes) {
+			if (!keep.has(id)) {
+				node.remove();
+				fallbackNodes.delete(id);
+			}
+		}
+		for (const toast of fallbackToasts) {
+			if (fallbackNodes.has(toast.id)) continue;
+			const node = renderFallbackToast(toast);
+			host.append(node);
+			fallbackNodes.set(toast.id, node);
+		}
+	});
 
 	function clearShellAtAuthBoundary(): void {
 		clearToasts();
@@ -293,6 +366,12 @@
 	$effect(() => {
 		const offToasts = onToasts((list) => {
 			toasts = [...list];
+			const current = untrack(() => fallbackIds);
+			if (current.size > 0) {
+				const active = new Set(list.map((toast) => toast.id));
+				const kept = [...current].filter((id) => active.has(id));
+				if (kept.length !== current.size) fallbackIds = new Set(kept);
+			}
 		});
 		const offPanel = onRightPanel((panel) => {
 			rightSnippet = panel;
@@ -457,10 +536,15 @@
 	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
 {/snippet}
 
-{#if toasts.length > 0}
-	{#await import('#lib/shell/ToastHost.svelte').catch(() => null) then loaded}
-		{#if loaded}<loaded.default {toasts} />{/if}
-	{/await}
+{#if toasts.length > 0 && (ToastHost || fallbackToasts.length > 0)}
+	<div class="nt-toasts" role="status" aria-live="polite">
+		{#if fallbackToasts.length > 0}
+			<div class="nt-toast-fallback" bind:this={fallbackHost}></div>
+		{/if}
+		{#if ToastHost && hostToasts.length > 0}
+			<ToastHost toasts={hostToasts} bare />
+		{/if}
+	</div>
 {/if}
 
 {#if paywall && PaywallModal}
@@ -674,6 +758,40 @@
 	}
 
 	.nt-tabbar { display: none; background: var(--nt-shell-pane); }
+
+	.nt-toasts {
+		position: fixed;
+		inset-inline-end: var(--nt-space-3);
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) + var(--nt-space-3));
+		z-index: var(--nt-z-toast);
+		display: flex;
+		flex-direction: column;
+		gap: var(--nt-space-2);
+		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
+	}
+
+	.nt-toast-fallback { display: contents; }
+
+	.nt-toast-fallback :global(.nt-toast) {
+		display: flex;
+		align-items: center;
+		gap: var(--nt-space-2) var(--nt-space-3);
+		padding: var(--nt-space-2) var(--nt-space-3);
+		box-shadow: var(--nt-shadow-overlay);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+		background: var(--nt-bg-raised);
+		color: var(--nt-fg);
+	}
+
+	.nt-toast-fallback :global(.nt-toast > button) {
+		padding: var(--nt-space-1) var(--nt-space-2);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+		background: var(--nt-bg);
+		color: var(--nt-fg);
+		white-space: nowrap;
+	}
 
 	.nt-body:has(> .nt-right-panel) > :global(main) { width: 100%; }
 
