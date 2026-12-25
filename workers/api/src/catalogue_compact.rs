@@ -9,9 +9,10 @@ pub(crate) const LAYOUT: &str = "
         WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active' AND c.relkind = 'r'
     )";
 
-// The packed mirror has no recording-to-releases index. A track on a release credited to
-// Various Artists, or to nobody, therefore keeps that credit here, where the row layout
-// looks for a performer on the recording's other releases.
+// Nothing may create the marker yet. #3285: the packed mirror lacks `mb_track.title` and a
+// recording-to-releases index, so a track on a Various Artists or uncredited release keeps that
+// credit, and LIBRARY_RELEASES has no `performers`. #3284: packed similarity search, unused here,
+// also returns names scoring exactly 0.7.
 pub(crate) const LIBRARY_ENRICHMENT: &str = concat!(
     "
     WITH releases AS (
