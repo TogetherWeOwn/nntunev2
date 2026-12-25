@@ -1,7 +1,10 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import type { PlayPiece } from '../../api/client.js';
 import type { Scoped, WorkletLink, WorkletStatus } from './link.js';
+import { CACHE_PIECES } from './pieceCache.js';
 import { Playback } from './playback.js';
 import type { PieceReader } from './types.js';
 
@@ -35,16 +38,20 @@ type Arriving = ReturnType<typeof arriving>;
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-/** A worklet that reports after every message and every 250 ms, and decodes a moment after each piece. `starts` holds where each piece begins. The
- * frame on that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces a test sends by hand,
- * one entry for each time the piece is asked for. The first part of a piece holds its first second. */
+/**
+ * A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
+ * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
+ * a test sends by hand, one entry for each request. The first part of a piece holds its first second.
+ */
 async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}) {
 	const requests: number[] = [];
 	const sent: string[] = [];
+	const pieces: WeakRef<ArrayBuffer>[] = [];
 	const status: WorkletStatus = {
 		state: 'paused', fault: 0, positionMs: 0, decodedUntilMs: 0, hasInfo: false, starved: true, queued: 0, seekReady: false, seekSeq: 0, lateMs: -1, at: 0
 	};
 	let first = -1;
+	let last = -1;
 	let target = 0;
 	let allowLate = true;
 	const report = () => {
@@ -58,9 +65,9 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 		status.hasInfo = true;
 		if (n === first && start > target && !allowLate) status.lateMs = start;
 		else {
-			if (end > target) Object.assign(status, { seekReady: true, positionMs: target });
-			status.decodedUntilMs = Math.min(end, target + RING_MS);
-			if (end < target + RING_MS) Object.assign(status, { starved: true, queued: 0 });
+			if (end > target) status.seekReady = true;
+			status.decodedUntilMs = Math.min(end, status.positionMs + RING_MS);
+			if (end < status.positionMs + RING_MS) Object.assign(status, { starved: true, queued: 0 });
 		}
 		report();
 	};
@@ -82,12 +89,13 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 				if (answers[msg.n]) sent.push(`${msg.n}:${msg.first ? 'first ' : ''}${[...new Uint8Array(msg.bytes)]}${msg.last ? ' last' : ''}`);
 				if (first < 0) first = msg.n;
 				if (msg.last) {
+					last = msg.n;
 					Object.assign(status, { starved: false, queued: status.queued + 1 });
 					setTimeout(decode, 5, msg.n);
 				} else {
 					status.hasInfo = true;
 					if (msg.n === first && starts[msg.n]! + FRAME_MS > target && !allowLate) status.lateMs = starts[msg.n]! + FRAME_MS;
-					else if (target >= starts[msg.n]! && target < starts[msg.n]! + 1_000) Object.assign(status, { seekReady: true, positionMs: target });
+					else if (target >= starts[msg.n]! && target < starts[msg.n]! + 1_000) status.seekReady = true;
 				}
 			}
 			report();
@@ -106,8 +114,14 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 			const answer = answers[n]?.shift();
 			if (answer) return read(answer.response).then((bytes) => ({ kind: 'piece', bytes }));
 			return new Promise<PlayPiece>((resolve, reject) => {
-				setTimeout(() => resolve({ kind: 'piece', bytes: new ArrayBuffer(8) }), fetchMs);
-				signal.addEventListener('abort', () => reject(signal.reason));
+				const cancel = () => reject(signal.reason);
+				signal.addEventListener('abort', cancel);
+				setTimeout(() => {
+					signal.removeEventListener('abort', cancel);
+					const bytes = new ArrayBuffer(8);
+					pieces.push(new WeakRef(bytes));
+					resolve({ kind: 'piece', bytes });
+				}, fetchMs);
 			});
 		}
 	});
@@ -124,10 +138,11 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	};
 	const listen = async (ms: number) => {
 		status.positionMs += ms;
-		status.decodedUntilMs += ms;
+		status.decodedUntilMs = Math.min(starts[last + 1]!, status.positionMs + RING_MS);
+		status.queued = last + 2 - starts.findIndex((start) => start > status.decodedUntilMs);
 		await vi.advanceTimersByTimeAsync(300);
 	};
-	return { playback, requests, sent, started, jump, listen };
+	return { playback, requests, sent, pieces, started, jump, listen };
 }
 
 test('a report sent before the first piece arrives does not ask for the second one', async () => {
@@ -146,11 +161,14 @@ test('a drag asks for the piece where it starts and the piece where it rests', a
 	expect(playback.positionMs()).toBe(151_000);
 });
 
-test.each([20, 180])('a second jump %i ms later into the piece on its way does not ask for it again', async (gapMs) => {
-	const { playback, requests, jump } = await open();
+test.each([20, 180])('a second jump %i ms later into the piece on its way takes that one without a wait', async (gapMs) => {
+	const { playback, requests } = await open();
+	const landed = vi.fn();
 	void playback.seek(31_000);
 	await vi.advanceTimersByTimeAsync(gapMs);
-	await jump(32_000);
+	void playback.seek(32_000).then(landed);
+	await vi.advanceTimersByTimeAsync(150);
+	expect(landed).toHaveBeenCalledOnce();
 	expect(requests).toEqual([0, 3]);
 });
 
@@ -229,14 +247,15 @@ test('a piece that breaks off is asked for again and starts over in the worklet'
 
 test('a second jump into the piece on its way gets the parts that already arrived', async () => {
 	const answer = arriving();
-	const { playback, requests, sent, jump } = await open(EVEN, 100, { 3: [answer] });
+	const { playback, requests, sent } = await open(EVEN, 100, { 3: [answer] });
+	const landed = vi.fn();
 	void playback.seek(31_000);
 	await vi.advanceTimersByTimeAsync(50);
 	await answer.part(1);
-	const second = jump(32_000);
+	void playback.seek(32_000).then(landed);
 	await answer.part(2);
 	await answer.end();
-	await second;
+	expect(landed).toHaveBeenCalledOnce();
 	expect(sent).toEqual(['seek', '3:first 1', 'seek', '3:first 1', '3:2', '3: last']);
 	expect(requests).toEqual([0, 3]);
 });
@@ -282,4 +301,16 @@ test('a jump that lands late waits for the rest of its piece, so that piece is n
 	expect(landed).toHaveBeenCalledOnce();
 	expect(requests).toEqual([0, 5, 4]);
 	expect(sent.filter((what) => what === 'seek')).toHaveLength(2);
+});
+
+test('listening on without a jump holds no more pieces than the cache keeps', async () => {
+	const { playback, pieces, listen } = await open();
+	for (let i = 0; i < 40; i++) await listen(4_000);
+	expect(pieces.length).toBeGreaterThan(2 * CACHE_PIECES);
+	vi.useRealTimers();
+	await new Promise((resolve) => setTimeout(resolve));
+	setFlagsFromString('--expose-gc');
+	runInNewContext('gc')();
+	expect(pieces.filter((piece) => piece.deref()).length).toBeLessThanOrEqual(CACHE_PIECES);
+	expect(playback.positionMs()).toBe(160_000);
 });

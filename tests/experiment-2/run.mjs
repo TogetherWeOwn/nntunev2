@@ -265,7 +265,7 @@ for (const spec of TRACKS) {
 			meanSoundBytes: average(rows, 'soundBytes'),
 			medianSoundMs: round(quantile(rows.map((row) => row.soundMs), 0.5)), worstSoundMs: round(quantile(rows.map((row) => row.soundMs), 1)),
 			medianSeekMs: round(quantile(rows.map((row) => row.seekMs), 0.5)), worstSeekMs: round(quantile(rows.map((row) => row.seekMs), 1)),
-			tenSecondsLater: { meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
+			listening: { listenMs: LISTEN_MS, meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
 		},
 		hops: { jumpsEach: HOPS, meanBytes: average(hops, 'bytes'), meanStoredBytes: average(hops, 'stored'), meanRequests: average(hops, 'requests'),
 			meanRefused: average(hops, 'refused'), worstSilentMs: round(Math.max(...hops.map((row) => row.worstSilentMs))), soundless: sum(hops, 'soundless'), errors: sum(hops, 'errors') },
