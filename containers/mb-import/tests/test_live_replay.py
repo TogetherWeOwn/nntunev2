@@ -271,8 +271,7 @@ class ReplayTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_compact_replay_shows_what_changed(self):
-        self.postgres_mirror(titles="absent", dbname="nntune_mb_prune_rehearsal")
-        self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+        self.postgres_mirror(dbname="nntune_mb_prune_rehearsal")
         sql("CREATE EXTENSION roaringbitmap")
         for script in ("prune-mirror.sql", "compact-delta.sql"):
             sql((TESTS.parent / script).read_text())
@@ -283,6 +282,7 @@ class ReplayTest(unittest.TestCase):
             (change("link_attribute", "i", {}, video), renamed),
             (change("track", "u", {"id": "71"}, {"recording": "51"}), renamed),
             (change("link_attribute", "d", video, {}), ""),
+            (change("track", "u", {"id": "73"}, {"name": "A recording (radio edit)"}), ""),
         )
         packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n}" * 64, (edit,))
                    for n, (edit, _) in enumerate(steps, 1)]
@@ -290,16 +290,20 @@ class ReplayTest(unittest.TestCase):
             self.assertTrue(replay.stage_packet(self.db, step, self.work, True))
             self.assertEqual(replay.publish(self.db, self.work, True)[0], step.sequence)
             self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), shown)
-        self.assertEqual(sql("SELECT medium_no, track_no FROM mb_pruned.mb_tracks_for_release("
-                             "'55555555-5555-4555-8555-555555555555') "
-                             "WHERE recording_mbid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'"), "1|2")
+        recording, moved = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        self.assertEqual(sql("SELECT medium_no, track_no, recording_mbid, title FROM mb_pruned.mb_tracks_for_release("
+                             "'55555555-5555-4555-8555-555555555555') ORDER BY 1, 2"),
+                         f"1|1|{recording}|\n1|2|{moved}|A recording (live)\n2|1|{recording}|A recording (radio edit)")
+        self.assertEqual(sql(f"SELECT title, track_no FROM mb_pruned.mb_tracks_for_recording('{moved}')"),
+                         "A recording (live)|2")
+        self.assertEqual(sql(f"SELECT title FROM mb_pruned.mb_recording_lookup(ARRAY['{recording}'::uuid])"),
+                         "A recording")
 
-        with self.db:
-            self.db.execute("UPDATE track_title SET state='published'")
+        sql("ALTER TABLE mb_pruned.delta_track DROP COLUMN title")
         before = replay.local_state(self.db)
-        titled = packet(before[0][0] + 1, before[1] + timedelta(hours=1), "9" * 64, ())
+        later = packet(before[0][0] + 1, before[1] + timedelta(hours=1), "9" * 64, ())
         with self.assertRaisesRegex(RefreshError, "compact_track_titles_unsupported"):
-            replay.stage_packet(self.db, titled, self.work, True)
+            replay.stage_packet(self.db, later, self.work, True)
         self.assertEqual(replay.local_state(self.db), before)
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
