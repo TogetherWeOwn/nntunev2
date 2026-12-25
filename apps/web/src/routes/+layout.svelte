@@ -53,10 +53,6 @@
 		else root.setAttribute(APPEARANCE_ATTRIBUTE, value);
 	}
 
-	function onAppearanceChange(event: Event): void {
-		chooseAppearance((event.currentTarget as HTMLSelectElement).value as Appearance);
-	}
-
 	function chooseAppearance(value: Appearance): void {
 		appearance = value;
 		applyAppearance(value);
@@ -238,14 +234,8 @@
 		if (restoreAfterNavigation) {
 			restoreAfterNavigation = false;
 			restoreFocus();
-		} else if (returnToOpener) {
-			const opener = [
-				playerOpener ? document.getElementById(playerOpener) : null,
-				document.getElementById('nt-player-expand'),
-				document.getElementById('nt-player-track')
-			].find((link) => link?.getClientRects().length);
-			opener?.focus({ preventScroll: true });
-			if (document.activeElement !== opener) focusMain();
+		} else if (returnToOpener && !member?.focusPlayerOpener(playerOpener)) {
+			focusMain();
 		}
 	});
 
@@ -253,12 +243,12 @@
 	let ToastHost = $state.raw<typeof import('#lib/shell/ToastHost.svelte').default | null>(null);
 	let fallbackUpTo = $state(0);
 	let loadingToast = false;
-	const fallback = $derived(toasts.filter((toast) => toast.id <= fallbackUpTo).at(-1));
-	const hosted = $derived(toasts.filter((toast) => toast.id > fallbackUpTo));
+	const fallback = $derived(fallbackUpTo ? toasts.filter((toast) => toast.id <= fallbackUpTo).at(-1) : undefined);
 	let rightSnippet: Snippet | null = $state(null);
 
 	$effect(() => {
-		if (ToastHost || loadingToast || !hosted.length) return;
+		const last = toasts.at(-1);
+		if (!last || ToastHost || loadingToast || last.id <= fallbackUpTo) return;
 		loadingToast = true;
 		void import('#lib/shell/ToastHost.svelte').then(
 			(loaded) => {
@@ -334,11 +324,7 @@
 			</nav>
 			<div class="nt-appearance nt-public-appearance">
 				<label for="nt-appearance-select">Appearance</label>
-				<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
-					<option value="system">System</option>
-					<option value="light">Light</option>
-					<option value="dark">Dark</option>
-				</select>
+				{@render appearanceSelect()}
 			</div>
 		</div>
 	</header>
@@ -434,16 +420,20 @@
 	</nav>{/if}
 {/if}
 
+{#snippet appearanceSelect()}
+	<select id="nt-appearance-select" value={appearance} onchange={(event) => chooseAppearance(event.currentTarget.value as Appearance)}>
+		<option value="system">System</option>
+		<option value="light">Light</option>
+		<option value="dark">Dark</option>
+	</select>
+{/snippet}
+
 {#snippet appearanceControl()}
 	<div class="nt-appearance nt-appearance-control">
 		<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={18} />
 		<label for="nt-appearance-select">Appearance</label>
 		<span class="nt-appearance-chevron"><Icon name="chevron-down" size={14} /></span>
-		<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
-			<option value="system">System</option>
-			<option value="light">Light</option>
-			<option value="dark">Dark</option>
-		</select>
+		{@render appearanceSelect()}
 	</div>
 {/snippet}
 
@@ -451,13 +441,13 @@
 	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
 {/snippet}
 
-{#if fallback || (ToastHost && hosted.length)}
+{#if toasts.length && (ToastHost || fallback)}
 	<div class="nt-toasts" role="status" aria-live="polite">
 		{#if fallback}
 			<div class="nt-toast" data-testid="toast">{fallback.message || fallback.requestId}</div>
 		{/if}
-		{#if ToastHost && hosted.length}
-			<ToastHost toasts={hosted} bare />
+		{#if ToastHost}
+			<ToastHost toasts={fallbackUpTo ? toasts.filter((toast) => toast.id > fallbackUpTo) : toasts} bare />
 		{/if}
 	</div>
 {/if}

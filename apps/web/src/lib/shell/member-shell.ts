@@ -36,4 +36,14 @@ export function moveMenuFocus(event: KeyboardEvent): void {
 			: items[(at - 1 + items.length) % items.length];
 	next?.focus();
 }
+export function focusPlayerOpener(openerId: string | undefined): boolean {
+	const opener = [
+		openerId ? document.getElementById(openerId) : null,
+		document.getElementById('nt-player-expand'),
+		document.getElementById('nt-player-track')
+	].find((link) => link?.getClientRects().length);
+	opener?.focus({ preventScroll: true });
+	return document.activeElement === opener;
+}
+
 export { default as WhatsNew } from './WhatsNewLoader.svelte';
