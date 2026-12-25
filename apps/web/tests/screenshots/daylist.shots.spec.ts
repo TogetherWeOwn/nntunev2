@@ -498,7 +498,7 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await installCatalogueMocks(page);
 		await page.route('**/v1/me/daylist**', () => undefined);
 		await page.goto(origin);
-		await expect(page.getByRole('status')).toBeAttached();
+		await expect(page.getByRole('status').filter({ hasText: 'Loading your Daylist…' })).toBeAttached();
 		await page.screenshot({ path: `${shotDir}/daylist-loading-${name}.png` });
 		await context.close();
 	});
