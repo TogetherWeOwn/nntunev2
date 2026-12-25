@@ -9,6 +9,8 @@
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
+	import { page } from '$app/state';
+	import { signInHref } from '../return-path.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -183,7 +185,7 @@
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
 			{#if view.kind === 'signin'}
 				<h1>Sign in to see this album</h1>
-				<p>Albums are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
+				<p>Albums are for members. <a href={signInHref(page.url)}>Sign in</a> and we will bring you back.</p>
 			{:else if view.kind === 'missing'}
 				<h1>We couldn’t find that album</h1>
 				<p>It may have moved, or the link is out of date. <a href="/home">Back to home</a></p>

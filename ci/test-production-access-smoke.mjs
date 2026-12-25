@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { verifyInviteRequired, verifyPublicHomes } from '../bin/production-public-smoke.mjs';
+import { verifyInviteRequired, verifyMemberBoundary, verifyPublicHomes } from '../bin/production-public-smoke.mjs';
 import { productionSmokeAccess, smoke, verifyProductionAccessDenial } from '../bin/smoke.mjs';
 
 const apex = 'https://nntune.com';
@@ -69,6 +69,20 @@ test('missing credentials, malformed credentials and other origins fail before a
   await assert.rejects(smoke(apex, { productionAccess: { ...access, secret: 'synthetic\n' } }), /Missing or invalid/);
   await assert.rejects(smoke('https://staging.nntune.com', { productionAccess: access }), /require the production apex/);
   assert.equal(requests, 0);
+});
+
+test('member pages redirect to sign-in with the page that was asked for', async () => {
+  const boundary = (location) => verifyMemberBoundary({
+    request: async (url) => {
+      const { pathname } = new URL(url);
+      return /^\/(api|v1)\//.test(pathname) ? Response.json({}, { status: 401 })
+        : new Response(null, { status: 303, headers: { location: location(pathname) } });
+    },
+  });
+  await boundary((path) => '/login?next=' + encodeURIComponent(path));
+  await boundary(() => '/login');
+  await assert.rejects(boundary(() => '/login?next=%2Felsewhere'), /expected an app sign-in redirect/);
+  await assert.rejects(boundary(() => 'https://other.example.test/login'), /expected an app sign-in redirect/);
 });
 
 test('the apex home is 200 and www permanently redirects to it', async () => {

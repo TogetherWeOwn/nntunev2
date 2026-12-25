@@ -16,6 +16,7 @@
 
 	let email = $state('');
 	let status = $state<'idle' | 'sending' | 'sent' | 'error'>('idle');
+	let returns = $state(false);
 	let passkeyStatus = $state<
 		'idle' | 'working' | 'unsupported' | 'dismissed' | 'error' | 'email-required'
 	>('idle');
@@ -30,11 +31,15 @@
 		status = 'sending';
 		const attemptedEmail = email.trim();
 		try {
-			const { ApiClient } = await import('#lib/api/client.js');
+			const [{ ApiClient }, { askedPath, keepReturnPath }] = await Promise.all([
+				import('#lib/api/client.js'),
+				import('#lib/return-path.js')
+			]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			await client.requestMagicLink(attemptedEmail, attempt.signal);
 			if (attempt.signal.aborted) return;
+			returns = keepReturnPath(askedPath());
 			status = 'sent';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
@@ -147,7 +152,7 @@
 			</button>
 		</form>
 		{#if status === 'sent'}
-			<p role="status">Check your inbox for a sign-in link.</p>
+			<p role="status">Check your inbox for a sign-in link.{#if returns} Open it in this browser and we will bring you back.{/if}</p>
 		{:else if status === 'error'}
 			<p role="alert">Something went wrong. Try again.</p>
 		{/if}

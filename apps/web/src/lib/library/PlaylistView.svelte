@@ -16,6 +16,8 @@
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
+	import { page } from '$app/state';
+	import { signInHref } from '../return-path.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -206,7 +208,7 @@
 		</section>
 	{:else if status.kind === 'signin'}
 		<section class="notice">
-			<p>Sign in to see this playlist. <a href="/login">Sign in</a> and we will bring you back.</p>
+			<p>Sign in to see this playlist. <a href={signInHref(page.url)}>Sign in</a> and we will bring you back.</p>
 		</section>
 	{:else if status.kind === 'error'}
 		<section class="notice" role="alert">
