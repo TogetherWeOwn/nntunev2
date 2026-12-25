@@ -764,10 +764,18 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
     }
     assert_eq!(h.store.browser_playback_opens.get(), 0);
 
+    for input in [
+        json!({"track_id":"track", "session_id":"tab-1", "protocol":3}),
+        json!({"track_id":"track", "session_id":"tab-1", "protocol":null, "client_pub":key}),
+    ] {
+        assert_eq!(issue(&h, input).status, 400);
+    }
+    assert_eq!(h.store.browser_playback_opens.get(), 0);
+
     // Stream refusing the open is the ordinary unavailable answer.
     assert_eq!(issue(&h, protected.clone()).status, 503);
     h.store.protected_open_reply.replace(Some(server.clone()));
-    let response = issue(&h, protected);
+    let response = issue(&h, protected.clone());
     assert_eq!(response.status, 200);
     let reply: Value = serde_json::from_str(&response.body).unwrap();
     assert_eq!(
@@ -792,17 +800,30 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
             "epoch": MEDIA_EPOCH,
             "track_id": "track",
             "client_pub": key,
+            "protocol": 2,
             "expires_at": 12,
         })
     );
     drop(opens);
+
+    for protocol in [1, 2, 3, 4] {
+        let mut input = protected.clone();
+        input["protocol"] = protocol.into();
+        let response = issue(&h, input);
+        if matches!(protocol, 2 | 3) {
+            assert_eq!(response.status, 200);
+            assert_eq!(serde_json::from_str::<Value>(&response.body).unwrap()["protocol"], protocol);
+        } else {
+            assert_eq!(response.status, 400);
+        }
+    }
 
     // Without a key the start is today's start, switch or no switch.
     let plain = issue(&h, json!({"track_id": "track", "session_id": "tab-1"}));
     assert_eq!(plain.status, 200);
     let plain: Value = serde_json::from_str(&plain.body).unwrap();
     assert!(plain.get("serverPub").is_none() && plain.get("protocol").is_none());
-    assert_eq!(h.store.protected_opens.borrow().len(), 2);
+    assert_eq!(h.store.protected_opens.borrow().len(), 4);
 }
 
 #[test]

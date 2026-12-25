@@ -24,9 +24,9 @@ pub struct Header<'a> {
 }
 
 impl Header<'_> {
-    fn encode(&self) -> Vec<u8> {
+    fn encode(&self, protocol: u8) -> Vec<u8> {
         let id = self.slot.play_id.as_bytes();
-        let mut out = vec![PROTOCOL_VERSION];
+        let mut out = vec![protocol];
         out.extend_from_slice(&u16::try_from(id.len()).unwrap_or(u16::MAX).to_be_bytes());
         out.extend_from_slice(id);
         out.extend_from_slice(&self.slot.epoch.0.to_be_bytes());
@@ -73,11 +73,21 @@ fn aad(header: &[u8], index: u32, last: bool) -> Vec<u8> {
 /// plaintext seals as one empty sub-chunk, so every piece has a last
 /// sub-chunk to authenticate.
 pub fn seal_piece(header: &Header<'_>, key: &PieceKey, plaintext: &[u8]) -> Result<Vec<u8>> {
+    seal_piece_for(PROTOCOL_VERSION, header, key, plaintext)
+}
+
+pub fn seal_piece_for(
+    protocol: u8,
+    header: &Header<'_>,
+    key: &PieceKey,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    crate::label(protocol)?;
     if plaintext.len() > MAX_PIECE_BYTES {
         return Err(Error::TooLarge);
     }
     let cipher = cipher(key)?;
-    let head = header.encode();
+    let head = header.encode(protocol);
     let count = plaintext.len().div_ceil(SUBCHUNK_BYTES).max(1);
     let mut out = Vec::with_capacity(head.len() + plaintext.len() + count * TAG_BYTES);
     out.extend_from_slice(&head);

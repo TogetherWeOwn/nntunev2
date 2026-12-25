@@ -147,12 +147,12 @@ let plays = 0;
 
 async function open(engine, track) {
 	const id = `play-${++plays}`;
-	const server = new Server(track, id);
+	const server = new Server(track, id, engine.protocol);
 	const log = [];
 	const errors = [];
 	const { clientPub } = await host.until(engine.begin());
 	const playback = await host.until(engine.open({ trackId: 'track', playId: id, serverPub: server.agree(clientPub),
-		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: 2 }));
+		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: engine.protocol }));
 	playback.addEventListener('error', (event) => errors.push(event.detail));
 	await host.until(playback.play());
 	await host.run(1000);

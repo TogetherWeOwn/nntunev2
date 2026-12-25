@@ -122,6 +122,68 @@ jobs:
           name: worker-mb
           path: workers/mb/build
 
+      - name: Check web affinity and identify the live asset set
+        id: previous
+        if: env.PROTECTED_PLAYER_PRODUCTION == 'admin' || env.PROTECTED_PLAYER_PRODUCTION == 'on'
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" | curl -fsS --max-time 15 -H @- \
+            "https://api.cloudflare.com/client/v4/zones/${PRODUCTION_ZONE_ID:?}/rulesets/phases/http_request_late_transform/entrypoint" |
+            jq -e '[
+              .result.rules[] | select(.enabled) |
+              . as $rule | .action_parameters.headers // {} | to_entries[] |
+              select(.key | ascii_downcase == "cloudflare-workers-version-key") |
+              ($rule.expression == "http.host eq \"nntune.com\"" and .value.operation == "set" and .value.expression == "ip.src")
+            ] == [true]' >/dev/null || { echo "::error::Check the web version affinity rule"; exit 1; }
+          live=$(npx wrangler deployments status --env production --json |
+            jq -er '.versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id')
+          [[ "$live" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          echo "version=$live" >> "$GITHUB_OUTPUT"
+          info=$(npx wrangler versions view "$live" --env production --json)
+          mode=$(jq -er '[.resources.bindings[] | select(.name == "PROTECTED_PLAYER") | .text] |
+            if . == [] or . == ["off"] then "off" elif . == ["admin"] or . == ["on"] then "protected"
+            else error("unknown live playback setting") end' <<<"$info")
+          if [[ "$mode" == protected ]]; then
+            tag=$(jq -er '.annotations["workers/tag"]' <<<"$info")
+            digest=$(jq -er '.annotations["workers/message"]' <<<"$info")
+            [[ "$tag" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: previous-assets
+        if: steps.previous.outputs.tag
+        with:
+          path: .web-assets
+          key: web-assets-${{ steps.previous.outputs.tag }}
+          fail-on-cache-miss: true
+
+      - name: Require the exact live asset snapshot
+        if: steps.previous.outputs.tag
+        env:
+          EXPECTED_DIGEST: ${{ steps.previous.outputs.digest }}
+          EXACT_HIT: ${{ steps.previous-assets.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [[ "$EXACT_HIT" == true ]]
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/web_asset_snapshot.py" verify .web-assets "${EXPECTED_DIGEST:?}"
+
+      - name: Prepare the protected playback browser
+        if: steps.previous.outputs.version
+        working-directory: apps/web
+        env:
+          PLAYER_SESSION: ${{ secrets.PRODUCTION_PLAYBACK_PROBE_SESSION }}
+          PLAYER_TRACK: ${{ vars.PRODUCTION_PLAYBACK_PROBE_TRACK }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PLAYER_SESSION" && "$PLAYER_TRACK" =~ ^[A-Za-z0-9_-]{1,512}$ ]]
+          unset PLAYER_SESSION
+          pnpm exec playwright install --with-deps chromium
+
       - name: Hold the API's Hyperdrive pool below its login limit
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -215,6 +277,30 @@ jobs:
           BUILD_SHA: ${{ github.sha }}
         run: pnpm build
 
+      - name: Carry one generation of immutable web and engine files
+        id: snapshot
+        if: steps.previous.outputs.version
+        env:
+          PREVIOUS_DIGEST: ${{ steps.previous.outputs.digest }}
+        run: |
+          set -euo pipefail
+          root=apps/web/.svelte-kit/cloudflare
+          snapshot="$PWD/.web-current"
+          (cd "$root" && rsync -aR _app/immutable player-engine/engine.* player-engine/{current,manifest}.json "$snapshot/")
+          digest=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/web_asset_snapshot.py" create "$snapshot")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          if [[ -n "${PREVIOUS_DIGEST:-}" ]]; then
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/web_asset_snapshot.py" verify .web-assets "$PREVIOUS_DIGEST"
+            (cd .web-assets && rsync -aR --ignore-existing _app/immutable player-engine/engine.* "../$root/")
+            mv .web-assets .web-previous
+          fi
+          mv -T "$snapshot" .web-assets
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.previous.outputs.version
+        with:
+          path: .web-assets
+          key: web-assets-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Apply and verify production query redaction
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -233,11 +319,17 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          ASSET_DIGEST: ${{ steps.snapshot.outputs.digest }}
+          PROBE_SESSION: ${{ steps.previous.outputs.version && secrets.PRODUCTION_PLAYBACK_PROBE_SESSION || '' }}
+          PROBE_TRACK: ${{ vars.PRODUCTION_PLAYBACK_PROBE_TRACK }}
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
           RUM_TOKEN: ${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}
         run: |
           set -euo pipefail
           [[ -z "${RUM_TOKEN:-}" || "$RUM_TOKEN" =~ ^[0-9a-f]{32}$ ]] ||
             { echo '::error::PRODUCTION_CF_WEB_ANALYTICS_TOKEN must be 32 lowercase hex'; exit 1; }
+          session="${PROBE_SESSION:-}"
+          unset PROBE_SESSION
           # Always write the token (unset is off): uploads inherit it otherwise.
           secrets_file="$RUNNER_TEMP/web-secrets.json"
           trap 'rm -f -- "$secrets_file"' EXIT
@@ -246,11 +338,52 @@ jobs:
           [[ "$protected" != false ]] || protected=off
           [[ "$protected" =~ ^(off|admin|on)$ ]] ||
             { echo '::error::PROTECTED_PLAYER_PRODUCTION must be off, admin or on'; exit 1; }
-          npx wrangler versions upload --env production --secrets-file "$secrets_file" \
+          message=()
+          if [[ "$protected" != off ]]; then
+            [[ "$ASSET_DIGEST" =~ ^[0-9a-f]{64}$ && -n "$session" && "$PROBE_TRACK" =~ ^[A-Za-z0-9_-]{1,512}$ ]]
+            message=(--message "$ASSET_DIGEST")
+          fi
+          npx wrangler versions upload "${message[@]}" --env production --secrets-file "$secrets_file" \
             --var PUBLIC_BROWSER_PLAYBACK:1 --var "PROTECTED_PLAYER:$protected" \
             --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
           version="$(sed -n 's/^Worker Version ID: //p' "$RUNNER_TEMP/web-upload.log" | tail -n 1)"
           [[ "$version" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          if [[ "$protected" != off ]]; then
+            [[ "${PREVIOUS_VERSION:?}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+            [[ "$PREVIOUS_VERSION" != "$version" ]]
+            npx wrangler versions deploy "$PREVIOUS_VERSION@90%" "$version@10%" --env production --yes
+            proof=$(mktemp -d "$RUNNER_TEMP/playback.XXXXXXXX")
+            # Not date: on Ubuntu 26.04 its %3N drops leading zeros, up to 0.9 s in the future.
+            PLAYER_STARTED=$(jq -n 'now * 1000 | floor')
+            PLAYER_TAB=$(cat /proc/sys/kernel/random/uuid)
+            export PLAYER_CANDIDATE="$version" PLAYER_STARTED PLAYER_TAB
+            passed=false
+            if printf %s "$session" | timeout 120 env -i PATH="$PATH" HOME="$HOME" PLAYER_SHA="$DEPLOY_SHA" \
+                PLAYER_CANDIDATE="$version" PLAYER_EVIDENCE="$proof/result.json" \
+                PLAYER_TAB="$PLAYER_TAB" PLAYER_TRACK="$PROBE_TRACK" \
+                node tests/player-engine/member-probe.mjs; then
+              passed=true
+            fi
+            npx wrangler deployments status --env production --json | jq -e '
+              (.versions | length == 2) and (.versions | map({key:.version_id, value:.percentage}) | from_entries)
+              == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 }' >/dev/null ||
+              { echo "::error::Web split changed or unknown. Inspect before continuing."; exit 1; }
+            if [[ "$passed" != true ]] || ! jq -se '
+              length == 1 and (.[0] |
+                keys == ["measured","member","pos","rms","samples","sha","silence","version"] and
+                .version == env.PLAYER_CANDIDATE and .sha == env.DEPLOY_SHA and
+                (.measured | type == "number") and .measured >= (env.PLAYER_STARTED | tonumber) and
+                .measured >= (now * 1000 - 60000) and .measured <= now * 1000 and
+                .member.tab == env.PLAYER_TAB and .member.protocol == 3 and
+                .member.pieces[0:3] == [0,1,2] and
+                ([.samples,.rms,.silence,.pos] | all(type == "number")) and
+                .samples > 800000 and .rms > 0.1 and .silence >= 0 and .silence < 128 and .pos >= 21500)
+              ' "$proof/result.json" >/dev/null; then
+              echo "::error::No fresh passing playback evidence. Restoring previous web version."
+              npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes
+              exit 1
+            fi
+          fi
           npx wrangler versions deploy "$version@100%" --env production --yes
 
       - name: Verify production serves this commit

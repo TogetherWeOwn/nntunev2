@@ -18,6 +18,8 @@ export interface EnginePlayback extends EventTarget {
 }
 
 export interface PlayerEngine {
+	readonly protocol: number;
+	forNextTrack(): Promise<PlayerEngine>;
 	begin(): Promise<{ clientPub: string }>;
 	open(args: { trackId: string; playId: string; serverPub: string; durationMs: number; fetchPiece: PieceFetch; protocol?: number }): Promise<EnginePlayback>;
 	readonly context: AudioContext;

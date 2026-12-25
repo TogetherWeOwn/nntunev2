@@ -222,20 +222,18 @@ export async function until(check, ms = 8000, step = 20) {
 	return false;
 }
 
-export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, channels = 2, script, delayMs = 0, protocol, engine: loaded, playId, beforeOpen } = {}) {
-	const manifest = await (await fetch('/player-engine/manifest.json')).json();
+export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, channels = 2, script, delayMs = 0, protocol, engine: loaded, playId, track = 'track-1', beforeOpen } = {}) {
 	const engine = loaded ?? (await engineModule.loadEngine());
 	const { clientPub } = await engine.begin();
 	const play = playId ?? `play-${Math.random().toString(36).slice(2)}`;
-	const track = 'track-1';
-	const sealer = await Sealer.create({ clientPub, play, track, label: `nntune-piece-v${manifest.protocol}`, version: manifest.protocol });
+	const sealer = await Sealer.create({ clientPub, play, track, label: `nntune-piece-v${engine.protocol}`, version: engine.protocol });
 	const file = flac({ seconds, rate, bits, channels });
 	const durationMs = Math.round(seconds * 1000);
 	const source = pieceSource({ sealer, file, durationMs, script, delayMs });
 	const cap = capture(engine.context, engine.output);
 	await beforeOpen?.();
 	const started = performance.now();
-	const playback = await engine.open({ trackId: track, playId: play, serverPub: sealer.serverPubHex, durationMs, fetchPiece: source.fetchPiece, protocol: protocol ?? manifest.protocol });
+	const playback = await engine.open({ trackId: track, playId: play, serverPub: sealer.serverPubHex, durationMs, fetchPiece: source.fetchPiece, protocol: protocol ?? engine.protocol });
 	const events = [];
 	for (const type of ['state', 'ended', 'error', 'time']) {
 		playback.addEventListener(type, (e) => events.push({ type, detail: e.detail, at: performance.now() }));
@@ -248,7 +246,7 @@ export async function session(engineModule, { seconds = 25, rate = 44100, bits =
  * is handed over before rendering starts and the engine plays it to the end by itself.
  */
 export async function offlineOnce(engineModule, { seconds = 8, rate = 44100, bits = 16 } = {}) {
-	const manifest = await (await fetch('/player-engine/manifest.json')).json();
+	const manifest = await (await fetch('/player-engine/current.json')).json();
 	const offline = new OfflineAudioContext(2, Math.ceil((seconds + 1) * 44100), 44100);
 	Object.defineProperty(offline, 'state', { get: () => 'running' });
 	offline.resume = async () => {};

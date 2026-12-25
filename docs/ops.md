@@ -1243,7 +1243,9 @@ approval and no separate staging deploy first: `.github/workflows/deploy-product
 builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
 the commit, applies the web Worker's query-string redaction, uploads and deploys
-the web Worker version at 100%, then confirms `https://nntune.com` serves the
+the web Worker version at 100% (the [protected player](#protected-player-on-production)
+first checks playback on 10% and restores the previous web version if that fails),
+then confirms `https://nntune.com` serves the
 deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
@@ -1630,6 +1632,54 @@ The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`
 unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
 the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
 only to accounts the API admits.
+
+Before enabling protected playback, verify the zone has an enabled request
+header Transform Rule for `http.host eq "nntune.com"` that sets
+`Cloudflare-Workers-Version-Key` to the dynamic expression `ip.src`. The
+deploy token needs read access to that ruleset. The deploy checks the rule
+before migrations. Setting the header in the web Worker itself would be too
+late because Cloudflare has already selected a version by then.
+
+The protected deploy requires a dedicated, admitted member account. The
+production Environment secret `PRODUCTION_PLAYBACK_PROBE_SESSION` holds its
+current session cookie value. The variable `PRODUCTION_PLAYBACK_PROBE_TRACK`
+identifies a playable FLAC track with at least 22 seconds of continuous audio
+at the start. Use a dedicated account because each probe takes over its playback
+lease, records a play and consumes listening budget. Missing inputs stop the
+job before migrations. An expired session or an interactive challenge fails the probe.
+
+From one live web version, the deploy sends 10% to the candidate. The probe's
+Chromium page pins its requests with a version override. Chromium leaves that
+header off the audio worklet request, so the page fetches the worklet itself
+and starts it from those bytes. Anything but a `200` JavaScript response fails
+the probe. The probe checks the build SHA and the `WEB_VERSION` metadata ID on
+`/api/build` before and after playback. It checks the engine files against the
+build, requests a fresh session-bound member grant and plays three
+authenticated pieces from Stream through the API relay. Promotion requires
+audible output across piece boundaries for this run, candidate and commit.
+Synthetic upgrade and rollback tests cannot authorize it.
+
+The job checks the split again before changing traffic. On a confirmed 90/10
+split, missing, failed or stale proof (over 60 seconds old) restores the previous
+web version and fails the run. Stream and the API stay deployed. If interrupted
+or the split cannot be confirmed, inspect and resolve it before retrying.
+
+Each protected build snapshots its own immutable chunks, engine files and
+engine manifests under its Worker tag. The Worker version message holds the
+SHA-256 digest of the complete file checksum list. The next deploy requires
+an exact cache hit, that independent digest and every nonempty file intact,
+including the current and previous engines. Only immutable assets carry forward.
+The first switch from off has no protected snapshot to restore.
+
+GitHub drops a cache entry that nothing has read for seven days. The next deploy
+then stops before migrations, and so does every later one, fixes included. To
+recover, set the variable to `off` and redeploy, then set it back and redeploy:
+the first needs no snapshot and the second stores a new one.
+
+Before reverting to a commit without protocol negotiation, set the variable to
+`off` and let that deploy finish. Open tabs then move to the ordinary player at
+their next start. An older API refuses the `protocol` field with `400`, so after
+a revert alone their protected starts fail until they reload.
 
 To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
 is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as

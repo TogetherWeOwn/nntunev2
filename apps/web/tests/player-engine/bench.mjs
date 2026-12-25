@@ -4,7 +4,7 @@ const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.floor(so
 
 export async function processTiming({ url, seconds, outRate }) {
 	const glue = await import('/bench/glue.mjs');
-	const manifest = await (await fetch('/player-engine/manifest.json')).json();
+	const manifest = await (await fetch('/player-engine/current.json')).json();
 	glue.initSync({ module: await WebAssembly.compile(await (await fetch(`/player-engine/${manifest.wasm}`)).arrayBuffer()) });
 	const file = new Uint8Array(await (await fetch(url)).arrayBuffer());
 	const durationMs = seconds * 1000;
@@ -61,7 +61,7 @@ export async function processTiming({ url, seconds, outRate }) {
 
 export async function firstSample(engineModule, { seconds = 20 } = {}) {
 	const support = await import('/support.mjs');
-	const manifest = await (await fetch('/player-engine/manifest.json')).json();
+	const manifest = await (await fetch('/player-engine/current.json')).json();
 	const runs = [];
 	for (let i = 0; i < 5; i++) {
 		const engine = await engineModule.loadEngine();

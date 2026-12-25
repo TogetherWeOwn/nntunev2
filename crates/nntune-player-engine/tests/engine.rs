@@ -436,7 +436,7 @@ fn a_piece_from_another_protocol_version_is_refused() {
         let mut s = server.open(1800, 44_100);
         assert_eq!(s.push_piece(0, sealed, NOW), Err(Fault::Auth));
     }
-    assert_eq!(nntune_piece::PROTOCOL_VERSION, 2);
+    assert_eq!(nntune_piece::PROTOCOL_VERSION, 3);
 }
 
 fn unhex(text: &str) -> Vec<u8> {

@@ -27,14 +27,23 @@ class FakePlayback extends EventTarget implements EnginePlayback {
 }
 
 const engine = vi.hoisted(() => ({
-	loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, serverProtocol: 2, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
+	connect: vi.fn(), updates: 0, loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, available: 2, serverProtocol: undefined as number | undefined, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
 }));
 const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
 vi.mock('../engine/index.js', () => ({
 	loadEngine: async () => {
 		engine.loads += 1;
 		if (engine.failLoad) throw engine.failLoad;
+		const protocol = engine.available;
 		return {
+			protocol,
+			context: { destination: {} },
+			output: { connect: engine.connect },
+			async forNextTrack() {
+				engine.updates += 1;
+				if (engine.available === protocol) return this;
+				return (await import('../engine/index.js')).loadEngine();
+			},
 			begin: async () => {
 				const crashed = engine.failBegin;
 				engine.failBegin = undefined;
@@ -42,7 +51,7 @@ vi.mock('../engine/index.js', () => ({
 				return { clientPub: `04${(++engine.begins).toString(16).padStart(128, '0')}` };
 			},
 			open: async (args: { durationMs: number; protocol?: number }) => {
-				if (args.protocol !== undefined && args.protocol !== ENGINE_PROTOCOL) throw unsupported;
+				if (args.protocol !== undefined && args.protocol !== protocol) throw unsupported;
 				const playback = engine.make(args.durationMs);
 				engine.opened.push({ args, playback });
 				return playback;
@@ -55,9 +64,10 @@ vi.mock('../engine/index.js', () => ({
 const playbacks = () => engine.opened.map(({ playback }) => playback as FakePlayback);
 
 beforeEach(() => {
-	engine.loads = engine.begins = engine.disposed = 0;
+	engine.updates = engine.loads = engine.begins = engine.disposed = 0;
 	engine.failLoad = engine.failBegin = undefined;
-	engine.serverProtocol = ENGINE_PROTOCOL;
+	engine.available = ENGINE_PROTOCOL;
+	engine.serverProtocol = undefined;
 	engine.opened.length = 0;
 	engine.make = (ms) => new FakePlayback(ms);
 	vi.resetModules();
@@ -87,7 +97,7 @@ async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Res
 		if (refused) return refused;
 		const playId = body.play_id ?? `play-${++starts}`;
 		return Response.json({ ...receipt(body.session_id, body.track_id, playId),
-			...(body.client_pub && { serverPub: SERVER_PUB, protocol: engine.serverProtocol }) }, { headers: { 'x-nntune-playback-ttl': '60' } });
+			...(body.client_pub && { serverPub: SERVER_PUB, protocol: engine.serverProtocol ?? body.protocol }) }, { headers: { 'x-nntune-playback-ttl': '60' } });
 	});
 	const notices: string[] = [];
 	const hosts: InstanceType<typeof EngineAudio>[] = [];
@@ -180,6 +190,28 @@ test('another device taking over stops the play with a notice, and Retry renews 
 	destroy();
 });
 
+test('a failed speaker connection falls back before requesting a protected grant', async () => {
+	engine.connect.mockImplementationOnce(() => { throw new Error('no output'); });
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(engine.disposed).toBe(1);
+	expect(bodies[0]).not.toHaveProperty('client_pub');
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\//);
+	destroy();
+});
+
+test('a failed replacement connection keeps the original engine and grant protocol', async () => {
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	engine.available = 3;
+	engine.connect.mockImplementationOnce(() => { throw new Error('no output'); });
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
+	expect(engine.disposed).toBe(1);
+	expect(bodies.map(body => body.protocol)).toEqual([2, 2]);
+	expect(player.selection.streamUrl).toBe('protected:play-2');
+	destroy();
+});
+
 test('a browser that cannot run the engine plays on the old player and is not asked again', async () => {
 	engine.failLoad = unsupported;
 	const { player, media, bodies, destroy } = await setup(true);
@@ -211,6 +243,22 @@ test('a server speaking another protocol than the engine is answered on the old 
 	expect(bodies).toHaveLength(1);
 	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\/[^/]+\/play-1$/);
 	expect(player.selection.protectedPlay).toBeUndefined();
+	destroy();
+});
+
+test.each([[2, 3], [3, 2]])('web %i to %i pins renewals and switches on the next track', async (before, after) => {
+	engine.available = before;
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	engine.available = after;
+	playbacks()[0]!.emit('error', 'superseded');
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('error'));
+	await media.retryCurrent();
+	expect(engine.updates).toBe(0);
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
+	expect(bodies.map((body) => body.protocol)).toEqual([before, before, after]);
+	expect(engine.disposed).toBe(1);
+	expect(player.selection.streamUrl).toBe('protected:play-2');
 	destroy();
 });
 
