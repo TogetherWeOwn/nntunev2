@@ -237,6 +237,88 @@ AS $$
     WHERE d.isrc = ANY(wanted) AND NOT d.deleted
 $$;
 
+-- Replay carries no credits or display titles, so their loaders write these overlays. The row tables stay
+-- the base: a copy of the credits would not fit the size cap, and an undo needs them as the switch left them.
+CREATE TABLE mb_pruned.delta_recording_credit AS
+SELECT *, false AS deleted FROM public.mb_recording_credit WITH NO DATA;
+ALTER TABLE mb_pruned.delta_recording_credit ADD PRIMARY KEY (recording_mbid, position);
+CREATE INDEX ON mb_pruned.delta_recording_credit (artist_mbid, recording_mbid) WHERE NOT deleted;
+CREATE VIEW mb_pruned.mb_recording_credit AS
+SELECT b.recording_mbid, b.position, b.artist_mbid, b.credited_name, b.join_phrase
+FROM public.mb_recording_credit b
+WHERE NOT EXISTS (
+    SELECT FROM mb_pruned.delta_recording_credit d
+    WHERE (d.recording_mbid, d.position) = (b.recording_mbid, b.position)
+)
+UNION ALL
+SELECT d.recording_mbid, d.position, d.artist_mbid, d.credited_name, d.join_phrase
+FROM mb_pruned.delta_recording_credit d WHERE NOT d.deleted;
+
+CREATE TABLE mb_pruned.delta_recording_display_title AS
+SELECT *, false AS deleted FROM public.mb_recording_display_title WITH NO DATA;
+ALTER TABLE mb_pruned.delta_recording_display_title ADD PRIMARY KEY (recording_mbid);
+CREATE VIEW mb_pruned.mb_recording_display_title AS
+SELECT b.recording_mbid, b.title FROM public.mb_recording_display_title b
+WHERE NOT EXISTS (
+    SELECT FROM mb_pruned.delta_recording_display_title d WHERE d.recording_mbid = b.recording_mbid
+)
+UNION ALL
+SELECT d.recording_mbid, d.title FROM mb_pruned.delta_recording_display_title d WHERE NOT d.deleted;
+
+-- A removed recording takes its credits and title with it, as the row tables' foreign keys do. This runs as
+-- its owner, as a cascade does: the replay role cannot write these overlays.
+CREATE FUNCTION mb_pruned.mb_follow_recording() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+DECLARE
+    gone CONSTANT uuid[] := ARRAY(SELECT mbid FROM changed WHERE deleted);
+BEGIN
+    INSERT INTO mb_pruned.delta_recording_credit
+    SELECT c.*, true FROM mb_pruned.mb_recording_credit c WHERE c.recording_mbid = ANY(gone)
+    ON CONFLICT (recording_mbid, position) DO UPDATE SET deleted = true;
+    INSERT INTO mb_pruned.delta_recording_display_title
+    SELECT t.*, true FROM mb_pruned.mb_recording_display_title t WHERE t.recording_mbid = ANY(gone)
+    ON CONFLICT (recording_mbid) DO UPDATE SET deleted = true;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_follow_recording() FROM PUBLIC;
+CREATE TRIGGER follow_recording_on_insert AFTER INSERT ON mb_pruned.delta_recording
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_follow_recording();
+CREATE TRIGGER follow_recording_on_update AFTER UPDATE ON mb_pruned.delta_recording
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_follow_recording();
+
+-- After an undo only the overlays have what was loaded while this layout was live. Give it to the rows when
+-- replay brings them to this checkpoint, the one place where both layouts hold the same recordings.
+CREATE FUNCTION mb_pruned.mb_recordings_return() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF EXISTS (SELECT FROM mb_pruned.mb_cc0_refresh_state s
+               WHERE (s.sequence, s.snapshot_sha256) = (NEW.sequence, NEW.snapshot_sha256)) THEN
+        DELETE FROM public.mb_recording_credit c USING mb_pruned.delta_recording_credit d
+        WHERE d.deleted AND (d.recording_mbid, d.position) = (c.recording_mbid, c.position);
+        INSERT INTO public.mb_recording_credit
+        SELECT d.recording_mbid, d.position, d.artist_mbid, d.credited_name, d.join_phrase
+        FROM mb_pruned.delta_recording_credit d JOIN public.mb_recording r ON r.mbid = d.recording_mbid
+        WHERE NOT d.deleted
+        ON CONFLICT (recording_mbid, position) DO UPDATE
+        SET artist_mbid = EXCLUDED.artist_mbid, credited_name = EXCLUDED.credited_name, join_phrase = EXCLUDED.join_phrase;
+        DELETE FROM public.mb_recording_display_title t USING mb_pruned.delta_recording_display_title d
+        WHERE d.deleted AND d.recording_mbid = t.recording_mbid;
+        INSERT INTO public.mb_recording_display_title
+        SELECT d.recording_mbid, d.title
+        FROM mb_pruned.delta_recording_display_title d JOIN public.mb_recording r ON r.mbid = d.recording_mbid
+        WHERE NOT d.deleted
+        ON CONFLICT (recording_mbid) DO UPDATE SET title = EXCLUDED.title;
+    END IF;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_recordings_return() FROM PUBLIC;
+CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_cc0_refresh_state
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return();
+
 ALTER FUNCTION mb_pruned.mb_linked_releases(uuid, text) RENAME TO base_linked_releases;
 CREATE FUNCTION mb_pruned.mb_linked_releases(wanted uuid, kind text)
 RETURNS SETOF uuid LANGUAGE sql STABLE PARALLEL SAFE
@@ -247,6 +329,81 @@ AS $$
     SELECT d.mbid FROM mb_pruned.delta_release d WHERE NOT d.deleted
       AND ((kind = 'artist' AND d.artist_mbid = wanted) OR (kind = 'group' AND d.release_group_mbid = wanted))
 $$;
+
+-- Replay carries no barcodes, so release_barcode_load.py loads them. The row table stays the base, as a copy would
+-- not fit the size cap. While this layout is live the row table lacks each release that replay adds and keeps each
+-- one it removes, so the overlay has the barcodes of the first and a NULL to mask the second.
+CREATE TABLE mb_pruned.delta_release_barcode (
+    release_mbid uuid PRIMARY KEY,
+    barcode text CHECK (barcode ~ '^[0-9]{14}$')
+);
+CREATE INDEX ON mb_pruned.delta_release_barcode (barcode);
+-- PostgreSQL cannot join on a release by index if either side of the UNION ALL has a condition of its own.
+CREATE VIEW mb_pruned.mb_release_barcode AS
+SELECT b.release_mbid, b.barcode
+FROM (
+    SELECT release_mbid, barcode, false AS changed FROM public.mb_release_barcode
+    UNION ALL
+    SELECT release_mbid, barcode, true FROM mb_pruned.delta_release_barcode
+) b
+WHERE b.barcode IS NOT NULL
+  AND (b.changed OR NOT EXISTS (SELECT FROM mb_pruned.delta_release_barcode d WHERE d.release_mbid = b.release_mbid));
+
+-- No foreign key can name a packed release, so triggers keep the row table's rule: a barcode needs its release and
+-- goes with it. The checkpoint's lock keeps the two from passing each other.
+CREATE FUNCTION mb_pruned.mb_barcode_needs_release() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
+    IF NOT EXISTS (SELECT FROM mb_pruned.mb_release_lookup(ARRAY[NEW.release_mbid])) THEN
+        RAISE foreign_key_violation USING MESSAGE = 'barcode names a release the compact mirror does not have';
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER needs_release AFTER INSERT OR UPDATE ON mb_pruned.delta_release_barcode
+    FOR EACH ROW WHEN (NEW.barcode IS NOT NULL) EXECUTE FUNCTION mb_pruned.mb_barcode_needs_release();
+
+-- Runs as its owner, as a foreign key's cascade does: the replay role cannot write barcodes.
+CREATE FUNCTION mb_pruned.mb_barcode_follows_release() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+BEGIN
+    INSERT INTO mb_pruned.delta_release_barcode SELECT mbid FROM changed WHERE deleted
+    ON CONFLICT (release_mbid) DO UPDATE SET barcode = NULL;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_barcode_follows_release() FROM PUBLIC;
+CREATE TRIGGER barcode_follows_release_on_insert AFTER INSERT ON mb_pruned.delta_release
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
+CREATE TRIGGER barcode_follows_release_on_update AFTER UPDATE ON mb_pruned.delta_release
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
+
+-- After an undo this overlay alone holds the barcodes loaded for releases the rows had not reached.
+-- Hand them back when replay brings the rows to this checkpoint, the one place where both hold
+-- the same releases. Later, a release that left and came back would take a stale one.
+-- In key order, a large hand-back fits replay's statement limit on a small server.
+CREATE FUNCTION mb_pruned.mb_barcodes_return() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF EXISTS (SELECT FROM mb_pruned.mb_cc0_refresh_state s
+               WHERE (s.sequence, s.snapshot_sha256) = (NEW.sequence, NEW.snapshot_sha256)) THEN
+        INSERT INTO public.mb_release_barcode (release_mbid, barcode)
+        SELECT b.release_mbid, b.barcode
+        FROM mb_pruned.delta_release_barcode b JOIN public.mb_release r ON r.mbid = b.release_mbid
+        WHERE b.barcode IS NOT NULL
+          AND NOT EXISTS (SELECT FROM public.mb_release_barcode o WHERE o.release_mbid = b.release_mbid)
+        ORDER BY b.release_mbid;
+    END IF;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_barcodes_return() FROM PUBLIC;
+CREATE TRIGGER barcodes_return AFTER UPDATE ON public.mb_cc0_refresh_state
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcodes_return();
 
 ALTER FUNCTION mb_pruned.mb_artist_like(text) RENAME TO base_artist_like;
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)

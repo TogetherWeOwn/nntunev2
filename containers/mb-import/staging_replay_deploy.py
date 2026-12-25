@@ -153,10 +153,16 @@ COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
 # 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
 COMPACT_RELATION_CAP = 5_589_530_303
+# The packed layout shows the row barcodes under its own overlay, so the two are equal exactly when each overlay entry
+# equals the row's barcode, or is NULL where there is no row. That holds only while both layouts are at one checkpoint:
+# after a switch, the overlay alone has the barcodes of new releases. An index probe for each entry, in key order.
+BARCODE_LOST = """SELECT FROM (SELECT * FROM mb_pruned.delta_release_barcode ORDER BY release_mbid) d
+                WHERE d.barcode IS DISTINCT FROM (
+                    SELECT b.barcode FROM public.mb_release_barcode b WHERE b.release_mbid = d.release_mbid)"""
 # The API switches layout once the marker commits, so its own role must first find a known release through each packed
 # read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
 COMPACT_PROOF = """DO $proof$
-        DECLARE known record;
+        DECLARE known record; printed record; credit record; titled record;
         BEGIN
             SELECT * INTO known FROM (
                 SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
@@ -170,7 +176,16 @@ COMPACT_PROOF = """DO $proof$
                   AND NOT EXISTS (SELECT FROM mb_pruned.delta_artist d WHERE d.mbid=a.mbid)
                 LIMIT 100) plain
             ORDER BY least(length(title), length(name)) DESC LIMIT 1;
+            IF EXISTS (""" + BARCODE_LOST + """)
+            THEN RAISE EXCEPTION 'the packed layout lacks a barcode'; END IF;
+            SELECT * INTO printed FROM public.mb_release_barcode LIMIT 1;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
+            -- Either table may be empty. The login then has to find no row, which still takes the right to look.
+            SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
+                SELECT FROM mb_pruned.delta_recording_credit d
+                WHERE (d.recording_mbid, d.position) = (c.recording_mbid, c.position)) LIMIT 1;
+            SELECT * INTO titled FROM public.mb_recording_display_title t WHERE NOT EXISTS (
+                SELECT FROM mb_pruned.delta_recording_display_title d WHERE d.recording_mbid = t.recording_mbid) LIMIT 1;
             IF (known.name = (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY[known.artist]))
                 AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
                 AND known.recording = (SELECT mbid FROM mb_pruned.mb_recording_lookup(ARRAY[known.recording]))
@@ -178,9 +193,15 @@ COMPACT_PROOF = """DO $proof$
                 AND known.release IN (SELECT release_mbid FROM mb_pruned.mb_tracks_for_recording(known.recording))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
                 AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
+                AND printed.barcode IS NOT DISTINCT FROM (SELECT barcode FROM mb_pruned.mb_release_barcode
+                    WHERE release_mbid=printed.release_mbid)
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
                 AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
                 AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
+                OR credit.credited_name IS DISTINCT FROM (SELECT c.credited_name FROM mb_pruned.mb_recording_credit c
+                    WHERE (c.recording_mbid, c.position) = (credit.recording_mbid, credit.position))
+                OR titled.title IS DISTINCT FROM (SELECT t.title FROM mb_pruned.mb_recording_display_title t
+                    WHERE t.recording_mbid = titled.recording_mbid)
             THEN RAISE EXCEPTION 'the API reader cannot read the packed layout'; END IF;
             RESET ROLE;
         END
@@ -189,6 +210,12 @@ RETIRED_RELATIONS = (
     "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
 )
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
+# compact-delta.sql puts these two triggers on a row table, and they go with the packed copy. The mirror's schema leaves
+# out exactly them, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
+BARCODES_RETURN = ("CREATE TRIGGER barcodes_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                   "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcodes_return()")
+RECORDINGS_RETURN = ("CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                     "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return()")
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
     SELECT concat_ws('|','col',c.relname,a.attnum,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
@@ -201,6 +228,7 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
+      AND pg_catalog.pg_get_triggerdef(t.oid) NOT IN ('{BARCODES_RETURN}', '{RECORDINGS_RETURN}')
     ) lines), 'UTF8')), 'hex')"""
 # Whether relation c holds a row, read without scanning past the first. Only inside a CASE does PostgreSQL run it
 # after the conditions that pick c.
@@ -1173,6 +1201,16 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
         if mode == "compact-build":
             require(not active and original and source_state(original) == original, "compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            # This login owns the packed views of both tables and the hand-back after an undo, and runs their loads.
+            require(sql(migrator, f"""SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
+                    ('{CHECKPOINT}', '{{TRIGGER,UPDATE}}'::text[]),
+                    ('public.mb_recording_credit', '{{SELECT,INSERT,UPDATE,DELETE}}'),
+                    ('public.mb_recording_display_title', '{{SELECT,INSERT,UPDATE,DELETE}}')
+                ) needed(name, privileges) CROSS JOIN LATERAL unnest(privileges) privilege;""") == "t",
+                    "compact_recording_rights_missing")
+            # The same for the packed view of the barcodes.
+            require(sql(migrator, """SELECT bool_and(has_table_privilege('public.mb_release_barcode', privilege))
+                FROM unnest('{SELECT,INSERT,UPDATE}'::text[]) privilege;""") == "t", "compact_barcode_rights_missing")
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
             if candidate is None:
@@ -1190,6 +1228,9 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
             check_credentials()
             role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
             check_api_reader(migrator, api_reader)
+            # COMPACT_PROOF asks again under its lock, but by then the install has changed the host.
+            require(sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='20s';
+                SELECT EXISTS ({BARCODE_LOST}); ROLLBACK;""") == "f", "compact_barcode_entry_missing")
             # A failed install must leave readers on the old layout and both appliers paused.
             install(read, runtime, None, compact=True, start=False)
             activate_compact(migrator, role, api_reader)

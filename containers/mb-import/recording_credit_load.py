@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_recording_credit (0086) from the CC0 core dump."""
+"""Fill mb_recording_credit (0086) from the CC0 core dump, in the layout the mirror uses."""
 
 import argparse
 import gzip
@@ -11,6 +11,9 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+from chunk_layout import for_layout
 
 FIELD_COUNTS = {"artist": 19, "artist_credit_name": 5, "recording": 9}
 ARTIST_ID, ARTIST_GID = 0, 1
@@ -39,7 +42,25 @@ CREATE TEMP TABLE credit_stage (
 ) ON COMMIT DROP;
 COPY pg_temp.credit_stage FROM STDIN;
 """
-APPLY_SQL = """\\.
+# The packed mirror shows the row table under its own overlay, so only what differs from that is written there.
+PACKED_SQL = """
+INSERT INTO mb_pruned.delta_recording_credit
+SELECT changed.*, false FROM (
+    SELECT s.* FROM pg_temp.credit_stage s
+    JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT recording_mbid FROM pg_temp.credit_stage)) r ON r.mbid = s.recording_mbid
+    EXCEPT
+    SELECT * FROM mb_pruned.mb_recording_credit
+    WHERE recording_mbid = ANY(ARRAY(SELECT recording_mbid FROM pg_temp.credit_stage))
+) changed
+ON CONFLICT (recording_mbid, position) DO UPDATE
+SET artist_mbid = EXCLUDED.artist_mbid, credited_name = EXCLUDED.credited_name, join_phrase = EXCLUDED.join_phrase, deleted = false;
+INSERT INTO mb_pruned.delta_recording_credit
+SELECT c.*, true FROM mb_pruned.mb_recording_credit c
+WHERE c.recording_mbid = ANY(ARRAY(SELECT recording_mbid FROM pg_temp.credit_stage))
+  AND NOT EXISTS (SELECT FROM pg_temp.credit_stage s WHERE (s.recording_mbid, s.position) = (c.recording_mbid, c.position))
+ON CONFLICT (recording_mbid, position) DO UPDATE SET deleted = true;
+"""
+ROWS_SQL = """
 INSERT INTO public.mb_recording_credit AS c (recording_mbid, position, artist_mbid, credited_name, join_phrase)
 SELECT s.recording_mbid, s.position, s.artist_mbid, s.credited_name, s.join_phrase
 FROM pg_temp.credit_stage s JOIN public.mb_recording r ON r.mbid = s.recording_mbid
@@ -52,7 +73,6 @@ USING (SELECT DISTINCT recording_mbid FROM pg_temp.credit_stage) w
 WHERE c.recording_mbid = w.recording_mbid
   AND NOT EXISTS (SELECT 1 FROM pg_temp.credit_stage s
                   WHERE s.recording_mbid = c.recording_mbid AND s.position = c.position);
-COMMIT;
 """
 
 
@@ -192,7 +212,7 @@ def load(path, chunk_rows, pause):
     started = time.monotonic()
     rows = count = 0
     for chunk in chunks(path, chunk_rows):
-        script = STAGE_SQL.encode() + b"".join(chunk) + APPLY_SQL.encode()
+        script = STAGE_SQL.encode() + b"".join(chunk) + for_layout("recording_credit", PACKED_SQL, ROWS_SQL)
         done = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
                               input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if done.returncode:
