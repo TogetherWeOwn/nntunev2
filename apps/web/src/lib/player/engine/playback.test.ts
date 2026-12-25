@@ -38,11 +38,9 @@ type Arriving = ReturnType<typeof arriving>;
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-/**
- * A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
+/** A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
  * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
- * a test sends by hand, one entry for each request. The first part of a piece holds its first second.
- */
+ * a test sends by hand, one entry for each request. The first part of a piece holds its first second. */
 async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}) {
 	const requests: number[] = [];
 	const sent: string[] = [];
