@@ -41,15 +41,10 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 	});
 }
 
-export async function loadCollections(
-	client: { get(path: string, query?: undefined, signal?: AbortSignal): Promise<unknown> },
-	filter: CollectionFilter,
-	signal?: AbortSignal
-): Promise<Collection[]> {
-	const read = (path: string) => (signal ? client.get(path, undefined, signal) : client.get(path));
+export async function loadCollections(client: { get(path: string): Promise<unknown> }, filter: CollectionFilter): Promise<Collection[]> {
 	const [albums, artists] = await Promise.all([
-		filter === 'artists' ? [] : read('/v1/releases').then((rows) => parseCollections(rows, 'Album')),
-		filter === 'albums' ? [] : read('/v1/artists').then((rows) => parseCollections(rows, 'Artist'))
+		filter === 'artists' ? [] : client.get('/v1/releases').then((rows) => parseCollections(rows, 'Album')),
+		filter === 'albums' ? [] : client.get('/v1/artists').then((rows) => parseCollections(rows, 'Artist'))
 	]);
 	return [...albums, ...artists];
 }

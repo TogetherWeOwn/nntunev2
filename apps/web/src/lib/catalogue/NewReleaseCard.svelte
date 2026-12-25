@@ -1,9 +1,9 @@
-<script lang="ts" generics="T extends CatalogueRelease = CatalogueRelease">
+<script lang="ts">
 	import { artAt } from '../library/art.js';
 	import MediaCard from './MediaCard.svelte';
 	import { releaseLine, type CatalogueRelease } from './new-releases.js';
 
-	let { release, onplay }: { release: T; onplay?: (release: T) => void } = $props();
+	let { release, onplay }: { release: CatalogueRelease; onplay?: (release: CatalogueRelease) => void } = $props();
 </script>
 
 <MediaCard

@@ -9,12 +9,6 @@ test.beforeAll(async () => {
 		configFile: false,
 		root: fileURLToPath(new URL('../', import.meta.url)),
 		logLevel: 'error',
-		resolve: {
-			alias: {
-				'#lib': fileURLToPath(new URL('../src/lib', import.meta.url)),
-				'$app/env/public': fileURLToPath(new URL('./fixtures/library-public-env.ts', import.meta.url))
-			}
-		},
 		plugins: [svelte({ configFile: false, emitCss: false, compilerOptions: { css: 'injected' } })],
 		build: {
 			write: false,

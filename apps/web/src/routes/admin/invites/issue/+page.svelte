@@ -1,11 +1,14 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { onMount, tick } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { beforeNavigate } from '$app/navigation';
-	import { ADMIN_INVITE_BATCH_MAX, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue, type ApiClient } from '#lib/api/client.js';
-	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
+	import { ADMIN_INVITE_BATCH_MAX, ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue } from '#lib/api/client.js';
+	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
+	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
+	const account = observeAccountSession(clear);
 	const [min, max] = INVITE_POLICY_BOUNDS.invite_default_expiry_days;
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	const unavailable = 'Invite creation is unavailable. Reopen this page to check admin access.';
@@ -34,21 +37,16 @@
 		request = owner = undefined;
 		if (field) field.value = '';
 		invite = expiry = undefined;
-		activeOwner = undefined;
 		count = 1;
 		batch = copying = false;
 		email = notice = '';
 		error = message;
 	}
 
-	let activeOwner: Fence | undefined;
-
 	onMount(() => {
-		const offSwitch = listener.onSwitch((reason, retired) => {
-			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
-		});
+		const unsubscribe = subscribeLocalAuthTransition(() => clear());
 		void authorize();
-		return () => { offSwitch(); clear(); };
+		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
 	beforeNavigate(() => clear());
@@ -56,17 +54,17 @@
 	async function run<T>(send: (client: ApiClient, signal: AbortSignal) => Promise<T>, apply: (value: T, fence: Fence) => void,
 		fail: (cause: unknown) => void) {
 		const previous = owner;
+		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const fence = previous ?? await listener.acquire(attempt.signal);
-			if (fence && !attempt.signal.aborted) activeOwner = fence;
-			const sent = fence && await fence.session.run(() => attempt.signal.aborted ? undefined : {
-				result: send(fence.api, attempt.signal)
+			const fence = previous ?? await account.capture();
+			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
+				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }), attempt.signal)
 					.then((value) => () => apply(value, fence), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
-			const applied = publish && await fence?.session.run(() => {
+			const applied = publish && await fence?.run(() => {
 				if (attempt.signal.aborted) return;
 				publish();
 				writeInFlight = false;

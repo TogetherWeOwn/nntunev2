@@ -1,11 +1,13 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
-		ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue,
-		type ApiClient, type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey, type RippingOverview
+		ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue,
+		type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey, type RippingOverview
 	} from '#lib/api/client.js';
-	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
+	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
+	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
 	const fields = [
@@ -14,6 +16,7 @@
 		{ key: 'invite_default_expiry_days', label: 'Default invite expiry', unit: 'days', help: 'Member invites stop working when their window ends, even if they have time left.' }
 	] as const;
 	type Row = (typeof fields)[number] & { confirmed: number; draft: string; error: string; saved: boolean };
+	const account = observeAccountSession(clear);
 	const unavailable = 'Invite policy is unavailable. Reload this page to check access again.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	let owner: Fence | undefined;
@@ -35,7 +38,7 @@
 		if (rows.length && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = saving = undefined;
-		owner = activeOwner = undefined;
+		owner = undefined;
 		rows = [];
 		overview = ripping = null;
 		notice = playbackError = rippingNotice = rippingError = '';
@@ -49,12 +52,8 @@
 		return false;
 	}
 
-	let activeOwner: Fence | undefined;
-
 	onMount(() => {
-		const offSwitch = listener.onSwitch((reason, retired) => {
-			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
-		});
+		const unsubscribe = subscribeLocalAuthTransition(() => clear());
 		void (async () => {
 			await run(undefined, (client, signal) => client.readInvitePolicy(signal), (policy, fence) => {
 				owner = fence;
@@ -63,23 +62,23 @@
 			if (owner) await readPlayback(owner);
 			if (owner) await readRipping(owner);
 		})();
-		return () => { offSwitch(); clear(); };
+		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
+		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const guard = fence ?? await listener.acquire(attempt.signal);
-			if (guard && !attempt.signal.aborted) activeOwner = guard;
-			const sent = guard && await guard.session.run(() => attempt.signal.aborted ? undefined : {
-				result: send(guard.api, attempt.signal)
+			const guard = fence ?? await account.capture();
+			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
+				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await guard?.session.run(() => {
+			const applied = publish && await guard?.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});

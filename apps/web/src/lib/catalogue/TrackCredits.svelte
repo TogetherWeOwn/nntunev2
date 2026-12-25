@@ -91,45 +91,61 @@
 </script>
 
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError } from '../api/client.js';
+	import { observeAccountSession } from '../auth-fence.js';
 	import Icon from '../design/Icon.svelte';
-	import { listener, useListenerLoad } from '../listener/index.svelte.js';
 	import { readReleaseInfo, readTrack, readTrackCredits, type CatalogueTrack } from './client.js';
 
 	let { mbid, onclose, footer = false }: { mbid: RecordingId; onclose?: () => void; footer?: boolean } = $props();
 	let dialog = $state<HTMLDialogElement>();
-	onMount(() => {
-		dialog?.showModal();
-		const off = onclose ? listener.onSwitch((reason) => {
-			if (reason !== 'expired' && dialog?.open) dialog.close();
-		}) : undefined;
-		return () => {
-			off?.();
-			if (dialog?.open) dialog.close();
-		};
+	onMount(() => dialog?.showModal());
+	type View =
+		| { kind: 'loading' | 'signin' | 'error' }
+		| { kind: 'ready'; track: CatalogueTrack | null; credits: CreditsData | null; info: ReleaseInfo | null };
+	let view = $state.raw<View>({ kind: 'loading' });
+	let abort: AbortController | undefined;
+	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
+	onDestroy(() => { abort?.abort(); account.dispose(); });
+
+	$effect(() => {
+		const id = mbid;
+		untrack(() => void load(id));
 	});
-	type LoadedCredits = { track: CatalogueTrack | null; credits: CreditsData | null; info: ReleaseInfo | null };
-	const creditsLoad = useListenerLoad<{ id: RecordingId; footer: boolean }, LoadedCredits>(
-		() => ({ id: mbid, footer }),
-		async (owner, { id, footer: isFooter }, signal) => {
-			if (isFooter) {
-				const info = await readReleaseInfo(owner, id, signal);
-				return { track: null, credits: null, info };
+
+	async function load(id: RecordingId) {
+		abort?.abort();
+		const { signal } = (abort = new AbortController());
+		view = { kind: 'loading' };
+		try {
+			const owner = await account.capture();
+			if (signal.aborted) return;
+			if (!owner) return void (view = { kind: 'error' });
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+			if (footer) {
+				const info = await readReleaseInfo(client, id, signal);
+				if (!signal.aborted) view = { kind: 'ready', track: null, credits: null, info };
+				return;
 			}
-			const [track, credits] = await Promise.all([readTrack(owner, id, signal), readTrackCredits(owner, id, signal)]);
-			const info = track?.release_mbid ? await readReleaseInfo(owner, track.release_mbid, signal) : null;
-			return { track, credits, info };
+			const [track, credits] = await Promise.all([readTrack(client, id, signal), readTrackCredits(client, id, signal)]);
+			const info = track?.release_mbid ? await readReleaseInfo(client, track.release_mbid, signal) : null;
+			if (signal.aborted) return;
+			view = { kind: 'ready', track, credits, info };
+		} catch (cause) {
+			if (signal.aborted) return;
+			view = { kind: cause instanceof ApiError && cause.status === 401 ? 'signin' : 'error' };
 		}
-	);
-	const view = $derived(creditsLoad.view);
-	const groups = $derived(view.kind === 'ready' ? creditGroups(view.data.credits) : []);
-	const facts = $derived(view.kind === 'ready' ? releaseFacts(view.data.info) : null);
+	}
+
+	const groups = $derived(view.kind === 'ready' ? creditGroups(view.credits) : []);
+	const facts = $derived(view.kind === 'ready' ? releaseFacts(view.info) : null);
 </script>
 
 {#snippet content()}
 <div class="credits" aria-busy={view.kind === 'loading'}>
 	{#if view.kind === 'ready'}
-		{@const { track } = view.data}
+		{@const { track } = view}
 		{#if track?.artists?.length || track?.artist}
 			<section aria-label="Performed by">
 				<h3>Performed by</h3>
@@ -186,13 +202,13 @@
 	{/if}
 {:else}
 {#if onclose}
-	<dialog bind:this={dialog} aria-label={view.kind === 'ready' && view.data.track ? `Credits for ${view.data.track.title}` : 'Credits'} {onclose}
+	<dialog bind:this={dialog} aria-label={view.kind === 'ready' && view.track ? `Credits for ${view.track.title}` : 'Credits'} {onclose}
 		onclick={(event) => { if (event.target === dialog) dialog?.close(); }}>
 		<div class="body">
 			<header>
 				<div class="heading">
-					<h1>{view.kind === 'ready' && view.data.track ? view.data.track.title : 'Credits'}</h1>
-					{#if view.kind === 'ready' && view.data.track}<p>{creditText(view.data.track.artists, view.data.track.artist) ?? ''}</p>{/if}
+					<h1>{view.kind === 'ready' && view.track ? view.track.title : 'Credits'}</h1>
+					{#if view.kind === 'ready' && view.track}<p>{creditText(view.track.artists, view.track.artist) ?? ''}</p>{/if}
 				</div>
 				<form method="dialog"><button type="submit" class="icon" aria-label="Close"><Icon name="x" size={20} /></button></form>
 			</header>

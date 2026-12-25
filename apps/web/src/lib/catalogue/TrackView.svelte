@@ -1,7 +1,10 @@
 <script lang="ts">
 	import '../design/signed-in.css';
+	import { onDestroy, untrack } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { goto } from '$app/navigation';
-	import { useListenerLoad } from '../listener/index.svelte.js';
+	import { ApiClient, ApiError } from '../api/client.js';
+	import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
@@ -9,31 +12,67 @@
 	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
-	import TrackTable from '../ui/TrackTable.svelte';
-	import { readTrack } from './client.js';
 	import { openCredits } from './openCredits.js';
-	import { enqueueNext, enqueueTracks, playCollection, playId, playTracks } from './play.js';
-	import { radioAction, songRadio, trackSeed } from './radio-actions.js';
+	import { songRadio } from './radio-actions.js';
+	import TrackTable from '../ui/TrackTable.svelte';
+	import { readTrack, type CatalogueTrack } from './client.js';
+	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
-	const trackLoad = useListenerLoad(() => mbid, (owner, id, signal) => readTrack(owner, id, signal), { missingOnNull: true });
-	const view = $derived(trackLoad.view);
+	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; track: CatalogueTrack; session: AccountSession } | { kind: 'error'; reference?: string };
+	let view = $state.raw<View>({ kind: 'loading' });
+	let attempt = $state(0);
+	let abort: AbortController | undefined;
+	const account = observeAccountSession(() => { abort?.abort(); attempt++; });
+	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const status = $derived(player.transportStatus);
+
+	$effect(() => {
+		const id = mbid;
+		void attempt;
+		untrack(() => void load(id));
+	});
+
+	/** Another tab can change the account while this song stays open. The press then plays nothing and loads the song for the new listener. */
+	function act(run: (session: AccountSession) => unknown) {
+		if (view.kind !== 'ready') return;
+		if (view.session.isCurrent()) void run(view.session);
+		else attempt++;
+	}
+
+	async function load(id: string) {
+		abort?.abort();
+		const { signal } = (abort = new AbortController());
+		view = { kind: 'loading' };
+		try {
+			await signInSettled(signal);
+			const owner = await account.capture();
+			if (signal.aborted) return;
+			if (!owner) return void (view = { kind: 'error' });
+			const track = await readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
+			if (signal.aborted) return;
+			view = track ? { kind: 'ready', track, session: owner } : { kind: 'missing' };
+		} catch (cause) {
+			if (signal.aborted) return;
+			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
+			else view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+		}
+	}
 </script>
 
 <svelte:head>
-	<title>{view.kind === 'ready' ? `${view.data.title} — NNTune` : 'Song — NNTune'}</title>
+	<title>{view.kind === 'ready' ? `${view.track.title} — NNTune` : 'Song — NNTune'}</title>
 </svelte:head>
 
 <main class="nt-workbench-page nt-signed-page track" id="main-content" aria-busy={view.kind === 'loading'}>
 	{#if view.kind === 'ready'}
-		{@const track = view.data}
+		{@const { track } = view}
 		{@const current = track.available && playId(track) === playingId}
 		{#snippet meta()}
 			{#if track.artists && track.artists.length > 1}<span>{#each track.artists as credit (credit.mbid + credit.join_phrase)}<a href={`/artist/${credit.mbid}`}>{credit.name}</a>{credit.join_phrase}{/each}</span>
@@ -47,21 +86,21 @@
 		<ActionRow
 			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
 			lead={track.available ? undefined : requestSong}
-			onplay={() => void playCollection(player, [track], current)} onpause={() => player.media.pauseCurrent()}
+			onplay={() => act((session) => (current ? player.media.playCurrent() : playTracks(player, [track], track, undefined, session)))} onpause={() => player.media.pauseCurrent()}
 			menu={[
-				...(track.available ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, [track]) }] : []),
+				...(track.available ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, [track], undefined, session)) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
 				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
 				{ label: 'Show credits', run: () => void openCredits(track.mbid) },
-				...(track.available ? [radioAction(player, 'Go to song radio', [trackSeed(track)], track.title)] : []),
+				...(track.available ? [{ label: 'Go to song radio', run: () => act((session) => songRadio(player, session)(catalogueRow(track, 0))) }] : []),
 				shareMenuAction(trackShareTarget(track))
 			]}
 		/>
-		<TrackTable onradio={songRadio(player)}
+		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
-			onplay={() => void playTracks(player, [track], track)}
-			onplaynext={() => void enqueueNext(player, [track])}
-			onqueue={() => void enqueueTracks(player, [track])}
+			onplay={() => act((session) => playTracks(player, [track], track, undefined, session))}
+			onplaynext={() => act((session) => enqueueNext(player, [track], session))}
+			onqueue={() => act((session) => enqueueTracks(player, [track], undefined, session))}
 			onshare={() => shareTrack(track)}
 		/>
 		<section class="credits" aria-label="Credits"><h2>Credits</h2>{#await import('./TrackCredits.svelte') then { default: Credits }}<Credits mbid={track.mbid} />{/await}</section>
@@ -80,7 +119,7 @@
 				<h1>This song didn’t load</h1>
 				<p>Something went wrong on our side.</p>
 				{#if view.reference}<p><ErrorReference reference={view.reference} /></p>{/if}
-				<button type="button" onclick={trackLoad.retry}>Try again</button>
+				<button type="button" onclick={() => attempt++}>Try again</button>
 			{/if}
 		</section>
 	{/if}

@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createTestListener } from '../listener/testing.js';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
-import { hiddenFor } from '../settings/hidden.svelte.js';
+import { hidden } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
 import { playTracks } from './play.js';
 import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
+
+const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
+vi.mock('../library/member-playlists.svelte.js', () => ({
+	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }) }
+}));
 
 const song = (mbid: string): CatalogueTrack => ({
 	mbid, title: mbid, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null, duration_ms: null,
@@ -28,11 +32,8 @@ describe('smartShuffle', () => {
 	afterEach(() => vi.restoreAllMocks());
 
 	it('starts on a song the member has not blocked, as plain Shuffle does', async () => {
-		const { owner } = createTestListener({ get: async () => ({ items: [] }) });
-		const [blocked, allowed] = owner.ownAll([song('blocked'), song('allowed')]);
-		const hiddenStore = hiddenFor(owner);
-		vi.spyOn(hiddenStore, 'load').mockResolvedValue();
-		vi.spyOn(hiddenStore, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked.mbid);
+		const [blocked, allowed] = [song('blocked'), song('allowed')];
+		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked.mbid);
 		vi.spyOn(Math, 'random').mockReturnValue(0.75);
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		await smartShuffle({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [blocked, allowed]);
@@ -48,10 +49,8 @@ describe('readRadio', () => {
 	it.each([[true, 2], [false, 1]])('with Allow explicit content %s keeps %i of a marked and a clean song', async (allow, kept) => {
 		const [clean, marked] = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
 		preferences.set({ explicit: allow });
-		const { owner } = createTestListener({
-			get: async () => ({ items: [{ ...song(clean), track_id: clean }, { ...song(marked), track_id: marked, explicit: true }] })
-		});
-		const songs = await readRadio(owner, [{ kind: 'track', mbid: clean }]);
+		radioReply.next = () => Promise.resolve({ items: [{ ...song(clean), track_id: clean }, { ...song(marked), track_id: marked, explicit: true }] });
+		const songs = await readRadio([{ kind: 'track', mbid: clean }]);
 		expect(songs.map((track) => track.mbid)).toEqual([clean, marked].slice(0, kept));
 	});
 });
@@ -62,18 +61,20 @@ describe('a radio that answers after the member chose another song', () => {
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		return { playSelected, player: { queue: createQueueController(createQueue([])), media: { playSelected }, announceQueue: () => {} } as never };
 	};
+	const late = () => {
+		const reply = Promise.withResolvers<unknown>();
+		radioReply.next = () => reply.promise;
+		return reply;
+	};
 
 	it.each([
-		['radio', (p: never, owner: ReturnType<typeof createTestListener>['owner']) => startRadio(p, [owner.own({ kind: 'track' as const, mbid: MBID })], 'Test')],
-		['Smart Shuffle', (p: never, owner: ReturnType<typeof createTestListener>['owner']) => smartShuffle(p, [owner.own(song('own'))])]
+		['radio', (p: never) => startRadio(p, [{ kind: 'track', mbid: MBID }], 'Test')],
+		['Smart Shuffle', (p: never) => smartShuffle(p, [song('own')])]
 	])('drops the %s answer instead of replacing the newer song', async (_name, start) => {
-		const reply = Promise.withResolvers<unknown>();
-		const { owner } = createTestListener({ get: () => reply.promise });
-		vi.spyOn(hiddenFor(owner), 'load').mockResolvedValue();
 		const { player: fake, playSelected } = player();
-		const started = start(fake, owner);
-		const chosen = owner.own(song('chosen'));
-		await playTracks(fake, [chosen], chosen);
+		const reply = late();
+		const started = start(fake);
+		await playTracks(fake, [song('chosen')], song('chosen'));
 		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
 		await started;
 		expect(playSelected).toHaveBeenCalledOnce();
@@ -81,10 +82,9 @@ describe('a radio that answers after the member chose another song', () => {
 	});
 
 	it('still plays when nothing else was chosen meanwhile', async () => {
-		const { owner } = createTestListener({ get: async () => ({ items: [{ ...song('x'), mbid: MBID }] }) });
-		vi.spyOn(hiddenFor(owner), 'load').mockResolvedValue();
 		const { player: fake, playSelected } = player();
-		await startRadio(fake, [owner.own({ kind: 'track', mbid: MBID })], 'Test');
+		radioReply.next = () => Promise.resolve({ items: [{ ...song('x'), mbid: MBID }] });
+		await startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test');
 		expect(playSelected).toHaveBeenCalledOnce();
 	});
 });
@@ -95,13 +95,11 @@ describe('startRadio', () => {
 	it('starts on a song the member has not blocked', async () => {
 		const [blocked, allowed] = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
 		const items = [blocked, allowed].map((mbid) => ({ ...song(mbid), track_id: mbid }));
-		const { owner } = createTestListener({ get: async () => ({ items }) });
-		const hiddenStore = hiddenFor(owner);
-		vi.spyOn(hiddenStore, 'load').mockResolvedValue();
-		vi.spyOn(hiddenStore, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked);
+		radioReply.next = () => Promise.resolve({ items });
+		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked);
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const player = { queue: createQueueController(createQueue([])), media: { playSelected }, announceQueue: () => {} };
-		await startRadio(player as never, [owner.own({ kind: 'track', mbid: allowed })], 'Test');
+		await startRadio(player as never, [{ kind: 'track', mbid: allowed }], 'Test');
 		const [base, index] = playSelected.mock.calls[0]!;
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual([blocked, allowed]);
 		expect(base.tracks[index].id).toBe(allowed);

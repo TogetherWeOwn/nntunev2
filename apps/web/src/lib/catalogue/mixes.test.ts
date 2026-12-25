@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createTestListener } from '../listener/testing.js';
 import { getMixes, parseMixes, type Mix } from './mixes-client.js';
 import { homeMixes, mixCovers, mixGroups, mixPlaylistName, mixTint } from './mixes.js';
 
@@ -43,15 +42,14 @@ describe('parseMixes', () => {
 describe('getMixes', () => {
 	it('sends only valid, distinct saved artists, at most 50', async () => {
 		const get = vi.fn(async () => ({ mixes: [] }));
-		const { owner } = createTestListener({ get });
 		const many = Array.from({ length: 60 }, (_, n) => id(n + 100));
-		await getMixes(owner, [id(1).toUpperCase(), id(1), 'nope', ...many], new AbortController().signal);
+		await getMixes({ get } as never, [id(1).toUpperCase(), id(1), 'nope', ...many], new AbortController().signal);
 		const path = (get.mock.calls[0] as unknown as [string])[0];
 		const sent = new URL(path, 'https://x.test').searchParams.get('follow')!.split(',');
 		expect(path.startsWith('/v1/me/mixes?follow=')).toBe(true);
 		expect(sent).toHaveLength(50);
 		expect(sent[0]).toBe(id(1));
-		await getMixes(owner, [], new AbortController().signal);
+		await getMixes({ get } as never, [], new AbortController().signal);
 		expect((get.mock.calls[1] as unknown as [string])[0]).toBe('/v1/me/mixes');
 	});
 });

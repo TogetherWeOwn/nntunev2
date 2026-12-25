@@ -1,10 +1,14 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { flushSync, onMount, tick } from 'svelte';
-	import { ApiError, type MemberInviteHistory, type MemberInviteSummary } from '#lib/api/client.js';
-	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError, type MemberInviteHistory, type MemberInviteSummary } from '#lib/api/client.js';
+	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
+	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
+	const account = observeAccountSession(clear);
+	const clientFor = (owner: Fence) => new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	let copying = $state(false);
 	let invite = $state<{ link: string; expires: Date; isCurrent: () => boolean } | null>(null);
@@ -67,8 +71,8 @@
 		const attempt = new AbortController();
 		historyRead = attempt;
 		try {
-			const sent = await fence.session.run(() => attempt.signal.aborted ? undefined : {
-				result: fence.api.readMemberInviteHistory(cursor, attempt.signal).then(
+			const sent = await fence.run(() => attempt.signal.aborted ? undefined : {
+				result: clientFor(fence).readMemberInviteHistory(cursor, attempt.signal).then(
 					(data) => ({ data }), (cause: unknown) => ({ status: readFailure(cause) })
 				)
 			});
@@ -77,7 +81,7 @@
 				return;
 			}
 			const result = await sent.result;
-			const applied = await fence.session.run(() => {
+			const applied = await fence.run(() => {
 				if (attempt.signal.aborted) return;
 				if ('data' in result) {
 					const { invites, next_cursor } = result.data;
@@ -103,7 +107,7 @@
 	}
 
 	async function readSummary(issuedFence?: Fence) {
-		if (!issuedFence && activeOwner && !activeOwner.isCurrent()) clear();
+		account.prepare();
 		clearHistory();
 		reading?.abort();
 		const attempt = new AbortController();
@@ -111,17 +115,15 @@
 		summary = { kind: 'loading', fence: issuedFence };
 		if (issuedFence) void readHistory(issuedFence);
 		try {
-			if (!issuedFence) activeOwner = undefined;
-			const fence = issuedFence ?? await listener.acquire(attempt.signal);
-			if (fence && !attempt.signal.aborted) activeOwner = fence;
-			const sent = fence && await fence.session.run(() => attempt.signal.aborted ? undefined : {
-				result: fence.api.readMemberInvites(attempt.signal).then(
+			const fence = issuedFence ?? await account.capture();
+			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
+				result: clientFor(fence).readMemberInvites(attempt.signal).then(
 					(data) => ({ data }), (cause: unknown) => ({ status: readFailure(cause) })
 				)
 			});
 			if (!fence || !sent) return;
 			const result = await sent.result;
-			await fence.session.run(() => {
+			await fence.run(() => {
 				if (attempt.signal.aborted) return;
 				if ('data' in result) {
 					summary = { kind: 'ready', data: result.data, fence };
@@ -145,13 +147,10 @@
 		}
 	}
 
-	let activeOwner: Fence | undefined;
-
 	function clear() {
 		clearHistory();
 		reading?.abort();
 		reading = undefined;
-		activeOwner = undefined;
 		summary = { kind: 'retry' };
 		request?.abort();
 		request = undefined;
@@ -162,11 +161,9 @@
 	}
 
 	onMount(() => {
-		const offSwitch = listener.onSwitch((reason, retired) => {
-			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
-		});
+		const unsubscribe = subscribeLocalAuthTransition(clear);
 		void readSummary();
-		return () => { offSwitch(); clear(); };
+		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
 	async function issue() {
@@ -176,7 +173,7 @@
 		request = attempt;
 		error = notice = '';
 		try {
-			const sent = await fence.session.run(() => attempt.signal.aborted ? undefined : { result: fence.api.issueMemberInvite(attempt.signal) });
+			const sent = await fence.run(() => attempt.signal.aborted ? undefined : { result: clientFor(fence).issueMemberInvite(attempt.signal) });
 			if (!sent) {
 				if (!attempt.signal.aborted) {
 					clearHistory();
@@ -186,7 +183,7 @@
 				return;
 			}
 			const { code, expires_at } = await sent.result;
-			await fence.session.run(() => {
+			await fence.run(() => {
 				if (attempt.signal.aborted) return;
 				const link = new URL('/signup', window.location.origin);
 				link.hash = new URLSearchParams({ invite: code }).toString();

@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
-	import { ApiError } from '#lib/api/client.js';
-	import { listener, type ListenerOwner } from '#lib/listener/index.svelte.js';
+	import { onDestroy, onMount } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -12,23 +13,9 @@
 	let exported = $state(false);
 	let exportFailure = $state<{ message: string; reference?: string } | null>(null);
 	let abort: AbortController | undefined;
-	let downloadOwner: ListenerOwner | undefined;
-
-	$effect(() => {
-		const revision = listener.revision;
-		settled = false;
-		saveFailure = null;
-		void untrack(() => memberSettings.load()).then(() => { if (listener.revision === revision) settled = true; });
-	});
-	$effect(() => listener.onSwitch((reason, retired) => {
-		if (reason === 'expired' && (!retired || retired !== downloadOwner)) return;
-		abort?.abort();
-		downloadOwner = undefined;
-		exporting = false;
-		exported = false;
-		exportFailure = null;
-	}));
-	onDestroy(() => { abort?.abort(); });
+	const account = observeAccountSession(() => abort?.abort());
+	onMount(() => void memberSettings.load().then(() => (settled = true)));
+	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	async function toggleTailored() {
 		saveFailure = null;
@@ -47,16 +34,13 @@
 		exporting = true;
 		exported = false;
 		exportFailure = null;
-		downloadOwner = undefined;
-		const controller = (abort = new AbortController());
-		const { signal } = controller;
+		const { signal } = (abort = new AbortController());
 		try {
-			const owner = await listener.acquire(signal);
-			if (signal.aborted) return;
+			account.prepare();
+			const owner = await account.capture();
 			if (!owner) throw new Error('No account session');
-			downloadOwner = owner;
-			const { blob, filename } = await owner.api.exportMyData(signal);
-			if (signal.aborted || !owner.isCurrent()) return;
+			const { blob, filename } = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }).exportMyData(signal);
+			if (signal.aborted) return;
 			const url = URL.createObjectURL(blob);
 			const link = Object.assign(document.createElement('a'), { href: url, download: filename });
 			document.body.append(link);
@@ -70,11 +54,7 @@
 				? { message: exportFailureText(cause.status), reference: cause.requestId }
 				: { message: 'We couldn’t prepare your download. Try again.' };
 		} finally {
-			if (abort === controller) {
-				abort = undefined;
-				downloadOwner = undefined;
-				exporting = false;
-			}
+			if (!signal.aborted) exporting = false;
 		}
 	}
 </script>

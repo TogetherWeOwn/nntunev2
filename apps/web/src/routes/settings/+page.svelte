@@ -22,7 +22,6 @@
 	import PlaybackSettings from '#lib/settings/PlaybackSettings.svelte';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	import { listener } from '#lib/listener/index.svelte.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 
 	const appearanceControl = getShellAppearance()?.();
@@ -32,13 +31,7 @@
 	const tools = (() => { try { return getAppPlayer().tools; } catch { return undefined; } })();
 	onMount(() => {
 		preferences.load();
-	});
-	$effect(() => {
-		const revision = listener.revision;
-		settled = false;
-		void untrack(() => catalogueVisibility.playableOnly()).then(() => {
-			if (listener.revision === revision) settled = true;
-		});
+		void catalogueVisibility.playableOnly().then(() => (settled = true));
 	});
 	$effect(() => {
 		if (!shortcutsRequest.pending) return;

@@ -1,30 +1,28 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient } from '#lib/api/client.js';
+	import { observeAccountSession } from '#lib/auth-fence.js';
 	import NewReleaseCard from '#lib/catalogue/NewReleaseCard.svelte';
 	import { readNewReleases, type CatalogueRelease } from '#lib/catalogue/new-releases.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
-	import { listener } from '#lib/listener/index.svelte.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
 	let releases = $state.raw<CatalogueRelease[]>([]);
+	const account = observeAccountSession(() => (releases = []));
 
-	$effect(() => {
-		void listener.revision;
-		void catalogueVisibility.version;
-		releases = [];
+	onMount(() => {
 		const abort = new AbortController();
-		const { signal } = abort;
 		void (async () => {
-			const owner = await listener.acquire(signal);
-			if (!owner || signal.aborted) return;
+			const owner = await account.capture();
+			if (!owner) return;
 			const [page, playableOnly] = await Promise.all([
-				readNewReleases(owner, { limit: 12 }, signal),
+				readNewReleases(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), { limit: 12 }, abort.signal),
 				catalogueVisibility.playableOnly()
 			]);
-			if (!signal.aborted && owner.isCurrent()) {
-				releases = playableOnly ? page.items.filter((row) => row.available) : page.items;
-			}
+			if (!abort.signal.aborted) releases = playableOnly ? page.items.filter((row) => row.available) : page.items;
 		})().catch(() => {});
-		return () => abort.abort();
+		return () => { abort.abort(); account.dispose(); };
 	});
 </script>
 

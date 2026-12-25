@@ -35,8 +35,8 @@ export function trackLikeTarget(id: string, resolved: unknown): string | undefin
 	return resolved === id || resolved === lower ? resolved : undefined;
 }
 
-export async function loadLikes(client: Pick<LikesClient, 'get'>, signal?: AbortSignal) {
-	const { items, session_binding: binding } = record(await client.get<unknown>(LIKES_PATH, undefined, signal));
+export async function loadLikes(client: Pick<LikesClient, 'get'>) {
+	const { items, session_binding: binding } = record(await client.get<unknown>(LIKES_PATH));
 	if (!Array.isArray(items) || items.length > MAX_LIKES || !validBinding(binding)) {
 		throw new Error('Invalid likes list');
 	}

@@ -1,50 +1,18 @@
-import { untrack } from 'svelte';
-import { listener, type ListenerOwner } from '../listener/index.svelte.js';
-
 type Request =
-	| { kind: 'edit'; id: string; owner: ListenerOwner }
-	| { kind: 'delete'; id: string; owner: ListenerOwner; then?: () => void }
-	| { kind: 'folder'; title: string; label: string; initial: string; owner: ListenerOwner; submit: (name: string, owner: ListenerOwner) => void }
-	| { kind: 'delete-folder'; id: string; owner: ListenerOwner };
+	| { kind: 'edit'; id: string }
+	| { kind: 'delete'; id: string; then?: () => void }
+	| { kind: 'folder'; title: string; label: string; initial: string; submit: (name: string) => void }
+	| { kind: 'delete-folder'; id: string };
 
 let request = $state.raw<Request | null>(null);
-let watched = false;
-
-function ensureWatched() {
-	if (watched) return;
-	watched = true;
-	listener.onSwitch((reason) => {
-		if (reason !== 'expired') request = null;
-	});
-}
-
-function resolveOwner(owner?: ListenerOwner | null): ListenerOwner | undefined {
-	ensureWatched();
-	const scope = owner ?? untrack(() => listener.current);
-	if (!scope || !scope.ensureCurrent()) return undefined;
-	return scope;
-}
 
 export const playlistDialogs = {
-	get request() {
-		ensureWatched();
-		return request;
-	},
-	edit: (id: string, owner?: ListenerOwner | null) => {
-		const scope = resolveOwner(owner);
-		if (scope) request = { kind: 'edit', id, owner: scope };
-	},
-	remove: (id: string, then?: () => void, owner?: ListenerOwner | null) => {
-		const scope = resolveOwner(owner);
-		if (scope) request = { kind: 'delete', id, owner: scope, then };
-	},
-	removeFolder: (id: string, owner?: ListenerOwner | null) => {
-		const scope = resolveOwner(owner);
-		if (scope) request = { kind: 'delete-folder', id, owner: scope };
-	},
-	folder: (options: { title: string; label: string; initial?: string; owner?: ListenerOwner | null; submit: (name: string, owner: ListenerOwner) => void }) => {
-		const scope = resolveOwner(options.owner);
-		if (scope) request = { kind: 'folder', initial: options.initial ?? '', title: options.title, label: options.label, owner: scope, submit: options.submit };
+	get request() { return request; },
+	edit: (id: string) => { request = { kind: 'edit', id }; },
+	remove: (id: string, then?: () => void) => { request = { kind: 'delete', id, then }; },
+	removeFolder: (id: string) => { request = { kind: 'delete-folder', id }; },
+	folder: (options: { title: string; label: string; initial?: string; submit: (name: string) => void }) => {
+		request = { kind: 'folder', initial: '', ...options };
 	},
 	close: () => { request = null; }
 };

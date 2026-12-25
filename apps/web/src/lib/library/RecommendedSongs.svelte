@@ -1,12 +1,12 @@
-<script lang="ts" generics="T extends CatalogueTrack = CatalogueTrack">
+<script lang="ts">
 	import Icon from '../design/Icon.svelte';
 	import type { CatalogueTrack } from '../catalogue/client.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { formatTrackDuration } from '../trackRequests.js';
 
 	let { tracks, onadd, onrefresh, onplay, refreshing = false }: {
-		tracks: readonly T[]; onadd: (track: T) => void; onrefresh: () => void;
-		onplay: (track: T) => void; refreshing?: boolean;
+		tracks: readonly CatalogueTrack[]; onadd: (track: CatalogueTrack) => void; onrefresh: () => void;
+		onplay: (track: CatalogueTrack) => void; refreshing?: boolean;
 	} = $props();
 </script>
 

@@ -2,14 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('../shell/toasts.js', async (original) => ({ ...(await original<object>()), pushToast: vi.fn() }));
-vi.mock('../auth-fence.js', () => {
-	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-	return {
-		signInSettled: async () => {},
-		subscribeAuthFenceInvalidation: () => {},
-		captureAuthFence: async () => owner
-	};
-});
+vi.mock('../auth-fence.js', () => ({
+	observeAccountSession: () => {
+		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
+		return { prepare() {}, capture: async () => owner, dispose() {} };
+	}
+}));
 
 const fetchMock = vi.fn();
 beforeEach(() => {

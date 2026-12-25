@@ -1,17 +1,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import Icon from '../design/Icon.svelte';
-	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import CoverCropper from './CoverCropper.svelte';
 	import './dialog.css';
-	import { MAX_PLAYLIST_DESCRIPTION, MAX_PLAYLIST_NAME, playlistsFor } from './member-playlists.svelte.js';
+	import { MAX_PLAYLIST_DESCRIPTION, MAX_PLAYLIST_NAME, memberPlaylists } from './member-playlists.svelte.js';
 
-	let { id, owner, onclose }: { id: string; owner: ListenerOwner; onclose: () => void } = $props();
+	let { id, onclose }: { id: string; onclose: () => void } = $props();
 
 	const MAX_PHOTO_BYTES = 20_000_000;
 	// svelte-ignore state_referenced_locally
-	const playlist = playlistsFor(owner).get(id);
+	const playlist = memberPlaylists.get(id);
 	let dialog = $state<HTMLDialogElement>();
 	let picker = $state<HTMLInputElement>();
 	let name = $state(playlist?.name ?? '');
@@ -21,18 +20,7 @@
 	let cover = $state.raw<{ blob: Blob; url: string } | 'remove'>();
 	const shown = $derived(cover === 'remove' ? null : cover?.url ?? playlist?.cover_url ?? null);
 
-	onMount(() => {
-		if (!owner.isCurrent()) {
-			onclose();
-			return;
-		}
-		dialog?.showModal();
-		return () => { if (dialog?.open) dialog.close(); };
-	});
-	$effect(() => {
-		void listener.revision;
-		if (!owner.isCurrent() && dialog?.open) dialog.close();
-	});
+	onMount(() => dialog?.showModal());
 	$effect(() => () => { if (cover && cover !== 'remove') URL.revokeObjectURL(cover.url); });
 
 	function choose(event: Event & { currentTarget: HTMLInputElement }) {
@@ -52,15 +40,12 @@
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
-		const activeOwner = owner;
 		dialog?.close();
-		if (!activeOwner.ensureCurrent()) return;
-		const store = playlistsFor(activeOwner);
 		const target = id, upload = cover;
 		const changes = { ...(name.trim() !== playlist?.name && { name }), ...(description.trim() !== playlist?.description && { description: description.trim() }) };
 		void (async () => {
-			if (Object.keys(changes).length) await store.update(target, changes);
-			if (upload && activeOwner.isCurrent()) await store.setCover(target, upload === 'remove' ? null : upload.blob);
+			if (Object.keys(changes).length) await memberPlaylists.update(target, changes);
+			if (upload) await memberPlaylists.setCover(target, upload === 'remove' ? null : upload.blob);
 		})();
 	}
 </script>

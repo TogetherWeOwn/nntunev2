@@ -18,7 +18,7 @@ function runtimePackage(
 
 export const WEB_TOOL_PACKAGES = [
 	'@axe-core/playwright', '@playwright/test', '@sveltejs/vite-plugin-svelte',
-	'@typescript/native', 'oxlint', 'oxlint-tsgolint', 'svelte-check', 'terser', 'typescript', 'vite', 'vitest', 'wrangler'
+	'@typescript/native', 'svelte-check', 'terser', 'typescript', 'vite', 'vitest', 'wrangler'
 ] as const;
 
 export const attributionInventory: AttributionInventory = {

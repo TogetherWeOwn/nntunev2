@@ -114,14 +114,14 @@ describe('auth-boundary purge', () => {
 		expect(local.getItem('test.unrelated')).toBe('keep');
 	});
 
-	it('invalidateLibraryCache purges recents when Library is not mounted', async () => {
+	it('invalidateLibraryCache purges recents when Library is not mounted', () => {
 		const { session, local } = installWindow();
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 		local.setItem(scopedKey('account-a'), JSON.stringify(['beta']));
 		local.setItem(LIBRARY_RECENT_FINDS_KEY, JSON.stringify(['stale-legacy']));
 		local.setItem('test.unrelated', 'keep');
 
-		await invalidateLibraryCache();
+		invalidateLibraryCache();
 
 		expect(
 			local.getItem(scopedKey('account-a')),

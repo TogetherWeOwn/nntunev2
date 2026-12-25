@@ -1,5 +1,4 @@
-import type { ListenerOwner } from '../listener/ownership.js';
-import { album, id, obj, rows, text, type CatalogueAlbum, type Json } from './client.js';
+import { album, id, obj, rows, text, type CatalogueAlbum, type Json, type Reader } from './client.js';
 
 export type CatalogueRelease = CatalogueAlbum & {
 	release_date: string | null;
@@ -22,14 +21,14 @@ export function parseNewReleases(value: unknown): NewReleasesPage {
 	return { items: rows(body.items, release), next_cursor: text(body.next_cursor) };
 }
 
-export async function readNewReleases(owner: ListenerOwner, { type, artists, cursor, limit }: NewReleasesQuery, signal: AbortSignal) {
+export async function readNewReleases(client: Reader, { type, artists, cursor, limit }: NewReleasesQuery, signal: AbortSignal) {
 	const ids = (artists ?? []).flatMap((mbid) => id(mbid) ?? []).slice(0, 50);
 	const query = new URLSearchParams({
 		...(type && { type }), ...(ids.length && { artists: ids.join(',') }),
 		...(cursor && { cursor }), ...(limit && { limit: String(limit) })
 	});
 	const qs = String(query);
-	return parseNewReleases(await owner.api.get(`/v1/new-releases${qs && `?${qs}`}`, undefined, signal));
+	return parseNewReleases(await client.get(`/v1/new-releases${qs && `?${qs}`}`, undefined, signal));
 }
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });

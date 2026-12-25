@@ -32,7 +32,7 @@ function createPreferences() {
 			return current.explicit;
 		},
 		/** Whether Allow explicit content lets a list show, play or queue this song. */
-		allows: <T extends ListedTrack>(track: T): track is T & CatalogueTrack => current.explicit || !track.explicit,
+		allows: (track: ListedTrack): track is CatalogueTrack => current.explicit || !track.explicit,
 		get showNowPlaying() {
 			return current.showNowPlaying;
 		},

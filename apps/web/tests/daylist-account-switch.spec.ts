@@ -84,7 +84,7 @@ for (const heard of [true, false]) {
 				await page.locator('a[href="/search"]').first().click();
 				await page.waitForURL('**/search');
 				await page.goBack();
-			} else if (!heard) await play(page);
+			} else await play(page);
 			await expect(list(page).first()).toContainText('B Song 1');
 			expect(plays).toEqual([]);
 
@@ -189,7 +189,7 @@ for (const autoplay of [true, false]) for (const change of ['none', 'heard', 'mi
 			const other = await context.newPage();
 			await signIn(other, origin, 'B');
 			await other.close();
-			if (change.startsWith('missed')) await play(page);
+			await play(page);
 			await expect(list(page).first()).toContainText('B Song 1');
 		}
 		await play(page);

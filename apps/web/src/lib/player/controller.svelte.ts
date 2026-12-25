@@ -75,9 +75,9 @@ export function createPlayerController(
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
 	/** After a purge, only songs that the verified session brings may enter the queue. False if `owner` is not that session. */
-	function admitSongs(owner: AccountSession, ids: readonly PlayId[]): boolean {
+	function admitSongs(owner: AccountSession | undefined, ids: readonly PlayId[]): boolean {
 		if (!awaitingLibrary) return true;
-		if (!owner.isCurrent() || browserSession?.owner !== owner) return false;
+		if (!owner?.isCurrent() || browserSession?.owner !== owner) return false;
 		for (const id of ids) admitted.add(id);
 		return true;
 	}

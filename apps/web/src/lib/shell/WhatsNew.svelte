@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { ApiError, type TrackRequest } from '../api/client.js';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError, type TrackRequest } from '../api/client.js';
+	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { readNewReleases, releaseLine, type CatalogueRelease } from '../catalogue/new-releases.js';
 	import { browserStorage } from '../library/cache.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { ensureLibraryScope } from '../library/scope.js';
 	import { saved } from '../library/saved.svelte.js';
-	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { requestLibraryHref } from '../trackRequests.js';
@@ -22,22 +23,7 @@
 	let requestsPending = false;
 	const id = $props.id();
 	let abort: AbortController | undefined;
-	let activeOwner: ListenerOwner | undefined;
-
-	function clearData() {
-		releases = ready = seenAt = seenReleases = since = null;
-		loaded = false;
-	}
-
-	$effect(() => listener.onSwitch((reason, retired) => {
-		if (reason === 'expired' && (!retired || retired !== activeOwner)) return;
-		abort?.abort();
-		activeOwner = undefined;
-		requestsPending = false;
-		clearData();
-		if (open) void refresh(true, true);
-		else if (untrack(() => following)) void refresh(false, true);
-	}));
+	const account = observeAccountSession(() => { abort?.abort(); releases = ready = seenAt = seenReleases = since = null; loaded = false; });
 
 	const requestTime = (row: TrackRequest) => (row.resolved_at ?? 0) * 1000;
 	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), seenReleases) + unreadCount((ready ?? []).map(requestTime), seenAt));
@@ -45,10 +31,10 @@
 	const freshRequest = (row: TrackRequest) => since?.at != null && requestTime(row) > since.at;
 	const following = $derived(saved.list('artist').length > 0);
 
-	async function readReady(owner: ListenerOwner, signal: AbortSignal) {
+	async function readReady(api: ApiClient, owner: AccountSession, signal: AbortSignal) {
 		try {
-			const binding = await owner.api.readSessionBinding(signal);
-			const summary = await owner.boundApi(binding).readTrackRequests(signal);
+			const binding = await api.readSessionBinding(signal);
+			const summary = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner, binding } }).readTrackRequests(signal);
 			if (summary.binding !== binding) return null;
 			return summary.requests.filter((row) => row.status === 'fulfilled').sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
 		} catch (cause) {
@@ -56,29 +42,27 @@
 		}
 	}
 
-	async function refresh(withRequests: boolean, readOnly = false) {
+	async function refresh(withRequests: boolean) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		const readRequests = (requestsPending ||= withRequests);
-		await read(readRequests, signal, readOnly).catch(() => {});
+		await read(readRequests, signal).catch(() => {});
 		if (signal.aborted) return;
 		requestsPending = false;
 		if (readRequests) loaded = true;
 	}
 
-	async function read(withRequests: boolean, signal: AbortSignal, readOnly = false) {
+	async function read(withRequests: boolean, signal: AbortSignal) {
 		await ensureLibraryScope();
-		if (activeOwner && !activeOwner.isCurrent()) clearData();
-		activeOwner = undefined;
-		const owner = await listener.acquire(signal, { readOnly });
+		const owner = await account.capture();
 		if (!owner || signal.aborted) return;
-		activeOwner = owner;
+		const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 		const artists = saved.list('artist').slice(0, 50).map((row) => row.id);
 		const [feed, requests] = await Promise.all([
 			artists.length
-				? Promise.all([readNewReleases(owner, { artists, limit: 8 }, signal), catalogueVisibility.playableOnly()]).then(([page, playableOnly]) => (playableOnly ? page.items.filter((row) => row.available) : page.items), () => null)
+				? Promise.all([readNewReleases(api, { artists, limit: 8 }, signal), catalogueVisibility.playableOnly()]).then(([page, playableOnly]) => (playableOnly ? page.items.filter((row) => row.available) : page.items), () => null)
 				: [],
-			withRequests ? readReady(owner, signal) : ready
+			withRequests ? readReady(api, owner, signal) : ready
 		]);
 		if (signal.aborted || !owner.isCurrent()) return;
 		releases = following ? feed : [];
@@ -100,10 +84,6 @@
 	async function toggled(event: ToggleEvent) {
 		open = event.newState === 'open';
 		if (!open) return;
-		if (activeOwner && !activeOwner.isCurrent()) {
-			clearData();
-			activeOwner = undefined;
-		}
 		try {
 			await ensureLibraryScope();
 		} catch {
@@ -111,10 +91,6 @@
 			return;
 		}
 		if (!open) return;
-		if (activeOwner && !activeOwner.isCurrent()) {
-			clearData();
-			activeOwner = undefined;
-		}
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
@@ -128,7 +104,7 @@
 		if (following) untrack(() => void refresh(false));
 		else untrack(() => (releases &&= []));
 	});
-	onDestroy(() => { abort?.abort(); });
+	onDestroy(() => { abort?.abort(); account.dispose(); });
 </script>
 
 <button type="button" class="bell" popovertarget={id} aria-label={unread ? `What’s new, ${unread} unread` : 'What’s new'}>

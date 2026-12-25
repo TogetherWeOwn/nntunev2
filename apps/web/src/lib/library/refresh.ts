@@ -54,7 +54,7 @@ export interface LibraryRefresherDeps {
 export interface LibraryRefresher {
 	readonly state: LibraryRefreshState;
 	refresh: (fetchFn?: typeof fetch) => Promise<void>;
-	handleAuthTransition: (event: Pick<StorageEvent, 'key'> & Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>) => void;
+	handleAuthTransition: (event: Pick<StorageEvent, 'key'>) => void;
 	handleLocalAuthTransition: () => void;
 	suspendVerification: () => void;
 	dispose: () => void;
@@ -380,9 +380,8 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 		deps.onStateChange?.(state, { isCurrent, authoritative: true, authBoundary: true });
 	}
 
-	function handleAuthTransition(event: Pick<StorageEvent, 'key'> & Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>): void {
+	function handleAuthTransition(event: Pick<StorageEvent, 'key'>): void {
 		if (event.key !== LIBRARY_AUTH_TRANSITION_KEY) return;
-		if (event.oldValue != null && event.newValue === null) return;
 		applyAuthTransition();
 	}
 

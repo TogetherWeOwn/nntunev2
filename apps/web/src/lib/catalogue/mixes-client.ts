@@ -1,14 +1,10 @@
-import type { ListenerOwner, Owned } from '../listener/ownership.js';
 import { id, obj, rows, text, track, type CatalogueTrack } from './client.js';
+import type { Reader } from './client.js';
 
 export const MIX_KINDS = ['daily', 'discover', 'release_radar', 'on_repeat', 'repeat_rewind', 'time_capsule'] as const;
 export type MixKind = (typeof MIX_KINDS)[number];
-export type Mix<T extends CatalogueTrack = CatalogueTrack> = {
-	id: string; kind: MixKind; period: string; title: string; subtitle: string; tracks: T[]; missing: T[];
-};
-export type Mixes<T extends CatalogueTrack = CatalogueTrack> = { mixes: Mix<T>[]; reason: 'no_history' | 'tailored_off' | null };
-export type OwnedMix = Mix<Owned<CatalogueTrack>>;
-export type OwnedMixes = Mixes<Owned<CatalogueTrack>>;
+export type Mix = { id: string; kind: MixKind; period: string; title: string; subtitle: string; tracks: CatalogueTrack[]; missing: CatalogueTrack[] };
+export type Mixes = { mixes: Mix[]; reason: 'no_history' | 'tailored_off' | null };
 
 const MIX_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MAX_MIXES = 20;
@@ -37,15 +33,7 @@ export function parseMixes(value: unknown): Mixes {
 	return { mixes, reason: body.reason === 'no_history' || body.reason === 'tailored_off' ? body.reason : null };
 }
 
-export async function getMixes(owner: ListenerOwner, follow: readonly string[], signal: AbortSignal): Promise<OwnedMixes> {
+export async function getMixes(client: Reader, follow: readonly string[], signal: AbortSignal) {
 	const ids = [...new Set(follow.flatMap((mbid) => id(mbid) ?? []))].slice(0, MAX_FOLLOW);
-	const parsed = parseMixes(await owner.api.get(`/v1/me/mixes${ids.length ? `?follow=${ids.join(',')}` : ''}`, undefined, signal));
-	return {
-		...parsed,
-		mixes: parsed.mixes.map((mix) => ({
-			...mix,
-			tracks: owner.ownAll(mix.tracks),
-			missing: owner.ownAll(mix.missing)
-		}))
-	};
+	return parseMixes(await client.get(`/v1/me/mixes${ids.length ? `?follow=${ids.join(',')}` : ''}`, undefined, signal));
 }

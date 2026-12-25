@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient } from '../api/client.js';
 	import { artistImagePath, readTrack } from '../catalogue/client.js';
-	import { listener } from '../listener/index.svelte.js';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { menuAt, type MenuRequest } from '../interactions/context-menu.js';
@@ -30,16 +31,12 @@
 	let found = $state.raw<{ recording: string; artistMbid: string | null }>();
 	$effect(() => {
 		const id = recording;
-		void listener.revision;
 		if (!id || queuedArtist) return;
 		const request = new AbortController();
-		void listener.acquire(request.signal).then((owner) => {
-			if (!owner || request.signal.aborted) return;
-			return readTrack(owner, id, request.signal).then(
-				(row) => { if (!request.signal.aborted && owner.isCurrent()) found = { recording: id, artistMbid: row?.artist_mbid ?? null }; },
-				() => {}
-			);
-		});
+		readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, request.signal).then(
+			(row) => { if (!request.signal.aborted) found = { recording: id, artistMbid: row?.artist_mbid ?? null }; },
+			() => {}
+		);
 		return () => request.abort();
 	});
 	const artistMbid = $derived(queuedArtist ?? (found?.recording === recording ? found?.artistMbid : null));

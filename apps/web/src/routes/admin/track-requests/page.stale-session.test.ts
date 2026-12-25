@@ -55,16 +55,11 @@ async function mount(api: Record<string, Call>) {
 				};
 		}
 	}
-	const owner = {
-		session: fence,
-		isCurrent: fence.isCurrent,
-		get api() { return new ApiClient({ baseUrl: '', session: {} }); },
-		boundApi: (binding?: string, baseUrl = '') => new ApiClient({ baseUrl, session: { binding } })
-	};
 	const bindings = {
-		ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED, TRACK_REQUEST_STATUS_LABELS,
+		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED, TRACK_REQUEST_STATUS_LABELS,
 		LIBRARY_AUTH_TRANSITION_KEY,
-		listener: { onSwitch: () => () => {}, acquire: async () => owner },
+		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
+		subscribeLocalAuthTransition: () => () => {},
 		onMount: (work: () => void) => { mounted = work; },
 		document: { activeElement: null },
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value })

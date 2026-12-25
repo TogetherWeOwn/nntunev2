@@ -1,31 +1,22 @@
-import { defineListenerStore, listener, type ListenerOwner } from '../listener/index.svelte.js';
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import { ApiClient } from '../api/client.js';
+import { observeAccountSession } from '../auth-fence.js';
 import { loadLikes } from './likes.js';
 
-interface LikedCountStore {
-	readonly count: number | undefined;
-	refresh(): Promise<void>;
-	set(songs: number): void;
-	adjust(delta: 1 | -1): void;
-}
-
-function createOwnerLikedCount(owner: ListenerOwner): LikedCountStore {
+function createLikedCount() {
 	let count = $state<number>();
 	let abort: AbortController | undefined;
-
-	owner.onRetire(() => { abort?.abort(); });
+	const account = observeAccountSession(() => { abort?.abort(); count = undefined; });
 
 	async function refresh() {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		try {
-			if (!owner.isCurrent()) return;
-			const started = await owner.session.run(() => ({
-				response: loadLikes(owner.api, signal)
-			}));
+			const owner = await account.capture({ readOnly: true });
+			if (!owner || signal.aborted) return;
+			const started = await owner.run(() => ({ response: loadLikes(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal, session: { owner } })) }));
 			const likes = await started?.response;
-			if (likes && !signal.aborted && owner.isCurrent()) {
-				count = likes.items.filter((like) => like.kind === 'track').length;
-			}
+			if (likes && !signal.aborted && owner.isCurrent()) count = likes.items.filter((like) => like.kind === 'track').length;
 		} catch {}
 	}
 
@@ -37,25 +28,4 @@ function createOwnerLikedCount(owner: ListenerOwner): LikedCountStore {
 	};
 }
 
-const emptyLikedCount = (): LikedCountStore => ({
-	count: undefined,
-	refresh: async () => {},
-	set() {},
-	adjust() {}
-});
-
-const likedCountStore = defineListenerStore(createOwnerLikedCount, emptyLikedCount);
-
-export const likedCount: LikedCountStore = {
-	get count() { return likedCountStore.current.count; },
-	async refresh() {
-		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire(undefined, { readOnly: true });
-		if (owner) await likedCountStore.forOwner(owner).refresh();
-	},
-	set(songs: number) {
-		if (listener.current) likedCountStore.forOwner(listener.current).set(songs);
-	},
-	adjust(delta: 1 | -1) {
-		if (listener.current) likedCountStore.forOwner(listener.current).adjust(delta);
-	}
-};
+export const likedCount = createLikedCount();

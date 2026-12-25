@@ -1,5 +1,4 @@
 import { listen, stopListening } from './listen.js';
-import type { ListenerOwner } from '../listener/ownership.js';
 
 export type MenuAction = {
 	label: string;
@@ -23,7 +22,6 @@ export function inlineSingleActions(actions: readonly MenuAction[]): MenuAction[
 export interface MenuRequest {
 	label: string;
 	actions: MenuAction[];
-	owner?: ListenerOwner | null;
 	initialIndex?: number;
 	search?: string;
 	fallbackFocus?: () => void;

@@ -1,12 +1,13 @@
 <script module lang="ts">
 	import { mount, onMount, tick, unmount, untrack, type Snippet } from 'svelte';
-	import { browserStorage } from '../library/cache.js';
+	import { subscribeLocalAuthTransition } from '../auth-transition.js';
+	import { subscribeAuthFenceInvalidation } from '../auth-fence.js';
+	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY } from '../library/cache.js';
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
-	import { listener } from '../listener/index.svelte.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
 	import { monoOutput } from './monoOutput.js';
-	import { memberSettings, settingsFor } from '../settings/member-settings.svelte.js';
+	import { memberSettings } from '../settings/member-settings.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import { readRightPanel, setRightPanel } from '../shell/right-panel.js';
 	import NativeAudio from './NativeAudio.svelte';
@@ -20,7 +21,7 @@
 	import { createPlayerController } from './controller.svelte.js';
 	import { createDeviceConnect } from './connect.svelte.js';
 	import { createQueue } from './queue.js';
-	import { hiddenFor, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
+	import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
@@ -83,44 +84,29 @@
 		win.addEventListener('keydown', onKeydown);
 		return () => { win.removeEventListener('keydown', onKeydown); void unmount(view); };
 	}, (open) => { miniPlayerOpen = open; });
-	const activeListener = $derived(listener.current);
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
-	$effect(() => {
-		if (signedOut) return;
-		if (!activeListener) {
-			const readOnly = untrack(() => listener.revision > 0);
-			void untrack(() => listener.acquire(undefined, { readOnly }));
-			return;
-		}
-		void untrack(() => {
-			void settingsFor(activeListener).load();
-			void hiddenFor(activeListener).load();
-		});
-	});
+	$effect(() => { if (!signedOut) void hidden.load(); });
 	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
-	$effect(() => {
-		if (!signedOut && activeListener && !settingsFor(activeListener).loaded && $queue.tracks.length) {
-			void untrack(() => settingsFor(activeListener).load());
-		}
-	});
+	// An account switch clears the settings read at mount. Read the new listener's once they queue songs.
+	$effect(() => { if (!signedOut && !memberSettings.loaded && $queue.tracks.length) void untrack(memberSettings.load); });
 	let autoplayed: string | undefined;
 	$effect(() => {
-		const owner = activeListener;
-		const seeds = !signedOut && owner && settingsFor(owner).loaded && settingsFor(owner).value.autoplay
+		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
 			? autoplaySeeds($queue, player.transportStatus, $repeat, isQueueTrackBlocked) : null;
-		if (!seeds || !owner) return void (autoplayed = undefined);
+		if (!seeds) return void (autoplayed = undefined);
 		if (seeds.key === autoplayed) return;
 		autoplayed = seeds.key;
-		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, owner, seeds.mbids, seeds.key));
+		const asker = untrack(() => player.sessionOwner);
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key, asker));
 	});
 	$effect.pre(() => {
-		const offSwitch = listener.onSwitch(() => {
-			queue.clearSavedLibraryQueue();
-			player.purgeAtAuthBoundary();
-		});
+		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);
 		const listeners = new AbortController();
-		window.addEventListener(LIBRARY_ACCESS_REFUSED_EVENT, player.purgeAtAuthBoundary, { signal: listeners.signal });
-		return () => { offSwitch(); listeners.abort(); };
+		const options = { signal: listeners.signal };
+		subscribeAuthFenceInvalidation(queue.clearSavedLibraryQueue, listeners.signal);
+		window.addEventListener('storage', ({ key }) => key === LIBRARY_AUTH_TRANSITION_KEY && player.purgeAtAuthBoundary(), options);
+		window.addEventListener(LIBRARY_ACCESS_REFUSED_EVENT, player.purgeAtAuthBoundary, options);
+		return () => { offAuth(); listeners.abort(); };
 	});
 	let QueuePanel = $state.raw<typeof import('./QueuePanel.svelte').default>();
 	const showQueue = $derived(shellQueue.open && shellQueue.wide && !shellQueue.hosted && !signedOut);
@@ -143,6 +129,7 @@
 	});
 	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
 	onMount(() => {
+		void memberSettings.load();
 		const wide = matchMedia('(min-width: 800px)');
 		const follow = () => { shellQueue.wide = wide.matches; };
 		follow();

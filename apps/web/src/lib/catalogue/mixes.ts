@@ -4,11 +4,11 @@ import type { Mix } from './mixes-client.js';
 const HOME_LIMIT = 6;
 const HOME_DAILY = 3;
 
-export function mixGroups<T extends Mix>(mixes: readonly T[]) {
+export function mixGroups(mixes: readonly Mix[]) {
 	return { daily: mixes.filter((mix) => mix.kind === 'daily'), more: mixes.filter((mix) => mix.kind !== 'daily') };
 }
 
-export function homeMixes<T extends Mix>(mixes: readonly T[]): T[] {
+export function homeMixes(mixes: readonly Mix[]): Mix[] {
 	const { daily, more } = mixGroups(mixes);
 	return [...daily.slice(0, HOME_DAILY), ...more, ...daily.slice(HOME_DAILY)].slice(0, HOME_LIMIT);
 }

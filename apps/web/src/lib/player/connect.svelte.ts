@@ -1,7 +1,7 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError } from '../api/client.js';
-import { isMbid, parseTrack, type CatalogueTrack } from '../catalogue/client.js';
+import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
@@ -26,29 +26,6 @@ const CONFIRM_MS = 20_000;
 const TRANSFER_QUEUE = 20;
 const STOP_STATUSES = new Set([401, 403, 404]);
 const PIN_MS = 6_000;
-
-async function fetchBoundTracks(
-	client: Pick<ApiClient, 'get'>,
-	ids: readonly RecordingId[],
-	signal: AbortSignal,
-	cache: Map<RecordingId, CatalogueTrack | null>
-) {
-	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
-	let next = 0;
-	const lane = async () => {
-		for (let mbid = todo[next++]; mbid; mbid = todo[next++]) {
-			if (!isMbid(mbid)) { cache.set(mbid, null); continue; }
-			try {
-				cache.set(mbid, parseTrack(await client.get(`/v1/tracks/${mbid}`, undefined, signal)));
-			} catch (cause) {
-				if (cause instanceof ApiError && cause.status === 404) cache.set(mbid, null);
-				else throw cause;
-			}
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
-	return cache;
-}
 
 const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
@@ -220,7 +197,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			base = selectTrack(queue.snapshot, held);
 		} else {
 			const wanted = [...new Set([trackId, ...(ids ?? [])])].map(parseWire);
-			const found = await fetchBoundTracks(client, wanted.map(({ recording }) => recording), lifetime.signal, known).catch(() => known);
+			const found = await readTracks(client, wanted.map(({ recording }) => recording), lifetime.signal, known).catch(() => known);
 			if (!here()) return;
 			const tracks = wanted.flatMap(({ recording, edition }) => {
 				const row = found.get(recording);
@@ -290,7 +267,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const client = api;
 			if (!client) return null;
 			const { recording } = parseWire(id);
-			return (await fetchBoundTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording) ?? null;
+			return (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording) ?? null;
 		},
 
 		async transferTo(device: MemberDevice): Promise<void> {

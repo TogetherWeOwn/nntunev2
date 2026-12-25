@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { onMount, tick, untrack } from 'svelte';
-	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
+	import { onMount, tick } from 'svelte';
 	import { listen, stopListening } from './listen.js';
 	import { inlineSingleActions, menuPosition, type MenuAction, type MenuRequest } from './context-menu.js';
 	import ContextMenu from './ContextMenu.svelte';
@@ -13,7 +12,6 @@
 	} = $props();
 	let menu: HTMLDivElement;
 	let opening: MenuRequest;
-	let originOwner: ListenerOwner | null = null;
 	let active = $state(0);
 	let ready = $state(false);
 	let sheet = $state(false);
@@ -46,12 +44,11 @@
 	function openSubmenu(index: number) {
 		clearTimeout(hover);
 		if (closed) return;
-		if (originOwner && !originOwner.ensureCurrent()) { finish(); return; }
 		const action = actions[index];
 		const invoker = menu.querySelectorAll<HTMLButtonElement>(':scope > button')[index];
 		if (action?.disabled || !action?.children?.length || !invoker) return;
 		active = index;
-		const next = { label: action.label, actions: action.children, owner: originOwner, invoker, x: 0, y: 0, search: action.search };
+		const next = { label: action.label, actions: action.children, invoker, x: 0, y: 0, search: action.search };
 		if (sheet) {
 			history = [...history, { request: next, parentIndex: index }];
 			query = '';
@@ -91,11 +88,7 @@
 		if (action.disabled) return;
 		if (history.length && index === 0) { back(); return; }
 		if (action.children) openSubmenu(index);
-		else {
-			if (originOwner && !originOwner.ensureCurrent()) { finish(); return; }
-			finish();
-			action.run();
-		}
+		else { finish(); action.run(); }
 	}
 
 	function close(restore = true) {
@@ -187,10 +180,6 @@
 
 	onMount(() => {
 		opening = request;
-		originOwner = request.owner !== undefined ? request.owner : untrack(() => listener.current);
-		const offSwitch = listener.onSwitch((reason) => {
-			if (reason !== 'expired') close(false);
-		});
 		const { invoker, fallbackFocus } = opening;
 		sheet = !submenu && window.matchMedia('(max-width: 767px) and (pointer: coarse)').matches;
 		menu.showPopover();
@@ -241,7 +230,6 @@
 			listeners.push(listen(window.visualViewport, 'resize', resize), listen(window.visualViewport, 'scroll', place));
 		}
 		return () => {
-			offSwitch();
 			if (!submenu && !closed && (menu.contains(document.activeElement) || document.activeElement === document.body)) {
 				void tick().then(() => {
 					if (document.activeElement !== document.body && document.activeElement?.isConnected) return;

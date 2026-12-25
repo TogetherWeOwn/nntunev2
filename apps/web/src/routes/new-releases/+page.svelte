@@ -2,12 +2,13 @@
 	import '#lib/design/signed-in.css';
 	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { ApiError } from '#lib/api/client.js';
-	import { readAlbum } from '#lib/catalogue/client.js';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { readAlbum, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import NewReleaseCard from '#lib/catalogue/NewReleaseCard.svelte';
 	import { readNewReleases, type CatalogueRelease, type NewReleasesQuery } from '#lib/catalogue/new-releases.js';
 	import { playAll } from '#lib/catalogue/play.js';
-	import { deriveOwned, listener, ownerOfItem, type ListenerOwner, type Owned } from '#lib/listener/index.svelte.js';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -23,7 +24,7 @@
 	const chip = $derived(chips.find(({ type }) => type === page.url.searchParams.get('type')) ?? chips[0]!);
 	const href = (type?: string) => (type ? `/new-releases?type=${type}` : '/new-releases');
 
-	let releases = $state.raw<Owned<CatalogueRelease>[]>([]);
+	let releases = $state.raw<CatalogueRelease[]>([]);
 	let cursor = $state<string | null>(null);
 	let phase = $state<'loading' | 'more' | 'idle' | 'error' | 'sign-in'>('loading');
 	let reference = $state<string>();
@@ -31,25 +32,29 @@
 	let notice = $state('');
 	let abort: AbortController | undefined;
 	let playing = 0;
-	onDestroy(() => { abort?.abort(); });
+	const account = observeAccountSession(() => { abort?.abort(); releases = []; cursor = null; phase = 'sign-in'; });
+	onDestroy(() => { abort?.abort(); account.dispose(); });
+
+	async function client() {
+		const owner = await account.capture();
+		return owner && new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
 
 	async function load(type: typeof chip.type, after: string | null, signal: AbortSignal) {
 		phase = after ? 'more' : 'loading';
 		reference = undefined;
 		if (!after) { releases = []; cursor = null; }
-		let owner: ListenerOwner | undefined;
 		try {
-			const [acquired, playableOnly] = await Promise.all([listener.acquire(signal), catalogueVisibility.playableOnly()]);
-			owner = acquired;
+			const [api, playableOnly] = await Promise.all([client(), catalogueVisibility.playableOnly()]);
 			if (signal.aborted) return;
-			if (!owner) return void (phase = 'sign-in');
-			let all = after ? releases : [];
+			if (!api) return void (phase = 'sign-in');
+			let all = releases;
 			let from = after;
 			for (let hidden = 0; ; hidden++) {
-				const next = await readNewReleases(owner, { type, cursor: from, limit: PAGE }, signal);
-				if (signal.aborted || !owner.ensureCurrent()) return;
+				const next = await readNewReleases(api, { type, cursor: from, limit: PAGE }, signal);
+				if (signal.aborted) return;
 				const shown = (playableOnly ? next.items.filter((row) => row.available) : next.items).filter((row) => !all.some((have) => have.mbid === row.mbid));
-				all = [...all, ...owner.ownAll(shown)];
+				all = [...all, ...shown];
 				from = next.next_cursor;
 				if (shown.length || !from || hidden >= HIDDEN_PAGES) break;
 			}
@@ -58,7 +63,6 @@
 			phase = 'idle';
 		} catch (cause) {
 			if (signal.aborted) return;
-			if (owner && !owner.ensureCurrent()) return;
 			phase = cause instanceof ApiError && cause.status === 401 ? 'sign-in' : 'error';
 			reference = cause instanceof ApiError ? cause.requestId : undefined;
 		}
@@ -67,7 +71,6 @@
 	$effect(() => {
 		const type = chip.type;
 		void attempt;
-		void listener.revision;
 		void catalogueVisibility.version;
 		notice = '';
 		abort?.abort();
@@ -81,21 +84,20 @@
 		void load(chip.type, cursor, abort.signal);
 	}
 
-	async function play(release: Owned<CatalogueRelease>) {
-		const owner = ownerOfItem(release);
-		if (!owner || !owner.ensureCurrent()) return;
+	async function play(release: CatalogueRelease) {
 		notice = '';
 		const latest = ++playing;
+		const api = await client();
 		const signal = abort?.signal;
 		try {
-			if (!signal) throw new Error('No session');
-			const { tracks } = await readAlbum(owner, release.mbid, signal, true);
-			if (latest !== playing || signal.aborted || !owner.isCurrent()) return;
+			if (!api || !signal) throw new Error('No session');
+			const { tracks } = await readAlbum(api, release.mbid, signal, true);
+			if (latest !== playing) return;
 			if (!tracks.length) throw new Error('Nothing to play');
 			// Play here does not follow Allow explicit content.
-			await playAll(player, tracks.map((track) => deriveOwned(track, { ...track, explicit: track.explicit === true ? true : undefined })));
+			await playAll(player, tracks as CatalogueTrack[]);
 		} catch {
-			if (latest === playing && !signal?.aborted && owner.isCurrent()) notice = `Couldn’t play ${release.title}. Try again.`;
+			if (latest === playing && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
 		}
 	}
 </script>

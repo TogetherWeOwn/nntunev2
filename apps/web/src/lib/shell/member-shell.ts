@@ -1,5 +1,4 @@
 import { install } from './install.svelte.js';
-import { listener } from '../listener/index.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 
 export { default as AccountMenuItems } from './AccountMenuItems.svelte';
@@ -37,10 +36,4 @@ export function moveMenuFocus(event: KeyboardEvent): void {
 			: items[(at - 1 + items.length) % items.length];
 	next?.focus();
 }
-export function onAuthBoundary(clear: () => void): () => void {
-	return listener.onSwitch((reason) => {
-		if (reason === 'stale') clear();
-	});
-}
-
 export { default as WhatsNew } from './WhatsNewLoader.svelte';

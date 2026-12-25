@@ -1,50 +1,33 @@
 <script lang="ts">
 	import EditPlaylistDialog from './EditPlaylistDialog.svelte';
 	import './dialog.css';
-	import { listener } from '../listener/index.svelte.js';
-	import { MAX_PLAYLIST_NAME, playlistsFor } from './member-playlists.svelte.js';
+	import { MAX_PLAYLIST_NAME, memberPlaylists } from './member-playlists.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 
 	const request = $derived(playlistDialogs.request);
-	const ask = (node: HTMLDialogElement) => {
-		node.showModal();
-		return () => { if (node.open) node.close(); };
-	};
-
-	$effect(() => {
-		void listener.revision;
-		if (request && !request.owner.isCurrent()) playlistDialogs.close();
-	});
+	const ask = (node: HTMLDialogElement) => node.showModal();
 </script>
 
 {#if request?.kind === 'edit'}
-	{#key request}<EditPlaylistDialog id={request.id} owner={request.owner} onclose={playlistDialogs.close} />{/key}
+	{#key request}<EditPlaylistDialog id={request.id} onclose={playlistDialogs.close} />{/key}
 {:else if request?.kind === 'folder'}
-	{@const { owner, submit } = request}
 	{#key request}
-		{@render folderName(request.title, request.label, request.initial, (name) => {
-			if (!owner.ensureCurrent()) return;
-			submit(name, owner);
-		})}
+		{@render folderName(request.title, request.label, request.initial, request.submit)}
 	{/key}
 {:else if request?.kind === 'delete'}
-	{@const target = playlistsFor(request.owner).get(request.id)}
-	{@const { id, owner, then } = request}
+	{@const target = memberPlaylists.get(request.id)}
+	{@const { id, then } = request}
 	{#key request}
 		{@render confirm(`Delete “${target?.name ?? 'this playlist'}”?`, 'The playlist is removed from your account. The songs stay in the catalogue.', () => {
-			if (!owner.ensureCurrent()) return;
-			void playlistsFor(owner).remove(id);
+			void memberPlaylists.remove(id);
 			then?.();
 		})}
 	{/key}
 {:else if request?.kind === 'delete-folder'}
-	{@const folder = playlistsFor(request.owner).folders.find((row) => row.id === request.id)}
-	{@const { id, owner } = request}
+	{@const folder = memberPlaylists.folders.find((row) => row.id === request.id)}
+	{@const id = request.id}
 	{#key request}
-		{@render confirm(`Delete “${folder?.name ?? 'this folder'}”?`, 'Its playlists move to Your Library.', () => {
-			if (!owner.ensureCurrent()) return;
-			void playlistsFor(owner).deleteFolder(id);
-		})}
+		{@render confirm(`Delete “${folder?.name ?? 'this folder'}”?`, 'Its playlists move to Your Library.', () => void memberPlaylists.deleteFolder(id))}
 	{/key}
 {/if}
 

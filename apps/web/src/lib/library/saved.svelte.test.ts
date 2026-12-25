@@ -13,14 +13,14 @@ import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
 import { ensureLibraryScope } from './scope.js';
 
 vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined) }));
-vi.mock('../auth-fence.js', async (original) => {
-	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() };
-	return {
-		...(await original<typeof import('../auth-fence.js')>()),
-		signInSettled: async () => {},
-		captureAuthFence: async () => owner
-	};
-});
+vi.mock('../auth-fence.js', async (original) => ({
+	...(await original<typeof import('../auth-fence.js')>()),
+	observeAccountSession: () => ({
+		prepare() {},
+		capture: async () => ({ generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() }),
+		dispose() {}
+	})
+}));
 
 function memoryStorage(): SnapshotStorage & { map: Map<string, string> } {
 	const map = new Map<string, string>();
@@ -167,16 +167,6 @@ describe('saved items', () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 		saved.reload();
 		expect(saved.items).toEqual([]);
-	});
-
-	it('clears saved albums and purges tab storage on cross-tab sign-out even when sessionStorage held an older context', () => {
-		saved.upsert(album('1'));
-		expect(saved.items).toHaveLength(1);
-		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).toContain('"1"');
-		notifyLocalAuthTransition();
-		expect(saved.items).toEqual([]);
-		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).toBeNull();
-		expect(session.getItem(LIBRARY_AUTH_CONTEXT_KEY)).toBeNull();
 	});
 
 	it('reads corrupt, oversized and malformed storage as empty without throwing', () => {

@@ -2,7 +2,6 @@
 	import { onDestroy } from 'svelte';
 	import type { Readable } from 'svelte/store';
 	import { onPaywall } from '#lib/billing/planLimit.js';
-	import { listener } from '../listener/index.svelte.js';
 	import type { PlaybackStatus } from './mediaController.js';
 	import { loadYouTubeApi, YOUTUBE_EMBED_ORIGIN, type YouTubePlayer } from './musicVideo.js';
 
@@ -113,7 +112,6 @@
 	}
 
 	$effect(() => onPaywall(() => { if (dialog.open) close(); }));
-	$effect(() => listener.onSwitch((reason) => { if (reason !== 'expired' && dialog.open) close(); }));
 	onDestroy(() => stop?.());
 </script>
 

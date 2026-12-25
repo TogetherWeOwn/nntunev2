@@ -1,19 +1,13 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount } from 'svelte';
 	import { ApiError, type MemberSettings } from '#lib/api/client.js';
-	import { listener } from '#lib/listener/index.svelte.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	let settled = $state(false);
 	let failure = $state<{ reference?: string } | null>(null);
-	$effect(() => {
-		const revision = listener.revision;
-		settled = false;
-		failure = null;
-		void untrack(() => memberSettings.load()).then(() => { if (listener.revision === revision) settled = true; });
-	});
+	onMount(() => void memberSettings.load().then(() => (settled = true)));
 
 	async function toggle(key: 'email_news' | 'email_new_music') {
 		failure = null;

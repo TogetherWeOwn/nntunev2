@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { ApiError, GENDERS, type Gender } from '#lib/api/client.js';
-	import { listener } from '#lib/listener/index.svelte.js';
 	import { countryOptions } from '#lib/settings/countries.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -22,11 +21,7 @@
 
 	onMount(() => {
 		countries = countryOptions();
-	});
-	$effect(() => {
-		const revision = listener.revision;
-		settled = false;
-		void untrack(() => memberSettings.load()).then(() => { if (listener.revision === revision) settled = true; });
+		void memberSettings.load().then(() => (settled = true));
 	});
 	$effect(() => {
 		if (!memberSettings.loaded) {

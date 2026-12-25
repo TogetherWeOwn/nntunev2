@@ -1,32 +1,46 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { artistImagePath, isMbid, readArtistSection, type ArtistSection } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { artAt } from '#lib/library/art.js';
-	import { useListenerLoad } from '#lib/listener/index.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
+	type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; reference?: string } | { kind: 'ready'; section: ArtistSection };
 	const titles = { 'appears-on': 'Appears on', 'fans-also-like': 'Fans also like' } as const;
 
 	const mbid = $derived(page.params.mbid ?? '');
 	const name = $derived<ArtistSection['section'] | null>(page.params.section === 'appears-on' || page.params.section === 'fans-also-like' ? page.params.section : null);
 	const heading = $derived(name ? titles[name] : 'Artist');
+	let view = $state.raw<View>({ kind: 'loading' });
+	let attempt = $state(0);
 
-	const sectionLoad = useListenerLoad(
-		() => ({ id: mbid, section: name }),
-		(owner, { id, section }, signal) => readArtistSection(owner, id, section!, signal),
-		{ missingOn404: true, skip: ({ id, section }) => (!isMbid(id) || !section ? 'missing' : false) }
-	);
-	const view = $derived(sectionLoad.view);
+	$effect(() => {
+		void attempt;
+		const [id, section] = [mbid, name];
+		if (!isMbid(id) || !section) return void (view = { kind: 'missing' });
+		view = { kind: 'loading' };
+		const abort = new AbortController();
+		readArtistSection(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, section, abort.signal).then(
+			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', section: loaded }; },
+			(cause) => {
+				if (abort.signal.aborted) return;
+				view = cause instanceof ApiError && cause.status === 404 ? { kind: 'missing' }
+					: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			}
+		);
+		return () => abort.abort();
+	});
 </script>
 
 <svelte:head>
-	<title>{view.kind === 'ready' ? `${heading} · ${view.data.artist.name} — NNTune` : `${heading} — NNTune`}</title>
+	<title>{view.kind === 'ready' ? `${heading} · ${view.section.artist.name} — NNTune` : `${heading} — NNTune`}</title>
 </svelte:head>
 
 <main class="section nt-workbench-page" id="main-content" aria-busy={view.kind === 'loading'}>
 	{#if view.kind === 'ready'}
-		{@const found = view.data}
+		{@const found = view.section}
 		<header>
 			<h1>{titles[found.section]}</h1>
 			<a href={`/artist/${mbid}`}>{found.artist.name}</a>
@@ -52,10 +66,7 @@
 	{:else if view.kind === 'error'}
 		<h1>Couldn’t load {heading}</h1>
 		<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
-		<button type="button" onclick={sectionLoad.retry}>Try again</button>
-	{:else if view.kind === 'signin'}
-		<h1>Sign in to see {heading}</h1>
-		<p class="note"><a href="/login">Sign in</a></p>
+		<button type="button" onclick={() => attempt++}>Try again</button>
 	{:else}
 		<h1>Artist not found</h1>
 		<p class="note">This artist isn’t in the catalogue. <a href="/search">Search for another</a></p>

@@ -21,8 +21,6 @@ import { isNativeAudio, type PlaybackElement } from './playbackElement.js';
 import type { ShareTarget } from './shareTimestamp.js';
 
 export type MediaAttachment = { readonly audio: PlaybackElement; playing: boolean; soughtToEnd: boolean | { end: number; seekDuration: number; played: TimeRanges; settled?: number; progressed?: boolean; tailProgress?: boolean } };
-export type GrantGatedTransportElement = Omit<PlaybackElement, 'pause'>;
-type AuthorizedAttachment = Omit<MediaAttachment, 'audio'> & { readonly channel?: AudioChannel };
 export type PlaybackStatus = 'unavailable' | 'paused' | 'starting' | 'playing' | 'blocked' | 'error' | 'retrying';
 
 type PlayOutcome = 'playing' | 'blocked' | 'error' | undefined;
@@ -107,8 +105,8 @@ export function createMediaController(
 		active.abort();
 	}
 
-	function pause(audio: Pick<PlaybackElement, 'pause' | 'paused'> | undefined): void {
-		if (audio && !audio.paused && !transition.keeps(audio as PlaybackElement)) audio.pause();
+	function pause(audio: PlaybackElement | undefined): void {
+		if (audio && !audio.paused && !transition.keeps(audio)) audio.pause();
 	}
 
 	const streamFor = selection?.streamFor ?? resolveStreamUrl;
@@ -128,7 +126,7 @@ export function createMediaController(
 	}
 
 	function readPlayback(
-		audio: GrantGatedTransportElement, matches: () => boolean, active: PlaybackStatus, stopped: PlaybackStatus = 'paused'
+		audio: PlaybackElement, matches: () => boolean, active: PlaybackStatus, stopped: PlaybackStatus = 'paused'
 	): PlaybackStatus | undefined {
 		const state = audio.error ? 'error' : audio.paused || audio.ended ? stopped : active;
 		if (!matches()) return;
@@ -136,12 +134,12 @@ export function createMediaController(
 		return state;
 	}
 
-	function transportTarget(): { audio: GrantGatedTransportElement; attachment: AuthorizedAttachment; matches: (ownsIntent?: () => boolean) => boolean } | undefined {
+	function transportTarget() {
 		const attachment = current;
 		const source = selectedSource();
 		if (!attachment || !source) return;
-		const audio: GrantGatedTransportElement = attachment.audio;
-		const matches = (ownsIntent = () => true) => matchesSource(attachment.audio, source, () =>
+		const { audio } = attachment;
+		const matches = (ownsIntent = () => true) => matchesSource(audio, source, () =>
 			current === attachment && !destroyed && !queue.purging && selectedSource() === source && ownsIntent());
 		return { audio, attachment, matches };
 	}
@@ -152,7 +150,7 @@ export function createMediaController(
 	const transition = createTransition<EndSuccessor>({
 		outgoing() {
 			const target = transportTarget();
-			return target?.matches() && current && isNativeAudio(current.audio) ? { audio: current.audio, channel: current.channel } : undefined;
+			return target?.matches() && isNativeAudio(target.audio) ? { audio: target.audio, channel: target.attachment.channel } : undefined;
 		},
 		plan() {
 			if (!selection?.prepare || destroyed || queue.purging) return;
@@ -267,26 +265,28 @@ export function createMediaController(
 
 	function pauseCurrent(): void {
 		if (destroyed || queue.purging) return;
-		const attachment = current;
 		const target = transportTarget();
 		if (target && !target.matches()) return;
 		invalidatePlay();
 		endGeneration += 1;
 		transition.settle();
-		if (!attachment) return;
-		if (!target) {
-			if (get(playbackStatus) === 'unavailable') return;
-			pause(attachment.audio);
-			attachment.playing = false;
-			readPlayback(attachment.audio, () => current === attachment, 'playing');
-			return;
-		}
+		if (!target) return pauseUnowned();
+		const { audio, attachment, matches } = target;
 		const intent = playIntent;
-		const ownsPause = () => target.matches(() => playIntent === intent);
-		pause(attachment.audio);
+		const ownsPause = () => matches(() => playIntent === intent);
+		pause(audio);
 		if (!ownsPause()) return;
-		if (attachment.audio.paused || attachment.audio.ended) attachment.playing = false;
-		readPlayback(attachment.audio, ownsPause, get(playbackStatus));
+		if (audio.paused || audio.ended) attachment.playing = false;
+		readPlayback(audio, ownsPause, get(playbackStatus));
+	}
+
+	/** A tab that missed an account switch still plays a song whose grant is no longer current. */
+	function pauseUnowned(): void {
+		const attachment = current;
+		if (!attachment || get(playbackStatus) === 'unavailable') return;
+		pause(attachment.audio);
+		attachment.playing = false;
+		readPlayback(attachment.audio, () => current === attachment, 'playing');
 	}
 
 	function nextFromQueue(origin: 'button' | 'system' = 'button'): void {
@@ -597,7 +597,7 @@ export function createMediaController(
 		});
 	}
 
-	function observeAbsoluteSeek(audio: GrantGatedTransportElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): void {
+	function observeAbsoluteSeek(audio: PlaybackElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): void {
 		const attachment = attachmentVersion;
 		const observed = readAbsoluteSeek(audio);
 		if (!observed.enabled) onUnavailable?.();
@@ -631,8 +631,8 @@ export function createMediaController(
 		pendingShare.supersede(track.id, streamFor(track));
 		const isCurrent = (guard = system?.active) => matches(() => positionIntent === intent && sameSelection() && guard?.() !== false);
 		runPosition(() => {
-			if (!isCurrent() || !current) return;
-			const feedback = writeAbsoluteSeek(current.audio, seconds, isCurrent, system?.unavailable, onSeekLanded(current, system));
+			if (!isCurrent()) return;
+			const feedback = writeAbsoluteSeek(audio, seconds, isCurrent, system?.unavailable, onSeekLanded(target.attachment, system));
 			const canReport = () => isCurrent(system?.canReport);
 			if (canReport()) observeAbsoluteSeek(audio, canReport, feedback, replay, false, system?.unavailable);
 		});
@@ -827,10 +827,6 @@ export function createMediaController(
 		}
 	}
 
-	const reportCallbackError = (error: unknown): void => {
-		console.error('media controller callback failed', error instanceof Error ? error.name : 'unknown');
-	};
-
 	return {
 		repeat: { subscribe: repeat.subscribe },
 		sound: { state: sound.state, setVolume: sound.setVolume, toggleMute: sound.toggleMute },
@@ -841,9 +837,7 @@ export function createMediaController(
 		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
-			const guard = (run: () => void | Promise<void>) => () => {
-				if (!lifetime.signal.aborted && !queue.purging) void Promise.resolve(run()).catch(reportCallbackError);
-			};
+			const guard = (run: () => void) => () => { if (!lifetime.signal.aborted && !queue.purging) run(); };
 			if (applyMediaSession({ ...track, artworkUrl: null }, { onPlay: guard(playCurrent),
 				onNext: guard(queueTransport.onNext), onPrevious: guard(queueTransport.onPrevious) })) {
 				lifetime.signal.addEventListener('abort', () => clearMediaSession(), { once: true });
@@ -981,17 +975,19 @@ export function createMediaController(
 					readPlayback(audio, matches, get(playbackStatus));
 				};
 				audio.addEventListener('ratechange', (event) => {
-					void Promise.resolve(observe(event)).catch(reportCallbackError);
+					const settlement = observe(event);
 					transition.observe('ratechange');
+					return settlement;
 				}, { signal: receipt.listeners.signal });
 				for (const type of ['play', 'playing', 'pause', 'error', 'ended', 'emptied', 'seeking',
 					'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
 					...(audio.selfRendered ? ['waiting'] : [])]) {
 					audio.addEventListener(type, (event) => {
-						void Promise.resolve(observe(event)).catch(reportCallbackError);
+						const settlement = observe(event);
 						if (event.currentTarget === audio && type !== 'play' && type !== 'playing' && type !== 'pause') observePosition(type);
 						if (type === 'play' && current === receipt && !receipt.channel) void graph.wake().then(capture);
 						transition.observe(type);
+						return settlement;
 					}, { signal: receipt.listeners.signal });
 				}
 			}

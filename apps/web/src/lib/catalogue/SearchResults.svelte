@@ -10,17 +10,16 @@
 	import Shelf from './Shelf.svelte';
 	import TopResult from './TopResult.svelte';
 	import RequestButton from './RequestButton.svelte';
-	import { playId, type OwnedTrack } from './play.js';
+	import { playId } from './play.js';
 	import { catalogueRow } from './track-rows.js';
-	import type { Owned } from '../listener/ownership.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import type { TrackRow } from '../ui/track-table.js';
-	import type { CatalogueAlbum } from './client.js';
+	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
 
 	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay, onradio }: {
-		results: SearchResults<OwnedTrack>; lyrics?: readonly OwnedTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
-		onplay: (tracks: readonly OwnedTrack[], chosen: OwnedTrack | undefined) => void;
-		onradio: (row: Owned<TrackRow>) => void;
+		results: SearchResults; lyrics?: readonly CatalogueTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
+		onplay: (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void;
+		onradio: (row: TrackRow) => void;
 	} = $props();
 
 	const { artists, albums, tracks } = $derived(results);

@@ -1,5 +1,3 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import type { ListenerOwner } from '../listener/ownership.js';
 import { ApiClient, ApiError, isNonEmptyString } from './client.js';
 
 export interface PlaylistFolder { id: string; name: string }
@@ -134,10 +132,3 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { playlists });
 	}
 }
-
-const PLAYLIST_CLIENT_KEY = Symbol('nntune.listener.playlistClient');
-
-export const playlistClient = (owner: ListenerOwner): PlaylistClient =>
-	owner.store(PLAYLIST_CLIENT_KEY, (scope) =>
-		new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: scope.session } })
-	);

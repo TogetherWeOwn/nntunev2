@@ -1,17 +1,11 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount } from 'svelte';
 	import { latest } from '../latest.js';
-	import { listener } from '../listener/index.svelte.js';
 	import { hidden } from './hidden.svelte.js';
 
 	let failed = $state(false);
 	let settled = $state(false);
-	$effect(() => {
-		const revision = listener.revision;
-		settled = false;
-		failed = false;
-		void untrack(() => hidden.load()).then(() => { if (listener.revision === revision) settled = true; });
-	});
+	onMount(() => void hidden.load().then(() => (settled = true)));
 
 	const claim = latest();
 	async function unhide(run: Promise<boolean>) {
