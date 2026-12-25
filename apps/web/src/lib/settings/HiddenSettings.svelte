@@ -8,10 +8,10 @@
 	onMount(() => void hidden.load().then(() => (settled = true)));
 
 	const claim = latest();
-	async function unhide(run: Promise<boolean | undefined>) {
+	async function unhide(run: Promise<boolean>) {
 		const isLatest = claim();
 		const done = await run;
-		if (isLatest()) failed = done === false;
+		if (isLatest()) failed = !done;
 	}
 </script>
 

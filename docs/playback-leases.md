@@ -220,10 +220,6 @@ account's devices. There is no push channel: each player polls.
 - `DELETE /v1/me/devices/{device_id}` signs a closing tab off. It is best
   effort, since a closed tab also lapses on its own.
 
-The web player names its sign-in in `x-nntune-session-binding`. If the cookie is
-of another one by then, all three routes answer `412` and change nothing, so the
-songs of the listener before never reach the devices of the next.
-
 A `transfer` carries track ids and a position, never a grant, URL or receipt.
 The target starts the track through its own `POST /v1/plays`, so the plan,
 monthly hours and private-listening rules apply to it exactly as to any other

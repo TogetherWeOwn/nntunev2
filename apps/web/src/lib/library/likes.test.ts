@@ -38,7 +38,7 @@ describe('server likes', () => {
 			{ kind: 'release', targetId: MBID, createdAt: 8 }
 		] });
 		expect(fetchFn).toHaveBeenCalledWith(LIKES, expect.objectContaining({
-			method: 'GET', credentials: 'include', headers: { accept: 'application/json', 'x-nntune-page': '1' }
+			method: 'GET', credentials: 'include', headers: { accept: 'application/json' }
 		}));
 	});
 

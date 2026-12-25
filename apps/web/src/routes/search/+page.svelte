@@ -24,7 +24,7 @@
 	import { ApiError } from '#lib/api/client.js';
 	import { PlaylistClient } from '#lib/api/playlist-client.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { generation, observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
+	import { observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
@@ -38,7 +38,6 @@
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
-	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/storage-keys.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { focusSearchBox, searchBox, typed } from '#lib/search/live.svelte.js';
@@ -49,7 +48,6 @@
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'playlists', label: 'Playlists' }, { id: 'lyrics', label: 'Lyrics' }
 	];
-	const RECHECK_MS = 3000;
 	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10, PLAYLISTS_PREVIEW = 8, PLAYLISTS_PAGE = 25;
 
 	const player = getAppPlayer();
@@ -86,18 +84,6 @@
 	});
 	onMount(() => mountLibraryRefresher(refresher));
 	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
-	onMount(() => {
-		const mounted = new AbortController();
-		let known = generation();
-		// The word that the account changed elsewhere can come after this page has already asked for the new listener. It takes that answer away, so the page asks once more.
-		addEventListener('storage', ({ key }) => {
-			if (key !== LIBRARY_AUTH_TRANSITION_KEY || known === generation()) return;
-			known = generation();
-			signedOutHere = false;
-			read(mounted.signal, async () => switched()).catch(() => {});
-		}, { signal: mounted.signal });
-		return () => mounted.abort();
-	});
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
@@ -128,22 +114,13 @@
 		return signal.aborted ? undefined : value;
 	}
 
-	/** Another tab changed the account, and this page has just heard who is signed in now. */
-	function switched() {
-		if (requiresSignIn && !signedOutHere) void refresher.refresh();
-	}
-
 	$effect(() => {
 		const [q, active] = [query, tab];
 		void attempt;
 		void catalogueVisibility.version;
+		if (q.length < QUERY_MIN) return void (phase = 'idle');
 		const controller = new AbortController();
 		const { signal } = controller;
-		if (q.length < QUERY_MIN) {
-			phase = 'idle';
-			if (attempt) read(signal, async () => switched()).catch(() => {});
-			return () => controller.abort();
-		}
 		phase = 'loading';
 		reference = undefined;
 		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
@@ -164,15 +141,11 @@
 			return { found, session: owner };
 		}).then((loaded) => {
 			if (signal.aborted) return;
-			if (!loaded) {
-				// Only this browser was asked so far. Its storage can come back, and then the search runs.
-				phase = 'error';
-				const recheck = setInterval(() => void account.capture().then((owner) => { if (owner && !signal.aborted) attempt++; }), RECHECK_MS);
-				return signal.addEventListener('abort', () => clearInterval(recheck), { once: true });
-			}
+			if (!loaded) return void (phase = 'sign-in');
 			shown = { tab: active.id, q, session: loaded.session, ...loaded.found };
 			phase = 'idle';
-			switched();
+			// Another tab changed the account, and this search answered for the new listener.
+			if (requiresSignIn && !signedOutHere) void refresher.refresh();
 		}, (cause: unknown) => {
 			if (signal.aborted) return;
 			phase = cause instanceof ApiError && cause.status === 401 ? 'sign-in' : 'error';

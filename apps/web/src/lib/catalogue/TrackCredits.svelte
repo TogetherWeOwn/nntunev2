@@ -6,18 +6,13 @@
 
 	let showing = false;
 
-	/** Closes with `signal`, which ends when the account that opened it does. */
-	export function mountCredits(mbid: RecordingId, signal?: AbortSignal) {
+	export function mountCredits(mbid: RecordingId) {
 		if (showing) return;
 		showing = true;
-		const onclose = () => {
-			if (!showing) return;
-			showing = false;
-			signal?.removeEventListener('abort', onclose);
-			void unmount(dialog);
-		};
-		const dialog = mount(Self, { target: document.body, props: { mbid, onclose } });
-		signal?.addEventListener('abort', onclose);
+		const dialog = mount(Self, {
+			target: document.body,
+			props: { mbid, onclose: () => { showing = false; void unmount(dialog); } }
+		});
 	}
 
 	export function formatPartialDate(date: string | null | undefined): string | null {

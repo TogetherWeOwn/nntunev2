@@ -6,7 +6,6 @@ import type { CatalogueTrack } from './client.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
 import { createPlayerController } from '../player/controller.svelte.js';
-import { onToasts } from '../shell/toasts.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
 const session = vi.hoisted(() => ({ read: (): Promise<string | null> => Promise.resolve(null) }));
@@ -128,45 +127,6 @@ describe('after another listener signs in', () => {
 		reply.resolve(binding);
 		await pressed;
 		expect(queued()).toEqual([]);
-	});
-
-	it.each(actions)('%s changes nothing and says so when the browser cannot tell whose it is, and works on the next press', async (_, press) => {
-		const { player, queued } = open(), a = listener(), said: string[] = [];
-		onTestFinished(onToasts((toasts) => said.splice(0, said.length, ...toasts.map(({ message }) => message))));
-		const before = said.length, run = a.account.run;
-		session.read = async () => binding;
-		player.bindBrowserPlayback(a.account, binding);
-		a.account.run = async () => undefined;
-		await press(player as never, [row('a', true)], a.account);
-		expect(queued()).toEqual([]);
-		expect(said.slice(before)).toEqual(['We couldn’t do that. Try again.']);
-		a.account.run = run;
-		await press(player as never, [row('a', true)], a.account);
-		expect(queued()).toEqual(['a']);
-		expect(said.slice(before)).toHaveLength(1);
-	});
-
-	it.each(actions)('%s neither queues for nor binds a session that the browser can no longer vouch for', async (_, press) => {
-		const { player, queued } = open(), a = listener(), said = vi.fn();
-		// The cookie of B is there, and the caches tell only when they are asked again.
-		session.read = async () => { a.account.run = async () => void a.leave(); return binding; };
-		onTestFinished(onToasts(said));
-		said.mockClear();
-		await press(player as never, [row('a', true)], a.account);
-		expect(queued()).toEqual([]);
-		expect(player.needsBrowserSession).toBe(true);
-		expect(said).not.toHaveBeenCalled();
-	});
-
-	it('more songs that nobody asked for stay away without a word when the browser cannot tell whose it is', async () => {
-		const { player, queued } = open(), a = listener(), said = vi.fn();
-		a.account.run = async () => undefined;
-		session.read = async () => binding;
-		onTestFinished(onToasts(said));
-		said.mockClear();
-		await enqueueTracks(player as never, [row('a', true)], 'autoplay', a.account);
-		expect(queued()).toEqual([]);
-		expect(said).not.toHaveBeenCalled();
 	});
 
 	it.each(actions)('%s stays refused until the server verifies the new listener', async (_, press) => {
