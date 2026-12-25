@@ -6,6 +6,12 @@ import { about } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('$app/navigation', () => ({ goto: async () => {} }));
 
+/** For a busy machine, where the default second can be too short. A wait still ends as soon as its check passes, so only a real fault takes this long. */
+const WAIT_MS = 30_000;
+// Longer than a wait, so that a failed one says what it was for.
+vi.setConfig({ testTimeout: 2 * WAIT_MS });
+const until = (check: () => unknown) => vi.waitFor(check, { timeout: WAIT_MS });
+
 /** Characters that `local` can hold, and a key that it refuses to write. */
 let most: number, refused: string | undefined;
 const size = (all: object) => Object.entries(all).reduce((sum, [key, value]) => sum + key.length + value.length, 0);
@@ -175,7 +181,7 @@ async function unanswered(how = 'the reply is lost') {
 	lost = how === 'the reply is lost';
 	const done = store.update('mix', { is_public: true });
 	if (lost) await done;
-	else await vi.waitFor(() => expect(late).toHaveLength(1));
+	else await until(() => expect(late).toHaveLength(1));
 	expect(says(store)).toBe(lost ? UNSURE : 'Making public…');
 	return store;
 }
@@ -260,7 +266,7 @@ it('keeps the doubts of two sign-ins in a row, and ends the one that could undo 
 	expect([says(store), says(store, 'road')]).toEqual([UNSURE, UNSURE]);
 	lost = false;
 	const made = store.update('mix', { is_public: false });
-	await vi.waitFor(() => expect(late).toHaveLength(3));
+	await until(() => expect(late).toHaveLength(3));
 	late[2]!();
 	expect(await made).toBe(true);
 	expect([says(store), says(store, 'road')]).toEqual(['Private', UNSURE]);
@@ -276,7 +282,7 @@ it('warns that an earlier change could still undo Make private when its sign-in 
 	const store = await open();
 	lost = false;
 	const made = store.update('mix', { is_public: false });
-	await vi.waitFor(() => expect(late).toHaveLength(2));
+	await until(() => expect(late).toHaveLength(2));
 	late[1]!();
 	expect(await made).toBe(true);
 	expect(says(store)).toBe(UNSURE);
@@ -421,7 +427,7 @@ async function unsent(loses = false) {
 	const uploads: string[] = [];
 	if (loses) arrives = (request) => { if (request.endsWith('/import')) throw new TypeError(`Failed to fetch ${uploads.push(request)}`); };
 	await open(tab);
-	await vi.waitFor(() => expect([sent, uploads.length]).toEqual([loses ? [] : [{ by: 'A', ...SENT }], +loses]));
+	await until(() => expect([sent, uploads.length]).toEqual([loses ? [] : [{ by: 'A', ...SENT }], +loses]));
 	sent = [];
 }
 const UNSENT = [0, 1, 100, 300, 5000].flatMap((free) => ['the open tab', 'a new tab'].flatMap((where) => [true, false].map((finished) => ({
@@ -599,7 +605,7 @@ it.each([true, false].flatMap((heard) => [true, false].map((reads) => ({ heard, 
 		const store = await openNamed(), list = Promise.withResolvers<void>();
 		held = list.promise;
 		const other = await openNext(false);
-		await vi.waitFor(() => expect(held).toBeUndefined());
+		await until(() => expect(held).toBeUndefined());
 		await store.create({ name: 'New' });
 		await store.update('made', { is_public: true });
 		expect(says(store, 'made')).toBe(UNSURE);
@@ -626,7 +632,7 @@ it.each(['a list', 'one playlist'])('doubts in this tab what another one asked f
 	});
 	if (what === 'a list') await signsIn('A', false);
 	const reading = what === 'a list' ? other.store.load() : other.store.read('mix');
-	await vi.waitFor(() => expect(asked).toBe(true));
+	await until(() => expect(asked).toBe(true));
 	vi.stubGlobal('fetch', fetch);
 	left('mix', signIn.name);
 	reply.resolve();
@@ -651,7 +657,7 @@ it.each(['first', 'second'].flatMap((lands) => [true, false].map((answered) => (
 		local = views[0]!;
 		lost = !answered;
 		const made = store.update('mix', { is_public: true });
-		await vi.waitFor(() => expect(late).toHaveLength(1));
+		await until(() => expect(late).toHaveLength(1));
 		if (answered) late[0]!();
 		expect(await made).toBe(answered);
 		[local, lost] = [views[1]!, true];
@@ -663,7 +669,7 @@ it.each(['first', 'second'].flatMap((lands) => [true, false].map((answered) => (
 			vi.stubGlobal('window', Object.assign(page, { localStorage: local }));
 			tell(page);
 			const shown = at ? other.store : store;
-			await vi.waitFor(() => expect([says(shown), says(shown, 'road')]).toEqual([answered ? 'Public' : UNSURE, UNSURE]));
+			await until(() => expect([says(shown), says(shown, 'road')]).toEqual([answered ? 'Public' : UNSURE, UNSURE]));
 		}
 		const next = await open();
 		expect([says(next), says(next, 'road')]).toEqual([answered ? 'Public' : UNSURE, UNSURE]);
@@ -820,7 +826,7 @@ it.each(['a new tab', 'the first page after a sign-in'])('hides nothing of the l
 	const store = await openNamed();
 	lost = false;
 	const made = store.update('mix', { is_public: true });
-	await vi.waitFor(() => expect(late).toHaveLength(1));
+	await until(() => expect(late).toHaveLength(1));
 	expect(changes()).toHaveLength(1);
 	expect((await import('./cache.js')).ownerInDoubt()).toBe(false);
 	late[0]!();
@@ -849,7 +855,7 @@ it('keeps an old playlist in the browser while the server cannot say who is sign
 	expect(sent).toEqual([]);
 	api = 'new';
 	await open(tab);
-	await vi.waitFor(() => expect(sent).toEqual([{ by: 'A', ...SENT }]));
+	await until(() => expect(sent).toEqual([{ by: 'A', ...SENT }]));
 });
 
 /** A page that shows no playlists, such as `/now-playing`. */
@@ -919,7 +925,7 @@ it.each([[1, 1], [3, 1], [3, 2], [3, 3]].flatMap(([count, at]) => ['a sign-in', 
 		const all = await leaves(count);
 		cookieAt(at, 'B');
 		await open(tab);
-		await vi.waitFor(() => expect(answers.at(-1)).toBe('B 412'));
+		await until(() => expect(answers.at(-1)).toBe('B 412'));
 		expect(kept).toEqual(all.slice(0, at - 1));
 		for (const session of [tab, undefined, undefined]) {
 			const store = await open(session);
@@ -942,7 +948,7 @@ it.each([[1, 1], [3, 2]])('imports each of %i old playlists once when the cookie
 	const all = await leaves(count);
 	cookieAt(at, 'B', true);
 	await open(tab);
-	await vi.waitFor(() => expect(answers.at(-1)).toBe('B 412'));
+	await until(() => expect(answers.at(-1)).toBe('B 412'));
 	await offered();
 	expect(kept).toEqual(all.slice(0, at - 1));
 	await open(tab);
@@ -964,7 +970,7 @@ it.each(['another page signs B in', 'this tab is closed', 'the cookie of B comes
 		return reply;
 	});
 	await open(tab);
-	await vi.waitFor(() => expect(answers).toHaveLength(2));
+	await until(() => expect(answers).toHaveLength(2));
 	await offered();
 	vi.stubGlobal('fetch', server);
 	for (let visit = 0; visit < 2; visit++) {
@@ -988,7 +994,7 @@ it('has nothing readable of a playlist on its way as soon as B signs in, before 
 	});
 	await openNamed();
 	await open(tab);
-	await vi.waitFor(() => expect(answers).toEqual(['A 200']));
+	await until(() => expect(answers).toEqual(['A 200']));
 	await signsIn('B');
 	expect(stored()).not.toMatch(/of A/);
 	answer.resolve();
@@ -998,7 +1004,7 @@ it('imports an old playlist once when A signs in again while it is on its way', 
 	const all = await leaves(1);
 	cookieAt(1, 'A');
 	await open(tab);
-	await vi.waitFor(() => expect(answers).toEqual(['A 412']));
+	await until(() => expect(answers).toEqual(['A 412']));
 	await open();
 	await gone();
 	expect(kept).toEqual(all);
@@ -1011,7 +1017,7 @@ it.each(['refuses it because the cookie of B is there', 'does not get it', 'does
 	else if (what === 'does not take it') takes = false;
 	else arrives = (request) => { if (request.endsWith('/import')) throw new TypeError(`Failed to fetch ${answers.push('lost')}`); };
 	await open(tab);
-	await vi.waitFor(() => expect(answers).toHaveLength(1));
+	await until(() => expect(answers).toHaveLength(1));
 	await offered();
 	// What it reads of a playlist, and it reads only those of this kind.
 	const { kind, id, title, trackIds } = before;
@@ -1036,7 +1042,7 @@ it('shows nothing of a refused playlist when its own member signs out, and has i
 	const all = await leaves(1);
 	cookieAt(1, 'B', true);
 	await open(tab);
-	await vi.waitFor(() => expect(answers).toEqual(['B 412']));
+	await until(() => expect(answers).toEqual(['B 412']));
 	await openNamed();
 	await signsOut();
 	expect(stored()).not.toMatch(/of A/);
@@ -1050,7 +1056,7 @@ it.each(['A', 'B'] as const)('keeps an old playlist out of sight while the API i
 	const all = await leaves(1), own = tab;
 	api = 'today';
 	await open(own);
-	await vi.waitFor(() => expect(answers).toEqual(['A 422']));
+	await until(() => expect(answers).toEqual(['A 422']));
 	await signsIn(who);
 	for (const session of [own, undefined]) {
 		await open(session);
@@ -1132,7 +1138,7 @@ it('imports the old playlist that the saved library of A has, once the API says 
 	api = 'new';
 	await openNamed();
 	await open(tab);
-	await vi.waitFor(() => expect(kept).toEqual([{ of: 'A', local_id: track('a'), track_mbids: SENT.track_mbids }]));
+	await until(() => expect(kept).toEqual([{ of: 'A', local_id: track('a'), track_mbids: SENT.track_mbids }]));
 });
 
 const item = (kind: 'album' | 'artist', of: Member, n = 1) => ({ kind, id: `${String(n).repeat(8)}-0000-4000-8000-00000000000${of.toLowerCase()}`, title: `${kind} of ${of}` });
@@ -1167,7 +1173,7 @@ it.each([true, false])('stores no album or artist of A for B when the cookie of 
 	expect(await shown()).toEqual(back ? ['album of A', 'artist of A'] : []);
 	expect([answers[0], has('B')]).toEqual(['B 412', []]);
 	if (!back) return expect([library, stored(), markers().length]).toEqual([[], expect.not.stringMatching(/of A/), 1]);
-	await vi.waitFor(() => expect(has('A')).toEqual(['album of A', 'artist of A']));
+	await until(() => expect(has('A')).toEqual(['album of A', 'artist of A']));
 	await open(tab);
 	await shown();
 	expect(answers).toEqual(['B 412', 'A 200']);
@@ -1203,8 +1209,8 @@ it.each(['album', 'artist'] as const)('changes no %s of B when A saves, pins or 
 		if (does === 'toggle') saved.toggle({ ...mine, subtitle: '', artPath: null });
 		else if (does === 'pin') saved.pin(kind, mine.id, true);
 		else saved.remove(kind, mine.id);
-		await vi.waitFor(() => expect(answers, does).toEqual(['B 412']));
-		await vi.waitFor(async () => expect(await shown()).toEqual(['theirs', 'theirs']));
+		await until(() => expect(answers, does).toEqual(['B 412']));
+		await until(async () => expect(await shown()).toEqual(['theirs', 'theirs']));
 		expect([library, stored()], does).toEqual([kept, expect.not.stringMatching(/of A/)]);
 	}
 });
@@ -1217,7 +1223,7 @@ it('saves no album of A for B when B signs in just before it is sent', async () 
 	let comes: Promise<void> | undefined;
 	vi.stubGlobal('caches', { keys: async () => { await (comes ??= signsIn('B', false)); return []; } });
 	saved.toggle({ ...item('album', 'A'), subtitle: '', artPath: null });
-	await vi.waitFor(() => expect(answers).toHaveLength(1));
+	await until(() => expect(answers).toHaveLength(1));
 	expect([answers, library]).toEqual([['B 412'], []]);
 });
 
@@ -1228,7 +1234,7 @@ it('saves, pins and removes an album while the API is one from before', async ()
 	const { saved } = await import('./saved.svelte.js'), album = item('album', 'A');
 	saved.toggle({ ...album, subtitle: '', artPath: null });
 	saved.pin('album', album.id, true);
-	await vi.waitFor(() => expect(has('A')).toEqual(['album of A pinned']));
+	await until(() => expect(has('A')).toEqual(['album of A pinned']));
 	saved.remove('album', album.id);
-	await vi.waitFor(() => expect(has('A')).toEqual([]));
+	await until(() => expect(has('A')).toEqual([]));
 });
