@@ -7,6 +7,7 @@ import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
+import type { AccountSession } from '../auth-fence.js';
 import { creditFields, playId } from './play.js';
 
 export function catalogueRow(track: CatalogueTrack, index: number, { album = true } = {}): TrackRow {
@@ -16,6 +17,8 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		title: track.title,
 		...creditFields(track),
 		recordingMbid: track.mbid,
+		...(track.release_mbid && { releaseMbid: track.release_mbid }),
+		...(track.medium_no != null && track.track_no != null && { place: { medium_no: track.medium_no, track_no: track.track_no } }),
 		album: album ? track.release : null,
 		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: artAt(track.art_url, 250),
@@ -26,10 +29,11 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 	};
 }
 
-export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {
+export function albumRows(tracks: readonly CatalogueTrack[], release?: string | null): TrackRow[] {
 	const multiDisc = new Set(tracks.map((track) => track.medium_no)).size > 1;
 	return tracks.map((track, index) => ({
 		...catalogueRow(track, index, { album: false }),
+		...(!track.release_mbid && release && { releaseMbid: release }),
 		...(multiDisc && { group: `Disc ${track.medium_no ?? 1}` }),
 		...(track.track_no && { number: track.track_no })
 	}));
@@ -41,8 +45,8 @@ export const trackShareTarget = (track: CatalogueTrack): ShareTarget => ({
 	...(track.artist && { subtitle: track.artist }), ...(track.art_url && { artUrl: track.art_url })
 });
 
-export function shareTrack(track: CatalogueTrack | undefined): void {
-	if (track) openShare(trackShareTarget(track));
+export function shareTrack(track: CatalogueTrack | undefined, asker?: AccountSession): void {
+	if (track) openShare(trackShareTarget(track), { asker });
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);

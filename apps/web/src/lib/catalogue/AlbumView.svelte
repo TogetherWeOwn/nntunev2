@@ -7,6 +7,7 @@
 	import { AUTH_LOCK, observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
@@ -33,7 +34,8 @@
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => { abort?.abort(); attempt++; });
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	const songLikes = createSongLikes();
+	onDestroy(() => { abort?.abort(); account.dispose(); songLikes.dispose(); });
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
@@ -41,7 +43,7 @@
 	const data = $derived(view.kind === 'ready' ? view.data : null);
 	const tracks = $derived(data?.tracks.filter(preferences.allows) ?? []);
 	const open = $derived(tracks.filter((track) => track.available));
-	const rows = $derived(albumRows(tracks));
+	const rows = $derived(albumRows(tracks, data?.album.release_mbid));
 	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));
 	const sorts = $derived(sortChoices(rows).filter((id) => id !== 'album'));
 	let query = $state('');
@@ -152,6 +154,7 @@
 			{#if shown.length || !query}
 				<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
+					likes={(row) => (row.playable ? songLikes.controls(row.recordingMbid, row.id) : undefined)}
 					onplay={(row) => act((session) => playTracks(player, order, trackOf.get(row.key), undefined, session))}
 					onplaynext={(row) => act((session) => enqueueNext(player, [trackOf.get(row.key)!], session))}
 					onqueue={(row) => act((session) => enqueueTracks(player, [trackOf.get(row.key)!], undefined, session))}

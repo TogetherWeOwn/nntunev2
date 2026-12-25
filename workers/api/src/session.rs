@@ -41,7 +41,7 @@ pub struct SessionClaims {
     pub dbsc: bool,
 }
 
-fn new_session_id() -> Result<String, SessionError> {
+pub(crate) fn new_session_id() -> Result<String, SessionError> {
     let bytes = crate::random::secure_random_bytes::<16>()?;
     Ok(crate::b64::encode(&bytes))
 }

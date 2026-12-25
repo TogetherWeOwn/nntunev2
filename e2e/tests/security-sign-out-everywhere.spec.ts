@@ -56,6 +56,7 @@ function sessionMutationHeaders(
     ...sessionCookieHeaders(account),
     Origin: new URL(webBase).origin,
     'Content-Type': 'application/json',
+    'x-nntune-page': '1',
   };
 }
 

@@ -4,11 +4,14 @@ import { tracks } from './catalogue-mocks.js';
 
 export interface FakePlaylist {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
-	track_mbids: string[]; cover: boolean; version: number; updated_at: number;
+	track_mbids: string[]; cover: boolean; version: number; updated_at: number; daylist?: string;
 }
 export interface FakeFolder { id: string; name: string }
 
 const cover = fileURLToPath(new URL('./approved-design/fern.webp', import.meta.url));
+/** The recordings a create or add names: `tracks` carries each song's edition, `track_mbids` none. */
+const recordings = (body: Record<string, unknown>): string[] =>
+	(body.tracks as { track_mbid: string }[] | undefined)?.map((song) => song.track_mbid) ?? (body.track_mbids as string[] | undefined) ?? [];
 
 /** An in-memory stand-in for the member playlist routes: the same paths, bodies and refusals as the contract. */
 export class PlaylistApi {
@@ -73,7 +76,10 @@ export class PlaylistApi {
 		}
 		if (segs.length === 3) {
 			if (method === 'GET') return json({ folders: [...this.folders.values()], playlists: [...this.playlists.values()].reverse().map((row) => this.summary(row)) });
-			const row = this.fill({ id: `p${this.next++}`, name: String(body.name ?? 'My playlist'), description: body.description ?? '', folder_id: body.folder_id ?? null, track_mbids: [...new Set<string>(body.track_mbids ?? [])] });
+			const daylist = searchParams.get('daylist') ?? undefined;
+			const kept = daylist && [...this.playlists.values()].find((row) => row.daylist === daylist);
+			if (kept) return json(this.summary(kept), 201);
+			const row = this.fill({ id: `p${this.next++}`, name: String(body.name ?? 'My playlist'), description: body.description ?? '', folder_id: body.folder_id ?? null, track_mbids: [...new Set<string>(recordings(body))], daylist });
 			this.playlists.set(row.id, row);
 			return json(this.summary(row), 201);
 		}
@@ -99,7 +105,7 @@ export class PlaylistApi {
 			return json(this.summary(row));
 		}
 		if (rest[0] === 'duplicate') {
-			const copy = this.fill({ ...row, id: `p${this.next++}`, name: `${row.name} (copy)`, is_public: false, track_mbids: [...row.track_mbids] });
+			const copy = this.fill({ ...row, id: `p${this.next++}`, name: `${row.name} (copy)`, is_public: false, track_mbids: [...row.track_mbids], daylist: undefined });
 			this.playlists.set(copy.id, copy);
 			return json(this.summary(copy), 201);
 		}
@@ -110,7 +116,7 @@ export class PlaylistApi {
 			return none();
 		}
 		if (rest[0] === 'tracks' && method === 'POST') {
-			row.track_mbids.push(...(body.track_mbids as string[]).filter((mbid) => !row.track_mbids.includes(mbid)));
+			row.track_mbids.push(...recordings(body).filter((mbid) => !row.track_mbids.includes(mbid)));
 			return json(this.detail(row));
 		}
 		if (rest[0] === 'tracks') {

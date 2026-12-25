@@ -185,10 +185,19 @@ export async function readAlbum(client: Reader, mbid: string, signal: AbortSigna
 	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
 }
 
-export async function readTrack(client: Reader, mbid: RecordingId, signal: AbortSignal): Promise<CatalogueTrack | null> {
-	if (!id(mbid)) return null;
+/** A saved song: its recording and, when it was saved on one, the edition and place it plays. */
+export type SavedSong = { mbid: RecordingId; release_mbid?: string | null; place?: { medium_no: number; track_no: number } | null };
+/** One key per saved song: a recording alone, or with its edition. */
+export const songKey = (song: RecordingId | SavedSong) => typeof song === 'string' ? song
+	: [song.mbid, song.release_mbid, song.release_mbid && song.place && `${song.place.medium_no}.${song.place.track_no}`].filter(Boolean).join('@');
+
+/** A song saved on an edition reads as that edition's copy or as unavailable, never as another edition's. */
+export async function readTrack(client: Reader, song: RecordingId | SavedSong, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	const { mbid, release_mbid: release, place } = typeof song === 'string' ? { mbid: song } : song;
+	if (!id(mbid) || (release && !id(release))) return null;
+	const at = place ? `&disc=${place.medium_no}&track=${place.track_no}` : '';
 	try {
-		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
+		const row = obj(await client.get(`/v1/tracks/${mbid}${release ? `?release=${release}${at}` : ''}`, undefined, signal));
 		return row && track({ available: true, ...row });
 	} catch (cause) {
 		if (cause instanceof ApiError && cause.status === 404) return null;
@@ -196,11 +205,11 @@ export async function readTrack(client: Reader, mbid: RecordingId, signal: Abort
 	}
 }
 
-export async function readTracks(client: Reader, ids: readonly RecordingId[], signal: AbortSignal, cache = new Map<RecordingId, CatalogueTrack | null>()) {
-	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
+export async function readTracks(client: Reader, songs: readonly (RecordingId | SavedSong)[], signal: AbortSignal, cache = new Map<string, CatalogueTrack | null>()) {
+	const todo = [...new Map(songs.map((song) => [songKey(song), song])).entries()].filter(([key]) => !cache.has(key));
 	let next = 0;
 	const lane = async () => {
-		for (let mbid = todo[next++]; mbid; mbid = todo[next++]) cache.set(mbid, await readTrack(client, mbid, signal));
+		for (let item = todo[next++]; item; item = todo[next++]) cache.set(item[0], await readTrack(client, item[1], signal));
 	};
 	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
 	return cache;

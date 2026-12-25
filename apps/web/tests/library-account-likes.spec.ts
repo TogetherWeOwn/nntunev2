@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { installPlaylistMocks } from './fixtures/playlist-mocks.js';
 import { pageAction } from './helpers/library-page.js';
 
 const CONTEXT = 'account-likes-fixture';
@@ -14,7 +15,11 @@ async function seedLibrary(page: Page, ids: string[] = [], verified = true): Pro
 	await page.addInitScript(({ context, key, ids, verified, binding }) => {
 		if (location.pathname !== '/library/liked') return;
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
-		if (verified) sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
+		if (verified) {
+			sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
+			localStorage.setItem('nntune.auth.generation.v1', 'seeded');
+			localStorage.setItem('nntune.library.owner.v1', `seeded ${binding}`);
+		}
 		localStorage.setItem(key, JSON.stringify(ids));
 	}, { context: CONTEXT, key: KEY, ids, verified, binding: BINDING });
 	await page.route('**/api/library', (route) => route.fulfill({
@@ -146,6 +151,32 @@ test('a liked song that is no longer among the newest is looked up in the catalo
 	await expect(row).toContainText('Older Favourite');
 	await expect(row.getByRole('button', { name: 'Like Older Favourite', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await expect(row.getByRole('button', { name: /^\d+\. Play Older Favourite$/ })).toHaveCount(0);
+});
+
+test('making a playlist keeps the saved positions of unavailable Liked Songs', async ({ page }) => {
+	await seedLibrary(page);
+	await installPlaylistMocks(page);
+	const repeated = 'abcd0000-0000-4000-8000-000000000008';
+	const missing = 'abcd0000-0000-4000-8000-000000000009';
+	const place = { medium_no: 2, track_no: 1 };
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([
+		{ ...likedTrack, target_id: repeated, release_mbid: RELEASE },
+		{ ...likedTrack, target_id: missing, release_mbid: RELEASE, place, created_at: likedTrack.created_at - 1 }
+	]) }));
+	await page.route(`**/v1/tracks/${repeated}?release=${RELEASE}`, (route) => route.fulfill({ json: {
+		mbid: repeated, title: 'Reprise', available: false, release_mbid: RELEASE, medium_no: 1, track_no: 1
+	} }));
+	await page.route(`**/v1/tracks/${missing}?release=${RELEASE}&disc=2&track=1`, (route) => route.fulfill({ status: 404, json: {} }));
+	await page.goto('/library/liked');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('listitem')).toHaveCount(2);
+	await main.getByRole('button', { name: 'More options', exact: true }).click();
+	const create = page.waitForRequest((req) => req.method() === 'POST' && new URL(req.url()).pathname === '/v1/me/playlists');
+	await page.getByRole('menuitem', { name: 'Make this a playlist' }).click();
+	expect((await create).postDataJSON().tracks).toEqual([
+		{ track_mbid: repeated, release_mbid: RELEASE },
+		{ track_mbid: missing, release_mbid: RELEASE, place }
+	]);
 });
 
 for (const status of [200, 503]) {

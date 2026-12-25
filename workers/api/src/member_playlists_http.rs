@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     catalogue_detail::{Kind, Page},
     catalogue_search::TrackHit,
-    member_playlists::{is_cover, Command, ImportRow, Outcome, MAX_TRACKS},
+    member_playlists::{is_cover, Command, ImportRow, NewSong, Outcome, Place, MAX_TRACKS},
     native_rest::PlaylistRoute,
 };
 use std::collections::HashSet;
@@ -25,6 +25,57 @@ struct CreateBody {
     description: Option<String>,
     folder_id: Option<String>,
     track_mbids: Option<Vec<String>>,
+    tracks: Option<Vec<SongBody>>,
+}
+
+/// A song as the page had it: `track_id` is the copy it played, `release_mbid` the edition it
+/// showed. `track_mbids` names songs without either.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SongBody {
+    track_mbid: String,
+    track_id: Option<String>,
+    release_mbid: Option<String>,
+    place: Option<Place>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SongsBody {
+    track_mbids: Option<Vec<String>>,
+    tracks: Option<Vec<SongBody>>,
+}
+
+fn new_songs(mbids: Option<Vec<String>>, songs: Option<Vec<SongBody>>) -> Option<Vec<NewSong>> {
+    let id = |id: Option<String>| match id {
+        Some(id) => is_mbid(&id).then(|| Some(id.to_ascii_lowercase())),
+        None => Some(None),
+    };
+    match (mbids, songs) {
+        (mbids, None) => Some(
+            lower_mbids(mbids.unwrap_or_default())?
+                .into_iter()
+                .map(NewSong::from)
+                .collect(),
+        ),
+        (None, Some(songs)) if songs.len() <= MAX_TRACKS => songs
+            .into_iter()
+            .map(|song| {
+                if song.place.is_some_and(|p| {
+                    song.release_mbid.is_none() || p.medium_no < 0 || p.track_no < 0
+                }) {
+                    return None;
+                }
+                Some(NewSong {
+                    place: song.place,
+                    track_mbid: id(Some(song.track_mbid))??,
+                    copy: id(song.track_id)?,
+                    release_mbid: id(song.release_mbid)?,
+                })
+            })
+            .collect(),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -52,7 +103,19 @@ struct TracksBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportBody {
+    /// The sign-in whose playlists these are. The browser can have the cookie of another one by the time it sends them.
+    /// It is in the body and not in a header, because an API that does not know it then refuses the request.
+    /// An import that names none is refused too: it is of a page from before this, which can be of the member before.
+    session_binding: Option<String>,
     playlists: Vec<ImportItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportKeyBody {
+    /// The mark of the sign-in that the playlists are of.
+    sign_in: String,
+    nonce: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +160,7 @@ fn invalid<T>(what: &str) -> Result<T, Response> {
 }
 
 fn import_item(item: ImportItem) -> Option<ImportRow> {
+    // Trimmed, so that no import takes the key of a saved Daylist, which starts with a space.
     let local_id = item.local_id.trim().to_owned();
     if local_id.is_empty() || local_id.chars().count() > 128 {
         return None;
@@ -139,7 +203,23 @@ fn track_list(req: &Request) -> Result<Vec<String>, Response> {
     lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
 }
 
-fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
+/// The slot in `?daylist=`. It is not in the body, so an API from before it still saves the Daylist.
+fn daylist_slot(query: &str) -> Result<Option<String>, Response> {
+    let slot = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "daylist");
+    match slot {
+        Some((_, slot)) if !crate::daylist_plan::is_slot_key(&slot) => {
+            Err(validation_failed("invalid daylist"))
+        }
+        slot => Ok(slot.map(|(_, slot)| slot.into_owned())),
+    }
+}
+
+fn command<'a>(
+    req: &'a Request,
+    route: PlaylistRoute<'a>,
+    query: &str,
+    claims: &'a SessionClaims,
+) -> Result<(u16, Command<'a>), Response> {
     use PlaylistRoute::*;
     Ok(match (req.method.as_str(), route) {
         ("GET", Playlists) => (200, Command::List),
@@ -153,7 +233,7 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
                 .description
                 .as_deref()
                 .map_or(Some(String::new()), description_of);
-            let tracks = lower_mbids(body.track_mbids.unwrap_or_default());
+            let tracks = new_songs(body.track_mbids, body.tracks);
             let (Some(name), Some(description), Some(tracks)) = (name, description, tracks) else {
                 return invalid("invalid playlist");
             };
@@ -164,11 +244,13 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
                     description,
                     folder_id: body.folder_id,
                     tracks,
+                    daylist: daylist_slot(query)?,
                 },
             )
         }
         ("POST", Import) => {
             let body: ImportBody = json_body(req)?;
+            require_import_binding(claims, body.session_binding.as_deref())?;
             let items: Option<Vec<_>> = body.playlists.into_iter().map(import_item).collect();
             match items.filter(|items| items.len() <= MAX_IMPORT) {
                 Some(items) => (200, Command::Import(items)),
@@ -189,12 +271,22 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
                 description: description.flatten(),
                 is_public: body.is_public,
                 folder_id: body.folder_id,
+                session_id: &claims.session_id,
             };
             (200, patch)
         }
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
         ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
-        ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
+        ("POST", Tracks(id)) => {
+            let body: SongsBody = json_body(req)?;
+            let songs = (body.track_mbids.is_some() || body.tracks.is_some())
+                .then(|| new_songs(body.track_mbids, body.tracks))
+                .flatten();
+            let Some(songs) = songs else {
+                return Err(validation_failed("invalid track_mbids"));
+            };
+            (200, Command::AddTracks(id, songs))
+        }
         ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
             (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))
@@ -242,6 +334,7 @@ pub(super) async fn serve<S, M, D, N>(
     req: &Request,
     route: PlaylistRoute<'_>,
     query: &str,
+    sign_in: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -253,6 +346,10 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
+    // A page that keeps note of who sent a change names that sign-in, and the cookie can be of a later one by now.
+    if let Some(Err(resp)) = sign_in.map(|named| require_session_binding(&claims, Some(named))) {
+        return resp;
+    }
     if matches!(route, PlaylistRoute::Search) {
         return match (req.method.as_str(), search_command(query)) {
             ("GET", Some(Command::SearchPublic { words, .. })) if words.is_empty() => {
@@ -271,13 +368,21 @@ where
             _ => not_found(),
         };
     }
+    if matches!(route, PlaylistRoute::ImportKey) {
+        return match req.method.as_str() {
+            "POST" => import_key(ctx, req, &claims)
+                .await
+                .unwrap_or_else(|resp| resp),
+            _ => not_found(),
+        };
+    }
     if let PlaylistRoute::Recommendations(id) = route {
         return match req.method.as_str() {
             "GET" => recommendations(ctx, &claims.user_id, id, query).await,
             _ => not_found(),
         };
     }
-    let (status, command) = match command(req, route) {
+    let (status, command) = match command(req, route, query, &claims) {
         Ok(found) => found,
         Err(resp) => return resp,
     };
@@ -294,8 +399,59 @@ where
             json_response(error.status, serde_json::json!(error))
         }
         Ok(Outcome::Invalid(what)) => validation_failed(what),
+        Ok(Outcome::SignedOut) => generic_auth(),
         Err(_) => unavailable(),
     }
+}
+
+/// The key that locks playlists which are still only in a browser. Whoever is signed in there can lock those of an earlier
+/// sign-in with a new one. A key that was given out before opens them, so only the member of that sign-in gets it again.
+async fn import_key<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    claims: &SessionClaims,
+) -> Result<Response, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let body: ImportKeyBody = json_body(req)?;
+    let bad = || validation_failed("invalid key request");
+    let mark = decode_mark(&body.sign_in).ok_or_else(bad)?;
+    let nonce = match body.nonce {
+        None => {
+            let fresh = crate::library::new_public_id().map_err(|_| unavailable())?;
+            format!("{}.{fresh}", ctx.cfg.kek_version)
+        }
+        Some(nonce) => {
+            let user = &claims.user_id;
+            let theirs = mark[..] == session_mark(&claims.session_id)
+                || (ctx.store.earlier_sign_in(user, &mark, ctx.now, false).await)
+                    .map_err(|_| unavailable())?
+                    .is_some();
+            if !theirs {
+                let error = crate::api_error::ApiError::forbidden("not your sign-in");
+                return Err(json_response(error.status, serde_json::json!(error)));
+            }
+            nonce
+        }
+    };
+    let kek = (nonce.split_once('.'))
+        .and_then(|(version, _)| ctx.cfg.kek_by_version(version.parse().ok()?))
+        .ok_or_else(bad)?;
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(kek).map_err(|_| unavailable())?;
+    for part in [b"nntune:unsent-playlists:v1\0", &mark[..], nonce.as_bytes()] {
+        mac.update(part);
+    }
+    let key = b64url_encode(&mac.finalize().into_bytes());
+    Ok(json_response(
+        200,
+        serde_json::json!({"nonce": nonce, "key": key}),
+    ))
 }
 
 async fn recommendations<S, M, D, N>(
@@ -391,7 +547,7 @@ where
     let mbids: Vec<&str> = mixed.iter().map(|t| t.mbid.as_str()).collect();
     let available = available_recordings(ctx.store, ctx.cfg, user, None, &mbids).await?;
     for track in &mut mixed {
-        track.set_playable(&available);
+        track.show_playing(&available);
     }
     let mut shown = crate::catalogue_search::playable_first(mixed);
     shown.truncate(limit);
@@ -407,13 +563,7 @@ where
         .collect();
     if !untitled.is_empty() {
         let titles = ctx.store.catalogue_titles(&untitled).await?;
-        for track in &mut shown {
-            if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
-                track.title.clone_from(title);
-                track.duration_ms = *duration_ms;
-                track.release = Some(release.clone());
-            }
-        }
+        shown.iter_mut().for_each(|t| t.set_title(&titles));
     }
     shown.retain(|t| !t.title.is_empty());
     Ok(shown)

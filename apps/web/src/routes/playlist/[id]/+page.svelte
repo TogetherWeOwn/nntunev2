@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import PlaylistView from '#lib/library/PlaylistView.svelte';
+	import type { PageProps } from './$types';
+
+	let { data }: PageProps = $props();
 </script>
 
-<PlaylistView id={page.params.id ?? ''} />
+<data.PlaylistView id={page.params.id ?? ''} />

@@ -7,6 +7,9 @@ export interface LibraryLike {
 	kind: 'track' | 'release';
 	targetId: string;
 	createdAt: number;
+	/** The edition a song was liked on. A like without one names its recording alone. */
+	release?: string;
+	place?: { medium_no: number; track_no: number };
 }
 
 const LIKES_PATH = '/v1/me/likes';
@@ -42,27 +45,37 @@ export async function loadLikes(client: Pick<LikesClient, 'get'>) {
 	}
 	const seen = new Set<string>();
 	const likes = items.map((item: unknown): LibraryLike => {
-		const { kind, target_id, created_at } = record(item);
+		const { kind, target_id, created_at, release_mbid, place } = record(item);
+		const { medium_no, track_no } = record(place);
 		if ((kind !== 'track' && kind !== 'release') || !isTrackId(target_id) ||
-			(kind === 'release' && !RELEASE_ID.test(target_id)) || !isCount(created_at)) {
+			(kind === 'release' && !RELEASE_ID.test(target_id)) || !isCount(created_at) ||
+			(release_mbid !== undefined && (kind !== 'track' || typeof release_mbid !== 'string' || !RELEASE_ID.test(release_mbid))) ||
+			(place !== undefined && (release_mbid === undefined || !isCount(medium_no) || !isCount(track_no)))) {
 			throw new Error('Invalid likes list');
 		}
 		const key = `${kind}:${target_id}`;
 		if (seen.has(key)) throw new Error('Invalid likes list');
 		seen.add(key);
-		return { kind, targetId: target_id, createdAt: created_at };
+		return {
+			kind, targetId: target_id, createdAt: created_at,
+			...(typeof release_mbid === 'string' && { release: release_mbid }),
+			...(isCount(medium_no) && isCount(track_no) && { place: { medium_no, track_no } })
+		};
 	});
 	return { items: likes, binding };
 }
 
+/** `copy` is the published copy the member heard: the like keeps its edition. */
 export async function setTrackLike(
 	client: Pick<LikesClient, 'put' | 'delete'>,
 	id: string,
-	liked: boolean
+	liked: boolean,
+	copy?: string
 ): Promise<string> {
 	if (!isTrackId(id)) throw new Error('Invalid track ID');
 	const path = `${LIKES_PATH}/track/${id}`;
-	const receipt = record(liked ? await client.put<unknown>(path, {}) : await client.delete<unknown>(path));
+	const body = copy && RELEASE_ID.test(copy) && copy !== id.toLowerCase() ? { track_id: copy } : {};
+	const receipt = record(liked ? await client.put<unknown>(path, body) : await client.delete<unknown>(path));
 	if (!isTrackId(receipt.target_id) ||
 		(receipt.target_id !== id && (!RELEASE_ID.test(receipt.target_id) || receipt.target_id !== id.toLowerCase())) ||
 		(liked

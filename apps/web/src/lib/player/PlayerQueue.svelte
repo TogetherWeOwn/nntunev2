@@ -13,7 +13,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { pointerQueueDrag } from '../interactions/pointer-queue-drag.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
-	import { recordingIds } from '../library/playlist-rows.js';
+	import { savedSongs } from '../library/playlist-rows.js';
 	import { contextMenu, menuAt, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '../interactions/track-drag.js';
 
@@ -506,7 +506,7 @@
 				const starred = ids.every((x) => favoriteIds.has(x));
 				actions.push({ label: starred ? 'Unstar all' : 'Star all', run: () => toggleFavorites(ids, starred) });
 			}
-			const songs = recordingIds(ids.map((x) => queue.tracks.find((track) => track.id === x)));
+			const songs = savedSongs(ids.map((x) => queue.tracks.find((track) => track.id === x)));
 			if (songs.length) actions.push(addToPlaylistAction(songs));
 			if (onremoveids) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const beforeIds = visibleEntries.map(({ track }) => track.id);
@@ -531,9 +531,9 @@
 				actions.push({ label: starred ? 'Unstar' : 'Star', run: () => toggleFavorites([id], starred) });
 			}
 			actions.push(...(rowActions?.(queue.tracks[index]!) ?? []));
-			const songs = recordingIds([queue.tracks[index]]);
+			const songs = savedSongs([queue.tracks[index]]);
 			if (songs.length) actions.push(addToPlaylistAction(songs));
-			if (oncopylink) actions.push({ label: 'Copy link', run: () => { if (at() >= 0) oncopylink?.(id); } });
+			if (oncopylink) actions.push({ label: 'Copy link', atOnce: true, run: () => { if (at() >= 0) oncopylink?.(id); } });
 			if (onremove) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const i = at();
 				if (i < 0) return;

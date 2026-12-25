@@ -1,12 +1,14 @@
-import { captureAuthFence, SESSION_BINDING_HEADER, type AccountSession } from '../auth-fence.js';
+import { captureAuthFence, KEEPS_UNSENT, SESSION_BINDING_HEADER, type AccountSession } from '../auth-fence.js';
 import { clearToasts } from '../shell/toasts.js';
-import { validBinding, verifyLibrarySession } from './session-verification.js';
+import { readSession, validBinding } from './session-verification.js';
 import {
 	clearSnapshot,
 	establishVerifiedLibraryScope,
+	hasUnsent,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	libraryScopeBinding,
 	loadSnapshot,
+	ownerInDoubt,
 	saveSnapshot,
 	scopeLibraryStorage,
 	toLibraryItems,
@@ -44,7 +46,7 @@ export interface LibraryRefreshUpdate {
 
 export interface LibraryRefresherDeps {
 	sessionStorage: () => SnapshotStorage | null;
-	invalidateLibraryCache: () => void;
+	invalidateLibraryCache: (status?: number) => void;
 	/** `status` is the server's refusal. Without one, this tab still held another listener's library. */
 	onAccessRefused?: (status?: number) => void;
 	onStateChange?: (state: LibraryRefreshState, update: LibraryRefreshUpdate) => void;
@@ -239,6 +241,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (!isCurrent()) return;
 			awaitingListing = true;
 			const fetchPromise = fetchFn('/api/library', {
+				headers: KEEPS_UNSENT,
 				credentials: 'include',
 				signal: controller.signal
 			});
@@ -313,19 +316,24 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (!label) return commit();
 			if (!fence) return void refuse();
 			const started = await runBeforeDeadline(fence, () => {
-				const result = Promise.race([verifyLibrarySession(label, controller.signal, fence), timeout, aborted]);
+				const result = Promise.race([readSession(controller.signal, fence).then(async (named) => {
+					if (storage && named?.binding === label && hasUnsent()) await (await import('./scope.js')).lockUnsent(storage, fence, label);
+					return named;
+				}), timeout, aborted]);
 				void result.catch(() => {});
 				return { result };
 			});
 			if (!started) return void refuse();
-			const matches = await started.result;
+			const named = await started.result;
 			const committed = await runBeforeDeadline(fence, () => {
-				if (!matches) return refuse(true);
-				const deviceScope = establishVerifiedLibraryScope(storage, label);
+				if (named?.binding !== label) return refuse(true);
+				const unsettled = ownerInDoubt(storage), deviceScope = establishVerifiedLibraryScope(storage, label);
 				storageScope = scopeLibraryStorage(storage, fence);
 				verified = { binding: label, fence, storage: storageScope };
 				commit();
 				publish(label, deviceScope);
+				// Saved albums and artists were hidden until now.
+				if (unsettled || ownerInDoubt(storage)) void import('./saved.svelte.js').then(({ saved }) => saved.sync(), () => {});
 				return true;
 			});
 			if (!committed) refuse();
@@ -366,7 +374,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			if (deps.onAccessRefused) deps.onAccessRefused(status);
 			else globalThis.window?.dispatchEvent?.(new Event(LIBRARY_ACCESS_REFUSED_EVENT));
 		}
-		if (status) deps.invalidateLibraryCache();
+		if (status) deps.invalidateLibraryCache(status);
 		else if (replaced) clearSnapshot(deps.sessionStorage());
 		if (!isCurrent()) return;
 		state.items = [];
