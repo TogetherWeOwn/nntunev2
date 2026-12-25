@@ -11,7 +11,7 @@ mod metadata_correction {
 
     const LIST: &str = "zqplaylistzqplaylist01";
     const BOTH: &str = "zqplaylistzqplaylist02";
-    const STATE: [&str; 7] = [
+    const STATE: [&str; 8] = [
         "member_playlists",
         "member_playlist_tracks",
         "account_taste",
@@ -19,6 +19,7 @@ mod metadata_correction {
         "member_hidden",
         "stream_play_ledger",
         "listen_events",
+        "library",
     ];
     const AUDIO: [&str; 5] = [
         "catalogue_s3_sources",
@@ -103,6 +104,16 @@ mod metadata_correction {
             song(10),
             song(11)
         ));
+        for (job, [a, b, c]) in [("zq-job-1", [12, 10, 11]), ("zq-job-2", [40, 12, 10])] {
+            sql.push(format!(
+                "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids)
+                 VALUES ('{job}', '{job}', '{MEMBER}', '{}', ARRAY['{}', '{}', '{}'])",
+                uid(RELEASE, 10),
+                song(a),
+                song(b),
+                song(c)
+            ));
+        }
         for n in 1..=3 {
             let track = uid(TRACK, n);
             sql.push(format!(
@@ -332,6 +343,9 @@ mod metadata_correction {
         assert_eq!((&kept[0], &kept[5], &kept[6]), (&saved[0], &saved[5], &saved[6]));
         assert_eq!(kept[3][0]["target_id"], song(40));
         assert_eq!(kept[4][0]["mbid"], song(41));
+        // Library entries keep their order, and one that held both recordings keeps the song once.
+        let entries: Vec<_> = kept[7].as_array().unwrap().iter().map(|row| row["recording_mbids"].clone()).collect();
+        assert_eq!(entries, [songs(&[12, 40, 41]), songs(&[40, 12])]);
 
         // A second run finds nothing to correct and keeps the same songs for review.
         let again = script(&[]).unwrap();
