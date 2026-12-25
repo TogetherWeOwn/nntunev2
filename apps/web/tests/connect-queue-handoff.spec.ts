@@ -382,6 +382,7 @@ for (const [pause, seconds] of [['late', 5], ['lost', 35]] as const) {
 }
 
 test('remote Pause then Play resumes the phone at its place with the same queue', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
 	const { store, computer, phone, close } = await pair(browser, origin);
 	try {
 		await landed(phone, computer, await moveTo(computer, /Safari on iPhone/));

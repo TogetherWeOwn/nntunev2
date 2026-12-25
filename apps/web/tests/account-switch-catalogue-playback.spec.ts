@@ -59,7 +59,9 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		await waitForHolds(pathname, who);
 		if (pathname.startsWith('/v1/plays/media/')) return serveFlac(route, audio);
 		if (pathname === '/v1/plays') {
-			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
+			const { track_id: trackId, session_id: playbackSessionId, check } = request.postDataJSON();
+			// The player asks before the first answer about other devices. The question starts nothing.
+			if (check) return route.fulfill({ json: { turnstile: null, playing: false } });
 			plays.push(`${who} plays ${trackId}`);
 			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: 'synthetic_play', durationMs: 14_000 } });
 		}
@@ -367,7 +369,8 @@ async function expectNothingStarted(page: Page) {
 	await expect(page.locator('#nt-player-queue')).toHaveCount(0);
 }
 
-/** Opens one of A's pages, misses the switch to B, and holds the reply that B's press waits for. The page's timers stand still. */
+/** Opens one of A's pages, misses the switch to B, and holds the reply that B's press waits for. The page's timers stand still
+ * until the test resumes them, and no song starts before that: the player first asks about other devices. */
 async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origin: string, name: LeftOpen, waitsFor: string) {
 	const { plays, hold } = await serve(context, origin, 'empty', true);
 	await missSwitches(page);
@@ -447,10 +450,11 @@ for (const name of Object.keys(leftOpen) as LeftOpen[]) {
 			await expectNothingStarted(page);
 			if (ends === 'the list arrives') release();
 			else await page.clock.runFor(2_000);
+			await expect.poll(waitingPlays).toBe(0);
+			await page.clock.resume();
 			const song = listed(name, 'B')[ends === 'the list arrives' ? 1 : 0]!;
 			await expect.poll(() => plays).toEqual([`B plays ${song.mbid}`]);
 			await expect(nowPlaying(page)).toContainText(song.title);
-			expect(await waitingPlays()).toBe(0);
 		});
 
 		for (const next of ['switch', 'sign-out'] as const) {
@@ -462,6 +466,7 @@ for (const name of Object.keys(leftOpen) as LeftOpen[]) {
 				if (ends === 'the list arrives') release();
 				else await page.clock.runFor(2_000);
 				await expect.poll(waitingPlays).toBe(0);
+				await page.clock.resume();
 				await page.waitForTimeout(500);
 				await expectNothingStarted(page);
 				expect(plays).toEqual([]);
@@ -478,8 +483,9 @@ test('a picked song waiting for its session after one missed switch plays for th
 	await pickAndWait();
 	await expectNothingStarted(page);
 	release();
+	await page.clock.resume();
 	await expect(nowPlaying(page)).toContainText('B Album Song 2');
-	expect(plays).toEqual([`B plays ${listed('album', 'B')[1]!.mbid}`]);
+	await expect.poll(() => plays).toEqual([`B plays ${listed('album', 'B')[1]!.mbid}`]);
 });
 
 test('a picked song still waiting for its session at a second missed switch starts nothing, and a fresh press plays', async ({ context, page, origin }) => {
@@ -489,6 +495,7 @@ test('a picked song still waiting for its session at a second missed switch star
 	const late = answered(page, SESSION, 'B');
 	release();
 	await late;
+	await page.clock.resume();
 	await page.waitForTimeout(500);
 	await expectNothingStarted(page);
 	expect(plays).toEqual([]);
