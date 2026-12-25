@@ -76,8 +76,8 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
         f.write(f'{eid(200000+i)}\t{eid(100000 + (i % N_REL) + 1)}\tTrack {i}\t{(i % 12) + 1}\t180000\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, N_REC + 1):
-        f.write(f'{eid(100000 + (i % N_REL) + 1)}\t{eid(200000+i)}\t1\t{(i % 12) + 1}\t2024-05-03T00:00:00Z\n')
-    f.write(f'{eid(100001)}\t{eid(200001)}\t2\t1\t2024-05-03T00:00:00Z\n')
+        f.write(f'{eid(100000 + (i % N_REL) + 1)}\t{eid(200000+i)}\t1\t{(i % 12) + 1}\t\\N\t2024-05-03T00:00:00Z\n')
+    f.write(f'{eid(100001)}\t{eid(200001)}\t2\t1\tLive take\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     for i in range(1, N_URL + 1):
         f.write(f'{eid(500000+i)}\thttps://example.test/u{i}\t2024-05-02T00:00:00Z\n')
@@ -133,6 +133,7 @@ check "release group cursor" "31" "$(cursor release_group "$FIX/mbdump-release_g
 check "release cursor" "61" "$(cursor release "$FIX/mbdump-release.tsv")"
 check "recording cursor" "60" "$(cursor recording "$FIX/mbdump-recording.tsv")"
 check "track cursor" "61" "$(cursor track "$FIX/mbdump-track.tsv")"
+check "track title stored only where given" "1|Live take" "$(db -c 'SELECT count(title) || chr(124) || max(title) FROM mb_track;')"
 check "url cursor" "11" "$(cursor url "$FIX/mbdump-url.tsv")"
 check "artist url cursor" "121" "$(cursor artist_url "$FIX/mbdump-artist_url.tsv")"
 check "recording url cursor" "61" "$(cursor recording_url "$FIX/mbdump-recording_url.tsv")"
@@ -337,9 +338,9 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
     f.write(f'{eid(200002)}\t{eid(100002)}\tOrphan Track\t1\t180000\t2024-05-03T00:00:00Z\n')
     f.write(f'{eid(200003)}\t{eid(100003)}\tSecond Track\t1\t180000\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
-    f.write(f'{eid(100001)}\t{eid(200001)}\t1\t1\t2024-05-03T00:00:00Z\n')
-    f.write(f'{eid(100002)}\t{eid(200001)}\t1\t1\t2024-05-03T00:00:00Z\n')
-    f.write(f'{eid(100001)}\t{eid(200002)}\t1\t2\t2024-05-03T00:00:00Z\n')
+    f.write(f'{eid(100001)}\t{eid(200001)}\t1\t1\t\\N\t2024-05-03T00:00:00Z\n')
+    f.write(f'{eid(100002)}\t{eid(200001)}\t1\t1\t\\N\t2024-05-03T00:00:00Z\n')
+    f.write(f'{eid(100001)}\t{eid(200002)}\t1\t2\t\\N\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     f.write(f'{eid(500001)}\thttps://example.test/good\t2024-05-02T00:00:00Z\n')
     f.write(f'{eid(500002)}\thttps://example.test/spare\t2024-05-02T00:00:00Z\n')
@@ -418,7 +419,7 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
         f.write(f'{eid(400000+i)}\t\\N\tTrack {i}\t1\t180000\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, 4):
-        f.write(f'{eid(300000+i)}\t{eid(400000+i)}\t1\t{i}\t2024-05-03T00:00:00Z\n')
+        f.write(f'{eid(300000+i)}\t{eid(400000+i)}\t1\t{i}\t\\N\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-release_group.tsv', 'w') as f:
     for i in range(1, 3):
         f.write(f'{eid(600000+i)}\tGroup {i}\t\\N\tAlbum\t2024-05-02T00:00:00Z\n')
@@ -477,7 +478,7 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
         f.write(f'{eid(200000+i)}\t{eid(100001)}\tTrack {i}\t{i}\t180000\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, 4):
-        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t2024-05-03T00:00:00Z\n')
+        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t\\N\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     f.write(f'{eid(500001)}\thttps://example.test/good\t2024-05-02T00:00:00Z\n')
 with open(f'{d}/mbdump-artist_url.tsv', 'w') as f:
@@ -499,8 +500,8 @@ import sys, uuid
 d = sys.argv[1]
 def eid(n): return str(uuid.UUID(int=n))
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
-    f.write(f'{eid(100001)}\t{eid(200003)}\t1\t1\t2025-05-03T00:00:00Z\n')
-    f.write(f'{eid(100001)}\t{eid(200002)}\t1\t2\t2025-05-03T00:00:00Z\n')
+    f.write(f'{eid(100001)}\t{eid(200003)}\t1\t1\t\\N\t2025-05-03T00:00:00Z\n')
+    f.write(f'{eid(100001)}\t{eid(200002)}\t1\t2\t\\N\t2025-05-03T00:00:00Z\n')
 EOF
 bash "$SELF_DIR/import.sh" "$CHG-newer" >/dev/null
 check "changed: tracks after" "2" "$(db -c 'SELECT count(*) FROM mb_track;')"
@@ -519,7 +520,7 @@ d = sys.argv[1]
 def eid(n): return str(uuid.UUID(int=n))
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in (3, 2, 1):
-        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t2024-05-03T00:00:00Z\n')
+        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t\\N\t2024-05-03T00:00:00Z\n')
 EOF
 bash "$SELF_DIR/import.sh" "$CHG-old" >/dev/null
 check "changed: older dump leaves rows alone" "2" "$(db -c 'SELECT count(*) FROM mb_track;')"
@@ -548,7 +549,7 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
         f.write(f'{eid(200000+i)}\t{eid(100001)}\tTrack {i}\t{i}\t180000\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, 11):
-        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t2024-05-03T00:00:00Z\n')
+        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t\\N\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     f.write(f'{eid(500001)}\thttps://example.test/good\t2024-05-02T00:00:00Z\n')
 with open(f'{d}/mbdump-artist_url.tsv', 'w') as f:
@@ -568,9 +569,9 @@ import sys, uuid
 d = sys.argv[1]
 def eid(n): return str(uuid.UUID(int=n))
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
-    f.write(f'{eid(100001)}\t{eid(200010)}\t1\t1\t2025-05-03T00:00:00Z\n')
+    f.write(f'{eid(100001)}\t{eid(200010)}\t1\t1\t\\N\t2025-05-03T00:00:00Z\n')
     for i in range(2, 10):
-        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t2025-05-03T00:00:00Z\n')
+        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t\\N\t2025-05-03T00:00:00Z\n')
 EOF
 python3 - "$SPLITTOOLS/fail-second-track-validate" "$VALIDATE_BIN" "$SPLITTOOLS/track-validate-count" <<'EOF'
 import os, sys
@@ -631,7 +632,7 @@ with open(f'{d}/mbdump-recording.tsv', 'w') as f:
         f.write(f'{eid(200000+i)}\t{eid(100001)}\tTrack {i}\t{i}\t180000\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-track.tsv', 'w') as f:
     for i in range(1, 4):
-        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t2024-05-03T00:00:00Z\n')
+        f.write(f'{eid(100001)}\t{eid(200000+i)}\t1\t{i}\t\\N\t2024-05-03T00:00:00Z\n')
 with open(f'{d}/mbdump-url.tsv', 'w') as f:
     f.write(f'{eid(500001)}\thttps://example.test/vid\t2024-05-02T00:00:00Z\n')
     f.write(f'{eid(500002)}\thttps://example.test/stale\t2024-05-02T00:00:00Z\n')

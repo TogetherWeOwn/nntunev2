@@ -45,10 +45,11 @@ PSQL = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
 HBA = "pg_hba.conf"
 EXTRA_DB = "trial_fixture_other"
 PROBE_ATTEMPTS = 3
+ECR_PUBLIC = "public.ecr.aws/docker/library/"
 
 
 class Disposable:
-    def __init__(self, path, certs, wrong_ca, pull, loopback):
+    def __init__(self, path, certs, wrong_ca, pull, loopback, ecr_public=False):
         self.path = path
         self.loopback = loopback
         self.pull = pull
@@ -70,11 +71,34 @@ class Disposable:
         (path / "init-password").write_text(secrets.token_hex(16), encoding="ascii")
         (path / "init-password").chmod(0o600)
         (path / "passwd").write_text(f"{BOOTSTRAP}:x:{os.getuid()}:{os.getgid()}::/tmp:/bin/false\n", encoding="ascii")
+        if ecr_public:
+            self.use_ecr_public()
+
+    def config(self):
+        return json.loads(subprocess.check_output(self.command + ["config", "--format", "json"],
+                                                  env=self.env, timeout=10))
+
+    def use_ecr_public(self):
+        # The shared compose file also runs the staging trial, so only this
+        # disposable project gets the other registry name for the same digest.
+        expected = self.config()
+        service = expected["services"][SERVICE]
+        if not re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", service["image"]):
+            raise AssertionError("shared PostgreSQL image is not a digest-pinned official image")
+        service["image"] = ECR_PUBLIC + service["image"]
+        if self.pull != "never":
+            service["image"] = subprocess.check_output(
+                ["bash", str(ROOT / ".github/scripts/ci_image.sh"), "pull", service["image"]],
+                text=True, timeout=600).strip()
+        override = self.path / "image.json"
+        override.write_text(json.dumps({"services": {SERVICE: {"image": service["image"]}}}), encoding="ascii")
+        self.command += ["-f", str(override)]
+        if self.config() != expected:
+            raise AssertionError("image override changed more than the registry")
 
     @contextmanager
     def running(self):
-        config = json.loads(subprocess.check_output(self.command + ["config", "--format", "json"],
-                                                    env=self.env, timeout=10))
+        config = self.config()
         service, = config["services"].values()
         network, = config["networks"].values()
         if not (network["internal"] and not service.get("ports") and len(service["networks"]) == 1
@@ -625,7 +649,7 @@ class Qualification(unittest.TestCase):
             certs, wrong_certs = root / "identity", root / "wrong-identity"
             create_tls(certs, fixture=True)
             create_tls(wrong_certs, fixture=True)
-            args = certs, wrong_certs / "ca/ca.crt", self.pull, self.loopback
+            args = certs, wrong_certs / "ca/ca.crt", self.pull, self.loopback, self.ecr_public
             with (Disposable(root / "primary", *args).running() as primary,
                   Disposable(root / "alternate", *args).running() as alternate):
                 digest = primary.setup()
@@ -783,6 +807,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--pull", choices=("never", "missing"), default="never")
     cli.add_argument("--loopback", action="store_true", help="use 127.0.0.1 in each disposable namespace")
+    cli.add_argument("--ecr-public", action="store_true", help="use the pinned image's ECR Public copy")
     opts, unittest_argv = cli.parse_known_args()
     Qualification.pull, Qualification.loopback = opts.pull, opts.loopback
+    Qualification.ecr_public = opts.ecr_public
     unittest.main(argv=[sys.argv[0], *unittest_argv], verbosity=2)

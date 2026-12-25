@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import production_migrate
+from apply_migration import ApplyError
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "aws.connect.psdb.cloud"
@@ -81,6 +83,79 @@ class MigratePending(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_pending(environment(), observed="99:nntunev2_production")
 
+
+
+def refusal(reason="connect-too-many-connections"):
+    error = ApplyError("redacted")
+    error.reason = reason
+    return error
+
+
+class WaitForSlot(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.pauses = []
+        self.enterContext(patch.object(production_migrate.time, "monotonic", lambda: self.now))
+        self.enterContext(patch.object(production_migrate.time, "sleep", self.sleep))
+        self.log = self.enterContext(patch.object(production_migrate, "log"))
+
+    def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.now += seconds
+
+    def query(self, *outcomes):
+        remaining = iter(outcomes)
+
+        def run(connection, sql):
+            outcome = next(remaining)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return production_migrate.wait_for_slot(run, 240, "runtime login check")
+
+    def test_waits_for_a_free_session_and_logs_each_attempt(self):
+        self.assertEqual(self.query(refusal(), refusal(), "runtime")({}, "SELECT 1"), "runtime")
+        self.assertEqual(self.pauses, [5, 10])
+        self.assertEqual([call.args[0].split(": ")[1].split(" [")[0] for call in self.log.call_args_list],
+                         ["attempt 1 refused", "attempt 2 refused", "attempt 3 connected"])
+
+    def test_any_other_failure_is_not_retried(self):
+        for reason in ("connect-auth", "connect-timeout", "connection-lost", "sql-error", None):
+            with self.subTest(reason=reason), self.assertRaises(ApplyError):
+                self.query(refusal(reason), "runtime")({}, "SELECT 1")
+        self.assertEqual(self.pauses, [])
+
+    def test_stops_when_the_time_is_spent_across_every_query(self):
+        run = self.query(*[refusal()] * 4, "ok", *[refusal()] * 20)
+        self.assertEqual(run({}, "first"), "ok")
+        with self.assertRaises(ApplyError):
+            run({}, "second")
+        self.assertEqual(sum(self.pauses), 240)
+        self.assertLessEqual(max(self.pauses), 60)
+
+    def test_a_refusal_once_migrations_start_is_not_retried(self):
+        for failing in ("apply", "readback"):
+            applied, reads = [], iter((json.dumps(LEDGER[:-1]),))
+
+            def query(connection, sql):
+                if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
+                    return "t"
+                if sql != production_migrate.LEDGER_ROWS:
+                    return "16384:nntunev2_production"
+                rows = next(reads, None)
+                if rows is None:
+                    raise refusal()
+                return rows
+
+            def apply(*args):
+                applied.append(args)
+                if failing == "apply":
+                    raise refusal()
+
+            with self.subTest(failing=failing), self.assertRaises(ApplyError):
+                production_migrate.migrate_pending(environment(), query=query, apply=apply)
+            self.assertEqual((len(applied), self.pauses), (1, []))
 
 if __name__ == "__main__":
     unittest.main()

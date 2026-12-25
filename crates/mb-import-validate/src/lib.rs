@@ -41,7 +41,7 @@ impl Table {
             Table::ReleaseGroup => 5,
             Table::Release => 8,
             Table::Recording => 6,
-            Table::Track => 5,
+            Table::Track => 6,
             Table::Url => 3,
             Table::ArtistUrl => 4,
             Table::RecordingUrl => 5,
@@ -140,6 +140,7 @@ pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&
             (FieldKind::Uuid, true),
             (FieldKind::Position, true),
             (FieldKind::Position, true),
+            (FieldKind::Text, false),
             (FieldKind::Timestamp, true),
         ],
         Table::Url => &[
@@ -368,8 +369,8 @@ fn decode_copy_field(value: &str) -> Result<String, &'static str> {
                 i += 1;
                 let start = i;
                 let mut byte = 0;
-                while i < bytes.len() && i - start < 2 && bytes[i].is_ascii_hexdigit() {
-                    byte = byte * 16 + (bytes[i] as char).to_digit(16).unwrap() as u8;
+                while let Some(d) = hex_digit(bytes, i, start) {
+                    byte = byte * 16 + d;
                     i += 1;
                 }
                 if i == start {
@@ -634,6 +635,14 @@ pub mod release_labels;
 
 pub mod release_credits;
 pub mod works;
+
+fn hex_digit(bytes: &[u8], i: usize, start: usize) -> Option<u8> {
+    if i - start >= 2 {
+        return None;
+    }
+    let digit = (*bytes.get(i)? as char).to_digit(16)?;
+    Some(digit as u8)
+}
 
 #[cfg(test)]
 mod tests {

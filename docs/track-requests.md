@@ -107,7 +107,9 @@ Request outcomes:
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.
 
-Admin routes keep the non-enumerable admin posture:
+Admin routes keep the non-enumerable admin posture. Each read below also
+answers the plain 404 while the owner's own account is being deleted, or when
+the API cannot check that:
 
 | Route | Purpose |
 |---|---|
@@ -115,7 +117,7 @@ Admin routes keep the non-enumerable admin posture:
 | `PUT /v1/admin/track-requests/{id}` `{status, expected_status, expected_revision}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` or the revision is not `expected_revision` |
 | `GET /v1/admin/plan-features` | Every plan's `track_requests` switch, quota and `revision`, with `session_binding` |
 | `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000 per billing period, or `-1` for unlimited; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
-| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance (`limit: null` for admins and the owner) and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session |
+| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session. `limit` is `null` for every admin, a member on a `-1` plan, and a service account while `SERVICE_ACCOUNT_MONTHLY_REQUESTS` is `-1`; other service accounts show that variable's value. An admin who is not the owner also reads `null`, although the owner gate refuses them the member routes |
 
 Admin writes carry the revision the page last saw. Every status change,
 including the automatic fulfilment sweep, and every plan write bumps the
@@ -204,6 +206,11 @@ sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
 
+While paid members are off, each five-minute tick admits up to 16 of the
+owner's own open requests, oldest first. A request whose target already has an
+unfinished job the owner cannot join, such as one parked in `needs_review`,
+waits for that job without taking a place in the 16.
+
 When fulfilment publishes a track, it also admits it to each service account
 supporting an open request for that recording, under the private-listening
 cohort's invite that account redeemed, so the bot can play it. This is best
@@ -223,11 +230,22 @@ The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the
 library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget. A follow-up that cannot be fetched stays
-`failed` with its reason and is not tried again. A job whose target the source
+it shares the hourly job budget with member jobs. New follow-ups, retries and
+weekly rechecks together take at most half of it, rounded down, in any hour. At
+a budget of 1 they take the slot only while no request that can be admitted is
+waiting. While paid members are off, only the owner's own requests count as
+waiting. Half is a limit, not a guarantee: while members keep asking for the
+whole budget, follow-ups can wait until demand drops (ADR 0018). Follow-ups are
+queued release by release, so a run that stops early keeps what it queued.
+A follow-up that failed because the source was down or throttled
+(`source_unavailable`, `source_throttled`) is queued again after an hour, then
+after twice as long each time, at most seven times. Any other failure stays
+`failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
+check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet") is matched again after a week; `needs_review` is kept for a real doubt
-between candidates.
+yet") is matched again after a week. For a follow-up the ready check does this,
+oldest first, with what is left of the half; the rest stay due for a later hour.
+`needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
 
@@ -235,8 +253,9 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | --- | --- |
 | `api.ready_check.short` (error) | A request is short and some track has no recorded reason, including a recording that is in the library but not on the album page |
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
+| `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where |
+| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
 
 ## Data
 

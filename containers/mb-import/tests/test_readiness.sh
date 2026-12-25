@@ -22,7 +22,7 @@ db() { psql -Xwq -v ON_ERROR_STOP=1 "$@"; }
 PGOPTIONS='-c search_path=public,pg_catalog' db \
   -f "$repo/migrations/0001_mb_mirror.sql" -f "$repo/migrations/0014_mb_import_resume_dlq.sql" \
   -f "$repo/migrations/0016_mb_track.sql" -f "$repo/migrations/0017_mb_replication_packet_ledger.sql" \
-  -f "$repo/migrations/0030_mb_mirror_w6b.sql"
+  -f "$repo/migrations/0030_mb_mirror_w6b.sql" -f "$repo/migrations/0105_mb_track_title.sql"
 db <<'SQL'
 CREATE ROLE fixture_observer LOGIN;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_observer;

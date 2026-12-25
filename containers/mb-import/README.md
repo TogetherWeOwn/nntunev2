@@ -275,7 +275,7 @@ field order; use an extract from the matching schema revision. Derivations:
   `recording.length` milliseconds. That single canonical release is only
   the recording row's own pointer: `mbdump-track.tsv` additionally emits
   every track appearance as `(release_mbid, recording_mbid, medium_no,
-  track_no)` — medium position, then track position within the medium —
+  track_no, title)` — medium position, then track position within the medium —
   so a release listing keeps shared recordings and true album order
   (`mb_track`, migration 0016). FK orphans in that file land in the DLQ as
   `fk_missing_release` / `fk_missing_recording`; negative positions are
@@ -396,14 +396,10 @@ job of [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): clean-check
 image build, default-CMD smoke test, migrations and the integration suite in
 the shipped image.
 
-Local runs are only for focused reproduction of one failing test or crate:
-small Rust work goes through the bounded pool
+Small Rust work goes through the bounded pool
 (`python3 scripts/cargo_cache.py run -- test ...`), and heavy focused work goes
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
-export, with cleanup verified. Do not run the full suite, a CI mirror, or an
-image build locally, including under Boat or a fallback; if no compliant path
-is available, defer to Actions. See the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
+export, with cleanup verified.
 
 (Sources: `Dockerfile:19-25` (validator stage), `:21-38` (runtime stage);
 `.github/workflows/ci.yml` job `mb-import`.)
@@ -432,18 +428,13 @@ guard), `:106-609` (suites 1-12);
 
 The shipped CI image carries `mb-validate`.
 The Docker build and import test suite run in the GitHub Actions
-[`mb-import` job](../../.github/workflows/ci.yml); push the PR branch and
-open a draft PR while incomplete. Do not mirror this database/container
-suite on the shared host. The validator's unit tests run in the workflow's
-`rust-test` workspace job, not as a local workspace checklist. Record
-exact-head Actions run/job links as verification evidence.
+[`mb-import` job](../../.github/workflows/ci.yml). The validator's unit tests run in the workflow's
+`rust-test` workspace job.
 
 The suite truncates all ten mirror tables, so `ALLOW_TEST_TRUNCATE=1` is
 mandatory and the target must be the loopback `nntune_mb_import_scratch`
 database — never staging or production. (Sources: `test-import.sh:2-6`
-(refusal guard), `:22-28` (scratch target), `:43-47` (truncate + state reset).) Local work is limited to one failing test or crate under the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only);
-heavy work uses guarded Boat, never a raw-host fallback. This does not
+(refusal guard), `:22-28` (scratch target), `:43-47` (truncate + state reset).) Heavy work uses guarded Boat, never a raw-host fallback. This does not
 authorize database access or bypass scratch-target guards.
 
 ## Secrets
@@ -479,7 +470,7 @@ place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
 tables the same way (extending the cursor/DLQ `table_name` checks in
 place). (Sources: `import.sh:178-182`
 (prune, DLQ gap), `:511-541` (single transaction, forward-only
-guard, final-chunk prune); `test-import.sh:511-523` (older dump leaves rows alone);
+guard, final-chunk prune); `test-import.sh:512-524` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)
@@ -497,10 +488,9 @@ matching, catalogue and art reads use primary keys, `mb_track`, the
 release title trigram and the release artist and group indexes, all of
 which remain.
 
-**Apply path: the protected `mb-replay-staging.yml` mirror modes.**
-That workflow was retired with the staging environment (owner decision,
-2026-12-07) and has no replacement yet; reconcile that before dispatching
-any mode below. Never run `apply_migration.py` against the mirror by hand. The forced
+**Apply path: the protected [`mb-mirror-release.yml`](../../.github/workflows/mb-mirror-release.yml)
+mirror modes** ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)).
+Never run `apply_migration.py` against the mirror by hand. The forced
 command checks the manifest's `mirror` entries at the dispatched `main`
 SHA, holds the replay and refresh jobs' host locks for its whole run,
 and compares the live `public.mb_*` schema digest with the reviewed pins
@@ -508,12 +498,24 @@ in `MIRROR_SCHEMA` (exact files applied in order to empty PostgreSQL 18).
 
 - `mirror-plan` is read only. It prints a single-use plan digest, the
   receipts to `record`, the migrations to `apply` and the sizes. It
-  refuses near the 50 GiB cap or without the `0001` import singleton.
+  refuses near the 50 GiB cap or without the `0001` import singleton,
+  except on a new database, where it plans every entry and the checkpoint
+  `seed` ([re-import](#track-titles-0105)).
 - `mirror-record` writes only missing receipts (`--record-only`), and
   only when the live schema equals the pin of the last one. The Rank 157
   mirror has no `public.schema_migrations`, so it records `0001`–`0064`.
 - `mirror-apply` applies pending entries in order, reading back each
-  receipt and schema pin.
+  receipt and schema pin, then makes any planned seed.
+
+On an imported mirror without the `0064` checkpoint table every mirror step
+refuses (`mirror_checkpoint_absent`): only `apply` creates that table, seeded
+at 190836, and only for a mirror nothing moved past the seed. Before either
+writes, `plan` and `apply` read every catalogue row and refuse
+(`checkpoint_table_dropped`) when a receipt reaches `0064` or a row is stamped
+after the seed's publication, which only replay and the export refresh do.
+Restore a matching pair or re-import into a new database instead. A mirror
+moved only by deletions shows neither; its replay stops at the first packet
+that needs a deleted row.
 
 Each write needs the latest plan's digest and a merged
 [`mirror-approvals.json`](mirror-approvals.json) entry: exactly `mode`,
@@ -529,8 +531,10 @@ with the next [production deploy](../../docs/ops.md#production-deploys)
 with an announced catalogue read window.
 
 0. After any change to it, install `staging_replay_deploy.py` from `main`
-   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; mirror
-   modes refuse unless it matches the dispatched SHA's blob.
+   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging` under the
+   dispatch lock, as [mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)
+   step 1 shows; every mode but `rollback` refuses unless it matches the
+   dispatched SHA's blob.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.
@@ -592,11 +596,12 @@ and its receipt, and the runner refuses any later mirror migration until
 that receipt exists. Keep the applier paused, re-apply exactly `0065`
 through the protected path first (any corrective migration only after
 it), then verify the `0065` receipt, its three schema effects and that
-the readers and the applier target the restored mirror before
-re-enabling the applier. The replay outbox can recover only one packet, so restoring the
+the readers and the applier target the restored mirror, and judge the pair as
+[replay](#live-data-feed-replay) describes, before re-enabling the applier.
+The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
-stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
-export.
+stop on a diverged checkpoint. Without a matching pair, re-import into a new
+database ([track titles](#track-titles-0105)).
 
 ## Recording credits and redirects (0070)
 
@@ -890,36 +895,178 @@ already holds must match or the run stops. Only then does it record the
 widened set and fetch packets. The run report carries `backfilled` rows. A
 lost commit retries as a no-op; removing a link type fails closed with
 `link_allowlist_narrowed`. Ship a widened allowlist through the normal
-rollback, plan and apply sequence, so the first cycle performs the backfill
-before the timer is enabled. Before its first mirror write the backfill
+rollback, plan and apply sequence, in an `apply` that releases no titles, so
+the first cycle performs the backfill before the timer is enabled. A title
+release's cycle skips it. Before its first mirror write the backfill
 moves the source store to format 2, which replay builds without
 `projection_link` refuse (`source_format_change`). They could otherwise drop
 a backfilled link from the store while its mirror row stays. To undo a
 backfill, restore the pre-backfill provider backup and the matching source
 store together.
 
-To pause replay, disable and stop its timer. If a rollback requires restoring
-the catalogue, restore the provider backup and the matching local source
-checkpoint together before restarting an applier.
+To pause replay, disable and stop its timer. To restore the catalogue, restore
+a provider backup together with a copy of the source store at the same
+checkpoint, and restart replay only through the protected `plan` and `apply`.
+Dispatch `rollback` first. Move the current store aside rather than deleting
+it, and keep the current mirror, or a backup of it taken now, until the
+restored pair has replayed: putting both back undoes the restore. A backup from
+before a mirror migration on `main` makes `plan` refuse
+`mirror_migration_pending`; apply that migration through the mirror steps
+first, with its own notes, as for [`0065`](#mirror-slimming-0065).
 
-### Protected staging dispatch
+A title release, `titles-clear` and the link backfill never move the
+checkpoint, so matching checkpoints do not show which side of them a backup or
+store copy comes from, and replay does not reliably catch a pair from opposite
+sides. An `unchecked` store with unnamed tracks over a mirror with titles stops
+at its first cycle (`track_titles_unnamed`), and a store reading `none` becomes
+one when replay upgrades it. A `published` store over a mirror without titles
+stops only when a packet changes a track the store titles, and a `backfilled`
+store over a mirror whose links differ from its own only when a packet changes
+a link they differ on (`mirror_replay_failed`, SQLSTATE `P0001`). An `untitled`
+store with unnamed tracks over a mirror with titles stops the same way only when
+a packet changes more than the title of a track the mirror titles, such as its
+recording. A packet that only renames such a track replays without error and
+moves the checkpoint, and the mirror keeps the old title. A stop can come after
+`apply` has succeeded, or never. Other pairs lose titles or links, or keep or
+bring back titles `titles-clear` backed out, without error. Read which side
+each comes from before `plan`, from the current store, the restored store and
+the restored mirror. For each store, with `STORE` set to its file:
+
+```sh
+python3 -I - "$STORE" <<'EOF'
+import json, sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+def has(name): return db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone() is not None
+state, since = db.execute("SELECT state, since FROM track_title").fetchone() if has("track_title") else ("none", None)
+print(json.dumps({"checkpoint": db.execute("SELECT seq FROM state").fetchone()[0], "titles": state, "since": since,
+    "unnamed": state == "none" or db.execute("SELECT EXISTS (SELECT 1 FROM track WHERE name IS NULL)").fetchone()[0] == 1,
+    "links": "backfilled" if has("projection_link") else "legacy"}))
+EOF
+```
+
+On the restored mirror, after any pending migration:
+
+```sql
+BEGIN READ ONLY;
+SELECT sequence FROM public.mb_cc0_refresh_state;
+SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL);
+ROLLBACK;
+```
+
+Then compare the links the restored store projects with the restored mirror's,
+with `STORE` set to the restored store and the `PG*` variables set so that
+`psql` reaches the restored mirror. It runs the replay's own projection and only
+reads both. It prints `links`, then each table's row count in the store and in
+the mirror:
+
+```sh
+python3 -I -B - /opt/nntunev2/mb-import "$STORE" <<'EOF'
+import hashlib, json, sqlite3, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from live_projection import BACKFILL_TABLES, LINKS, link_rows
+from live_replay import local_state, published_links
+db = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro", uri=True)
+seen = {(side, table): [0, 0] for side in ("store", "mirror") for table in BACKFILL_TABLES}
+def add(side, table, line):
+    seen[side, table][0] += 1
+    seen[side, table][1] += int.from_bytes(hashlib.sha256(line).digest(), "big")
+def compare():
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='projection_link'").fetchone():
+        return "legacy"
+    if set(published_links(db)) != set(LINKS):
+        return "unverifiable"
+    for table, lines in link_rows(db, LINKS, local_state(db)[1]):
+        for line in lines:
+            add("store", table, line)
+    mirror = subprocess.Popen(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    mirror.stdin.write(b"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+COPY (SELECT 'url', mbid, url FROM public.mb_url) TO STDOUT;
+COPY (SELECT 'artist_url', artist_mbid, url_mbid, link_name FROM public.mb_artist_url) TO STDOUT;
+COPY (SELECT 'recording_url', recording_mbid, url_mbid, link_name, is_video::text FROM public.mb_recording_url) TO STDOUT;
+ROLLBACK;""")
+    mirror.stdin.close()
+    for row in mirror.stdout:
+        table, line = row.split(b"\t", 1)
+        add("mirror", table.decode(), line)
+    if mirror.wait():
+        return "unverifiable"
+    return "match" if all(seen["store", t] == seen["mirror", t] for t in BACKFILL_TABLES) else "differ"
+print(json.dumps({"links": compare(), **{t: [seen["store", t][0], seen["mirror", t][0]] for t in BACKFILL_TABLES}}))
+EOF
+```
+
+- Stop unless the restored store's `checkpoint` equals the mirror's `sequence`.
+  `plan` accepts a mirror one packet behind while the store still holds that
+  packet, but the gap can hide the same mismatches as a matching checkpoint.
+- Stop if the restored store is `published` and the mirror holds no titles.
+  Replay stops only at a packet that changes a titled row, with the store a
+  packet ahead. `apply` refuses with `first_cycle_failed` only if that packet
+  comes in its first cycle; otherwise a later run fails, or none does and the
+  titles stay missing.
+- Stop unless the link comparison prints `"links": "match"`, or `"legacy"` for
+  a `legacy` store. `differ` means the mirror lacks, adds or changes a link row
+  the store projects, even where both hold `wikidata` and `image` links.
+  `unverifiable` means the mirror could not be read, or the store recorded a
+  link set other than this replay's allowlist. Replay never copies a backfilled
+  store's links again, so missing ones stay missing, and the first packet that
+  changes one fails as above, if one ever does. A `legacy` store is safe over a
+  mirror with or without the backfilled links: its first cycle runs the
+  backfill and checks the links the mirror already holds.
+- A current store that is `published` means the edition's titles were on. If
+  the restored store is `unnamed`, run `titles` on it before `plan`, as
+  [track titles](#track-titles-0105) describes, with an export whose sequence
+  lies between the store's `since` and `checkpoint` (a store with `none` takes
+  only its own checkpoint). A store restored at the last release's checkpoint
+  takes that release's export, and `plan` then lists the same `title_digest` as
+  its approval. For a store restored before it, `titles` refuses that export
+  (`track_name_dump_out_of_range`); use an older one, and `plan` then lists a
+  new digest to approve. If `titles` refuses, stop.
+- A current store that is `untitled` or `none` means the titles were off. If
+  the restored mirror holds titles, or the restored store has names (`unnamed`
+  is false), back them out with `titles-clear` before `plan`
+  ([backing titles out](../../docs/ops.md#musicbrainz-mirror-releases)).
+- If the current store is `unchecked` or lost, decide from the release history
+  instead: the titles were on if a release's first cycle reported `titled` and
+  no `titles-clear` ran after it. Stop if that history is unclear, or if any
+  read fails.
+
+Then dispatch `plan` and `apply`, releasing any titles `plan` lists as
+[mirror releases](../../docs/ops.md#musicbrainz-mirror-releases) describes. A
+pair that passes these checks catches up to the same rows, titles and links as
+a mirror that never stopped. Its `updated_at` can still be older on two kinds
+of row until a packet changes them. Tracks the last title release named keep
+an older one when the restored store took an export older than that release's,
+or when `titles-clear` later backed that release out and the pair is from
+before it. Links a `legacy` pair backfills carry its checkpoint's time, older
+than on a mirror whose backfill ran at a later checkpoint. To stop, leave the
+timer off and both pairs as they are, and restore a pair from another backup.
+
+### Protected mirror dispatch
 
 Bootstrap a root-owned bare Git cache at `/var/lib/nntunev2-mb-staging` (0700).
 Install the reviewed host script as root-owned `/usr/local/libexec/nntunev2-mb-staging` (0755).
 Stage the verified source store, keyring and credentials at the service paths.
 Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
+A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
+([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
 that executable with no arguments in sudoers, retaining `SSH_ORIGINAL_COMMAND`.
-Set `MB_REPLAY_STAGING_SSH_HOST`, `MB_REPLAY_STAGING_SSH_KEY` and the verified
-`MB_REPLAY_STAGING_KNOWN_HOSTS` pin in protected staging.
+Set var `MB_MIRROR_SSH_HOST`, secret `MB_MIRROR_SSH_KEY` and the verified
+`MB_MIRROR_SSH_KNOWN_HOSTS` pin in the `production` Environment.
 
-After #2466 lands, dispatch `mb-replay-staging.yml` in `plan` mode on current
-main. Apply with that SHA and digest after qualification. Enablement requires
-a committed first cycle. If that cycle outlasts the 1900 s wait, `apply` refuses
-with `first_cycle_still_running` and leaves the service running with the timer
+Dispatch `mb-mirror-release.yml` in `plan` mode on current main. It refuses
+while a mirror migration on main is unapplied, and lists any track titles the
+store has not published; `apply` then needs a `titles` approval and a capacity
+report for exactly those rows, and only its first cycle may publish them
+([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Apply with
+that SHA and digest after qualification. Enablement requires
+a first cycle that reported in the service's journal and left both checkpoints
+equal past the 190836 seed; a start that runs no cycle, as when a mount it
+needs fails, refuses with `first_cycle_did_not_run`. If that cycle outlasts the
+1900 s wait, `apply` refuses with `first_cycle_still_running` and leaves the service running with the timer
 disabled: stopping it mid-packet could leave a hot SQLite journal that the
 read-only `plan` cannot open. Once the service is inactive with no queued start
 job, `plan` and `apply` again; both refuse until then. `rollback` stops both units and retains both checkpoints.
@@ -973,3 +1120,207 @@ it has one the index-only prefix scans read the heap (about 3,000 fetches per
 artist query). Apply 0100 before reinstalling the host job code; the new job
 code fails its daily run with `search_views_vacuum_not_granted` without the grant (a bare
 `VACUUM` without `MAINTAIN` only warns and exits 0, so the job checks first).
+
+## Track titles (0105)
+
+An edition can name a track differently from its recording: "Shaved Women
+(John Peel session 28/3/79)" is the recording "Shaved Women" on one release of
+*Stations of the Crass*. `mb_track.title` holds the track's name only where it
+differs from its recording's title. NULL means the track shows the recording
+title, so readers use `coalesce(t.title, <recording title>)`, and only while the
+checkpoint row confirms the titles
+([readers of the checkpoint](../../docs/ops.md#musicbrainz-mirror-releases)). The ETL writes it
+from `track.name`, the import and validator carry it as optional text, and
+replay re-projects every track of a renamed recording. The column is nullable
+with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
+applying it again changes nothing. Apply it through the protected mirror modes
+before installing the job code; they refuse a mirror whose schema differs from
+the reviewed pins. Old code ignores the column.
+
+A source store starts without track names, because `prepare` must still
+produce the file pinned by `BASELINE_FILE_SHA`. On its first run this code
+adds a nullable `track.name`, records the current sequence as
+`track_title.since` and moves the store to format 3. Older builds refuse format 3
+(`source_format_change`). From then on every packet names the tracks it
+touches. A NULL name means unknown, because MusicBrainz never stores an empty
+track name. Until a release publishes them, replay writes no titles at all, so
+no release shows a mix of track and recording titles. That only matches a
+mirror with no titles, so before the first packet the job checks whether
+`mb_track` holds any and records the answer in `track_title.state`, whether or
+not `titles` has run. On a mirror upgraded in place the check scans `mb_track`
+once. A mirror without the column
+fails it (`mirror_replay_failed`, SQLSTATE `42703`), so nothing replays before
+0105; apply 0105 and the next run continues.
+
+To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
+between `since` and the store's sequence. A store prepared from the Rank 157
+archive can use that archive until it replays a packet; a store that has
+already replayed needs an export published after the upgrade. The export's
+track table must hold every unnamed track at the same recording, medium and
+position. Run `titles` only once the mirror has a checkpoint: until then the
+protected `plan` refuses any store but the pinned file
+(`baseline_digest_mismatch`), and `titles` changes the store. Stop the timer,
+wait until `systemctl is-active nntunev2-mb-replay.service` prints `inactive`,
+and run `python3 -B live_job.py --work <dir> titles <mbdump.tar.bz2>`. While a
+run holds the lock, `titles` exits 0 without output or changes. Any unnamed
+track the export cannot name refuses the whole fill (`track_names_incomplete`).
+An export outside the window refuses with `track_name_dump_out_of_range`.
+Titles then publish only in the first cycle of a protected `apply`, which
+grants that cycle exactly the rows its `titles` approval and capacity report
+name ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). That
+cycle publishes every title in one transaction guarded by the checkpoint and
+reports `titled`. Every other run, including a timer or service started by
+hand, holds them back and replays as usual, except over a mirror this ETL
+imported (below). The granted cycle writes only the
+titles: the link backfill, packets and the search views wait for the next run. A
+title the mirror already holds
+must match, or the run stops. The job marks the titles unchecked before it
+sends them, and the next run checks the mirror again. If the publish never
+committed, the mirror holds no titles and replay continues as usual. If it
+committed, every run stops with `track_titles_unchecked` before it stages a
+packet until an `apply` retries it, which changes no rows, or `titles-clear`
+backs it out. While another session of the replay role is open on the mirror,
+as a cut-short publish that can still commit would be, the check refuses with
+`replay_still_writing` and changes nothing. On
+a synthetic 2M-track store with 14% differing titles, the fill took 11 to 14 s
+and the publish about 6 s. The backfill script is capped at 2 GiB
+(`title_backfill_too_large`). Above the cap `plan` refuses every release while
+replay continues without titles, so count the differing titles in the export's
+curated `mbdump-track.tsv` before starting, and remove the names with
+`titles-clear` as below if it trips.
+
+Restore a pair as [replay](#live-data-feed-replay) describes when you have one;
+it also names the pair's titles again or backs them out. Otherwise re-import
+into a new database, and keep the old mirror and its store as they are until
+the new one replays. Never import over a mirror that replay
+has kept: `import.sh` moves rows only forward, so it exits 0 but keeps every row
+replay made newer and the old checkpoint, and a store prepared from the export
+then stops with `checkpoint_diverged`.
+
+Only the mirror steps build a new mirror, and only in a database that reads as
+new: no role made an object in it, or its objects are exactly those earlier
+bootstrap steps made. They compare objects by kind and name with those that the
+migrations its receipts list make in an empty PostgreSQL 18 database
+(`MIRROR_OBJECTS`), so a mirror migration needs that pin as well as its
+`MIRROR_SCHEMA` pin. Any other object, such as a table, view, function, schema,
+extension, policy or column default, makes the mirror steps refuse, whether it
+was made before `mirror-plan`, between plan and apply, or during
+`mirror-apply`, which checks again before each migration and the seed. The
+check sees only objects. A comment, a grant, row-level security turned on, a
+column added to the `schema_migrations` ledger or a database setting passes it,
+so start from a database nobody has changed by hand. Missing mirror tables or
+an empty checkpoint do not make a database new. `plan` and `apply` refuse a
+database nothing was imported into (`mirror_not_imported`), and the mirror
+steps refuse any such database that is not new (`unexpected_mirror_database`),
+all without writing. A database imported into before its seed never reads as
+new; start from another.
+
+`0001` creates the `pg_trgm` extension in `public`, so the mirror login needs
+`CREATE` on the new database. The database's owner has it, and `pg_trgm` is a
+trusted extension, so no superuser is needed. Leave the extension to `0001`: a
+database where it was enabled beforehand is not new until it is dropped. The
+runner commits its `public.schema_migrations` ledger before a migration's own
+transaction, so the bootstrap creates the ledger inside the first migration's
+transaction instead, and a refused or interrupted first migration leaves
+nothing behind. A database that an earlier attempt left holding only that ledger
+is not new. If the table has no rows, drop it as the mirror login and plan again:
+`mirror-plan` reads the database as new only if nothing else is left.
+Otherwise start from another.
+
+1. Have a reviewed change to `main` pin the new database's host as
+   `MIRROR_HOST_SHA` and its name and branch as `VOLUME` in
+   `staging_replay_deploy.py`, and set its `volume_identity` in the host config
+   ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Until
+   then every mode but `rollback` refuses `unexpected_mirror_endpoint`.
+2. Dispatch `mirror-plan`. On a new database it plans every mirror migration
+   and `"seed": true`. Have it approved and dispatch `mirror-apply`: it applies
+   each migration under the `mb-mirror-bootstrap` receipt author, then seeds
+   the 190836 checkpoint. After a stop or refusal, plan again; the plan lists
+   only what is left, or just the seed. After a refused first migration, such
+   as `runner_refused_0001_mb_mirror.sql` without `CREATE`, fix its cause and
+   plan again on the same database.
+3. Run `import.sh` with the pinned export only after the seed. The import
+   changes the cursor digest, so every mode but `rollback` refuses
+   `unexpected_mirror_database` until a reviewed change pins the imported
+   mirror's digest as `CURSOR_SHA`.
+4. Move the old store aside and `prepare` a new one from the 190836 archive.
+   Read the old store as [replay](#live-data-feed-replay) shows. If it reads
+   `published`, run `titles` with that archive and release the titles as for a
+   fresh import (below). If it reads `untitled` or `none`, the old mirror
+   served no titles: dispatch `titles-clear`, which clears the titles the import
+   wrote, then `plan` and `apply`. Otherwise decide from the release history as
+   replay describes, or stop.
+
+To roll back, dispatch `rollback`, put the kept store back and revert the
+pinning changes on `main`; the kept mirror then continues through `plan` and
+`apply`.
+
+A re-import starts from the pinned 190836 archive. `prepare` refuses any other
+(`source_archive_digest_mismatch`) and `apply` seeds only 190836, so a later
+baseline needs a reviewed re-pin of the baseline in `live_source.py` and
+`staging_replay_deploy.py`. The feed must still serve every packet from 190837
+on. At a missing packet replay stops with `sequence_gap` after the last packet
+it applied and writes nothing more; `apply` refuses with `first_cycle_failed`
+and the timer stays off. Such a mirror needs that later baseline.
+
+A fresh import by this ETL writes a six-field `mbdump-track.tsv`, so the mirror
+already holds titles. Before `titles` runs, its first cycle stops with
+`track_titles_unnamed` before it stages a packet, neither checkpoint moves, and
+`apply` refuses with `first_cycle_failed`. Run `titles` with the archive the
+store was prepared from. Until you release the titles as above, every run then
+stops with `track_titles_unchecked` before it stages a packet. The release's
+cycle replays no packet, so with both checkpoints still at the seed, `apply`
+publishes the titles and then refuses with `first_cycle_not_committed`. A plain
+`plan` and `apply` then runs the first replay and enables the timer. An import
+in which no track differs from its recording holds no titles, so it replays like
+a mirror upgraded in place.
+
+Check free disk first. The fill extracts the export's `mbdump/track` member
+into the work directory (`tar -tvjf` lists its size), and its journal and the
+new names take about 25 bytes per track plus the names, so keep the archive
+on another disk. On the mirror, publishing and then clearing the titles
+peaked at up to 2.48 times `pg_total_relation_size('public.mb_track')` with WAL
+archiving stalled, and at about 1.2 times with it working (PostgreSQL 18.7, 2M
+tracks, 14% titled), so `apply` needs a capacity report with room for three
+times that size plus four times the title bytes. That bound holds only while
+archiving keeps up: with it stalled, checkpoints during the publish multiply
+the WAL ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)).
+
+Rollback keeps the column: a migration dropping it fails the rollback-safety
+gate, because other tables still use the name `title`. Clear the titles only
+with the protected `titles-clear` mode
+([backing titles out](../../docs/ops.md#musicbrainz-mirror-releases)), never as
+the mirror owner by hand. With both jobs stopped and the store's
+`state.seq` equal to the mirror's `mb_cc0_refresh_state.sequence`, it saves the
+mirror's titles and a copy of the store, returns the store to format 2, and then
+clears every title, and any `titles_sequence` that tells readers to trust them, in
+one transaction guarded by the checkpoint. It refuses while
+the store holds a packet the mirror lacks (`checkpoints_differ`), because the
+previous code would publish it, titles included. A retry keeps the first backup
+and finishes the step. The previous code never writes titles, so a title left in
+place would stay on a track it moves to another recording. Then reinstall the
+previous job code. The schema stays at the 0105 pin.
+
+To go forward again, reinstall this code. The upgrade records a new `since`,
+and replay continues because the cleared mirror holds no titles. Once the store
+has replayed past an export published after the reinstall, stop replay as above
+and run `titles` with that export. If a run instead stops with
+`track_titles_unnamed`, or with `mirror_replay_failed` (SQLSTATE `P0001`) when it
+publishes titles, the mirror holds titles the store cannot match, for example
+after a rollback that skipped `titles-clear`. Stop replay, run `titles-clear`
+and start it again.
+
+The job records that the mirror holds no titles only after every other session
+of the replay role has left, so a cut-short publish is never missed. It does not
+check again, so titles that reach the mirror any other way, by hand or with the
+store's state forced, are invisible to replay. A rename then leaves the old
+title in place without error, and the first packet that changes more than the
+title of a titled row stops with `mirror_replay_failed` (SQLSTATE `P0001`) with
+the store a packet ahead.
+Before that stop both checkpoints match, so `titles-clear` backs the titles out
+and replay continues as over an import without titles. After it the titles have
+diverged: `titles-clear` refuses (`checkpoints_differ`) and the packet fails
+again on every run. Restore a pair taken before the titles reached the mirror,
+as [replay](#live-data-feed-replay) describes, and if the store's state was
+forced, decide whether titles were on from the release history rather than the
+current store. Without such a pair, re-import into a new database (above).

@@ -48,6 +48,7 @@ MIRROR_FILES = [
     ("0091_mb_release_barcode.sql", "b1a6899603a92a15d4bb891d691d46d4d5efb15086446454f3414954afc64f8e"),
     ("0097_mb_release_label_by_label.sql", "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"),
     ("0100_mb_credit_and_year_indexes.sql", "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"),
+    ("0105_mb_track_title.sql", "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"),
 ]
 
 ADVISORY_KEY = 7271901
@@ -301,12 +302,12 @@ def mirror_schema_pins():
     spec = importlib.util.spec_from_file_location("staging_replay_deploy", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.SCHEMA, module.MIRROR_SCHEMA
+    return module.SCHEMA, module.MIRROR_SCHEMA, module.OBJECTS, module.MIRROR_OBJECTS
 
 
 def case_mirror_manifest(env):
     assert_frozen_mirror(REAL_MANIFEST)
-    schema_sql, pins = mirror_schema_pins()
+    schema_sql, pins, objects_sql, objects_pins = mirror_schema_pins()
 
     with fresh_database(env, "nntune_rt_mirror_ref") as (ref_env, _ref_url):
         for name, _sha in MIRROR_FILES:
@@ -332,6 +333,9 @@ def case_mirror_manifest(env):
             assert receipts(menv) == expected, f"ledger prefix after {name}"
             assert count(menv, "public.schema_migrations") == str(index)
             assert mirror_seed(menv) == reference_seed, f"seed parity after {name}"
+            assert _base().scalar(menv, "BEGIN READ ONLY; SET LOCAL search_path = pg_catalog; "
+                                  f"SELECT {objects_sql}; ROLLBACK;") == objects_pins.get(name), \
+                f"MIRROR_OBJECTS pin differs from the objects after {name}"
             prefix_catalog = catalog_fingerprint(menv)
             prefix_rows = receipt_rows(menv)
             with tempfile.TemporaryDirectory() as tmp:

@@ -31,8 +31,10 @@ impl Peer {
         reply: impl FnOnce(&mut TcpStream) -> io::Result<()> + Send + 'static,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind bounded peer");
-        let addr = listener.local_addr().unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().expect("read bounded peer addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set bounded peer nonblocking");
         let (release, released) = mpsc::channel();
         let handle = thread::spawn(move || {
             let started = Instant::now();
@@ -50,15 +52,16 @@ impl Peer {
             };
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
+                .expect("set read timeout");
             stream
                 .set_write_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
+                .expect("set write timeout");
             if stream.write_all(&greeting).is_err() {
                 return;
             }
             let mut command = Vec::new();
-            let mut reader = BufReader::new(stream.try_clone().unwrap()).take(512);
+            let mut reader =
+                BufReader::new(stream.try_clone().expect("clone bounded peer stream")).take(512);
             if let Ok(n) = reader.read_until(b'\n', &mut command) {
                 if n > 0 {
                     assert_eq!(command, b"BODY <memory-bound@synthetic.invalid>\r\n");

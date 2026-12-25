@@ -17,3 +17,6 @@ velmora-test-nntp = { version = "0.1.0", git = "https://github.com/TogetherWeOwn
 [dev-dependencies]
 nntune-core = { version = "0.1.0", path = "../nntune-core" }
 tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

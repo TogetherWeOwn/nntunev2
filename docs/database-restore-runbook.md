@@ -43,8 +43,7 @@ as staging-equivalent evidence.
 - **Authorization.** A restore executes only on an explicit written
   authorization naming environment, source point-in-time, and target, held
   by the Operator (host executor). The author of this runbook does not
-  self-authorize. Required approvers before any step under §3 runs:
-  Operator plus one second reviewer. Production restore additionally needs
+  self-authorize. Production restore additionally needs
   the gated production workflow — this runbook alone never authorizes prod
   writes, prod migration, or clean-launch-database creation (see
   `docs/ops.md` data-plane-guarded checklist).
@@ -92,7 +91,7 @@ forward-only (§4).
 | Bad migration applied (wrong column, bad default), data recoverable in place | Forward fix: new migration correcting it (`migrations/README.md:9`). No restore. |
 | Bad data written by app bug, rows reconstructable from logs/queues/sources | Forward fix: compensating write or re-ingest. No restore. |
 | Data deleted, corrupted, or encrypted-badly with no reconstructable source (failed migration destroyed rows, operator error dropped objects, storage-level corruption) | Restore under this runbook, then forward-converge (§4). |
-| MB mirror (`nntunev2-mb`) damaged or stale | Prefer rebuild from the upstream MusicBrainz source over PITR **[UNVERIFIED — confirm in console: MB dataset size (~100 GB target per `docs/ops.md`) may make branch-restore cheaper than full re-import; Operator confirms per incident]**. PITR only if the source rebuild path is down. |
+| MB mirror (`nntunev2-mb`) damaged or stale | Restore a backup together with a copy of the replay store at the same checkpoint, judge the pair before restarting as [replay](../containers/mb-import/README.md#live-data-feed-replay) describes, and keep the current pair to undo it. Without such a pair, re-import into a new database through the protected mirror steps and keep the old pair ([track titles](../containers/mb-import/README.md#track-titles-0105)). Replay refuses a backup or PITR restored without its store when its checkpoint differs from the current store's (`source_checkpoint_diverged` at `plan`, `checkpoint_diverged` in a run). It accepts and publishes a mirror one packet behind only while the store still holds that packet, and the gap can hide the same mismatches as a matching checkpoint, so the operator check still requires equal checkpoints. A matching checkpoint can hide a pair from opposite sides of a title release, `titles-clear` or link backfill. Replay may stop such a pair at its first cycle, at a later packet after `apply` succeeded, or never, and meanwhile lose titles or links, or keep or bring back backed-out titles, so judge every pair, its links included, as replay describes and stop where it says. |
 | Unsure whether data is reconstructable | Treat as forward-fix lane first; open the restore authorization in parallel but do not execute §3 until reconstruction is ruled out in writing. |
 
 ## 2. Before anything: triage and freeze (no writes)

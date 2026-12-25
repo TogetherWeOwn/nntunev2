@@ -52,7 +52,7 @@ def sql(text, **kwargs):
 class RefreshTest(unittest.TestCase):
     def test_refresh_is_atomic_and_replay_is_a_noop(self):
         self.assertEqual(os.environ.get("MB_REFRESH_TEST_POSTGRES"), "disposable-ci")
-        port = int(os.environ.get("MB_REFRESH_TEST_PORT", "5432"))
+        port = int(os.environ.get("PGPORT", "5432"))
         self.assertTrue(1024 <= port <= 65535)
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": str(port), "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
@@ -66,7 +66,7 @@ class RefreshTest(unittest.TestCase):
         os.environ["PGDATABASE"] = db
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql"):
+                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql", "0105_mb_track_title.sql"):
             sql((ROOT / "migrations" / migration).read_text())
         sql((ROOT / "migrations" / "0064_mb_cc0_refresh_state.sql").read_text())
         self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_class WHERE relname IN "

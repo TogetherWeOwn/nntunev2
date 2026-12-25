@@ -61,7 +61,8 @@ class SiteConfig(unittest.TestCase):
             response = addinfourl(BytesIO(body), {}, base + path, 200)
             response.msg = 'OK'
             replies.append(response)
-        for status, body in [(201, b'{"email":"a@example.test","session":"s"}'), (200, b'{"name":"Preview Quartet"}')]:
+        for status, body in [(201, b'{"email":"a@example.test","session":"s"}'), (200, b'{"name":"Preview Quartet"}'),
+                             (200, b'{"tracks":[{"title":"Dawn"}]}')]:
             response = addinfourl(BytesIO(body), {}, base, status)
             response.msg = 'OK'
             replies.append(response)
@@ -71,37 +72,58 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual([line.args[0] for line in report.call_args_list], [
             'Health smoke passed (HTTP 200)', 'Web smoke passed (HTTP 200)',
             'Fixture smoke passed (HTTP 200)', 'Mint smoke passed (HTTP 201)',
-            'Catalogue smoke passed (HTTP 200)', 'Key gate smoke passed (HTTP 404)',
+            'Catalogue smoke passed (HTTP 200)', 'Search smoke passed: "Dawn" returns the song (HTTP 200)',
+            'Key gate smoke passed (HTTP 404)',
             f'SMOKE PASS {base} {sha}',
         ])
         requests = [call.args[0] for call in send.call_args_list]
-        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 5 + [None])
-        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 6)
+        self.assertEqual([r.get_header('X-nntune-test-site-key') for r in requests], ['key'] * 6 + [None])
+        self.assertEqual([r.get_header('User-agent') for r in requests], ['NNTunePreviewSmoke/1.0'] * 7)
         self.assertEqual(requests[4].get_header('Cookie'), '__Host-nntune-session=s')
         self.assertEqual(requests[-1].full_url, base + '/healthz')
         sleep.assert_not_called()
 
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
-    def test_only_keyed_health_waits_for_a_404_and_still_checks_the_build(self, send, sleep):
+    def test_every_keyed_probe_waits_out_a_gateway_without_the_new_key(self, send, sleep):
         base = 'https://example.invalid'
-        health = base + '/healthz'
-        for build, expected in [('a', 'Web smoke failed (HTTP 404)'), ('b', 'Health smoke failed (HTTP 200)')]:
-            with self.subTest(build=build):
-                send.reset_mock()
+
+        def reply(status, body, path=''):
+            response = addinfourl(BytesIO(body), {}, base + path, status)
+            response.msg = 'OK'
+            return response
+
+        for late, label in enumerate(('Health', 'Web', 'Fixture', 'Mint', 'Catalogue', 'Search')):
+            with self.subTest(probe=label):
                 sleep.reset_mock()
-                data = json.dumps({'ok': True, 'build_sha': build * 40}).encode()
-                response = addinfourl(BytesIO(data), {}, health, 200)
-                response.msg = 'OK'
-                send.side_effect = [HTTPError(health, 404, 'private', {}, None), response,
-                                    HTTPError(base + '/', 404, 'private', {}, None)]
-                with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                replies = [reply(200, json.dumps({'ok': True, 'build_sha': 'a' * 40}).encode(), '/healthz'),
+                           reply(200, b'<html>NNTune</html>', '/'),
+                           reply(200, b'{"tone-a.flac":177175,"tone-b.flac":176198}', '/__testsite/fixtures'),
+                           reply(201, b'{"session":"s"}'), reply(200, b'{"name":"Preview Quartet"}'),
+                           reply(200, b'{"tracks":[{"title":"Dawn"}]}'),
+                           HTTPError(base, 404, 'private', {}, None)]
+                replies.insert(late, HTTPError(base, 404, 'private', {}, None))
+                send.side_effect = replies
+                with patch('builtins.print') as report:
                     site.smoke(base, 'key', 'a' * 40)
-                self.assertEqual(str(caught.exception), expected)
-                sleep.assert_called_once()
-                for call in send.call_args_list[:2]:
-                    self.assertEqual(call.args[0].full_url, health)
-                    self.assertEqual(call.args[0].get_header('X-nntune-test-site-key'), 'key')
+                lines = [line.args[0] for line in report.call_args_list]
+                self.assertIn(f'{label} smoke pending (HTTP 404)', lines)
+                # The unkeyed gate probe expects its 404 and is sent once.
+                self.assertEqual(lines[-2:], ['Key gate smoke passed (HTTP 404)', f'SMOKE PASS {base} {"a" * 40}'])
+                sleep.assert_called_once_with(1)
+
+    @patch('time.sleep')
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_keyed_health_still_checks_the_build_after_a_wait(self, send, sleep):
+        base = 'https://example.invalid'
+        response = addinfourl(BytesIO(json.dumps({'ok': True, 'build_sha': 'b' * 40}).encode()),
+                              {}, base + '/healthz', 200)
+        response.msg = 'OK'
+        send.side_effect = [HTTPError(base, 404, 'private', {}, None), response]
+        with patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+            site.smoke(base, 'key', 'a' * 40)
+        self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 200)')
+        sleep.assert_called_once()
 
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
@@ -122,6 +144,19 @@ class SiteConfig(unittest.TestCase):
             site.smoke(base, 'private key', 'a' * 40)
         self.assertEqual(str(caught.exception), 'Health smoke failed (HTTP 403)')
         send.assert_called_once()
+
+
+class Catalogue(unittest.TestCase):
+    def test_a_song_is_searchable_and_the_earlier_editions_still_win_ties(self):
+        # Track search (0081) reads only release groups with five or more releases.
+        [editions] = [editions for _, group, _, _, editions in site_catalogue.GROUPS if group == 'first-light']
+        self.assertGreaterEqual(len(editions), 5)
+        # Pages and requests settle a tie on the lowest release id, which walks expect to stay put.
+        first = ('first-light-1', 'first-light-1-eu', 'first-light-deluxe', 'second-tide-1')
+        latest = max(site_catalogue.mbid('release', key) for key in first)
+        for key, *_ in editions:
+            if key not in first:
+                self.assertGreater(site_catalogue.mbid('release', key), latest, key)
 
 
 class BlankCredential(unittest.TestCase):
@@ -175,6 +210,7 @@ class PreviewRerun(unittest.TestCase):
             'PGHOST': 'db.invalid', 'PGPORT': '5432', 'PGUSER': 'admin.branch',
         }))
         self.db = self.enterContext(patch.object(site, 'connect')).return_value
+        self.enterContext(patch.object(site, 'make_room'))
         marker = site.MARKER + '2026-12-10T12:00:00+00:00'
         self.catalog = {'database': True, 'runtime': True, 'owned': True, 'isolated': True,
                         'db_marker': marker, 'role_marker': marker}
@@ -243,6 +279,43 @@ class PreviewRerun(unittest.TestCase):
         self.assertIn('TEST_SITE_KEY', web.args[1])
         self.smoke.assert_called_once()
 
+    def settings_answer(self, status):
+        def http(method, url, *rest):
+            if url.endswith('/ts-nntunev2-pr8-app/settings'):
+                return status, {'success': False}
+            return self.http(method, url, *rest)
+        self.cloud.http.side_effect = http
+
+    def test_a_reused_database_without_an_app_worker_is_rebuilt_from_nothing(self):
+        # A first deploy that dies before the App Worker upload leaves a database and nothing to reuse it with.
+        self.settings_answer(404)
+        origin = {'host': 'db.invalid', 'port': 5432, 'database': 'ts-nntunev2-pr8-db', 'scheme': 'postgres',
+                  'user': 'ts-nntunev2-pr8-runtime.branch'}
+        seed = self.enterContext(patch.object(site, 'seed_database', side_effect=[(origin, None), (origin, 'pw')]))
+        remove = self.enterContext(patch.object(site, 'remove_test_site', return_value=0))
+        steps = Mock()
+        steps.attach_mock(seed, 'seed')
+        steps.attach_mock(remove, 'remove')
+        with patch('builtins.print'):
+            self.deploy()
+        self.assertEqual([(name, args[0]) for name, args, _ in steps.mock_calls], [
+            ('seed', 'ts-nntunev2-pr8'),
+            ('remove', ['--apply', '--only', 'ts-nntunev2-pr8', '--expire-now']),
+            ('remove', ['--only', 'ts-nntunev2-pr8', '--verify-absent']),
+            ('seed', 'ts-nntunev2-pr8'),
+        ])
+        self.assertLessEqual({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'}, self.secrets().keys())
+        self.assertEqual([call.args[1].split('/acct/')[1] for call in self.cloud.http.call_args_list
+                          if call.args[0] == 'POST'], ['hyperdrive/configs', 'r2/buckets', 'queues', 'storage/kv/namespaces'])
+
+    def test_an_unanswered_app_worker_lookup_removes_nothing(self):
+        self.settings_answer(500)
+        remove = self.enterContext(patch.object(site, 'remove_test_site'))
+        with patch('builtins.print'), self.assertRaisesRegex(site.StageError, r'Preview bindings failed \(HTTP 500\)'):
+            self.deploy()
+        remove.assert_not_called()
+        self.publish.assert_not_called()
+
     def test_refuses_unowned_or_incomplete_database(self):
         for change in ({'owned': False}, {'database': False}, {'runtime': False}, {'isolated': False},
                        {'db_marker': None}, {'role_marker': None},
@@ -297,7 +370,7 @@ class PreviewRerun(unittest.TestCase):
 
     def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
         full = self.app + self.mirror
-        for rows in ([], self.app[:-1], self.app[1:], self.app + self.mirror[:1],
+        for rows in ([], self.app[:site.PREVIEW_BASELINES['app'] - 1], self.app[1:], self.app + self.mirror[:1],
                      full + [full[0]], full + [['9999_future.sql', 'a' * 64]],
                      [[full[0][0], 'b' * 64]] + full[1:]):
             with self.subTest(count=len(rows)):
@@ -402,8 +475,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(calls[-1].startswith('REVOKE CREATE'))
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
-    def test_reuse_after_upgrading_the_83_entry_ledger_seeds_once_with_the_fake_barcode(self):
-        self.assertEqual(len(self.app), 83)
+    def test_reuse_after_upgrading_a_complete_app_ledger_seeds_once_with_the_fake_barcode(self):
+        self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
         *_, seed = self.psql.call_args_list

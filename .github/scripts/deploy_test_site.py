@@ -22,6 +22,8 @@ from nntune_test_site_sweep import (
     FIXTURE_NAMES, MARKER, MissingCredential, NNTuneCloudflare, connect, credential,
     missing_credential_exit, psql, sweep,
 )
+from nntune_test_site_sweep import main as remove_test_site
+from preview_sessions import make_room
 from site_catalogue import artist_mbid, catalogue_sql
 from staging_apply import load_entries
 
@@ -150,6 +152,7 @@ def seed_database(site):
     runtime = f'{site}-runtime'
     with Stage('PlanetScale connect'):
         maintenance = connect()
+        make_room(maintenance)
         created = existing_database_created_at(maintenance, db, runtime)
 
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
@@ -320,6 +323,15 @@ def prepare_preview_database(site, reuse, *, seed_reused=None):
             psql(owner, transaction_body(seed_reused()), single_transaction=True)
 
 
+def app_worker_missing(cloud, site):
+    # Only Cloudflare's own 404 counts. Any other failure stops the run and leaves the preview alone.
+    with Stage('Preview bindings') as stage:
+        stage.status, _ = cloud.http('GET', f'{sweep.CF}/accounts/{cloud.a}/workers/scripts/{site}-app/settings', cloud.t)
+        if stage.status not in (200, 404):
+            raise RuntimeError('Cloudflare request failed')
+    return stage.status == 404
+
+
 def existing_drive_id(cloud, site):
     with Stage('Preview bindings') as stage:
         settings = stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings')
@@ -359,6 +371,15 @@ def deploy(key, sha, subdomain, artifact):
         stage.api(cloud, 'GET', 'hyperdrive/configs')
     with Stage('PlanetScale seed'):
         origin, password = seed_database(site)
+    if password is None and app_worker_missing(cloud, site):
+        # A first deploy died before its upload. Nothing holds the secrets or the database password, so remove
+        # this site as teardown does, prove it is gone, and start again.
+        print('Preview has no app Worker: removing what its first deploy left and starting again')
+        with Stage('Half-built preview removal'):
+            remove_test_site(['--apply', '--only', site, '--expire-now'])
+            remove_test_site(['--only', site, '--verify-absent'])
+        with Stage('PlanetScale seed'):
+            origin, password = seed_database(site)
     reuse = password is None
     if reuse:
         id_ = existing_drive_id(cloud, site)
@@ -419,18 +440,18 @@ def publish(config, secrets_):
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def open_keyed_probe(opener, probe):
-    # The previous gateway rejects a new build's key with 404 until the update reaches it.
-    if probe.selector == '/healthz':
-        for delay in (1, 2, 4, 8):
-            try:
-                return opener.open(probe, timeout=20)
-            except error.HTTPError as exc:
-                if exc.code != 404:
-                    raise
-                exc.close()
-            print('Health smoke pending (HTTP 404)')
-            time.sleep(delay)
+def open_keyed_probe(opener, probe, label):
+    # The previous gateway rejects a new build's key with 404 until the update reaches it, and any
+    # request can still land there after an earlier one did not. It forwards nothing, so a POST is safe.
+    for delay in (1, 2, 4, 8):
+        try:
+            return opener.open(probe, timeout=20)
+        except error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            exc.close()
+        print(f'{label} pending (HTTP 404)')
+        time.sleep(delay)
     return opener.open(probe, timeout=20)
 
 
@@ -444,7 +465,7 @@ def smoke(url, key, sha):
     for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
         with Stage(label) as stage:
             probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
-            with open_keyed_probe(opener, probe) as response:
+            with open_keyed_probe(opener, probe, label) as response:
                 stage.status = response.status
                 if response.url != probe.full_url or response.status != 200:
                     raise ValueError('unexpected smoke response')
@@ -460,7 +481,7 @@ def smoke(url, key, sha):
         mint = request.Request(url + '/api/test-accounts', method='POST', headers={
             'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json'},
             data=json.dumps({'email': f'smoke-{secrets.token_hex(6)}@example.test'}).encode())
-        with opener.open(mint, timeout=20) as response:
+        with open_keyed_probe(opener, mint, 'Mint smoke') as response:
             stage.status = response.status
             session = json.loads(response.read(4096)).get('session')
             if response.status != 201 or not isinstance(session, str):
@@ -469,11 +490,20 @@ def smoke(url, key, sha):
     with Stage('Catalogue smoke') as stage:
         page = request.Request(f'{url}/v1/artists/{artist_mbid("quartet")}', headers={
             'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
-        with opener.open(page, timeout=20) as response:
+        with open_keyed_probe(opener, page, 'Catalogue smoke') as response:
             stage.status = response.status
             if response.status != 200 or b'Preview Quartet' not in response.read(256 * 1024 + 1):
                 raise ValueError('synthetic catalogue is missing')
         print('Catalogue smoke passed (HTTP 200)')
+    with Stage('Search smoke') as stage:
+        found = request.Request(url + '/v1/search?q=Dawn&type=track', headers={
+            'X-NNTune-Test-Site-Key': key, 'Cookie': f'__Host-nntune-session={session}'})
+        with open_keyed_probe(opener, found, 'Search smoke') as response:
+            stage.status = response.status
+            titles = [track['title'] for track in json.loads(response.read(256 * 1024 + 1))['tracks']]
+            if response.status != 200 or 'Dawn' not in titles:
+                raise ValueError('synthetic song is not searchable')
+        print('Search smoke passed: "Dawn" returns the song (HTTP 200)')
     with Stage('Key gate smoke') as stage:
         try:
             with opener.open(url + '/healthz', timeout=20) as response:

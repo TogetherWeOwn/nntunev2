@@ -356,6 +356,11 @@ production deploy job runs `.github/scripts/production_migrate.py` against
 `nntunev2_production`, with `PRODUCTION_MIGRATOR_URL` (the `production`
 environment secret) read only inside that job and never reaching an agent.
 
+The cluster is [shared with previews](#database-sessions). While it has no free
+session, the runtime login check and the migrator's reads before applying retry
+for about five minutes and log each attempt. No other failure is retried, and
+nothing is retried once a migration has started.
+
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
 `.github/scripts/request_fulfilment_database.py`. It only adds grants: removing one
@@ -987,7 +992,6 @@ On the shared host, run Wrangler from the Worker directory so the
 For a lane without that shim, prepare the exact manifest pin under a
 lane-local Cargo `--root` and prepend its `bin` directory to that lane's
 `PATH`. Keep tool installs out of Wrangler commands and shared Cargo roots.
-Run full builds in GitHub Actions, never a local CI mirror (AGENTS.md "Verifying").
 
 `deploy-production.yml`'s `build` job prepares tools and builds before any
 Cloudflare credential step runs (that happens only in the separate `deploy`
@@ -1093,9 +1097,11 @@ There is no staging environment. Label a same-repository PR `preview:site`
 and deploy its head to a disposable workers.dev site,
 `ts-nntunev2-pr<N>` — the `staging` Environment now exists only to hold the
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
-Every push to the PR while the label is on redeploys the same site. Each
-site gets its own disposable PlanetScale database and runtime login,
-Hyperdrive, R2 bucket, queue, KV namespace and Worker-local secrets.
+Every push to the PR while the label is on redeploys the same site, except that
+a site whose first deploy failed before its app Worker was uploaded is removed
+and built again. Each site gets its own disposable PlanetScale database and
+runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
+secrets.
 
 The disposable site currently builds the app without Stream. To inspect an isolated
 playback configuration locally, run
@@ -1111,6 +1117,16 @@ immediately
 hourly sweep also retires any site left over from a closed, merged, idle or
 expired PR. A flow that needs a live API or real data is verified this way
 before merge, in place of the old staging deploy.
+
+### Database sessions
+
+Previews and production share one PS-5 cluster. Each preview's Hyperdrive keeps
+up to 5 sessions, the lowest it can be set to, until they have been idle for
+10 minutes. Preview deploys therefore run one at a time, and
+[`preview_sessions.py`](../.github/scripts/preview_sessions.py) closes idle
+preview sessions before and after each one. Its two `Database sessions` log
+lines show what held the cluster. A site nobody is deploying still takes up to
+5 sessions while someone is using it.
 
 ### Signed-in checks on a preview
 
@@ -1170,8 +1186,8 @@ verifies the cookie through the site's own API. Production and staging never set
 it, and any other value keeps member pages refused with a 404.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
-`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with a
-second pressing and a deluxe edition, another album, a single and an EP) and
+`e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
+regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
 and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
 needs private-playback storage and cohort access a minted member lacks, so
@@ -1225,6 +1241,7 @@ protection is a main-only branch policy. By purpose — read
 | App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
+| MusicBrainz mirror | secrets `MB_MIRROR_SSH_KEY` and `MB_MIRROR_SSH_KNOWN_HOSTS`, var `MB_MIRROR_SSH_HOST`, read only by `mb-mirror-release.yml` ([mirror releases](#musicbrainz-mirror-releases)) |
 | Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
@@ -1238,6 +1255,261 @@ Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
 phase, not by the production deploy itself.
+
+## MusicBrainz mirror releases
+
+`deploy-production.yml` never writes the MusicBrainz mirror. Mirror migrations
+(manifest `target = "mirror"`) and the replay job code ship only through
+[`mb-mirror-release.yml`](../.github/workflows/mb-mirror-release.yml), dispatched
+on protected `main` with `ref` set to its current head (any SHA for `rollback`). Each dispatch runs once
+in the `production` Environment and sends `<mode> <ref> [plan]` over SSH to the
+replay host, where the key is forced to `/usr/local/libexec/nntunev2-mb-staging`
+([host setup](../containers/mb-import/README.md#protected-mirror-dispatch)).
+That command fetches `main` itself and refuses a `ref` that is not its head;
+`rollback` ignores `ref`. Every mode except `rollback` also refuses while the installed command differs
+from `main`'s `containers/mb-import/staging_replay_deploy.py`.
+
+| Mode | Effect |
+|---|---|
+| `rollback` | Stops and disables the replay timer, withdraws every plan and keeps both checkpoints, without waiting for a running dispatch to finish |
+| `mirror-plan` | Read only: prints a single-use plan, the receipts to record, the migrations to apply and, on a new database, the checkpoint seed |
+| `mirror-record`, `mirror-apply` | Runs one step of that plan once `main` holds an approval for that mode and plan |
+| `titles-clear` | Backs up and clears every mirror track title and returns a titled store to format 2, under an approved `mirror-plan` |
+| `plan` | Read only on the mirror: prints the job install plan, which replaces any earlier one, and any track titles the store has not published, and notes when the mirror's writes had ended |
+| `apply` | Installs the job code from `main`, gives every role that reads `mb_track` `SELECT` on the checkpoint row, runs one cycle, then re-enables the timer |
+
+Every mode but `rollback` needs the timer stopped and no replay or refresh job
+holding its lock. A `rollback` never waits for a running dispatch to finish,
+only for the stop lock a dispatch holds while it issues a plan or starts a
+write. That takes moments, except in `apply`: installing the job code (file
+writes, `systemctl daemon-reload`, queueing the first cycle) and enabling the
+timer (`systemctl clean`, `enable --now`) run whole under the lock, and each
+`systemctl` call there can take up to 30 seconds. A `rollback` withdraws every plan,
+including one still being made, so every mode after a stop needs a plan made
+after it: an older plan refuses with `stale_plan`, and a plan still running
+refuses with `stopped_during_plan`. A running dispatch then starts no further
+change to the mirror, the store or the installed job and refuses with
+`stopped_during_apply` or `stopped_during_mirror_step`. A write it had already
+started runs to its end, and the dispatch's output shows it: the mirror's
+grants, a migration, the store's downgrade or the title clear. Plan again before
+a retry. `apply` starts the first cycle under the stop's lock, so no cycle of
+its own starts after a stop. A queued cycle is cancelled; a running one is
+stopped and loses its grant. If it had already sent its titles' commit, they can
+still land, and replay then stops with `track_titles_unchecked` as **Track
+titles** describes.
+`plan` and `apply` refuse while the mirror lacks a migration on `main`
+(`mirror_migration_pending`), so a migration always lands before the code that
+needs it. Approvals live in
+[`mirror-approvals.json`](../containers/mb-import/mirror-approvals.json), one per
+mode, and a refused write consumes its plan.
+
+After a merge that changes the command, a mirror migration or the job code:
+
+1. As root on the replay host, install `main`'s
+   `containers/mb-import/staging_replay_deploy.py` as root-owned 0755
+   `/usr/local/libexec/nntunev2-mb-staging` under the dispatch lock. From a checkout of `main`:
+   `flock -n /var/lib/nntunev2-mb-staging/deploy.lock install -m 0755 containers/mb-import/staging_replay_deploy.py /usr/local/libexec/nntunev2-mb-staging`.
+   It exits 1 without output while a dispatch runs, because an older command's dispatch
+   keeps running after its file is replaced and does not honour the new `rollback`.
+   The installed `sha256sum` must equal
+   `git show origin/main:containers/mb-import/staging_replay_deploy.py | sha256sum`.
+2. Dispatch `rollback`.
+3. For a mirror migration, dispatch `mirror-plan`, have its approval merged,
+   then dispatch `mirror-apply` (or `mirror-record`) on the new head with the
+   same plan. Follow the migration's own notes on backups and read windows, as
+   in [mirror slimming](../containers/mb-import/README.md#mirror-slimming-0065).
+4. Dispatch `plan`, then `apply` with its digest. A refused `apply` leaves the
+   timer off and both checkpoints in place: fix the cause and plan again.
+
+**Track titles.** Of replay's runs, only the first cycle of a protected `apply`
+can publish track titles. For exactly that cycle, `apply` leaves a grant beside
+the job code that names the digest of the approved rows, the mirror and an
+expiry. Under its own replay lock the job publishes only when the rows it is
+about to write hash to that digest; every other run, including a timer or
+service started by hand, holds the titles back and replays as usual. The granted
+cycle writes only those titles: the link backfill, packets and the search views wait
+for the timer's next run. `apply` clears the timer's record of its last run, so that run comes at
+the next quarter past the hour rather than at once. Before it
+sends the titles the job marks them unchecked, and the next run checks the
+mirror. If the publish never committed, it finds no titles and replays as usual.
+If it committed, replay stops with `track_titles_unchecked` until an `apply`
+retries it, which changes no rows, or `titles-clear` backs it out. While a
+session of the replay role is still open on the mirror, that run refuses with
+`replay_still_writing` instead. `rollback` and every `apply` remove the grant.
+The import and the export refresh load titles from a dump without this gate, so
+neither runs against a mirror that replay keeps: over such a mirror `import.sh`
+exits 0 but keeps every row replay made newer, and the old checkpoint. To
+recover a mirror, restore a backup with a copy of the store at the same
+checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
+the link backfill never move the checkpoint, so before `plan` read the current
+store, the restored store and the restored mirror, and compare the restored
+pair's links, as [replay](../containers/mb-import/README.md#live-data-feed-replay)
+shows. Stop where it finds the pair from opposite sides; otherwise run `titles` or
+`titles-clear` as it says, so the restored mirror serves the titles the current
+one did, then restart through `plan` and `apply`. Without such a pair, re-import
+into a new database that the mirror steps build and seed before the import, and
+keep the old pair for rollback
+([track titles](../containers/mb-import/README.md#track-titles-0105)).
+
+**Readers of the checkpoint.** A reader that prints a release's own track titles
+trusts them only while its mirror login can read `mb_cc0_refresh_state` and that
+row confirms the titles at its checkpoint; otherwise it shows each recording's
+title. Every `apply` grants `SELECT` on the row to each role with a table-level
+`SELECT` on `mb_track`, other than its owner and `PUBLIC`, and a backout keeps the
+grant. A role with only column grants on `mb_track`, or none, gets nothing. Before
+an `apply`, list the roles it will grant, from any mirror login:
+
+```sql
+SELECT DISTINCT x.grantee::regrole FROM pg_class c, aclexplode(c.relacl) x
+WHERE c.oid = 'public.mb_track'::regclass AND x.privilege_type = 'SELECT'
+  AND x.grantee NOT IN (0, c.relowner);
+```
+
+The replay role is on the list too; `apply` grants it the row separately. After the
+`apply`, check each Worker's mirror login (the API's and, once provisioned, the
+MB Worker's):
+
+```sql
+SELECT has_table_privilege('<login>', 'public.mb_track', 'SELECT') AS tracks,
+       has_table_privilege('<login>', 'public.mb_cc0_refresh_state', 'SELECT') AS checkpoint;
+```
+
+Both must be `t`. With `tracks` false the login cannot read titles at all, and a
+reader that selects whole `mb_track` rows fails, so fix its `mb_track` grant
+before relying on titles.
+
+**Pinning the volume.** A capacity report names the volume it measured by
+`volume.identity`, the sha256 of
+`organizations/<org>/databases/<database>/branches/<branch>`, with the database
+and branch that `VOLUME` pins in `staging_replay_deploy.py` (`nntunev2-mb` and
+`main` today; a new mirror database needs its own). A database and branch of
+that name in another PlanetScale organization would otherwise read alike.
+`apply` accepts a report only when that digest equals `volume_identity` in the
+host's root-only `/etc/nntunev2/mb-replay-deploy.json`. Without it, or with
+anything but 64 lowercase hex characters, every title release refuses
+(`volume_unpinned`); `rollback`, `titles-clear`, mirror
+steps and releases without titles never read it. The host holds only this
+digest, never a PlanetScale token. Before provisioning it:
+
+1. Set `ORG` to the PlanetScale organization that issued the host's
+   `migrator` and `replay` credentials, not to a preflight's `PLANETSCALE_ORG`.
+2. Set `DATABASE` and `BRANCH` to the values `VOLUME` pins. On a machine other
+   than the host, URL-quote the organization as the preflight does and compute
+   the digest:
+
+   ```sh
+   ORG_PATH=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ORG")
+   printf 'organizations/%s/databases/%s/branches/%s' "$ORG_PATH" "$DATABASE" "$BRANCH" | sha256sum
+   ```
+
+   A second maintainer computes it again from the organization's name in
+   PlanetScale; both digests must agree.
+3. Run the preflight with a token of that organization. Its report's
+   `volume.identity` must equal the digest.
+4. As root, add `"volume_identity": "<digest>"` to the config, keeping it root-owned 0600. The
+   digest is the 64 characters `sha256sum` prints before ` -`.
+
+With the volume pinned, release titles:
+
+1. Dispatch `rollback`, then run `titles` as the job code's notes describe.
+2. Dispatch `plan`. It prints `{"ref", "job_code", "checkpoint", "titles",
+   "title_bytes", "title_digest"}`: the planned commit, a digest of the job code,
+   and the exact rows and COPY bytes that cycle will publish at that checkpoint.
+   It refuses past the 2 GiB backfill cap, when the host has less than twice
+   those bytes free, or while the store holds a packet the mirror lacks
+   (`checkpoints_differ`): start the service once to publish it, wait until it is
+   inactive, then plan again.
+3. Save that line as `titles.json` and run
+   `python3 -B containers/mb-import/title_preflight.py titles.json > title-capacity.json`
+   with the mirror observer's `PGHOST`, `PGUSER` and `PGPASSWORD` (it connects to
+   `postgres` with `sslmode=verify-full` against `/etc/ssl/certs/ca-certificates.crt`
+   and ignores every other libpq variable) and `PLANETSCALE_ORG`,
+   `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` for a token
+   that can read the pinned organization's `nntunev2-mb` `main` branch's metrics. Both reads are
+   aggregates. It exits 1 unless the volume's free bytes cover three times
+   `mb_track`'s total size plus four times the title bytes, WAL archiving is
+   healthy and no inactive replication slot holds WAL. That bound covers the peak
+   measured for publishing and then clearing titles with archiving stalled and no
+   checkpoint during the publish (up to 2.48 times `mb_track` on PostgreSQL
+   18.7), plus margin. It holds only while archiving keeps up: with archiving
+   stalled and `max_wal_size` at live's ratio to `mb_track`, checkpoints during
+   the publish drove WAL to 13.2 times `mb_track`. `apply` refuses while the
+   archiver is failing, but a stall that starts mid-publish can still fill the
+   volume. In the rehearsals the server then stopped with a PANIC and crash
+   recovery undid the publish. Watch archiver lag during the publish.
+4. Merge, in one commit, a `titles` approval for that
+   digest whose `ref` is the planned commit and the passing report as
+   `containers/mb-import/title-capacity.json`. Dispatch `plan` again on the new
+   head, then `apply`.
+
+`apply` refuses while the host has no volume pin (`volume_unpinned`), without
+that approval (`titles_not_approved_on_main`) or report
+(`capacity_proof_missing`), with a report that is malformed, not a pass or from
+a preflight that did not name its volume (`capacity_proof_malformed`), older than 12 hours or with its two reads more
+than 10 minutes apart (`stale_evidence`, `unpaired_evidence`), from another host
+or volume, including the same database in another organization
+(`unexpected_mirror_endpoint`, `unexpected_volume`), or for other rows,
+checkpoint, job code or planned commit (`capacity_proof_mismatch`). It reads the
+mirror again and counts its growth since the report as used
+(`insufficient_mirror_headroom`).
+
+A report counts only if both its reads came at least five minutes after the mirror
+was last written; five minutes is an estimate of how far the volume metric can trail.
+`plan` and `apply` find that moment. They refuse while a session of the replay role
+is open on the mirror (`replay_still_writing`), because a job stopped mid-statement
+keeps writing until that statement ends, at most 55 minutes later (the search
+refresh's timeout); wait and plan again. They note the mirror's clock the first
+time they find none, with the mirror's count of row writes (`write_counts_untracked`
+if it keeps none). An `apply` or mirror step that writes, or any change in that
+count, starts that over. That count includes
+writes that were rolled back and writes from a replay or refresh run started by
+hand. So if the first cycle does not publish,
+`apply` stops the timer (`titles_not_published`, `first_cycle_failed`, or
+`first_cycle_did_not_run` when the service ran no cycle; its journal says why); after
+`first_cycle_still_running`, wait until the service is inactive. Then dispatch
+`plan`, take a new report at least five minutes later, have it merged, and plan and
+apply again. An older report is refused (`stale_evidence`). A retry after a lost
+commit changes no rows.
+
+At the 190836 seed the granted cycle publishes the titles but has no packet to
+replay, so `apply` still stops the timer with `first_cycle_not_committed`.
+Dispatch `plan` again. If it lists no titles, they were published: `apply` that
+plan once the feed has a newer packet, and its ordinary cycle replays past the
+seed and enables the timer. If it lists them again, retry as above.
+
+**Backing titles out.** Never clear titles as the mirror owner by hand.
+
+1. Dispatch `rollback`. `titles-clear` refuses while the store holds a packet the
+   mirror lacks (`checkpoints_differ`), because older job code would publish it,
+   titles included. Then start `nntunev2-mb-replay.service` once, wait until it
+   is inactive, and dispatch `rollback` again. That run publishes the packet even
+   when the titles exceed the 2 GiB cap, because only a granted run builds the
+   title backfill. With equal checkpoints no run is needed. If that run and a
+   second one both stop with `mirror_replay_failed` (SQLSTATE `P0001`), the
+   mirror's titles and the store's have diverged, and `titles-clear` cannot run
+   with the store ahead. Restore a matching pair instead
+   ([replay](../containers/mb-import/README.md#live-data-feed-replay)).
+2. Dispatch `mirror-plan`, have a `titles-clear` approval for it merged, then
+   dispatch `titles-clear` on the new head with that plan. Because it rewrites
+   every titled row, it refuses while WAL archiving fails or an inactive slot
+   holds WAL (`wal_archiving_failing`, `replication_slot_retains_wal`). It also
+   refuses a store format it does not know (`unknown_store_format`) and a host without room
+   for its export, backup and downgrade (`insufficient_host_headroom`). It saves the mirror's
+   titles and a copy of the store under
+   `/var/lib/nntunev2-mb-staging/titles-clear-<sequence>-<titles digest>-<store digest>/`, returns a
+   titled store to format 2, then clears every title, and any `titles_sequence` that tells
+   readers to trust them, in one transaction guarded by the checkpoint. After a refusal
+   or a lost connection, plan and dispatch it again: a retry keeps the first backup and
+   finishes the step. Until it does, replay
+   stops with `track_titles_unnamed` rather than replay titles. A backup
+   directory without `manifest.json` is a copy an attempt did not finish, and
+   that attempt changed neither the store nor the mirror. A retry copies it
+   again; if that refuses `insufficient_host_headroom`, remove the unfinished
+   directory as root while no dispatch runs, then retry.
+3. To retire the job code as well, revert only the job code on `main`, keep the
+   mirror migration and its `MIRROR_SCHEMA` and `MIRROR_OBJECTS` pins, then
+   `plan` and `apply`. Kept job code names tracks again from a later export, as
+   its notes describe.
 
 ## Turnstile
 

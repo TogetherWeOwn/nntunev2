@@ -1,17 +1,23 @@
 from contextlib import contextmanager
+import datetime as dt
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from urllib.parse import quote, urlsplit
 
 from apply_migration import ApplyError, connection_env, psql
+from database_sessions import census
 from staging_api_schema_gate import (
     GUARD_SQL, ROWS_SQL, CategorizedFailure, GateError, compare, load_expected, parse_rows)
 from staging_apply import SECRET_ENV, StagingApplyError, apply_files, load_entries, normalize_url
 
 DATABASE = "nntunev2_production"
+# About five minutes between them. Both waits end before a migration starts.
+RUNTIME_WAIT_SECONDS = 240
+MIGRATOR_WAIT_SECONDS = 60
 
 
 @contextmanager
@@ -23,7 +29,59 @@ def stage(name):
         raise
 
 
-def verify_runtime(env):
+def log(message):
+    print(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {message}", flush=True)
+
+
+def wait_for_slot(query, seconds, what):
+    """Retry a query only while the cluster refuses its connection for want of a free session.
+
+    That refusal means no statement ran. Every query passed here shares one time budget.
+    """
+    deadline = time.monotonic() + seconds
+
+    def run(connection, sql):
+        attempt, delay = 1, 5
+        while True:
+            try:
+                result = query(connection, sql)
+            except ApplyError as error:
+                if error.reason != "connect-too-many-connections":
+                    raise
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    log(f"{what}: attempt {attempt} refused [{error.reason}], giving up after {seconds} s")
+                    raise
+                pause = min(delay, left)
+                log(f"{what}: attempt {attempt} refused [{error.reason}], retrying in {pause:.0f} s")
+                time.sleep(pause)
+                attempt, delay = attempt + 1, min(delay * 2, 60)
+            else:
+                if attempt > 1:
+                    log(f"{what}: attempt {attempt} connected")
+                return result
+
+    return run
+
+
+def census_first(query):
+    """Log who holds the cluster on the first connection that gets in, before running the query."""
+    logged = False
+
+    def run(connection, sql):
+        nonlocal logged
+        if not logged:
+            try:
+                log(f"Database sessions: {census(lambda statement: query(connection, statement))}")
+                logged = True
+            except (ApplyError, KeyError, ValueError) as error:
+                log(f"Database sessions unavailable [{getattr(error, 'reason', None) or type(error).__name__}]")
+        return query(connection, sql)
+
+    return run
+
+
+def verify_runtime(env, *, query=psql):
     host = env["PRODUCTION_DB_HOST"]
     user = env["PRODUCTION_DB_RUNTIME_LOGIN"]
     password = env["PRODUCTION_DB_RUNTIME_PASSWORD"]
@@ -31,7 +89,7 @@ def verify_runtime(env):
         raise ValueError("Invalid production runtime identity")
     connection = connection_env(
         f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:5432/{DATABASE}?sslmode=verify-full")
-    observed = psql(connection, """
+    observed = query(connection, """
         SELECT 'runtime' WHERE current_database() = 'nntunev2_production'
         AND NOT has_database_privilege(current_user, 'nntunev2_staging', 'CONNECT')
         AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
@@ -107,10 +165,11 @@ def migrate_pending(env, *, query=psql, apply=apply_files):
         "migrator_login": connection_env(url)["PGUSER"],
     }
     branch = env["PRODUCTION_DB_RUNTIME_LOGIN"].rpartition(".")[2]
+    waiting = wait_for_slot(query, MIGRATOR_WAIT_SECONDS, "migrator connection")
     with stage("migrator target check"):
-        _, connection = admitted_target(root, env, receipt, branch, query)
+        _, connection = admitted_target(root, env, receipt, branch, waiting)
     with stage("ledger check"):
-        if ledger_prefix(root, connection, query, complete=False):
+        if ledger_prefix(root, connection, waiting, complete=False):
             print("No pending app migrations; the ledger already matches the manifest.")
             return
     with stage("migration apply"):
@@ -123,7 +182,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["verify-runtime"]:
             with stage("runtime login check"):
-                verify_runtime(os.environ)
+                verify_runtime(os.environ, query=wait_for_slot(
+                    census_first(psql), RUNTIME_WAIT_SECONDS, "runtime login check"))
             print("Production runtime database and scoped grants verified")
         elif sys.argv[1:] == ["apply"]:
             migrate_pending(os.environ)

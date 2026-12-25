@@ -41,7 +41,7 @@ GENRE_ID, GENRE_GID, GENRE_NAME = 1, 2, 3
 RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_CREDIT_ID, RECORDING_LENGTH = 1, 2, 3, 4, 5
 REDIRECT_GID, REDIRECT_NEW_ID = 1, 2
 MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION = 1, 2, 3
-TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION = 1, 3, 4, 5
+TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION, TRACK_NAME = 1, 3, 4, 5, 7
 URL_ID, URL_GID, URL_URL = 1, 2, 3
 LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1, LINK_TYPE_NAME = 1, 4, 5, 6, 7
 LINK_TYPE_DEPRECATED = 13
@@ -141,7 +141,6 @@ ALLOWLISTED_LINKS = {
 # is the music-video -> stream join edge (ADR 0012 section 2).
 VIDEO_ATTR_GID = "112054d5-e706-4dd8-99ea-09aabee36cd6"
 NULL = r"\N"
-BATCH_SIZE = 5000
 MAX_COPY_ROW = 1 << 20
 
 
@@ -232,41 +231,20 @@ def rows(path: Path, expected: int):
 
 
 def load(db: sqlite3.Connection, path: Path, expected: int, select_positions: tuple[int, ...], table: str, columns: str, convert=None) -> int:
-    count = 0
-    batch = []
-    statement = f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' for _ in columns.split(','))})"
-    for row in rows(path, expected):
-        selected = tuple(None if get(row, position) == NULL else get(row, position) for position in select_positions)
-        if convert is not None:
-            selected = convert(selected, count + 1)
-        batch.append(selected)
-        count += 1
-        if len(batch) >= BATCH_SIZE:
-            db.executemany(statement, batch)
-            batch.clear()
-    if batch:
-        db.executemany(statement, batch)
-    return count
+    return load_filtered(db, path, expected, select_positions, table, columns, lambda selected: True, convert)
 
 
 def load_filtered(db: sqlite3.Connection, path: Path, expected: int, select_positions: tuple[int, ...], table: str, columns: str, keep, convert=None) -> int:
-    count = 0
-    batch = []
-    statement = f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' for _ in select_positions)})"
-    for row in rows(path, expected):
-        selected = tuple(None if get(row, position) == NULL else get(row, position) for position in select_positions)
-        if not keep(selected):
-            continue
-        if convert is not None:
-            selected = convert(selected, count + 1)
-        batch.append(selected)
-        count += 1
-        if len(batch) >= BATCH_SIZE:
-            db.executemany(statement, batch)
-            batch.clear()
-    if batch:
-        db.executemany(statement, batch)
-    return count
+    def kept_rows():
+        count = 0
+        for row in rows(path, expected):
+            selected = tuple(value(get(row, position)) for position in select_positions)
+            if keep(selected):
+                count += 1
+                yield convert(selected, count) if convert is not None else selected
+
+    statement = f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' for _ in columns.split(','))})"
+    return db.executemany(statement, kept_rows()).rowcount
 
 
 def as_ints(context: str, integer_fields: tuple[int, ...], nullable_fields: tuple[int, ...] = (), *, mark_canonical_id=False):
@@ -616,21 +594,23 @@ RELEASE_INFO_QUERY = f"""
 """
 
 
-class RowSink:
+class IdSet:
+    """32-bit ids at one bit each. A Python set takes about 65 bytes an id."""
 
-    def __init__(self, db, table, width):
-        self.db, self.rows = db, []
-        self.statement = f"INSERT OR IGNORE INTO {table} VALUES ({','.join('?' * width)})"
+    def __init__(self, ids=()):
+        self.pages = {}
+        for item in ids:
+            self.add(item)
 
-    def add(self, row):
-        self.rows.append(row)
-        if len(self.rows) >= BATCH_SIZE:
-            self.flush()
+    def add(self, item):
+        page = self.pages.get(item >> 15)
+        if page is None:
+            page = self.pages[item >> 15] = bytearray(4096)
+        page[(item & 0x7FFF) >> 3] |= 1 << (item & 7)
 
-    def flush(self):
-        if self.rows:
-            self.db.executemany(self.statement, self.rows)
-            self.rows.clear()
+    def __contains__(self, item):
+        page = self.pages.get(item >> 15)
+        return page is not None and page[(item & 0x7FFF) >> 3] >> (item & 7) & 1 == 1
 
 
 def date_fields(year, month, day, context):
@@ -964,7 +944,7 @@ def main() -> int:
                     CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, credit INTEGER NOT NULL, group_id INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
                     CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, length INTEGER, credit INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
                     CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER NOT NULL, position INTEGER NOT NULL);
-                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER NOT NULL, medium INTEGER NOT NULL, position INTEGER NOT NULL);
+                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER NOT NULL, medium INTEGER NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL);
                     CREATE INDEX track_recording_id ON track(recording);
                     CREATE TABLE url (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, url TEXT NOT NULL);
                     CREATE TABLE link_type (
@@ -1066,11 +1046,11 @@ def main() -> int:
                     counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
                 if not EXTRAS:
                     counts["medium"] = load(db, dump_dir / "medium", FIELD_COUNTS["medium"], (MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION), "medium", "id,release,position", as_ints("medium.id", (0, 1, 2)))
-                    counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION), "track", "id,recording,medium,position", as_ints("track.id", (0, 1, 2, 3)))
-                kept_artist_ids: set[int] = set()
+                    counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION, TRACK_NAME), "track", "id,recording,medium,position,name", as_ints("track.id", (0, 1, 2, 3)))
+                kept_artist_ids = IdSet()
                 if EXTRAS:
                     build_kept(db)
-                    kept_artist_ids = {row[0] for row in db.execute("SELECT id FROM kept_artist")}
+                    kept_artist_ids = IdSet(row[0] for row in db.execute("SELECT id FROM kept_artist"))
                 counts["link_type"] = load(
                     db, dump_dir / "link_type", FIELD_COUNTS["link_type"],
                     (LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_NAME, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1, LINK_TYPE_DEPRECATED),
@@ -1105,21 +1085,19 @@ def main() -> int:
                 db.execute("CREATE INDEX entity_relation_link_lookup ON entity_relation(link, family)")
                 db.execute("CREATE INDEX entity_relation_family ON entity_relation(family)")
                 artist_link_types: dict[int, int] = {}
-                detail_link_ids: set[int] = set()
-                genre_url_link_ids: set[int] = set()
+                detail_link_ids = IdSet()
+                genre_url_link_ids = IdSet()
                 artist_url_type_ids: set[int] = set()
-                artist_link_sink = RowSink(db, "l_artist_link", 3)
-                link_url_sink = RowSink(db, "link_url", 2)
                 if EXTRAS:
                     load_extra_inputs(db, dump_dir, counts)
                     build_kept_work(db)
-                    genre_url_link_ids = {row[0] for row in db.execute("SELECT link FROM l_genre_url")}
+                    genre_url_link_ids = IdSet(row[0] for row in db.execute("SELECT link FROM l_genre_url"))
                     artist_url_type_ids = {row[0] for row in db.execute(
                         "SELECT id,name FROM link_type WHERE entity0='artist' AND entity1='url' AND deprecated='f'")
                         if decode_copy_text(row[1]) in ARTIST_LINK_KINDS}
                 any_relations = counts.get("l_recording_recording") or any(relation_counts.values())
-                kept_link_ids: set[int] = set()
-                referenced_url_ids: set[int] = set()
+                kept_link_ids = IdSet()
+                referenced_url_ids = IdSet()
 
                 def stage_link_and_keep_allowlisted(selected) -> bool:
                     link_id = required_int(selected[0], "link.id")
@@ -1164,14 +1142,15 @@ def main() -> int:
                     as_ints("link_attribute", (0, 1)),
                 )
 
-                extra_url_ids: set[int] = set()
+                extra_url_ids = IdSet()
 
                 def keep_l_artist_url(selected) -> bool:
                     link_id = required_int(selected[0], "l_artist_url.link")
                     artist_id = required_int(selected[1], "l_artist_url.artist")
                     if link_id in artist_link_types and artist_id in kept_artist_ids:
                         url_id = required_int(selected[2], "l_artist_url.url")
-                        artist_link_sink.add((artist_id, url_id, artist_link_types[link_id]))
+                        db.execute("INSERT INTO l_artist_link VALUES (?,?,?)",
+                                   (artist_id, url_id, artist_link_types[link_id]))
                         extra_url_ids.add(url_id)
                     if link_id not in kept_link_ids:
                         return False
@@ -1197,23 +1176,22 @@ def main() -> int:
                         "l_recording_url", "link,recording,url", keep_l_recording_url,
                         as_ints("l_recording_url", (0, 1, 2)),
                     )
-                artist_link_sink.flush()
                 if EXTRAS:
-                    extra_url_ids.update(row[0] for row in db.execute(
-                        "SELECT x.url FROM l_genre_url x JOIN genre_url_link k ON k.id=x.link WHERE k.link_type=?",
-                        (genre_wikidata_type(db),)))
+                    for (url_id,) in db.execute(
+                            "SELECT x.url FROM l_genre_url x JOIN genre_url_link k ON k.id=x.link WHERE k.link_type=?",
+                            (genre_wikidata_type(db),)):
+                        extra_url_ids.add(url_id)
 
                 def keep_url(selected) -> bool:
                     url_id = required_int(selected[0], "url.id")
                     if url_id in extra_url_ids:
-                        link_url_sink.add((url_id, selected[2]))
+                        db.execute("INSERT OR IGNORE INTO link_url VALUES (?,?)", (url_id, selected[2]))
                     return url_id in referenced_url_ids
 
                 counts["url"] = load_filtered(
                     db, dump_dir / "url", FIELD_COUNTS["url"], (URL_ID, URL_GID, URL_URL),
                     "url", "id,gid,url", keep_url, as_ints("url.id", (0,)),
                 )
-                link_url_sink.flush()
                 if not EXTRAS:
                     counts["isrc"] = load(
                         db, dump_dir / "isrc", FIELD_COUNTS["isrc"], (ISRC_RECORDING_ID, ISRC_CODE),
@@ -1468,7 +1446,7 @@ def main() -> int:
                         raise ValueError(f"recording {missing_release[0]} resolves to missing release {missing_release[1]}")
                     recording_count = insert_select(db, recording_query, output_dir / curated_name("recording"), updated_at)
                     track_query = """
-                        SELECT rel.gid,rec.gid,m.position,t.position
+                        SELECT rel.gid,rec.gid,m.position,t.position,NULLIF(t.name,rec.name)
                         FROM track t
                         JOIN medium m ON m.id=t.medium
                         JOIN release rel ON rel.id=m.release
