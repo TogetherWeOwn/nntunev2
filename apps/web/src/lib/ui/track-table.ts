@@ -1,4 +1,4 @@
-import type { PlayId, RecordingId } from '../catalogue/ids.js';
+import type { PickedId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { span } from '../catalogue/play.js';
 
 export interface TrackRow {
@@ -24,6 +24,9 @@ export interface TrackRow {
 	playable: boolean;
 	unlinkable?: boolean;
 }
+
+/** The row a member pressed. Only TrackTable makes one. */
+export type PickedRow = TrackRow & { id: PickedId };
 
 export type SortId = 'custom' | 'title' | 'artist' | 'album' | 'added' | 'duration';
 

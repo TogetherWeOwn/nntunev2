@@ -49,7 +49,7 @@
 	<ChartState view={chart.view} retry={chart.retry}>
 		{#snippet ready()}
 			<ActionRow playLabel={`Play ${title}`} onplay={() => chart.act((session) => playAll(player, tracks, undefined, session))} />
-			<TrackTable onradio={(row) => chart.act((session) => songRadio(player, session)(row))} {rows} label={title} {playingId} onplay={(row) => chart.act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))} />
+			<TrackTable onradio={(row) => chart.act((session) => songRadio(player, session)(row))} {rows} label={title} {playingId} onplay={(row) => chart.act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id, session))} />
 		{/snippet}
 	</ChartState>
 </main>

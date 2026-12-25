@@ -4,6 +4,7 @@
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import type { PickedId } from '#lib/catalogue/ids.js';
 	import { playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { libraryItemRow, libraryItemTrack, unknownPlayRow } from '#lib/catalogue/track-rows.js';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
@@ -99,7 +100,7 @@
 	const rows = $derived(entries.map(({ play, item }) => (item ? libraryItemRow(item, play) : unknownPlayRow(play))));
 	const tracks = $derived([...new Map(entries.flatMap(({ item }) => (item ? [libraryItemTrack(item)] : [])).map((track) => [playId(track), track])).values()]);
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const playFrom = (id: string) => void playTracks(player, tracks, tracks.find((track) => playId(track) === id));
+	const playFrom = (id: PickedId) => void playTracks(player, tracks, tracks.find((track) => playId(track) === id), id);
 </script>
 
 <svelte:head>

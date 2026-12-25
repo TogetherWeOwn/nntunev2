@@ -152,7 +152,7 @@
 			{#if shown.length || !query}
 				<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
-					onplay={(row) => act((session) => playTracks(player, order, trackOf.get(row.key), undefined, session))}
+					onplay={(row) => act((session) => playTracks(player, order, trackOf.get(row.key), row.id, session))}
 					onplaynext={(row) => act((session) => enqueueNext(player, [trackOf.get(row.key)!], session))}
 					onqueue={(row) => act((session) => enqueueTracks(player, [trackOf.get(row.key)!], undefined, session))}
 					onshare={(row) => shareTrack(trackOf.get(row.key))}

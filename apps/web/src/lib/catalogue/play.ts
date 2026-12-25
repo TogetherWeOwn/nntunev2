@@ -5,7 +5,7 @@ import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
-import type { PlayId } from './ids.js';
+import type { PickedId, PlayId } from './ids.js';
 
 /** The API leaves `track_id` out when it plays a song by its recording. */
 export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (track.mbid as string);
@@ -49,11 +49,18 @@ export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: r
 	await Promise.race([hidden.load(), new Promise((resolve) => { timer = setTimeout(resolve, HIDDEN_WAIT_MS); })]);
 	clearTimeout(timer);
 	if (!isLatest() || !presser.isCurrent()) return;
-	await playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
+	await startOn(player, tracks, firstOpen(tracks), suggestions, asker);
 }
 
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
-export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
+export const playTracks = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, _picked: PickedId, asker?: AccountSession): Promise<void> =>
+	startOn(player, tracks, chosen, undefined, asker);
+
+/** For a button that names one song: starts it at once, even a hidden one. */
+export const playSong = (player: ReturnType<typeof getAppPlayer>, track: CatalogueTrack, asker?: AccountSession): Promise<void> =>
+	startOn(player, [track], track, undefined, asker);
+
+async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
 	const playable = tracks.filter((track) => track.available);
 	if (!chosen?.available || !playable.some((track) => playId(track) === playId(chosen))) return;
 	const isLatest = claimPlay();
