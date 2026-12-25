@@ -153,7 +153,7 @@ async function twoSaves(page: Page, held: 'request' | 'answer') {
 		if (held === 'answer') await gate;
 		await (network.lost ? route.abort() : route.fulfill(answer));
 	});
-	await page.route((url) => /^\/v1\/me\/playlists\/p\d$/.test(url.pathname), (route) => (network.cut.some((id) => route.request().url().endsWith(id)) ? route.abort() : route.fallback()));
+	await page.route((url) => /^\/v1\/me\/playlists\/p\d$/.test(url.pathname), (route) => (network.cut.some((id) => new URL(route.request().url()).pathname.endsWith(id)) ? route.abort() : route.fallback()));
 	await page.goto('/daylist');
 	await saveButton(page).click();
 	await expect.poll(() => posts).toBe(1);
