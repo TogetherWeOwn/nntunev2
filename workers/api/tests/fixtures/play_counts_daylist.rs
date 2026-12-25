@@ -163,6 +163,28 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
             assert_eq!(reads(50_000, query, cards), 1, "{case}{query}");
         }
     }
+    // With too many songs, a song held only on a release the mirror doesn't know is in one of
+    // the blocks. They are asked one at a time, and end at one that fails or is cut short.
+    let block = |n| (ArtistList::SongBlock(n), vec![recording(60_000 + n)]);
+    let last = |n, songs: Vec<String>| (ArtistList::SongBlock(n), songs);
+    for (case, blocks, count) in [
+        ("last block", (0..15).map(block).chain([last(15, vec![recording(1)])]).collect::<Vec<_>>(), 17),
+        ("a block fails", vec![block(0), last(1, vec![recording(1)]), block(3)], 3),
+        ("a block is cut short", vec![last(0, full().into_iter().skip(1).chain([recording(1)]).collect()), block(1)], 2),
+    ] {
+        h.store.artist_lists.replace(blocks.into_iter().chain([(page(0), vec![])]).collect());
+        for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
+            assert_eq!(reads(50_000, query, cards), count, "{case}{query}");
+        }
+    }
+    // One that can't be asked leaves the songs before it, and a full answer needs no more.
+    h.store.artist_lists.replace([(page(0), vec![]), (ArtistList::SharedSongs, vec![recording(1)]), block(0), block(1)].into());
+    h.store.failed_playable_reads.replace(vec![1]);
+    assert_eq!(reads(50_000, "?playable=1", &["held"]), 2);
+    h.store.failed_playable_reads.borrow_mut().clear();
+    h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
+    assert_eq!(reads(50_000, "", &["missing", "held"]), 2);
+    h.store.browser_playable.borrow_mut().truncate(1);
     // The list is cached apart from the page.
     list(vec![recording(9)]);
     check("the list lacks the song", "", &["missing", "held"]);

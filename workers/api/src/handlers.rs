@@ -6540,15 +6540,15 @@ async fn artist_playable(
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let songs = listed.iter().map(String::as_str);
     let mut songs: Vec<&str> = songs.chain(also.iter().copied()).collect();
-    let (cut, more);
+    let (cut, more, every);
     if listed.len() < crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
         let found = browser_playable(store, cfg, user_id, &songs).await?;
         if !found.as_ref().is_some_and(copies_cut) {
             return Ok(found);
         }
-        cut = found;
+        (cut, every) = (found, true);
     } else {
-        more = artist_songs(store, artist).await;
+        (more, every) = artist_songs(store, artist).await;
         songs.extend(more.iter().map(String::as_str));
         cut = None;
     }
@@ -6557,14 +6557,48 @@ async fn artist_playable(
     let releases: Vec<&str> = releases.iter().map(String::as_str).collect();
     match browser_playable_on(store, cfg, user_id, &songs, &releases).await {
         Err(_) if cut.is_some() => Ok(cut),
+        Ok(Some(found)) if !every => Ok(Some(
+            with_song_blocks(store, cfg, user_id, artist, found).await,
+        )),
         read => read,
     }
 }
 
-/// Every song by an artist with more than one list holds. For an artist with too
-/// many to list, the ones that can be on another artist's release and the ones their
-/// page shows: a copy of any other song is on one of their own releases.
-async fn artist_songs(store: &impl Store, artist: &str) -> Vec<String> {
+/// `found`, with the songs whose only copy is on a release the mirror doesn't know. Only
+/// the artist's own song list leads to those, so this asks about all of it, one block at a
+/// time. It ends at the first block that fails or is cut short: the artist has more songs
+/// than these can cover, and the page stands without them.
+async fn with_song_blocks(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    artist: &str,
+    mut found: crate::catalogue::Playable,
+) -> crate::catalogue::Playable {
+    use crate::catalogue_detail::{ARTIST_RECORDINGS_MAX, SONG_BLOCKS};
+    for block in 0..SONG_BLOCKS {
+        if copies_cut(&found) {
+            break;
+        }
+        let list = store.artist_list(ArtistList::SongBlock(block), artist);
+        let Ok(songs) = list.await else { break };
+        let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
+        match browser_playable(store, cfg, user_id, &songs).await {
+            Ok(Some(more)) => found.add_missing(more),
+            _ => break,
+        }
+        if songs.len() >= ARTIST_RECORDINGS_MAX {
+            break;
+        }
+    }
+    found
+}
+
+/// Every song by an artist with more than one list holds, and whether it is every one.
+/// For an artist with too many to list, the ones that can be on another artist's release
+/// and the ones their page shows: a copy of any other song is on one of their own
+/// releases, or on one the mirror doesn't know.
+async fn artist_songs(store: &impl Store, artist: &str) -> (Vec<String>, bool) {
     use crate::catalogue_detail::{Kind, ARTIST_RECORDINGS_MAX, SONG_PAGES};
     let mut songs = Vec::new();
     for page in 0..SONG_PAGES {
@@ -6573,7 +6607,7 @@ async fn artist_songs(store: &impl Store, artist: &str) -> Vec<String> {
                 let last = found.len() < ARTIST_RECORDINGS_MAX;
                 songs.extend(found);
                 if last {
-                    return songs;
+                    return (songs, true);
                 }
             }
             _ => break,
@@ -6588,7 +6622,7 @@ async fn artist_songs(store: &impl Store, artist: &str) -> Vec<String> {
     if let Ok(Some(page)) = page {
         songs.extend(page.recordings().into_iter().map(String::from));
     }
-    songs
+    (songs, false)
 }
 
 async fn catalogue_service_query(
@@ -11847,12 +11881,13 @@ pub(crate) mod tests {
             if self.failed_playable_reads.borrow().contains(&read) {
                 return Err(StoreError);
             }
+            let asked: HashSet<&str> = recordings.iter().copied().collect();
             let playable = self.browser_playable.borrow();
             self.playable_asked.borrow_mut().push(recordings.len());
             Ok(playable
                 .iter()
                 .filter(|(mbid, copy)| {
-                    recordings.contains(&mbid.as_str())
+                    asked.contains(mbid.as_str())
                         || copy
                             .release
                             .as_deref()

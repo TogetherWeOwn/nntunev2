@@ -7942,7 +7942,8 @@ impl Store for PgStore {
         // them.
         let budget = match list {
             crate::catalogue_detail::ArtistList::SharedSongs
-            | crate::catalogue_detail::ArtistList::SongPage(_) => COVER_READ_MS,
+            | crate::catalogue_detail::ArtistList::SongPage(_)
+            | crate::catalogue_detail::ArtistList::SongBlock(_) => COVER_READ_MS,
             _ => TOTAL_TIMEOUT_MS,
         };
         let key = mirror_page_key(self.env.as_ref(), list.slug(), mbid);

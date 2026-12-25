@@ -56,6 +56,11 @@ const ARTIST_SONG_PAGE_SQL: &str = "WITH songs AS MATERIALIZED (SELECT t.recordi
      SELECT recording_mbid::text AS mbid FROM songs WHERE (SELECT count(*) FROM songs) <= $4 \
      GROUP BY recording_mbid ORDER BY recording_mbid LIMIT $2 OFFSET $3";
 
+// Blocks go by release, so each reads only its own share of the rows and sorts none.
+const ARTIST_SONG_BLOCK_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid AND uuid_hash(r.mbid) & ($4::int8 - 1) = $3::int8 LIMIT $2";
+
 /// A list of what an artist has out, for finding what a member holds of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArtistList {
@@ -64,9 +69,12 @@ pub enum ArtistList {
     /// One of the `SONG_PAGES` pages of all their songs, for an artist with more than
     /// `Songs` holds.
     SongPage(usize),
+    /// The songs on one of `SONG_BLOCKS` shares of their releases, for an artist with
+    /// too many songs for `SongPage`.
+    SongBlock(usize),
     Releases,
     /// Their songs that are also on another artist's release. A copy of any other
-    /// song can only be on one of their own releases.
+    /// song can only be on one of their own releases, or on one the mirror doesn't know.
     SharedSongs,
 }
 
@@ -75,6 +83,7 @@ impl ArtistList {
         match self {
             Self::Songs => "artist-recordings",
             Self::SongPage(page) => SONG_PAGE_SLUGS[page],
+            Self::SongBlock(block) => SONG_BLOCK_SLUGS[block],
             Self::Releases => "artist-releases",
             Self::SharedSongs => "artist-shared-recordings",
         }
@@ -84,6 +93,7 @@ impl ArtistList {
         match self {
             Self::Songs => ARTIST_RECORDINGS_SQL,
             Self::SongPage(_) => ARTIST_SONG_PAGE_SQL,
+            Self::SongBlock(_) => ARTIST_SONG_BLOCK_SQL,
             Self::Releases => ARTIST_RELEASES_SQL,
             Self::SharedSongs => ARTIST_SHARED_RECORDINGS_SQL,
         }
@@ -99,6 +109,26 @@ const SONG_PAGE_SLUGS: [&str; SONG_PAGES] = [
     "artist-songs-4",
 ];
 pub(crate) const SONG_PAGES: usize = 4;
+const SONG_BLOCK_SLUGS: [&str; SONG_BLOCKS] = [
+    "artist-song-block-1",
+    "artist-song-block-2",
+    "artist-song-block-3",
+    "artist-song-block-4",
+    "artist-song-block-5",
+    "artist-song-block-6",
+    "artist-song-block-7",
+    "artist-song-block-8",
+    "artist-song-block-9",
+    "artist-song-block-10",
+    "artist-song-block-11",
+    "artist-song-block-12",
+    "artist-song-block-13",
+    "artist-song-block-14",
+    "artist-song-block-15",
+    "artist-song-block-16",
+];
+/// A power of two, for the mask that picks a block.
+pub(crate) const SONG_BLOCKS: usize = 16;
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
@@ -710,9 +740,10 @@ pub(crate) async fn artist_list(
     mbid: &str,
 ) -> Result<Vec<String>, Error> {
     let most = ARTIST_RECORDINGS_MAX as i64;
-    let page = match list {
-        ArtistList::SongPage(page) => page as i64,
-        _ => 0,
+    let (skip, limit) = match list {
+        ArtistList::SongPage(page) => (page as i64 * most, SONG_PAGES as i64 * most),
+        ArtistList::SongBlock(block) => (block as i64, SONG_BLOCKS as i64),
+        _ => (0, 0),
     };
     let rows = db
         .query_typed(
@@ -720,8 +751,8 @@ pub(crate) async fn artist_list(
             &[
                 param(&mbid),
                 (&most, Type::INT8),
-                (&(page * most), Type::INT8),
-                (&(SONG_PAGES as i64 * most), Type::INT8),
+                (&skip, Type::INT8),
+                (&limit, Type::INT8),
             ],
         )
         .await?;

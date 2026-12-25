@@ -356,6 +356,13 @@ impl Playable {
         self.0.entry(recording).or_default().push(audio);
     }
 
+    /// Adds the copies of recordings that aren't here yet.
+    pub fn add_missing(&mut self, more: Self) {
+        for (recording, copies) in more.0 {
+            self.0.entry(recording).or_insert(copies);
+        }
+    }
+
     pub fn contains(&self, recording: &str) -> bool {
         self.0.contains_key(recording)
     }
