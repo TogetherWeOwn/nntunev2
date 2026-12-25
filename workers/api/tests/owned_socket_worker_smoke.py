@@ -21,6 +21,8 @@ spec.loader.exec_module(relay)
 routing = relay.load("worker_routing_postgres_smoke")
 BILLING_DB = relay.BILLING_DB
 close_observer = relay.load("pg_close_observer")
+WRANGLER_STARTS = 3
+PORT_TAKEN = re.compile(r"^✘ \[ERROR\] (Address already in use.*?)\. Please check that", re.MULTILINE)
 
 
 def parse_pids(status, body, marker, count):
@@ -452,6 +454,43 @@ def check_checkout_hourly_overlap(base, observe):
     )
 
 
+def first_session_pids(proc, port, deadline):
+    while True:
+        routing.check(proc.poll() is None, f"wrangler exited before test response (status {proc.returncode})")
+        routing.check(time.monotonic() < deadline, "test Worker timed out")
+        try:
+            status, _, body = routing.http("GET", f"http://127.0.0.1:{port}/")
+        except OSError:
+            time.sleep(1)
+            continue
+        return parse_pids(status, body, "owned-drive-ok:5", 2)
+
+
+def start_worker(command, tmp, env, log):
+    deadline = time.monotonic() + 180
+    for starts_left in reversed(range(WRANGLER_STARTS)):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        log.seek(0)
+        log.truncate()
+        proc = subprocess.Popen([*command, "--port", str(port)], cwd=tmp, env=env, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return proc, port, first_session_pids(proc, port, deadline)
+        except BaseException as err:
+            exited = proc.poll() is not None
+            routing.process_group.shutdown_process_group(proc)
+            if not isinstance(err, routing.Failure):
+                raise
+            output = re.sub(r"\x1b\[[0-9;]*m", "", Path(log.name).read_text(encoding="utf-8", errors="replace"))
+            taken = exited and starts_left and PORT_TAKEN.search(output)
+            if not taken:
+                tail = "\n".join(output.splitlines()[-40:])
+                raise routing.Failure(f"{err}\nend of wrangler.log:\n{tail}") from None
+            print(f"RETRY: wrangler exited: {taken[1]}; starting again on a new port", flush=True)
+
+
 def main():
     routing.check(os.environ.get("GITHUB_ACTIONS") == "true" and
                   os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "hosted Actions only")
@@ -475,32 +514,19 @@ def main():
         tmp = Path(directory)
         (tmp / "wrangler.toml").write_text(f'name = "owned-socket-test"\nmain = "{shim}"\ncompatibility_date = "2026-10-01"\n')
         (tmp / "home").mkdir()
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp / "home"),
                "WRANGLER_SEND_METRICS": "false", "CI": "1", "NO_COLOR": "1"}
-        with (tmp / "wrangler.log").open("w+") as log:
-            proc = subprocess.Popen([shutil.which("node"), str(wrangler), "dev", "--config", str(tmp / "wrangler.toml"),
-                                     "--local", "--ip", "127.0.0.1", "--port", str(port),
-                                     "--persist-to", str(tmp / "state"), "--show-interactive-dev-session=false"],
-                                    cwd=tmp, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        with (tmp / "wrangler.log").open("w") as log:
+            start = time.monotonic()
+            proc, port, pids = start_worker(
+                [shutil.which("node"), str(wrangler), "dev", "--config", str(tmp / "wrangler.toml"), "--local",
+                 "--ip", "127.0.0.1", "--persist-to", str(tmp / "state"), "--show-interactive-dev-session=false"],
+                tmp, env, log)
             try:
-                start = time.monotonic()
-                while True:
-                    routing.check(proc.poll() is None, "wrangler exited before test response")
-                    routing.check(time.monotonic() - start < 180, "test Worker timed out")
-                    try:
-                        status, _, body = routing.http("GET", f"http://127.0.0.1:{port}/")
-                    except OSError:
-                        time.sleep(1)
-                        continue
-                    pids = parse_pids(status, body, "owned-drive-ok:5", 2)
-                    wait_for_sessions(settings, pids)
-                    print("PASS: real Worker PostgreSQL sessions close after success and work deadline", flush=True)
-                    print("PASS: synthetic socket ownership and close, empty guard drop, deadline precedence, co-poll/drop, Worker timer", flush=True)
-                    print(f"startup and execution elapsed: {time.monotonic() - start:.3f}s", flush=True)
-                    break
+                wait_for_sessions(settings, pids)
+                print("PASS: real Worker PostgreSQL sessions close after success and work deadline", flush=True)
+                print("PASS: synthetic socket ownership and close, empty guard drop, deadline precedence, co-poll/drop, Worker timer", flush=True)
+                print(f"startup and execution elapsed: {time.monotonic() - start:.3f}s", flush=True)
                 with billing_database(settings) as observe:
                     check_write_deadline(f"http://127.0.0.1:{port}", settings, observe)
                     check_billing_ack(f"http://127.0.0.1:{port}", settings, observe)

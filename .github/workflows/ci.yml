@@ -2039,6 +2039,7 @@ jobs:
           (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
           git diff --exit-code -- workers/api/Cargo.lock
+          python3 -I workers/api/tests/test_owned_socket_worker_smoke.py
           OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       - name: Build YouTube and enforce its Wasm budget
         if: matrix.leg == 'boundary'

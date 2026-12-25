@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location("smoke", Path(__file__).with_name(
 smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
 
-# The messages and colour codes are what Wrangler 4.170.0 prints. Every name in them is synthetic.
+# Prints the messages and colour codes of Wrangler 4.170.0.
 FAKE_WRANGLER = r"""
 const { existsSync, readFileSync } = require("node:fs");
 const error = (message) => `\n\x1b[31m✘ \x1b[41;31m[\x1b[41;97mERROR\x1b[41;31m]\x1b[0m \x1b[1m${message}\x1b[0m\n`;
