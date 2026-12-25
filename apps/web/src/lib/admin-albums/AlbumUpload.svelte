@@ -18,8 +18,10 @@
 	/** `heard` says the page decoded the file's audio, so the recorded originals were searched for it. */
 	type Entry = AlbumFile & { file: File; heard: boolean; heldAt?: string };
 	type Picked = { file: File; path: string };
-	/** `request` is the request the owner is uploading for, if they came from its row, as the queue last read it. */
-	let { request: forRequest, ondismiss, onpublished }: { request?: AdminTrackRequest; ondismiss?: () => void; onpublished?: () => void } = $props();
+	/** `request` is the request the owner is uploading for, if they came from its row, as the queue last read it. It can't change while `publishing`. */
+	let { request: forRequest, publishing = $bindable(false), ondismiss, onpublished }: {
+		request?: AdminTrackRequest; publishing?: boolean; ondismiss?: () => void; onpublished?: () => void
+	} = $props();
 
 	const MAX_FILES = 200;
 	const account = observeAccountSession(clear);
@@ -59,6 +61,7 @@
 		if (request && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
+		publishing = false;
 		progress = result = '';
 		error = message;
 	}
@@ -200,7 +203,7 @@
 			}
 			if (attempt.signal.aborted) return;
 			const heard = reads.flatMap((read, i) => read.audio ? [{ i, audio: read.audio }] : []);
-			const asked = forRequest?.kind === 'release' ? [forRequest.mbid] : forRequest?.wanted.map((choice) => choice.release_mbid) ?? [];
+			const asked = forRequest?.kind === 'release' ? [forRequest.mbid] : forRequest?.wanted.filter((choice) => !choice.published).map((choice) => choice.release_mbid) ?? [];
 			const named = [...asked, ...reads.flatMap((read) => taggedReleases(read.comments))];
 			const releases = [...new Set(named.filter((id) => id !== null))].slice(0, 8);
 			progress = 'Matching each file’s audio to the recorded originals…';
@@ -232,6 +235,7 @@
 	async function publish() {
 		if (request || !release || blockers.length) return;
 		error = result = '';
+		publishing = true;
 		const target = release;
 		const started = await begin();
 		if (!started) return;
@@ -288,7 +292,10 @@
 			if (failure.lost) clear(failure.message);
 			else error = failure.message;
 		} finally {
-			if (request === attempt) request = undefined;
+			if (request === attempt) {
+				request = undefined;
+				publishing = false;
+			}
 		}
 	}
 
@@ -300,7 +307,8 @@
 <section aria-labelledby="album-heading">
 	<h2 class="nt-workbench-heading" id="album-heading" tabindex="-1" bind:this={heading}>Upload an album</h2>
 	{#if forRequest}
-		<p>For the request “{forRequest.title}”. <button type="button" class="nt-button nt-button--ghost" onclick={ondismiss}>Upload without a request</button></p>
+		<p>For the request “{forRequest.title}”. <button type="button" class="nt-button nt-button--ghost"
+			aria-disabled={publishing} onclick={() => publishing || ondismiss?.()}>Upload without a request</button></p>
 		{#if forRequest.wanted.length}
 			<p id="album-wanted">Members are waiting for:</p>
 			<ul aria-labelledby="album-wanted">{#each forRequest.wanted as choice, i (i)}<li>{wantedLabel(choice)}</li>{/each}</ul>

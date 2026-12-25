@@ -36,8 +36,10 @@
 	let error = $state('');
 	let heading: HTMLHeadingElement;
 	let albumFor = $state('');
+	let publishing = $state(false);
 
 	function uploadFor(row: TrackRequest) {
+		if (publishing || unsettled.includes(row.id)) return;
 		albumFor = row.id;
 		requestAnimationFrame(() => document.getElementById('album-heading')?.focus());
 	}
@@ -258,7 +260,7 @@
 											{/each}
 											{#if row.status === 'open'}
 												<button type="button" class="nt-button nt-button--ghost" aria-label={`Upload album: ${row.title}`}
-													onclick={() => uploadFor(row)}>Upload album</button>
+													aria-disabled={publishing || unsettled.includes(row.id)} onclick={() => uploadFor(row)}>Upload album</button>
 											{/if}
 										</div>
 									</td>
@@ -271,7 +273,7 @@
 												<ul role="list" aria-label={`Wanted: ${row.title}`}>
 													{#each row.wanted as choice, i (i)}<li>{wantedLabel(choice)}</li>{/each}
 												</ul>
-											{:else}Nobody is waiting for this song.{/if}
+											{:else if !unsettled.includes(row.id)}Nobody is waiting for this song.{/if}
 										</td>
 									</tr>
 								{/if}
@@ -352,7 +354,7 @@
 			{/if}
 		</section>
 
-		{#key albumFor}<AlbumUpload request={queue.find(({ id }) => id === albumFor)} ondismiss={() => (albumFor = '')}
+		{#key albumFor}<AlbumUpload bind:publishing request={queue.find(({ id }) => id === albumFor)} ondismiss={() => (albumFor = '')}
 			onpublished={() => { if (owner) void reloadQueue(owner); }} />{/key}
 	{:else if !error}
 		<p role="status">Checking access…</p>

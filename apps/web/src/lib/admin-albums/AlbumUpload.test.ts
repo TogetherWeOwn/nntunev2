@@ -30,13 +30,14 @@ function folder(name: string, ...tracks: string[]) {
 }
 
 /** Runs the page's own script on made-up files. `asked` is each check it sent, as the names of the files checked. Each step ends after its `wait`. */
-function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () => undefined) {
+function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () => undefined, props: object = {}) {
 	const source = sources['./AlbumUpload.svelte'];
 	const start = source.indexOf('>', source.indexOf('<script')) + 1;
 	const parsed = ts.createSourceFile('upload.ts', source.slice(start, source.indexOf('</script', start)), ts.ScriptTarget.Latest, true);
 	const body = parsed.statements.filter((node) => !ts.isImportDeclaration(node)).map((node) => node.getText(parsed)).join('\n');
 	const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 	const asked: string[][] = [];
+	const editions: string[][] = [];
 	const left = { unmount: () => {}, signOut: () => {} };
 	let disposed = false;
 	const fence = { run: async <T>(work: () => T) => work() };
@@ -46,7 +47,8 @@ function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () 
 			await wait('read');
 			return { audio: { sha256: name }, comments: [] };
 		},
-		identifyAlbum: async (_: unknown, audio: { sha256: string }[]) => {
+		identifyAlbum: async (_: unknown, audio: { sha256: string }[], releases: string[]) => {
+			editions.push(releases);
 			asked.push(audio.map(({ sha256 }) => sha256));
 			await wait('match');
 			return { files: audio.map(() => []), releases: [] };
@@ -55,7 +57,8 @@ function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () 
 		subscribeLocalAuthTransition: (signedOut: () => void) => { left.signOut = signedOut; return () => {}; },
 		onMount: (work: () => () => void) => { left.unmount = work(); },
 		document: { activeElement: null },
-		$props: () => ({}),
+		$props: () => props,
+		$bindable: <T>(value: T) => value,
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value }),
 		$derived: <T>(value: T) => value
 	};
@@ -64,7 +67,7 @@ function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () 
 		return { dropped, chosenFiles, clear, read: () => ({ names: entries.map(({ name }) => name), error, progress }) };
 	`)(...Object.values(bindings)) as Page;
 	return {
-		page, asked, left,
+		page, asked, editions, left,
 		/** `files` is what the browser gives for the drop without listing any folder. */
 		drop: (folders: { entry: object }[], files: Picked[] = []) => void page.dropped({
 			preventDefault() {}, dataTransfer: { files, items: folders.map(({ entry }) => ({ webkitGetAsEntry: () => entry })) }
@@ -146,6 +149,15 @@ describe('a dropped folder that is slow to list', () => {
 });
 
 describe('a check of the chosen files', () => {
+	it('names the editions still waited for, however many are already published', async () => {
+		const edition = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+		const wanted = Array.from({ length: 9 }, (_, n) => ({ release_mbid: edition(n), place: null, published: n < 8, edition: null }));
+		const { editions, choose } = mount(undefined, { request: { kind: 'recording', wanted } });
+		choose(file('1.flac'));
+		await flush();
+		expect(editions).toEqual([[edition(8)]]);
+	});
+
 	for (const step of ['read', 'match'] as const) {
 		it.each(leaves)(`leaves nothing behind once %s, in the ${step} step`, async (_, leave, error) => {
 			const done = Promise.withResolvers<void>();
