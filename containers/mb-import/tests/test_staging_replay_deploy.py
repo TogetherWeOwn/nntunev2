@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock, patch
@@ -1613,6 +1614,25 @@ class MirrorPostgresTest(unittest.TestCase):
         deploy.undo_compact(coordinator)
         self.assertEqual(packed(), "f|")
         self.assertEqual(shown("public"), f"{recording}|New\nNew")  # Before any packet, replay has nothing to hand back.
+        for table in loaded:
+            overlay = table.replace("public.mb_", "mb_pruned.delta_")
+            with self.subTest(loading=overlay):  # An undo gives up after 5 s. A full chunk can take longer than that.
+                deploy.activate_compact(coordinator, replay, api)
+                with (ThreadPoolExecutor() as pool,
+                      subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as held):
+                    held.stdin.write(f"BEGIN; LOCK TABLE {overlay} IN SHARE MODE;\n")
+                    held.stdin.flush()
+                    loading = pool.submit(load, overlay)
+                    try:
+                        while not loading.done() and self.sql(f"""SELECT count(*) FROM pg_locks
+                                WHERE relation = '{overlay}'::regclass AND NOT granted""") == "0":
+                            time.sleep(0.05)
+                        self.assertFalse(loading.done())
+                        deploy.undo_compact(coordinator)
+                    finally:
+                        held.stdin.close()
+                    loading.result()
+                self.assertEqual(shown("public"), f"{recording}|{overlay}\n{overlay}")
         self.sql(f"TRUNCATE {', '.join(loaded)}")
         deploy.activate_compact(coordinator, replay, api)  # Healthy before the first load of either.
 
