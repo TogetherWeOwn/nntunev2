@@ -28,6 +28,33 @@ test('billing hides an earlier account statement and reloads under the replaceme
 	await expect(page.getByRole('heading', { name: 'Current plan: Plus' })).toBeVisible();
 });
 
+test('Back from the billing portal reads the plan again and frees the button', async ({ page }) => {
+	let status = 'past_due';
+	await page.route('**/v1/me/subscription', (route) => route.fulfill({ json: {
+		state: 'active', planId: 'pro', status, currentPeriodEnd: PERIOD_END,
+		graceUntil: null, cancelAtPeriodEnd: false
+	} }));
+	await page.route('**/v1/me/usage', (route) => route.fulfill({ json: {
+		period: '2026-10', streamSecondsMonth: 3600, resetsAt: '2026-11-01T00:00:00Z'
+	} }));
+	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: [] } }));
+	await page.route('**/v1/billing/portal', (route) => route.fulfill({ json: {
+		url: 'https://billing.stripe.com/p/session_fixture'
+	} }));
+	// A 204 leaves this document in place, as it is when Back restores it.
+	await page.route('https://billing.stripe.com/**', (route) => route.fulfill({ status: 204 }));
+
+	await page.goto('/account/billing');
+	await expect(page.getByText('Your last payment failed')).toBeVisible();
+	await page.getByRole('button', { name: 'Manage billing to resolve' }).click();
+	await expect(page.getByRole('button', { name: 'Opening…' })).toBeDisabled();
+
+	status = 'active';
+	await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+	await expect(page.getByRole('button', { name: 'Manage billing', exact: true })).toBeEnabled();
+	await expect(page.getByText('Your last payment failed')).toHaveCount(0);
+});
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
 	test.describe(`${viewport.width}px billing period-end copy`, () => {
 		test.use({ viewport, locale: 'en-US', timezoneId: 'America/Los_Angeles' });

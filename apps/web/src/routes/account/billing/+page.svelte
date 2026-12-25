@@ -116,6 +116,9 @@
 	}
 </script>
 
+<!-- Back from Stripe restores this page as it was left, so the button and the plan are out of date. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) { busy = null; void invalidateAll(); } }} />
+
 <svelte:head>
 	<title>Billing — NNTune v2</title>
 </svelte:head>
