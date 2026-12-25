@@ -188,6 +188,10 @@ RETIRED_RELATIONS = (
     "recording_artist", "recording_redirect", "artist_redirect", "release_barcode", *TABLES, "cc0_refresh_state",
 )
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
+# compact-delta.sql puts this one trigger on a row table, and it goes with the packed copy. The mirror's schema leaves out
+# exactly it, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
+COMPACT_TRIGGER = ("CREATE TRIGGER barcodes_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                   "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcodes_return()")
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
     SELECT concat_ws('|','col',c.relname,a.attnum,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
@@ -200,6 +204,7 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
+      AND pg_catalog.pg_get_triggerdef(t.oid) <> '{COMPACT_TRIGGER}'
     ) lines), 'UTF8')), 'hex')"""
 # Whether relation c holds a row, read without scanning past the first. Only inside a CASE does PostgreSQL run it
 # after the conditions that pick c.
@@ -1169,6 +1174,10 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
         if mode == "compact-build":
             require(not active and original and source_state(original) == original, "compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            # The build puts COMPACT_TRIGGER on the rows, and after an undo it inserts barcodes there as this login.
+            require(sql(migrator, f"""SELECT has_table_privilege('{CHECKPOINT}', 'TRIGGER')
+                AND has_table_privilege('public.mb_release_barcode', 'INSERT');""") == "t",
+                    "compact_barcode_rights_missing")
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
             if candidate is None:

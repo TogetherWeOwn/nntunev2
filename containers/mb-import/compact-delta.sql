@@ -274,6 +274,27 @@ REVOKE EXECUTE ON FUNCTION mb_pruned.mb_barcode_follows_release() FROM PUBLIC;
 CREATE TRIGGER barcode_follows_release AFTER INSERT OR UPDATE OR DELETE ON mb_pruned.delta_release
     FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
 
+-- After an undo this copy alone holds the barcodes loaded for releases the rows had not reached.
+-- Hand them back when replay brings the rows to this checkpoint, the one place where both hold
+-- the same releases. Later, a release that left and came back would take a stale one.
+CREATE FUNCTION mb_pruned.mb_barcodes_return() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF EXISTS (SELECT FROM mb_pruned.mb_cc0_refresh_state s
+               WHERE (s.sequence, s.snapshot_sha256) = (NEW.sequence, NEW.snapshot_sha256)) THEN
+        INSERT INTO public.mb_release_barcode (release_mbid, barcode)
+        SELECT b.release_mbid, b.barcode
+        FROM mb_pruned.mb_release_barcode b JOIN public.mb_release r ON r.mbid = b.release_mbid
+        WHERE NOT EXISTS (SELECT FROM public.mb_release_barcode o WHERE o.release_mbid = b.release_mbid);
+    END IF;
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_barcodes_return() FROM PUBLIC;
+CREATE TRIGGER barcodes_return AFTER UPDATE ON public.mb_cc0_refresh_state
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcodes_return();
+
 ALTER FUNCTION mb_pruned.mb_artist_like(text) RENAME TO base_artist_like;
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
 RETURNS TABLE (mbid uuid, name text) LANGUAGE sql STABLE PARALLEL SAFE

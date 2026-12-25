@@ -794,20 +794,27 @@ python3 release_barcode_load.py load barcodes.tsv
 
 `extract` streams the `release` table out of the archive (or an extracted
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
-upserts it through `psql` in 20000-row chunks, one transaction each, skipping
+upserts it through `psql` in 500-row chunks, one transaction each, skipping
 releases the mirror lacks, so rerunning is safe. Credentials come from
-the `PG*` environment, as for the other loaders; run it as the table owner. A
-barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
-rerun both steps with a newer dump. Rollback is to stop running the loader and
-ship a forward migration dropping the table.
+the `PG*` environment, as for the other loaders; run it as the table owner,
+which also needs `UPDATE` on `mb_cc0_refresh_state` to lock its row. A barcode
+MusicBrainz later removes stays until the table is rebuilt. To refresh, rerun
+both steps with a newer dump. Rollback is to stop running the loader and ship a
+forward migration dropping the table.
 
 The dormant compact layout has its own copy, `mb_pruned.mb_release_barcode`.
 `compact-delta.sql` fills it from the row table, then `load` writes every layout
 the mirror has, so the copy that readers are not using stays ready for a switch
 or an undo. A packed release cannot be the target of a foreign key, so triggers
 refuse a barcode without its release and remove it with its release. Releases
-that replay adds have no barcode until the next `load`; after an undo, run
-`load` again for those that arrived while the compact layout was live.
+that replay adds have no barcode until the next `load`. After an undo, the rows
+take back the barcodes loaded while the compact layout was live when replay
+brings them to its checkpoint, so keep `mb_pruned` until then. A `load` run
+before the rows catch up misses newer releases, so run it again afterwards.
+The rows take them back as the login that built the copy, so `compact-build`
+refuses with `compact_barcode_rights_missing`, before it changes anything, unless
+`migrator` has `TRIGGER` on `mb_cc0_refresh_state` and `INSERT` on
+`mb_release_barcode`.
 
 ## Dormant CC0 export refresh
 

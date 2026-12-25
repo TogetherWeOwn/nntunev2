@@ -1496,7 +1496,7 @@ class MirrorPostgresTest(unittest.TestCase):
         unread = ["public.mb_recording_url", "public.mb_recording_music_video"]
         self.sql(f"""ALTER ROLE {api} LOGIN; ALTER ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
             GRANT SELECT ON {", ".join(rows)} TO {other}, {migrator};
-            GRANT SELECT ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT, TRIGGER ON {deploy.CHECKPOINT} TO {migrator};
             GRANT SELECT ON {", ".join(row for row in rows if row not in unread)} TO {api};
             GRANT SELECT ON {", ".join(unread)} TO {group};
             CREATE EXTENSION roaringbitmap;""")
@@ -1507,14 +1507,37 @@ class MirrorPostgresTest(unittest.TestCase):
         self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
         self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
         self.env = {**self.env, "PGDATABASE": database}
-        self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}')
+        self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}; GRANT INSERT ON mb_release_barcode TO {migrator}')
         coordinator = {**self.env, "PGUSER": migrator}
-        build = f"\\set compact_build_sha {'c' * 64}\n"
-        for script in deploy.COMPACT_SQL:
-            self.sql(build + (Path(deploy.__file__).parent / script).read_text(), env=coordinator)
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
         self.enterContext(patch.object(deploy, "DEPLOY", work))
+        packed_schema = "SELECT to_regnamespace('mb_pruned')"
+
+        def build():
+            with (patch.object(deploy, "applier_locks", contextlib.nullcontext), patch.object(deploy, "quiet"),
+                  patch.object(deploy, "title_state", return_value="untitled"),
+                  patch.object(deploy, "source_state", return_value=self.remote),
+                  patch.object(deploy, "compact_status", side_effect=lambda _: (
+                      False, self.remote, self.remote if self.sql(packed_schema) else None)), patch("builtins.print")):
+                deploy.compact("compact-build", "a" * 40, None, lambda path: (barcodes.parents[1] / path).read_bytes(),
+                               coordinator, None)
+
+        schema = f"SET search_path = pg_catalog; SELECT {deploy.SCHEMA}"
+        planned = self.sql(schema)
+        for right in (f"TRIGGER ON {deploy.CHECKPOINT}", "INSERT ON mb_release_barcode"):
+            with self.subTest(f"a build without {right}"):
+                self.sql(f"REVOKE {right} FROM {migrator}")
+                with self.assertRaisesRegex(deploy.Refused, "compact_barcode_rights_missing"):
+                    build()
+                self.assertEqual((self.sql(packed_schema), self.sql(schema)), ("", planned))
+                self.sql(f"GRANT {right} TO {migrator}")
+        build()
+        self.assertEqual(self.sql(schema), planned)  # Or mirror-plan would refuse while a packed copy exists.
+        for table, function in (("mb_cc0_refresh_state", "mb_barcode_follows_release"), ("mb_release", "mb_barcodes_return")):
+            with self.subTest(f"{function} on {table}"):  # Only the packed copy's own trigger is left out.
+                self.assertNotEqual(self.sql(f"""BEGIN; CREATE TRIGGER stray AFTER UPDATE ON public.{table}
+                    FOR EACH ROW EXECUTE FUNCTION mb_pruned.{function}(); {schema}; ROLLBACK;"""), planned)
 
         def packed():
             """Whether the API would switch layout, and who may use the packed one."""
