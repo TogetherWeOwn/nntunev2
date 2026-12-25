@@ -199,3 +199,31 @@ test('a switch this tab hears leaves its audio element with no song for the syst
 	expect(audio.removeAttribute).toHaveBeenCalledWith('src');
 	expect(audio.load).toHaveBeenCalledOnce();
 });
+
+test('a song retired by Pause and Next keeps the system controls until a newer song plays or the account changes', async () => {
+	const { media, lifetime, play } = setup();
+	const start = async (index: number) => {
+		await play(index);
+		const audio = Object.assign(media.audio!, { removeAttribute: vi.fn(), pause: () => { Object.assign(audio, { paused: true }); } });
+		audio.dispatchEvent(new Event('playing'));
+		return audio;
+	};
+	const first = await start(0);
+	media.pauseCurrent();
+	media.nextFromQueue();
+	expect([media.audio, first.paused]).toEqual([undefined, true]);
+	expect(first.removeAttribute).not.toHaveBeenCalled();
+
+	const second = await start(1);
+	expect(first.removeAttribute).toHaveBeenCalledWith('src');
+	expect(first.load).toHaveBeenCalledOnce();
+
+	media.pauseCurrent();
+	media.previousFromTransport();
+	expect(media.audio).toBeUndefined();
+	expect(second.removeAttribute).not.toHaveBeenCalled();
+	lifetime.abort();
+	expect(second.removeAttribute).toHaveBeenCalledWith('src');
+	expect(second.load).toHaveBeenCalledOnce();
+	expect(first.load).toHaveBeenCalledOnce();
+});

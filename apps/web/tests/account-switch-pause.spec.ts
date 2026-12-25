@@ -84,6 +84,10 @@ const sounding = (page: Page) => page.evaluate(() =>
 const position = (page: Page) => page.evaluate(() =>
 	Math.max(...[...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].map((audio) => audio.currentTime)));
 
+/** The songs the browser can still put behind its system controls, and resume by itself when the page has no Play handler. */
+const loaded = (page: Page) => page.evaluate(() =>
+	[...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].filter((audio) => audio.readyState > 0).length);
+
 /** Keeps each action the page gave the system, even one it later took back: the system may have already called it. */
 const watchSystemControls = (page: Page) => page.addInitScript(() => {
 	const given = new Map<string, MediaSessionActionHandler>(), live = new Set<string>();
@@ -214,9 +218,57 @@ for (const how of ['the switch is heard', 'the tab that missed it opens another 
 		for (const action of ['pause', 'play'] as const) await system(page, action);
 		await page.waitForTimeout(500);
 		expect(await sounding(page)).toBe(0);
-		// With no handler left, the browser answers system Play by resuming any element that still holds media.
-		expect(await page.evaluate(() => [...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].map((audio) => audio.readyState))).toEqual([0]);
+		expect(await loaded(page)).toBe(0);
 		expect(plays).toEqual(['A Album Song 1']);
 		await playDaylistAsB(page, plays);
+	});
+}
+
+for (const webAudio of ['on', 'off'] as const) {
+	const prepare = async (page: Page) => {
+		if (webAudio === 'off') await page.addInitScript(() => { for (const name of ['AudioContext', 'webkitAudioContext']) Reflect.deleteProperty(globalThis, name); });
+	};
+	const pauseThenNext = async (page: Page) => {
+		await system(page, 'pause');
+		await expect.poll(() => sounding(page)).toBe(0);
+		await system(page, 'nexttrack');
+		await expect.poll(async () => (await systemControls(page)).song).toBe('Album Song 2');
+	};
+
+	test(`a song left by Pause and Next goes when the switch is heard, with Web Audio ${webAudio}`, async ({ context, page, origin }) => {
+		await prepare(page);
+		const plays = await playAlbumAsA(context, page, origin, false);
+		await pauseThenNext(page);
+		await signInFromAnotherTab(context, origin);
+		await expect.poll(() => systemControls(page)).toEqual({ song: null, actions: [] });
+		await expect.poll(() => loaded(page)).toBe(0);
+		await system(page, 'play');
+		await page.waitForTimeout(500);
+		expect(await sounding(page)).toBe(0);
+		expect(plays).toEqual(['A Album Song 1']);
+		await playDaylistAsB(page, plays);
+	});
+
+	test(`Pause, Next, Play and Previous keep one listener's system controls, with Web Audio ${webAudio}`, async ({ context, page, origin }) => {
+		await prepare(page);
+		const plays = await playAlbumAsA(context, page, origin, false);
+		await pauseThenNext(page);
+		// Without a loaded song the browser takes the controls away, and Play could not reach the page.
+		expect(await loaded(page)).toBe(1);
+
+		await system(page, 'play');
+		await expect.poll(() => plays).toEqual(['A Album Song 1', 'A Album Song 2']);
+		await expect.poll(() => sounding(page)).toBe(1);
+		await expect.poll(() => loaded(page)).toBe(1);
+
+		await system(page, 'pause');
+		await expect.poll(() => sounding(page)).toBe(0);
+		await system(page, 'previoustrack');
+		await expect.poll(async () => (await systemControls(page)).song).toBe('Album Song 1');
+		expect(await loaded(page)).toBe(1);
+		await system(page, 'play');
+		await expect.poll(() => plays).toEqual(['A Album Song 1', 'A Album Song 2', 'A Album Song 1']);
+		await expect.poll(() => sounding(page)).toBe(1);
+		await expect.poll(() => loaded(page)).toBe(1);
 	});
 }
