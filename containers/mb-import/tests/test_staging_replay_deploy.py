@@ -1038,7 +1038,7 @@ os._exit(0)"""
             patch.object(deploy, "source_state", return_value=checkpoint),
             patch.object(deploy, "title_state", return_value="published") as titles,
             patch.object(deploy, "compact_artifact", return_value=True),
-            patch.object(deploy, "sql", side_effect=lambda _, query, **reader:
+            patch.object(deploy, "sql", side_effect=lambda _, query, **reader: "f" if deploy.BARCODE_LOST in query else
                          "t|t" if reader else "migrator" if "current_user" in query else "100"),
             patch.object(deploy, "runtime_role", return_value="replay"),
             patch.object(deploy, "install", side_effect=[OSError, None, None, None]) as install,
@@ -1553,6 +1553,18 @@ class MirrorPostgresTest(unittest.TestCase):
                 step(coordinator, *args)
             self.assertEqual(packed(), "f|")
 
+        def switch(_):
+            """compact-activate up to its first change to the host."""
+            receipt = deploy.compact_receipt("a" * 40, False, self.remote, self.remote, coordinator)
+            with (patch.object(deploy, "applier_locks", contextlib.nullcontext), patch.object(deploy, "quiet"),
+                  patch.object(deploy, "title_state", return_value="untitled"),
+                  patch.object(deploy, "source_state", return_value=self.remote),
+                  patch.object(deploy, "compact_status", return_value=(False, self.remote, self.remote)),
+                  patch.object(deploy, "check_credentials"), patch.object(deploy, "runtime_role", return_value=replay),
+                  patch.object(deploy, "install", side_effect=deploy.Refused("host_changed")), patch("builtins.print")):
+                deploy.compact("compact-activate", "a" * 40, receipt, lambda path: (barcodes.parents[1] / path).read_bytes(),
+                               coordinator, None, api)
+
         # `other` reads all ten tables throughout, and must not stand in for the API's login.
         refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
         self.sql(f"GRANT {group} TO {api}")
@@ -1567,6 +1579,32 @@ class MirrorPostgresTest(unittest.TestCase):
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
                 refused("psql_failed", deploy.activate_compact, replay, api)
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = {kind} WHERE kind = {kind + 10}")
+        # A release without a row may have a mark. These sort before every release here.
+        marks = """INSERT INTO mb_pruned.delta_release_barcode
+            SELECT lpad(to_hex(n), 32, '0')::uuid FROM generate_series(1, 1000) n"""
+        empty = "TRUNCATE mb_pruned.delta_release_barcode"
+        shown = self.sql("SELECT pg_get_viewdef('mb_pruned.mb_release_barcode'::regclass)")
+        view = "CREATE OR REPLACE VIEW mb_pruned.mb_release_barcode AS "
+        for early, fault, mend in (
+            ("compact_barcode_entry_missing",
+             f"{marks}; INSERT INTO mb_pruned.delta_release_barcode SELECT release_mbid FROM mb_release_barcode", empty),
+            ("compact_barcode_entry_missing",  # A barcode for a release without a row. The trigger refuses one today.
+             f"""SET session_replication_role = replica;
+                INSERT INTO mb_pruned.delta_release_barcode VALUES ('ffffffff-ffff-4fff-8fff-ffffffffffff', '{2:014}')""",
+             empty),
+            ("host_changed", f"{view} SELECT * FROM mb_release_barcode WHERE false", view + shown),
+            ("psql_failed", f"REVOKE SELECT ON mb_release_barcode FROM {migrator}",
+             f"GRANT SELECT ON mb_release_barcode TO {migrator}"),
+        ):
+            with self.subTest(fault):
+                self.sql(fault)
+                try:
+                    refused("psql_failed", deploy.activate_compact, replay, api)  # The proof, under its lock.
+                    refused(early, switch)  # What comes before the first change to the host.
+                finally:
+                    self.sql(mend)
+        self.sql(marks)
+        refused("host_changed", switch)
 
         for _ in range(2):  # A retry converges on the same grants.
             deploy.activate_compact(coordinator, replay, api)

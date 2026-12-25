@@ -153,10 +153,16 @@ COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
 # 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
 COMPACT_RELATION_CAP = 5_589_530_303
+# The packed layout shows the row barcodes under its own overlay, so the two are equal exactly when each overlay entry
+# equals the row's barcode, or is NULL where there is no row. That holds only while both layouts are at one checkpoint:
+# after a switch, the overlay alone has the barcodes of new releases. An index probe for each entry, in key order.
+BARCODE_LOST = """SELECT FROM (SELECT * FROM mb_pruned.delta_release_barcode ORDER BY release_mbid) d
+                WHERE d.barcode IS DISTINCT FROM (
+                    SELECT b.barcode FROM public.mb_release_barcode b WHERE b.release_mbid = d.release_mbid)"""
 # The API switches layout once the marker commits, so its own role must first find a known release through each packed
 # read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
 COMPACT_PROOF = """DO $proof$
-        DECLARE known record;
+        DECLARE known record; printed record;
         BEGIN
             SELECT * INTO known FROM (
                 SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
@@ -170,6 +176,9 @@ COMPACT_PROOF = """DO $proof$
                   AND NOT EXISTS (SELECT FROM mb_pruned.delta_artist d WHERE d.mbid=a.mbid)
                 LIMIT 100) plain
             ORDER BY least(length(title), length(name)) DESC LIMIT 1;
+            IF EXISTS (""" + BARCODE_LOST + """)
+            THEN RAISE EXCEPTION 'the packed layout lacks a barcode'; END IF;
+            SELECT * INTO printed FROM public.mb_release_barcode LIMIT 1;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
             IF (known.name = (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY[known.artist]))
                 AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
@@ -177,6 +186,8 @@ COMPACT_PROOF = """DO $proof$
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_tracks_for_release(known.release))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
                 AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
+                AND printed.barcode IS NOT DISTINCT FROM (SELECT barcode FROM mb_pruned.mb_release_barcode
+                    WHERE release_mbid=printed.release_mbid)
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
                 AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
                 AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
@@ -1197,6 +1208,9 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
             check_credentials()
             role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
             check_api_reader(migrator, api_reader)
+            # COMPACT_PROOF asks again under its lock, but by then the install has changed the host.
+            require(sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='20s';
+                SELECT EXISTS ({BARCODE_LOST}); ROLLBACK;""") == "f", "compact_barcode_entry_missing")
             # A failed install must leave readers on the old layout and both appliers paused.
             install(read, runtime, None, compact=True, start=False)
             activate_compact(migrator, role, api_reader)

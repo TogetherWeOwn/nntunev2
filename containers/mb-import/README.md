@@ -1086,6 +1086,13 @@ another working reader from the API's. Before changing anything, it refuses when
 (`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
 the API's packed reads as that role. If one fails, activation reports `psql_failed` and commits neither.
 
+`compact-activate` compares every row of `mb_pruned.delta_release_barcode` with the row table. A barcode that is hidden,
+different or without a row refuses the switch with `compact_barcode_entry_missing` before the host changes, and the
+transaction that sets the marker asks again. The overlay is empty after a first `compact-build`, and after an earlier
+switch it may be large. A comparison that does not finish in 20 seconds refuses with `psql_failed`. A barcode load mends a
+hidden or different barcode. For one without a row, or an overlay too large to compare, drop `mb_pruned` and run
+`compact-build` again. After an undo, wait until the rows have caught up, or what only the packed copy holds is lost.
+
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
 that executable with no arguments in sudoers, retaining `SSH_ORIGINAL_COMMAND`.
