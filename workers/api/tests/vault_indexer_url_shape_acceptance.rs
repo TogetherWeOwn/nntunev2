@@ -5,7 +5,7 @@ struct PublicDns;
 
 impl DnsResolver for PublicDns {
     fn resolve(&self, _host: &str) -> Vec<IpAddr> {
-        vec!["93.184.216.34".parse().unwrap()]
+        vec!["93.184.216.34".parse().expect("test fixture")]
     }
 }
 

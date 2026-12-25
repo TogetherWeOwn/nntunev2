@@ -44,15 +44,16 @@ fn source(sizes: &[usize], hint: Option<RangeHint>) -> OriginalSource {
         sizes.iter().sum::<usize>() as u64,
         hint,
     )
-    .unwrap()
+    .expect("test fixture")
 }
 fn parse(bytes: &[u8]) -> Result<OriginalSource, SourceError> {
     OriginalSource::parse(1, bytes, TRACK, JOB)
 }
 fn change(source: &OriginalSource, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
-    let mut v = serde_json::from_slice(&source.encode().unwrap()).unwrap();
+    let mut v =
+        serde_json::from_slice(&source.encode().expect("test fixture")).expect("test fixture");
     edit(&mut v);
-    serde_json::to_vec(&v).unwrap()
+    serde_json::to_vec(&v).expect("test fixture")
 }
 
 #[test]
@@ -259,7 +260,7 @@ fn article(data: &[u8], index: usize, count: usize, offset: usize, size: usize) 
         format!("=ybegin part={} total={count} line=128 size={size} name=generated\r\n=ypart begin={} end={}\r\n", index+1, offset+1, offset+data.len()).into_bytes()
     };
     let mut encoded = Vec::new();
-    yenc::encode_body(&mut encoded, data).unwrap();
+    yenc::encode_body(&mut encoded, data).expect("test fixture");
     out.extend(encoded);
     out.extend(
         format!(
@@ -495,7 +496,7 @@ struct CancelSignal {
 impl CancelSignal {
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(w) = self.waker.lock().unwrap().take() {
+        if let Some(w) = self.waker.lock().expect("test fixture").take() {
             w.wake();
         }
     }
@@ -534,7 +535,7 @@ impl AsyncReadControl for AsyncControl {
         if self.signal.cancelled.load(Ordering::SeqCst) {
             return Poll::Ready(SourceError::Cancelled);
         }
-        *self.signal.waker.lock().unwrap() = Some(cx.waker().clone());
+        *self.signal.waker.lock().expect("test fixture") = Some(cx.waker().clone());
         Poll::Pending
     }
 }
@@ -689,7 +690,7 @@ fn async_ready_prefix_yields_between_skipped_articles_and_preserves_progress() {
     {
         let count = Arc::new(AtomicUsize::new(0));
         let mut counted = Counted(&mut t, count.clone());
-        let mut fut = Box::pin(reader.next(&mut counted, &mut control));
+        let mut fut = std::pin::pin!(reader.next(&mut counted, &mut control));
         for skipped in 0..6 {
             assert!(fut.as_mut().poll(&mut cx).is_pending());
             assert_eq!(wakes.0.load(Ordering::SeqCst), skipped + 1);
@@ -716,7 +717,7 @@ fn async_pending_fetch_is_cancelled_by_wakeable_control() {
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
     {
-        let mut fut = Box::pin(reader.next(&mut t, &mut control));
+        let mut fut = std::pin::pin!(reader.next(&mut t, &mut control));
         assert!(fut.as_mut().poll(&mut cx).is_pending());
         assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
         signal.cancel();
@@ -815,7 +816,7 @@ fn async_dropping_pending_next_stops_the_reader_without_retry() {
     let waker = Waker::from(Arc::new(WakeCount(AtomicUsize::new(0))));
     let mut cx = Context::from_waker(&waker);
     {
-        let mut fut = Box::pin(reader.next(&mut t, &mut control));
+        let mut fut = std::pin::pin!(reader.next(&mut t, &mut control));
         assert!(fut.as_mut().poll(&mut cx).is_pending());
     }
     assert_eq!(t.opened, vec![2]);

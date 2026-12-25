@@ -67,6 +67,7 @@ pub(super) async fn prove(
     else {
         panic!("rolled-back create left a reservation");
     };
+    let created = *created;
     let session = created.context.identities[3];
     let bytes: Vec<u8> = observer
         .query_one(

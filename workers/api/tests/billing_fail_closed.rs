@@ -43,7 +43,7 @@ fn invoice(id: &str, end: i64) -> Invoice {
             "period": {"start": NOW - 30, "end": end}
         }]}
     }))
-    .unwrap()
+    .expect("test fixture")
 }
 
 fn remote(status: &str, invoices: Vec<Invoice>) -> RemoteSubscription {
@@ -54,7 +54,7 @@ fn remote(status: &str, invoices: Vec<Invoice>) -> RemoteSubscription {
             "status": status,
             "items": {"data": [{"id": "si_fixture", "price": "price_fixture"}]}
         }))
-        .unwrap(),
+        .expect("test fixture"),
         invoices,
     }
 }
