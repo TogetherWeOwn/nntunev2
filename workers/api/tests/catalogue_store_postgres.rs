@@ -2477,7 +2477,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
         let transfer = Command::parse(br#"{"kind":"transfer","args":{"track_id":"t","position_ms":1,"paused":true,"queue":["u"]}}"#)
             .ok_or("transfer")?;
         fresh().await?.device_command(&alice, "d-b", &transfer).await.map_err(|_| "cmd")?;
-        db.execute("UPDATE public.device_commands SET created_at = created_at - interval '31 seconds'", &[]).await.map_err(|e| e.to_string())?;
+        db.execute("UPDATE public.device_commands SET created_at = created_at - interval '31 seconds' WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?;
         age(2.0).await?;
         if !run(&alice, "d-b", false).await?.commands.is_empty() {
             return Err("an expired command was delivered".into());
@@ -2785,6 +2785,20 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
             let back = sync(&alice, "new-source", &paused("t2", 27_000)).await?;
             check(kinds(&back) == [("play".into(), Some(seq+1))] && back.commands[0].args == serde_json::json!({}), "confirm the original play")?;
         }
+
+        // Two more moves while a start is still on its way: the device it went to may yet play, so the last one waits.
+        sync(&alice, "new-source", &playing("t2", 40_000)).await?;
+        check(handoff(&alice, "new-target", "new-source", None).await? == HandoffOutcome::Accepted(16), "move away")?;
+        sync(&alice, "new-source", &paused("t2", 40_000)).await?;
+        sync(&alice, "new-source", &paused("t2", 40_000)).await?;
+        check(kinds(&sync(&alice, "new-target", &paused("t2", 7_000)).await?) == [("transfer".into(), Some(16))], "a start on its way")?;
+        check(handoff(&alice, "new-target", "new-source", None).await? == HandoffOutcome::Accepted(17), "move asked for again")?;
+        check(handoff(&alice, "new-source", "new-source", None).await? == HandoffOutcome::Accepted(18), "play here after all")?;
+        check(kinds(&sync(&alice, "new-source", &paused("t2", 40_000)).await?) == [("pause".into(), None)], "no second start while the first can still play")?;
+        let told = sync(&alice, "new-target", &format!(r#"{},"accepted":16"#, playing("t2", 40_100))).await?;
+        check(kinds(&told) == [("pause".into(), None)], "the device that got the first start is asked to pause")?;
+        sync(&alice, "new-target", &paused("t2", 40_200)).await?;
+        check(kinds(&sync(&alice, "new-source", &paused("t2", 40_000)).await?) == [("play".into(), Some(18))], "then this device plays on")?;
 
         // Legacy players start pulls locally and can truncate a queue. Only compatible peers may offer a move.
         let legacy = Sync::parse(br#"{"device_id":"old","label":"Legacy","kind":"phone","state":{"track_id":"t1","position_ms":0,"paused":true,"volume":70}}"#).ok_or("legacy sync")?;

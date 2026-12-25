@@ -318,7 +318,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	function receive(reply: DeviceSync): void {
 		const now = Date.now();
 		if (pinned && pinned.until < now) pinned = undefined;
-		const pin = pinned;
+		const pin = pinned, joined = devices.length > 0;
 		devices = reply.devices.map((device) => {
 			if (!pin || pin.id !== device.device_id || !device.state) return device;
 			let { state } = device;
@@ -345,10 +345,12 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			startBy = handoff.destination === mine?.id ? Date.now() + COMMAND_HOLD_MS : 0;
 			if (handoff.destination !== mine?.id) {
 				starts++;
-				if (player.selection.streamUrl && (media.preparing || !playing || reply.commands.some(({ kind }) => kind === 'pause'))) {
+				// The reply that carried this move's pause can be lost. A page's first sync only shows how the last move ended.
+				const missed = joined && (handoff.accepted || handoff.pending);
+				if (player.selection.streamUrl && (media.preparing || !playing || missed || reply.commands.some(({ kind }) => kind === 'pause'))) {
 					yielded = { grant: player.selection.streamUrl, to: handoff.destination, until: now + COMMAND_HOLD_MS };
 				}
-				if (starting || media.preparing) media.pauseCurrent();
+				if (starting || media.preparing || missed) media.pauseCurrent();
 			}
 		}
 		const receiver = follow;

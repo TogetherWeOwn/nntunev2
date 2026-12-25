@@ -425,6 +425,7 @@ FROM public.member_devices WHERE user_id = $1
 /// Return the newest handoff and its pause commands together. For the destination, taken_seq
 /// records an acknowledged start only. After a lost reply, a later pause clears the wait
 /// without making the receiver's previous queue authoritative.
+/// An earlier start may still be on its way to the destination, so `waits` can hold it. Only a later move waits for it.
 pub const STEP_SQL: &str = r#"
 WITH h AS (SELECT seq, destination, source, waits, delivered, created_at FROM public.member_handoffs WHERE user_id = $1),
 taken AS (
@@ -450,7 +451,7 @@ delivered AS (
     AND m.created_at > now() - interval '30 seconds'
     AND NOT EXISTS (SELECT 1 FROM unnest(m.waits) AS w (device_id)
     LEFT JOIN public.member_devices d ON d.user_id = $1 AND d.device_id = w.device_id
-    WHERE d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused)
+    WHERE w.device_id <> $2 AND (d.taken_seq IS NULL OR d.taken_seq < m.seq OR d.state_at IS NULL OR d.state_at <= d.taken_at OR NOT d.paused))
     RETURNING m.seq, m.source),
 popped AS (
     DELETE FROM public.device_commands WHERE user_id = $1 AND (target_device_id = $2 OR created_at <= now() - interval '30 seconds') RETURNING id, target_device_id, kind, args, created_at)
@@ -504,7 +505,7 @@ WITH account AS MATERIALIZED (
                 UNION SELECT origin.id WHERE origin.id <> $2
                 UNION SELECT w.device_id FROM unnest(m.waits) AS w(device_id)
                     LEFT JOIN public.member_devices d ON d.user_id = m.user_id AND d.device_id = w.device_id
-                    WHERE w.device_id <> $2 AND CASE WHEN m.delivered THEN w.device_id = m.destination
+                    WHERE CASE WHEN m.delivered THEN w.device_id = m.destination
                         ELSE (d.taken_seq >= m.seq AND d.paused AND d.state_at > d.taken_at) IS NOT TRUE END
                 ORDER BY 1
             ) FROM (SELECT CASE
@@ -524,7 +525,7 @@ WITH account AS MATERIALIZED (
     DELETE FROM public.device_commands WHERE user_id = $1 AND created_at <= now() - interval '30 seconds'
 ), paused AS (
     INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at)
-    SELECT $1, w, 'pause', '{}'::jsonb, now() FROM made, unnest(made.waits) AS w
+    SELECT $1, w, 'pause', '{}'::jsonb, now() FROM made, unnest(made.waits) AS w WHERE w <> $2
 )
 SELECT (SELECT count(*) FROM named) AS named, (SELECT seq FROM made) AS seq
 "#;
