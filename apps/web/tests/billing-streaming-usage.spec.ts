@@ -77,7 +77,7 @@ for (const { label, options, notice } of [
 	{
 		label: 'active free plan (reserved row never entitled)',
 		options: { planId: 'free' },
-		notice: 'Subscription is active'
+		notice: 'Subscription has no current payment'
 	},
 	{
 		label: 'never subscribed',
