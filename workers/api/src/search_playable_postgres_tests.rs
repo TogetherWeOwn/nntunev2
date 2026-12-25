@@ -40,6 +40,8 @@ mod search_playable {
     const MAP: u32 = 8;
     const SCOPE: u32 = 9;
 
+    include!("metadata_correction_postgres_tests.rs");
+
     fn scope(n: u32) -> [u8; 16] {
         let text = uid(SCOPE, n).replace('-', "");
         crate::worker_entry::private_browser_worker::hex(&text).unwrap()

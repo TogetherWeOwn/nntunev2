@@ -256,6 +256,8 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test the public edge TTFB probe offline
         run: python3 scripts/test_public_edge_ttfb.py
+      - name: Test which recording corrections are left for review
+        run: python3 scripts/test_metadata_correction.py
       - name: Test the Boat kit offline
         run: python3 scripts/test_boat_kit.py
       - name: Test bounded process-group cleanup
@@ -874,7 +876,8 @@ jobs:
         run: |
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_metadata_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::search_playable::
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'

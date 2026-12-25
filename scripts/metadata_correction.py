@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Move published tracks to the recording MusicBrainz now lists for them, with what members saved.
+
+  metadata_correction.py                              dry run: print the plan and change nothing
+  metadata_correction.py --apply PLAN --receipt FILE  apply the plan that the dry run printed
+  metadata_correction.py --rollback FILE              undo an applied plan from its receipt
+
+NNTUNE_APP_DATABASE_URL names the database with tracks and accounts, NNTUNE_MIRROR_DATABASE_URL
+the MusicBrainz mirror. A receipt holds account ids, so it is created readable by you alone.
+Exit 1 means that nothing changed, unless the message says that the commit is unconfirmed.
+"""
+
+import argparse
+from collections import defaultdict
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+from apply_migration import ApplyError, connection_env  # noqa: E402
+
+# Same length allowance as ARTIST_TITLE_LENGTH_TOLERANCE_MS in crates/nntune-music-source.
+LENGTH_TOLERANCE_MS = 2_000
+
+# Tables that name a song by recording: table, owner columns, recording column, its type, the rows
+# that name songs, and which row stays when a member saved both the old and the new recording.
+SAVED = (
+    ("member_playlist_tracks", ("playlist_id",), "track_mbid", "text", "true", "t.position"),
+    ("account_taste", ("user_id", "kind"), "target_id", "text", "t.kind = 'track'", "t.updated_at DESC"),
+    ("taste_exclusions", ("user_id", "kind"), "target_id", "text", "t.kind = 'track'", "t.created_at"),
+    ("member_hidden", ("user_id", "kind"), "mbid", "uuid", "t.kind = 'track'", "t.created_at"),
+)
+
+TRACKS = """SELECT json_build_object('track_id', t.id, 'recording', t.mbid, 'release', t.release_id,
+  'medium_no', t.medium_no, 'track_no', t.track_no, 'title', t.title, 'duration_ms', t.duration_ms)
+FROM public.tracks t WHERE t.mbid IS NOT NULL ORDER BY t.id;"""
+
+MIRROR = """WITH p AS MATERIALIZED (SELECT * FROM jsonb_to_recordset({tracks}) AS p(recording uuid, release uuid)),
+listed AS (
+  SELECT t.release_mbid, t.recording_mbid, t.medium_no, t.track_no, t.title
+  FROM (SELECT DISTINCT release FROM p) d JOIN public.mb_track t ON t.release_mbid = d.release
+  UNION SELECT t.release_mbid, t.recording_mbid, t.medium_no, t.track_no, t.title
+  FROM (SELECT DISTINCT recording FROM p
+    WHERE NOT EXISTS (SELECT FROM public.mb_release m WHERE m.mbid = p.release)) d
+  JOIN public.mb_track t ON t.recording_mbid = d.recording)
+SELECT json_build_object('kind', 'listing', 'release', t.release_mbid, 'recording', t.recording_mbid,
+  'medium_no', t.medium_no, 'track_no', t.track_no, 'titles', json_build_array(t.title, r.title),
+  'duration_ms', r.duration_ms)
+FROM listed t JOIN public.mb_recording r ON r.mbid = t.recording_mbid
+UNION ALL SELECT json_build_object('kind', 'release', 'release', mbid) FROM public.mb_release
+WHERE mbid IN (SELECT release FROM p)
+UNION ALL SELECT json_build_object('kind', 'recording', 'recording', mbid) FROM public.mb_recording
+WHERE mbid IN (SELECT recording FROM p)
+UNION ALL SELECT json_build_object('kind', 'merge', 'recording', old_mbid, 'into', recording_mbid)
+FROM public.mb_recording_redirect WHERE old_mbid IN (SELECT recording FROM p);"""
+
+
+class CorrectionError(Exception):
+    pass
+
+
+def literal(value):
+    return "'" + json.dumps(value).replace("'", "''") + "'::jsonb"
+
+
+class Session:
+    """One psql session. Every statement returns JSON rows, and nothing is committed until commit()."""
+
+    def __init__(self, variable):
+        try:
+            env = connection_env(os.environ.get(variable, ""))
+        except ApplyError as error:
+            raise CorrectionError(str(error).replace("DATABASE_URL", variable)) from None
+        self.errors = tempfile.TemporaryFile("w+")
+        self.process = subprocess.Popen(
+            ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"], env=env, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        # An open transaction rolls back when its session ends.
+        self.process.kill()
+        self.process.wait()
+        for pipe in (self.process.stdin, self.process.stdout, self.errors):
+            with contextlib.suppress(BrokenPipeError):
+                pipe.close()
+
+    def fail(self):
+        self.process.wait()
+        self.errors.seek(0)
+        found = [line for line in self.errors if line.startswith("ERROR:")]
+        # Only the SQLSTATE: connection errors can name hosts and roles.
+        raise CorrectionError(f"database refused: {found[0].split()[-1]}" if found else "database connection failed")
+
+    def rows(self, sql):
+        try:
+            self.process.stdin.write(sql + "\nSELECT 'end';\n")
+            self.process.stdin.flush()
+        except BrokenPipeError:
+            self.fail()
+        found = []
+        for line in self.process.stdout:
+            if line == "end\n":
+                return found
+            found.append(json.loads(line))
+        self.fail()
+
+    def commit(self):
+        try:
+            self.process.communicate("COMMIT;\n")
+        except BrokenPipeError:
+            pass
+        if self.process.returncode:
+            raise CorrectionError("the commit is unconfirmed: keep the receipt and start a new dry run")
+
+
+def place(row):
+    return row["release"], row["medium_no"], row["track_no"]
+
+
+def song(title):
+    return " ".join((title or "").casefold().split())
+
+
+def same_song(track, listing):
+    lengths = track["duration_ms"], listing["duration_ms"]
+    return (song(track["title"]) in map(song, listing["titles"]) and None not in lengths
+            and abs(lengths[0] - lengths[1]) <= LENGTH_TOLERANCE_MS)
+
+
+class Mirror:
+    def __init__(self, rows):
+        kinds = defaultdict(list)
+        for row in rows:
+            kinds[row.pop("kind")].append(row)
+        self.at = {place(row): row for row in kinds["listing"]}
+        self.on = defaultdict(set)
+        for row in kinds["listing"]:
+            self.on[row["release"]].add(row["recording"])
+        self.releases = {row["release"] for row in kinds["release"]}
+        self.recordings = {row["recording"] for row in kinds["recording"]}
+        self.merged = {row["recording"]: row["into"] for row in kinds["merge"]}
+
+    def match(self, track):
+        """(new recording or None, why). A track that needs no change gives its own recording."""
+        old, listing = track["recording"], self.at.get(place(track))
+        if track["release"] not in self.releases:
+            return None, "release_missing"
+        if listing and listing["recording"] == old:
+            return old, "same"
+        if old in self.on[track["release"]]:
+            return None, "position_moved"
+        if old in self.recordings:
+            return None, "recording_still_listed"
+        into = self.merged.get(old)
+        if into:
+            if into not in self.on[track["release"]] or (listing and listing["recording"] != into):
+                return None, "merge_disagrees"
+            return into, "merged"
+        if listing is None:
+            return None, "position_missing"
+        return (listing["recording"], "same_position") if same_song(track, listing) else (None, "different_song")
+
+    def editions(self, album):
+        """Releases that list every one of these tracks at the same place, for a person to choose from."""
+        listed = [{release for release in self.on if (row := self.at.get((release, *place(track)[1:])))
+                   and row["recording"] == track["recording"]} for track in album]
+        return sorted(set.intersection(*listed))
+
+
+def make_plan(tracks, mirror):
+    found = [(track, *mirror.match(track)) for track in tracks]
+    targets, albums = defaultdict(set), defaultdict(list)
+    for track, new, _ in found:
+        targets[track["recording"]].add(new)
+        albums[track["release"]].append(track)
+    corrections, review, unchanged = [], [], 0
+    for track, new, why in found:
+        # A member saved the recording, not one copy of it, so all its copies move together or stay.
+        if new not in (None, track["recording"]) and len(targets[track["recording"]]) > 1:
+            new, why = None, "copies_disagree"
+        if new is None:
+            listing = mirror.at.get(place(track))
+            review.append({**track, "reason": why, "listed": listing and listing["recording"]})
+            if why == "release_missing":
+                review[-1]["editions"] = mirror.editions(albums[track["release"]])
+        elif new == track["recording"]:
+            unchanged += 1
+        else:
+            corrections.append({**track, "new_recording": new, "reason": why})
+    digest = hashlib.sha256(json.dumps(corrections, sort_keys=True).encode()).hexdigest()
+    return {"plan": digest, "unchanged": unchanged, "corrections": corrections, "review": review}
+
+
+def read_plan(app):
+    tracks = app.rows(TRACKS)
+    with Session("NNTUNE_MIRROR_DATABASE_URL") as mirror:
+        listed = mirror.rows(MIRROR.format(tracks=literal(
+            [{"recording": t["recording"], "release": t["release"]} for t in tracks])))
+    return make_plan(tracks, Mirror(listed))
+
+
+def begin(app):
+    tables = ", ".join(f"public.{table}" for table in ("tracks", "library", *(row[0] for row in SAVED)))
+    app.rows(f"BEGIN; SET LOCAL lock_timeout = '5s'; LOCK TABLE {tables} IN SHARE ROW EXCLUSIVE MODE;")
+
+
+def move_tracks(app, tracks, old, new):
+    return app.rows(f"""UPDATE public.tracks t SET mbid = m.{new}
+FROM jsonb_to_recordset({literal(tracks)}) AS m(track_id uuid, {old} uuid, {new} uuid)
+WHERE t.id = m.track_id AND t.mbid = m.{old} RETURNING to_json(t.id);""")
+
+
+def move_saved(app, moves):
+    names = f"m AS (SELECT * FROM jsonb_to_recordset({literal(moves)}) AS m(old text, new text))"
+    undo = []
+    for table, owner, column, kind, songs, order in SAVED:
+        owners = ", ".join(f"t.{name}" for name in owner)
+        undo += app.rows(f"""WITH {names}, r AS (SELECT t.ctid AS at, row_number() OVER w AS n,
+    first_value(t.{column}::text) OVER w AS kept
+  FROM public.{table} t LEFT JOIN m ON m.old = t.{column}::text
+  WHERE {songs} AND t.{column}::text IN (SELECT old FROM m UNION SELECT new FROM m)
+  WINDOW w AS (PARTITION BY {owners}, COALESCE(m.new, t.{column}::text) ORDER BY {order}, t.{column}))
+DELETE FROM public.{table} t USING r WHERE t.ctid = r.at AND r.n > 1
+RETURNING json_build_object('table', '{table}', 'removed', to_jsonb(t), 'kept', r.kept);""")
+        undo += app.rows(f"""WITH {names} UPDATE public.{table} t SET {column} = m.new::{kind}
+FROM m WHERE {songs} AND t.{column}::text = m.old
+RETURNING json_build_object('table', '{table}', 'moved', to_jsonb(t), 'old', m.old);""")
+    undo += app.rows(f"""WITH {names}, n AS (SELECT l.idempotency_key AS key, l.recording_mbids AS old,
+    (SELECT array_agg(id ORDER BY first) FROM (SELECT COALESCE(m.new, u.id) AS id, min(u.ord) AS first
+      FROM unnest(l.recording_mbids) WITH ORDINALITY AS u(id, ord) LEFT JOIN m ON m.old = u.id
+      GROUP BY 1) d) AS new
+  FROM public.library l WHERE l.recording_mbids && ARRAY(SELECT old FROM m))
+UPDATE public.library l SET recording_mbids = n.new FROM n WHERE l.idempotency_key = n.key
+RETURNING json_build_object('table', 'library', 'key', n.key, 'old', n.old, 'new', n.new);""")
+    return undo
+
+
+def restore_saved(app, undo):
+    for table, owner, column, kind, _, _ in SAVED:
+        rows = [row for row in undo if row["table"] == table]
+        same = " AND ".join(f"x.{name} = u.{name}" for name in owner)
+        entry = f"(jsonb_populate_record(NULL::public.{table}, e->'{{}}')).*"
+        app.rows(f"""WITH u AS (SELECT {entry.format('moved')}, e->>'old' AS old
+  FROM jsonb_array_elements({literal([row for row in rows if 'moved' in row])}) e)
+UPDATE public.{table} x SET {column} = u.old::{kind} FROM u WHERE {same} AND x.{column} = u.{column}
+  AND NOT EXISTS (SELECT FROM public.{table} x WHERE {same} AND x.{column} = u.old::{kind});""")
+        # A song that the member has taken out since then stays out.
+        app.rows(f"""INSERT INTO public.{table} SELECT (r.was).* FROM (
+  SELECT jsonb_populate_record(NULL::public.{table}, e->'removed') AS was, e->>'kept' AS kept
+  FROM jsonb_array_elements({literal([row for row in rows if 'removed' in row])}) e) r
+WHERE EXISTS (SELECT FROM public.{table} x
+  WHERE {' AND '.join(f'x.{name} = (r.was).{name}' for name in owner)} AND x.{column} = r.kept::{kind})
+ON CONFLICT DO NOTHING;""")
+    app.rows(f"""UPDATE public.library l SET recording_mbids = u.old
+FROM jsonb_to_recordset({literal([row for row in undo if row['table'] == 'library'])})
+  AS u(key text, old text[], new text[])
+WHERE l.idempotency_key = u.key AND l.recording_mbids = u.new;""")
+
+
+def write_receipt(path, receipt):
+    try:
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            json.dump(receipt, file)
+            file.flush()
+            os.fsync(file.fileno())
+    except OSError as error:
+        raise CorrectionError(f"cannot write the receipt: {error.strerror}") from None
+
+
+def apply(app, wanted, path):
+    plan = read_plan(app)
+    corrections = plan["corrections"]
+    if plan["plan"] != wanted or not corrections:
+        raise CorrectionError("this is not the current plan: read a new dry run")
+    moves = [{"old": old, "new": new} for old, new in
+             sorted({(row["recording"], row["new_recording"]) for row in corrections})]
+    # Reading the mirror takes time, so members' tables are locked only after it.
+    begin(app)
+    moved = move_tracks(app, corrections, "recording", "new_recording")
+    left = app.rows(f"""SELECT to_json(t.id) FROM public.tracks t
+JOIN jsonb_to_recordset({literal(moves)}) AS m(old uuid) ON m.old = t.mbid;""")
+    if len(moved) != len(corrections) or left:
+        raise CorrectionError("a track changed while the plan was read")
+    undo = move_saved(app, moves)
+    write_receipt(path, {"plan": wanted, "tracks": corrections, "saved": undo})
+    app.commit()
+    return {"applied": wanted, "tracks": len(corrections), "saved": len(undo)}
+
+
+def rollback(app, path):
+    try:
+        receipt = json.loads(Path(path).read_text())
+        tracks, undo = receipt["tracks"], receipt["saved"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise CorrectionError("the receipt cannot be read") from None
+    begin(app)
+    moved = len(move_tracks(app, tracks, "new_recording", "recording"))
+    if moved not in (0, len(tracks)):
+        raise CorrectionError("some of these tracks have changed since the receipt was written")
+    if moved:
+        restore_saved(app, undo)
+        app.commit()
+    return {"rolled_back": receipt["plan"], "tracks": moved}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--apply", metavar="PLAN")
+    action.add_argument("--rollback", metavar="FILE")
+    parser.add_argument("--receipt", metavar="FILE")
+    args = parser.parse_args()
+    if bool(args.apply) != bool(args.receipt):
+        parser.error("--apply and --receipt go together")
+    try:
+        with Session("NNTUNE_APP_DATABASE_URL") as app:
+            if args.apply:
+                result = apply(app, args.apply, args.receipt)
+            elif args.rollback:
+                result = rollback(app, args.rollback)
+            else:
+                result = read_plan(app)
+    except CorrectionError as error:
+        sys.exit(f"metadata correction: {error}")
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
