@@ -1,0 +1,133 @@
+== 616 searches without edition titles: fe2c4b097 (base), 01ae4f388 (new). Edition titles are off, so d6323c55d reads the same.
+616 searches, 5 base and 5 new runs, 30805 rows (9705 songs) an answer set
+answers that differ from the first base run: 0
+
+million instructions: middle run (lowest to highest run)
+  p50        463.0 (462.9 to 463.0)  ->      388.9 (388.9 to 388.9)   1.19x
+  p90       2059.4 (2059.4 to 2059.4)  ->     1632.8 (1632.7 to 1632.8)   1.26x
+  p95       3707.9 (3707.9 to 3707.9)  ->     1881.2 (1881.2 to 1881.2)   1.97x
+  p99      11955.9 (11955.8 to 11956.0)  ->     2788.6 (2788.6 to 2788.6)   4.29x
+  worst    25402.6 (25402.5 to 25403.0)  ->     5314.2 (5314.1 to 5314.3)   4.78x
+
+ms of database CPU: middle run (lowest to highest run)
+  p50         45.3 (42.5 to 59.7)  ->       36.1 (34.6 to 64.6)   1.26x
+  p90        180.0 (155.2 to 209.1)  ->      111.5 (108.1 to 178.7)   1.61x
+  p95        301.6 (224.5 to 339.8)  ->      129.0 (126.1 to 197.3)   2.34x
+  p99        776.5 (559.5 to 1036.1)  ->      176.3 (164.5 to 286.5)   4.40x
+  worst     3702.1 (2564.9 to 4443.7)  ->      401.7 (346.8 to 881.6)   9.22x
+
+ms waited: middle run (lowest to highest run)
+  p50         47.7 (44.2 to 95.3)  ->       37.0 (35.5 to 122.8)   1.29x
+  p90        203.4 (156.8 to 275.3)  ->      112.3 (109.1 to 318.1)   1.81x
+  p95        408.2 (228.9 to 474.6)  ->      130.7 (126.8 to 421.0)   3.12x
+  p99        857.5 (563.3 to 1283.2)  ->      177.3 (166.0 to 751.4)   4.84x
+  worst     4383.9 (2585.0 to 5507.0)  ->      403.8 (347.7 to 2889.1)  10.86x
+
+million instructions by class: median and worst, base -> new
+  letters         72     192.4 ->   196.4     1223.1 ->  1233.8
+  one word        89     178.2 ->   177.6      528.7 ->   509.0
+  two words       60     258.5 ->   256.8     3979.4 ->  2074.8
+  title           50     635.6 ->   642.1     2015.1 ->  2020.6
+  artist          50     518.4 ->   525.5     1994.9 ->  2002.4
+  title artist    50    1364.0 ->  1134.1     4164.6 ->  2950.9
+  artist title    50    1378.2 ->  1117.9     3226.5 ->  2365.4
+  half typed      40    1122.6 ->  1124.0     2483.1 ->  2064.8
+  typo            40    1068.1 ->   932.1     2407.2 ->  1775.7
+  punctuation     15     451.9 ->   455.5     1378.8 ->  1330.9
+  other script    10     136.9 ->   118.6     4236.6 ->  2032.3
+  tags            64     840.4 ->   231.4    25402.6 ->  5314.1
+  long            20    2556.2 ->  1869.1     4283.8 ->  3050.5
+  nothing          6      81.2 ->    86.8      103.7 ->   109.2
+
+most expensive against base:
+  1.23 q=track%3Abig+sedex
+  1.16 q=track%3Afrom+caro&playable=1
+  1.15 q=track%3Awater+gamedeti
+  1.15 q=your+in&type=track&limit=25
+  1.11 q=cat&playable=1
+
+== The same searches once more: fe2c4b097 (base), 01ae4f388 (head), d6323c55d (new). They ran side by side, so ignore the times.
+616 searches, 1 runs of each version, 30805 rows (9705 songs) an answer set
+base: 0 answers differ from base's first run
+head: 0 answers differ from base's first run
+new: 0 answers differ from base's first run
+
+million instructions: middle run (lowest to highest run), gain over base
+  p50    base 449.8 (449.8 to 449.8)   head 374.6 (374.6 to 374.6) 1.20x   new 373.4 (373.4 to 373.4) 1.20x
+  p90    base 2121.5 (2121.5 to 2121.5)   head 1629.2 (1629.2 to 1629.2) 1.30x   new 1628.3 (1628.3 to 1628.3) 1.30x
+  p95    base 3743.6 (3743.6 to 3743.6)   head 1876.7 (1876.7 to 1876.7) 1.99x   new 1876.7 (1876.7 to 1876.7) 1.99x
+  p99    base 11954.1 (11954.1 to 11954.1)   head 2805.2 (2805.2 to 2805.2) 4.26x   new 2806.0 (2806.0 to 2806.0) 4.26x
+  worst  base 23956.7 (23956.7 to 23956.7)   head 5213.5 (5213.5 to 5213.5) 4.60x   new 5319.4 (5319.4 to 5319.4) 4.50x
+
+== 616 searches with edition titles: base, head and new as above, one at a time.
+616 searches, 5 runs of each version, 30811 rows (9711 songs) an answer set
+base: 0 answers differ from base's first run
+head: 0 answers differ from base's first run
+new: 0 answers differ from base's first run
+
+million instructions: middle run (lowest to highest run), gain over base
+  p50    base 573.6 (573.4 to 573.6)   head 551.7 (551.7 to 551.8) 1.04x   new 551.8 (551.7 to 551.9) 1.04x
+  p90    base 2591.9 (2591.9 to 2591.9)   head 2031.7 (2031.7 to 2031.7) 1.28x   new 2378.9 (2378.9 to 2378.9) 1.09x
+  p95    base 4602.7 (4601.3 to 4602.7)   head 2715.7 (2715.7 to 2715.7) 1.69x   new 3645.3 (3645.3 to 3645.3) 1.26x
+  p99    base 20468.0 (20467.3 to 20468.1)   head 8832.2 (8832.1 to 8832.3) 2.32x   new 8830.1 (8830.1 to 8830.2) 2.32x
+  worst  base 25855.8 (25826.1 to 25856.6)   head 9870.1 (9870.1 to 9870.2) 2.62x   new 9867.6 (9867.5 to 9867.7) 2.62x
+
+ms of database CPU: middle run (lowest to highest run), gain over base
+  p50    base 65.8 (51.8 to 91.5)   head 75.5 (54.3 to 87.7) 0.87x   new 72.5 (62.0 to 81.5) 0.91x
+  p90    base 224.3 (177.7 to 270.2)   head 195.0 (145.9 to 219.3) 1.15x   new 210.4 (174.1 to 244.8) 1.07x
+  p95    base 526.4 (306.2 to 635.9)   head 259.8 (230.5 to 299.2) 2.03x   new 339.4 (258.7 to 362.3) 1.55x
+  p99    base 2091.9 (1133.3 to 2227.5)   head 1016.6 (619.2 to 1134.6) 2.06x   new 696.1 (661.6 to 1309.3) 3.00x
+  worst  base 3831.3 (2205.7 to 4098.9)   head 1280.1 (1000.6 to 1380.5) 2.99x   new 1187.9 (706.8 to 1726.8) 3.23x
+
+ms waited: middle run (lowest to highest run), gain over base
+  p50    base 71.5 (52.8 to 137.1)   head 98.5 (56.1 to 113.6) 0.73x   new 77.3 (63.5 to 108.8) 0.93x
+  p90    base 324.1 (178.7 to 478.2)   head 235.3 (147.2 to 318.5) 1.38x   new 246.1 (175.1 to 434.2) 1.32x
+  p95    base 729.6 (308.3 to 883.5)   head 312.5 (235.6 to 613.8) 2.33x   new 393.9 (259.7 to 868.6) 1.85x
+  p99    base 2370.5 (1140.3 to 3561.2)   head 1087.7 (680.1 to 1290.2) 2.18x   new 845.5 (700.1 to 2749.6) 2.80x
+  worst  base 4514.4 (2207.7 to 4774.5)   head 1611.0 (1029.3 to 2692.8) 2.80x   new 1236.1 (761.5 to 3731.0) 3.65x
+
+million instructions by class, median and worst: base, head, new
+  letters         72   325.0 -> 319.7 -> 319.7    2992.2 -> 2995.8 -> 2997.0
+  one word        89   251.4 -> 237.3 -> 237.3    868.6 -> 832.1 -> 832.1
+  two words       60   286.5 -> 284.2 -> 284.2    4136.3 -> 2234.1 -> 2234.0
+  title           50   716.4 -> 721.2 -> 720.5    2315.1 -> 2319.3 -> 2319.7
+  artist          50   577.9 -> 583.9 -> 584.0    2212.3 -> 2218.0 -> 2217.6
+  title artist    50   1550.7 -> 1337.3 -> 1555.2    4602.6 -> 3227.2 -> 4607.1
+  artist title    50   1559.2 -> 1332.7 -> 1566.1    3623.4 -> 2606.9 -> 3628.0
+  half typed      40   1287.6 -> 1267.1 -> 1292.2    2944.5 -> 2353.4 -> 2949.0
+  typo            40   1329.5 -> 1057.9 -> 1334.1    2704.0 -> 2017.3 -> 2708.6
+  punctuation     15   496.1 -> 499.8 -> 499.3    2284.4 -> 2239.7 -> 2248.4
+  other script    10   173.8 -> 141.7 -> 141.7    195.6 -> 202.1 -> 202.1
+  tags            64   1024.5 -> 669.6 -> 669.6    25826.1 -> 9870.2 -> 9867.7
+  long            20   2895.9 -> 2070.7 -> 2900.5    4747.3 -> 3333.5 -> 4751.8
+  nothing          6   98.6 -> 103.1 -> 103.1    125.6 -> 130.1 -> 130.1
+
+head: 295 searches cost more than base, by 6 million on average
+  71 q=go+tag%3Anew&type=album&limit=25
+  66 q=up+black&playable=1
+  30 q=saga+kamonina&playable=1
+
+new: 378 searches cost more than base, by 5 million on average
+  72 q=go+tag%3Anew&type=album&limit=25
+  66 q=up+black&playable=1
+  30 q=saga+kamonina&playable=1
+
+== 288 searches among crowds of edition titles, side by side. Head loses results here.
+288 searches, 1 runs of each version, 7550 rows (7259 songs) an answer set
+base: 0 answers differ from base's first run
+head: 48 answers differ from base's first run
+  by class: no tag 3, year 9, new 5, genre 4, label 9, artist 5, album 4, track 9
+  rows in those answers: 1131 from base, 162 from head
+  such as
+    q=golden+tree+funk+power+desert&type=track&limit=25
+    q=golden+tree+funk+power+desert+year%3A2000-2099
+    q=golden+tree+funk+power+desert+tag%3Anew&playable=1
+new: 0 answers differ from base's first run
+
+million instructions: middle run (lowest to highest run), gain over base
+  p50    base 1080.6 (1080.6 to 1080.6)   head 1177.3 (1177.3 to 1177.3) 0.92x   new 1082.5 (1082.5 to 1082.5) 1.00x
+  p90    base 1970.0 (1970.0 to 1970.0)   head 2296.5 (2296.5 to 2296.5) 0.86x   new 1974.7 (1974.7 to 1974.7) 1.00x
+  p95    base 2407.1 (2407.1 to 2407.1)   head 2595.4 (2595.4 to 2595.4) 0.93x   new 2413.1 (2413.1 to 2413.1) 1.00x
+  p99    base 3138.1 (3138.1 to 3138.1)   head 3072.5 (3072.5 to 3072.5) 1.02x   new 3147.3 (3147.3 to 3147.3) 1.00x
+  worst  base 3312.4 (3312.4 to 3312.4)   head 3291.8 (3291.8 to 3291.8) 1.01x   new 3318.4 (3318.4 to 3318.4) 1.00x
+

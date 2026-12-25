@@ -393,12 +393,79 @@ async fn an_edition_is_found_by_its_own_words_only_where_the_mirror_indexes_them
         [format!("Zzqe Song (Maida Vale Session) {peel} 1-1")]
     );
 
+    loose_editions_hide_no_close_one(&tx).await;
+
     // Dropping the index takes edition words back out of search; nothing else changes.
     tx.batch_execute("DROP VIEW public.mb_search_edition")
         .await
         .unwrap();
     ordinary().await;
     unfound().await;
+}
+
+/// `releases` editions titled `title`, all of `year`, spread over `songs` songs that share no word with it.
+async fn seed_editions(tx: &Transaction<'_>, title: &str, year: i32, releases: i32, songs: i32) {
+    tx.batch_execute(&format!(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('{title}')::uuid, 'Vqx');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('{title} group')::uuid, 'Vqx', md5('{title}')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('{title} release' || n)::uuid, md5('{title}')::uuid, 'Vqx', {year}, md5('{title} group')::uuid
+           FROM generate_series(0, {releases} - 1) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('{title} song' || n)::uuid, md5('{title} release' || n)::uuid, 'Vqx'
+           FROM generate_series(0, {songs} - 1) n;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           SELECT md5('{title} release' || n)::uuid, md5('{title} song' || n % {songs})::uuid, 1, 1, '{title}'
+           FROM generate_series(0, {releases} - 1) n;"
+    ))
+    .await
+    .unwrap();
+}
+
+/// The edition read stops at 300 rows, before a tag drops any and before the editions of one song
+/// become one row. A long search still shows the page its close editions fill.
+async fn loose_editions_hide_no_close_one(tx: &Transaction<'_>) {
+    let cases = [
+        (
+            "blue moon over the river year:1990-1999",
+            ("live blue moon bonus mix over the river", 1980, 300),
+            "live blue moon over the river",
+        ),
+        (
+            "green lake under a mountain",
+            ("live green lake bonus mix under a mountain", 1995, 1),
+            "live green lake under a mountain",
+        ),
+    ];
+    for (_, (loose, year, songs), close) in cases {
+        seed_editions(tx, loose, year, 300, songs).await;
+        seed_editions(tx, close, 1995, 25, 25).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let mut pages = Vec::new();
+    for (q, _, close) in cases {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([("q", q), ("type", "track"), ("limit", "25")])
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        let found = search_mirror(tx, &query, None).await.unwrap().tracks;
+        // Equal scores and titles, so the page is in id order.
+        let want: Vec<String> = tx
+            .query_one(
+                "SELECT array_agg(id::text ORDER BY id)
+                 FROM (SELECT md5($1 || ' song' || n)::uuid AS id FROM generate_series(0, 24) n) s",
+                &[&close],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let right = found.iter().map(|t| (&t.mbid, t.title.as_str()));
+        pages.push((q, found.len(), right.eq(want.iter().map(|id| (id, close)))));
+    }
+    assert_eq!(pages, cases.map(|(q, ..)| (q, 25, true)));
 }
 
 #[tokio::test]
@@ -533,6 +600,75 @@ async fn an_album_of_one_release_is_found_like_any_other() {
     let query = parse_search_query("q=qqhl&playable=1").unwrap();
     let playable = search_mirror(&tx, &query, Some(&[song])).await.unwrap();
     assert_eq!(albums(&playable), [harbour]);
+    // Not a test of its own: ci.yml expects exactly eight in this module.
+    a_page_ranks_every_match(&tx).await;
+}
+
+async fn a_page_ranks_every_match(tx: &Transaction<'_>) {
+    for (name, releases) in [
+        ("Zzka Early", 6),
+        ("Their Zzka", 60),
+        ("Your Zzka", 7),
+        ("Zzlo Quen Vart Mibb Tosk", 5),
+        ("Zzlo Quen Vart Other", 2000),
+        ("Quillon Dawn", 50),
+        ("Quillon Dusk", 45),
+        ("Late Zzpe Quillon", 25),
+    ] {
+        seed_group(tx, name, releases).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let (close, loose) = ("Zzlo Quen Vart Mibb Tosk", "Zzlo Quen Vart Other");
+    let mut wrong = Vec::new();
+    for (case, q, limit, want) in [
+        (
+            "more releases beat a title that starts with the text",
+            "zzka artist:band",
+            1,
+            vec!["Their Zzka"],
+        ),
+        (
+            "both, best first",
+            "zzka artist:band",
+            2,
+            vec!["Their Zzka", "Zzka Early"],
+        ),
+        (
+            "five words, a page of strict matches: no loose one",
+            close,
+            1,
+            vec![close],
+        ),
+        (
+            "five words, too few strict matches: loose ones too",
+            close,
+            2,
+            vec![loose, close],
+        ),
+        (
+            "a strict match beats loose ones with more releases",
+            "zzpe quillon",
+            2,
+            vec!["Late Zzpe Quillon", "Quillon Dawn"],
+        ),
+    ] {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", q)
+            .append_pair("limit", &limit.to_string())
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        let found = search_mirror(tx, &query, None).await.unwrap();
+        let albums: Vec<_> = found.albums.into_iter().map(|a| a.title).collect();
+        let songs: Vec<_> = (found.tracks.into_iter())
+            .map(|t| t.title.replace(" Song", ""))
+            .collect();
+        if albums != want || songs != want {
+            wrong.push(format!("{case}: {albums:?} {songs:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// An album of one release is found the ways one of several releases is: by its title and its artist

@@ -22,6 +22,14 @@ const SEARCH_MAX_LIMIT: usize = 25;
 pub(crate) const PLAYABLE_WINDOW: usize = 100;
 /// Of those, the artists a `playable=1` search checks for something to play.
 pub(crate) const PLAYABLE_ARTISTS: usize = SEARCH_MAX_LIMIT;
+/// The word similarity a row needs to match. A kind's strict rows are the answer when they fill a
+/// page, its loose ones otherwise.
+const STRICT: &str = "0.8";
+const LOOSE: &str = "0.6";
+/// A search of this many words seldom fills a page at [`STRICT`], so it reads [`LOOSE`] first. Every
+/// strict match is also a loose one, so a kind whose loose rows do not fill a page needs no strict read.
+/// Edition titles are the exception: their read stops at 300 matches, which can leave the strict ones out.
+const LONG_SEARCH_WORDS: usize = 5;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
 const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
@@ -613,13 +621,20 @@ async fn search_once(
         keep(|o| &o.groups),
         keep(|o| &o.recordings),
     );
-    let several = query.text.contains(' ');
+    let words = query.text.split(' ').count();
+    let several = words > 1;
+    let loose_first = words >= LONG_SEARCH_WORDS && editions != Editions::Searched;
+    let (first, second) = if loose_first {
+        (LOOSE, STRICT)
+    } else {
+        (STRICT, LOOSE)
+    };
     let filters = &query.filters;
     let wants_artists = query.artists && filters.fits_artists();
     let wants_albums = query.albums && filters.fits_albums();
     let wants_tracks = query.tracks && filters.fits_tracks(&query.text);
     let (_, artists, albums, tracks) = try_join4(
-        word_floor(db, several.then_some("0.8")),
+        word_floor(db, several.then_some(first)),
         run(
             db,
             wants_artists,
@@ -652,14 +667,15 @@ async fn search_once(
         tracks,
     };
     let page = query.limit.min(SEARCH_MAX_LIMIT);
-    let short_albums = wants_albums && results.albums.len() < page;
-    let short_tracks = wants_tracks && results.tracks.len() < page;
-    if several && (short_albums || short_tracks) {
+    let again = |wanted: bool, found: usize| several && wanted && (found >= page) == loose_first;
+    let again_albums = again(wants_albums, results.albums.len());
+    let again_tracks = again(wants_tracks, results.tracks.len());
+    if again_albums || again_tracks {
         let (_, albums, tracks) = try_join3(
-            word_floor(db, Some("0.6")),
+            word_floor(db, Some(second)),
             run(
                 db,
-                short_albums,
+                again_albums,
                 (Kind::Albums, editions, pairs),
                 query,
                 albums_only,
@@ -667,7 +683,7 @@ async fn search_once(
             ),
             run(
                 db,
-                short_tracks,
+                again_tracks,
                 (Kind::Tracks, editions, pairs),
                 query,
                 tracks_only,
@@ -675,10 +691,10 @@ async fn search_once(
             ),
         )
         .await?;
-        if short_albums {
+        if again_albums && (!loose_first || albums.len() >= page) {
             results.albums = albums;
         }
-        if short_tracks {
+        if again_tracks && (!loose_first || tracks.len() >= page) {
             results.tracks = tracks;
         }
     }
