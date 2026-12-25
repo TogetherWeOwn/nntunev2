@@ -1,6 +1,7 @@
 """Put past mistakes back in the API's mirror SQL, and see the check refuse them and accept correct statements."""
 
 import contextlib
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,6 +33,7 @@ SLOW = {
         "SELECT recording_mbid FROM mb_recording_credit WHERE credited_name = $1 ORDER BY recording_mbid LIMIT 10",
     "a sort before the limit": "SELECT mbid FROM mb_release ORDER BY title LIMIT 10",
     "a count of everything": "SELECT count(*) FROM mb_track",
+    "a table that is read only by its key today": "SELECT mbid FROM mb_area WHERE name = $1",
 }
 CORRECT = {
     "one row by its key": "SELECT title FROM mb_recording WHERE mbid = $1::text::uuid",
@@ -140,6 +142,20 @@ class MirrorStatements(unittest.TestCase):
             failures, _ = mirror.check(self.url)
         self.assertTrue(failures)
         self.assertTrue(all(failure.startswith("workers/api/src/catalogue_suggest.rs:") for failure in failures), failures)
+
+    def test_a_statement_in_parentheses_that_cannot_be_planned_is_refused(self):
+        with self.edited("catalogue_suggest.rs", "lower(name) LIKE $2", "lower(nam) LIKE $2"):
+            failures, _ = mirror.check(self.url)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertRegex(failures[0], r"^workers/api/src/catalogue_suggest\.rs:\d+: the mirror cannot plan this")
+
+    def test_a_table_that_the_catalogue_leaves_empty_is_reported(self):
+        without = re.sub(r"INSERT INTO mb_area .*\n", "", mirror.CATALOGUE)
+        with (mock.patch.object(mirror, "DATABASE", mirror.DATABASE + "_empty"),
+              mock.patch.object(mirror, "CATALOGUE", without), mirror.mirror() as url):
+            failures, _ = mirror.check(url)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertRegex(failures[0], "^mb_area is empty here")
 
 
 if __name__ == "__main__":
