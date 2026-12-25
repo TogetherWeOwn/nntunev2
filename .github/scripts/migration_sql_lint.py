@@ -240,7 +240,7 @@ CONSTRAINT_OPTION_RE = re.compile(
     r"|match (?:full|partial|simple)|nulls (?:not )?distinct"
     r"|on (?:delete|update) (?:cascade|restrict|no action|set (?:null|default)(?: ?\([^)]*\))?))"
 )
-# Spelling out a default changes nothing. NOT VALID ends with VALIDATE, which reads the same rule.
+# Options PostgreSQL assumes anyway, plus NOT VALID because this lint does not track VALIDATE.
 DEFAULT_CONSTRAINT_OPTIONS = frozenset({
     "not valid", "not deferrable", "initially immediate", "enforced", "match simple",
     "nulls distinct", "on delete no action", "on update no action",
