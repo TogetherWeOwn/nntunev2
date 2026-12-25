@@ -68,6 +68,7 @@ class StagingTest(unittest.TestCase):
                 patch.object(deploy, "check_credentials"),
                 patch.object(deploy, "applier_locks", return_value=contextlib.nullcontext()),
                 patch.object(deploy, "connection", side_effect=envs * 5),
+                patch.object(deploy, "mirror_layout", return_value="row"),
                 patch.object(deploy, "mirror_state", return_value="absent"),
                 patch.object(deploy, "source_state", return_value=deploy.BASELINE),
                 patch.object(deploy, "runtime_role", return_value="replay"),
@@ -130,7 +131,8 @@ class StagingTest(unittest.TestCase):
                                    runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
                                    settled=Mock(return_value=0)),
                     patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
-                        patch.object(deploy, "mirror_state", return_value="190836|31|digest"),
+                    patch.object(deploy, "mirror_layout", return_value="row"),
+                    patch.object(deploy, "mirror_state", return_value="190836|31|digest"),
                     patch.object(deploy, "source_state", return_value="190836|31|digest"),
                     patch.object(deploy, "install", side_effect=failure), patch.object(deploy, "stop") as stop,
                     patch.object(deploy, "command") as command,
@@ -167,6 +169,7 @@ class StagingTest(unittest.TestCase):
                                runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
                                settled=Mock(return_value=0)),
                 patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
+                patch.object(deploy, "mirror_layout", return_value="row"),
                 patch.object(deploy, "mirror_state", side_effect=["190836|31|digest", "190836|31|digest",
                                                                   "190837|31|next"]),
                 patch.object(deploy, "source_state", side_effect=lambda remote: remote),
@@ -223,6 +226,7 @@ class StagingTest(unittest.TestCase):
                            source_state=Mock(side_effect=lambda remote: mirror["local"] or remote),
                            mirror_plan=Mock(side_effect=lambda env, entries: pending),
                            # A granted cycle publishes titles and replays nothing, so the mirror stays put.
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(return_value="190900|31|a"),
                            titles_published=Mock(side_effect=lambda: store["published"])),
             patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install", side_effect=install),
@@ -392,6 +396,7 @@ class StagingTest(unittest.TestCase):
                            mirror_plan=Mock(return_value={"record": [], "apply": []}),
                            connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror",
                                                                              "PGDATABASE": "postgres", "PGUSER": role}),
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(side_effect=lambda env: host["mirror"]),
                            source_state=Mock(side_effect=lambda remote: host["store"]),
                            pending_titles=Mock(side_effect=lambda local: None if host["titles"] == "published"
@@ -528,6 +533,7 @@ class StagingTest(unittest.TestCase):
                            runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
                            settled=Mock(return_value=0), source_state=Mock(side_effect=lambda remote: remote),
                            connection=Mock(side_effect=lambda config, role: {"PGUSER": role}),
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(side_effect=lambda env: "190900|31|b" if deploy.install.called
                                              else "190836|31|a")),
             patch("builtins.print") as printed,
@@ -637,6 +643,7 @@ class StagingTest(unittest.TestCase):
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
             patch.object(deploy, "revision", return_value=read),
             patch.multiple(deploy, mirror_entries=Mock(return_value=entries), unit_off=Mock(return_value=True),
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(return_value="x"), sql=Mock(side_effect=sql), stop=DEFAULT,
                            apply_migration=Mock(side_effect=runner),
                            connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror", "PGUSER": role}),
@@ -1384,7 +1391,8 @@ json.dump(state, open({str(db)!r}, "w"))
             patch.multiple(deploy, unit_off=Mock(return_value=True), check_credentials=DEFAULT,
                            applier_locks=Mock(return_value=contextlib.nullcontext()),
                            connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror", "PGUSER": role}),
-                           mirror_entries=Mock(return_value=[]), mirror_state=Mock(return_value="absent"),
+                           mirror_entries=Mock(return_value=[]), mirror_layout=Mock(return_value="row"),
+                           mirror_state=Mock(return_value="absent"),
                            source_state=Mock(return_value=deploy.BASELINE), runtime_role=Mock(return_value="replay"),
                            sql=Mock(side_effect=sql), settled=Mock(return_value=0), migrate=DEFAULT),
             patch("builtins.print"),
@@ -1628,6 +1636,16 @@ json.dump(state, open({str(db)!r}, "w"))
         deploy.run(f"compact-resume {ref} {retired_plan}")
         self.assertEqual(state["timer"], "enabled")
 
+        for mode, (_, allowed) in deploy.COMMANDS.items():
+            for layout in deploy.ALL_LAYOUTS - allowed:
+                with self.subTest(disallowed=(mode, layout)), self.assertRaises(deploy.Refused) as raised:
+                    deploy.require_layout(mode, layout)
+                named = [candidate for candidate in deploy.COMMANDS if candidate in str(raised.exception)]
+                self.assertTrue(named, str(raised.exception))
+                self.assertTrue(all(layout in deploy.COMMANDS[candidate][1] for candidate in named))
+        with patch.object(deploy, "sql", return_value="x|t"), \
+                self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
+            deploy.mirror_layout({})
 
     def test_rollback_withdraws_every_compact_plan_and_fresh_status_recovers(self):
         h = self._compact_harness()
