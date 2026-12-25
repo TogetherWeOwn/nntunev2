@@ -18,7 +18,7 @@ const VERSION: &str = "Returned+/Version==";
 const ETAG: &str = "\"opaque-2\"";
 
 fn locator(binding: S3Binding) -> S3Locator {
-    S3Locator::new(BUCKET.into(), KEY.into(), binding).unwrap()
+    S3Locator::new(BUCKET.into(), KEY.into(), binding).expect("build fixture S3 locator")
 }
 
 fn context() -> EnvelopeContext {

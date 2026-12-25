@@ -74,7 +74,7 @@ describe('a radio that answers after the member chose another song', () => {
 		const { player: fake, playSelected } = player();
 		const reply = late();
 		const started = start(fake);
-		await playTracks(fake, [song('chosen')], 0);
+		await playTracks(fake, [song('chosen')], song('chosen'));
 		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
 		await started;
 		expect(playSelected).toHaveBeenCalledOnce();
