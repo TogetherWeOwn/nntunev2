@@ -29,6 +29,31 @@ REVIEWED_UNAPPLIED = {
             target="app",
         ),
     ),
+    (1417703572, "TogetherWeOwn/nntunev2", 3245, "main", "integration/catalogue-fulfilment-verified"): tuple(
+        UnappliedRename(
+            reviewed_head="599c0da0e9dbd852ec4c632a6736d5c6e7c60360",
+            accepted_base="f9913ac9139a13a0de9d0fcf1f40a64795155831",
+            reviewed_merge="3c33ca8c2954c73713efc5288f01917dc24ad578",
+            old_path=f"migrations/{number - 1:04d}_{name}.sql",
+            new_path=f"migrations/{number:04d}_{name}.sql",
+            sha256=sha256,
+            target=target,
+        )
+        for number, name, target, sha256 in (
+            (107, "owner_plans", "app", "02e5e7f6c96c4bee0bc0766373ac9c61587092457fed59369b954d6f6405d2ff"),
+            (109, "ingest_part_receipt", "app", "28c36e9e017e8932061653c0e4690b1ac42580a25e25424313fbff26931d4355"),
+            (110, "flac_import_identity", "app", "c80f2f6d8e068d3ec27d4d432c44a453a2be3af3971666e2d797e61705f713b8"),
+            (112, "mb_release_disambiguation", "mirror", "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"),
+            (113, "mb_release_group_title_prefix", "mirror", "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"),
+            (114, "mb_artist_title_indexes", "mirror", "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"),
+            (115, "mb_search_album_pair", "mirror", "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"),
+            (117, "member_handoffs", "app", "91e063b0e3d1ab7a13fa77ee6ccdf31ea44b4a7ae6379a71d2c0fc0dd701d081"),
+            (119, "mb_title_confirmation", "mirror", "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"),
+            (120, "mb_search_edition", "mirror", "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"),
+            (122, "flac_import_staging", "app", "99246aef023278a75da39bce93988d90253c39b8410b0c4e4bf70b93bb179c12"),
+            (123, "publication_receipts", "app", "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"),
+        )
+    ),
     (1417703572, "TogetherWeOwn/nntunev2", 2667, "main", "feat/headless-kofra-playback"): (
         UnappliedRename(
             reviewed_head="b24f723a6d2222ab02d862b0e81f79daf6ef0f88",
@@ -37,6 +62,16 @@ REVIEWED_UNAPPLIED = {
             old_path="migrations/0071_service_accounts.sql",
             new_path="migrations/0072_service_accounts.sql",
             sha256="e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6",
+            target="app",
+        ),
+    ),
+    (1417703572, "TogetherWeOwn/nntunev2", 3379, "main", "feat/devices-per-plan-3281"): (
+        UnappliedRename(
+            reviewed_head="541cd79fb2a05168e01362d86e42563bb2df59cb",
+            accepted_base="f9913ac9139a13a0de9d0fcf1f40a64795155831",
+            old_path="migrations/0106_member_playback_handoff.sql",
+            new_path="migrations/0107_member_playback_handoff.sql",
+            sha256="db2179afb5f5b1cd1b28883b8bdf68b312a4a315c6700657def0039e6dee166f",
             target="app",
         ),
     ),
