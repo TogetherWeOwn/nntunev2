@@ -459,7 +459,14 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         import tomllib
         sql_lint, rollback_safe = self._import_linter()
         manifest = tomllib.loads((REPO_ROOT / "migrations/manifest.toml").read_text(encoding="utf-8"))
-        last_20 = [f"migrations/{entry['file']}" for entry in manifest["migration"][-20:]]
+        # 0106 blocks writes to catalogue_s3_sources and reached main before this lint did.
+        merged_blocker = "migrations/0106_catalogue_source_job_index.sql"
+        self.assertEqual(
+            [code for code, _, _ in sql_lint.check_large_table_indexes([merged_blocker], REPO_ROOT)],
+            ["large-table-index-not-concurrent"],
+        )
+        registered = [f"migrations/{entry['file']}" for entry in manifest["migration"]]
+        last_20 = [rel for rel in registered if rel != merged_blocker][-20:]
         self.assertEqual(len(last_20), 20)
         start = time.monotonic()
         squawk_problems = sql_lint.run_squawk(last_20, REPO_ROOT)
@@ -474,6 +481,34 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.assertEqual(squawk_problems, [])
         self.assertEqual(index_problems, [])
         self.assertEqual(rollback_problems, [])
+
+    def test_migration_already_on_main_is_not_linted_again_on_a_stacked_branch(self):
+        header = "SET search_path = public, pg_catalog;\n"
+        self.write_migration("0001_users.sql", "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n")
+        self.write_manifest([self.manifest_entry("0001_users.sql")])
+        stack_base = self.init_git_base()
+        self.git("branch", "stacked")
+        self.write_migration("0002_on_main.sql", header + "CREATE INDEX users_email_idx ON public.users (email);\n")
+        merged = [self.manifest_entry("0001_users.sql"), self.manifest_entry("0002_on_main.sql")]
+        self.write_manifest(merged)
+        self.git("add", "migrations")
+        self.git("commit", "-qm", "blocking index lands on main")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        self.assert_violation(
+            self.run_gate("--base-ref", stack_base), "large-table-index-not-concurrent", "migrations/0002_on_main.sql"
+        )
+
+        self.git("checkout", "-q", "stacked")
+        self.git("merge", "-q", "--no-ff", "-m", "bring main in", "refs/remotes/origin/main")
+        result = self.run_gate("--base-ref", stack_base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.write_migration("0003_own.sql", header + "CREATE INDEX users_id_idx ON public.users (id);\n")
+        self.write_manifest([*merged, self.manifest_entry("0003_own.sql")])
+        self.assert_violation(
+            self.run_gate("--base-ref", stack_base), "large-table-index-not-concurrent", "migrations/0003_own.sql"
+        )
 
     def test_staged_commit_enforces_all_custom_rules_and_only_checks_staged_changes(self):
         import os

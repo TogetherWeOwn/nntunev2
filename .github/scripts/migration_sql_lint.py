@@ -1625,6 +1625,23 @@ def read_base_file(git_root, base_commit, rel_path):
     return result.stdout.decode("utf-8", "replace")
 
 
+def accepted_on_main(git_root, migrations, blobs):
+    """Return migrations whose bytes origin/main already holds; no branch may edit those.
+
+    A commit that is itself on main gets no exemption, so the push run still lints what it merged.
+    """
+    if not migrations:
+        return set()
+    main = _git(git_root, "rev-parse", "--verify", "--quiet", "origin/main^{commit}")
+    if main.returncode != 0:
+        return set()
+    main_sha = main.stdout.decode("utf-8", "replace").strip()
+    if _git(git_root, "merge-base", "--is-ancestor", "HEAD", main_sha).returncode == 0:
+        return set()
+    main_blobs = base_tree_blobs(git_root, main_sha)
+    return {rel for rel in migrations if rel in main_blobs and main_blobs[rel] == blobs.get(rel)}
+
+
 def load_manifest_targets(root):
     manifest_path = root / "migrations" / "manifest.toml"
     if not manifest_path.is_file():
@@ -2129,9 +2146,12 @@ def check_working_tree(root, base_commit):
     changed_migrations, changed_sql = discover_changed_in_working_tree(root, base_commit)
     if not changed_migrations and not changed_sql:
         return []
+    blobs = {rel: git_blob_sha1((root / rel).read_bytes()) for rel in changed_migrations}
+    accepted = accepted_on_main(root, changed_migrations, blobs)
+    unmerged = [rel for rel in changed_migrations if rel not in accepted]
     problems = []
-    problems.extend(run_squawk(changed_migrations, root))
-    problems.extend(check_large_table_indexes(changed_migrations, root))
+    problems.extend(run_squawk(unmerged, root))
+    problems.extend(check_large_table_indexes(unmerged, root))
     problems.extend(check_unapplied_sql_files(changed_sql, changed_migrations, root, root, base_commit))
     return problems
 
@@ -2171,6 +2191,7 @@ def check_staged(git_root, *, tree=None):
     changed_sql = sorted(p for p in changed_paths if is_watched_non_migration_sql(p))
     if not changed_migrations and not changed_sql:
         return []
+    accepted = accepted_on_main(git_root, changed_migrations, base_tree_blobs(git_root, tree))
 
     effect_base = resolve_effect_base(git_root, base_commit)
     if effect_base and effect_base != base_commit:
@@ -2190,7 +2211,9 @@ def check_staged(git_root, *, tree=None):
                 if p:
                     to_copy.add(p)
         _materialize_tree_files(git_root, tree, sorted(to_copy), stage)
-        existing_migrations = [rel for rel in changed_migrations if (stage / rel).is_file()]
+        existing_migrations = [
+            rel for rel in changed_migrations if rel not in accepted and (stage / rel).is_file()
+        ]
         existing_effect_migrations = [rel for rel in effect_migrations if (stage / rel).is_file()]
 
         problems = []
