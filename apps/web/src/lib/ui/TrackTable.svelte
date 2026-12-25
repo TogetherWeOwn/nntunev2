@@ -94,7 +94,7 @@
 			...tasteExclusionActions('track', row.id, owner),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner),
-			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
+			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', atOnce: true, run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
 		];

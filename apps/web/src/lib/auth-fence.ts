@@ -24,7 +24,7 @@ function retireAccountSession() {
 	previous?.controller.abort();
 }
 
-const PENDING_PREFIX = 'nntune.auth.pending.v1.';
+export const PENDING_PREFIX = 'nntune.auth.pending.v1.';
 /** Of a sign-in without the lock. The lock cannot tell when that one is over, so nobody else takes its marker away. */
 const UNLOCKED_PREFIX = `${PENDING_PREFIX}unlocked.`;
 const CACHES_MS = 500;

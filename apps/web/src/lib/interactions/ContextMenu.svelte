@@ -1,16 +1,21 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { heldAccountSession } from '../auth-fence.js';
 	import { listen, stopListening } from './listen.js';
 	import { inlineSingleActions, menuPosition, type MenuAction, type MenuRequest } from './context-menu.js';
 	import ContextMenu from './ContextMenu.svelte';
+	import { openedBy } from './opened-by.js';
 
-	let { request, onclose, onactivate, submenu = false }: {
+	let { request, onclose, onactivate, submenu = false, opener }: {
 		request: MenuRequest;
 		onclose: () => void;
 		onactivate?: () => void;
 		submenu?: boolean;
+		/** Of the menu that a submenu belongs to. */
+		opener?: ReturnType<typeof openedBy>;
 	} = $props();
+	// A press is for whoever opened the menu. The page can miss that someone else has signed in since.
+	const isOpener = untrack(() => opener) ?? openedBy();
 	let menu: HTMLDivElement;
 	let opening: MenuRequest;
 	let active = $state(0);
@@ -89,7 +94,11 @@
 		if (action.disabled) return;
 		if (history.length && index === 0) { back(); return; }
 		if (action.children) openSubmenu(index);
-		else { finish(); action.run(); }
+		else {
+			finish();
+			if (action.atOnce) action.run();
+			else void isOpener().then((same) => { if (same) action.run(); });
+		}
 	}
 
 	function close(restore = true) {
@@ -285,7 +294,7 @@
 	{/each}
 	{#if child}
 		{#key child}
-			<ContextMenu request={child} submenu onclose={() => (child = null)} onactivate={finish} />
+			<ContextMenu request={child} submenu opener={isOpener} onclose={() => (child = null)} onactivate={finish} />
 		{/key}
 	{/if}
 </div>

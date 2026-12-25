@@ -97,7 +97,7 @@ export function playlistActions(playlist: PlaylistSummary): MenuAction[] {
 	const make = (is_public: boolean, hint?: string): MenuAction =>
 		({ label: is_public ? 'Make public' : 'Make private', hint, run: () => void memberPlaylists.update(id, { is_public }) });
 	const access = pending ? [make(false), make(true)] : is_public
-		? [make(false, 'Public now. Any NNTune member with the link can open it.'), { label: 'Copy link', run: () => void copyLink(id) }]
+		? [make(false, 'Public now. Any NNTune member with the link can open it.'), { label: 'Copy link', atOnce: true, run: () => void copyLink(id) }]
 		: [make(true, 'Private now. Only you can open it.')];
 	return [
 		{ label: 'Edit details', run: () => playlistDialogs.edit(id) },

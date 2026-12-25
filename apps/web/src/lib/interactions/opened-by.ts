@@ -1,0 +1,31 @@
+import { captureAuthFence, currentListener, PENDING_PREFIX } from '../auth-fence.js';
+import { pushToast } from '../shell/toasts.js';
+
+const MARKS_MS = 500;
+
+async function listMarks(): Promise<string | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			caches.keys().then((keys) => keys.filter((key) => key.startsWith(PENDING_PREFIX)).sort().join()),
+			new Promise<undefined>((resolve) => { timer = setTimeout(resolve, MARKS_MS, undefined); })
+		]);
+	} catch { return undefined; } finally { clearTimeout(timer); }
+}
+/** Where storage refused a sign-in, only its mark in the caches tells of it. This just looks, a second time if the browser is slow: the page finds out in its own time. */
+const signInMarks = async () => await listMarks() ?? await listMarks();
+
+/**
+ * Call it when something opens that a listener acts on later. The answer says whether that listener is still the one signed in,
+ * also in a tab that has missed the switch. Someone who opens it on a page the last listener left has opened it for themselves.
+ */
+export function openedBy() {
+	const opener = currentListener(), before = signInMarks();
+	return async () => {
+		if ((await before) === (await signInMarks()) && opener.isCurrent()) return true;
+		// The page now finds out as well, and loads for whoever is signed in.
+		await captureAuthFence();
+		if (opener.isCurrent()) pushToast('We couldn’t do that. Try again.');
+		return false;
+	};
+}
