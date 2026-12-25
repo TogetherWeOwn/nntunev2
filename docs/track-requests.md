@@ -422,9 +422,38 @@ Any value other than `true`, `false` or unset fails the deploy at the same
 point. Both are read only while fulfilment is on: its own switch set to `false`
 [ends imports too](#source-connection-fulfilment), whatever these two say.
 
-Pausing imports and withdrawing database rights are separate operations.
-Before withdrawing rights, pause imports and confirm a tick with no releases
-in progress. Keep stored audio and publication receipts in place for replay.
+### Check for open claims before shutdown
+
+Before a planned withdrawal of import rights or a planned fulfilment shutdown,
+check that publication has finished. Either change stops the cron from
+settling claims. A paused tick can report `0 releasing` while a completed
+publication still has an open claim.
+
+1. Pause new imports. Keep existing import rights, the placement coordinator,
+   and the scheduled Worker available while claims settle. Pausing imports
+   still allows new source jobs. If source calls must stop immediately, do
+   not delay shutdown. Do not restart fulfilment to run this check.
+2. Wait until more than one minute after the last publication. Confirm that
+   a subsequent paused tick reports `tick ran true` and `0 releasing`.
+3. With existing read access, run this check on the placement mirror primary
+   immediately before the change.
+
+   ```sql
+   SELECT in_flight = 0 AND NOT offline AND writer IS NULL AND operation IS NULL
+          AND NOT EXISTS (
+              SELECT FROM public.nntune_placement_claims_v1
+              WHERE retired_at IS NULL
+          ) AS drained
+   FROM public.nntune_placement_gate_v1
+   WHERE singleton AND installed;
+   ```
+
+4. Proceed only if the query returns exactly one row with `drained = true`.
+   If publication resumes, repeat the check after the next grace period
+   and paused tick. If you cannot confirm the result, stop the planned change
+   and contact the placement owner. Never clear a hold or retire claims by hand.
+
+Keep stored audio and publication receipts in place for replay.
 
 ### Going back to an older build
 
@@ -433,6 +462,8 @@ build from before one job per edition does not recognise these jobs. With
 fulfilment on, it starts open requests again, even one whose start was never
 confirmed or whose source job still runs. So switch fulfilment off before
 reverting to such a build, and keep it off until this build is live again.
+
+For a planned rollback, [check for open claims](#check-for-open-claims-before-shutdown) before step 1.
 
 1. **Switch off.** The switch is the `production` Environment variable
    `REQUEST_FULFILMENT_PRODUCTION_ENABLED`. First check that no other level has
@@ -798,6 +829,7 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 Production arms it only when the `production` Environment variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
 adds the var and both secrets from the same Environment, or fails.
+Before a planned shutdown, [check for open claims](#check-for-open-claims-before-shutdown).
 Only a set `false` switches it off again. That deploy removes the cron, the
 catalogue writer and placement coordinator bindings and the vars
 `REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
