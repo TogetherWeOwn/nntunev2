@@ -91,7 +91,7 @@ test('429 limit shows paywall with Retry-After countdown and upgrade CTA', async
 	}
 });
 
-test('402 limit shows terminal paywall with usage and upgrade CTA, no countdown', async ({ page }) => {
+test('402 hours cap shows terminal paywall with a usage link, no upgrade or countdown', async ({ page }) => {
 	await toCheckoutLimit(
 		page,
 		402,
@@ -109,7 +109,8 @@ test('402 limit shows terminal paywall with usage and upgrade CTA, no countdown'
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	await expect(dialog).toContainText(/used all your listening hours/i);
 	await expect(dialog).toContainText(/track already playing finishes/i);
-	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
+	await expect(dialog).not.toContainText(/upgrade/i);
+	await expect(dialog.getByRole('link', { name: 'Check your usage' })).toHaveAttribute('href', '/account/billing');
 	await expect(page.getByTestId('paywall-countdown')).toHaveCount(0);
 
 	await dialog.getByRole('button', { name: /not now/i }).click();

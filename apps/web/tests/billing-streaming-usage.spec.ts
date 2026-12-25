@@ -10,6 +10,7 @@ async function mockBilling(
 		currentPeriodEnd = null as string | null,
 		subscriptionStatus = 200,
 		usageStatus = 200,
+		canChangePlan = undefined as boolean | undefined,
 		plans = null as Array<Record<string, unknown>> | null
 	} = {}
 ): Promise<void> {
@@ -24,7 +25,8 @@ async function mockBilling(
 				status,
 				currentPeriodEnd,
 				graceUntil: null,
-				cancelAtPeriodEnd: false
+				cancelAtPeriodEnd: false,
+				canChangePlan
 			})
 		})
 	);
@@ -134,4 +136,15 @@ test('meter and warnings score against the /v1/plans cap, not the mirror', async
 	await expect(page.locator('main')).not.toContainText("You've crossed 80%");
 	const shown = await page.evaluate(() => localStorage.getItem('nntune:usage-warning:2026-10:80'));
 	expect(shown).toBeNull();
+});
+
+test('a capped member who cannot change plans is offered no upgrade', async ({ page }) => {
+	await mockBilling(page, { streamSecondsMonth: 120 * 3600, canChangePlan: false, plans: planRows(120) });
+	await page.goto('/account/billing');
+
+	const usage = page.getByRole('region', { name: 'Usage for 2026-10' });
+	await expect(usage).toContainText('Streaming: 120.0 / 120 hrs (100%)');
+	await expect(usage).toContainText('New playback pauses until your hours reset');
+	await expect(usage).toContainText('Resets 1 Nov, 00:00 UTC');
+	await expect(page.locator('main')).not.toContainText(/upgrade/i);
 });

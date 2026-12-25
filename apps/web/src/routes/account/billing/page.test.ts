@@ -178,6 +178,21 @@ describe('billing loader with an unconfirmed plan', () => {
 	});
 });
 
+it('tells a capped member who cannot change plans when hours reset, not to upgrade', async () => {
+	const data = await loadPage(mockFetch({
+		'/v1/me/subscription': {
+			status: 200, body: { ...PAID_SUBSCRIPTION, planId: 'plus', canChangePlan: false }
+		},
+		'/v1/me/usage': { status: 200, body: { ...USAGE_HEAVY, streamSecondsMonth: 100 * 3600 } }
+	}));
+
+	expect(data.usageStatus).toMatchObject({ state: 'hard', upgradeTo: null });
+	const body = await renderPage(data);
+	expect(body).toContain('New playback pauses until your hours reset');
+	expect(body).toContain('Resets 1 Nov, 00:00 UTC');
+	expect(body).not.toMatch(/upgrade/i);
+});
+
 describe('billing period-end wording', () => {
 
 	it.each([

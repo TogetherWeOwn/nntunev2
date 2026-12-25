@@ -70,8 +70,7 @@
 	);
 	const status = $derived.by(() => {
 		if (livePlan === null || !data.usage || !data.usageStatus) return data.usageStatus;
-		const scored = evaluateUsage(livePlan, data.usage);
-		return data.canUpgrade ? scored : { ...scored, upgradeTo: null };
+		return evaluateUsage(livePlan, data.usage, data.canUpgrade);
 	});
 
 	$effect(() => {

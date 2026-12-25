@@ -91,7 +91,7 @@ function atCapDetail(headers: Headers, now: Date = new Date()): string {
 	const reset = formatResetInstant(resetsAt);
 	const resetClause = reset ? ` Your hours ${reset.replace(/^Resets/, 'reset')}.` : '';
 	return (
-		`New playback pauses until your hours reset or you upgrade — ` +
+		`New playback pauses until your hours reset — ` +
 		`a track already playing finishes.${resetClause}`
 	);
 }
@@ -210,7 +210,9 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 	if (terminal && code === 'plan_limit_exceeded' && dimension === 'stream_hours_month') {
 		return {
 			...base,
-			ctaHref: PRICING_HREF,
+			// The billing page offers an upgrade only to a member who can change plans.
+			ctaHref: BILLING_HREF,
+			ctaLabel: 'Check your usage',
 			headline: "You've used all your listening hours",
 			detail: atCapDetail(res.headers)
 		};
