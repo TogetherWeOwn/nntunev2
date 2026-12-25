@@ -24,6 +24,8 @@ pub(super) struct Wire {
     pub undone: Rc<Cell<bool>>,
     /// The source takes the next job, and its reply never arrives.
     pub lose_reply: Rc<Cell<bool>>,
+    /// Only the route that opens starts fails.
+    pub starts_down: Rc<Cell<bool>>,
     /// When the job of each used start ends.
     ends: Rc<RefCell<BTreeMap<String, u64>>>,
     runs_for: u64,
@@ -51,6 +53,7 @@ impl Wire {
             record,
             undone: Rc::default(),
             lose_reply: Rc::default(),
+            starts_down: Rc::default(),
             ends: Rc::default(),
             runs_for,
         }
@@ -72,6 +75,7 @@ impl Wire {
                 200,
                 json!({"label": label, "max_jobs_in_flight": 1, "jobs_without_start": 0}),
             ),
+            (Method::Post, "/v1/starts") if self.starts_down.get() => (503, json!({})),
             (Method::Post, "/v1/starts") => {
                 let id = self.record.lines.borrow().len();
                 (201, json!({"id": format!("start-{id}")}))

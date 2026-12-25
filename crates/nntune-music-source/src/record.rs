@@ -274,8 +274,9 @@ pub fn standing(lines: &[Line]) -> Standing {
     });
     let quiet_from = restored_at.max().unwrap_or(i64::MIN);
     let (mut sent, mut next) = (BTreeMap::new(), 1);
-    let (mut open, mut known, mut closed) =
-        (Vec::<OpenStart>::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut open, mut closed) = (Vec::<OpenStart>::new(), BTreeSet::new());
+    // Where each start is in `open`.
+    let mut known = BTreeMap::<String, usize>::new();
     for (i, line) in lines.iter().enumerate() {
         match line {
             Line::Begins { .. } => starts_known &= i == 0,
@@ -285,7 +286,7 @@ pub fn standing(lines: &[Line]) -> Standing {
                 next = n + 1;
                 match route(send) {
                     Route::Open => {}
-                    Route::Use(id) | Route::Close(id) => starts_known &= known.contains(id),
+                    Route::Use(id) | Route::Close(id) => starts_known &= known.contains_key(id),
                     Route::Plain => plain_known = false,
                     Route::Other => starts_known = false,
                 }
@@ -303,7 +304,7 @@ pub fn standing(lines: &[Line]) -> Standing {
                 };
                 match (route(send), said.start.as_deref().map(StartId::parse)) {
                     (Route::Open, Some(Ok(id))) if *status == 201 => {
-                        known.insert(id.to_string());
+                        known.entry(id.to_string()).or_insert(open.len());
                         open.push(OpenStart {
                             id,
                             label: (*label).clone(),
@@ -320,8 +321,8 @@ pub fn standing(lines: &[Line]) -> Standing {
                             closed.insert(id);
                         }
                         let last = restores.last().is_none_or(|(r, _)| r < asked_in);
-                        if let Some(start) = open.iter_mut().find(|s| last && s.id.as_str() == id) {
-                            start.asked = Some((*at, *status));
+                        if let Some(place) = known.get(id).filter(|_| last) {
+                            open[*place].asked = Some((*at, *status));
                         }
                     }
                     _ => {}
@@ -336,6 +337,6 @@ pub fn standing(lines: &[Line]) -> Standing {
         starts_known,
         quiet_from,
         next,
-        known,
+        known: known.into_keys().collect(),
     }
 }

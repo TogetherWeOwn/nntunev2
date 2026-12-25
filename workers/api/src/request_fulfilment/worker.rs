@@ -253,7 +253,10 @@ async fn step<D: FulfilmentDeps>(
             {
                 return Ok(wait(job, None, "waiting_for_slot", now));
             }
-            transition(job, held(scope, chosen, None), now, now)
+            // Only a job that the source accepted ends a row of failed tries to open a start.
+            let attempts = job.attempts;
+            let next = transition(job, held(scope, chosen, None), now, now);
+            Job { attempts, ..next }
         }
         State::Fetching {
             scope,

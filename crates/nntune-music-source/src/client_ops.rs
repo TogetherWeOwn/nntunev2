@@ -294,10 +294,13 @@ impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
-    use crate::client::tests::{client, reply, run, script, Script};
+    use crate::client::tests::{client, reply, run, script, Reply, Script};
     use crate::record::{MemoryRecord, BEFORE_THE_STARTS, FROM_THE_FIRST};
-    use crate::{FetchKind, JobState, SourceId};
+    use crate::{FetchKind, HttpRequest, JobState, SourceId};
 
     const JOB: &str =
         r#"{"id":"j1","type":"track","catalog_id":"t1","status":"queued","tracks":[]}"#;
@@ -405,6 +408,52 @@ mod tests {
             MusicSourceError::NoSlot("source_start_required")
         );
         assert!(s.sent.borrow().is_empty());
+    }
+
+    /// Lets another caller open a start after this one's room check and before its answer.
+    struct Overtaken<'a> {
+        script: &'a Script,
+        by: RefCell<Option<HttpMusicSource<&'a Script, Rc<MemoryRecord>>>>,
+        got: RefCell<Option<Result<Option<StartId>, MusicSourceError>>>,
+    }
+
+    impl HttpTransport for &Overtaken<'_> {
+        async fn send(&self, request: HttpRequest, ms: u32) -> Reply {
+            if request.url.ends_with("/v1/starts") {
+                if let Some(other) = self.by.take() {
+                    self.got.replace(Some(run(other.open_start(2))));
+                }
+            }
+            self.script.send(request, ms).await
+        }
+        async fn sleep_ms(&self, _: u32) {}
+    }
+
+    #[test]
+    fn two_callers_that_open_at_once_never_both_get_the_last_slot() {
+        let s = script(vec![
+            reply(200, OWN),
+            reply(200, OWN),
+            reply(201, r#"{"id":"s2"}"#),
+            reply(201, r#"{"id":"s3"}"#),
+            reply(200, r#"{"state":"closed"}"#),
+        ]);
+        let record = Rc::new(opened(&["s1"]));
+        let race = Overtaken {
+            script: &s,
+            by: RefCell::new(Some(client(&s).recorded_in(record.clone()))),
+            got: RefCell::default(),
+        };
+        let config = client(&s).config().clone();
+        let source = HttpMusicSource::new(config, &race).recorded_in(record.clone());
+        let late = run(source.open_start(2));
+        let first = race.got.take().unwrap().unwrap();
+        assert_eq!(first.unwrap().to_string(), "s2");
+        assert_eq!(late, Err(MusicSourceError::NoSlot("waiting_for_slot")));
+        let open = standing(&record.lines.borrow()).open;
+        let held: Vec<_> = open.iter().map(|start| start.id.as_str()).collect();
+        assert_eq!(held, ["s1", "s2"], "the late start was closed again");
+        assert!(s.sent.borrow()[4].url.ends_with("/v1/starts/s3"));
     }
 
     #[test]

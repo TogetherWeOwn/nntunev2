@@ -33,7 +33,7 @@ pub(super) fn fail(job: Job, reason: &str, now: i64) -> Job {
     transition(job, State::Failed { reason }, due, now)
 }
 
-/// The source lost the job, and by then no open request waited on it.
+/// The job ended without audio, and no open request may be left that waits on it.
 const NOBODY_WAITS: &str = "nobody_waits";
 pub(super) const NOT_ON_SOURCE: &str = "not_on_source";
 pub(super) const ALBUM_TRACKLIST_MISMATCH: &str = "album_tracklist_mismatch";

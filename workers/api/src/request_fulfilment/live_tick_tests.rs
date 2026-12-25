@@ -500,6 +500,22 @@ fn a_blind_key_keeps_the_running_jobs_slot_and_recovery_serves_each_request_once
 }
 
 #[test]
+fn a_source_that_opens_no_start_uses_up_the_attempts_of_a_request() {
+    let d = stub_deps();
+    d.wire.starts_down.set(true);
+    block_on(run_tick(&d, T0 as i64)).unwrap();
+    for _ in 0..180 {
+        next_tick(&d);
+    }
+    let lines = d.wire.record.lines.borrow();
+    let opens = |line: &&Line| matches!(line, Line::Sent { send, .. } if send == "POST /v1/starts");
+    let asked = lines.iter().filter(opens).count();
+    assert_eq!(asked, d.settings.max_attempts as usize);
+    let reason = "source_unavailable".to_owned();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+}
+
+#[test]
 fn a_store_read_failure_during_a_tick_still_releases_the_lease() {
     let d = stub_deps();
     let lease = Lease::new(&d.store);

@@ -2,7 +2,7 @@ use nntune_music_source::{FetchKind, FetchRequest, MusicSource, MusicSourceError
 
 use super::deps::MatchDeps;
 use super::matching::match_target;
-use super::transitions::{fail, transition, POLL_SECS};
+use super::transitions::{fail, nobody_waits, transition, POLL_SECS};
 use super::{
     Chosen, FetchScope, FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target,
     TargetKind,
@@ -171,16 +171,15 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
     };
     let start = match source.open_start(limit).await {
         Ok(start) => start,
-        // Nothing was sent. The request waits first in the queue, as one that joins a waiting job.
+        // Every slot is taken. The request waits first in the queue, as one that joins a waiting job.
         Err(
-            MusicSourceError::NoSlot(_)
-            | MusicSourceError::ConcurrencyCapReached { .. }
-            | MusicSourceError::RateLimited { .. },
+            MusicSourceError::NoSlot("waiting_for_slot")
+            | MusicSourceError::ConcurrencyCapReached { .. },
         ) => return Ok(LiveStart::Started),
+        // No start can open and no job was asked for. The caller takes back the request it made,
+        // and the cron goes on only for whoever still waits for a shared one.
         Err(_) => {
-            store
-                .save(&fail(job, "source_start_failed", now), version)
-                .await?;
+            store.save(&nobody_waits(job, now), version).await?;
             return Ok(LiveStart::SourceDown);
         }
     };
@@ -213,13 +212,15 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
             (fail(job, "source_not_found", now), LiveStart::NotAvailable)
         }
         // The source closed the start before its job request came, so the request still waits.
-        Err(MusicSourceError::NoSlot(_)) => (
+        Err(MusicSourceError::NoSlot("source_start_closed")) => (
             FulfilmentJob {
                 version,
                 ..self::job(&job.request_id, &job.target.mbid, waiting(chosen), now)
             },
             LiveStart::Started,
         ),
+        // The record did not take the job request, so it was never sent.
+        Err(MusicSourceError::NoSlot(_)) => (nobody_waits(job, now), LiveStart::SourceDown),
         Err(_) => (fail(job, "source_start_failed", now), LiveStart::SourceDown),
     };
     match store.save(&next, version).await? {
