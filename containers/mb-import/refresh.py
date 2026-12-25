@@ -137,7 +137,7 @@ def keyed_rows(source, keys):
         yield key, row
 
 
-def write_delta(table, before, after, sql):
+def write_delta(table, before, after, sql, target_prefix="public.mb_"):
     column_string, keys, _ = TABLES[table]
     column_names = column_string.split()
     columns = ",".join(column_names)
@@ -161,7 +161,7 @@ def write_delta(table, before, after, sql):
 
         for direction, rows in (("old", removed), ("new", added)):
             name = f"{direction}_{table}"
-            emit(sql, f"CREATE TEMP TABLE {name} (LIKE public.mb_{table} INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
+            emit(sql, f"CREATE TEMP TABLE {name} (LIKE {target_prefix}{table} INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
                  f"COPY {name} ({columns}) FROM STDIN;")
             rows.seek(0)
             shutil.copyfileobj(rows, sql)
