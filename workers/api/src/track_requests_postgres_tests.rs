@@ -1499,12 +1499,18 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     client.batch_execute(&format!(
         "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{OTHER_RELEASE}', '{SONG_A}', 2, 1)"
     )).await.unwrap();
-    assert!(
-        resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
-            .await
-            .unwrap()
-            .is_none(),
-        "a repeated recording needs a disc and track before it can enter the queue"
+    // Without a position, a recording the release lists twice is asked for anywhere on it.
+    let anywhere = resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            anywhere.release_mbid.as_deref(),
+            anywhere.place,
+            anywhere.unique_place
+        ),
+        (Some(OTHER_RELEASE), None, None)
     );
     let single = resolve_selection_on(
         &client,
@@ -1552,21 +1558,24 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     assert_eq!(saved[0].requested_place, second);
     let mut other_position = single.clone();
     other_position.place = first;
-    assert_eq!(
-        create_on(
-            &mut client,
-            ADMIN,
-            &other_position,
-            Allowance::Unlimited,
-            month,
-            NOW,
-            "unused",
-            None
-        )
-        .await
-        .unwrap(),
-        CreateOutcome::SharedRequest
-    );
+    // Neither another position nor the release without one is the placed choice.
+    for target in [&other_position, &anywhere] {
+        assert_eq!(
+            create_on(
+                &mut client,
+                ADMIN,
+                target,
+                Allowance::Unlimited,
+                month,
+                NOW,
+                "unused",
+                None
+            )
+            .await
+            .unwrap(),
+            CreateOutcome::SharedRequest
+        );
+    }
     let rows = client
         .query(
             "SELECT user_id, release_mbid, medium_no, track_no FROM track_request_supporters \

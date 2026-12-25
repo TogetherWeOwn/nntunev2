@@ -244,6 +244,7 @@ fn zama_release_tracklist(second_ms: u32) -> MbTracklist {
         track_no: no,
         recording_mbid: if no == 1 { REC.into() } else { OTHER.into() },
         title: title.into(),
+        printed: None,
         length_ms: Some(ms),
     };
     MbTracklist {

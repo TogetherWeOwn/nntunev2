@@ -166,6 +166,23 @@ history before renewing the start time. If the route can silently switch,
 the primary can be restored in place, or that proof is unavailable,
 keep admission closed. Never generate a new pin from the suspect target.
 
+### The API's coordinator login
+
+The API is the coordinator's publisher half. Its `MB_PLACEMENT_DB` login gets its
+rights on the mirror primary from
+[placement_coordinator_grants.sql](placement_coordinator_grants.sql) and loses them
+through [placement_coordinator_revert.sql](placement_coordinator_revert.sql). Keep
+it apart from the replay login. It can count claims, bind and retire them, hold the
+gate for a reference write and read the columns a publication rereads. It cannot
+install or open the gate, delete a row or change the catalogue. The file pins the
+primary the way `MB_PLACEMENT_AUTHORITY` pins `mirror`, so a standby, a copy or
+another start gets no grant. The pins are checked only when the file runs, and they
+do not say where the API's binding leads. After a restart or restore the gate's own
+rules decide whether it may open.
+`bash containers/mb-import/tests/test_placement_coordinator.sh` checks all of this
+on a disposable primary and standby. The [runbook](../../docs/ops.md#placement-coordinator-binding)
+has the order of steps and the check of the binding's own route.
+
 ### SQL coordinator fixtures
 
 Without the direct authority file the coordinator must supply both

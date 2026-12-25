@@ -649,6 +649,7 @@ pub(super) fn slots(listed: &MbTracklist, approved: &[Reference]) -> Vec<Slot> {
                 at,
                 recording: t.recording_mbid.clone(),
                 title: t.title.clone(),
+                printed: t.printed.clone(),
                 length_ms: t.length_ms,
                 approved,
             }

@@ -426,12 +426,13 @@ where
                     TargetKind::Recording => playable.contains(mbid),
                     TargetKind::Release => state.available || all_playable,
                 };
-                // The queue groups recordings. Only mark the member's own occurrence.
+                // The queue groups recordings. Only mark the member's own occurrence: a choice
+                // without a position is every occurrence on its release.
                 let matches = track.is_none_or(|t| {
                     state.requested_release.as_deref() == Some(release.mbid.as_str())
-                        && state.requested_place.map_or(t.unique_on_release, |p| {
-                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
-                        })
+                        && state
+                            .requested_place
+                            .is_none_or(|p| (p.medium_no, p.track_no) == (t.medium_no, t.track_no))
                 });
                 serde_json::json!({
                     "available": available,

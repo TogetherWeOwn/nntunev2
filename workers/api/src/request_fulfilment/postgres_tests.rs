@@ -1607,6 +1607,7 @@ async fn a_held_request_finishes_from_the_catalogue_once_and_only_while_it_waits
             track_no: n,
             recording_mbid: rec(n),
             title: "Song".into(),
+            printed: None,
             length_ms: None,
         })
         .collect();

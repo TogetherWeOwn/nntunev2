@@ -16,6 +16,8 @@ export interface TrackRow {
 	plays?: number;
 	addedAt?: number;
 	recordingMbid?: RecordingId;
+	releaseMbid?: string;
+	place?: { medium_no: number; track_no: number };
 	artistMbid?: string;
 	likeTargetId?: string;
 	group?: string;

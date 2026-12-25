@@ -198,6 +198,7 @@ fn a_lookalike_on_another_edition_lets_only_the_exact_reference_publish() {
             track_no: 1,
             recording_mbid: recording.into(),
             title: "Word".into(),
+            printed: None,
             length_ms: Some(200_000),
         };
         d.mirror.tracklist = Some(MbTracklist {
@@ -245,6 +246,7 @@ fn dawn_and_dusk(approved: Vec<(placement::At, import::Decoded)>) -> Deps {
         track_no: no,
         recording_mbid: recording.into(),
         title: title.into(),
+        printed: None,
         length_ms: Some(200_000),
     };
     d.mirror.tracklist = Some(MbTracklist {

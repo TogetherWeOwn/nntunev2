@@ -31,16 +31,19 @@
 	const albumLines = (album: CatalogueAlbum) => [[album.year, album.artist].filter(Boolean).join(' · ')];
 </script>
 
+{#snippet requestSong(row: TrackRow)}
+	{#if row.recordingMbid}<RequestButton kind="recording" mbid={row.recordingMbid} release={row.releaseMbid} place={row.place} title={row.title} />{/if}
+{/snippet}
 {#snippet songTable()}
 	<TrackTable {onradio} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
 		onplay={(row) => onplay(songs, songs.find((track) => playId(track) === row.id))}>
-		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet lyricsTable()}
 	<TrackTable {onradio} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
 		onplay={(row) => onplay(lyrics, lyrics.find((track) => playId(track) === row.id))}>
-		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet playlistCards()}

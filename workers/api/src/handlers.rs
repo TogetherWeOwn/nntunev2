@@ -14596,7 +14596,6 @@ pub(crate) mod tests {
                     duration_ms: None,
                     medium_no: 1,
                     track_no: index as i16 + 1,
-                    unique_on_release: true,
                 })
                 .collect();
             Ok(Some((

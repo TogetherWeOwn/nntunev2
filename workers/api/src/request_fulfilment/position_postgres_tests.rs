@@ -55,9 +55,17 @@ const PLAIN: &str = "c1c1c1c1-0000-4000-8000-000000000901";
 const PLAIN_CLEAN: &str = "c1c1c1c1-0000-4000-8000-000000000902";
 const PLAIN_SOLO: &str = "c1c1c1c1-0000-4000-8000-000000000911";
 const PLAIN_DELUXE: &str = "c1c1c1c1-0000-4000-8000-000000000912";
+// An edition whose own track titles differ from its recordings' titles.
+const PRINTED: &str = "c1c1c1c1-0000-4000-8000-000000000a11";
+// (disc, track, printed title)
+const PRINTED_TITLES: [(i16, i16, &str); 3] = [
+    (1, 1, "Harbour"),
+    (1, 2, "Night Ledger"),
+    (2, 1, "Harbour Return"),
+];
 
 // (release, group, title, type, year)
-const RELEASES: [(&str, &str, &str, &str, i16); 18] = [
+const RELEASES: [(&str, &str, &str, &str, i16); 19] = [
     (SINGLE, "b00", "One", "Single", 2024),
     (EP, "e00", "Four", "EP", 2024),
     (ONE_DISC, "a00", "Layouts", "Album", 2020),
@@ -76,10 +84,11 @@ const RELEASES: [(&str, &str, &str, &str, i16); 18] = [
     (PLAIN_CLEAN, "900", "Plain Word", "Album", 2023),
     (PLAIN_SOLO, "910", "Plain Dawn", "Single", 2023),
     (PLAIN_DELUXE, "910", "Plain Dawn", "Single", 2023),
+    (PRINTED, "a10", "Ledger", "Album", 2023),
 ];
 
 // (release, disc, track, recording, title, isrc)
-const TRACKS: [(&str, i16, i16, &str, &str, &str); 22] = [
+const TRACKS: [(&str, i16, i16, &str, &str, &str); 25] = [
     (SINGLE, 1, 1, "c01", "One", "QZC1C2400001"),
     (EP, 1, 1, "c11", "First", "QZC1C2400011"),
     (EP, 1, 2, "c12", "Second", "QZC1C2400012"),
@@ -102,6 +111,9 @@ const TRACKS: [(&str, i16, i16, &str, &str, &str); 22] = [
     (TIE_CLEAN, 1, 2, "c53", "Shared", "QZC1C2400053"),
     (ALONE, 1, 1, "c54", "Alone", "QZC1C2400054"),
     (COMPILATION, 1, 1, "c55", "Alone", "QZC1C2400055"),
+    (PRINTED, 1, 1, "c57", "Harbour", "QZC1C2300057"),
+    (PRINTED, 1, 2, "c58", "Lantern", "QZC1C2300058"),
+    (PRINTED, 2, 1, "c57", "Harbour", "QZC1C2300057"),
 ];
 
 // (release, disc, track, recording, title, length)
@@ -167,6 +179,12 @@ async fn catalogue() -> Client {
             "INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{}', '{isrc}')
                ON CONFLICT DO NOTHING;",
             id(recording),
+        );
+    }
+    for (disc, track, title) in PRINTED_TITLES {
+        sql += &format!(
+            "UPDATE mb_track SET title = '{title}' WHERE release_mbid = '{PRINTED}'
+               AND (medium_no, track_no) = ({disc}, {track}) AND title IS NULL;"
         );
     }
     // "Shared" is credited to two artists, in this order, on both editions.
@@ -1098,4 +1116,120 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
     let notices = "SELECT count(*) FROM track_request_notices WHERE request_id = $1";
     let notices: i64 = db.query_one(notices, &[&request]).await.unwrap().get(0);
     assert_eq!(notices, 1);
+}
+
+/// The mirror at checkpoint 7, whose writer last confirmed the printed titles at `confirmed`.
+async fn mirror_confirmed(confirmed: Option<i64>) -> PgMirror<Client> {
+    let client = super::postgres_tests::connect().await;
+    let confirmed = confirmed.map_or("NULL".into(), |n| n.to_string());
+    client
+        .batch_execute(&format!(
+            "CREATE TEMP TABLE mb_cc0_refresh_state
+               (singleton boolean, sequence bigint, titles_sequence bigint);
+             INSERT INTO mb_cc0_refresh_state VALUES (true, 7, {confirmed});"
+        ))
+        .await
+        .unwrap();
+    PgMirror::new(client)
+}
+
+#[tokio::test]
+async fn files_tagged_with_an_editions_printed_titles_complete_it_once_while_the_mirror_confirms_them(
+) {
+    let db = catalogue().await;
+    let (request, owner) = ("c1-printed", "c1-printed-owner");
+    db.batch_execute(&format!(
+        "INSERT INTO users (id, email, created_at, role)
+           VALUES ('{owner}', 'c1-printed-owner@example.test', 1, 'admin');
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, status, created_at)
+           VALUES ('{request}', 'release', '{PRINTED}', 'Ledger', 'open', 1);
+         INSERT INTO track_request_supporters (request_id, user_id, requested_at)
+           VALUES ('{request}', '{owner}', 1);"
+    ))
+    .await
+    .unwrap();
+    let mut desk = Desk::open().await;
+    originals(&mut desk, PRINTED);
+    let (harbour, lantern) = ("QZC1C2300057", "QZC1C2300058");
+    let offered = [
+        (1, 1, "Harbour", harbour),
+        (1, 2, "Lantern", lantern),
+        (2, 1, "Harbour", harbour),
+    ];
+    offer(&mut desk.source, "alb-printed", "Ledger", &offered);
+    let t0 = 6_000_000;
+    let target = Target {
+        kind: TargetKind::Release,
+        mbid: PRINTED.to_owned(),
+    };
+    let queued = enqueue_request(&desk, request, target, Requester::SuperAdmin, t0).await;
+    assert_eq!(queued, Ok(EnqueueOutcome::Queued));
+    // Every file carries its position's approved audio, so only its title can refuse it.
+    let attempt = async |desk: &mut Desk, run: i64, titles: [&str; 3]| {
+        let files = [("c57", harbour), ("c58", lantern), ("c57", harbour)];
+        let files: Vec<_> = (files.into_iter().zip(offered).zip(titles))
+            .map(|(((recording, code), (disc, track, ..)), title)| {
+                let name = format!("{run}-{disc}-{track}-{recording}.flac");
+                said(
+                    desk,
+                    (disc, track),
+                    &name,
+                    Some(code),
+                    (Some(title), 200_000),
+                )
+            })
+            .collect();
+        sounds(desk, &files);
+        let now = t0 + run * 1_000;
+        run_tick(desk, now).await.unwrap();
+        assert_eq!(deliver(&desk.source, request, &files), "alb-printed");
+        for step in 1..=6 {
+            run_tick(desk, now + step * POLL_SECS).await.unwrap();
+        }
+        desk.store.get(request).await.unwrap().unwrap()
+    };
+
+    let printed = PRINTED_TITLES.map(|(.., title)| title);
+    let refused = [
+        // The checkpoint moved on without the titles, or never had them.
+        (Some(6), printed),
+        (None, printed),
+        // Another position's printed title, and one the edition does not print.
+        (Some(7), ["Harbour", "Night Ledger", "Night Ledger"]),
+        (Some(7), ["Harbour", "Day Ledger", "Harbour Return"]),
+    ];
+    let mut run = 0;
+    for (confirmed, titles) in refused {
+        desk.mirror = mirror_confirmed(confirmed).await;
+        let job = attempt(&mut desk, run, titles).await;
+        let reason = "album_tracklist_mismatch".to_owned();
+        assert_eq!(
+            job.state,
+            State::Failed { reason },
+            "{confirmed:?} {titles:?}"
+        );
+        assert!(desk.ingest.submitted.borrow().is_empty());
+        run += 1;
+        desk.source.jobs.borrow_mut().clear();
+        let now = (t0 + run * 1_000) as u64;
+        let retried = super::retry_owner_request(&db, owner, request, job.version, now).await;
+        assert!(retried.unwrap());
+    }
+
+    desk.mirror = mirror_confirmed(Some(7)).await;
+    let job = attempt(&mut desk, run, printed).await;
+    assert_eq!(job.state, State::Playable);
+    let sent: Vec<_> = (desk.ingest.submitted.borrow().iter())
+        .map(|f| {
+            let at = (f.file.disc_number.unwrap(), f.file.track_number.unwrap());
+            (f.release_mbid.clone().unwrap(), at)
+        })
+        .collect();
+    let on = |at| (PRINTED.to_owned(), at);
+    assert_eq!(sent, [on((1, 1)), on((1, 2)), on((2, 1))]);
+    let outcome =
+        "SELECT r.status, (SELECT count(*) FROM track_request_notices n WHERE n.request_id = r.id)
+       FROM track_requests r WHERE r.id = $1";
+    let outcome = db.query_one(outcome, &[&request]).await.unwrap();
+    assert_eq!((outcome.get(0), outcome.get(1)), ("fulfilled", 1_i64));
 }

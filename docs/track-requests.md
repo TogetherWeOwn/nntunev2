@@ -301,11 +301,14 @@ are another position's reference, whose length is not its position's, or whose
 comments name another position, edition or recording fails as
 `album_tracklist_mismatch`: a title, disc or track number,
 MusicBrainz release or recording id, or an ISRC or barcode the mirror lists
-elsewhere. Every value of every comment counts on its own, so order and repeats
-hide nothing. A value that does not read as its kind, such as `ISRC=XX` or a
-superscript track number, and a comment block that does not read whole, hold
-the delivery as `not_on_source`; a file without comments is judged by its
-samples alone. Release-track ids, album and artist names, and codes the mirror
+elsewhere. A title fits a position when it is the recording's title, edition
+labels aside, or word for word the title the edition prints there, labels
+included. The printed title counts only while the mirror confirms its printed
+titles, and never when it also names another recording on the release. Every
+value of every comment counts on its own, so order and repeats hide nothing. A
+value that does not read as its kind, such as `ISRC=XX` or a superscript track
+number, and a comment block that does not read whole, hold the delivery as
+`not_on_source`; a file without comments is judged by its samples alone. Release-track ids, album and artist names, and codes the mirror
 does not list are not compared. Before the new tracks are released, each file's
 proof is checked again against the current reference and the audio its ticket
 stores; one that no longer holds releases nothing and the delivery waits as
@@ -331,6 +334,11 @@ without its tags or pictures, and one stored FLAC serves several releases only
 when their decoded samples and format are exactly the same, so a retagged or
 re-encoded copy reuses it while clean and explicit copies stay separate. Each
 release keeps its own titles, order and cover.
+
+Publishing also needs the API's own path to the placement gate, the
+[`MB_PLACEMENT_DB` binding](ops.md#placement-coordinator-binding). Without it, or
+while it reaches anything but the gate's writable primary, a whole delivery
+waits with `fulfilment_placement_closed` and the owner's Complete returns 503.
 
 New imports stay staged until the entire release can be published in one
 transaction. Older jobs may already have held tracks with a negative

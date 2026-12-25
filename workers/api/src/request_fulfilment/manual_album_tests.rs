@@ -36,6 +36,7 @@ fn listing(edition: char) -> MbTracklist {
                 track_no: track,
                 recording_mbid: recording(edition, disc, track),
                 title: title.into(),
+                printed: None,
                 length_ms: Some(4_000),
             })
             .collect(),
