@@ -31,3 +31,4 @@ Start with the [development runbook](./operations/00_development.md),
 - [00 · Development and local builds](./operations/00_development.md)
 - [03 · Release](./operations/03_release.md)
 - [Operations runbook (Cloudflare, PlanetScale, staging and production)](./ops.md)
+- [Recover the mail relay after a failed release](./mail-relay-recovery-runbook.md)

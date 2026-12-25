@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 fn drive<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let started = Instant::now();
     loop {
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
@@ -232,7 +232,7 @@ fn assert_stage_mapping(stage: RepoStage, resp: &nntune_mb::ApiResponse) {
         "{stage:?} must render {status}, never a not-found or another status"
     );
     assert_eq!(resp.cache_ttl, None, "failures are never cacheable");
-    let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&resp.body).expect("test fixture");
     assert_eq!(
         body,
         serde_json::json!({"code": code, "message": "unexpected error", "retryable": true}),

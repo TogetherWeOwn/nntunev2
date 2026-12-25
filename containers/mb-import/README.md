@@ -1060,9 +1060,9 @@ barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
 rerun both steps with a newer dump. Rollback is to stop running the loader and
 ship a forward migration dropping the table.
 
-## Release disambiguations (0111)
+## Release disambiguations (0112)
 
-0111 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
+0112 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
 release to tell it from the album's other editions, such as "clean". The album
 page and the request search show it beside the title, so a listener can tell
 two editions with the same title, year and songs apart. The mirror's import and
@@ -1082,13 +1082,13 @@ rerun with a newer dump also removes stale names. It refuses an empty file.
 Album pages are cached under the mirror checkpoint, so a loaded name shows there
 after the next replay moves it, or within the hour a cached page lives.
 Credentials come from the `PG*` environment; run it as the table owner.
-Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0111 and
+Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0112 and
 after a rollback. Rollback is `UPDATE public.mb_release SET disambiguation =
 NULL`, or a forward migration dropping the column.
 
-## Release group title prefix (0112)
+## Release group title prefix (0113)
 
-0112 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
+0113 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
 each release group's title, lowercased. `mb_search_album` (0077) keeps only
 groups with two or more releases, so an album of one release had no search
 result. Album search and typeahead now also read the first 300 groups whose
@@ -1099,9 +1099,9 @@ reads. It needs no grant, job change or refresh. Rollback: deploy the API from
 before this change first, then a forward migration drops the index. An API
 that expects the index without it scans every release group on each search.
 
-## Artist and title indexes (0113)
+## Artist and title indexes (0114)
 
-0113 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
+0114 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
 artist's name, lowercased, with the artist's id, and
 `mb_release_group_artist_title_idx` on each release group's artist and the
 first 200 characters of its title, lowercased. Album search reads them to find
@@ -1114,12 +1114,12 @@ Rollback: deploy the API from before this change first, then a forward
 migration drops the indexes. An API that expects them without them scans
 mb_artist and mb_release_group on each search of several words.
 
-## Album pair view (0114)
+## Album pair view (0115)
 
-0114 creates `mb_search_album_pair`: each album of one release whose exact
+0115 creates `mb_search_album_pair`: each album of one release whose exact
 title more than 20 release groups share and whose artist's exact name more than
 20 artists share, keyed by both, lowercased to 200 characters. Those are the
-albums 0113's two bounded reads can both miss, so album search reads this view
+albums 0114's two bounded reads can both miss, so album search reads this view
 for them with one index range. Unlike 0077's views it is created `WITH DATA`,
 because search reads it from the first deploy; on a synthetic mirror of 3.6M
 release groups and 2M artists it held 287k rows (32 MB) and built in 4 to 8 s,
@@ -1474,7 +1474,7 @@ with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
 applying it again changes nothing.
 
 Apply all pending mirror migrations through the protected mirror modes before
-installing this job. 0118 adds `revision` and `titles_sequence` to the checkpoint.
+installing this job. 0119 adds `revision` and `titles_sequence` to the checkpoint.
 The latter starts NULL even for a store that already says `published`. For
 such a pair, stop replay and [check the pair](#live-data-feed-replay),
 including checkpoint equality and projected links. Skip the export and run `plan`. Follow the
@@ -1655,7 +1655,7 @@ the store holds a packet the mirror lacks (`checkpoints_differ`), because the
 previous code would publish it, titles included. A retry keeps the first backup
 and finishes the step. Verify the mirror holds no titles and
 `titles_sequence` is NULL before reverting the replay job alone. Keep the
-current release command, grants, receipts, schema and pins through 0118.
+current release command, grants, receipts, schema and pins through 0119.
 The previous writer cannot maintain confirmation. Leave titles off while
 it runs.
 

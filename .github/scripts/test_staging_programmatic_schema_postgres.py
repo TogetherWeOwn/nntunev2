@@ -148,7 +148,7 @@ class ProgrammaticSchemaTests(unittest.TestCase):
             run_psql(db, "COMMENT ON TABLE public.ingest_session_completion_claims IS 'programmatic-ingest other';")
             self.refused(db, oid)
 
-    def test_app_migration_0108_first_then_the_overlay_upgrade(self):
+    def test_app_migration_0109_first_then_the_overlay_upgrade(self):
         with scratch_database(ENV, DATABASE) as db:
             self.apply(db, self.baseline(db))
             fresh = run_psql(db, SHAPE)
@@ -156,20 +156,20 @@ class ProgrammaticSchemaTests(unittest.TestCase):
             oid = self.baseline(db)
             run_psql(db, pre_etag_bundle() + POPULATE)
             rows = run_psql(db, ROWS)
-            receipt = (MANIFEST.parent / "0108_ingest_part_receipt.sql").read_text()
+            receipt = (MANIFEST.parent / "0109_ingest_part_receipt.sql").read_text()
             run_psql(db, receipt + receipt)
             self.assertEqual(run_psql(db, HAS_ETAG), "1")
             self.assertEqual(self.apply(db, oid)[0], "installed")
             self.assertEqual((run_psql(db, SHAPE), run_psql(db, ROWS)), (fresh, rows))
 
-    def test_0108_lets_the_fulfilment_writer_record_a_receipt_before_the_grants_step(self):
+    def test_0109_lets_the_fulfilment_writer_record_a_receipt_before_the_grants_step(self):
         run_psql(ENV, f"CREATE ROLE {FULFILMENT} LOGIN NOINHERIT;")
         try:
             with scratch_database(ENV, DATABASE) as db:
                 self.baseline(db)
                 run_psql(db, pre_etag_bundle() + POPULATE)
                 run_psql(db, f"GRANT SELECT, INSERT ON public.ingest_session_part_checksums TO {FULFILMENT};")
-                run_psql(db, (MANIFEST.parent / "0108_ingest_part_receipt.sql").read_text())
+                run_psql(db, (MANIFEST.parent / "0109_ingest_part_receipt.sql").read_text())
                 self.assertEqual(run_psql(db, f"""
                     SET ROLE {FULFILMENT};
                     UPDATE public.ingest_session_part_checksums SET etag = '"fixture-etag"' WHERE part_number = 1;

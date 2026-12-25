@@ -223,6 +223,11 @@ while its audio is already here stays open until an admin resolves it: no sweep
 or job fulfils, fetches or announces it again, and its members see it queued
 rather than ready. Any other reopened request goes back in the queue.
 
+While paid members are off, each five-minute tick admits up to 16 of the
+owner's own open requests, oldest first. A request whose target already has an
+unfinished job the owner cannot join, such as one parked in `needs_review`,
+waits for that job without taking a place in the 16.
+
 A queued request of either kind brings in the whole release it is confirmed on,
 a single or an EP included; a recording matched without a release waits for one.
 Nothing new from that release is published until the delivered disc and track
@@ -722,12 +727,28 @@ The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the
 library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget. A follow-up that cannot be fetched stays
-`failed` with its reason and is not tried again. A job whose target the source
+it shares the hourly job budget with member jobs. New follow-ups, retries and
+weekly rechecks together take at most half of it, rounded down, in any hour. At
+a budget of 1 they take the slot only while no request that can be admitted is
+waiting. While paid members are off, only the owner's own requests count as
+waiting. Half is a limit, not a guarantee: while members keep asking for the
+whole budget, follow-ups can wait until demand drops (ADR 0018). Follow-ups are
+queued release by release, so a run that stops early keeps what it queued.
+A follow-up that failed because the source was down or throttled
+(`source_unavailable`, `source_throttled`) is queued again after an hour, then
+after twice as long each time, at most seven times. Any other failure stays
+`failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
+check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet" and to members as queued) is matched again after a week, and an owner
-approval the source cannot deliver as a confirmed album waits the same way; `needs_review` is kept for a real doubt
-between candidates.
+yet" and to members as queued) is matched again after a week. So is one whose
+delivery fell short of what was asked: a different disc and track list, codes
+that name no listed position, a job for another item, or files without the
+requested recording (`album_tracklist_mismatch`,
+`fulfilment_occurrence_unconfirmed`, `source_job_mismatch`,
+`target_file_missing`). For a follow-up the ready check does this, oldest first,
+with what is left of the half; the rest stay due for a later hour. An owner
+approval the source cannot deliver as a confirmed album waits the same way.
+`needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
 
@@ -735,8 +756,9 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | --- | --- |
 | `api.ready_check.short` (error) | A request is short and some track has no recorded reason, including a recording that is in the library but not on the album page |
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
+| `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where |
+| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
 
 ## Data
 

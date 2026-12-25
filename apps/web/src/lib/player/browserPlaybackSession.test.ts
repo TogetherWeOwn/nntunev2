@@ -173,3 +173,18 @@ test('existing track stays closed without synthetic fallback until verified gran
 	expect(media.audio?.paused).toBe(false);
 	expect(requests().every((body) => body.track_id === 'first' && body.session_id === sessionTab)).toBe(true);
 });
+
+test('pause stops a song whose listener signed out in another tab without this tab hearing it', async () => {
+	const { media, account, play, requests } = setup();
+	await play(0);
+	const audio = media.audio as unknown as EventTarget & { paused: boolean; pause: () => void };
+	audio.pause = () => { audio.paused = true; };
+	audio.dispatchEvent(new Event('playing'));
+	expect([audio.paused, get(media.playbackStatus)]).toEqual([false, 'playing']);
+
+	account.isCurrent = () => false;
+	media.pauseCurrent();
+	expect([audio.paused, get(media.playbackStatus)]).toEqual([true, 'paused']);
+	await media.playCurrent();
+	expect([audio.paused, requests().length]).toEqual([true, 1]);
+});

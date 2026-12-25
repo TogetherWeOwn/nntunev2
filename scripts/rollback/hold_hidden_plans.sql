@@ -1,4 +1,4 @@
--- Rollback asset for owner-managed plans (0106). It is not a migration and no deploy runs it from here:
+-- Rollback asset for owner-managed plans (0107). It is not a migration and no deploy runs it from here:
 -- stage_rollback.py copies it to the next free migration number in its own PR, while the API that hides plans still
 -- serves, so a failed cutover changes nothing anyone sees. The older API lists every plan row to signed-in members, so
 -- the PR reverting to it may merge only once this has held the plans (stage_rollback.py revert_owner_plans).

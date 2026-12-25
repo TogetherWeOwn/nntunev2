@@ -499,7 +499,7 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
     let mut app = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
     let mut other = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
     let history = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
-    // The receipt table is migration 0122's.
+    // The receipt table is migration 0123's.
     history
         .batch_execute("TRUNCATE public.nntune_publication_receipts_v1")
         .await

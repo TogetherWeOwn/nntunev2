@@ -25,7 +25,10 @@ pub struct AlbumMatch {
     pub same_edition: bool,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait Mirror {
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError>;
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError>;
@@ -132,7 +135,10 @@ pub struct HandoffError {
     pub code: &'static str,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait IngestHandoff {
     /// Downloads and fully verifies a file without publishing it. `None`
     /// means it is already published or serving its position.

@@ -1,4 +1,4 @@
-import { captureAuthFence } from '../auth-fence.js';
+import { captureAuthFence, currentListener, type AccountSession } from '../auth-fence.js';
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
@@ -10,12 +10,24 @@ import type { PlayId } from './ids.js';
 /** The API leaves `track_id` out when it plays a song by its recording. */
 export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (track.mbid as string);
 
-async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Promise<void> {
-	if (!player.needsBrowserSession) return;
-	const owner = await captureAuthFence();
-	const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
-	if (owner && binding) player.bindBrowserPlayback(owner, binding);
+type Player = ReturnType<typeof getAppPlayer>;
+
+/** The listener at this moment. Read it at the press, before anything waits. */
+export const pressedBy = currentListener;
+
+/** False if the listener who pressed has gone by the time the session is ready. */
+async function bindBrowserSession(player: Player, asker?: AccountSession): Promise<boolean> {
+	const presser = asker ?? pressedBy();
+	if (player.needsBrowserSession) {
+		const owner = asker ?? await captureAuthFence();
+		const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
+		if (owner && binding && presser.isCurrent()) player.bindBrowserPlayback(owner, binding);
+	}
+	return presser.isCurrent();
 }
+
+/** `asker` is the session that loaded the songs, when the page knows it. */
+const mayQueue = (player: Player, ids: readonly PlayId[], asker?: AccountSession) => !player.needsAdmission || player.admitSongs(asker, ids);
 
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
@@ -26,21 +38,32 @@ const firstOpen = (tracks: readonly CatalogueTrack[]) =>
 /** Every play takes a turn, so one that waited can tell when the member has chosen something else since. */
 export const claimPlay = latest();
 
+/** A hidden list that is slow or down holds up Play for this long at most. */
+const HIDDEN_WAIT_MS = 2_000;
+
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
-export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> =>
-	playTracks(player, tracks, firstOpen(tracks), suggestions);
+export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
+	if (!tracks.some((track) => track.available)) return;
+	const presser = asker ?? pressedBy(), isLatest = claimPlay();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([hidden.load(), new Promise((resolve) => { timer = setTimeout(resolve, HIDDEN_WAIT_MS); })]);
+	clearTimeout(timer);
+	if (!isLatest() || !presser.isCurrent()) return;
+	await playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
+}
 
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
-export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
+export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
 	const playable = tracks.filter((track) => track.available);
 	if (!chosen?.available || !playable.some((track) => playId(track) === playId(chosen))) return;
 	const isLatest = claimPlay();
-	await bindBrowserSession(player);
+	if (!await bindBrowserSession(player, asker)) return;
 	if (!isLatest()) return;
-	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen));
+	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen), asker);
 }
 
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId): Promise<void> {
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId, asker?: AccountSession): Promise<void> {
+	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
 	claimPlay();
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
@@ -52,8 +75,8 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
 }
 
-export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion): Promise<void> {
-	await bindBrowserSession(player);
+export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
+	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
 	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
 	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
 	if (!added.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
@@ -63,8 +86,8 @@ export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tra
 	}
 }
 
-export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): Promise<void> {
-	await bindBrowserSession(player);
+export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], asker?: AccountSession): Promise<void> {
+	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
