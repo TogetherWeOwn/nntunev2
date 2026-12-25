@@ -418,8 +418,13 @@ async function besidePhone(browser: Browser, origin: string, order: string[], se
 		await button.focus();
 		await here.page.keyboard.press('Enter');
 	};
+	// The panel gives a row's buttons no width until the row has the focus.
+	const pressRow = async (name: string) => {
+		await here.page.getByTestId('queue-item').getByRole('button', { name, exact: true }).focus();
+		await here.page.keyboard.press('Enter');
+	};
 	return {
-		...here, press,
+		...here, press, pressRow,
 		rows: () => here.page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id'))),
 		granted: () => here.grants.map(({ track_id }) => track_id),
 		playNext: async () => {
@@ -453,9 +458,9 @@ test('songs that still load after a move stay through Play next, a skip, a remov
 		await here.press('Next track');
 		await expect.poll(here.granted).toEqual(pick(0, 6));
 		await expect.poll(here.sounding).toBe(true);
-		await here.press(`Remove ${TRACKS[0]!.title} from queue`);
+		await here.pressRow(`Remove ${TRACKS[0]!.title} from queue`);
 		await expect.poll(here.rows).toEqual(pick(6, 1, 2, 3));
-		await here.press(`Move ${TRACKS[3]!.title} up`);
+		await here.pressRow(`Move ${TRACKS[3]!.title} up`);
 		await expect.poll(here.rows).toEqual(pick(6, 1, 3, 2));
 		slow.resolve();
 		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(6, 1, 3, 2, 4, 5, 7, 8, 9));
@@ -506,9 +511,9 @@ for (const down of [false, true]) {
 			await expect.poll(here.queue).toEqual(ids);
 			await here.playHere();
 			await expect.poll(here.queue).toEqual(pick(0, 1, 2));
-			await expect.poll(() => asked).toBeGreaterThan(0);
 			await expect.poll(here.granted, { timeout: 30_000 }).toEqual(pick(0, down ? 1 : 2));
 			await expect.poll(here.sounding).toBe(true);
+			expect(asked).toBeGreaterThan(0);
 		} finally {
 			await here.close();
 		}
