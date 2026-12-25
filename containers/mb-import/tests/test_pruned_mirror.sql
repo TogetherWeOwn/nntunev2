@@ -4,6 +4,7 @@
 \ir ../../../migrations/0030_mb_mirror_w6b.sql
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0105_mb_track_title.sql
 
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 
@@ -39,11 +40,14 @@ INSERT INTO public.mb_recording (mbid, release_mbid, title, track_no, duration_m
     ('ffff0000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000002', 'Track', 2, NULL),
     ('10000000-0000-0000-0000-000000000003', NULL, 'Amélie (Live)', NULL, 4000),
     ('10000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000002', 'Track (Live)', 3, 5000);
-INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
-    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 2, 1),
-    ('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 0),
-    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 1),
-    ('80000000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000001', 1, 2);
+-- One recording can print a different title on each edition, or none of its own.
+INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title) VALUES
+    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 2, 1, 'Track (radio edit)'),
+    ('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 0, NULL),
+    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 2, 'Track (album version)'),
+    ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000004', 1, 1, 'Track (live in Paris)'),
+    ('80000000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000001', 1, 2, NULL),
+    ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 3, NULL);
 INSERT INTO public.mb_recording_isrc (recording_mbid, isrc)
 VALUES ('10000000-0000-0000-0000-000000000001', 'USABC2400001'),
        ('ffff0000-0000-0000-0000-000000000001', 'USABC2400001'),
@@ -125,19 +129,34 @@ BEGIN
           IS DISTINCT FROM true THEN
         RAISE EXCEPTION 'release group or URL lookup changed';
     END IF;
-    IF EXISTS (
-        (SELECT release_mbid, recording_mbid, medium_no, track_no FROM public.mb_track
-         EXCEPT ALL SELECT * FROM mb_pruned.mb_track)
-        UNION ALL
-        (SELECT * FROM mb_pruned.mb_track EXCEPT ALL
-         SELECT release_mbid, recording_mbid, medium_no, track_no FROM public.mb_track)
-    ) THEN
-        RAISE EXCEPTION 'track membership changed';
-    END IF;
+    FOREACH wanted IN ARRAY ARRAY['view', 'release', 'recording'] LOOP
+        IF EXISTS (
+            WITH expected AS (
+                SELECT release_mbid, recording_mbid, medium_no, track_no, title FROM public.mb_track
+            ), actual AS (
+                SELECT release_mbid, recording_mbid, medium_no, track_no, title
+                FROM mb_pruned.mb_track WHERE wanted = 'view'
+                UNION ALL
+                SELECT r.mbid, t.recording_mbid, t.medium_no, t.track_no, t.title
+                FROM public.mb_release r CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(r.mbid) t
+                WHERE wanted = 'release'
+                UNION ALL
+                SELECT t.release_mbid, r.mbid, t.medium_no, t.track_no, t.title
+                FROM public.mb_recording r CROSS JOIN LATERAL mb_pruned.mb_tracks_for_recording(r.mbid) t
+                WHERE wanted = 'recording'
+            )
+            (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+            UNION ALL
+            (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+        ) THEN
+            RAISE EXCEPTION 'track membership or edition title changed in the % read', wanted;
+        END IF;
+    END LOOP;
     IF (SELECT array_agg(medium_no ORDER BY medium_no, track_no)
         FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[1, 2]::smallint[]
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000003'))
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000004'))
+       OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000009'))
        OR (SELECT count(*) FROM mb_pruned.mb_track_pages) <> 2
        OR (SELECT track_ends FROM mb_pruned.mb_track_pages WHERE bucket = 0)
            IS DISTINCT FROM ARRAY[1, 3, 3]
