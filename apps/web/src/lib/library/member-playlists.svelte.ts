@@ -70,6 +70,8 @@ function createMemberPlaylists() {
 	const proofs = new Map<string, number>();
 	/** Slots in which any playlist is in doubt: a save may have replaced it, and the server could not be asked since. */
 	let unsettled = $state.raw<ReadonlySet<string>>(new Set());
+	/** By request: the key of each create or duplicate that failed. It can still have been saved, and then the same request with the same key returns that playlist. */
+	const failed = new Map<string, string>();
 	/** Playlists known only from a read of their own. */
 	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
@@ -94,6 +96,7 @@ function createMemberPlaylists() {
 		unlisted = new Set();
 		slots.clear();
 		proofs.clear();
+		failed.clear();
 		unsettled = new Set();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
@@ -304,6 +307,8 @@ function createMemberPlaylists() {
 		const library = await settled(() => edits, () => api.listPlaylists(), (found, since) => [...told]
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
+		// One that this tab did not have can be the one that failed. Once it shows, another press asks for one more.
+		if (library.playlists.some(({ id }) => !playlists.some((row) => row.id === id))) failed.clear();
 		({ playlists, folders } = library);
 		unlisted = new Set();
 		unsettled = new Set();
@@ -407,6 +412,19 @@ function createMemberPlaylists() {
 
 	const patchRow = (id: string, change: Partial<PlaylistSummary>) =>
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
+
+	/** Sends a create or duplicate with a new key, or with the key it had when it failed. */
+	async function once(request: readonly unknown[], send: (key: string) => Promise<PlaylistSummary>): Promise<PlaylistSummary> {
+		const at = epoch, asked = JSON.stringify(request), key = failed.get(asked) ?? crypto.randomUUID();
+		// Another press before the answer asks for another playlist.
+		failed.delete(asked);
+		try {
+			return await send(key);
+		} catch (cause) {
+			if (at === epoch) failed.set(asked, key);
+			throw cause;
+		}
+	}
 
 	/** Reads the library again after a failed edit, because the server may have made it. */
 	async function recover(at: number, cause: unknown, message: string, id?: string, daylist?: string) {
@@ -552,9 +570,10 @@ function createMemberPlaylists() {
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
 				const name = options.name ?? newName();
-				const made = await write((api) => api.createPlaylist({
-					name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
-				}, slot));
+				const input = { name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder }) };
+				// The server keeps one playlist per slot without a key.
+				const made = await (slot ? write((api) => api.createPlaylist(input, slot))
+					: once([input], (request_key) => write((api) => api.createPlaylist({ ...input, request_key }))));
 				if (!current(at)) return;
 				const row = slot && toldOf(slot, since) ? await settleSlot(made, slot, at) : take(made, slot);
 				if (!row || !current(at)) return;
@@ -648,11 +667,11 @@ function createMemberPlaylists() {
 			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
-				const made = write((api) => api.duplicatePlaylist(id), id);
+				const made = once(['duplicate', id], (key) => write((api) => api.duplicatePlaylist(id, key), id));
 				lanes.set(`copy ${id}`, lanes.get(id)!);
 				const row = await made;
 				if (!current(at)) return;
-				playlists = [row, ...playlists];
+				take(row, undefined);
 				done?.(row);
 				return row;
 			} catch (cause) {
