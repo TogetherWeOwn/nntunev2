@@ -406,7 +406,14 @@ export function createMediaController(
 			clearHint();
 			clearSeekFeedback();
 		} finally {
-			try { pause(audio); } catch {}
+			try {
+				pause(audio);
+				// The browser's own system Play resumes a paused element, even one that has left the page.
+				if (audio && isNativeAudio(audio) && !transition.keeps(audio)) {
+					audio.removeAttribute('src');
+					audio.load();
+				}
+			} catch {}
 		}
 	}
 

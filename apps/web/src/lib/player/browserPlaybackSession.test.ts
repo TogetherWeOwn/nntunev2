@@ -190,3 +190,12 @@ test.each(['in-app', 'system'])('%s pause stops a song whose listener signed out
 	await media.playCurrent();
 	expect([audio.paused, requests().length]).toEqual([true, 1]);
 });
+
+test('a switch this tab hears leaves its audio element with no song for the system to resume', async () => {
+	const { media, lifetime, play } = setup();
+	await play(0);
+	const audio = Object.assign(media.audio!, { removeAttribute: vi.fn() });
+	lifetime.abort();
+	expect(audio.removeAttribute).toHaveBeenCalledWith('src');
+	expect(audio.load).toHaveBeenCalledOnce();
+});

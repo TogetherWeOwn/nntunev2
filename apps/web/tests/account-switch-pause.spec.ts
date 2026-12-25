@@ -84,17 +84,23 @@ const sounding = (page: Page) => page.evaluate(() =>
 const position = (page: Page) => page.evaluate(() =>
 	Math.max(...[...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].map((audio) => audio.currentTime)));
 
+/** Keeps each action the page gave the system, even one it later took back: the system may have already called it. */
 const watchSystemControls = (page: Page) => page.addInitScript(() => {
-	const given = new Map<string, MediaSessionActionHandler>();
-	Object.assign(globalThis, { given });
+	const given = new Map<string, MediaSessionActionHandler>(), live = new Set<string>();
+	Object.assign(globalThis, { given, live });
 	const register = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
 	navigator.mediaSession.setActionHandler = (action, handler) => {
 		register(action, handler);
 		if (handler) given.set(action, handler);
+		live[handler ? 'add' : 'delete'](action);
 	};
 });
 const system = (page: Page, action: MediaSessionAction) => page.evaluate((name) =>
 	(globalThis as unknown as { given: Map<string, MediaSessionActionHandler> }).given.get(name)!({ action: name }), action);
+const systemControls = (page: Page) => page.evaluate(() => ({
+	song: navigator.mediaSession.metadata?.title ?? null,
+	actions: [...(globalThis as unknown as { live: Set<string> }).live].sort()
+}));
 const missSwitches = (page: Page) => page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
 
 const bar = (page: Page) => page.getByTestId('player-play-pause').first();
@@ -204,6 +210,12 @@ for (const how of ['the switch is heard', 'the tab that missed it opens another 
 		await expect.poll(() => sounding(page)).toBe(0);
 		await expect(page.getByTestId('library-now-playing')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
+		expect(await systemControls(page)).toEqual({ song: null, actions: [] });
+		for (const action of ['pause', 'play'] as const) await system(page, action);
+		await page.waitForTimeout(500);
+		expect(await sounding(page)).toBe(0);
+		// With no handler left, the browser answers system Play by resuming any element that still holds media.
+		expect(await page.evaluate(() => [...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].map((audio) => audio.readyState))).toEqual([0]);
 		expect(plays).toEqual(['A Album Song 1']);
 		await playDaylistAsB(page, plays);
 	});
