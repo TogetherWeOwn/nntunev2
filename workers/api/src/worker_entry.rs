@@ -7793,7 +7793,10 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let key = self
-                    .cache_key(&suggest_cache::path(&query.q, query.playable))
+                    .cache_key(&suggest_cache::path(
+                        &format!("{}{}", query.marks, query.q),
+                        query.playable,
+                    ))
                     .await;
                 let cache = key.as_deref();
                 if let Some(hit) = catalogue_cache::get(cache).await {

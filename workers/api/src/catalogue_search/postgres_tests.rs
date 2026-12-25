@@ -194,6 +194,116 @@ async fn punctuation_matches_its_own_spellings_and_no_other_character() {
         set(found.albums.iter().map(|a| &*a.title)),
         set(["Qqqqa-b", "Qqqqa‐b"])
     );
+    tx.rollback().await.unwrap();
+    // Not a test of its own: ci.yml expects exactly eight in this module.
+    a_name_is_found_behind_the_mark_it_opens_with(&client.transaction().await.unwrap()).await;
+}
+
+async fn a_name_is_found_behind_the_mark_it_opens_with(tx: &Transaction<'_>) {
+    let names = [
+        "#ZZSELFIE",
+        "“Zzheroes”",
+        "$zzuicide$",
+        "!!!",
+        "%_zz",
+        "Zzking Tune",
+        "“Zzking”",
+    ];
+    seed(tx, &names.map(|name| (name, 0))).await;
+    // An album of one release, which the search view leaves out.
+    seed_group(tx, "¿Zzlone?", 1).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, want) in [
+        ("#ZZSELFIE", &["#ZZSELFIE"][..]),
+        ("zzselfie", &["#ZZSELFIE"]),
+        ("zzself", &["#ZZSELFIE"]),
+        ("$zzselfie", &[]),
+        ("“Zzheroes”", &["“Zzheroes”"]),
+        ("\"zzheroes\"", &["“Zzheroes”"]),
+        ("zzheroes", &["“Zzheroes”"]),
+        ("$zzuicide$", &["$zzuicide$"]),
+        ("zzuicide$", &["$zzuicide$"]),
+        ("zzuicide!", &[]),
+        ("!!!", &["!!!"]),
+        ("!!", &["!!!"]),
+        ("!?", &[]),
+        ("%_", &["%_zz"]),
+        // The whole name ranks above a longer one, as it does without marks.
+        ("zzking", &["“Zzking”", "Zzking Tune"]),
+    ] {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let found = search(tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&raw).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(tx, &suggest)
+            .await
+            .unwrap();
+        let suggested = |kind| {
+            (suggested.iter())
+                .filter(|s| s.kind == kind)
+                .map(|s| s.title.clone())
+                .collect::<Vec<_>>()
+        };
+        use crate::catalogue_suggest::Kind;
+        for (place, titles) in [
+            (
+                "artists",
+                found.artists.into_iter().map(|a| a.name).collect(),
+            ),
+            (
+                "albums",
+                found.albums.into_iter().map(|a| a.title).collect(),
+            ),
+            ("songs", found.tracks.into_iter().map(|t| t.title).collect()),
+            ("suggested artists", suggested(Kind::Artist)),
+            ("suggested albums", suggested(Kind::Album)),
+            ("suggested songs", suggested(Kind::Track)),
+        ] {
+            let titles: Vec<String> = titles;
+            // Artists also match by their letters alone, whatever the marks.
+            let letters = want.is_empty() && place == "artists";
+            if titles != want && !letters {
+                wrong.push(format!("{typed} in {place}: {titles:?}"));
+            }
+        }
+    }
+    let lone = search(tx, "zzlone").await;
+    if !lone.albums.iter().any(|a| a.title == "¿Zzlone?") {
+        wrong.push(format!("zzlone: {:?}", lone.albums));
+    }
+
+    // An edition that prints the name without its marks is still the same song, listed once.
+    before_titles(tx).await;
+    tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await
+        .unwrap();
+    tx.batch_execute(&format!(
+        "{TITLES};
+         UPDATE public.mb_track t SET title = 'Zzheroes' FROM public.mb_release r
+           WHERE r.mbid = t.release_mbid AND r.title = '“Zzheroes”';
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let songs = search(tx, "zzheroes").await.tracks.len();
+    let suggest = crate::catalogue_suggest::parse_suggest_query("q=zzheroes").unwrap();
+    let suggested = crate::catalogue_suggest::suggest_mirror(tx, &suggest)
+        .await
+        .unwrap();
+    let kind = crate::catalogue_suggest::Kind::Track;
+    let suggested = suggested.iter().filter(|s| s.kind == kind).count();
+    if (songs, suggested) != (1, 1) {
+        wrong.push(format!(
+            "with editions: {songs} songs, {suggested} suggested"
+        ));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[tokio::test]

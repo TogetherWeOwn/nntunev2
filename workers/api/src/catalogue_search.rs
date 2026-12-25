@@ -254,6 +254,46 @@ fn spellings(c: char) -> Option<String> {
     )
 }
 
+/// The marks a title is also looked up behind when the query opens with none, so `heroes` finds
+/// “Heroes”. Each costs an index lookup, so this holds only those titles often open with.
+const OPENINGS: &str = "\"“”„«'‘’([{<「『【《（#$¿¡*.…+-‐–—@&/~_!?♥";
+
+/// The marks to look titles up behind, as `q` drops its own ([`searched`]): the ones `q` opens with,
+/// in each of their spellings, else each of [`OPENINGS`].
+pub(crate) fn openings(q: &str) -> Vec<String> {
+    let typed = q.chars().take_while(|c| !c.is_alphanumeric());
+    let runs = typed.fold(vec![String::new()], |runs, c| {
+        // Many marks in a row stay as typed past this many spellings.
+        let all = spellings(c).filter(|all| runs.len() * all.chars().count() <= 64);
+        let all = all.unwrap_or_else(|| c.to_string());
+        let longer = |run: &String| all.chars().map(|c| format!("{run}{c}")).collect::<Vec<_>>();
+        runs.iter().flat_map(longer).collect()
+    });
+    if runs.iter().any(|run| !run.is_empty()) {
+        return runs;
+    }
+    let singles = OPENINGS.chars().map(String::from);
+    singles.chain(["...".to_owned()]).collect()
+}
+
+/// Whether `q` has no letter or digit ("!!!"). Its marks are then all there is to match, and it has no
+/// trigrams, so a fuzzy read for it would scan everything.
+pub(crate) fn only_marks(q: &str) -> bool {
+    !q.chars().any(char::is_alphanumeric)
+}
+
+/// `q` as the LIKE pattern that takes its marks as typed, so one of [`only_marks`] still uses the index.
+pub(crate) fn literal_pattern(q: &str) -> String {
+    let mut pattern = String::new();
+    for c in q.to_lowercase().chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
+}
+
 /// Leading punctuation is dropped: a pattern opening with `_` scans every row.
 fn searched(q: &str) -> String {
     q.trim_start_matches(|c: char| !c.is_alphanumeric())
@@ -413,8 +453,19 @@ async fn run<T>(
         return Ok(Vec::new());
     }
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
-    let pattern = like_pattern(&query.text);
     let filters = &query.filters;
+    let marks = filters.is_empty() && only_marks(&query.text);
+    let (text, pattern) = if marks {
+        ("", literal_pattern(&query.text))
+    } else {
+        (query.text.as_str(), like_pattern(&query.text))
+    };
+    // With a tag the text already matches anywhere (`wide`).
+    let openings = if filters.is_empty() && !marks {
+        openings(&query.text)
+    } else {
+        Vec::new()
+    };
     let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
         .map(|value| value.as_deref().map(contains));
     let (from, to) = filters.years.map_or((None, None), |(from, to)| {
@@ -434,7 +485,7 @@ async fn run<T>(
     ]
     .map(|value| value.as_deref().and_then(exact_pattern));
     let base = [
-        (&query.text as &(dyn ToSql + Sync), Type::TEXT),
+        (&text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
         (&pattern, Type::TEXT),
         (&only, Type::TEXT_ARRAY),
@@ -447,6 +498,7 @@ async fn run<T>(
             (&text_exact, Type::TEXT),
             (&artist_exact, Type::TEXT),
             (&genre_exact, Type::TEXT),
+            (&openings, Type::TEXT_ARRAY),
         ],
         Kind::Albums => vec![
             (&artist, Type::TEXT),
@@ -462,6 +514,7 @@ async fn run<T>(
             (&album_exact, Type::TEXT),
             (&genre_exact, Type::TEXT),
             (&label_exact, Type::TEXT),
+            (&openings, Type::TEXT_ARRAY),
         ],
         Kind::Tracks => vec![
             (&artist, Type::TEXT),
@@ -479,6 +532,7 @@ async fn run<T>(
             (&track_exact, Type::TEXT),
             (&genre_exact, Type::TEXT),
             (&label_exact, Type::TEXT),
+            (&openings, Type::TEXT_ARRAY),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
@@ -568,9 +622,6 @@ pub(crate) async fn search_mirror(
     query: &SearchQuery,
     only: Option<&[String]>,
 ) -> Result<SearchResults, StoreError> {
-    if !query.text.chars().any(char::is_alphanumeric) && query.filters.is_empty() {
-        return Ok(SearchResults::default());
-    }
     let only = match only {
         Some(recordings) => Some(Only::read(db, recordings).await?),
         None => None,

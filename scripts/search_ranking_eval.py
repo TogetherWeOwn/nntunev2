@@ -10,6 +10,7 @@ does. It only reads. Exits 1 when any query misses its expected rank (position 1
 """
 
 import argparse
+import json
 import re
 import statistics
 import subprocess
@@ -44,14 +45,14 @@ CASES = [
     ("the w", "artists", "The Who", None),
 ]
 TYPES = {
-    "artists": "text[], text, text, text, text, text, text",
-    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text",
-    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text",
+    "artists": "text[], text, text, text, text, text, text, text[]",
+    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text, text, text[]",
+    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text[]",
 }
 FILTERS = {
-    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL",
-    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL",
-    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL",
+    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'o'",
+    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, :'o'",
+    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, :'o'",
 }
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 
@@ -87,6 +88,13 @@ def pattern(query):
     return "".join("_" if spellings(c) else c for c in searched(query))
 
 
+def openings():
+    """`openings` there, as an array literal, for a query that opens with no mark, as every case here does."""
+    source = SQL.with_suffix(".rs").read_text()
+    marks = json.loads(re.search(r'const OPENINGS: &str = (".*");', source)[1])
+    return "{" + ",".join(json.dumps(mark, ensure_ascii=False) for mark in [*marks, "..."]) + "}"
+
+
 def exact_pattern(query):
     """`exact_pattern` there, with "" for None."""
     query = searched(query)
@@ -105,7 +113,8 @@ def run(dsn, kind, query, limit, runs, floor="0.6"):
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs
     out = subprocess.run(
-        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}", "-v", f"x={exact_pattern(query)}"],
+        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}", "-v", f"x={exact_pattern(query)}",
+         "-v", f"o={openings()}"],
         input="\n".join(script), capture_output=True, text=True, check=True,
     ).stdout.splitlines()
     times = [float(m[1]) for line in out if (m := re.match(r"Time: ([0-9.]+) ms", line))]
