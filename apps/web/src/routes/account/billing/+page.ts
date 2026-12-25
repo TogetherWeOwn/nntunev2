@@ -23,6 +23,9 @@ const LAPSED = new Set([
 
 const FINISHED = new Set(['canceled', 'incomplete_expired']);
 
+// Stripe can still say "active" after the paid time is over, so a notice about it must not.
+const standing = (status: string) => (status === 'active' ? 'has no current payment' : `is ${status}`);
+
 interface LoadOutcome<T> {
 	value: T | null;
 	status: number | null;
@@ -96,19 +99,19 @@ export const load: PageLoad = async ({ fetch }) => {
 		else if (planUnknown && subscription) {
 			notices.push(
 				ownUnresolved
-					? `Your plan term has ended and your own subscription is ${ownStatus.replaceAll('_', ' ')} — manage billing to resolve. Your library, the catalogue and playback resume once it is active again.`
+					? `Your plan term has ended and your own subscription ${standing(ownStatus).replaceAll('_', ' ')} — manage billing to resolve. Your library, the catalogue and playback resume once it is active again.`
 					: assigned
 					? 'Your plan term has ended — choose a plan to keep listening. Your library and catalogue stay unavailable until you do.'
 					: subscription.state === 'no_subscription'
 					? "You don't have a subscription yet — see plans to start listening. Browsing and your library are fully usable."
 					: canResubscribe
 						? 'Your subscription has ended — see plans to subscribe again. Browsing and your library are fully usable.'
-						: `Subscription is ${subscription.status ?? 'lapsed'} — manage billing to resolve; playback resumes once your subscription is active again.`
+						: `Subscription ${standing(subscription.status ?? 'lapsed')} — manage billing to resolve; playback resumes once your subscription is active again.`
 			);
 		} else if (manageBillingOnly && subscription)
 			notices.push(
 				ownUnresolved
-					? `Your own subscription is ${ownStatus.replaceAll('_', ' ')} — manage billing to resolve. The plan set by the owner is not affected.`
+					? `Your own subscription ${standing(ownStatus).replaceAll('_', ' ')} — manage billing to resolve. The plan set by the owner is not affected.`
 					: subscription.graceUntil
 					? 'Your last payment failed — manage billing to resolve; your plan stays active during the grace period.'
 					: 'Your last payment failed — manage billing to resolve; your plan stays active through the end of your paid period.'

@@ -145,8 +145,8 @@ async fn stripe_subscription(client: &Client, user: &str, plan: &str, status: &s
             "INSERT INTO subscriptions (user_id, stripe_subscription_id, stripe_customer_id, \
                stripe_subscription_item_id, stripe_price_id, plan_id, status, paid_through_at) \
              VALUES ($1, 'sub_' || $1, 'cus_' || $1, 'si_' || $1, $2, $3, $4, \
-               CASE WHEN $4 = 'active' THEN to_timestamp($5::bigint) END)",
-            &[&user, &price, &plan, &status, &(NOW as i64 + 86_400)],
+               CASE WHEN $4 = 'active' THEN clock_timestamp() + interval '1 day' END)",
+            &[&user, &price, &plan, &status],
         )
         .await
         .unwrap();
@@ -395,7 +395,12 @@ async fn member_access(client: &Client, user: &str) -> MemberAccess {
 #[tokio::test]
 async fn only_an_ended_term_closes_browsing_whatever_was_paid() {
     const DAY: i64 = 86_400;
-    let now = NOW as i64;
+    // The database compares payments with its own clock, so these times are real.
+    let clock = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let now = clock as i64;
     let old = now - 90 * DAY;
     // member, payment (status, paid through, grace until), term ends, browsing refused, play refused
     type Payment = Option<(&'static str, i64, Option<i64>)>;
@@ -490,7 +495,7 @@ async fn only_an_ended_term_closes_browsing_whatever_was_paid() {
             browsing_refused.then_some(SubscriptionRefusal::Lapsed),
             "{user}: {access:?}"
         );
-        let (effective, ever_paid) = entitlement(&client, user, NOW).await;
+        let (effective, ever_paid) = entitlement(&client, user, clock).await;
         assert_eq!(
             subscription_refusal(&effective, ever_paid).is_some(),
             play_refused,

@@ -873,6 +873,7 @@ jobs:
             -c 'CREATE DATABASE nntune_manual_album_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_reopen_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py track_requests::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::owner_term::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py popular_feed_history::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::mirror_postgres_tests::

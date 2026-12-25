@@ -249,7 +249,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, req.method != "GET").await {
+    let (claims, _) = match member_data_authenticate(ctx, req, req.method != "GET").await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -433,7 +433,7 @@ where
     if req.method != "GET" {
         return Err(not_found());
     }
-    let (claims, _) = preference_authenticate(ctx, req, false).await?;
+    let (claims, _) = member_data_authenticate(ctx, req, false).await?;
     match ctx
         .store
         .member_playlists(&claims.user_id, ctx.now, Command::ReadCover(id))

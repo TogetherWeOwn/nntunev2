@@ -154,7 +154,7 @@
 	{:else if data.subscription?.status}
 		{@const periodEnd = data.subscription.currentPeriodEnd}
 		<p>
-			Status: {data.subscription.status}
+			Status: {data.subscription.state === 'lapsed' && data.subscription.status === 'active' ? 'no current payment' : data.subscription.status}
 			{#if periodEnd}
 				{@const displayDate = new Date(periodEnd).toLocaleDateString()}
 				<!-- HTML datetime requires a positive year and at most millisecond precision. -->

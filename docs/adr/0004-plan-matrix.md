@@ -119,7 +119,9 @@ library/playlist management, and account pages work for a member who has
 never had a plan, or whose paid subscription lapsed; only **playback** and
 track requests are paywalled for them. Once an owner-assigned term ends, only
 sign-in, account and billing pages work until that member has a current paid
-subscription or a new term. This narrows the 2026-12-14 decision N18, which
+subscription or a new term. Their saved library, playlists, likes, listening
+history, mixes and Daylist close with it. Nothing saved is deleted, and data
+export, clearing the history and deleting the account stay open. This narrows the 2026-12-14 decision N18, which
 closed the library and catalogue to lapsed subscribers too.
 The first purchase goes through
 Stripe Checkout Sessions (`mode=subscription`); ADR 0005 is the normative

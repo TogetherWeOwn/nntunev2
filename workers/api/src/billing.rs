@@ -135,11 +135,11 @@ pub fn subscription_stripe_live_select_statement() -> &'static str {
     "SELECT plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'active', 'past_due', 'unpaid', 'paused')"
 }
 
-/// One entitlement row: an `active` subscription, an open owner term (status
-/// `assigned`, paid through `ends_at`), `past_due`, an ended term, then the rest.
-/// Payment reinstates an ended term; a stale payment row never hides an open one.
+/// One entitlement row: an `active` subscription that is paid or settling, an open
+/// owner term (status `assigned`, paid through `ends_at`), `past_due`, an ended term,
+/// then the rest. Only a current payment reinstates an ended term or outranks an open one.
 pub fn subscription_live_select_statement() -> &'static str {
-    "SELECT plan_id, status, cancel_at_period_end, paid_through_at_unix, grace_until_unix, current_period_end_unix FROM (SELECT CASE WHEN status = 'active' THEN 0 ELSE 2 END AS rank, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'past_due') UNION ALL SELECT CASE WHEN ends_at IS NULL OR ends_at > EXTRACT(EPOCH FROM clock_timestamp()) THEN 1 ELSE 3 END, plan_id, 'assigned', TRUE, ends_at, NULL::BIGINT, ends_at FROM plan_assignments WHERE user_id = $1 UNION ALL SELECT 4, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT, EXTRACT(EPOCH FROM grace_until)::BIGINT, EXTRACT(EPOCH FROM current_period_end)::BIGINT FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'unpaid', 'paused')) live ORDER BY rank LIMIT 1"
+    "SELECT plan_id, status, cancel_at_period_end, paid_through_at_unix, grace_until_unix, current_period_end_unix FROM (SELECT CASE WHEN status = 'past_due' THEN 2 WHEN paid_through_at > clock_timestamp() - CASE WHEN cancel_at_period_end THEN interval '0' ELSE interval '10800 seconds' END THEN 0 ELSE 4 END AS rank, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT AS paid_through_at_unix, EXTRACT(EPOCH FROM grace_until)::BIGINT AS grace_until_unix, EXTRACT(EPOCH FROM current_period_end)::BIGINT AS current_period_end_unix FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'past_due') UNION ALL SELECT CASE WHEN ends_at IS NULL OR ends_at > EXTRACT(EPOCH FROM clock_timestamp()) THEN 1 ELSE 3 END, plan_id, 'assigned', TRUE, ends_at, NULL::BIGINT, ends_at FROM plan_assignments WHERE user_id = $1 UNION ALL SELECT 4, plan_id, status, cancel_at_period_end, EXTRACT(EPOCH FROM paid_through_at)::BIGINT, EXTRACT(EPOCH FROM grace_until)::BIGINT, EXTRACT(EPOCH FROM current_period_end)::BIGINT FROM subscriptions WHERE user_id = $1 AND status IN ('incomplete', 'unpaid', 'paused')) live ORDER BY rank LIMIT 1"
 }
 
 pub fn subscription_any_select_statement() -> &'static str {
@@ -203,6 +203,8 @@ mod tests {
     #[test]
     fn settlement_allowance_is_three_hours() {
         assert_eq!(RENEWAL_SETTLEMENT_ALLOWANCE_SECS, 10_800);
+        let interval = format!("interval '{RENEWAL_SETTLEMENT_ALLOWANCE_SECS} seconds'");
+        assert!(subscription_live_select_statement().contains(&interval));
     }
 
     #[test]

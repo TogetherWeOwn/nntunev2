@@ -12,7 +12,7 @@ END $$;
 CREATE FUNCTION pg_temp.private_playback_state(state text, track text, base_seq bigint) RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
-    UPDATE public.invite_codes SET revoked_at = CASE WHEN state = 'invite' THEN 2 END
+    UPDATE public.invite_codes SET revoked_at = CASE WHEN state IN ('invite', 'open-term') THEN 2 END
         WHERE code_hash = 'synthetic-playback-invite';
     UPDATE public.sessions SET revoked = (state = 'session')
         WHERE user_id = 'catalogue-other';
@@ -21,6 +21,12 @@ BEGIN
     UPDATE public.catalogue_s3_sources
     SET accepted_seq = base_seq + (state = 'revision')::integer
     WHERE track_id = track::uuid;
+    DELETE FROM public.plan_assignments WHERE user_id = 'catalogue-other';
+    IF state IN ('open-term', 'ended-term') THEN
+        INSERT INTO public.plan_assignments (user_id, plan_id, price_cents, assigned_at, ends_at)
+        SELECT 'catalogue-other', id, 0, 1, CASE WHEN state = 'ended-term' THEN 2 END
+        FROM public.plans WHERE id = 'plus';
+    END IF;
     IF state = 'race' THEN
         CREATE TRIGGER test_private_playback_revision_race
             AFTER INSERT OR UPDATE ON public.playback_leases FOR EACH ROW

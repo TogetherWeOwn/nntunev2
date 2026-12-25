@@ -442,7 +442,18 @@ async fn resolves_only_the_committed_scoped_publication() {
         root.version,
     )
     .await;
-    for state in ["invite", "session", "rotation", "revision", "race", "lease"] {
+    // An open term plays on with the invite withdrawn. An ended term stops the
+    // current track with the invite, session and lease all still good.
+    for state in [
+        "invite",
+        "session",
+        "rotation",
+        "revision",
+        "open-term",
+        "ended-term",
+        "race",
+        "lease",
+    ] {
         writer
             .query_one(
                 "SELECT pg_temp.private_playback_state($1, $2, $3)",
@@ -450,13 +461,20 @@ async fn resolves_only_the_committed_scoped_publication() {
             )
             .await
             .unwrap();
-        if matches!(state, "invite" | "session" | "rotation" | "race") {
+        if matches!(
+            state,
+            "invite" | "session" | "rotation" | "ended-term" | "race"
+        ) {
             assert!(issue(&mut reader, configured, session, &original_pins)
                 .await
                 .is_none());
         }
         let playback = resolve(&mut reader, configured, token, current).await;
-        assert_eq!(playback.is_some(), state == "race", "{state}");
+        assert_eq!(
+            playback.is_some(),
+            matches!(state, "race" | "open-term"),
+            "{state}"
+        );
         assert_eq!(session_state(&reader).await, idle, "{state}");
     }
 }

@@ -2575,6 +2575,27 @@ where
     Ok(pair)
 }
 
+/// For what a member saved or played. It closes, and keeps its rows, once their owner
+/// term has ended. Settings, export and billing use `preference_authenticate` and stay open.
+async fn member_data_authenticate<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    mutation: bool,
+) -> Result<(SessionClaims, String), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let pair = preference_authenticate(ctx, req, mutation).await?;
+    match ctx.ended_term_refusal(&pair.0.user_id).await {
+        Ok(None) => Ok(pair),
+        Ok(Some(refusal)) => Err(refusal),
+        Err(_) => Err(unavailable()),
+    }
+}
+
 async fn me_private_session<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -2718,7 +2739,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, false).await {
+    let (claims, _) = match member_data_authenticate(ctx, req, false).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -2766,7 +2787,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, false).await {
+    let (claims, _) = match member_data_authenticate(ctx, req, false).await {
         Ok(pair) => pair,
         Err(resp) if resp.status == 401 => {
             let error = crate::api_error::ApiError::unauthorized("authentication required");
@@ -3457,15 +3478,19 @@ where
         if self.cfg.private_listening.is_some() {
             return self.private_listening_deadline(user_id).await;
         }
-        let access = self
-            .store
-            .member_access(user_id)
-            .await
-            .map_err(|_| internal())?;
-        match access.browse_refusal(i64::try_from(self.now).unwrap_or(i64::MAX)) {
-            Some(refusal) => Err(subscription_refusal(refusal)),
-            None => Ok(None),
+        match self.ended_term_refusal(user_id).await {
+            Ok(None) => Ok(None),
+            Ok(Some(refusal)) => Err(refusal),
+            Err(_) => Err(internal()),
         }
+    }
+
+    /// The answer for a member whose owner term ended and whom nothing else covers.
+    /// It never asks about the cohort, so members without a term are not refused.
+    async fn ended_term_refusal(&self, user_id: &str) -> Result<Option<Response>, StoreError> {
+        let access = self.store.member_access(user_id).await?;
+        let now = i64::try_from(self.now).unwrap_or(i64::MAX);
+        Ok(access.browse_refusal(now).map(subscription_refusal))
     }
 
     async fn authenticate(
@@ -10522,8 +10547,18 @@ where
     }
     let authenticated = if playback {
         ctx.authenticate(req, true).await
+    } else if matches!(
+        route,
+        LikesImport
+            | LikeTrack(_)
+            | UnlikeTrack(_)
+            | TasteList { .. }
+            | TastePut { .. }
+            | TasteClear { .. }
+    ) {
+        member_data_authenticate(ctx, req, !matches!(route, TasteList { .. })).await
     } else {
-        preference_authenticate(ctx, req, !matches!(route, TasteList { .. })).await
+        preference_authenticate(ctx, req, true).await
     };
     let (claims, _) = match authenticated {
         Ok(pair) => pair,
@@ -11184,6 +11219,15 @@ pub(crate) mod tests {
         fn active(&self, now: u64) -> bool {
             self.ends_at
                 .is_none_or(|ends| ends > i64::try_from(now).unwrap_or(i64::MAX))
+        }
+
+        /// Whether this term answers before the member's own subscription, in the
+        /// order that `subscription_live_select_statement` ranks them.
+        fn outranks(&self, own: Option<crate::billing::SubscriptionView<'_>>) -> bool {
+            let past_due = own.is_some_and(|own| own.status == "past_due");
+            let now = i64::try_from(NOW).unwrap();
+            let paid = !past_due && crate::billing::resolve_effective_plan(own, now).entitled;
+            !paid && (self.active(NOW) || !past_due)
         }
 
         /// The row the live-subscription statement maps a term onto.
@@ -12618,11 +12662,15 @@ pub(crate) mod tests {
                     cancel_at_period_end: row.cancel_at_period_end,
                 })
             });
-            // The order `subscription_live_select_statement` ranks them in.
-            let answering = term.filter(|term| match own.as_ref().map(|own| own.status.as_str()) {
-                Some("active") => false,
-                Some("past_due") => term.active(NOW),
-                _ => true,
+            let answering = term.filter(|term| {
+                term.outranks(own.as_ref().map(|own| crate::billing::SubscriptionView {
+                    plan_id: &own.plan_id,
+                    status: &own.status,
+                    cancel_at_period_end: own.cancel_at_period_end,
+                    paid_through_at_unix: own.paid_through_at_unix,
+                    grace_until_unix: own.grace_until_unix,
+                    current_period_end_unix: own.current_period_end_unix,
+                }))
             });
             let Some(term) = answering else {
                 return Ok((own, ever, None));
@@ -12664,25 +12712,26 @@ pub(crate) mod tests {
                 return Err(StoreError);
             }
             let seeded = self.playback_subscriptions.borrow().get(user_id).cloned();
-            Ok(seeded
-                .or_else(|| {
-                    self.billing_rows.borrow().get(user_id).map(|row| {
-                        crate::playback::SubscriptionRow {
-                            plan_id: row.plan_id.clone(),
-                            status: row.status.clone(),
-                            paid_through_at_unix: row.paid_through_unix,
-                            grace_until_unix: row.grace_until_unix,
-                            current_period_end_unix: row.current_period_end_unix,
-                            cancel_at_period_end: row.cancel_at_period_end,
-                        }
-                    })
+            let own = seeded.or_else(|| {
+                self.billing_rows.borrow().get(user_id).map(|row| {
+                    crate::playback::SubscriptionRow {
+                        plan_id: row.plan_id.clone(),
+                        status: row.status.clone(),
+                        paid_through_at_unix: row.paid_through_unix,
+                        grace_until_unix: row.grace_until_unix,
+                        current_period_end_unix: row.current_period_end_unix,
+                        cancel_at_period_end: row.cancel_at_period_end,
+                    }
                 })
-                .or_else(|| {
-                    self.owner_assignments
-                        .borrow()
-                        .get(user_id)
-                        .map(FakeAssignment::as_subscription)
-                }))
+            });
+            let terms = self.owner_assignments.borrow();
+            let view = own.as_ref().map(crate::playback::SubscriptionRow::as_view);
+            Ok(
+                match terms.get(user_id).filter(|term| term.outranks(view)) {
+                    Some(term) => Some(term.as_subscription()),
+                    None => own,
+                },
+            )
         }
         async fn ever_subscribed(&self, user_id: &str) -> Result<bool, StoreError> {
             Ok(self.ever_paid_users.borrow().contains(user_id)
@@ -23531,6 +23580,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/play_counts_daylist.rs");
     include!("../tests/fixtures/member_mixes.rs");
     include!("../tests/fixtures/radio.rs");
+    include!("owner_term_tests.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {
@@ -27022,7 +27072,8 @@ pub(crate) mod tests {
                 alone.get("billingStatus").is_none(),
                 "a member with only the owner's plan has no billing of their own: {alone}"
             );
-            for own in ["unpaid", "paused", "incomplete", "canceled"] {
+            // `active` here was never paid, so it covers nothing either.
+            for own in ["unpaid", "paused", "incomplete", "canceled", "active"] {
                 let body = read(ends_at, Some(own));
                 assert_eq!(body["state"], state, "{own} never changes access");
                 assert_eq!(body["status"], "assigned");
@@ -27032,11 +27083,9 @@ pub(crate) mod tests {
         let open = read(None, Some("past_due"));
         assert_eq!(open["status"], "assigned");
         assert_eq!(open["billingStatus"], "past_due");
-        for (ends_at, own) in [(ended, "past_due"), (None, "active")] {
-            let body = read(ends_at, Some(own));
-            assert_eq!(body["status"], own, "the payment itself answers");
-            assert!(body.get("billingStatus").is_none(), "{body}");
-        }
+        let owed = read(ended, Some("past_due"));
+        assert_eq!(owed["status"], "past_due", "the payment itself answers");
+        assert!(owed.get("billingStatus").is_none(), "{owed}");
     }
 
     #[test]
