@@ -31,10 +31,11 @@ export async function playRows(player: Player, rows: readonly TrackRow[], startI
 }
 
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {
-	const playable = unique(rows);
-	player.queue.adoptCatalogueTracks(playable.map((track) => track.id));
+	const playableRows = rows.filter((row) => row.playable);
+	player.queue.adoptCatalogueTracks(playableRows.map((row) => row.id));
+	const playable = dedupeTracks(playableRows.map((row) => playableRow(player, row)));
 	const before = player.queue.snapshot;
-	const next = appendTracks(before, playable.map((track) => ({ ...track, streamUrl: player.queue.sourceForQueuedPlay(track.id)?.streamUrl ?? '' })));
+	const next = appendTracks(before, playable);
 	const added = next.tracks.length - before.tracks.length;
 	if ((next !== before && !player.replaceQueue(next)) || added === 0) return void pushToast('Already in your queue.');
 	pushToast(added === 1 ? 'Added to queue.' : `Added ${added} songs to queue.`);

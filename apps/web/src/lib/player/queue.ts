@@ -3,6 +3,7 @@ import { MAX_OPAQUE_ID_CHARS, MAX_SERIALIZED_CHARS } from './localStateBounds.js
 
 const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const enrichedTracks = new WeakSet<Track>();
 
 export interface Track {
 	id: PlayId;
@@ -126,11 +127,13 @@ export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
 	const artistName = queued.artistName?.trim()
 		? queued.artistName
 		: incoming.artistName?.trim() || (!queued.artist.trim() ? incoming.artist.trim() : '');
-	return {
+	const merged: Track = {
 		...queued,
 		...(recording && { recordingMbid: incomingRecording }),
 		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
 	};
+	enrichedTracks.add(merged);
+	return merged;
 }
 
 export function dedupeTracks(tracks: readonly Track[]): Track[] {
@@ -138,7 +141,26 @@ export function dedupeTracks(tracks: readonly Track[]): Track[] {
 	for (const track of tracks) {
 		if (!track.id) continue;
 		const prior = byId.get(track.id);
-		byId.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
+		if (!prior) {
+			byId.set(track.id, track);
+			continue;
+		}
+		const merged = mergeTrackIdentity(prior, track);
+		const album = !merged.album && track.album ? track.album : undefined;
+		const artworkUrl = !merged.artworkUrl && track.artworkUrl ? track.artworkUrl : undefined;
+		const durationMs = !merged.durationMs && track.durationMs ? track.durationMs : undefined;
+		if (!album && !artworkUrl && !durationMs) {
+			byId.set(track.id, merged);
+			continue;
+		}
+		const combined: Track = {
+			...merged,
+			...(album && { album }),
+			...(artworkUrl && { artworkUrl }),
+			...(durationMs && { durationMs })
+		};
+		if (enrichedTracks.has(merged)) enrichedTracks.add(combined);
+		byId.set(track.id, combined);
 	}
 	return [...byId.values()];
 }
@@ -356,7 +378,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function savedIdentity(track: Track): SavedIdentity | null {
 	const recording = recordingOf(track);
-	const recordingMbid = !sameId(recording, track.id) && MBID.test(recording) ? recording.toLowerCase() : undefined;
+	const distinctRecording = !sameId(recording, track.id);
+	if (!distinctRecording && !enrichedTracks.has(track)) return null;
+	const recordingMbid = distinctRecording && MBID.test(recording) ? recording.toLowerCase() : undefined;
 	const artist = track.artistMbid?.trim();
 	const artistMbid = artist && MBID.test(artist) ? artist.toLowerCase() : undefined;
 	if (!recordingMbid && !artistMbid) return null;

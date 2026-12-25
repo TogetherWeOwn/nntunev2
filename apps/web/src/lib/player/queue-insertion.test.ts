@@ -263,8 +263,9 @@ describe('playing next a song already queued without its recording or artist', (
 	});
 
 	it('dedupeTracks preserves identity across rich-then-stale and stale-then-rich duplicates', () => {
-		const rich = track('library', { ...known, artistName: 'Lead', album: 'Rich Album' });
+		const rich = track('library', { ...known, artistName: 'Lead', album: 'Rich Album', artworkUrl: '/art/rich', durationMs: 210_000 });
 		const stale = track('library', { recordingMbid: 'library', album: 'Stale Album' });
+		const bare = track('library', { recordingMbid: 'library' });
 
 		const richFirst = dedupeTracks([rich, stale, track('visible')]);
 		expect(richFirst.map((t) => t.id)).toEqual(['library', 'visible']);
@@ -272,7 +273,10 @@ describe('playing next a song already queued without its recording or artist', (
 
 		const staleFirst = dedupeTracks([stale, rich, track('visible')]);
 		expect(staleFirst.map((t) => t.id)).toEqual(['library', 'visible']);
-		expect(staleFirst[0]).toEqual({ ...stale, ...known, artistName: 'Lead' });
+		expect(staleFirst[0]).toEqual({ ...stale, ...known, artistName: 'Lead', artworkUrl: '/art/rich', durationMs: 210_000 });
+
+		const bareFirst = dedupeTracks([bare, rich, track('visible')]);
+		expect(bareFirst[0]).toEqual({ ...bare, ...known, artistName: 'Lead', album: 'Rich Album', artworkUrl: '/art/rich', durationMs: 210_000 });
 	});
 });
 
@@ -282,12 +286,36 @@ describe('queue persistence preserves enriched recording and artist identity', (
 	const ARTIST = '10000000-0000-4000-8000-000000000001';
 	const OTHER_ARTIST = '10000000-0000-4000-8000-000000000009';
 
-	it('omits identities when tracks carry only play ids', () => {
-		const plain = createQueue([track('cur'), track(PLAY_ID, { recordingMbid: PLAY_ID })]);
+	it('omits identities for ordinary Library rows so long queues stay under the 65,536-char cap', () => {
+		const plain = createQueue([track('cur'), track(PLAY_ID, { recordingMbid: PLAY_ID, artistMbid: ARTIST })]);
 		expect(JSON.parse(serializeQueue(plain))).toEqual({
 			orderIds: ['cur', PLAY_ID],
 			currentId: 'cur'
 		});
+
+		const libraryTracks = Array.from({ length: 1_500 }, (_, i) => {
+			const id = `50000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+			return track(id, { recordingMbid: id, artistMbid: ARTIST });
+		});
+		const raw = serializeQueue(createQueue(libraryTracks));
+		expect(raw.length).toBeLessThanOrEqual(65_536);
+		expect(JSON.parse(raw)).not.toHaveProperty('identities');
+		expect(decodeQueue(raw, libraryTracks)?.tracks).toHaveLength(1_500);
+	});
+
+	it('persists artistMbid-only enrichment when mergeTrackIdentity fills a stale same-id row', () => {
+		const stale = track(RECORDING, { recordingMbid: RECORDING });
+		const rich = track(RECORDING, { recordingMbid: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
+		const enriched = appendTracks(createQueue([stale]), [rich]);
+		const raw = serializeQueue(enriched);
+		expect(JSON.parse(raw)).toEqual({
+			orderIds: [RECORDING],
+			currentId: RECORDING,
+			identities: { [RECORDING]: { artistMbid: ARTIST, artistName: 'Lead' } }
+		});
+		const restored = decodeQueue(raw, [stale]);
+		expect(restored?.tracks[0]).toMatchObject({ id: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
+		expect(JSON.parse(serializeQueue(restored!))).toEqual(JSON.parse(raw));
 	});
 
 	it('round-trips enriched MBIDs over a stale catalogue without overriding fresher catalogue identity', () => {
