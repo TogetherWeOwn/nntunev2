@@ -508,7 +508,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertRegex(step, r"(?m)^\s+if: matrix\.leg == '(ledger|s3|boundary|trial)'$")
             self.assertNotIn("GITHUB_ENV", step)
             self.assertNotIn("worker-build --release", step)
-        stack = '-C link-arg=-zstack-size=4194304'
+        stack = '-C link-arg=-zstack-size=2097152'
         self.assertEqual(ci.count(stack), 1)
         upload = next(step for step in wrapped if stack in step)
         self.assertIn("if: matrix.leg == 'trial'", upload)
