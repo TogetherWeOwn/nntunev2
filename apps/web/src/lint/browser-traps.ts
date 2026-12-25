@@ -86,23 +86,60 @@ function position(node: Node): { at: number; parts: { sign: number; node: Node }
 	return { at: left.at + sign * right.at, parts: [...left.parts, ...right.parts.map((part) => ({ ...part, sign: sign * part.sign }))] };
 }
 
-type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean };
+/** `path`: the nodes from the scope down to the one that gives the value. */
+type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean; path: Node[] };
+const LOOP = /^(For(In|Of)?|(Do)?While)Statement$/, EXIT = /^(Break|Return|Throw)Statement$/;
 const NONE: Node = { type: 'Literal', start: 0, end: 0, value: 0 }, ONE: Node = { ...NONE, value: 1 };
 
-/** Each value that `scope` gives `name`, with the test it waits for. `cut++` adds one. */
+/** Each value that `scope` gives `name`, with the test it waits for. `cut++` adds one. `cut ||= 1` only sets it. */
 function valuesOf(scope: Node, name: string): Value[] {
 	const values: Value[] = [];
-	const walk = (node: Node, test?: Node): void => {
-		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true });
-		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: node.operator !== '=' });
-		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true });
-		for (const child of children(node)) walk(child, node.test && child !== node.test ? node.test : test);
+	const walk = (node: Node, above: Node[], test?: Node): void => {
+		const path = [...above, node];
+		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true, path });
+		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: !/^\|{0,2}=$/.test(node.operator), path });
+		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true, path });
+		for (const child of children(node)) walk(child, path, node.test && child !== node.test ? node.test : test);
 	};
-	walk(scope);
+	walk(scope, []);
 	return values;
 }
 
-/** Whether `node` moves a cut by one or nothing, and a read that `near` accepts decides which: `split ? 1 : 0`, `Number(split)`, or a name that gets only such values. */
+const count = (node: Node, is: (node: Node) => boolean): number => children(node).reduce((sum, child) => sum + count(child, is), Number(is(node)));
+
+/** False only for a function with one use: a call where it is written, or a call without arguments that is a statement next to its declaration. */
+function runsAgain(path: Node[], at: number): boolean {
+	const fn = path[at]!, parent = path[at - 1]!;
+	const uses = (name: string, within: Node) => count(within, (node) => node.type === 'Identifier' && node.name === name);
+	if (fn.async || fn.generator || (fn.id && uses(fn.id.name, fn) > 1)) return true;
+	if (parent.callee === fn) return false;
+	const declared = parent.type === 'VariableDeclarator', name = (declared ? parent : fn).id?.name, block = path[at - (declared ? 3 : 1)];
+	const isCall = ({ type, expression }: Node) => type === 'ExpressionStatement' && expression.type === 'CallExpression' && expression.callee.name === name;
+	return !name || fn.params.length > 0 || !/^(BlockStatement|Program)$/.test(block?.type ?? '') || !block!.body.some(isCall) || uses(name, path[0]!) !== (declared && fn.id?.name === name ? 3 : 2);
+}
+
+/** False only for the start of a loop, `do { … } while (false)`, and a loop with no `continue` that a block around the end of `path` always leaves. */
+function loopsAgain(path: Node[], at: number): boolean {
+	const loop = path[at]!, child = path[at + 1];
+	if (child === loop.init || child === loop.right || (loop.type === 'DoWhileStatement' && loop.test.value === false)) return false;
+	if (count(loop, (node) => node.type === 'ContinueStatement')) return true;
+	for (let i = at + 1; /^(Block|If)Statement$/.test(path[i]!.type); i++) if (path[i]!.type === 'BlockStatement' && path[i]!.body.some((node: Node) => EXIT.test(node.type))) return false;
+	return true;
+}
+
+/** The value of a class field runs for each new object, and that of a static one once. */
+const setsField = (node: Node, child?: Node) => /^(PropertyDefinition|AccessorProperty)$/.test(node.type) && !node.static && child === node.value;
+
+/** Whether each loop, function or class field that may repeat the end of `path`, by the checks above, also runs `start` each time. */
+function oncePerStart(path: Node[], start: Node[]): boolean {
+	const at = path.findLastIndex((node, i) => i > 0 && (isFunction(node) ? runsAgain(path, i) : LOOP.test(node.type) ? loopsAgain(path, i) : setsField(node, path[i + 1])));
+	return at < 0 || path[at + 1] === start[at + 1];
+}
+
+/** Whether `node` moves a cut by one or nothing, and a read that `near` accepts decides which: `split ? 1 : 0`, `Number(split)`, or a name that gets only such values.
+ * A name that `++` or `+=` changes must start at 0 and have no other change. That change must not repeat from one start, as far as `oncePerStart` can tell.
+ * A name declared without a value is treated as 0.
+ * None of this shows that a change runs at all, or runs before the cut. */
 function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boolean {
 	const isStep = (node: Node, seen: string[] = []): boolean => {
 		node = bare(node);
@@ -112,7 +149,7 @@ function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boole
 		if (node.type === 'CallExpression') return path(node.callee) === 'Number' && !!node.arguments[0] && isStep(node.arguments[0], seen);
 		if (node.type !== 'Identifier') return [0, 1, true, false].includes(node.value) || /^([!=]==?|[<>]=?)$/.test(node.operator);
 		if (seen.includes(node.name)) return true;
-		const values = valuesOf(scope, node.name), once = values.length === 2 && values[0]!.node.value === 0;
+		const values = valuesOf(scope, node.name), once = values.length === 2 && values[0]!.node.value === 0 && oncePerStart(values[1]!.path, values[0]!.path);
 		return !!values[0]?.declared && values.every((value) => isStep(value.node, [...seen, node.name]) && (!value.adds || once));
 	};
 	const decides = (node: Node, seen: string[] = []): boolean => {
