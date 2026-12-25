@@ -29,7 +29,8 @@ def evidence():
             "id": "we_1Fixture", "object": "webhook_endpoint", "livemode": False,
             "status": "enabled", "api_version": "2024-12-18.acacia", "url": URL,
             "enabled_events": ["invoice.paid", "checkout.session.completed",
-                               "customer.subscription.updated"],
+                               "customer.subscription.updated",
+                               "customer.subscription.deleted"],
         },
     }
 
@@ -115,7 +116,7 @@ class VerifyTest(unittest.TestCase):
                     "https://staging.nntune.com/v1/billing/webhook/"):
             self.assertEqual(refused(lambda d: d["webhook"].__setitem__("url", url)), "webhook_url")
         base = evidence()["webhook"]["enabled_events"]
-        for events in (base[:2], base + ["charge.refunded"], base + [base[0]], base[:2] * 2,
+        for events in (base[:3], base + ["charge.refunded"], base + [base[0]], base[:2] * 2,
                        [1, 2, 3], None):
             self.assertEqual(refused(lambda d: d["webhook"].__setitem__("enabled_events", events)),
                              "webhook_events")
