@@ -716,7 +716,9 @@ for name in ("mbdump-artist_url.tsv", "mbdump-recording_url.tsv",
     p = d / name
     p.write_text(p.read_text().replace("2024-05-02T00:00:00Z", "2024-06-02T00:00:00Z"))
 EOF
-bash "$SELF_DIR/import.sh" "$REL-old" >/dev/null
+refused=yes
+bash "$SELF_DIR/import.sh" "$REL-old" >/dev/null 2>&1 && refused=no
+check "rel: older dump refused" "yes" "$refused"
 check "rel: older dump leaves artist urls alone" "1" "$(db -c 'SELECT count(*) FROM mb_artist_url;')"
 check "rel: older dump leaves recording urls alone" "3" "$(db -c 'SELECT count(*) FROM mb_recording_url;')"
 check "rel: older dump leaves pairs alone" "1" "$(db -c 'SELECT count(*) FROM mb_recording_music_video;')"
@@ -765,6 +767,133 @@ check "credits: older dump refused over newer partial" "yes|0|$A1,1|$A1" "$refus
 MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/c" >/dev/null
 check "credits: newer re-run completes and prunes" "0|$A1" "$(credit_of "$R1")"
 rm -r -- "$CRED"
+
+echo "=== 15. link prunes are forward only and keep recordings the dump does not list ==="
+LINKS="$(mktemp -d)"
+link_tsv() {
+  python3 - "$@" <<'EOF'
+import sys, uuid
+path, table, rows = sys.argv[1:]
+def eid(n): return str(uuid.UUID(int=n))
+with open(path, 'w') as f:
+    for row in rows.split():
+        subject, link, month = (int(n) for n in row.replace('@', ':').split(':'))
+        fields = {'artist_url': (eid(subject), eid(link), 'youtube'),
+                  'recording_url': (eid(subject), eid(link), 'free streaming', 'true'),
+                  'recording_music_video': (eid(subject), eid(subject * 16 + link)),
+                  'recording_isrc': (eid(subject), f'USABC240000{link}')}[table]
+        f.write('\t'.join((*fields, f'2025-{month:02d}-01T00:00:00Z')) + '\n')
+EOF
+}
+mkdir "$LINKS/base"
+python3 - "$LINKS/base" <<'EOF'
+import sys, uuid
+d = sys.argv[1]
+def eid(n): return str(uuid.UUID(int=n))
+ts = '2025-01-01T00:00:00Z'
+recordings = [n for s in (1, 2, 3) for n in (s, *(s * 16 + link for link in (1, 2, 3)))]
+for table, rows in {
+    'artist': [(eid(n), f'Band {n}', f'Band {n}', 'Group', 'US') for n in (1, 2, 3)],
+    'release_group': [(eid(1), 'Group', eid(1), 'Album')],
+    'release': [(eid(1), eid(1), 'Album', 'Album', '2024', '\\N', eid(1))],
+    'recording': [(eid(n), eid(1), f'Track {n}', '1', '180000') for n in recordings],
+    'track': [(eid(1), eid(1), '1', '1', '\\N')],
+    'url': [(eid(n), f'https://example.test/{n}') for n in (1, 2, 3)],
+}.items():
+    with open(f'{d}/mbdump-{table}.tsv', 'w') as f:
+        f.writelines('\t'.join((*row, ts)) + '\n' for row in rows)
+EOF
+cat >"$LINKS/validate" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$2" == "$LINK_TABLE" && "${10}" != 0 ]]; then
+  [[ -n "$LINK_RACE_SQL" ]] || exit 1
+  psql -qX -v ON_ERROR_STOP=1 -c "$LINK_RACE_SQL" || exit 1
+fi
+exec "$LINK_VALIDATE_BIN" "$@"
+EOF
+chmod 755 "$LINKS/validate"
+link_state() {
+  db -c "SELECT string_agg(right($subject::text, 1) || ':' || right($link::text, 1) || '@' || extract(month FROM updated_at AT TIME ZONE 'UTC'), ' ' ORDER BY $subject, $link) FROM mb_$table;"
+}
+link_import() {
+  local dir="$LINKS/$table" outcome=ok
+  rm -rf "$dir"
+  cp -R "$LINKS/base" "$dir"
+  link_tsv "$dir/mbdump-$table.tsv" "$table" "$1"
+  if [[ -n "${3:-}" ]]; then
+    sed -i "$3" "$dir/mbdump-$table.tsv"
+    sed -i "1s/2025-01/2025-02/" "$dir/mbdump-artist.tsv"
+  fi
+  MB_IMPORT_CHUNK_LINES="${2:-25}" bash "$SELF_DIR/import.sh" "$dir" >/dev/null 2>&1 || outcome=refused
+  echo "$outcome $(link_state)"
+}
+interrupted_import() {
+  LINK_TABLE="$table" LINK_RACE_SQL="${2:-}" LINK_VALIDATE_BIN="$VALIDATE_BIN" \
+    MB_VALIDATE_BIN="$LINKS/validate" link_import "$1" 1
+}
+written() {
+  db -c "SELECT (SELECT count(*) || '/' || sum(lines_done) FROM mb_import_cursor) || ' ' || (SELECT count(*) FROM mb_import_dlq) || ' ' || (SELECT max(updated_at) FROM mb_artist);"
+}
+link_specs=("artist_url artist_mbid url_mbid" "recording_url recording_mbid url_mbid"
+  "recording_music_video recording_a_mbid recording_b_mbid" "recording_isrc recording_mbid isrc")
+for spec in "${link_specs[@]}"; do
+  read -r table _ _ <<<"$spec"
+  link_tsv "$LINKS/base/mbdump-$table.tsv" "$table" "1:1@1 1:2@1 2:1@1 2:2@1"
+done
+for spec in "${link_specs[@]}"; do
+  read -r table subject link <<<"$spec"
+  reset_db
+  bash "$SELF_DIR/import.sh" "$LINKS/base" >/dev/null
+  db -c "UPDATE mb_$table SET updated_at = '2025-03-01T00:00:00Z' WHERE right($subject::text, 1) = '1' AND right($link::text, 1) = '2';"
+  check "$table: late dump refused, current links kept" "refused 1:1@1 1:2@3 2:1@1 2:2@1" \
+    "$(link_import "1:1@2 2:1@2 2:2@2 3:1@2")"
+  check "$table: subject replay stamped at the dump's timestamp is kept" "ok 1:1@1 1:2@3 2:1@3" "$(link_import "2:1@3")"
+  check "$table: subject poisoned in an earlier chunk is kept" "ok 1:1@1 1:2@3 2:1@3" "$(link_import "1:10@3 2:1@3" 1)"
+  check "$table: subject poisoned in the final chunk is kept" "ok 1:1@1 1:2@3 2:1@3" "$(link_import "2:1@3 1:10@3" 1)"
+  before="$(written)"
+  for stamp in '2025-02-01T00:00:00+00:00' '2025-02-01T01:00:00+01' '2025-02-01T00:00:00z' '2025-02-01 00:00:00Z' \
+    '2025-02-01Z' '2025-02-01' '2025-02-01T00:00:00' '\\x32025-02-01T00:00:00Z' '2025-02-01T00:00:00\\x5a' '2025-02-01T00:00:00Z\r'; do
+    check "$table: older row stamped $stamp refused" "refused 1:1@1 1:2@3 2:1@3" \
+      "$(link_import "1:1@2 2:1@4" 25 "1s/2025.*/$stamp/")"
+  done
+  check "$table: mixed timestamps are refused before any write" "$before" "$(written)"
+  check "$table: poison row with another timestamp still goes to the DLQ" "ok 1:1@1 1:2@3 2:1@4 bad_uuid" \
+    "$(link_import "1:1@2 2:1@4" 25 '1s/^[^\t]*/bad/; 1s/Z$/+00:00/') $(db -c "SELECT string_agg(reason, ',') FROM mb_import_dlq WHERE table_name = '$table' AND raw_line LIKE 'bad%';")"
+  check "$table: dropped link pruned, unlisted subject kept" "ok 1:1@1 1:2@3 2:1@4" "$(link_import "2:1@4")"
+  check "$table: interrupted dump prunes nothing" "refused 1:1@5 1:2@3 2:1@4" \
+    "$(interrupted_import "1:1@5 2:1@5 2:3@5")"
+  check "$table: older dump refused over a partial newer one" "refused 1:1@5 1:2@3 2:1@4" "$(link_import "2:1@4")"
+  check "$table: resumed dump prunes subjects of earlier chunks" "ok 1:1@5 2:1@5 2:3@5" "$(link_import "1:1@5 2:1@5 2:3@5")"
+  check "$table: repeated dump changes nothing" "ok 1:1@5 2:1@5 2:3@5" "$(link_import "1:1@5 2:1@5 2:3@5")"
+  check "$table: escaped spelling of the dump's timestamp loads" "ok 1:1@5 2:1@5 2:3@5" \
+    "$(link_import "1:1@5 2:1@5 2:3@5" 25 '1s/2025/\\x32025/')"
+  check "$table: equal timestamp only adds" "ok 1:1@5 1:2@5 2:1@5 2:3@5 3:1@5" "$(link_import "1:2@5 3:1@5")"
+  check "$table: mixed-timestamp dump refused" "refused 1:1@5 1:2@5 2:1@5 2:3@5 3:1@5" \
+    "$(link_import "1:1@6 2:1@7")"
+  check "$table: next dump converges" "ok 1:1@6 2:1@6 3:1@5" "$(link_import "1:1@6 2:1@6")"
+  check "$table: newer link landing mid-import stops the older dump" "refused 1:1@7 2:1@6 3:1@9" \
+    "$(interrupted_import "1:1@7 2:1@7" "UPDATE mb_$table SET updated_at = '2025-09-01T00:00:00Z' WHERE right($subject::text, 1) = '3';")"
+done
+reset_db
+bash "$SELF_DIR/import.sh" "$LINKS/base" >/dev/null
+rm -rf "$LINKS/pairs"
+cp -R "$LINKS/base" "$LINKS/pairs"
+python3 - "$LINKS/pairs/mbdump-recording_music_video.tsv" <<'EOF'
+import sys, uuid
+with open(sys.argv[1], 'w') as f:
+    for a, b in ((17, 18), (17, 33)):
+        f.write(f'{uuid.UUID(int=a)}\t{uuid.UUID(int=b)}\t2025-04-01T00:00:00Z\n')
+EOF
+pair() { python3 -c 'import sys, uuid; print("/".join(str(uuid.UUID(int=int(n))) for n in sys.argv[1:]))' "$@"; }
+db -c "TRUNCATE mb_recording_music_video;"
+for ends in "1 17" "2 33" "18 50" "3 49"; do
+  IFS=/ read -r a b <<<"$(pair $ends)"
+  db -c "INSERT INTO mb_recording_music_video VALUES ('$a', '$b', '2025-01-01T00:00:00Z');"
+done
+bash "$SELF_DIR/import.sh" "$LINKS/pairs" >/dev/null
+check "pairs: either listed video prunes its old pairs, others stay" "$(pair 3 49),$(pair 17 18),$(pair 17 33)" \
+  "$(db -c "SELECT string_agg(recording_a_mbid || '/' || recording_b_mbid, ',' ORDER BY recording_a_mbid, recording_b_mbid) FROM mb_recording_music_video;")"
+rm -r -- "$LINKS"
 
 rm -rf "$FIX" "$DUPE" "$NEWER" "$FKDIR" "$POISON" "$CHG" "$CHG-newer" "$CHG-old" "$SPLIT" "$SPLITN" "$SPLITTOOLS" "$REL" "$REL-newer" "$REL-old"
 if (( fail != 0 )); then
