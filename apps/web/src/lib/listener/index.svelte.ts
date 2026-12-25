@@ -75,7 +75,7 @@ function createListenerHost() {
 		if (target && previous !== target) return;
 		current = null;
 		if (previous) previous._dispose();
-		if (reason !== 'expired') {
+		if (reason === 'stale') {
 			clearToasts();
 			clearSignedInEmail();
 		}

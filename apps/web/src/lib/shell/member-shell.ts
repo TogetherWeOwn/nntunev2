@@ -39,7 +39,7 @@ export function moveMenuFocus(event: KeyboardEvent): void {
 }
 export function onAuthBoundary(clear: () => void): () => void {
 	return listener.onSwitch((reason) => {
-		if (reason !== 'expired') clear();
+		if (reason === 'stale') clear();
 	});
 }
 

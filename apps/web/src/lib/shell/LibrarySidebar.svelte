@@ -54,7 +54,6 @@
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		void likedCount.refresh();
 		void memberPlaylists.load();
 	}
 
