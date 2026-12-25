@@ -688,8 +688,6 @@ function createMemberPlaylists() {
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
 			}, (api) => api.addPlaylistTracks(id, fresh), id, () => {
-				// Read back the authoritative edition and position of any new copy.
-				if (have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
 			});
