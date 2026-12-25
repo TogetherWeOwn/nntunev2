@@ -27,6 +27,13 @@ INSERT INTO mb_release (mbid, title, artist_mbid, year)
 SELECT ('d0000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'Same Name',
        'a0000000-0000-0000-0000-000000000003', 1900 + n
 FROM generate_series(1, 30) n;
+-- More matches for one word than the row search ranks. Its first page is the last 20 releases of the artist.
+INSERT INTO mb_artist (mbid, name) VALUES ('a0000000-0000-0000-0000-000000000004', 'Encore');
+INSERT INTO mb_release (mbid, title, artist_mbid, year)
+SELECT ('e0000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+       CASE WHEN n <= 600 THEN 'Encore Evening ' WHEN n <= 980 THEN 'Interlude ' ELSE 'Z' END || n,
+       CASE WHEN n > 600 THEN 'a0000000-0000-0000-0000-000000000004'::uuid END, 2000
+FROM generate_series(1, 1000) n;
 
 INSERT INTO mb_recording (mbid, release_mbid, title, track_no, duration_ms) VALUES
     ('10000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'Track', 0, 1000),

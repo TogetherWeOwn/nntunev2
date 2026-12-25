@@ -233,6 +233,28 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         .unwrap();
     let packed = read_all(&store).await;
     let packed_performers = performers(&store).await;
+    // Past 200 matches the row search ranks only some of them, so compare with a ranking of them all.
+    let mut packed_mirror = store.connect_mirror().await.unwrap();
+    let hits = search_releases_on(&mut packed_mirror, "encore")
+        .await
+        .unwrap();
+    let first_page: Vec<_> = hits
+        .into_iter()
+        .map(|hit| (hit.mbid, hit.artist_name))
+        .collect();
+    let ranked = owner
+        .query(
+            "SELECT r.mbid::text, a.name FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid
+             WHERE r.title ILIKE '%encore%' OR a.name ILIKE '%encore%'
+             ORDER BY length(r.title), r.title, r.mbid LIMIT 20",
+            &[],
+        )
+        .await
+        .unwrap();
+    let ranked: Vec<(String, Option<String>)> =
+        ranked.iter().map(|row| (row.get(0), row.get(1))).collect();
+    assert_eq!(ranked.len(), 20);
+    assert_eq!(first_page, ranked);
     for (packed, rows) in packed.iter().zip(&rows) {
         assert_eq!(packed, rows);
     }
