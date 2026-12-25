@@ -3,7 +3,7 @@ import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError } from '../api/client.js';
 import { isMbid, readAlbum, readTrack, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { DeviceQueueId, DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
-import { queuedTrack } from '../catalogue/play.js';
+import { claimPlay, queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand } from './devicesApi.js';
@@ -470,7 +470,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	async function playHere(trackId: DeviceTrackId, positionMs: number, ids: readonly DeviceQueueId[] | undefined, allowed: number): Promise<void> {
 		const session = mine, client = api;
 		if (!session || !client) return;
-		const here = () => mine === session && !queue.purging && allowed === starts;
+		// A start from another device takes its turn like a pick made here: whichever came last is what plays.
+		const isLatest = claimPlay();
+		const here = () => mine === session && !queue.purging && allowed === starts && isLatest();
 		player.ensurePlaybackSession();
 		player.stopPlayback();
 		waiting = false;
@@ -486,8 +488,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const at = ids?.findIndex((id) => queueEntry(id).wire === trackId) ?? -1;
 			const order = at >= 0 ? ids!.slice(at) : [trackId, ...(ids ?? [])];
 			read = queueReader(client, lifetime.signal, queue.snapshot.tracks);
+			// Pause can arrive before there is a grant for the media controller to cancel.
+			const intent = media.playIntent;
 			const rows = await read(order.slice(0, FIRST_READ));
-			if (!here()) return;
+			if (!here() || media.playIntent !== intent) return;
 			// Only upcoming entries can be skipped. A failed selection needs an explicit new move.
 			if (!rows[0]) return void player.announceQueue('Could not start playback.', true);
 			const gap = rows.indexOf(undefined);
@@ -509,11 +513,12 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
+		// A start that a newer move overtook still owns this queue; `fillQueue` checks that for itself.
+		if (read && pending) void fillQueue(pending, read);
 		if (!here()) return;
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
 		waiting = !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
-		if (read && pending) void fillQueue(pending, read);
 	}
 
 	// Start and advance grants depend on the queue revision. Append between grants, even on a

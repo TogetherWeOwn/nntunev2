@@ -1,10 +1,16 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
+import type { CatalogueTrack } from '../catalogue/client.js';
+import { playTracks } from '../catalogue/play.js';
+import { startRadio } from '../catalogue/radio.js';
 import { createDevicesApi, type DeviceCommand, type DeviceState, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack, moveTrack, type Track } from './queue.js';
 import { receipt, setup } from './fixtures/browserPlayback.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
+
+const radio = vi.hoisted(() => ({ reply: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
+vi.mock('../library/member-playlists.svelte.js', () => ({ memberPlaylists: { client: async () => ({ get: () => radio.reply() }) } }));
 
 // Synthetic catalogue: 25 recordings, and recording 05 again later in the queue as its second edition.
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -2034,4 +2040,161 @@ test('two undelivered starts do not replace the original play with an older paus
 	await until(computer.playing);
 	expect([phone.playing(), seen.both, seen.unleased, computer.ids()]).toEqual([false, 0, 0, order]);
 	expect([seen.from.get(computer.id), computer.requests().at(-1)?.play_id]).toEqual([27, 'lease-2']);
+});
+
+// A song as a list on the page has it, for a member who picks it on that device.
+const listed = (n: number, e = 'a'): CatalogueTrack => ({ mbid: mbid(n), track_id: edition(n, e), title: `Song ${n}${e}`, artist: 'Fixture Band', artist_mbid: null,
+	release_mbid: null, release: null, year: null, duration_ms: 200_000, medium_no: null, track_no: null, art_url: null, available: true });
+
+/** A move from the computer that has reached the phone, whose queue reads wait for `land`. */
+async function loadingMove(at: number) {
+	const rig = devices();
+	const { server, computer, phone, tick, peer } = rig;
+	const reads = Promise.withResolvers<void>();
+	await playing(computer, at, 27);
+	await tick(2_000);
+	server.beforeRead = () => reads.promise;
+	const moved = computer.connect.transferTo(peer(computer, phone));
+	await tick(4_000);
+	expect(server.handoff).toMatchObject({ destination: phone.id, delivered: true });
+	expect(phone.requests()).toEqual([]);
+	return { ...rig, moved, land: async () => { reads.resolve(); await tick(100); } };
+}
+
+test.each([
+	['another song', 0, listed(9)],
+	['the first edition of the song on its way', 22, listed(5)],
+	['the second edition of the song on its way', 4, listed(5, 'b')]
+])('a pick on the phone while a move is still loading there keeps playing: %s', async (_, at, pick) => {
+	const { computer, phone, tick, moved, land } = await loadingMove(at);
+	const before = computer.ids();
+	await playTracks(phone.player as never, [pick], pick);
+	expect(phone.playing()).toBe(true);
+	phone.media.audio!.currentTime = 3;
+	await land();
+	expect(phone.ids()[0]).toBe(pick.track_id);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([pick.track_id]);
+	expect([computer.playing(), phone.playing(), phone.media.audio!.currentTime]).toEqual([false, true, 3]);
+	await tick(40_000);
+	await moved;
+	expect([computer.playing(), phone.playing(), computer.connect.moving]).toEqual([false, true, false]);
+	expect(phone.requests()).toHaveLength(1);
+	expect(computer.ids()).toEqual(before);
+});
+
+test('a radio asked for before a move keeps out of the queue that the move brought', async () => {
+	const { computer, phone, tick, move } = devices();
+	const songs = Promise.withResolvers<unknown>();
+	radio.reply = () => songs.promise;
+	await playing(computer, 1, 27);
+	const order = computer.ids();
+	const started = startRadio(phone.player as never, [{ kind: 'track', mbid: mbid(9) }], 'Song 9');
+	await move(computer, phone);
+	expect(phone.ids()).toEqual(order);
+	songs.resolve({ items: [listed(9), listed(10)] });
+	await started;
+	await tick(5_000);
+	expect(phone.ids()).toEqual(order);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([order[0]]);
+	expect([computer.playing(), phone.playing(), phone.media.audio!.currentTime]).toEqual([false, true, 27]);
+});
+
+test('signing out while a move is still loading starts and queues nothing', async () => {
+	const { computer, phone, tick, land } = await loadingMove(22);
+	phone.lifetime.abort();
+	await land();
+	await tick(40_000);
+	expect(phone.requests()).toEqual([]);
+	expect(phone.ids()).toEqual([]);
+	expect([computer.playing(), phone.playing()]).toEqual([false, false]);
+});
+
+test.each(['reading', 'waiting for its grant'])('a newer move elsewhere cancels a start still %s, and only the newest player sounds', async (stage) => {
+	const { server, computer, phone, tick, peer, join } = devices();
+	const tablet = join();
+	const reads = Promise.withResolvers<void>();
+	await playing(computer, 0, 27);
+	const order = computer.ids();
+	await tick(2_000);
+	if (stage === 'reading') server.beforeRead = async () => { if (!phone.requests().length && server.handoff?.destination === phone.id) await reads.promise; };
+	const grant = stage === 'reading' ? undefined : phone.delayGrant();
+	void computer.connect.transferTo(peer(computer, phone));
+	await tick(4_000);
+	await grant?.started;
+	server.handle(tablet.id, `/v1/me/devices/${tablet.id}/handoff`, { from: computer.id, local: false });
+	await tick(4_000);
+	reads.resolve();
+	grant?.reply(undefined);
+	await tick(12_000);
+	expect([computer.playing(), phone.playing(), tablet.playing()]).toEqual([false, false, true]);
+	expect(tablet.ids()).toEqual(order);
+	expect(tablet.requests().map(({ track_id }) => track_id)).toEqual([order[0]]);
+	// The overtaken start already owned this queue, so the phone keeps all of it, not only the entries read first.
+	if (grant) expect(phone.ids()).toEqual(order);
+});
+
+test('a different pick cannot confirm the move, even when it keeps playing until timeout', async () => {
+	const { computer, phone, tick, moved, land } = await loadingMove(4);
+	const other = listed(5, 'b');
+	const picked = [other, ...Array.from({ length: 25 }, (_, i) => listed(25 - i)), other];
+	phone.player.clearQueuedTracks();
+	await playTracks(phone.player as never, picked, other);
+	phone.media.audio!.currentTime = 3;
+	const order = picked.map((row) => row.track_id);
+	await land();
+	await tick(27_000);
+	expect(computer.connect.moving).toBe(true);
+	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
+	await tick(1_000);
+	await moved;
+	expect(computer.connect.moving).toBe(false);
+	expect(computer.player.queueAnnouncement.text).toBe('Could not confirm playback on Browser.');
+	expect(phone.requests().map((r) => r.track_id)).toEqual([other.track_id]);
+	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
+	expect(phone.ids()).toEqual(order);
+	const back = computer.connect.playHereFromRemote();
+	await tick(8_000);
+	await back;
+	expect(computer.ids()).toEqual(order);
+	expect(computer.media.audio!.currentTime).toBe(3);
+	expect([computer.playing(), phone.playing()]).toEqual([true, false]);
+});
+
+test.each(['reading', 'waiting for a grant'])('Pause on the phone cancels a delivered move still %s until an explicit retry', async (stage) => {
+	const { computer, phone, tick, moved, land, move } = await loadingMove(22);
+	const order = computer.ids();
+	const grant = stage === 'reading' ? undefined : phone.delayGrant();
+	if (grant) {
+		await land();
+		await grant.started;
+	}
+	phone.media.pauseCurrent();
+	if (grant) grant.reply(undefined);
+	else await land();
+	await tick(35_000);
+	await moved;
+	expect([computer.playing(), phone.playing()]).toEqual([false, false]);
+	expect(phone.requests()).toHaveLength(grant ? 1 : 0);
+	expect(computer.ids()).toEqual(order);
+	await move(computer, phone);
+	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
+	expect(phone.ids()).toEqual(order);
+	expect(phone.media.audio!.currentTime).toBe(27);
+});
+
+test('a later phone pick waiting for its own grant wins before either song has sounded', async () => {
+	const { computer, phone, tick, moved, land } = await loadingMove(4);
+	const other = listed(5, 'b');
+	const grant = phone.delayGrant();
+	const playingPick = playTracks(phone.player as never, [other], other);
+	await grant.started;
+	await land();
+	expect([computer.playing(), phone.playing()]).toEqual([false, false]);
+	grant.reply(undefined);
+	await playingPick;
+	await tick(32_000);
+	await moved;
+	expect(phone.requests().map((r) => r.track_id)).toEqual([other.track_id]);
+	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
+	expect(phone.ids()[0]).toBe(other.track_id);
 });
