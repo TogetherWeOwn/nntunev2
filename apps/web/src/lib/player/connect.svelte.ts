@@ -8,11 +8,23 @@ import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand, SoloDevice } from './devicesApi.js';
 import type { Chosen } from './mediaController.js';
-import { currentTrack, selectTrack, type QueueState, type Track } from './queue.js';
+import { currentTrack, recordingOf, selectTrack, withIdentity, type LoadingEntry, type QueueState, type Track } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
-type PendingQueue = { current: Track; ids: DeviceTrackId[]; onSync?: () => void };
+/** What a move still owes the queue that it brought: songs that load, and the artists of Library songs that came without one. */
+type PendingQueue = {
+	owner: symbol;
+	onSync: () => void;
+	append?: () => void;
+	/** What the catalogue said: a track that names the artist, null for no artist, or undefined if it will never tell. */
+	artists: Map<RecordingId, Track | null | undefined>;
+	/** Recordings to ask for again, those that waited longest first. */
+	failed: Set<RecordingId>;
+	asking?: boolean;
+	after: number;
+	delay: number;
+};
 
 const wireId = ({ id, recordingMbid }: { id: PlayId; recordingMbid?: RecordingId }): DeviceTrackId => recordingMbid && recordingMbid !== (id as string) ? `${recordingMbid}_${id}` : (id as string);
 const parseWire = (wire: DeviceTrackId): { recording: RecordingId; edition?: PlayId } => {
@@ -140,7 +152,8 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 	async function resolve(id: DeviceTrackId): Promise<Track | null> {
 		const { wire, edition, song } = queueEntry(id);
 		const cached = local.get(wire);
-		if (cached && !(cached.titleIsFallback && song.release_mbid)) return cached;
+		// Playback does not wait for the artist of a Library song. `askArtists` looks it up meanwhile.
+		if (cached && !(cached.titleIsFallback && song.release_mbid)) return cached.artistMbid ? cached : { ...cached, artistUnknown: true };
 		let row = await lookup(song);
 		if (song.release_mbid && (!row?.available || row.release_mbid !== song.release_mbid)) {
 			// A stale cover can point off the release. Only an exact match can recover a miss.
@@ -333,7 +346,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_PREFIX));
 		if (mineQueue?.of !== of || mineQueue.filling !== filling || mineQueue.hints !== hints) {
 			const ahead = of.currentIndex < 0 ? [] : of.tracks.slice(of.currentIndex).map(hints ? queueId : wireId);
-			let pending = filling && of.tracks.includes(filling.current) ? filling.ids : [];
+			let pending = of.loading && of.transfer === filling?.owner ? of.loading.map(({ wire }) => wire) : [];
 			if (!hints) pending = pending.map((id) => queueEntry(id).wire);
 			mineQueue = { of, filling, hints, queue: boundedQueue([...ahead, ...pending], receivedTransfer) };
 		}
@@ -936,7 +949,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		priorSelection = player.selection.track;
 		let base: QueueState;
 		let read: ReturnType<typeof queueReader> | undefined;
-		let later: DeviceTrackId[] = [];
 		const named = (track?: Track) => !!track && wireId(track) === trackId;
 		const held = named(queue.snapshot.tracks[queue.snapshot.currentIndex]) ? queue.snapshot.currentIndex : queue.snapshot.tracks.findIndex(named);
 		if (!ids && held >= 0) {
@@ -952,9 +964,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const gap = rows.indexOf(undefined);
 			const end = gap < 0 ? rows.length : gap;
 			const tracks = rows.slice(0, end).filter((track): track is Track => !!track);
-			later = order.slice(end);
+			const loading = order.slice(end).map((id, position): LoadingEntry => {
+				const { edition, song } = queueEntry(id);
+				return { position, wire: id, id: edition ?? (song.mbid as string) };
+			});
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
+			if (loading.length) base.loading = loading;
+			if (loading.length || tracks.some((track) => track.artistUnknown)) base.transfer = Symbol();
 		}
 		if (!player.replaceQueue(base)) return;
 		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
@@ -962,8 +979,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		priorSelection = null;
 		if (!queue.sourceForQueuedPlay(current.id)) return;
 		// Resuming our own selection keeps any outstanding reads for that same queue.
-		if (read) filling = later.length ? { current, ids: later } : undefined;
+		if (read) filling = base.transfer && arrival(base.transfer);
 		const pending = filling;
+		if (read && pending) void askArtists(pending);
 		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playCurrent(() => undefined);
@@ -974,50 +992,112 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (read && pending) void fillQueue(pending, read);
 	}
 
+	/** Whether the queue here is still the one that this move brought, whatever the member has edited in it. */
+	const owns = (pending: PendingQueue) => filling === pending && !stopped && !queue.purging && queue.snapshot.transfer === pending.owner;
+
+	function arrival(owner: symbol): PendingQueue {
+		const pending: PendingQueue = { owner, artists: new Map(), failed: new Set(), after: 0, delay: THROTTLED_MS, onSync: () => {
+			if (!owns(pending)) return;
+			pending.append?.();
+			nameArtists(pending);
+			void askArtists(pending);
+		} };
+		return pending;
+	}
+
+	/** Looks up the artists that Library songs lack. A song whose lookup fails plays on, and is skipped only while an artist is hidden. */
+	async function askArtists(pending: PendingQueue): Promise<void> {
+		const client = api;
+		if (!client || pending.asking || Date.now() < pending.after) return;
+		pending.asking = true;
+		let refused = false;
+		while (owns(pending) && !refused) {
+			const unknown = new Set(queue.snapshot.tracks.filter((track) => track.artistUnknown).map(recordingOf));
+			const fresh = [...unknown].filter((id) => !pending.artists.has(id) && !pending.failed.has(id));
+			const batch = [...fresh, ...[...pending.failed].filter((id) => unknown.has(id))].slice(0, FIRST_READ);
+			if (!batch.length) break;
+			const rows = await Promise.allSettled(batch.map((id) => readTrack(client, id, lifetime.signal)));
+			rows.forEach((row, index) => {
+				const id = batch[index]!;
+				pending.failed.delete(id);
+				if (row.status === 'fulfilled') {
+					const found = row.value && queuedTrack(row.value);
+					// An answer about another recording says nothing about this one.
+					pending.artists.set(id, found && found.recordingMbid !== id ? undefined : found?.artistMbid ? found : null);
+				} else if (row.reason instanceof ApiError && row.reason.status < 500 && row.reason.status !== 429) pending.artists.set(id, undefined);
+				else {
+					pending.failed.add(id);
+					refused = true;
+				}
+			});
+		}
+		pending.asking = false;
+		pending.after = refused ? Date.now() + pending.delay : 0;
+		pending.delay = refused ? Math.min(RETRY_MS, pending.delay * 2) : THROTTLED_MS;
+		nameArtists(pending);
+	}
+
+	/** Writes the artists found into the queue, between grants like `fillQueue`. */
+	function nameArtists(pending: PendingQueue): void {
+		if (!owns(pending) || starting || media.preparing || media.advancing) return;
+		const { snapshot } = queue;
+		const tracks = snapshot.tracks.map((track) => {
+			const found = track.artistUnknown && pending.artists.get(recordingOf(track));
+			return found ? withIdentity(track, found) : found === null ? { ...track, artistUnknown: undefined } : track;
+		});
+		if (tracks.some((track, index) => track !== snapshot.tracks[index])) player.replaceQueue({ ...snapshot, tracks });
+	}
+
 	// Start and advance grants depend on the queue revision. Append between grants, even on a
 	// paused source, but never let a late response write into a replacement move.
 	async function fillQueue(pending: PendingQueue, read: ReturnType<typeof queueReader>, delay = THROTTLED_MS) {
-		const owns = () => filling === pending && !stopped && !queue.purging && queue.snapshot.tracks.includes(pending.current);
-		let more: Track[] = [];
-		let at = 0, reading = true;
+		const left = () => owns(pending) ? queue.snapshot.loading : undefined;
+		const entries = left();
+		if (!entries) return;
+		const ready = new Map<number, Track | null>();
+		let reading = true;
 		// A later batch can be slow. Publish the ready prefix on the normal syncs as well as
 		// at the end of the read, leaving everything beyond the first gap in the reported order.
+		// Play Next can take a song out of its place meanwhile, so each one is known by its position.
 		const append = () => {
-			if (!owns() || starting || media.preparing || media.advancing) return;
-			if (at) {
-				pending.ids = pending.ids.slice(at);
-				mineQueue = undefined;
-				at = 0;
+			const loading = left();
+			if (!loading || starting || media.preparing || media.advancing) return;
+			const gap = loading.findIndex(({ position }) => !ready.has(position));
+			const end = gap < 0 ? loading.length : gap;
+			if (end) {
 				delay = THROTTLED_MS;
-				if (more.length) {
-					queue.adoptCatalogueTracks(more.map((track) => track.id));
-					player.replaceQueue({ ...queue.snapshot, tracks: [...queue.snapshot.tracks, ...more] });
-					more = [];
-				}
+				const more = loading.slice(0, end).flatMap(({ position, identity }) => {
+					const track = ready.get(position);
+					return track ? [identity ? withIdentity(track, identity) : track] : [];
+				});
+				const { snapshot } = queue;
+				if (more.length) queue.adoptCatalogueTracks(more.map((track) => track.id));
+				player.replaceQueue({
+					...snapshot, tracks: [...snapshot.tracks, ...more], loading: end < loading.length ? loading.slice(end) : undefined,
+					currentIndex: snapshot.tracks.length || !more.length ? snapshot.currentIndex : 0
+				});
 			}
 			if (reading) return;
-			if (!pending.ids.length) {
-				filling = undefined;
+			if (!left()) {
+				pending.append = undefined;
 				return;
 			}
 			// Retry on a successful device sync. No extra polling while disconnected.
 			const after = Date.now() + delay;
-			pending.onSync = () => {
+			pending.append = () => {
 				if (Date.now() >= after) void fillQueue(pending, read, Math.min(RETRY_MS, delay * 2));
 			};
 		};
-		pending.onSync = append;
-		while (owns() && at < pending.ids.length) {
-			const rows = await read(pending.ids.slice(at, at + FIRST_READ));
-			for (const track of rows) {
-				if (track === undefined) break;
-				if (track) more.push(track);
-				at++;
-			}
+		pending.append = append;
+		for (let at = 0; left() && at < entries.length; at += FIRST_READ) {
+			const batch = entries.slice(at, at + FIRST_READ);
+			const rows = await read(batch.map(({ wire }) => wire));
+			rows.forEach((track, index) => { if (track !== undefined) ready.set(batch[index]!.position, track); });
 			if (rows.includes(undefined)) break;
 		}
 		reading = false;
 		append();
+		void askArtists(pending);
 	}
 
 	const alone = () => !others.length && older === undefined;

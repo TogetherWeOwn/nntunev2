@@ -1,4 +1,4 @@
-import type { PlayId, RecordingId } from '../catalogue/ids.js';
+import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { MAX_SERIALIZED_CHARS } from './localStateBounds.js';
 
 export interface Track {
@@ -8,6 +8,8 @@ export interface Track {
 	artist: string;
 	album?: string;
 	artistMbid?: string;
+	/** Nobody has said yet whose song this is, so it is skipped while an artist is hidden. */
+	artistUnknown?: true;
 	artistName?: string;
 	recordingMbid?: RecordingId;
 	streamUrl: string;
@@ -21,9 +23,21 @@ export const recordingOf = (track: Track): RecordingId => track.recordingMbid ??
 
 export type Suggestion = 'smart-shuffle' | 'autoplay';
 
+/** A place in a moved queue whose song still loads. `identity` is what a song queued again since then knows about it. */
+export interface LoadingEntry {
+	position: number;
+	wire: DeviceTrackId;
+	id: PlayId;
+	identity?: Track;
+}
+
 export interface QueueState {
 	tracks: Track[];
 	currentIndex: number;
+	/** The move that brought this queue. An edit keeps it and `loading`, and a new queue has neither. */
+	transfer?: symbol;
+	/** What follows `tracks` once it has loaded. */
+	loading?: readonly LoadingEntry[];
 }
 
 export const DEMO_TRACKS: Track[] = [
@@ -125,13 +139,14 @@ export function selectSame(state: QueueState, later: QueueState): QueueState | u
 export function addTrack(state: QueueState, track: Track): QueueState {
 	if (state.tracks.some((t) => t.id === track.id)) return state;
 	return {
+		...state,
 		tracks: [...state.tracks, track],
 		currentIndex: state.currentIndex < 0 ? 0 : state.currentIndex
 	};
 }
 
 /** `queued`, plus the recording and artist it lacks, so a hidden song that is queued again is still skipped. A recording equal to `id` may only be a play id. */
-function withIdentity(queued: Track, again: Track): Track {
+export function withIdentity(queued: Track, again: Track): Track {
 	const recording = recordingOf(queued) === (queued.id as string) && recordingOf(again) !== recordingOf(queued);
 	const artist = !queued.artistMbid && again.artistMbid;
 	if (!recording && !artist) return queued;
@@ -139,8 +154,15 @@ function withIdentity(queued: Track, again: Track): Track {
 	return {
 		...queued,
 		...(recording && { recordingMbid: recordingOf(again) }),
-		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
+		...(artist && { artistMbid: artist, artistUnknown: undefined, ...(artistName && { artistName }) })
 	};
+}
+
+/** One copy of a song can know the recording or artist that another lacks, and each of them must be skipped once that is hidden. */
+function knownIdentities(tracks: readonly Track[]): Map<PlayId, Track> {
+	const known = new Map<PlayId, Track>();
+	for (const track of tracks) known.set(track.id, withIdentity(known.get(track.id) ?? track, track));
+	return known;
 }
 
 export function insertTracks(
@@ -150,9 +172,7 @@ export function insertTracks(
 ): QueueState {
 	const existing = new Map(state.tracks.map((track) => [track.id, track]));
 	if (beforeId !== null && !existing.has(beforeId)) return state;
-	// One copy of a song can know the recording or artist that another lacks, and each of them must be skipped once that is hidden.
-	const known = new Map<string, Track>();
-	for (const track of [...state.tracks, ...incoming]) known.set(track.id, withIdentity(known.get(track.id) ?? track, track));
+	const known = knownIdentities([...state.tracks, ...incoming]);
 	// A repeat in `incoming` stays: a playlist can hold one song in several places.
 	const moving = incoming.filter((track) => track.id).map((track) =>
 		withIdentity(existing.get(track.id) ?? track, known.get(track.id)!));
@@ -171,15 +191,32 @@ export function insertTracks(
 	const stays = kept.findIndex(({ index }) => index === state.currentIndex);
 	const currentIndex = !current ? 0 : stays < 0 ? at + moving.findIndex((track) => track.id === current.id)
 		: stays < at ? stays : stays + moving.length;
-	return { tracks, currentIndex };
+	return { ...state, tracks, currentIndex };
 }
 
+/** Each song in `incoming` moves one copy that is queued or still loads to the front, or adds one. The other copies keep their places. */
 export function insertTracksNext(state: QueueState, incoming: readonly Track[]): QueueState {
 	const currentId = currentTrack(state)?.id;
-	const tracks = incoming.filter((track) => track.id !== currentId);
-	const moving = new Set(tracks.map((track) => track.id));
-	const next = state.tracks.slice(state.currentIndex + 1).find((track) => !moving.has(track.id));
-	return insertTracks(state, tracks, next?.id ?? null);
+	const asked = incoming.filter((track) => track.id), known = knownIdentities([...state.tracks, ...asked]);
+	const next = asked.filter((track) => track.id !== currentId).map((track) => withIdentity(track, known.get(track.id)!));
+	const places = new Map<PlayId, number[]>(asked.map(({ id }) => [id, []]));
+	next.forEach(({ id }, place) => places.get(id)!.push(place));
+	const before: Track[] = [], after: Track[] = [];
+	state.tracks.forEach((track, index) => {
+		const open = index === state.currentIndex ? undefined : places.get(track.id);
+		const place = open?.shift(), copy = open ? withIdentity(track, known.get(track.id)!) : track;
+		if (place !== undefined) next[place] = copy;
+		else (index > state.currentIndex ? after : before).push(copy);
+	});
+	const loading = state.loading?.flatMap((entry) => {
+		const open = places.get(entry.id);
+		return !open ? [entry] : open.shift() === undefined ? [{ ...entry, identity: known.get(entry.id) }] : [];
+	});
+	const tracks = [...before, ...next, ...after];
+	if (!state.loading?.some(({ id }) => places.has(id)) && tracks.length === state.tracks.length && tracks.every((track, index) => track === state.tracks[index])) {
+		return state;
+	}
+	return { ...state, tracks, currentIndex: Math.max(0, before.length - 1), loading: loading?.length ? loading : undefined };
 }
 
 export function clearQueue(state: QueueState): QueueState {
@@ -207,7 +244,7 @@ export function moveTrack(state: QueueState, from: number, to: number): QueueSta
 	const current = state.currentIndex;
 	const currentIndex = current < 0 ? current : from === current ? to
 		: from < current && to >= current ? current - 1 : from > current && to <= current ? current + 1 : current;
-	return { tracks, currentIndex };
+	return { ...state, tracks, currentIndex };
 }
 
 export function moveToTop(state: QueueState, index: number): QueueState {
@@ -236,11 +273,11 @@ export function removeTrack(state: QueueState, index: number): QueueState {
 	if (!Number.isInteger(index) || index < 0 || index >= len) return state;
 	const tracks = [...state.tracks];
 	tracks.splice(index, 1);
-	if (tracks.length === 0) return { tracks, currentIndex: -1 };
+	if (tracks.length === 0) return { ...state, tracks, currentIndex: -1 };
 	let currentIndex = state.currentIndex;
 	if (index < currentIndex) currentIndex -= 1;
 	else if (index === currentIndex) currentIndex = Math.min(currentIndex, tracks.length - 1);
-	return { tracks, currentIndex };
+	return { ...state, tracks, currentIndex };
 }
 
 export function playNext(state: QueueState, index: number): QueueState {
@@ -259,7 +296,7 @@ export function keepCurrentAndUpcoming(state: QueueState): QueueState {
 	) {
 		return state;
 	}
-	return { tracks: state.tracks.slice(state.currentIndex), currentIndex: 0 };
+	return { ...state, tracks: state.tracks.slice(state.currentIndex), currentIndex: 0 };
 }
 
 export function clearUpcoming(state: QueueState): QueueState {

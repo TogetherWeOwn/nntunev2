@@ -226,8 +226,9 @@ describe('playing next a song already queued without its recording or artist', (
 		it.each(hiddenIds)('keeps skipping a copy that knew its %s when only the other one is queued again', (_, hidden) => {
 			const state: QueueState = { tracks: [track('current'), again, track('visible'), older], currentIndex: 0 };
 			const result = insertTracksNext(state, [older]);
-			expect(ids(result)).toEqual(['current', 'library', 'visible']);
+			expect(ids(result)).toEqual(['current', 'library', 'visible', 'library']);
 			expect(afterEnd(result, hidden)).toEqual(['play', 'visible']);
+			expect(afterEnd(selectTrack(result, 2), hidden)).toEqual(['stop', 'visible']);
 		});
 
 		it.each(hiddenIds)('plays the copy the listener chooses though its %s is hidden, and then goes on after it', (_, hidden) => {
@@ -244,5 +245,37 @@ describe('playing next a song already queued without its recording or artist', (
 	it('still lets the listener choose the hidden song', () => {
 		const result = selectTrack(insertTracksNext(queued, [again]), 1);
 		expect(currentTrack(result)?.id).toBe('library');
+	});
+});
+
+describe('Play Next with repeated entries', () => {
+	it('moves one occurrence per request and preserves each slot’s metadata', () => {
+		const state = queue(['a', 'b', 'c', 'a', 'd', 'a', 'e'], 1);
+		state.tracks[0]!.title = 'First';
+		state.tracks[3]!.title = 'Second';
+		state.tracks[5]!.title = 'Third';
+		const result = insertTracksNext(state, [track('a'), track('x'), track('a')]);
+		expect(ids(result)).toEqual(['b', 'a', 'x', 'a', 'c', 'd', 'a', 'e']);
+		expect(result.currentIndex).toBe(0);
+		expect(result.tracks.filter(({ id }) => id === 'a').map(({ title }) => title)).toEqual(['First', 'Second', 'Third']);
+	});
+
+	it('keeps a later repeat when the song is already next', () => {
+		const state = queue(['a', 'b', 'c', 'b']);
+		expect(insertTracksNext(state, [track('b')])).toBe(state);
+	});
+
+	it.each(['recording', 'artist'])('a press on the playing song identifies its later copies for a hidden %s', (hidden) => {
+		const state = queue(['b', 'a', 'b', 'c', 'a', 'a', 'd'], 1);
+		const next = insertTracksNext(state, [track('a', { recordingMbid: 'recording', artistMbid: 'artist' })]);
+		expect(ids(next)).toEqual(ids(state));
+		expect(next.currentIndex).toBe(1);
+		expect(currentTrack(next)).toBe(currentTrack(state));
+		const result = naturalEndPolicy(selectTrack(next, 3), {
+			repeat: 'off', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false,
+			skip: (t) => recordingOf(t) === hidden || t.artistMbid === hidden
+		});
+		expect(currentTrack(result.queue)?.id).toBe('d');
+		expect(currentTrack(selectTrack(next, 5))?.id).toBe('a');
 	});
 });
