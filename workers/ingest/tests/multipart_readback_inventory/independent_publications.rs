@@ -64,7 +64,7 @@ pub(super) async fn exercise(
             library: upload.scope.library,
             files: &files,
         };
-        let lookup = release_lookup(album).unwrap();
+        let lookup = release_lookup(album).expect("test fixture");
         let candidates = CompleteReleaseCandidates {
             lookup: &lookup,
             hits: vec![MbSearchHit {
@@ -83,14 +83,14 @@ pub(super) async fn exercise(
             }]
         })
         .to_string();
-        let mut tx = writer.transaction().await.unwrap();
+        let mut tx = writer.transaction().await.expect("test fixture");
         tx.execute(
             "INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
              VALUES ($1, $2, $1, 'done')",
             &[&job_id, &upload.scope.principal],
         )
         .await
-        .unwrap();
+        .expect("test fixture");
         let result = stage_completed_release(
             &mut tx,
             &job,
@@ -101,7 +101,7 @@ pub(super) async fn exercise(
             async |scope| read_completion(db, scope).await,
         )
         .await
-        .unwrap();
+        .expect("test fixture");
         let StageOutcome::Staged(ids) = result else {
             panic!("synthetic upload must publish: {result:?}");
         };
@@ -113,13 +113,13 @@ pub(super) async fn exercise(
                 &[&track, &deadline],
             )
             .await
-            .unwrap()
+            .expect("test fixture")
             .get(0);
         assert!(
             attached,
             "the published track must retain its digest winner"
         );
-        tx.commit().await.unwrap();
+        tx.commit().await.expect("test fixture");
         track
     };
 
@@ -139,7 +139,7 @@ async fn assert_published(db: &Client, track: &str, receipt: &PublishedObject<'_
             &[&track],
         )
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(row.get::<_, &str>(0), TITLE);
     assert_eq!(row.get::<_, &str>(1), release);
 

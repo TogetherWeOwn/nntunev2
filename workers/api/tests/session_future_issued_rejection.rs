@@ -19,8 +19,8 @@ fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
         "expires_at": expires_at,
         "rotation_counter": 0
     });
-    let encoded = base64url(&serde_json::to_vec(&payload).unwrap());
-    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).unwrap();
+    let encoded = base64url(&serde_json::to_vec(&payload).expect("test fixture"));
+    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).expect("test fixture");
     mac.update(encoded.as_bytes());
     format!("{encoded}.{}", base64url(&mac.finalize().into_bytes()))
 }

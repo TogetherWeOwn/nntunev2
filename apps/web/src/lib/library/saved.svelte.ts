@@ -211,7 +211,7 @@ function createSavedStore() {
 		if (loadedKey || attempted || typeof window === 'undefined') return;
 		attempted = true;
 		const retry = () => void (attempted = false);
-		void ensureScope().then(() => void (currentKey() ? reload(true) : retry()), retry);
+		void ensureScope().then(() => (currentKey() ? sync() : retry()), retry);
 	}
 
 	async function client() {

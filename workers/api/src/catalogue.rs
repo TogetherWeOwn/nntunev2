@@ -13,10 +13,26 @@ macro_rules! display_title_join {
         " LEFT JOIN mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
     };
 }
-pub(crate) use {display_title, display_title_join};
+/// Names the performer of `rec` as `a` and `ra`: the artist of release `r`, or, on a
+/// compilation, the artist credited on most of the recording's other release groups.
+macro_rules! recording_artist_join {
+    () => {
+        " LEFT JOIN LATERAL (SELECT CASE \
+     WHEN r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' THEN r.artist_mbid \
+     ELSE coalesce((SELECT s.artist_mbid FROM (SELECT tr.artist_mbid, tr.year, \
+     coalesce(tr.release_group_mbid, tr.mbid) AS grp FROM mb_track ot \
+     JOIN mb_release tr ON tr.mbid = ot.release_mbid WHERE ot.recording_mbid = rec.mbid \
+     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' LIMIT 200) s \
+     JOIN mb_artist ta ON ta.mbid = s.artist_mbid \
+     GROUP BY s.artist_mbid HAVING count(DISTINCT s.grp) > 1 \
+     ORDER BY count(DISTINCT s.grp) DESC, min(s.year) NULLS LAST, s.artist_mbid LIMIT 1), \
+     r.artist_mbid) END AS mbid) ra ON true \
+     LEFT JOIN mb_artist a ON a.mbid = ra.mbid "
+    };
+}
+pub(crate) use {display_title, display_title_join, recording_artist_join};
 
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 pub const CATALOGUE_MAX_PAGE_SIZE: usize = 50;
 
@@ -537,63 +553,55 @@ pub fn library_page_statement() -> &'static str {
     include_str!("library_page.sql").trim_end()
 }
 
-fn library_track_arm() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
-        &SQL,
-        "SELECT 'track' AS kind, t.recording_mbid::text AS recording_mbid, \
+macro_rules! library_track_arm {
+    () => {
+        concat!(
+            "SELECT 'track' AS kind, t.recording_mbid::text AS recording_mbid, \
          NULL::text AS recording_title, NULL::integer AS duration_ms, \
          t.release_mbid::text AS release_mbid, t.medium_no, t.track_no, \
          NULL::text AS release_title, ra.mbid::text AS artist_mbid, a.name AS artist_name \
          FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
          JOIN mb_release r ON r.mbid = t.release_mbid",
-        "WHERE t.release_mbid = ANY($1::uuid[]) AND t.recording_mbid = ANY($2::uuid[])",
-    )
+            recording_artist_join!(),
+            "WHERE t.release_mbid = ANY($1::uuid[]) AND t.recording_mbid = ANY($2::uuid[])"
+        )
+    };
 }
 
 pub fn library_enrichment_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    SQL.get_or_init(|| {
-        [
-            concat!(
-                "WITH releases AS (",
-                include_str!("library_release_enrichment.sql"),
-                ")\n",
-                "SELECT 'recording' AS kind, rec.mbid::text AS recording_mbid,\n",
-                "       ",
-                display_title!(),
-                " AS recording_title, rec.duration_ms, NULL::text AS release_mbid,\n",
-                "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
-                "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
-                "FROM mb_recording rec",
-                display_title_join!(),
-                " WHERE rec.mbid = ANY($2::uuid[])\n",
-                "UNION ALL\n",
-            ),
-            library_track_arm(),
-            concat!(
-                "\nUNION ALL\n",
-                "SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,\n",
-                "       release_title, artist_mbid, artist_name FROM releases",
-            ),
-        ]
-        .concat()
-    })
+    concat!(
+        "WITH releases AS (",
+        include_str!("library_release_enrichment.sql"),
+        ")\n",
+        "SELECT 'recording' AS kind, rec.mbid::text AS recording_mbid,\n",
+        "       ",
+        display_title!(),
+        " AS recording_title, rec.duration_ms, NULL::text AS release_mbid,\n",
+        "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
+        "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
+        "FROM mb_recording rec",
+        display_title_join!(),
+        " WHERE rec.mbid = ANY($2::uuid[])\n",
+        "UNION ALL\n",
+        library_track_arm!(),
+        "\nUNION ALL\n",
+        "SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,\n",
+        "       release_title, artist_mbid, artist_name FROM releases"
+    )
 }
 
 pub fn library_releases_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
-        &SQL,
+    concat!(
         "SELECT r.mbid::text AS release_mbid, r.title AS release_title, \
          r.artist_mbid::text AS artist_mbid, a.name AS artist_name, \
          CASE WHEN r.artist_mbid = '89ad4ac3-39f7-470e-963a-56509c546377' THEN \
          (SELECT json_agg(json_build_array(t.recording_mbid, ra.mbid, a.name))::text \
          FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
+        recording_artist_join!(),
         "WHERE t.release_mbid = r.mbid AND ra.mbid <> r.artist_mbid AND a.name IS NOT NULL) \
          END AS performers \
          FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-         WHERE r.mbid = ANY($1::uuid[])",
+         WHERE r.mbid = ANY($1::uuid[])"
     )
 }
 
@@ -687,6 +695,14 @@ pub fn owned_track_target_statement() -> &'static str {
     "SELECT 1 FROM library WHERE user_id = $1 AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
 }
 
+/// Whether private S3 storage holds a track named by its source job, track id or recording MBID.
+pub fn private_source_statement() -> &'static str {
+    "SELECT EXISTS (SELECT 1 FROM public.catalogue_s3_sources WHERE source_job_id = $1) \
+     OR EXISTS (SELECT 1 FROM public.tracks t \
+     JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
+     WHERE t.id = $2::text::uuid OR t.mbid = $2::text::uuid) AS held"
+}
+
 pub fn resolve_member_track_statement() -> &'static str {
     "SELECT CASE WHEN EXISTS (SELECT 1 FROM library WHERE (user_id = $1 OR user_id IS NULL) AND job_id = $2) THEN $2 WHEN $2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM library l, unnest(l.recording_mbids) AS m WHERE (l.user_id = $1 OR l.user_id IS NULL) AND lower(m) = lower($2)) THEN lower($2) ELSE NULL END AS target_id"
 }
@@ -719,61 +735,30 @@ pub fn releases_list_with_group_statement() -> &'static str {
      WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
 }
 
-const RECORDING_ARTIST_JOIN: &str = " LEFT JOIN LATERAL (SELECT CASE \
-     WHEN r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' THEN r.artist_mbid \
-     ELSE coalesce((SELECT s.artist_mbid FROM (SELECT tr.artist_mbid, tr.year, \
-     coalesce(tr.release_group_mbid, tr.mbid) AS grp FROM mb_track ot \
-     JOIN mb_release tr ON tr.mbid = ot.release_mbid WHERE ot.recording_mbid = rec.mbid \
-     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' LIMIT 200) s \
-     JOIN mb_artist ta ON ta.mbid = s.artist_mbid \
-     GROUP BY s.artist_mbid HAVING count(DISTINCT s.grp) > 1 \
-     ORDER BY count(DISTINCT s.grp) DESC, min(s.year) NULLS LAST, s.artist_mbid LIMIT 1), \
-     r.artist_mbid) END AS mbid) ra ON true \
-     LEFT JOIN mb_artist a ON a.mbid = ra.mbid ";
-
-pub(crate) fn with_artist_join(
-    cell: &'static OnceLock<String>,
-    head: &str,
-    tail: &str,
-) -> &'static str {
-    cell.get_or_init(|| [head, RECORDING_ARTIST_JOIN, tail].concat())
-}
-
-fn track_occurrences(cell: &'static OnceLock<String>, inner: &str) -> &'static str {
-    cell.get_or_init(|| {
-        let head = [
-            concat!(
-                "SELECT t.release_mbid::text AS release_mbid, \
-                 t.recording_mbid::text AS recording_mbid, ",
-                display_title!(),
-                " AS title, rec.duration_ms, t.medium_no, \
-                 t.track_no, r.title AS release_title, ra.mbid::text AS artist_mbid, \
-                 a.name AS artist_name FROM ("
-            ),
-            inner,
-            concat!(
-                ") t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-                 JOIN mb_release r ON r.mbid = t.release_mbid",
-                display_title_join!()
-            ),
-        ]
-        .concat();
-        [
-            head.as_str(),
-            RECORDING_ARTIST_JOIN,
-            "ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC",
-        ]
-        .concat()
-    })
+macro_rules! track_occurrences {
+    ($inner:literal) => {
+        concat!(
+            "SELECT t.release_mbid::text AS release_mbid, \
+             t.recording_mbid::text AS recording_mbid, ",
+            display_title!(),
+            " AS title, rec.duration_ms, t.medium_no, \
+             t.track_no, r.title AS release_title, ra.mbid::text AS artist_mbid, \
+             a.name AS artist_name FROM (",
+            $inner,
+            ") t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+             JOIN mb_release r ON r.mbid = t.release_mbid",
+            display_title_join!(),
+            recording_artist_join!(),
+            "ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC"
+        )
+    };
 }
 
 pub fn tracks_list_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
-        &SQL,
+    track_occurrences!(
         "SELECT t.* FROM mb_track t JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
-     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3",
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3"
     )
 }
 
@@ -792,39 +777,32 @@ pub fn release_read_statement() -> &'static str {
 }
 
 pub fn release_tracks_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
-        &SQL,
-        concat!(
-            "SELECT t.recording_mbid::text AS recording_mbid, ",
-            display_title!(),
-            " AS title, rec.duration_ms, \
+    concat!(
+        "SELECT t.recording_mbid::text AS recording_mbid, ",
+        display_title!(),
+        " AS title, rec.duration_ms, \
      t.medium_no, t.track_no, ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      JOIN mb_release r ON r.mbid = t.release_mbid",
-            display_title_join!()
-        ),
+        display_title_join!(),
+        recording_artist_join!(),
         "WHERE t.release_mbid = $1::text::uuid \
-     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2",
+     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2"
     )
 }
 
 pub fn recording_occurrence_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
-        &SQL,
+    track_occurrences!(
         "SELECT t.* FROM mb_track t WHERE t.recording_mbid = $1::text::uuid \
-     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1",
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1"
     )
 }
 
 pub fn recordings_occurrence_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
-        &SQL,
+    track_occurrences!(
         "SELECT DISTINCT ON (t.recording_mbid) t.* FROM mb_track t \
      WHERE t.recording_mbid = ANY($1::text[]::uuid[]) \
-     ORDER BY t.recording_mbid ASC, t.release_mbid ASC, t.medium_no ASC, t.track_no ASC",
+     ORDER BY t.recording_mbid ASC, t.release_mbid ASC, t.medium_no ASC, t.track_no ASC"
     )
 }
 
@@ -958,14 +936,12 @@ pub fn first_member_occurrence(rows: Vec<TrackDbRow>, recording_mbid: &str) -> O
 }
 
 pub fn tracks_page_statement() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    track_occurrences(
-        &SQL,
+    track_occurrences!(
         "SELECT t.* FROM mb_track t JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
      WHERE $3::text IS NULL \
      OR (t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2) \
-     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6",
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6"
     )
 }
 
