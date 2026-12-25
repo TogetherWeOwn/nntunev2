@@ -40,7 +40,7 @@
 	{#if lead}
 		<div class="lead">{@render lead()}</div>
 	{:else}
-		<button type="button" class="play" disabled={!canPlay} aria-label={playing ? 'Pause' : playLabel}
+		<button type="button" class="play" disabled={!canPlay && !playing} aria-label={playing ? 'Pause' : playLabel}
 			onclick={() => (playing ? onpause?.() : onplay())}>
 			<Icon name={playing ? 'pause' : 'play'} size={24} />
 		</button>
