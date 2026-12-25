@@ -34,18 +34,19 @@ impl Fixture {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("scratch")).unwrap();
+        fs::create_dir_all(root.join("scratch")).expect("create scratch dir");
         let count_file = root.join("invocations");
         let binary = root.join("fake-par2.sh");
         let script = format!(
             "#!/bin/sh\nset -eu\necho x >> {}\n{script_body}\n",
             count_file.display()
         );
-        fs::write(&binary, script).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&binary, script).expect("write fake par2 script");
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))
+            .expect("chmod fake par2 script");
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let addr = listener.local_addr().expect("read loopback addr");
         let config = Arc::new(ServerConfig {
             scratch_root: root.join("scratch"),
             par2_bin: binary,
@@ -68,10 +69,12 @@ impl Fixture {
     }
 
     fn request(&self, raw: &[u8]) -> (u16, Vec<u8>) {
-        let mut stream = TcpStream::connect(self.addr).unwrap();
-        stream.write_all(raw).unwrap();
+        let mut stream = TcpStream::connect(self.addr).expect("connect to test server");
+        stream.write_all(raw).expect("write raw HTTP request");
         let mut response = Vec::new();
-        stream.read_to_end(&mut response).unwrap();
+        stream
+            .read_to_end(&mut response)
+            .expect("read HTTP response");
         let text = String::from_utf8_lossy(&response);
         let status: u16 = text
             .split_whitespace()
@@ -106,7 +109,7 @@ impl Fixture {
     }
 
     fn post_repair(&self, body: &serde_json::Value) -> (u16, serde_json::Value) {
-        let body = serde_json::to_vec(body).unwrap();
+        let body = serde_json::to_vec(body).expect("serialize repair request");
         let head = format!(
             "POST /repair HTTP/1.1\r\nHost: container\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -119,7 +122,7 @@ impl Fixture {
     }
 
     fn post_cleanup(&self, body: &serde_json::Value) -> (u16, serde_json::Value) {
-        let body = serde_json::to_vec(body).unwrap();
+        let body = serde_json::to_vec(body).expect("serialize cleanup request");
         let head = format!(
             "POST /cleanup HTTP/1.1\r\nHost: container\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()

@@ -210,6 +210,24 @@ class RollbackTests(unittest.TestCase):
         with self.assertRaises(relay.Refused):
             relay.rollback(live(), stuck, "a" * 32, lambda _: None)
 
+    def test_a_record_written_by_hand_from_the_runbook_restores_the_version(self):
+        now = live(build=NEW, version=AFTER, deployment="d2")
+        record = {"version_id": BEFORE, "bindings": live()["bindings"]}
+        self.assertEqual(relay.rollback(record, api(now), "a" * 32, lambda _: None)["version_id"], BEFORE)
+
+    def test_a_lost_reply_fails_the_restore_though_the_old_version_serves(self):
+        now = live(build=NEW, version=AFTER, deployment="d2")
+        inner = api(now)
+
+        def lost(path, method="GET", body=None):
+            answer = inner(path, method, body)
+            if method == "POST":
+                raise TimeoutError
+            return answer
+        with self.assertRaises(OSError):
+            relay.rollback(live(), lost, "a" * 32, lambda _: None)
+        self.assertEqual(relay.read_live(inner, "a" * 32)["version_id"], BEFORE)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,14 @@ BEGIN
        OR has_table_privilege('publication_fixture_bystander', 'public.service_accounts', 'DELETE, TRUNCATE, TRIGGER') THEN
         RAISE EXCEPTION 'Runtime can change a service account plan';
     END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+        WHERE i.indrelid = 'public.catalogue_s3_sources'::regclass
+          AND a.attname = 'source_job_id' AND i.indisvalid AND i.indpred IS NULL
+    ) THEN
+        RAISE EXCEPTION 'catalogue_s3_sources has no index on source_job_id';
+    END IF;
 END
 $check$;
 

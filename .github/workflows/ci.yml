@@ -66,7 +66,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Check lints
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   test:
     name: Test
@@ -756,6 +756,7 @@ jobs:
             -c 'GRANT ALL ON public.service_accounts TO nntune_launch_runtime, publication_fixture_bystander' \
             -c 'GRANT UPDATE (max_concurrent_streams) ON public.service_accounts TO publication_fixture_column_only' \
             -f migrations/0073_production_private_publication.sql \
+            -f migrations/0106_catalogue_source_job_index.sql \
             -f workers/api/tests/fixtures/production_private_publication.sql \
             -c 'DROP TABLE IF EXISTS public.lrclib_takedowns, public.track_lyrics_takedowns, public.track_lyrics, public.lrclib_pacing' \
             -f migrations/0074_lrclib_lyrics.sql \
@@ -1296,6 +1297,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
           python3 .github/scripts/test_comment_block_lint.py
+          python3 .github/scripts/test_setup_hooks.py
           if python3 .github/scripts/comment_block_lint.py --base 9d5e0479f^ --head 9d5e0479f > "$RUNNER_TEMP/past-comment-blocks.txt"; then exit 1; fi
           grep -qF 'file=workers/api/src/catalogue_detail.rs,line=1::comment block of 24 lines' "$RUNNER_TEMP/past-comment-blocks.txt"
           python3 .github/scripts/comment_block_lint.py --base "$BASE_SHA"

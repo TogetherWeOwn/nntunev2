@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use nntune_api::handlers::Store;
+use nntune_api::handlers::{Mailer, Store};
 use nntune_api::{auth, handlers, session, vault};
 use serde_json::{json, Value};
 
@@ -33,7 +33,7 @@ fn complete_by<F: Future>(mut future: Pin<&mut F>, label: &str) -> F::Output {
 }
 
 fn ready<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     complete_by(future.as_mut(), "immediate synthetic operation")
 }
 
@@ -288,6 +288,31 @@ impl handlers::Mailer for FakeMailer {
     }
 }
 
+/// Holds each send until `run`, as the Worker does until it has answered.
+struct DeferredMailer<'a> {
+    inner: &'a FakeMailer,
+    queued: RefCell<Vec<(String, String)>>,
+}
+
+impl handlers::Mailer for DeferredMailer<'_> {
+    async fn send_magic_link(&self, email: &str, token: &str) -> Result<(), handlers::StoreError> {
+        self.inner.send_magic_link(email, token).await
+    }
+
+    async fn deliver_magic_link(&self, email: String, token: String) {
+        self.queued.borrow_mut().push((email, token));
+    }
+}
+
+impl DeferredMailer<'_> {
+    fn run(&self) {
+        for (email, token) in self.queued.take() {
+            let mut send = std::pin::pin!(self.inner.deliver_magic_link(email, token));
+            complete_by(send.as_mut(), "deferred send");
+        }
+    }
+}
+
 struct NoNetwork;
 impl handlers::Dialer for NoNetwork {
     async fn probe(&self, _: &vault::ValidatedTarget, _: bool) -> bool {
@@ -341,18 +366,26 @@ impl Harness {
         h
     }
 
-    fn start(&self, register: bool, email: &str, ip: &str, now: u64) -> handlers::Response {
-        let ctx = handlers::Ctx {
+    fn ctx<'a, M: handlers::Mailer>(
+        &'a self,
+        mailer: &'a M,
+        ip: &str,
+        now: u64,
+    ) -> handlers::Ctx<'a, FakeStore, M, NoNetwork, NoNetwork> {
+        handlers::Ctx {
             cfg: &self.cfg,
             store: &self.store,
-            mailer: &self.mailer,
+            mailer,
             dialer: &NoNetwork,
             dns: &NoNetwork,
             now,
             source_ip: ip.into(),
             stripe: &nntune_api::stripe::NoStripeTransport,
-        };
-        let request = handlers::Request {
+        }
+    }
+
+    fn request(register: bool, email: &str) -> handlers::Request {
+        handlers::Request {
             method: "POST".into(),
             path: if register {
                 "/v1/auth/passkey/register/start"
@@ -371,11 +404,16 @@ impl Harness {
             }
             .to_string()
             .into_bytes(),
-        };
+        }
+    }
+
+    fn start(&self, register: bool, email: &str, ip: &str, now: u64) -> handlers::Response {
+        let ctx = self.ctx(&self.mailer, ip, now);
+        let request = Self::request(register, email);
         let attempts_before = self.mailer.attempts.borrow().len();
         let cancelled_before = self.mailer.cancelled.get();
         let settled_before = self.mailer.settled.get();
-        let mut future = Box::pin(handlers::handle(&ctx, &request));
+        let mut future = std::pin::pin!(handlers::handle(&ctx, &request));
         let response = complete_by(
             future.as_mut(),
             if register {
@@ -507,6 +545,50 @@ fn pending_start(register: bool, known: bool) {
 #[test]
 fn deadline_magic_start_for_known_email_cancels_pending_mail() {
     pending_start(false, true);
+}
+
+fn answer_at_once(h: &Harness, mailer: &impl handlers::Mailer, register: bool) {
+    let ctx = h.ctx(mailer, IP, NOW);
+    let request = Harness::request(register, EMAIL);
+    let mut start = std::pin::pin!(handlers::handle(&ctx, &request));
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    match start.as_mut().poll(&mut cx) {
+        Poll::Ready(response) => assert_public(&response, register),
+        Poll::Pending => panic!("the start waits for its mail before it answers"),
+    }
+}
+
+#[test]
+fn start_answers_before_its_mail_is_sent() {
+    for (register, delivery) in [
+        (false, Delivery::Success),
+        (false, Delivery::Failure),
+        (false, Delivery::Pending),
+        (true, Delivery::Pending),
+    ] {
+        let h = Harness::new(delivery, true, false);
+        let mailer = DeferredMailer {
+            inner: &h.mailer,
+            queued: RefCell::default(),
+        };
+        answer_at_once(&h, &mailer, register);
+        assert!(h.mailer.attempts.borrow().is_empty(), "answered first");
+        assert_eq!(h.store.magic.borrow().len(), 1, "the link is stored first");
+
+        mailer.run();
+        assert_one_issued_token(&h, EMAIL);
+        let timed_out = matches!(delivery, Delivery::Pending);
+        assert_eq!(h.mailer.cancelled.get(), usize::from(timed_out));
+        assert_eq!(h.mailer.settled.get(), usize::from(!timed_out));
+
+        // Neither a queued nor a failed send gives its slot back.
+        h.mailer.delivery.set(Delivery::Failure);
+        for _ in 0..3 {
+            answer_at_once(&h, &mailer, register);
+        }
+        assert_eq!(mailer.queued.borrow().len(), 2, "the address cap is 3");
+        assert_eq!(h.store.magic.borrow().len(), 3);
+    }
 }
 
 #[test]

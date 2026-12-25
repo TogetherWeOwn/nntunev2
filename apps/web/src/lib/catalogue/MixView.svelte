@@ -66,13 +66,13 @@
 		</CollectionHeader>
 		<ActionRow
 			playLabel={`Play ${mix.title}`}
-			onplay={() => playAll(player, mix.tracks)}
-			onshuffle={() => playAll(player, shuffled(mix.tracks))}
+			onplay={() => mixes.act((session) => playAll(player, mix.tracks, undefined, session))}
+			onshuffle={() => mixes.act((session) => playAll(player, shuffled(mix.tracks), undefined, session))}
 			saved={isSaved} onsave={toggleSaved}
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
-			onplay={(picked) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key))} />
+			onplay={(picked) => mixes.act((session) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), undefined, session))} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>
