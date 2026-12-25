@@ -71,7 +71,9 @@ request cannot serve the track, end the play to free its lease.
    rechecks that the track is still in the account's library and gets 404
    if it is not, whether or not the play is live. Otherwise a renewal for a
    play that is no longer live gets `409 conflict` and never starts a new
-   play; start one without `play_id` instead.
+   play; start one without `play_id` instead. The same `409` answers a
+   renewal whose play ends or is taken over while the request runs, even
+   with `"takeover": true`, and the current holder keeps the lease.
 4. **Heartbeat:** every `heartbeat_interval_secs` (15 s), send
    `POST /v1/plays/heartbeat` with
    `{"session_id", "play_id", "lease_epoch"}`. The lease lapses 45 s after
