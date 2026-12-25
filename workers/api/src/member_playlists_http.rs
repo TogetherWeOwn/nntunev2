@@ -553,12 +553,17 @@ where
 // the ordered entries instead, including repeats and unmatched labels.
 const PLAYLIST_BYTES: usize = 1 << 20;
 
+/// A playlist without `entries` keeps answering without them. Indexing would add a null, which a page from before playlist import refuses.
+fn entries_mut(body: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+    body.get_mut("entries")?.as_array_mut()
+}
+
 fn playlist_response(mut body: serde_json::Value, query: &str) -> Response {
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
     let Some(offset) = query.strip_prefix("positions=") else {
-        if let Some(entries) = body["entries"].as_array_mut() {
+        if let Some(entries) = entries_mut(&mut body) {
             entries.retain(|e| e["id"] == e["track_mbid"]);
         }
         let mut wire = body.to_string();
@@ -568,7 +573,7 @@ fn playlist_response(mut body: serde_json::Value, query: &str) -> Response {
             if wire.len() <= PLAYLIST_BYTES {
                 break;
             }
-            if let Some(entries) = body["entries"].as_array_mut() {
+            if let Some(entries) = entries_mut(&mut body) {
                 for entry in entries {
                     if empty_only && !entry["place"].is_null() {
                         continue;
@@ -829,6 +834,13 @@ mod tests {
             });
             assert_eq!(routed, requested);
         }
+    }
+
+    #[test]
+    fn a_playlist_of_plain_songs_answers_without_entries() {
+        let body = json!({"track_mbids":["song"],"track_count":1});
+        let read = playlist_response(body.clone(), "");
+        assert_eq!(serde_json::from_str::<Value>(&read.body).unwrap(), body);
     }
 
     #[test]
