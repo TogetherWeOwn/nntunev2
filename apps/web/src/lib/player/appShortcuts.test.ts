@@ -50,6 +50,25 @@ describe('app shortcuts', () => {
 		expect(requests().map(({ track_id }) => track_id)).toEqual(['first']);
 	});
 
+	it.each(['k', ' '])('retries a failed song with "%s", as the Play button does', async (key) => {
+		const { player, media, play, attach, requests } = setup();
+		await play(0);
+		const audio = attach();
+		audio.failAt(36);
+		expect(player.transportStatus).toBe('error');
+		expect(press(key, player as AppPlayer, fixture().help).preventDefault).toHaveBeenCalled();
+		await vi.waitFor(() => expect(audio.load).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(audio.paused).toBe(false));
+		expect([media.audio, audio.currentTime, requests().at(-1).play_id]).toEqual([audio, 36, 'play-1']);
+	});
+
+	it('waits for a retry that is already running, without the page scrolling', () => {
+		const { media, player, help } = fixture('retrying');
+		expect(press(' ', player, help).preventDefault).toHaveBeenCalled();
+		expect(media.playCurrent).not.toHaveBeenCalled();
+		expect(media.pauseCurrent).not.toHaveBeenCalled();
+	});
+
 	it('leaves Space alone when the queue is empty', () => {
 		const { player, requests } = setup();
 		player.clearQueuedTracks();

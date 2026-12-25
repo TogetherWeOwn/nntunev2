@@ -33,8 +33,10 @@ const libraryChip = (label: string): Handler => (_player, _help, scope) => {
 
 const handlers: Partial<Record<ShortcutAction, Handler>> = {
 	'toggle-play': ({ media, selection, transportStatus: status }) => {
-		if (!selection.canPlay || status === 'unavailable' || status === 'error') return false;
-		if (status === 'playing' || status === 'starting') media.pauseCurrent();
+		if (!selection.canPlay || status === 'unavailable') return false;
+		if (status === 'retrying') return;
+		if (status === 'error') void media.retryCurrent();
+		else if (status === 'playing' || status === 'starting') media.pauseCurrent();
 		else void media.playCurrent();
 	},
 	'next-track': ({ media, queue }) => {
