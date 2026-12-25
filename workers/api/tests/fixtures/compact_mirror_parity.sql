@@ -1,4 +1,4 @@
--- Synthetic catalogue for catalogue_compact_postgres_tests.rs. prune-mirror.sql packs it.
+-- Synthetic catalogue for catalogue_compact_postgres_tests.rs. prune-mirror.sql packs it and compact-delta.sql adds the overlay.
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 
 INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256)

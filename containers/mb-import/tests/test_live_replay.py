@@ -18,7 +18,10 @@ sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
+from recording_credit_load import load as load_credits
+from recording_display_title_load import load as load_display_titles
 from refresh import RefreshError, TABLES
+from release_barcode_load import load as load_barcodes
 from test_live_source import seed_fixture
 from test_refresh import sql
 
@@ -241,14 +244,13 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
             self.backfill()
 
-    def postgres_mirror(self, legacy=False, titles="named"):
+    def postgres_mirror(self, legacy=False, titles="named", dbname=f"mb_live_fixture_{os.getpid()}"):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": os.environ.get("PGPORT", "5432"), "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
         self.enterContext(patch.dict(os.environ, admin, clear=True))
         self.assertEqual(sql("SELECT current_database(), current_user, pg_is_in_recovery()"),
                          "nntune_mb_import_ci|postgres|f")
-        dbname = f"mb_live_fixture_{os.getpid()}"
         sql(f"CREATE DATABASE {dbname}")
         self.addCleanup(sql, f"DROP DATABASE {dbname}", env=admin)
         os.environ["PGDATABASE"] = dbname
@@ -256,6 +258,9 @@ class ReplayTest(unittest.TestCase):
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
                           "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql", "0091_mb_release_barcode.sql"):
+            # The grants copy those of a search view this fixture lacks.
+            sql((TESTS.parents[2] / "migrations" / migration).read_text().partition("DO $$")[0])
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
             if legacy:
@@ -269,6 +274,176 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
         elif titles == "absent":
             sql("UPDATE mb_track SET title=NULL")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_replay_shows_what_changed(self):
+        self.postgres_mirror(dbname="nntune_mb_prune_rehearsal")
+        sql("CREATE EXTENSION roaringbitmap")
+        steady, first, added = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "abababab-abab-4bab-8bab-abababababab"
+        sql(f"""INSERT INTO mb_recording_credit SELECT mbid, n, mbid, 'Old', '' FROM mb_recording, generate_series(0, 2, 2) n;
+            INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
+        packed = "55555555-5555-4555-8555-555555555555"
+        sql(f"INSERT INTO mb_release_barcode VALUES ('{packed}', '{9:014}')")
+        # Neither login is a superuser or owns the rows, and only the migrator may write barcodes.
+        migrator, runtime = (f"mb_{name}_{os.getpid()}" for name in ("migrator", "runtime"))
+        catalogue = ",".join(f"mb_{table}" for table in TABLES)
+        sql(f"""CREATE ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
+            CREATE ROLE {runtime} LOGIN PASSWORD 'synthetic-fixture-only';
+            GRANT CREATE ON DATABASE nntune_mb_prune_rehearsal TO {migrator};
+            GRANT SELECT ON {catalogue} TO {migrator};
+            GRANT SELECT, TRIGGER, UPDATE ON {replay.STATE} TO {migrator};
+            GRANT SELECT, INSERT, UPDATE ON mb_release_barcode TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON mb_recording_credit, mb_recording_display_title TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {catalogue} TO {runtime};
+            GRANT SELECT, UPDATE ON {replay.STATE} TO {runtime};""")
+        self.addCleanup(sql, f"DROP OWNED BY {migrator}, {runtime} CASCADE; DROP ROLE {migrator}, {runtime}")
+
+        def login(role):
+            return patch.dict(os.environ, PGUSER=role)
+
+        def build():
+            with login(migrator):
+                for script in ("prune-mirror.sql", "compact-delta.sql"):
+                    sql((TESTS.parent / script).read_text())
+        build()
+        self.db.execute("VACUUM INTO ?", (str(self.work / "rows.sqlite"),))
+        rows_store = connect(self.work / "rows.sqlite")
+        self.addCleanup(rows_store.close)
+        renamed, video = "https://renamed.example/", {"link": "204", "attribute_type": "600"}
+        steps = (
+            (change("l_recording_url", "d", {"id": "310"}, {}), ""),  # Leaves the URL one audio-only link.
+            (change("url", "u", {"id": "92"}, {"url": renamed}), ""),
+            (change("link_attribute", "i", {}, video), renamed),
+            (change("track", "u", {"id": "71"}, {"recording": "51"}), renamed),
+            (change("link_attribute", "d", video, {}), ""),
+            (change("track", "u", {"id": "73"}, {"name": "A recording (radio edit)"}), ""),
+        )
+        packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n}" * 64, (edit,))
+                   for n, (edit, _) in enumerate(steps, 1)]
+        for step, (_, shown) in zip(packets, steps):
+            self.assertTrue(replay.stage_packet(self.db, step, self.work, True))
+            self.assertEqual(replay.publish(self.db, self.work, True)[0], step.sequence)
+            self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), shown)
+        recording, moved = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        self.assertEqual(sql("SELECT medium_no, track_no, recording_mbid, title FROM mb_pruned.mb_tracks_for_release("
+                             "'55555555-5555-4555-8555-555555555555') ORDER BY 1, 2"),
+                         f"1|1|{recording}|\n1|2|{moved}|A recording (live)\n2|1|{recording}|A recording (radio edit)")
+        self.assertEqual(sql(f"SELECT title, track_no FROM mb_pruned.mb_tracks_for_recording('{moved}')"),
+                         "A recording (live)|2")
+        self.assertEqual(sql(f"SELECT title FROM mb_pruned.mb_recording_lookup(ARRAY['{recording}'::uuid])"),
+                         "A recording")
+
+        # Replay carries no credits or display titles. A load gives them to recordings only this layout holds.
+        credits, titles = self.work / "credits.tsv", self.work / "titles.tsv"
+
+        def load(titled, *names):
+            credits.write_text("".join(f"{gid}\t{position}\t{first}\t{name}\t\n" for gid in (steady, added, first)
+                                       for position, name in enumerate(names)))
+            titles.write_text("".join(f"{gid}\t{names[0]}\n" for gid in titled))
+            load_credits(credits, 1, 0)
+            load_display_titles(titles, True, 1, 0)
+
+        def shown(layout="mb_pruned"):
+            return sql(f"""SELECT string_agg(left(recording_mbid::text, 2) || credited_name, ' ' ORDER BY recording_mbid, position)
+                    FROM {layout}.mb_recording_credit;
+                SELECT string_agg(left(recording_mbid::text, 2) || title, ' ' ORDER BY recording_mbid)
+                FROM {layout}.mb_recording_display_title""")
+        load((steady, first), "One", "Two")
+        before_switch = "88One 88Two ddOne ddTwo\n88One ddOne"
+        self.assertEqual((shown(), shown("public")), (before_switch, before_switch))
+        sql("CREATE TABLE mb_pruned.mb_cutover_active ()")
+        everything, without_added, without_first = ("88New abNew ddNew\nabNew ddNew", "88New ddNew\nddNew",
+                                                    "88New abNew\nabNew")
+        new = {"id": "59", "gid": added, "name": "\U0001f534", "length": None}
+        for step, (edits, replayed, loaded) in enumerate((
+            ((change("recording", "i", {}, new),), before_switch, everything),
+            ((change("recording", "d", {"id": "59"}, {}),), without_added, without_added),
+            ((change("recording", "i", {}, new),), without_added, everything),
+            (tuple(change(table, "d", {"id": row}, {}) for table, row in (("track", "71"), ("isrc", "402"),
+                                                                          ("recording", "51"))), without_first, without_first),
+        ), 1):
+            before = replay.local_state(self.db)
+            packets.append(packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64, edits))
+            replay.stage_packet(self.db, packets[-1], self.work, True)
+            replay.publish(self.db, self.work, True)
+            self.assertEqual(shown(), replayed)
+            load((added, first), "New")
+            self.assertEqual((shown(), shown("public")), (loaded, before_switch))
+
+        # After an undo the rows replay the same packets, and end with what was loaded here meanwhile.
+        sql("DROP TABLE mb_pruned.mb_cutover_active")
+        for step in packets:
+            self.assertNotEqual(shown("public"), without_first)
+            replay.stage_packet(rows_store, step, self.work)
+            replay.publish(rows_store, self.work)
+        self.assertEqual(shown("public"), without_first)
+
+        source = self.work / "barcodes.tsv"
+        source.write_text(f"{packed}\t{1:014}\n{added}\t{2:014}\n")
+        new = {"id": "39", "gid": added, "name": "Added", "artist_credit": "300", "release_group": "40"}
+        barcodes = "SELECT string_agg(ltrim(barcode, '0'), ',' ORDER BY barcode) FROM mb_pruned.mb_release_barcode"
+        rows = barcodes.replace("mb_pruned", "public")
+        for right in (f"UPDATE ON {replay.STATE}", "INSERT ON mb_release_barcode", "UPDATE ON mb_release_barcode"):
+            with self.subTest(f"a load without {right}"):
+                sql(f"REVOKE {right} FROM {migrator}")
+                with login(migrator), self.assertRaises(SystemExit):
+                    load_barcodes(source, 20000, 0)
+                self.assertEqual((sql(rows), sql(barcodes)), ("9", "9"))
+                sql(f"GRANT {right} TO {migrator}")
+        packets = []
+        for step, (edit, replayed, loaded) in enumerate((
+            (change("release", "i", {}, new), "9", "1,2"),
+            (change("release", "d", {"id": "39"}, {}), "1", "1"),
+            (change("release", "i", {}, new), "1", "1,2"),
+            (change("release", "d", {"id": "30"}, {}), "2", "2"),
+        ), 1):
+            before = replay.local_state(self.db)
+            packets.append(packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64, (edit,)))
+            replay.stage_packet(self.db, packets[-1], self.work, True)
+            replay.publish(self.db, self.work, True)
+            self.assertEqual(sql(barcodes), replayed)
+            with login(migrator):
+                load_barcodes(source, 20000, 0)
+            self.assertEqual(sql(barcodes), loaded)
+            # The size cap leaves room only for what the rows cannot hold, here the added release.
+            self.assertEqual(sql("SELECT count(barcode) FROM mb_pruned.delta_release_barcode"), str(loaded.count("2")))
+        with self.assertRaises(subprocess.CalledProcessError):
+            sql(f"UPDATE mb_pruned.delta_release_barcode SET barcode = '{3:014}' WHERE release_mbid = '{packed}'")
+
+        # After an undo the rows replay the same packets as a login that cannot write barcodes.
+        self.assertEqual(sql(f"SELECT has_any_column_privilege('{runtime}', 'mb_release_barcode', 'INSERT')"), "f")
+        sql(f"""CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
+            CREATE CONSTRAINT TRIGGER lose_commit AFTER UPDATE ON {replay.STATE} DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW WHEN (NEW.sequence = {packets[-1].sequence}) EXECUTE FUNCTION lose_commit();""")
+        for step in packets:
+            replay.stage_packet(rows_store, step, self.work)
+            if step is packets[-1]:
+                with login(runtime), self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+                    replay.publish(rows_store, self.work)
+                self.assertEqual((sql(rows), replay.mirror_state()[0]), ("1", step.sequence - 1))
+                sql("DROP FUNCTION lose_commit() CASCADE")
+            with login(runtime):
+                replay.publish(rows_store, self.work)
+        self.assertEqual(sql("TABLE mb_release_barcode"), f"{added}|{2:014}")
+        self.assertEqual(replay.mirror_state(), (packets[-1].sequence, packets[-1].digest))
+        sql("DROP SCHEMA mb_pruned CASCADE")
+        build()
+        self.assertEqual(sql(barcodes), "2")
+        for edit in (change("release", "d", {"id": "39"}, {}), change("release", "i", {}, new)):
+            before = replay.local_state(rows_store)
+            replay.stage_packet(rows_store, packet(before[0][0] + 1, before[1] + timedelta(hours=1), "8" * 64, (edit,)),
+                                self.work)
+            with login(runtime):
+                replay.publish(rows_store, self.work)
+            self.assertEqual(sql(rows), "")
+
+        sql("ALTER TABLE mb_pruned.delta_track DROP COLUMN title")
+        before = replay.local_state(self.db)
+        later = packet(before[0][0] + 1, before[1] + timedelta(hours=1), "9" * 64, ())
+        with self.assertRaisesRegex(RefreshError, "compact_track_titles_unsupported"):
+            replay.stage_packet(self.db, later, self.work, True)
+        self.assertEqual(replay.local_state(self.db), before)
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_link_backfill_lets_replay_remove_backfilled_links(self):

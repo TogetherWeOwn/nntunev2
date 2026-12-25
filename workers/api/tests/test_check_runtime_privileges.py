@@ -141,7 +141,7 @@ class LoginCheck(unittest.TestCase):
         self.change(self.mirror, f"REVOKE USAGE ON SCHEMA mb_pruned FROM {login.MIRROR_ROLE}", login.PACKED_GRANTS[0])
         own, others = self.refused(ARTIST)
         self.assertIn("mirror login has no privilege for schema mb_pruned", own[ARTIST])
-        lookups = [failure for failure in others if failure.startswith("containers/mb-import/prune-mirror.sql: ")]
+        lookups = [failure for failure in others if failure.startswith("containers/mb-import: ")]
         self.assertEqual(len(lookups), len(login.LOOKUPS), others)
         self.doCleanups()
         self.change(self.mirror, f"REVOKE SELECT ON mb_pruned.mb_artist_pages FROM {login.MIRROR_ROLE}",
@@ -172,8 +172,10 @@ class LoginCheck(unittest.TestCase):
             if not any(table in message for _, (_, message) in login.lookups(self.mirror)):
                 unread.append(table)
             self.doCleanups()
-        # The Worker reads the checkpoint of the row layout, and no lookup reads this copy of it.
-        self.assertEqual(unread, ["mb_cc0_refresh_state"])
+        # The Worker reads the first three through views, which open them as their owner. It reads the checkpoint
+        # of the row layout, and no lookup reads this copy of it.
+        self.assertEqual(unread, ["delta_recording_credit", "delta_recording_display_title", "delta_release_barcode",
+                                  "mb_cc0_refresh_state"])
 
 
 if __name__ == "__main__":

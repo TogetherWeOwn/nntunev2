@@ -35,7 +35,7 @@ PUBLISHED = "2026-11-28T00:22:06.607977Z"
 SEED = f"""INSERT INTO {CHECKPOINT} VALUES
     (true,190836,31,'{PUBLISHED}','{BASELINE.split('|')[2]}');"""
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
+MODULES = ("check_feed_access.py", "compact_replay.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
            "live_projection.py", "live_replay.py", "live_source.py", "refresh.py", "stream_extract.py")
 TABLES = ("artist", "release_group", "release", "recording", "track", "url", "artist_url",
           "recording_url", "recording_music_video", "recording_isrc")
@@ -143,7 +143,79 @@ print(f"apply-migration: {name} ({target}) recorded for {applied_by}")
 APPROVALS = "containers/mb-import/mirror-approvals.json"
 SELF = "containers/mb-import/staging_replay_deploy.py"
 MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply", "titles-clear")
+COMPACT_WRITES = ("compact-activate", "compact-resume", "compact-retire", "compact-undo")
+COMPACT_MODES = ("compact-pause", "compact-build", "compact-status", *COMPACT_WRITES)
+COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
+COMPACT_MARKER = "mb_pruned.mb_cutover_active"
+COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
+COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
+# Serialize catalogue layout changes with ci/production-mb-reader.mjs.
+COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
+# 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
+COMPACT_RELATION_CAP = 5_589_530_303
+# The packed layout shows the row barcodes under its own overlay, so the two are equal exactly when each overlay entry
+# equals the row's barcode, or is NULL where there is no row. That holds only while both layouts are at one checkpoint:
+# after a switch, the overlay alone has the barcodes of new releases. An index probe for each entry, in key order.
+BARCODE_LOST = """SELECT FROM (SELECT * FROM mb_pruned.delta_release_barcode ORDER BY release_mbid) d
+                WHERE d.barcode IS DISTINCT FROM (
+                    SELECT b.barcode FROM public.mb_release_barcode b WHERE b.release_mbid = d.release_mbid)"""
+# The API switches layout once the marker commits, so its own role must first find a known release through each packed
+# read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
+COMPACT_PROOF = """DO $proof$
+        DECLARE known record; printed record; credit record; titled record;
+        BEGIN
+            SELECT * INTO known FROM (
+                SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
+                       i.recording_mbid AS recording, i.isrc
+                FROM public.mb_recording_isrc i JOIN public.mb_track t USING (recording_mbid)
+                JOIN public.mb_release r ON r.mbid=t.release_mbid JOIN public.mb_artist a ON a.mbid=r.artist_mbid
+                WHERE r.release_group_mbid IS NOT NULL
+                  AND r.title COLLATE "C" ~ '^[0-9A-Za-z ]*[0-9A-Za-z]{3}[0-9A-Za-z ]*$'
+                  AND a.name COLLATE "C" ~ '^[0-9A-Za-z ]*[0-9A-Za-z]{3}[0-9A-Za-z ]*$'
+                  AND NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid=r.mbid)
+                  AND NOT EXISTS (SELECT FROM mb_pruned.delta_artist d WHERE d.mbid=a.mbid)
+                LIMIT 100) plain
+            ORDER BY least(length(title), length(name)) DESC LIMIT 1;
+            IF EXISTS (""" + BARCODE_LOST + """)
+            THEN RAISE EXCEPTION 'the packed layout lacks a barcode'; END IF;
+            SELECT * INTO printed FROM public.mb_release_barcode LIMIT 1;
+            EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
+            -- Either table may be empty. The login then has to find no row, which still takes the right to look.
+            SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
+                SELECT FROM mb_pruned.delta_recording_credit d
+                WHERE (d.recording_mbid, d.position) = (c.recording_mbid, c.position)) LIMIT 1;
+            SELECT * INTO titled FROM public.mb_recording_display_title t WHERE NOT EXISTS (
+                SELECT FROM mb_pruned.delta_recording_display_title d WHERE d.recording_mbid = t.recording_mbid) LIMIT 1;
+            IF (known.name = (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY[known.artist]))
+                AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
+                AND known.recording = (SELECT mbid FROM mb_pruned.mb_recording_lookup(ARRAY[known.recording]))
+                AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_tracks_for_release(known.release))
+                AND known.release IN (SELECT release_mbid FROM mb_pruned.mb_tracks_for_recording(known.recording))
+                AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
+                AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
+                AND printed.barcode IS NOT DISTINCT FROM (SELECT barcode FROM mb_pruned.mb_release_barcode
+                    WHERE release_mbid=printed.release_mbid)
+                AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
+                AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
+                AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
+                OR credit.credited_name IS DISTINCT FROM (SELECT c.credited_name FROM mb_pruned.mb_recording_credit c
+                    WHERE (c.recording_mbid, c.position) = (credit.recording_mbid, credit.position))
+                OR titled.title IS DISTINCT FROM (SELECT t.title FROM mb_pruned.mb_recording_display_title t
+                    WHERE t.recording_mbid = titled.recording_mbid)
+            THEN RAISE EXCEPTION 'the API reader cannot read the packed layout'; END IF;
+            RESET ROLE;
+        END
+        $proof$;"""
+RETIRED_RELATIONS = (
+    "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
+)
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
+# compact-delta.sql puts these two triggers on a row table, and they go with the packed copy. The mirror's schema leaves
+# out exactly them, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
+BARCODES_RETURN = ("CREATE TRIGGER barcodes_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                   "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcodes_return()")
+RECORDINGS_RETURN = ("CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                     "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return()")
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
     SELECT concat_ws('|','col',c.relname,a.attnum,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
@@ -156,6 +228,7 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
+      AND pg_catalog.pg_get_triggerdef(t.oid) NOT IN ('{BARCODES_RETURN}', '{RECORDINGS_RETURN}')
     ) lines), 'UTF8')), 'hex')"""
 # Whether relation c holds a row, read without scanning past the first. Only inside a CASE does PostgreSQL run it
 # after the conditions that pick c.
@@ -220,10 +293,12 @@ def finish(process, data, timeout):
 
 def parse(request):
     parts = request.split()
-    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES), "invalid_request")
+    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES, *COMPACT_MODES),
+            "invalid_request")
     mode, ref, *proof = parts
     require(re.fullmatch(r"[a-f0-9]{40}", ref), "invalid_ref")
-    require((mode not in ("plan", "rollback", "mirror-plan")) == bool(proof), "incorrect_plan_argument")
+    unproved = ("plan", "rollback", "mirror-plan", "compact-pause", "compact-build", "compact-status")
+    require((mode not in unproved) == bool(proof), "incorrect_plan_argument")
     if proof:
         require(re.fullmatch(r"[a-f0-9]{64}", proof[0]), "invalid_plan_digest")
     return mode, ref, proof[0] if proof else None
@@ -361,9 +436,13 @@ def pending_titles(local):
     return {"checkpoint": local, "titles": rows, "title_bytes": size, "title_digest": digest.hexdigest()}
 
 
-def titles_published():
+def title_state():
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
-        return db.execute("SELECT state FROM track_title").fetchone() == ("published",)
+        return db.execute("SELECT state FROM track_title").fetchone()[0]
+
+
+def titles_published():
+    return title_state() == "published"
 
 
 def job_code(read):
@@ -600,7 +679,7 @@ def check_credentials():
         require(Path(path).is_file(), "missing_host_credential")
 
 
-def install(read, runtime, titles):
+def install(read, runtime, titles, *, compact=False, start=True):
     grant = CODE / GRANT
     grant.unlink(missing_ok=True)
     files = {CODE / name: (read(f"containers/mb-import/{name}"), 0o755 if name == "live_alert.py" else 0o644)
@@ -611,6 +690,8 @@ def install(read, runtime, titles):
     def quoted(value):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     env_file = "".join(f"{key}={quoted(value)}\n" for key, value in runtime.items() if key.startswith("PG"))
+    if compact:
+        env_file += "MB_MIRROR_LAYOUT=compact\n"
     files[Path("/etc/nntunev2/mb-replay.env")] = env_file.encode(), 0o600
     # Only the journal shows that this apply's cycle ran. A start that fails on a dependency, like a cycle that
     # finds the replay lock held, leaves the unit inactive, and systemd may free a finished unit's record.
@@ -622,6 +703,8 @@ def install(read, runtime, titles):
         for path, (content, mode) in files.items():
             publish(path, content, mode)
         command("systemctl", "daemon-reload")
+        if not start:
+            return
         if titles:
             # The job publishes titles only while a grant matches the exact rows it is about to write
             # to this target, so only this first cycle can publish them.
@@ -956,6 +1039,233 @@ def unstopped(reason):
         yield
 
 
+def compact_status(migrator):
+    identity = sql(migrator, f"BEGIN READ ONLY; SELECT current_database(), {CURSORS}; ROLLBACK;")
+    require(identity == f"postgres|{CURSOR_SHA}", "unexpected_mirror_database")
+    active, original, candidate = sql(migrator, f"""BEGIN READ ONLY;
+        SELECT to_regclass('{COMPACT_MARKER}') IS NOT NULL,
+               to_regclass('{CHECKPOINT}') IS NOT NULL, to_regclass('{COMPACT_STATE}') IS NOT NULL;
+        ROLLBACK;""").split("|")
+
+    def checkpoint(present, relation):
+        if present == "f":
+            return None
+        seq = sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+            SELECT sequence,schema_sequence,snapshot_sha256 FROM {relation} WHERE singleton;
+            ROLLBACK;""")
+        require(re.fullmatch(r"[1-9][0-9]*\|31\|[a-f0-9]{64}", seq), "invalid_compact_checkpoint")
+        return seq
+
+    return active == "t", checkpoint(original, CHECKPOINT), checkpoint(candidate, COMPACT_STATE)
+
+
+def compact_receipt(ref, active, original, candidate, migrator):
+    return hashlib.sha256(json.dumps(
+        [ref, active, original, candidate, migrator["PGHOST"], migrator["PGUSER"]]).encode()).hexdigest()
+
+
+def compact_sql(migrator, source, checkpoint, artifact):
+    command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1",
+            "-v", f"compact_expected_checkpoint={checkpoint}", "-v", f"compact_build_sha={artifact}",
+            env=migrator, data=source, timeout=4500, begin=unstopped("stopped_during_compact_step"))
+
+
+def check_api_reader(migrator, reader):
+    """Refuse unless `reader` is a login that reads all the row tables, can change nothing, and lets `migrator` act as it."""
+    require(reader and isinstance(reader, str), "compact_api_reader_missing")
+    tables = ",".join(f"'public.mb_{name}'" for name in TABLES)
+    scoped, _, usable = sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SET LOCAL search_path=pg_catalog;
+        SELECT r.rolcanlogin
+            AND (SELECT bool_and(has_table_privilege(r.oid, name, 'SELECT')) FROM unnest(ARRAY[{tables}]) name)
+            AND NOT EXISTS (SELECT FROM pg_roles x WHERE pg_has_role(r.oid, x.oid, 'MEMBER') AND (
+                x.rolsuper OR x.rolcreaterole OR x.rolcreatedb OR x.rolbypassrls OR x.rolreplication
+                OR has_database_privilege(x.oid, current_database(), 'CREATE')
+                OR has_schema_privilege(x.oid, 'public', 'CREATE') OR has_schema_privilege(x.oid, 'mb_pruned', 'CREATE')
+                OR has_table_privilege(x.oid, '{COMPACT_ARTIFACT}', 'SELECT')
+                OR EXISTS (SELECT FROM pg_class c WHERE c.relkind IN ('r','p','v','m')
+                    AND c.relnamespace IN ('public'::regnamespace, 'mb_pruned'::regnamespace)
+                    AND (has_any_column_privilege(x.oid, c.oid, 'INSERT,UPDATE,REFERENCES')
+                        OR has_table_privilege(x.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER,SELECT WITH GRANT OPTION'))))),
+            pg_has_role(session_user, r.oid, 'SET')
+        FROM pg_roles r WHERE r.rolname::text=:'reader';
+        ROLLBACK;""", variables=("-v", f"reader={reader}")).partition("|")
+    require(scoped == "t", "compact_api_reader_not_scoped")
+    require(usable == "t", "compact_api_reader_needs_set_role")
+
+
+def activate_compact(migrator, role, api_reader):
+    catalogue = ",".join(f"'mb_{name}'" for name in TABLES)
+    delta = ",".join(f"mb_pruned.delta_{name}" for name in TABLES)
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='20s';
+        SET LOCAL search_path=pg_catalog;
+        {COMPACT_GRANT_LOCK}
+        SELECT set_config('nntune.compact_replay_role', :'runtime', true),
+               set_config('nntune.compact_api_reader', :'api_reader', true);
+        REVOKE ALL ON ALL TABLES IN SCHEMA mb_pruned FROM PUBLIC;
+        DO $grants$
+        DECLARE reader name;
+        BEGIN
+            FOR reader IN
+                SELECT current_setting('nntune.compact_api_reader')::name
+                UNION
+                SELECT r.rolname
+                FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
+                JOIN pg_roles r ON r.oid=acl.grantee
+                WHERE c.relnamespace='public'::regnamespace AND c.relname IN ({catalogue})
+                  AND r.rolname NOT IN (current_user, current_setting('nntune.compact_replay_role'))
+                GROUP BY r.rolname
+                HAVING count(DISTINCT c.relname) FILTER (WHERE acl.privilege_type='SELECT')={len(TABLES)}
+                   AND bool_and(acl.privilege_type='SELECT' AND NOT acl.is_grantable)
+            LOOP
+                EXECUTE format('GRANT USAGE ON SCHEMA mb_pruned TO %I', reader);
+                EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO %I', reader);
+                EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT}, {COMPACT_STATE} FROM %I', reader);
+            END LOOP;
+        END
+        $grants$;
+        GRANT USAGE ON SCHEMA mb_pruned TO :"runtime";
+        GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO :"runtime";
+        REVOKE ALL ON {COMPACT_ARTIFACT} FROM :"runtime";
+        GRANT INSERT, UPDATE, DELETE ON {delta} TO :"runtime";
+        GRANT UPDATE ON {COMPACT_STATE} TO :"runtime";
+        {COMPACT_PROOF}
+        CREATE TABLE IF NOT EXISTS {COMPACT_MARKER} (singleton boolean PRIMARY KEY CHECK (singleton));
+        COMMIT;""", variables=("-v", f"runtime={role}", "-v", f"api_reader={api_reader}"),
+        begin=unstopped("stopped_during_compact_step"))
+
+
+def compact_artifact(migrator, digest):
+    require(sql(migrator, f"SELECT sha FROM {COMPACT_ARTIFACT};") == digest, "compact_build_artifact_mismatch")
+    return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
+
+
+def retire_row_layout(migrator):
+    names = ", ".join(f"public.mb_{name}" for name in RETIRED_RELATIONS)
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; {COMPACT_GRANT_LOCK}
+        DROP TABLE {names}; COMMIT;""", begin=unstopped("stopped_during_compact_step"))
+
+
+def undo_compact(migrator):
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL search_path=pg_catalog;
+        {COMPACT_GRANT_LOCK}
+        DROP TABLE {COMPACT_MARKER};
+        DO $grants$
+        DECLARE reader name;
+        BEGIN
+            FOR reader IN SELECT r.rolname FROM pg_namespace n
+                CROSS JOIN LATERAL aclexplode(n.nspacl) acl JOIN pg_roles r ON r.oid=acl.grantee
+                WHERE n.nspname='mb_pruned' AND r.oid <> n.nspowner AND acl.privilege_type='USAGE'
+            LOOP
+                EXECUTE format('REVOKE USAGE ON SCHEMA mb_pruned FROM %I', reader);
+            END LOOP;
+        END
+        $grants$;
+        COMMIT;""", begin=unstopped("stopped_during_compact_step"))
+
+
+def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
+    require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
+    if mode == "compact-pause":
+        command("systemctl", "disable", "--now", TIMER)
+        quiet(migrator, None, None)
+        print("replay timer disabled and appliers idle")
+        return
+
+    scripts = [read(f"containers/mb-import/{name}") for name in COMPACT_SQL]
+    digest = hashlib.sha256(b"\0".join(scripts)).hexdigest()
+
+    def status():
+        active, original, candidate = compact_status(migrator)
+        receipt = compact_receipt(ref, active, original, candidate, migrator)
+        size = sql(migrator, """SELECT coalesce(sum(pg_total_relation_size(c.oid)),0)
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='mb_pruned' AND c.relkind='r';""")
+        print(json.dumps({"active": active, "row_sequence": original.split("|")[0] if original else None,
+                          "compact_sequence": candidate.split("|")[0] if candidate else None,
+                          "compact_bytes": int(size), "plan": receipt, "ref": ref}))
+        return active, original, candidate, receipt, int(size)
+
+    if mode == "compact-status":
+        status()
+        return
+    with applier_locks():
+        quiet(migrator, None, None)
+        active, original, candidate, receipt, size = status()
+        if mode in ("compact-build", "compact-activate"):
+            # Publishing or clearing titles leaves the checkpoint where it was, so a build counts only for the title
+            # state it copied.
+            titles = title_state()
+            require(titles != "unchecked", "track_titles_unchecked")
+            digest = hashlib.sha256(f"{digest}|{titles}".encode()).hexdigest()
+        if mode == "compact-build":
+            require(not active and original and source_state(original) == original, "compact_source_moved")
+            require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            # This login owns the packed views of both tables and the hand-back after an undo, and runs their loads.
+            require(sql(migrator, f"""SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
+                    ('{CHECKPOINT}', '{{TRIGGER,UPDATE}}'::text[]),
+                    ('public.mb_recording_credit', '{{SELECT,INSERT,UPDATE,DELETE}}'),
+                    ('public.mb_recording_display_title', '{{SELECT,INSERT,UPDATE,DELETE}}')
+                ) needed(name, privileges) CROSS JOIN LATERAL unnest(privileges) privilege;""") == "t",
+                    "compact_recording_rights_missing")
+            # The same for the packed view of the barcodes.
+            require(sql(migrator, """SELECT bool_and(has_table_privilege('public.mb_release_barcode', privilege))
+                FROM unnest('{SELECT,INSERT,UPDATE}'::text[]) privilege;""") == "t", "compact_barcode_rights_missing")
+            sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
+                begin=unstopped("stopped_during_compact_step"))
+            if candidate is None:
+                compact_sql(migrator, scripts[0], original, digest)
+            if not compact_artifact(migrator, digest):
+                compact_sql(migrator, scripts[1], original, digest)
+            require(compact_status(migrator) == (False, original, original), "compact_build_readback_mismatch")
+            status()
+            return
+        require(proof == receipt, "stale_compact_plan")
+        if mode == "compact-activate":
+            require(original and candidate == original and source_state(original) == original,
+                    "compact_cutover_checkpoint_moved")
+            require(size < COMPACT_RELATION_CAP and compact_artifact(migrator, digest), "compact_candidate_not_ready")
+            check_credentials()
+            role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
+            check_api_reader(migrator, api_reader)
+            # COMPACT_PROOF asks again under its lock, but by then the install has changed the host.
+            require(sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='20s';
+                SELECT EXISTS ({BARCODE_LOST}); ROLLBACK;""") == "f", "compact_barcode_entry_missing")
+            # A failed install must leave readers on the old layout and both appliers paused.
+            install(read, runtime, None, compact=True, start=False)
+            activate_compact(migrator, role, api_reader)
+            require(compact_status(migrator) == (True, original, candidate), "compact_activation_readback_mismatch")
+        elif mode == "compact-retire":
+            require(active and candidate and source_state(candidate) == candidate,
+                    "compact_retire_checkpoint_moved")
+            require(size < COMPACT_RELATION_CAP, "compact_candidate_exceeds_disk_budget")
+            if original:
+                require(int(candidate.split("|")[0]) > int(original.split("|")[0]), "compact_replay_has_not_advanced")
+                retire_row_layout(migrator)
+            require(compact_status(migrator) == (True, None, candidate), "compact_retire_readback_mismatch")
+        elif mode == "compact-undo":
+            require(original and source_state(original) == original,
+                    "compact_undo_needs_restored_source")
+            install(read, runtime, None, start=False)
+            if active:
+                undo_compact(migrator)
+            require(compact_status(migrator) == (False, original, candidate), "compact_undo_readback_mismatch")
+        else:
+            checkpoint = candidate if active else original
+            require(mode == "compact-resume" and checkpoint,
+                    "compact_resume_checkpoint_moved")
+            source_state(checkpoint)  # A pending outbox is validated and retried by replay itself.
+            check_credentials()
+            install(read, runtime, None, compact=active, start=False)
+    # A persistent timer may start replay immediately, so release its lock first.
+    if mode == "compact-resume":
+        with unstopped("stopped_during_compact_step"):
+            command("systemctl", "enable", "--now", TIMER)
+        print("replay timer enabled")
+        return
+    status()
+
+
 def run(request):
     mode, ref, proof = parse(request)
     armed = DEPLOY / ARMED
@@ -986,6 +1296,9 @@ def run(request):
         require(migrator["PGUSER"] != runtime["PGUSER"], "shared_database_identity")
         if mode in MIRROR_MODES:
             mirror(mode, ref, proof, read, migrator)
+            return
+        if mode in COMPACT_MODES:
+            compact(mode, ref, proof, read, migrator, runtime, config.get("api_reader"))
             return
         for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
             require(unit_off(unit), "competing_service_active")

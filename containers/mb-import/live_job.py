@@ -6,6 +6,7 @@ import bz2
 import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -15,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from check_feed_access import TOKEN_FILE, read_token
-from live_replay import backfill_links, backfill_titles, publish, releasing, stage_packet
+from live_projection import LINKS
+from live_replay import backfill_links, backfill_titles, publish, published_links, releasing, stage_packet
 from live_source import BASELINE, BASELINE_DIGEST, connect, fill_track_names, seed
 from refresh import MirrorSqlError, RefreshError, refresh_search_views, require_verified_transport
 from stream_extract import extract
@@ -51,15 +53,21 @@ def cycle(args, report):
 
     require_verified_transport()
     token = read_token(args.token_file)
+    layout = os.environ.get("MB_MIRROR_LAYOUT", "row")
+    if layout not in ("row", "compact"):
+        raise RefreshError("unknown_mirror_layout")
+    compact = layout == "compact"
     # The first cycle of a protected apply writes only its release, the bound its capacity report covers:
     # links, packets and the search views wait for the next run.
     release = releasing()
     with closing(connect(args.work / "source.sqlite")) as db:
-        sequence, timestamp = publish(db, args.work)
+        sequence, timestamp = publish(db, args.work, compact)
         report.update(sequence=sequence, published_at=timestamp.isoformat())
-        if not release and (backfilled := backfill_links(db, args.work)):
+        if compact and set(published_links(db)) != set(LINKS):
+            raise RefreshError("compact_link_backfill_required")
+        if not compact and not release and (backfilled := backfill_links(db, args.work)):
             report.update(backfilled=backfilled)
-        if titled := backfill_titles(db, args.work):
+        if not compact and (titled := backfill_titles(db, args.work)):
             report.update(titled=titled)
         if release:
             return
@@ -69,10 +77,10 @@ def cycle(args, report):
                 raise RefreshError("feed_checkpoint_regressed")
             for number in range(last + 1, latest + 1):
                 packet = live_feed.download(number, token, args.keyring, args.signer, args.work)
-                stage_packet(db, packet, args.work)
-                last, timestamp = publish(db, args.work)
+                stage_packet(db, packet, args.work, compact)
+                last, timestamp = publish(db, args.work, compact)
                 report.update(sequence=last, published_at=timestamp.isoformat(), applied=last - sequence)
-    if refresh_search_views(args.work):
+    if not compact and refresh_search_views(args.work):
         report["search_views"] = "refreshed"
 
 

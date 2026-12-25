@@ -226,8 +226,8 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
             "CREATE TABLE mb_pruned.mb_cutover_active (singleton boolean PRIMARY KEY);
              GRANT USAGE ON SCHEMA mb_pruned TO compact_reader;
              GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO compact_reader;
-             REVOKE SELECT ON mb_artist, mb_release, mb_recording, mb_track, mb_recording_isrc
-                 FROM compact_reader",
+             REVOKE SELECT ON mb_artist, mb_release, mb_recording, mb_track, mb_recording_isrc,
+                 mb_recording_display_title FROM compact_reader",
         )
         .await
         .unwrap();

@@ -1,4 +1,4 @@
--- Synthetic catalogue for mirror_compact_postgres_tests.rs. prune-mirror.sql packs it.
+-- Synthetic catalogue for mirror_compact_postgres_tests.rs. prune-mirror.sql packs it and compact-delta.sql adds the overlay.
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 CREATE FUNCTION pg_temp.id(kind text, n bigint) RETURNS uuid LANGUAGE sql IMMUTABLE
 RETURN (kind || '0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid;
