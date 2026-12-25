@@ -19,6 +19,8 @@ import live_replay as replay
 import staging_replay_deploy as deploy
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
+from recording_credit_load import load as load_credits
+from recording_display_title_load import load as load_display_titles
 from refresh import RefreshError, TABLES
 from test_live_source import seed_fixture
 from test_refresh import sql
@@ -244,7 +246,7 @@ class ReplayTest(unittest.TestCase):
 
     def postgres_mirror(self, legacy=False, titles="named", dbname=f"mb_live_fixture_{os.getpid()}"):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
-                 "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
+                 "PGPORT": os.environ.get("PGPORT", "5432"), "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
         self.enterContext(patch.dict(os.environ, admin, clear=True))
         self.assertEqual(sql("SELECT current_database(), current_user, pg_is_in_recovery()"),
@@ -256,6 +258,9 @@ class ReplayTest(unittest.TestCase):
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
                           "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql"):
+            # The grants copy those of a search view this fixture lacks.
+            sql((TESTS.parents[2] / "migrations" / migration).read_text().partition("DO $$")[0])
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
             if legacy:
@@ -275,8 +280,14 @@ class ReplayTest(unittest.TestCase):
         self.postgres_mirror(titles="absent", dbname="nntune_mb_prune_rehearsal")
         self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
         sql("CREATE EXTENSION roaringbitmap")
+        steady, first, added = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "abababab-abab-4bab-8bab-abababababab"
+        sql(f"""INSERT INTO mb_recording_credit SELECT mbid, n, mbid, 'Old', '' FROM mb_recording, generate_series(0, 2, 2) n;
+            INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
         for script in ("prune-mirror.sql", "compact-delta.sql"):
             sql((TESTS.parent / script).read_text())
+        self.db.execute("VACUUM INTO ?", (str(self.work / "rows.sqlite"),))
+        rows_store = connect(self.work / "rows.sqlite")
+        self.addCleanup(rows_store.close)
         renamed, video = "https://renamed.example/", {"link": "204", "attribute_type": "600"}
         steps = (
             (change("l_recording_url", "d", {"id": "310"}, {}), ""),  # Leaves the URL one audio-only link.
@@ -294,6 +305,51 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(sql("SELECT medium_no, track_no FROM mb_pruned.mb_tracks_for_release("
                              "'55555555-5555-4555-8555-555555555555') "
                              "WHERE recording_mbid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'"), "1|2")
+
+        # Replay carries no credits or display titles. A load gives them to recordings only this layout holds.
+        credits, titles = self.work / "credits.tsv", self.work / "titles.tsv"
+
+        def load(titled, *names):
+            credits.write_text("".join(f"{gid}\t{position}\t{first}\t{name}\t\n" for gid in (steady, added, first)
+                                       for position, name in enumerate(names)))
+            titles.write_text("".join(f"{gid}\t{names[0]}\n" for gid in titled))
+            load_credits(credits, 1, 0)
+            load_display_titles(titles, True, 1, 0)
+
+        def shown(layout="mb_pruned"):
+            return sql(f"""SELECT string_agg(left(recording_mbid::text, 2) || credited_name, ' ' ORDER BY recording_mbid, position)
+                    FROM {layout}.mb_recording_credit;
+                SELECT string_agg(left(recording_mbid::text, 2) || title, ' ' ORDER BY recording_mbid)
+                FROM {layout}.mb_recording_display_title""")
+        load((steady, first), "One", "Two")
+        before_switch = "88One 88Two ddOne ddTwo\n88One ddOne"
+        self.assertEqual((shown(), shown("public")), (before_switch, before_switch))
+        sql("CREATE TABLE mb_pruned.mb_cutover_active ()")
+        everything, without_added, without_first = ("88New abNew ddNew\nabNew ddNew", "88New ddNew\nddNew",
+                                                    "88New abNew\nabNew")
+        new = {"id": "59", "gid": added, "name": "\U0001f534", "length": None}
+        for step, (edits, replayed, loaded) in enumerate((
+            ((change("recording", "i", {}, new),), before_switch, everything),
+            ((change("recording", "d", {"id": "59"}, {}),), without_added, without_added),
+            ((change("recording", "i", {}, new),), without_added, everything),
+            (tuple(change(table, "d", {"id": row}, {}) for table, row in (("track", "71"), ("isrc", "402"),
+                                                                          ("recording", "51"))), without_first, without_first),
+        ), 1):
+            before = replay.local_state(self.db)
+            packets.append(packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64, edits))
+            replay.stage_packet(self.db, packets[-1], self.work, True)
+            replay.publish(self.db, self.work, True)
+            self.assertEqual(shown(), replayed)
+            load((added, first), "New")
+            self.assertEqual((shown(), shown("public")), (loaded, before_switch))
+
+        # After an undo the rows replay the same packets, and end with what was loaded here meanwhile.
+        sql("DROP TABLE mb_pruned.mb_cutover_active")
+        for step in packets:
+            self.assertNotEqual(shown("public"), without_first)
+            replay.stage_packet(rows_store, step, self.work)
+            replay.publish(rows_store, self.work)
+        self.assertEqual(shown("public"), without_first)
 
         with self.db:
             self.db.execute("UPDATE track_title SET state='published'")
