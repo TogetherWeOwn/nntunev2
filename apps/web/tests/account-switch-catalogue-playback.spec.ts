@@ -839,13 +839,14 @@ for (const item of [HIDE, SONG_RADIO]) test(`${item} does nothing for the next l
 	await expectNothingStarted(page);
 });
 
-/** Holds up the first question for the account after `pauseNext`, as a slow browser does. */
+/** Holds up one question for the account, as a slow browser does: the first after `pauseNext` is set to 1, the second if it is 2. */
 const pauseLock = () => {
 	const real = LockManager.prototype.request as (...args: unknown[]) => Promise<unknown>;
 	Object.assign(LockManager.prototype, { async request(this: LockManager, ...args: unknown[]) {
 		const options = args[1] as LockOptions;
-		if (Reflect.get(window, 'pauseNext') && options.ifAvailable && options.mode === 'shared') {
-			Reflect.set(window, 'pauseNext', false);
+		const left = Number(Reflect.get(window, 'pauseNext') ?? 0);
+		if (left && options.ifAvailable && options.mode === 'shared') Reflect.set(window, 'pauseNext', left - 1);
+		if (left === 1 && options.ifAvailable && options.mode === 'shared') {
 			await new Promise<void>((resolve) => { Reflect.set(window, 'resume', resolve); });
 		}
 		return real.apply(this, args);
@@ -863,7 +864,7 @@ for (const how of ['missed', 'refused by storage'] as const) for (const item of 
 	await openMenu(page);
 	await expect(menuItem(page, item)).toBeVisible();
 	await page.waitForTimeout(500);
-	await page.evaluate(() => { Reflect.set(window, 'pauseNext', true); });
+	await page.evaluate(() => { Reflect.set(window, 'pauseNext', 1); });
 	await menuItem(page, item).click();
 	await page.waitForFunction(() => Reflect.get(window, 'resume'));
 	await switchUnheard(context, page, origin, how);
@@ -893,4 +894,233 @@ test('search without words comes back for the next listener after a sign-out, al
 	await page.waitForTimeout(500);
 	await expect(home).toBeVisible();
 	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+// ── A press while someone else signs in, and one while the page still finds out who is signed in. ──
+const TRY_AGAIN = /We couldn’t (do that|save (that change|this choice))\. Try again\./;
+const NEWS = 'News about NNTune';
+/** Buttons that act at once, each on a page that A left open. */
+const direct = {
+	'Unhide in Settings': { hides: true, open: async (page: Page, origin: string) => { await page.goto(`${origin}/settings`); return page.getByRole('button', { name: 'Unhide A Artist 1', exact: true }); } },
+	'a choice in the account settings': { hides: false, open: async (page: Page, origin: string) => { await page.goto(`${origin}/account/notifications`); return main(page).getByRole('switch', { name: NEWS }); } },
+	'Hide in Now playing': { hides: false, open: async (page: Page, origin: string) => {
+		await page.goto(origin + openPages.search[0]);
+		await doubleClick(page);
+		await expect(nowPlaying(page)).toContainText('A Search Song 1');
+		await page.locator('#nt-player-now').click();
+		return page.getByRole('button', { name: HIDE, exact: true });
+	} }
+} as const;
+/** `who` has the sign-in page of another tab open, and is about to press its button. */
+async function readyToSignIn(context: BrowserContext, origin: string, who: Who) {
+	const other = await context.newPage();
+	await other.goto(`${origin}/auth/magic?token=${who}`);
+	const enter = other.getByRole('button', { name: /sign in with this link/i });
+	await expect(enter).toBeEnabled();
+	return { go: () => enter.evaluate((button) => (button as HTMLElement).click()), asked: () => other.waitForRequest(`**${FINISH}`), done: async () => { await other.waitForURL('**/library'); await other.close(); } };
+}
+
+for (const [name, { hides, open }] of Object.entries(direct)) {
+	for (const who of ['B', 'A'] as const) test(`${name}: a press while ${who === 'B' ? 'someone else signs' : 'the same listener signs'} in elsewhere is sent for nobody, says so, and leaves the page working`, async ({ context, page, origin }) => {
+		const { hold } = await serve(context, origin), { sent } = await watchSaves(context, origin, { hides, waits: 0 });
+		await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const button = await open(page, origin);
+		await expect(button).toBeEnabled();
+		const release = hold(FINISH, who), other = await readyToSignIn(context, origin, who), asked = other.asked();
+		await other.go();
+		await asked;
+		await page.bringToFront();
+		await button.click();
+		await page.waitForTimeout(500);
+		expect(sent).toEqual([]);
+		release();
+		await other.done();
+		await expect(page.getByText(TRY_AGAIN)).toBeVisible();
+		await page.waitForTimeout(500);
+		expect(sent).toEqual([]);
+		// The next press is of whoever is signed in now.
+		if (name === 'Unhide in Settings' && who === 'B') return expect(page.getByText('Nothing hidden')).toBeVisible();
+		// The player lets go of the earlier listener’s song.
+		if (name === 'Hide in Now playing' && !await button.isVisible()) return;
+		await button.click();
+		await expect.poll(() => sent).toEqual([expect.stringMatching(new RegExp(`^${who} `))]);
+	});
+
+	for (const after of [0, 20, 60]) test(`${name}: a press ${after} ms after someone else starts to sign in, with nothing slowed down, is not sent for them`, async ({ context, page, origin }) => {
+		await serve(context, origin);
+		const { sent } = await watchSaves(context, origin, { hides, waits: 0 });
+		await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const button = await open(page, origin);
+		await expect(button).toBeEnabled();
+		const other = await readyToSignIn(context, origin, 'B');
+		await page.bringToFront();
+		await other.go();
+		await page.waitForTimeout(after);
+		await button.evaluate((element) => (element as HTMLElement).click());
+		await other.done();
+		await page.waitForTimeout(1_000);
+		expect(sent.filter((save) => save.startsWith('B'))).toEqual([]);
+	});
+
+	for (const how of ['missed', 'refused by storage'] as const) test(`${name}: the first press on what the earlier listener left says to try again, and the next one works (switch ${how})`, async ({ context, page, origin }) => {
+		await serve(context, origin);
+		const { sent } = await watchSaves(context, origin, { hides, waits: 0 });
+		if (how === 'missed') await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const button = await open(page, origin);
+		await expect(button).toBeEnabled();
+		await switchUnheard(context, page, origin, how);
+		await button.click();
+		await expect(page.getByText(TRY_AGAIN)).toBeVisible();
+		expect(sent).toEqual([]);
+		if (name === 'Unhide in Settings') return expect(page.getByText('Nothing hidden')).toBeVisible();
+		if (name === 'Hide in Now playing' && !await button.isVisible()) return;
+		await button.click();
+		await expect.poll(() => sent).toEqual([expect.stringMatching(/^B PUT /)]);
+	});
+}
+
+test('Play pressed while someone else signs in starts nothing, the page loads for them, and the next press plays for them', async ({ context, page, origin }) => {
+	const { plays, hold } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	const release = hold(FINISH, 'B'), other = await readyToSignIn(context, origin, 'B'), asked = other.asked();
+	await other.go();
+	await asked;
+	await page.bringToFront();
+	await doubleClick(page);
+	await page.waitForTimeout(500);
+	release();
+	await other.done();
+	await expect(rows(page).first()).toContainText('B Search Song 1');
+	await page.waitForTimeout(500);
+	expect(plays).toEqual([]);
+	await expectNothingStarted(page);
+	await doubleClick(page);
+	await expect(nowPlaying(page)).toContainText('B Search Song 1');
+	expect(plays).toEqual([`B plays ${twoSongs('B', 'Search')[0]!.mbid}`]);
+});
+
+for (const opened of ['before', 'during'] as const) for (const item of [HIDE, SONG_RADIO]) test(`${item}, pressed while someone else signs in in a menu opened ${opened} that, does nothing, ${opened === 'during' ? 'says so' : 'tells them nothing of it'}, and the page loads for them`, async ({ context, page, origin }) => {
+	const { plays, hold } = await serve(context, origin), { sent } = await watchSaves(context, origin, { waits: 0 });
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	const release = hold(FINISH, 'B'), other = await readyToSignIn(context, origin, 'B'), asked = other.asked();
+	await page.bringToFront();
+	if (opened === 'before') await openMenu(page);
+	await page.waitForTimeout(300);
+	await other.go();
+	await asked;
+	if (opened === 'during') await openMenu(page);
+	await menuItem(page, item).click();
+	await page.waitForTimeout(500);
+	release();
+	await other.done();
+	const said = page.getByText('We couldn’t do that. Try again.');
+	if (opened === 'during') await expect(said).toBeVisible();
+	await expect(rows(page).first()).toContainText('B Search Song 1');
+	await page.waitForTimeout(500);
+	if (opened === 'before') await expect(said).toHaveCount(0);
+	expect(sent).toEqual([]);
+	expect(plays).toEqual([]);
+	await expectNothingStarted(page);
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(() => sent).toEqual([`B PUT ${twoSongs('B', 'Search')[0]!.mbid}`]);
+});
+
+/** A signs in again elsewhere while storage refuses, so a mark stays behind. Storage works again. Nothing has told this page. */
+async function leaveMark(context: BrowserContext, page: Page, origin: string) {
+	await page.evaluate(refuseForNow);
+	const other = await context.newPage();
+	await other.addInitScript(refuseForNow);
+	await signIn(other, origin, 'A');
+	await other.close();
+	await heal(page);
+	expect(await page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith('nntune.auth.pending.')).length)).toBe(1);
+}
+const marked = { [HIDE]: [HIDE], [NOT_ARTIST]: [NOT_ARTIST], [TASTE]: [TASTE], 'New playlist': ['Add to playlist', 'New playlist'] } as const;
+async function openMarked(context: BrowserContext, page: Page, origin: string, items: readonly string[]) {
+	await serve(context, origin);
+	// Its answer would make the page find the mark by itself, and close the menu, before the press.
+	await context.route('**/v1/me/likes/session', () => {});
+	const { sent } = await watchSaves(context, origin, { waits: 0 }), made: string[] = [];
+	await context.route('**/v1/me/playlists', async (route) => {
+		if (route.request().method() !== 'POST') return route.fallback();
+		made.push(`${/sid=([AB])/.exec(await route.request().headerValue('cookie') ?? '')?.[1]} makes a playlist`);
+		return route.fulfill({ status: 201, json: { ...playlist, id: 'made', name: 'My playlist #2', track_count: 1 } });
+	});
+	await signIn(page, origin, 'A');
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	await leaveMark(context, page, origin);
+	await page.bringToFront();
+	await openMenu(page);
+	if (items.length > 1) await menuItem(page, items[0]!).click();
+	const item = menuItem(page, items.at(-1)!);
+	await expect(item).toBeVisible();
+	await page.waitForTimeout(500);
+	return { item, all: () => [...sent, ...made] };
+}
+for (const [name, items] of Object.entries(marked)) {
+	for (const turn of [1, 2, 3]) test(`${name}, after a sign-in that storage refused, is not sent for someone who signs in at question ${turn} of the press`, async ({ context, page, origin }) => {
+		await page.addInitScript(pauseLock);
+		const { item, all } = await openMarked(context, page, origin, items);
+		await page.evaluate((n) => { Reflect.set(window, 'pauseNext', n); }, turn);
+		await item.click();
+		await page.waitForFunction(() => Reflect.get(window, 'resume'));
+		await signInElsewhere(context, origin, 'B');
+		await page.evaluate(() => { (Reflect.get(window, 'resume') as () => void)(); });
+		await page.waitForTimeout(1_500);
+		// By the third question the press can already have been sent for the listener who made it.
+		expect(turn < 3 ? all() : all().filter((save) => save.startsWith('B'))).toEqual([]);
+	});
+
+	test(`${name}, after a sign-in that storage refused, works on the first press when nobody else signs in`, async ({ context, page, origin }) => {
+		const { item, all } = await openMarked(context, page, origin, items);
+		await item.click();
+		await expect.poll(all).toEqual([expect.stringMatching(/^A /)]);
+	});
+}
+for (const after of [0, 100, 300, 500]) test(`a slow browser does not store ${HIDE} for someone who starts to sign in ${after} ms after the press, after a sign-in that storage refused`, async ({ context, page, origin }) => {
+	const { item, all } = await openMarked(context, page, origin, [HIDE]), other = await readyToSignIn(context, origin, 'B');
+	await page.bringToFront();
+	await page.evaluate(() => {
+		const real = CacheStorage.prototype.keys;
+		CacheStorage.prototype.keys = async function (this: CacheStorage) { await new Promise((resolve) => setTimeout(resolve, 400)); return real.call(this); };
+	});
+	await item.click();
+	await page.waitForTimeout(after);
+	await other.go();
+	await other.done();
+	await page.waitForTimeout(1_500);
+	expect(all().filter((save) => save.startsWith('B'))).toEqual([]);
+});
+
+for (const heard of [true, false]) test(`the account settings work again by themselves after a switch, and the profile shows nothing of the earlier listener (switch ${heard ? 'heard' : 'found out at a press'})`, async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const { sent } = await watchSaves(context, origin, { waits: 0 });
+	await context.route((url) => url.origin === origin && url.pathname === '/v1/me/settings', async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		const who = /sid=([AB])/.exec(await route.request().headerValue('cookie') ?? '')?.[1];
+		return route.fulfill({ json: { show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false, country: who === 'A' ? 'SE' : 'NO', birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true } });
+	});
+	if (!heard) await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/account/profile`);
+	const country = page.getByLabel('Country or region');
+	await expect(country).toHaveValue('SE');
+	await country.selectOption('DK');
+	await switchToB(context, origin);
+	if (!heard) await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(country).toHaveValue('NO');
+	expect(sent).toEqual([]);
+	await country.selectOption('FI');
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect.poll(() => sent).toEqual([expect.stringMatching(/^B PUT .*"country":"FI"/)]);
 });

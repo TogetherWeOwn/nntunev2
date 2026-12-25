@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_REQUEST_TIMEOUT_MS, ApiClient, holdOwner } from './api/client.js';
 import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence, currentListener, subscribeAuthFenceInvalidation } from './auth-fence.js';
 import { createBrowserPlaybackGrant } from './player/browserPlaybackGrant.js';
@@ -113,11 +113,12 @@ it('keeps the next account when the caches tell late about the sign-in that bega
 	expect(next.signal.aborted).toBe(false);
 });
 /** A sign-in in another tab whose storage took nothing, so only the caches know of it. */
-async function signInUnstored({ setItem, removeItem, write, remove }: ReturnType<typeof setup>) {
+async function signInUnstored({ setItem, removeItem, write, remove }: ReturnType<typeof setup>, also?: 'also') {
+	const left = also ? await caches.keys() : [];
 	setItem.mockImplementation(fail(full));
 	removeItem.mockImplementation(fail(full));
 	await (await startWriter())();
-	expect(await caches.keys()).toEqual([expect.stringMatching(/^nntune\.auth\.pending\.v1\.[\w-]{36}$/)]);
+	expect(await caches.keys()).toEqual([...left, expect.stringMatching(/^nntune\.auth\.pending\.v1\.[\w-]{36}$/)]);
 	return () => { setItem.mockImplementation(write); removeItem.mockImplementation(remove); };
 }
 async function otherTab() {
@@ -207,14 +208,235 @@ it('knows the listener at a press before any session is captured, and after a mi
 	await navigator.locks.request(AUTH_LOCK, () => write(AUTH_GENERATION_KEY, 'third listener'));
 	expect(second.isCurrent()).toBe(false);
 });
-it('gives a press made during a sign-in to the listener it signs in, and to no later one', async () => {
+it('gives a press made during a sign-in to nobody, also once that is over, and tells that one was under way', async () => {
 	const { write } = setup();
 	write(AUTH_GENERATION_KEY, 'earlier listener');
 	const finish = await startWriter(), pressed = currentListener();
 	await finish();
-	await navigator.locks.request(AUTH_LOCK, () => expect(pressed.isCurrent()).toBe(true));
+	expect(await navigator.locks.request(AUTH_LOCK, () => pressed.isCurrent())).toBe(false);
+	expect(await pressed.interrupted).toBe(true);
+	const next = currentListener();
+	expect(await next.interrupted).toBe(false);
+	expect(next.isCurrent()).toBe(true);
 	await (await startWriter())();
-	expect(pressed.isCurrent()).toBe(false);
+	expect(next.isCurrent()).toBe(false);
+});
+/** A tab of its own, with a store that saves. `saves` says whose cookie each one had. */
+async function savingTab() {
+	vi.resetModules();
+	const fence = await import('./auth-fence.js'), { bindPress } = await import('./api/client.js'), { openedBy } = await import('./interactions/opened-by.js'), { onToasts } = await import('./shell/toasts.js');
+	const saves: string[] = [], account = fence.observeAccountSession(() => {}), cookie = { of: 'A' };
+	let said: string[] = [];
+	onToasts((toasts) => { said = toasts.map(({ message }) => message); });
+	const press = () => {
+		const bound = bindPress(account);
+		return { bound, done: bound.send(async () => { saves.push(cookie.of); }).then(() => true, () => false) };
+	};
+	/** Opens a menu now. What it returns presses its only item. */
+	const open = () => {
+		const run = openedBy();
+		let sent: Promise<boolean> | undefined;
+		const item = () => { sent = press().done; };
+		return async () => {
+			const same = await run(item);
+			// Before round 20 the menu ran the item itself.
+			if (same && !sent) item();
+			return { same, saved: await sent };
+		};
+	};
+	return { fence, saves, account, cookie, press, open, said: () => said };
+}
+type Tab = Awaited<ReturnType<typeof savingTab>>;
+async function signInB(browser: ReturnType<typeof setup>, tab: Tab, stored: boolean) {
+	if (stored) await (await startWriter())();
+	else (await signInUnstored(browser, 'also'))();
+	tab.cookie.of = 'B';
+}
+/** Lets B sign in, all the way, just before the page's `n`th question about the account from now on. False once there are fewer. */
+function switchBefore(n: number, signIn: () => Promise<void>) {
+	const real = navigator.locks.request.bind(navigator.locks) as (...args: unknown[]) => Promise<unknown>;
+	const state = { switched: false };
+	let asked = 0;
+	vi.spyOn(navigator.locks, 'request').mockImplementation((async (...args: unknown[]) => {
+		if (!state.switched && ++asked === n) {
+			state.switched = true;
+			await signIn();
+		}
+		return real(...args);
+	}) as typeof navigator.locks.request);
+	return state;
+}
+const presses = {
+	'a direct button, before the page has a session': async (tab: Tab) => { const { done } = tab.press(); return done; },
+	'a direct button on what the page shows of A': async (tab: Tab) => { await tab.account.capture(); return tab.press().done; },
+	'a menu': async (tab: Tab) => { await tab.account.capture(); return (await tab.open()()).saved; },
+	'a menu, after a sign-in of A that storage refused': async (tab: Tab, browser: ReturnType<typeof setup>) => {
+		await tab.account.capture();
+		(await signInUnstored(browser))();
+		return (await tab.open()()).saved;
+	}
+};
+describe.each(Object.entries(presses))('a press of A on %s', (_, pressed) => {
+	it('is saved for A', async () => {
+		const browser = setup(), tab = await savingTab();
+		expect(await pressed(tab, browser)).toBe(true);
+		expect(tab.saves).toEqual(['A']);
+	});
+	it.each([['works', true], ['refused it', false]])('is never saved for B, whichever of its waits B signs in at (storage %s)', async (_, stored) => {
+		let waits = 0;
+		for (let n = 1, switched = true; switched && n < 20; n++) {
+			const browser = setup(), tab = await savingTab();
+			// Only what comes after the press counts.
+			const ready = tab.press, armed = { switched: false };
+			let state = armed;
+			const arm = () => { state = switchBefore(n, () => signInB(browser, tab, stored)); };
+			if (pressed === presses['a direct button, before the page has a session']) arm();
+			else if (pressed === presses['a direct button on what the page shows of A']) tab.press = () => { arm(); return ready(); };
+			else { const open = tab.open; tab.open = () => { const press = open(); return async () => { await new Promise((resolve) => setTimeout(resolve, 20)); arm(); return press(); }; }; }
+			await pressed(tab, browser);
+			expect(tab.saves, `B signs in at wait ${n}`).not.toContain('B');
+			({ switched } = state);
+			if (switched) waits = n;
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		}
+		expect(waits).toBeGreaterThan(0);
+		expect(waits).toBeLessThan(19);
+	});
+});
+it.each(['shows what was the earlier listener’s', 'shows nothing yet'])('sends a direct press made during a sign-in for nobody, says so, and sends the next one (the page %s)', async (view) => {
+	setup();
+	const tab = await savingTab();
+	if (view !== 'shows nothing yet') await tab.account.capture();
+	const finish = await startWriter(), { bound, done } = tab.press();
+	await finish();
+	tab.cookie.of = 'B';
+	expect(await done).toBe(false);
+	expect(await bound.tells()).toBe(true);
+	expect(tab.saves).toEqual([]);
+	expect(await tab.press().done).toBe(true);
+	expect(tab.saves).toEqual(['B']);
+});
+it('sends a direct press on what an earlier listener left on the page for nobody, says so, and sends the next one', async () => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	await signInB(browser, tab, true);
+	const { bound, done } = tab.press();
+	expect(await done).toBe(false);
+	expect(await bound.tells()).toBe(true);
+	expect(await tab.press().done).toBe(true);
+	expect(tab.saves).toEqual(['B']);
+});
+it('says nothing of a press that waited while its listener left', async () => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	const { bound } = tab.press();
+	await signInB(browser, tab, true);
+	expect(await bound.tells()).toBe(false);
+});
+it.each([['works', true], ['refused the sign-in', false]])('runs the next listener’s own menu on the first press, on a page that missed the switch to them (storage %s)', async (_, stored) => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	await signInB(browser, tab, stored);
+	expect(await tab.open()()).toEqual({ same: true, saved: true });
+	expect(tab.saves).toEqual(['B']);
+});
+it('runs a menu that was open while this tab gave its own refused sign-in a number', async () => {
+	const browser = setup(), tab = await savingTab();
+	(await signInUnstored(browser))();
+	const press = tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(await tab.fence.captureAuthFence()).toBeDefined();
+	expect(await caches.keys()).toEqual([]);
+	expect(await press()).toEqual({ same: true, saved: true });
+});
+/** What another tab writes to storage arrives here only after that tab has let the lock go. */
+function lateStorage(browser: ReturnType<typeof setup>) {
+	const storage = window.localStorage, real = storage.getItem, seen = browser.read();
+	let arrived = false;
+	Object.assign(storage, { getItem: (key: string) => key === AUTH_GENERATION_KEY && !arrived ? seen : real(key) });
+	return () => { arrived = true; };
+}
+it.each([
+	['before the page has a session', false, 'button'], ['on what the page shows of A', true, 'button'],
+	['in a menu opened before', true, 'menu before'], ['in a menu opened then', true, 'menu then']
+] as const)('does not send a press made during a sign-in %s, when storage tells of its end later than the lock', async (_, session, what) => {
+	const browser = setup(), tab = await savingTab();
+	if (session) await tab.account.capture();
+	const early = what === 'menu before' && tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const finish = await startWriter(), arrive = lateStorage(browser);
+	const done = what === 'button' ? tab.press().done : (early || tab.open())().then(({ saved }) => !!saved);
+	const listener = tab.fence.currentListener();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await finish();
+	tab.cookie.of = 'B';
+	setTimeout(arrive, 60);
+	expect(await done).toBe(false);
+	expect(tab.saves).toEqual([]);
+	expect(await listener.interrupted).toBe(true);
+	expect(listener.isCurrent()).toBe(false);
+	// The page can find out by now.
+	expect((await tab.fence.captureAuthFence())?.generation).toBe(browser.read());
+});
+it.each(['opened', 'pressed'])('does not run a menu %s during a sign-in, finds out who is signed in, and tells only who opened it then', async (what) => {
+	setup();
+	const tab = await savingTab();
+	await tab.account.capture();
+	const early = what === 'pressed' && tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const finish = await startWriter(), press = early || tab.open(), done = what === 'pressed' && press();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await finish();
+	tab.cookie.of = 'B';
+	expect((await (done || press())).same).toBe(false);
+	expect(tab.said()).toEqual(what === 'opened' ? ['We couldn’t do that. Try again.'] : []);
+	expect(tab.fence.heldAccountSession()?.isCurrent()).toBe(true);
+	expect(tab.saves).toEqual([]);
+});
+it.each(['quick', 'slow'])('finds out who is signed in, and says nothing to them, when a menu of A is pressed during a sign-in that storage refuses (the caches are %s)', async (speed) => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	const press = tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	browser.setItem.mockImplementation(fail(full));
+	browser.removeItem.mockImplementation(fail(full));
+	const finish = await startWriter(), list = caches.keys.bind(caches);
+	if (speed === 'slow') vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		return list();
+	});
+	// The page still holds the session of A, and nothing in storage has changed.
+	expect(tab.fence.heldAccountSession()?.isCurrent()).toBe(true);
+	const done = press();
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	await finish();
+	tab.cookie.of = 'B';
+	expect((await done).same).toBe(false);
+	expect(tab.fence.heldAccountSession()).toBeUndefined();
+	expect(tab.said()).toEqual([]);
+	expect(tab.saves).toEqual([]);
+});
+it('finds out who is signed in when another tab takes the lock while a menu of A lists slow caches', async () => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	const press = tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await signInB(browser, tab, false);
+	const list = caches.keys.bind(caches);
+	vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		return list();
+	});
+	const done = press();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	// B's tab puts its session in order. It waits for the list of A's tab, and is then served before A's tab asks again.
+	const order = navigator.locks.request(AUTH_LOCK, () => new Promise((resolve) => setTimeout(resolve, 100)));
+	expect((await done).same).toBe(false);
+	await order;
+	expect(tab.fence.heldAccountSession()).toBeUndefined();
+	expect(tab.said()).toEqual([]);
+	expect(tab.saves).toEqual([]);
 });
 it.each([null, '', 'established'])('captures read-only only with an established generation (%s)', async (id) => {
 	const { setItem, removeItem, write } = setup();
