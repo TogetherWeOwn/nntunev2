@@ -1,4 +1,5 @@
 import { ApiError, protectedStartReply, type PlayPiece } from '../../api/client.js';
+import { EngineError } from '../engine/errors.js';
 import type { PlayerEngine } from '../engine/types.js';
 import { createProtectedPlay, type ProtectedPlay } from './play.js';
 
@@ -25,6 +26,24 @@ function issued(data: unknown) {
 	return typeof playId === 'string' && typeof durationMs === 'number' ? { playId, durationMs } : undefined;
 }
 
+// Only the protected player owns the speaker route. Raw engine consumers
+// supply their own graph, and renewals reuse the existing connection.
+function connectOutput(engine: PlayerEngine): PlayerEngine {
+	try {
+		engine.output.connect(engine.context.destination);
+	} catch (cause) {
+		engine.dispose();
+		throw new EngineError('worklet_failed', 'Could not connect audio output', { cause });
+	}
+	return engine;
+}
+
+async function engineForNextTrack(current: PlayerEngine): Promise<PlayerEngine> {
+	const next = await current.forNextTrack();
+	if (next === current) return current;
+	try { return connectOutput(next); } catch { return current; }
+}
+
 export function createProtectedStarter(fetchPiece: FetchPiece) {
 	const plays = new Map<string, ProtectedPlay>();
 	let engine: Promise<PlayerEngine> | undefined;
@@ -40,71 +59,76 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 		async start({ trackId, playbackSessionId, playId }: StartRequest, post: (clientPub?: string, protocol?: number) => Promise<StartReply>): Promise<ProtectedStart | undefined> {
 			const renewing = playId === undefined ? undefined : plays.get(playId);
 			if (disposed || (playId !== undefined && !renewing) || (useOldPlayer && !renewing)) return;
-			let starting: Promise<PlayerEngine>, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
+			const reused = engine !== undefined && !renewing;
+			let starting: Promise<PlayerEngine>, current: PlayerEngine, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
 			try {
-				if (engine && !renewing) {
-					engine = engine.then(async (current) => {
-						const next = await current.forNextTrack();
-						if (next !== current) current.dispose();
-						return next;
-					});
-				}
-				starting = engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine());
+				starting = engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine()).then(connectOutput);
 				view ??= import('./ProtectedAudio.svelte').then((module) => module.default);
-				[loaded, shown] = await Promise.all([starting, view]);
+				[current, shown] = await Promise.all([starting, view]);
+				loaded = reused ? await engineForNextTrack(current) : current;
 			} catch (error) {
 				engine = view = undefined;
 				if (!cannotRun(error)) throw error;
 				useOldPlayer = true;
 				return;
 			}
-			if (disposed) throw new DOMException('The playback session ended', 'AbortError');
 			try {
-				({ clientPub } = await loaded.begin());
-			} catch (error) {
-				if (!cannotRun(error)) throw error;
-				if (engine === starting) {
-					engine = undefined;
-					loaded.dispose();
+				if (disposed) throw new DOMException('The playback session ended', 'AbortError');
+				try {
+					({ clientPub } = await loaded.begin());
+				} catch (error) {
+					if (!cannotRun(error)) throw error;
+					if (loaded === current && engine === starting) {
+						engine = undefined;
+						loaded.dispose();
+					}
+					if (renewing) throw error;
+					return;
 				}
-				if (renewing) throw error;
-				return;
+				let reply: StartReply;
+				try {
+					reply = await post(clientPub, loaded.protocol);
+				} catch (error) {
+					if (!(error instanceof ApiError) || error.status !== 404 || renewing) throw error;
+					const plain = await post();
+					useOldPlayer = true;
+					return { reply: plain };
+				}
+				const keys = protectedStartReply(reply.data);
+				const answer = issued(reply.data);
+				if (!keys || !answer || (renewing && answer.playId !== renewing.playId)) {
+					if (renewing) throw new Error('A protected renewal was not answered with keys');
+					return oldPlayer(reply);
+				}
+				let playback;
+				try {
+					playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol,
+						fetchPiece: (n, signal) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal) });
+				} catch (error) {
+					if (!cannotRun(error) || renewing) throw error;
+					return oldPlayer(reply, !(error instanceof Error && 'code' in error && error.code === 'unsupported'));
+				}
+				if (disposed) {
+					playback.close();
+					throw new DOMException('The playback session ended', 'AbortError');
+				}
+				if (loaded !== current) {
+					engine = Promise.resolve(loaded);
+					current.dispose();
+					current = loaded;
+				}
+				const settled: StartReply = { ...reply, data: withoutProtectedFields(reply.data) };
+				if (renewing) {
+					renewing.replace(playback);
+					return { reply: settled, play: renewing };
+				}
+				const play = createProtectedPlay(answer.playId, shown, playback, () => { plays.delete(answer.playId); });
+				plays.set(answer.playId, play);
+				return { reply: settled, play, discard: () => play.close() };
+			} finally {
+				// The current song plays on until its successor is open, so a refused start drops only the replacement.
+				if (loaded !== current) loaded.dispose();
 			}
-			let reply: StartReply;
-			try {
-				reply = await post(clientPub, loaded.protocol);
-			} catch (error) {
-				if (!(error instanceof ApiError) || error.status !== 404 || renewing) throw error;
-				const plain = await post();
-				useOldPlayer = true;
-				return { reply: plain };
-			}
-			const keys = protectedStartReply(reply.data);
-			const answer = issued(reply.data);
-			if (!keys || !answer || (renewing && answer.playId !== renewing.playId)) {
-				if (renewing) throw new Error('A protected renewal was not answered with keys');
-				return oldPlayer(reply);
-			}
-			let playback;
-			try {
-				playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol,
-					fetchPiece: (n, signal) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal) });
-			} catch (error) {
-				if (!cannotRun(error) || renewing) throw error;
-				return oldPlayer(reply, !(error instanceof Error && 'code' in error && error.code === 'unsupported'));
-			}
-			if (disposed) {
-				playback.close();
-				throw new DOMException('The playback session ended', 'AbortError');
-			}
-			const settled: StartReply = { ...reply, data: withoutProtectedFields(reply.data) };
-			if (renewing) {
-				renewing.replace(playback);
-				return { reply: settled, play: renewing };
-			}
-			const play = createProtectedPlay(answer.playId, shown, playback, () => { plays.delete(answer.playId); });
-			plays.set(answer.playId, play);
-			return { reply: settled, play, discard: () => play.close() };
 		},
 		dispose(): void {
 			disposed = true;

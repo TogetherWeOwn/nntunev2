@@ -27,7 +27,7 @@ class FakePlayback extends EventTarget implements EnginePlayback {
 }
 
 const engine = vi.hoisted(() => ({
-	updates: 0, loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, available: 2, serverProtocol: undefined as number | undefined, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
+	connect: vi.fn(), updates: 0, loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, available: 2, serverProtocol: undefined as number | undefined, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
 }));
 const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
 vi.mock('../engine/index.js', () => ({
@@ -37,6 +37,8 @@ vi.mock('../engine/index.js', () => ({
 		const protocol = engine.available;
 		return {
 			protocol,
+			context: { destination: {} },
+			output: { connect: engine.connect },
 			async forNextTrack() {
 				engine.updates += 1;
 				if (engine.available === protocol) return this;
@@ -185,6 +187,28 @@ test('another device taking over stops the play with a notice, and Retry renews 
 	expect(player.selection.streamUrl).toBe('protected:play-1');
 	expect(hosts).toHaveLength(1);
 	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	destroy();
+});
+
+test('a failed speaker connection falls back before requesting a protected grant', async () => {
+	engine.connect.mockImplementationOnce(() => { throw new Error('no output'); });
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(engine.disposed).toBe(1);
+	expect(bodies[0]).not.toHaveProperty('client_pub');
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\//);
+	destroy();
+});
+
+test('a failed replacement connection keeps the original engine and grant protocol', async () => {
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	engine.available = 3;
+	engine.connect.mockImplementationOnce(() => { throw new Error('no output'); });
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
+	expect(engine.disposed).toBe(1);
+	expect(bodies.map(body => body.protocol)).toEqual([2, 2]);
+	expect(player.selection.streamUrl).toBe('protected:play-2');
 	destroy();
 });
 

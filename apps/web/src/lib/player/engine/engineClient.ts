@@ -144,20 +144,22 @@ export class EngineClient implements PlayerEngine {
 		try {
 			const next = await loadManifest(this.base, AbortSignal.timeout(1500));
 			if (next.wasm === this.manifest.wasm && next.worklet === this.manifest.worklet) return this;
-			// Each worklet holds one WASM instance. Keep the unlocked engine if
-			// autoplay policy prevents its replacement from starting.
+			// The unlocked context can suspend before or during the download.
+			// Retire it only once the replacement has actually started.
 			const replacement = await EngineClient.load({ assetBase: this.base }, next);
-			if (this.context.state === 'running') {
+			let timeout: ReturnType<typeof setTimeout> | undefined;
+			let ready = false;
+			try {
 				await Promise.race([
-					replacement.context.resume().catch(() => {}),
-					new Promise<void>((resolve) => setTimeout(resolve, 500))
+					replacement.context.resume(),
+					new Promise<void>((resolve) => { timeout = setTimeout(resolve, 500); })
 				]);
-				if (replacement.context.state !== 'running') {
-					replacement.dispose();
-					return this;
-				}
+				ready = replacement.context.state === 'running';
+			} finally {
+				clearTimeout(timeout);
+				if (!ready) replacement.dispose();
 			}
-			return replacement;
+			return ready ? replacement : this;
 		} catch {
 			return this;
 		}
