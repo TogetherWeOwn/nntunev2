@@ -11,13 +11,23 @@ use super::{
     Origin, PulledFile, State, StoreError, Target, TargetHints, VerifiedFile,
 };
 
+/// `track` under its own barcode, as `id@upc/disc`.
+fn barcode_key(track: &SourceTrack) -> Option<String> {
+    let upc = track.upc.as_ref()?.as_str();
+    let disc = track.disc_number.unwrap_or(0);
+    Some(format!("{}@{upc}/{disc}", track.source_id))
+}
+
 #[derive(Default)]
 pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
+    /// By source id, or by `id@upc/disc`. As in `match_track`, only a barcode
+    /// gives a [`MatchOutcome::Match`], so one under a bare id is ignored.
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
     pub album_edition: Option<super::AlbumMatch>,
     pub carriers: Vec<String>,
+    /// By `id@upc/disc`.
     pub barcodes: BTreeMap<String, MatchOutcome>,
     pub albums: BTreeMap<String, MatchOutcome>,
     pub other_editions: BTreeSet<String>,
@@ -35,13 +45,10 @@ impl Mirror for MemoryMirror {
         let fallback = MatchOutcome::NeedsReview {
             reasons: vec![ReviewReason::NoCandidate],
         };
-        let id = track.source_id.as_str();
-        let disc = track.disc_number.unwrap_or(0);
-        let upc = track.upc.as_ref().map(|u| u.as_str());
-        let with_upc = upc.map(|u| format!("{id}@{u}/{disc}"));
-        let found = with_upc.and_then(|k| self.outcomes.get(&k));
-        let found = found.or(self.outcomes.get(id));
-        Ok(found.cloned().unwrap_or(fallback))
+        let by_barcode = barcode_key(track).and_then(|k| self.outcomes.get(&k));
+        let by_id = self.outcomes.get(track.source_id.as_str());
+        let by_id = by_id.filter(|m| !matches!(m, MatchOutcome::Match { .. }));
+        Ok(by_barcode.or(by_id).cloned().unwrap_or(fallback))
     }
 
     async fn target_carries(
@@ -65,7 +72,7 @@ impl Mirror for MemoryMirror {
         _: &Target,
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
-        Ok(self.barcodes.get(track.source_id.as_str()).cloned())
+        Ok(barcode_key(track).and_then(|k| self.barcodes.get(&k).cloned()))
     }
 
     async fn other_edition(&self, _: &Target, track: &SourceTrack) -> Result<bool, StoreError> {

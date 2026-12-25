@@ -4,14 +4,14 @@ use nntune_music_source::{
 };
 
 use super::fixtures::{
-    block_on, confirmed_match, deps, enqueue, isrc_match, recording, track, Deps, REC, REL,
+    barcoded, block_on, confirmed_match, deps, enqueue, isrc_match, recording, track, Deps, REC,
+    REL, UPC,
 };
 use super::matching::match_target;
 use super::transitions::THROTTLE_DEADLINE_SECS;
 use super::*;
 
 const OTHER: &str = "33333333-3333-4333-8333-333333333333";
-const UPC: &str = "012345678905";
 
 fn matched(d: &Deps, target: Target, now: i64) -> FulfilmentJob {
     enqueue(d, "r1", target);
@@ -87,6 +87,14 @@ fn a_release_match_fetches_the_album_for_every_request() {
     assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
     let job = block_on(match_target(&d, d.store.job(&id).unwrap(), 0)).unwrap();
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+
+    // Under no barcode, or another album's, the same track confirms no release.
+    for upc in [None, Some(ZAMA_UPC)] {
+        let mut d = deps(album_on(REL));
+        let t1 = &mut d.source.results.get_mut("GBAAA0000001").unwrap()[0];
+        t1.upc = upc.map(|upc| Upc::parse(upc).unwrap());
+        assert!(parked(&matched(&d, release(), 0)), "{upc:?}");
+    }
 }
 
 #[test]
@@ -199,7 +207,7 @@ fn search_errors_back_off_wait_or_fail() {
 #[test]
 fn a_release_match_without_a_source_album_is_not_on_the_source() {
     let mut d = deps(album_on(REL));
-    let mut albumless = track("t1", 1);
+    let mut albumless = barcoded("t1", 1);
     albumless.album_source_id = None;
     let isrc = "GBAAA0000001".to_string();
     d.source.results.insert(isrc, vec![albumless]);
@@ -215,7 +223,7 @@ fn compilation_copies_do_not_use_up_the_review_cap_before_the_album() {
         copy
     };
     let mut hits: Vec<_> = (0..25).map(copies).collect();
-    hits.push(track("t1", 1));
+    hits.push(barcoded("t1", 1));
     d.source.results.insert("GBAAA0000001".into(), hits);
     let job = matched(&d, recording(), 0);
     let State::Fetching { chosen, .. } = &job.state else {
@@ -321,7 +329,7 @@ fn a_tracklist_that_is_not_the_release_never_confirms_it() {
     let mut d = zama(193_400);
     d.mirror
         .barcodes
-        .insert(format!("{ZAMA_UPC}-1"), album_on(REL));
+        .insert(format!("{ZAMA_UPC}-1@{ZAMA_UPC}/1"), album_on(REL));
     assert!(parked(&matched(&d, release(), 0)));
     let mut d = zama(190_000);
     for upc in [ZAMA_UPC, ZAMA_UPC_DELUXE] {
@@ -379,7 +387,8 @@ fn the_source_is_searched_by_barcode_first_and_a_barcode_verdict_confirms_the_al
         zama_track("z-2", "0193436474290", 2, "UGLY BOY", 190_400),
     ];
     d.source.results.insert("0193436474290".into(), album);
-    d.mirror.barcodes.insert("z-1".into(), album_on(REL));
+    let key = "z-1@0193436474290/1".to_string();
+    d.mirror.barcodes.insert(key, album_on(REL));
     let job = matched(&d, release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
     let first = d.source.searches.borrow()[0].clone();
