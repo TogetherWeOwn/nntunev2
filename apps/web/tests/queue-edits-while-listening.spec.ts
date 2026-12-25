@@ -187,6 +187,18 @@ for (const [name, edit, n, rest] of changes) {
 		await follows([...rest]);
 	});
 
+	test(`${name} just before the song ends, with the early opening still unanswered, plays the queue as it then looks`, async ({ context, page, origin }) => {
+		const { asked, hold, edits, follows, nearEnd, sounding } = await listen(context, page, origin);
+		const release = hold();
+		await nearEnd(5);
+		await expect.poll(() => asked).toEqual([1, 2]);
+		await edits[edit](n);
+		expect(await sounding(), 'the edit comes before the end').toEqual([1]);
+		await expect.poll(sounding).toEqual([]);
+		release();
+		await follows([...rest]);
+	});
+
 	test(`${name} right after Next plays the queue as it then looks`, async ({ context, page, origin }) => {
 		const { asked, hold, edits, follows } = await listen(context, page, origin);
 		const release = hold();
@@ -207,6 +219,29 @@ test('a song picked in the queue still starts when the queue is edited before it
 	await edits.remove(2);
 	release();
 	await follows([3, 4]);
+});
+
+test('Play next on the song that is already next keeps it coming after the end', async ({ context, page, origin }) => {
+	await pinEndOfTrackAdvance(page);
+	const { asked, hold, edits, follows, nearEnd, sounding } = await listen(context, page, origin);
+	const release = hold();
+	await nearEnd(1);
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await expect.poll(sounding).toEqual([]);
+	await edits.playNext(2);
+	release();
+	await follows([2, 3]);
+});
+
+test('Play on a selected song still starts it when the queue is edited before it opens', async ({ context, page, origin }) => {
+	const { asked, hold, edits, follows } = await listen(context, page, origin);
+	await edits.remove(1);
+	const release = hold();
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await edits.add(4);
+	release();
+	await follows([2, 3, 4]);
 });
 
 test('Previous still goes back when the queue is edited before that song opens', async ({ context, page, origin }) => {
