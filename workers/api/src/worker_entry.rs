@@ -5551,6 +5551,34 @@ impl Store for PgStore {
         Self::bounded(private_browser_custody::play_open(env, open), 4_500).await
     }
 
+    async fn has_private_source(&self, track_id: &str) -> Result<bool, StoreError> {
+        let uuid = crate::meter_sink::is_uuid_shaped(track_id).then_some(track_id);
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        crate::catalogue::private_source_statement(),
+                        &[(&track_id, Type::TEXT), (&uuid, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.private_source"))?;
+                row.try_get("held").map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn native_stream_holds(&self, track_id: &str, grant: &str) -> Result<bool, StoreError> {
+        let env = self.env.as_ref().ok_or(StoreError)?;
+        Self::bounded(
+            private_browser_custody::native_stream_holds(env, track_id, grant),
+            4_500,
+        )
+        .await
+    }
+
     #[cfg(not(feature = "browser-playback-worker"))]
     async fn device_sync(
         &self,

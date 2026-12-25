@@ -33,7 +33,7 @@ The exit code is 0 when the promise holds, 1 when it breaks, and 2 when the chec
 
 ## Coverage
 
-Sync commit: the one that adds `migrations/0106_member_playback_handoff.sql`.
+Sync commit: the one that adds `migrations/0107_member_playback_handoff.sql`.
 
 | File | Code | Model step | Digest |
 | --- | --- | --- | --- |

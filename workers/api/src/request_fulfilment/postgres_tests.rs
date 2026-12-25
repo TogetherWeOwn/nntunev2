@@ -472,6 +472,77 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     assert_eq!(joined.priority, super::LIVE_PRIORITY);
     assert!(joined.state.source_job_id().is_some());
     assert!(!scoped.due(NOW + 3600, 16).await.unwrap().is_empty());
+    owner_requests_pass_older_ones_a_parked_job_blocks(&observer, database).await;
+}
+
+async fn owner_requests_pass_older_ones_a_parked_job_blocks(pg: &Client, database: &str) {
+    let owner = "rf-queue-owner";
+    let mbid = |n: i64| format!("a1a00000-0000-4000-8000-{n:012}");
+    let ask = |n: i64| {
+        let sql = format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+               VALUES ('rf-queue-{n:02}', 'recording', '{}', 'Song', {n}); \
+             INSERT INTO track_request_supporters VALUES ('rf-queue-{n:02}', '{owner}', {n});",
+            mbid(n)
+        );
+        async move { pg.batch_execute(&sql).await.unwrap() }
+    };
+    let ids = |range: std::ops::RangeInclusive<i64>| -> Vec<String> {
+        range.map(|n| format!("rf-queue-{n:02}")).collect()
+    };
+    pg.batch_execute(&format!(
+        "INSERT INTO users (id, email, created_at, role) \
+         VALUES ('{owner}', '{owner}@example.test', 1, 'admin')"
+    ))
+    .await
+    .unwrap();
+    let all = PgFulfilmentStore::new(connect_to(database).await);
+    let scoped = PgFulfilmentStore::for_owner(connect_to(database).await, owner.to_owned());
+    let tick = || async {
+        let batch = super::postgres::owner_admissions(pg, owner).await.unwrap();
+        assert!(batch.len() <= 16);
+        let mut admitted = Vec::new();
+        for (id, target) in batch {
+            if admit(&scoped, &id, &target.mbid, Origin::Human).await {
+                admitted.push(id);
+            }
+        }
+        admitted
+    };
+
+    let mut parked = Vec::new();
+    for n in 1..=16 {
+        let origin = [Origin::AutoPopular, Origin::Human][usize::from(n == 16)];
+        let mut job = job(&format!("rf-parked-{n}"), "recording", &mbid(n), origin);
+        job.state = State::NeedsReview {
+            reasons: vec!["ambiguous".into()],
+            candidates: Vec::new(),
+        };
+        assert!(all.insert(&job).await.unwrap());
+        parked.push(job);
+        ask(n).await;
+    }
+    assert!(tick().await.is_empty());
+
+    ask(0).await;
+    assert_eq!(tick().await, ids(0..=0), "the oldest request can proceed");
+    ask(17).await;
+    assert_eq!(tick().await, ids(17..=17), "16 older requests are blocked");
+    assert!(tick().await.is_empty());
+
+    for mut job in parked {
+        job.state = State::Failed {
+            reason: "rejected_in_review".into(),
+        };
+        assert!(all.save(&job, 0).await.unwrap());
+    }
+    ask(18).await;
+    assert_eq!(tick().await, ids(1..=16), "a finished job frees its target");
+    assert_eq!(tick().await, ids(18..=18));
+    let live = "SELECT count(*), count(DISTINCT target_mbid) FROM fulfilment_jobs \
+                WHERE target_mbid LIKE 'a1a%' AND state = 'queued'";
+    let row = pg.query_one(live, &[]).await.unwrap();
+    assert_eq!((row.get(0), row.get(1)), (19_i64, 19_i64));
 }
 
 #[tokio::test]
@@ -537,7 +608,7 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
             max_concurrent: 8,
             max_jobs_per_hour,
         };
-        super::postgres::follow_up_room(&pg, budget, now)
+        store.follow_up_room(budget, now)
     };
     assert_eq!(room(6, NOW + 1).await, Ok(3));
     for n in 10..13 {
@@ -549,6 +620,8 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert!(admitted(8, 4, NOW + 1).await.is_empty());
     assert_eq!(admitted(1, 600, NOW + 1).await, ["b1"]);
     follow_ups_of_every_kind_leave_members_half_of_each_hour(&pg, database).await;
+    follow_ups_keep_moving_at_a_limit_of_one(&pg, database).await;
+    an_early_cron_gives_members_the_hour_and_follow_ups_what_they_leave(&pg, database).await;
 }
 
 struct PgTick {
@@ -631,7 +704,7 @@ async fn follow_ups_of_every_kind_leave_members_half_of_each_hour(pg: &Client, d
 
     let mixed = weekly + WEEK + HOUR;
     assert_eq!(due(mixed).await, 12);
-    let room = super::postgres::follow_up_room(pg, budget, mixed).await;
+    let room = tick.store.follow_up_room(budget, mixed).await;
     assert_eq!(room, Ok(6));
     for n in 0..6 {
         let fresh = format!("c2c00000-0000-4000-8000-{n:012}");
@@ -651,12 +724,252 @@ async fn follow_ups_of_every_kind_leave_members_half_of_each_hour(pg: &Client, d
         ..budget
     };
     let idle = mixed + 4 * HOUR;
-    let room = || super::postgres::follow_up_room(pg, one, idle);
+    let room = || tick.store.follow_up_room(one, idle);
     assert_eq!(room().await, Ok(0));
     let close = "UPDATE track_requests SET status = 'declined', resolved_at = 1 \
                  WHERE status = 'open'";
     pg.batch_execute(close).await.unwrap();
     assert_eq!(room().await, Ok(1));
+}
+
+const SIM_HOUR: i64 = 3600;
+const NEW: &str = "c3c";
+const TRANSIENT: &str = "c4c";
+const WEEKLY: &str = "c5c";
+const MEMBER: &str = "b3b";
+
+/// Hourly checks and five-minute ticks on a synthetic clock, against one real database.
+struct Cron<'a> {
+    pg: &'a Client,
+    tick: PgTick,
+    budget: super::fair_share::SourceBudget,
+    start: i64,
+    /// Seconds each hour's cron starts late, repeating.
+    late: &'static [i64],
+    each: usize,
+}
+
+impl<'a> Cron<'a> {
+    /// `each` new, transient and weekly follow-ups are due at `start`, and nothing else is open or live.
+    async fn new(
+        pg: &'a Client,
+        store: PgFulfilmentStore<Client>,
+        max_jobs_per_hour: u32,
+        week: i64,
+        late: &'static [i64],
+        each: usize,
+    ) -> Self {
+        let start = NOW + week * 7 * 86_400;
+        pg.batch_execute(
+            "UPDATE track_requests SET status = 'declined', resolved_at = 1 WHERE status = 'open'; \
+             UPDATE fulfilment_jobs SET holds_slot = false, \
+               job = job || '{\"state\": {\"state\": \"playable\"}}'::jsonb",
+        )
+        .await
+        .unwrap();
+        for (kind, reason) in [(TRANSIENT, "source_unavailable"), (WEEKLY, "not_on_source")] {
+            for n in 0..each {
+                let mut failed = super::follow_up(&sim_mbid(kind, week, n), start - 86_400);
+                failed.state = State::Failed {
+                    reason: reason.into(),
+                };
+                assert!(store.insert(&failed).await.unwrap());
+            }
+        }
+        let mut fakes = super::fixtures::deps(super::fixtures::isrc_match());
+        fakes.settings.paid_member_requests = true;
+        let budget = super::fair_share::SourceBudget {
+            max_concurrent: 8,
+            max_jobs_per_hour,
+        };
+        Self {
+            pg,
+            tick: PgTick { fakes, store },
+            budget,
+            start,
+            late,
+            each,
+        }
+    }
+
+    fn week(&self) -> i64 {
+        (self.start - NOW) / (7 * 86_400)
+    }
+
+    async fn ask(&self, prefix: &str, count: usize, user: &str) {
+        for n in 0..count {
+            let id = format!("{prefix}-{}-{n}", self.week());
+            let mbid = sim_mbid(MEMBER, self.week(), n + 1000 * prefix.len());
+            let sql = format!(
+                "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+                   VALUES ('{id}', 'recording', '{mbid}', 'Song', {n}); \
+                 INSERT INTO track_request_supporters VALUES ('{id}', '{user}', 1);"
+            );
+            self.pg.batch_execute(&sql).await.unwrap();
+        }
+    }
+
+    async fn run_hour(&self, hour: i64, paid: bool) {
+        let store = &self.tick.store;
+        let late = self.late[usize::try_from(hour).unwrap() % self.late.len()];
+        let now = self.start + hour * SIM_HOUR + late;
+        let mut room = store.follow_up_room(self.budget, now).await.unwrap();
+        for n in 0..self.each {
+            for kind in [NEW, TRANSIENT] {
+                let mbid = sim_mbid(kind, self.week(), n);
+                if room > 0 && store.queue_follow_up(&mbid, now).await.unwrap() {
+                    room -= 1;
+                }
+            }
+        }
+        store.recheck_follow_ups(self.budget, now).await.unwrap();
+        for now in (0..12).map(|tick| now + tick * 300) {
+            if paid {
+                let members = super::postgres::member_admissions(self.pg, self.budget, now).await;
+                for (id, target) in members.unwrap() {
+                    let member = super::Requester::Member;
+                    let queued = super::enqueue_request(&self.tick, &id, target, member, now).await;
+                    assert_eq!(queued, Ok(super::EnqueueOutcome::Queued));
+                }
+            }
+            super::run_tick(&self.tick, now).await.unwrap();
+        }
+    }
+
+    /// Jobs of one kind queued in each of the first `hours` hours. No rolling hour may pass the limit.
+    async fn queued(&self, hours: i64, kinds: &[&str]) -> Vec<usize> {
+        let sql = "SELECT left(target_mbid, 3), created_at FROM fulfilment_jobs \
+                   WHERE created_at >= $1 ORDER BY created_at";
+        let rows = self.pg.query(sql, &[&self.start]).await.unwrap();
+        let jobs: Vec<(String, i64)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        for (_, end) in &jobs {
+            let hour = |at: i64| at <= *end && at > end - SIM_HOUR;
+            let within = jobs.iter().filter(|(_, at)| hour(*at)).count();
+            assert!(within <= self.budget.max_jobs_per_hour as usize, "{within}");
+        }
+        let mut by_hour = vec![0; usize::try_from(hours).unwrap()];
+        for (_, at) in jobs
+            .iter()
+            .filter(|(kind, _)| kinds.contains(&kind.as_str()))
+        {
+            by_hour[usize::try_from((at - self.start) / SIM_HOUR).unwrap()] += 1;
+        }
+        by_hour
+    }
+}
+
+fn sim_mbid(kind: &str, week: i64, n: usize) -> String {
+    format!("{kind}00000-0000-4000-8000-{week:04}{n:08}")
+}
+
+const FOLLOW_UPS: [&str; 3] = [NEW, TRANSIENT, WEEKLY];
+
+async fn follow_ups_keep_moving_at_a_limit_of_one(pg: &Client, database: &str) {
+    pg.batch_execute(
+        "INSERT INTO users (id, email, created_at, role) \
+         VALUES ('fs-owner', 'fs-owner@example.test', 1, 'admin')",
+    )
+    .await
+    .unwrap();
+    let owner_only = || async {
+        PgFulfilmentStore::for_owner(connect_to(database).await, "fs-owner".to_owned())
+    };
+
+    // Requests owner-only mode never admits: a member's, a shared one, and one behind a parked job.
+    let refused = |cron: &Cron<'_>| {
+        let week = cron.week();
+        let parked = sim_mbid(MEMBER, week, 1);
+        let mut review = job("", "recording", &parked, Origin::AutoPopular);
+        review.request_id = format!("auto-popular.recording.{parked}");
+        review.state = State::NeedsReview {
+            reasons: Vec::new(),
+            candidates: Vec::new(),
+        };
+        let sql = format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES \
+               ('shared-{week}', 'recording', '{}', 'Song', 1), \
+               ('parked-{week}', 'recording', '{parked}', 'Song', 1); \
+             INSERT INTO track_request_supporters VALUES ('shared-{week}', 'fs-owner', 1), \
+               ('shared-{week}', 'fs-a', 1), ('parked-{week}', 'fs-owner', 1);",
+            sim_mbid(MEMBER, week, 2),
+        );
+        (review, sql)
+    };
+    for (week, late, expected) in [
+        (20, &[0][..], vec![1; 6]),
+        (21, &[2, 0][..], vec![1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]),
+    ] {
+        let cron = Cron::new(pg, owner_only().await, 1, week, late, 2).await;
+        let (review, sql) = refused(&cron);
+        assert!(cron.tick.store.insert(&review).await.unwrap());
+        pg.batch_execute(&sql).await.unwrap();
+        cron.ask("member", 1, "fs-a").await;
+        let hours = i64::try_from(expected.len()).unwrap();
+        for hour in 0..hours {
+            cron.run_hour(hour, false).await;
+        }
+        assert_eq!(cron.queued(hours, &FOLLOW_UPS).await, expected);
+        for kind in FOLLOW_UPS {
+            assert_eq!(cron.queued(hours, &[kind]).await.iter().sum::<usize>(), 2);
+        }
+    }
+
+    // The owner's own request takes the slot first, then follow-ups go on.
+    let cron = Cron::new(pg, owner_only().await, 1, 22, &[0], 1).await;
+    cron.ask("own", 1, "fs-owner").await;
+    let store = &cron.tick.store;
+    let room = |now| store.follow_up_room(cron.budget, now);
+    assert_eq!(room(cron.start).await, Ok(0));
+    let own = sim_mbid(MEMBER, 22, 3000);
+    let mut own = job("own-22-0", "recording", &own, Origin::Human);
+    own.created_at = cron.start;
+    assert!(store.insert(&own).await.unwrap());
+    assert_eq!(room(cron.start + SIM_HOUR - 1).await, Ok(0));
+    assert_eq!(room(cron.start + SIM_HOUR).await, Ok(1));
+
+    // With paid members on, every waiting member goes first.
+    let all = PgFulfilmentStore::new(connect_to(database).await);
+    let cron = Cron::new(pg, all, 1, 23, &[0], 1).await;
+    cron.ask("member", 3, "fs-a").await;
+    for hour in 0..6 {
+        cron.run_hour(hour, true).await;
+    }
+    assert_eq!(cron.queued(6, &[MEMBER]).await, [1, 1, 1, 0, 0, 0]);
+    assert_eq!(cron.queued(6, &FOLLOW_UPS).await, [0, 0, 0, 1, 1, 1]);
+}
+
+async fn an_early_cron_gives_members_the_hour_and_follow_ups_what_they_leave(
+    pg: &Client,
+    database: &str,
+) {
+    let all = || async { PgFulfilmentStore::new(connect_to(database).await) };
+
+    let cron = Cron::new(pg, all().await, 12, 24, &[0], 6).await;
+    cron.ask("member", 100, "fs-a").await;
+    for hour in 0..4 {
+        cron.run_hour(hour, true).await;
+    }
+    assert_eq!(cron.queued(4, &FOLLOW_UPS).await, [6, 6, 6, 0]);
+    assert_eq!(cron.queued(4, &[MEMBER]).await, [6, 6, 6, 12]);
+
+    // Hour 1 starts 2 s early, so hour 0 still fills the limit and members take the next room.
+    let cron = Cron::new(pg, all().await, 12, 25, &[2, 0], 6).await;
+    cron.ask("member", 54, "fs-a").await;
+    for hour in 0..8 {
+        cron.run_hour(hour, true).await;
+    }
+    let (follow_ups, members) = (
+        cron.queued(8, &FOLLOW_UPS).await,
+        cron.queued(8, &[MEMBER]).await,
+    );
+    assert_eq!(members, [6, 12, 12, 12, 12, 0, 0, 0]);
+    assert_eq!(follow_ups, [6, 0, 0, 0, 0, 0, 6, 0]);
+    for hour in 8..12 {
+        cron.run_hour(hour, true).await;
+    }
+    for kind in FOLLOW_UPS {
+        assert_eq!(cron.queued(12, &[kind]).await.iter().sum::<usize>(), 6);
+    }
 }
 
 #[tokio::test]

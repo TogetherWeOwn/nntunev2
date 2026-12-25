@@ -307,7 +307,7 @@ export function createMediaController(
 		pauses += 1;
 		endGeneration += 1;
 		transition.settle();
-		if (!target) return;
+		if (!target) return pauseUnowned();
 		const { audio, attachment, matches } = target;
 		const intent = playIntent;
 		const ownsPause = () => matches(() => playIntent === intent);
@@ -315,6 +315,15 @@ export function createMediaController(
 		if (!ownsPause()) return;
 		if (audio.paused || audio.ended) attachment.playing = false;
 		readPlayback(audio, ownsPause, get(playbackStatus));
+	}
+
+	/** A tab that missed an account switch still plays a song whose grant is no longer current. */
+	function pauseUnowned(): void {
+		const attachment = current;
+		if (!attachment || get(playbackStatus) === 'unavailable') return;
+		pause(attachment.audio);
+		attachment.playing = false;
+		readPlayback(attachment.audio, () => current === attachment, 'playing');
 	}
 
 	/**

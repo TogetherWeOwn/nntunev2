@@ -1,12 +1,13 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError, type HiddenArtist, type HiddenTrack } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { observeAccountSession, signInSettled } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
 
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
+const SIGN_IN_TURNS = 3;
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function createHidden() {
@@ -34,12 +35,20 @@ function createHidden() {
 		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
+	/** Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
+	async function settledClient() {
+		for (let turn = 1; ; turn++) {
+			await signInSettled();
+			try { return await client(); } catch (cause) { if (turn === SIGN_IN_TURNS) throw cause; }
+		}
+	}
+
 	function load() {
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await (await client()).getHidden();
+				const list = await (await settledClient()).getHidden();
 				if (run !== epoch) return;
 				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
 				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);

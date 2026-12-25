@@ -320,7 +320,7 @@ fn assert_rejected(route: Route, body: String) {
         vec![route.key()],
         "canonical cache read key"
     );
-    let parsed: Value = serde_json::from_str(&response.body).unwrap();
+    let parsed: Value = serde_json::from_str(&response.body).expect("test fixture");
     assert_eq!(parsed, expected_success(route), "fresh DTO replaces poison");
     assert_eq!(response.cache_ttl, Some(route.ttl()));
     assert_eq!(
