@@ -50,6 +50,12 @@ it('publishes storage tied to the verified listing and refuses it after account 
 	expect(verifiedFavoritesKey(session, label)).toBe(deviceScope);
 });
 
+it('says that it keeps what was not sent when it asks for the library', async () => {
+	const { refresher } = setup(), asked = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json([]));
+	await refresher.refresh(asked);
+	expect(asked.mock.calls.map(([, init]) => new Headers(init?.headers).get('x-nntune-session-binding'))).toEqual(['keeps-unsent']);
+});
+
 it('releases the auth read lock while session verification is on the wire', async () => {
 	const { refresh, verify } = setup();
 	const { locks } = navigator;

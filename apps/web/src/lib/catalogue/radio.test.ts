@@ -5,6 +5,7 @@ import { hidden } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
 import { playTracks } from './play.js';
+import { ApiClient } from '../api/client.js';
 import { enhancePlaylist, readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
@@ -61,7 +62,7 @@ it('Enhance adds each song as the edition and copy the radio offered', async () 
 	list.tracksOf = () => [id(1), id(2)];
 	const offered = { ...song(id(3)), track_id: id(30), release_mbid: id(300), medium_no: 2, track_no: 4 };
 	radioReply.next = () => Promise.resolve({ items: [offered, song(id(1)), song(id(4))] });
-	await enhancePlaylist('p');
+	await enhancePlaylist('p', { isCurrent: () => true } as never);
 	expect(list.add.mock.calls).toEqual([['p', [
 		{ track_mbid: id(3), track_id: id(30), release_mbid: id(300), place: { medium_no: 2, track_no: 4 } }, { track_mbid: id(4) }
 	]]]);
@@ -92,6 +93,21 @@ describe('a radio that answers after the member chose another song', () => {
 		await started;
 		expect(playSelected).toHaveBeenCalledOnce();
 		expect(playSelected.mock.calls[0][0].tracks.map((track: { id: string }) => track.id)).toEqual(['chosen']);
+	});
+
+	it('drops the radio answer once the listener who asked has gone', async () => {
+		const { player: fake, playSelected } = player();
+		const reply = late();
+		const get = vi.spyOn(ApiClient.prototype, 'get').mockImplementation(() => reply.promise as never);
+		let current = true;
+		const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => work() } as never;
+		const started = startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test', asker);
+		await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+		current = false;
+		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
+		await started;
+		expect(playSelected).not.toHaveBeenCalled();
+		get.mockRestore();
 	});
 
 	it('still plays when nothing else was chosen meanwhile', async () => {

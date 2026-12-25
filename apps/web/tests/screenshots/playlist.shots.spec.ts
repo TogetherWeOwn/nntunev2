@@ -38,7 +38,7 @@ const seed = () => new PlaylistApi({
 async function open(page: Page, origin: string, id: string, api = seed()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
-	await page.goto(`${origin}?id=${id}`);
+	await page.goto(`${origin}/playlist/${id}`);
 	return api;
 }
 const went = (page: Page) => page.evaluate(() => (window as unknown as { __went?: string }).__went);
@@ -69,7 +69,7 @@ test('a song we don’t have still goes into another playlist from its menu', as
 	await installPlaylistMocks(page, api);
 	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: true } }));
 	await page.route(`**/v1/tracks/${missing.mbid}`, (route) => route.fulfill({ json: { ...missing, available: false } }));
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	await list.getByRole('button', { name: `More options for ${missing.title}`, exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
@@ -90,7 +90,7 @@ test('a playable song saves to Liked Songs by itself, and a missing one offers n
 		writes.push(`${method} ${target}`);
 		return route.fulfill({ json: method === 'PUT' ? { target_id: target, liked_at: 1 } : { target_id: target, liked: false } });
 	});
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	const heart = list.getByRole('button', { name: 'Like Northern Drift', exact: true });
 	await expect(heart).toHaveAttribute('aria-pressed', 'false');
@@ -107,7 +107,7 @@ test('hiding unavailable tracks preserves their slots and disables reordering', 
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, seed());
 	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: false } }));
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	await expect(list.getByRole('listitem')).toHaveCount(4);
 	await expect(list.getByRole('button', { name: /^Reorder / })).toHaveCount(0);
@@ -262,16 +262,16 @@ test('another member’s public playlist opens read-only', async ({ page, origin
 	await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
 });
 
-test('a failed change is put back and shows its reference', async ({ page, origin }) => {
+test('a change that may not be saved leaves the visibility unknown and shows its reference', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	await page.route('**/v1/me/playlists/mix', (route) => route.request().method() === 'PATCH'
 		? route.fulfill({ status: 500, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'internal', message: 'Boom', retryable: true } })
 		: route.fallback());
 	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: /Make public/ }).click();
-	await expect(page.getByText('We couldn’t save that change.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that change was saved.')).toBeVisible();
 	await expect(page.getByText('0123456789abcdef').first()).toBeVisible();
-	await expect(page.getByText('Private', { exact: true })).toBeVisible();
+	await expect(page.getByRole('main').getByText('Visibility unknown')).toBeVisible();
 	expect(api.playlists.get('mix')!.is_public).toBe(false);
 });
 
