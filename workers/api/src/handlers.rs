@@ -14375,7 +14375,7 @@ pub(crate) mod tests {
                 (a.status != "open")
                     .cmp(&(b.status != "open"))
                     .then(b.supporters.cmp(&a.supporters))
-                    .then(b.created_at.cmp(&a.created_at))
+                    .then(a.created_at.cmp(&b.created_at))
                     .then(a.id.cmp(&b.id))
             });
             rows.truncate(crate::track_requests::ADMIN_LIST_MAX as usize);
