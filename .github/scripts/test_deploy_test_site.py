@@ -351,7 +351,7 @@ class PreviewRerun(unittest.TestCase):
 
     def test_refuses_partial_unknown_duplicate_and_ahead_ledgers(self):
         full = self.app + self.mirror
-        for rows in ([], self.app[:-1], self.app[1:], self.app + self.mirror[:1],
+        for rows in ([], self.app[:site.PREVIEW_BASELINES['app'] - 1], self.app[1:], self.app + self.mirror[:1],
                      full + [full[0]], full + [['9999_future.sql', 'a' * 64]],
                      [[full[0][0], 'b' * 64]] + full[1:]):
             with self.subTest(count=len(rows)):
@@ -364,7 +364,7 @@ class PreviewRerun(unittest.TestCase):
                 self.smoke.assert_not_called()
 
     def test_incompatible_receipts_never_reach_migration_or_reseed(self):
-        canonical = next(row for row in self.app if row[0] == '0107_track_request_release.sql')
+        canonical = next(row for row in self.app if row[0] == '0108_track_request_release.sql')
         former = ['0105_track_request_release.sql', canonical[1]]
         replaced = [former if row == canonical else row for row in self.app]
         for rows in (self.app[:83], self.app[:83] + self.mirror[:22], self.app + self.mirror[:22],
@@ -380,7 +380,7 @@ class PreviewRerun(unittest.TestCase):
 
     def test_unrecognized_mirror_bootstrap_stops_before_writes(self):
         entries = site.load_entries(Path('.'))
-        last = next(e for e in entries if e['file'] == '0119_mb_search_edition.sql')
+        last = next(e for e in entries if e['file'] == '0120_mb_search_edition.sql')
         self.psql.return_value = json.dumps(self.app)
         with patch.dict(last, sha256='0' * 64), patch.object(site, 'load_entries', return_value=entries):
             with self.assertRaisesRegex(site.StageError, 'Preview migrations'):
@@ -484,7 +484,7 @@ class PreviewRerun(unittest.TestCase):
 
     def test_reuse_after_adding_the_mirror_seeds_once_with_the_fake_barcode(self):
         self.assertEqual(self.app[82][0], '0104_recording_explicit.sql')
-        self.assertEqual(len(self.app), 94)
+        self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
         *_, seed = self.psql.call_args_list

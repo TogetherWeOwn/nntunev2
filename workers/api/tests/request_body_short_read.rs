@@ -17,7 +17,7 @@ use nntune_api::worker_entry::{
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut context = TaskContext::from_waker(waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     for _ in 0..10_000 {
         if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
             return value;

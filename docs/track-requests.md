@@ -223,6 +223,11 @@ while its audio is already here stays open until an admin resolves it: no sweep
 or job fulfils, fetches or announces it again, and its members see it queued
 rather than ready. Any other reopened request goes back in the queue.
 
+While paid members are off, each five-minute tick admits up to 16 of the
+owner's own open requests, oldest first. A request whose target already has an
+unfinished job the owner cannot join, such as one parked in `needs_review`,
+waits for that job without taking a place in the 16.
+
 A queued request of either kind brings in the whole release it is confirmed on,
 a single or an EP included; a recording matched without a release waits for one.
 Nothing new from that release is published until the delivered disc and track
@@ -406,9 +411,57 @@ paused request already published stay held until it resumes. Each paused cron
 logs `request fulfilment new imports paused: tick ran <true|false>, <n>
 releasing, <m> waiting to import`.
 
-Pausing imports and withdrawing database rights are separate operations.
-Before withdrawing rights, pause imports and confirm a tick with no releases
-in progress. Keep stored audio and publication receipts in place for replay.
+In production two `production` Environment variables control this. Both are
+unset by default, so production imports nothing until someone opts in:
+
+- `REQUEST_FULFILMENT_PRODUCTION_IMPORTS=true` gives the writer its import
+  rights in the deploy's last step. A deploy without it withdraws them, and the
+  cron then stops at `fulfilment_imports_not_ready` before it takes a request.
+- `REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS=true` renders the Worker var. It
+  needs the import rights and the
+  [placement coordinator](../containers/mb-import/README.md#publication-during-catalogue-changes).
+  Without either, the deploy fails before Stream or the API changes. Unset or
+  `false` pauses.
+
+Opting in publishes only albums whose references are recorded. Any other album
+is fetched, held as `not_on_source` and fetched again each week.
+
+Any value other than `true`, `false` or unset fails the deploy at the same
+point. Both are read only while fulfilment is on: its own switch set to `false`
+[ends imports too](#source-connection-fulfilment), whatever these two say.
+
+### Check for open claims before shutdown
+
+Before a planned withdrawal of import rights or a planned fulfilment shutdown,
+check that publication has finished. Either change stops the cron from
+settling claims. A paused tick can report `0 releasing` while a completed
+publication still has an open claim.
+
+1. Pause new imports. Keep existing import rights, the placement coordinator,
+   and the scheduled Worker available while claims settle. Pausing imports
+   still allows new source jobs. If source calls must stop immediately, do
+   not delay shutdown. Do not restart fulfilment to run this check.
+2. Wait until more than one minute after the last publication. Confirm that
+   a subsequent paused tick reports `tick ran true` and `0 releasing`.
+3. With existing read access, run this check on the placement mirror primary
+   immediately before the change.
+
+   ```sql
+   SELECT in_flight = 0 AND NOT offline AND writer IS NULL AND operation IS NULL
+          AND NOT EXISTS (
+              SELECT FROM public.nntune_placement_claims_v1
+              WHERE retired_at IS NULL
+          ) AS drained
+   FROM public.nntune_placement_gate_v1
+   WHERE singleton AND installed;
+   ```
+
+4. Proceed only if the query returns exactly one row with `drained = true`.
+   If publication resumes, repeat the check after the next grace period
+   and paused tick. If you cannot confirm the result, stop the planned change
+   and contact the placement owner. Never clear a hold or retire claims by hand.
+
+Keep stored audio and publication receipts in place for replay.
 
 ### Going back to an older build
 
@@ -417,6 +470,8 @@ build from before one job per edition does not recognise these jobs. With
 fulfilment on, it starts open requests again, even one whose start was never
 confirmed or whose source job still runs. So switch fulfilment off before
 reverting to such a build, and keep it off until this build is live again.
+
+For a planned rollback, [check for open claims](#check-for-open-claims-before-shutdown) before step 1.
 
 1. **Switch off.** The switch is the `production` Environment variable
    `REQUEST_FULFILMENT_PRODUCTION_ENABLED`. First check that no other level has
@@ -730,12 +785,28 @@ The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the
 library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget. A follow-up that cannot be fetched stays
-`failed` with its reason and is not tried again. A job whose target the source
+it shares the hourly job budget with member jobs. New follow-ups, retries and
+weekly rechecks together take at most half of it, rounded down, in any hour. At
+a budget of 1 they take the slot only while no request that can be admitted is
+waiting. While paid members are off, only the owner's own requests count as
+waiting. Half is a limit, not a guarantee: while members keep asking for the
+whole budget, follow-ups can wait until demand drops (ADR 0018). Follow-ups are
+queued release by release, so a run that stops early keeps what it queued.
+A follow-up that failed because the source was down or throttled
+(`source_unavailable`, `source_throttled`) is queued again after an hour, then
+after twice as long each time, at most seven times. Any other failure stays
+`failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
+check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet" and to members as queued) is matched again after a week, and an owner
-approval the source cannot deliver as a confirmed album waits the same way; `needs_review` is kept for a real doubt
-between candidates.
+yet" and to members as queued) is matched again after a week. So is one whose
+delivery fell short of what was asked: a different disc and track list, codes
+that name no listed position, a job for another item, or files without the
+requested recording (`album_tracklist_mismatch`,
+`fulfilment_occurrence_unconfirmed`, `source_job_mismatch`,
+`target_file_missing`). For a follow-up the ready check does this, oldest first,
+with what is left of the half; the rest stay due for a later hour. An owner
+approval the source cannot deliver as a confirmed album waits the same way.
+`needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
 
@@ -743,8 +814,9 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | --- | --- |
 | `api.ready_check.short` (error) | A request is short and some track has no recorded reason, including a recording that is in the library but not on the album page |
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
+| `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where |
+| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
 
 ## Data
 
@@ -765,10 +837,13 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 Production arms it only when the `production` Environment variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
 adds the var and both secrets from the same Environment, or fails.
+Before a planned shutdown, [check for open claims](#check-for-open-claims-before-shutdown).
 Only a set `false` switches it off again. That deploy removes the cron, the
-catalogue writer binding and the vars `REQUEST_FULFILMENT_ENABLED`,
-`REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
+catalogue writer and placement coordinator bindings and the vars
+`REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
+`REQUEST_FULFILMENT_START_IMPORTS`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. It leaves the writer's database rights as
+they are. The music-P1 fixture shares the writer and
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
 fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
 fulfilment stays on, when the switch arrives empty, when the config is only

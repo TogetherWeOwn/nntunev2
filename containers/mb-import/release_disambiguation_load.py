@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_release.disambiguation (0111) from the CC0 core dump."""
+"""Fill public.mb_release.disambiguation (0112) from the CC0 core dump."""
 
 import argparse
 import gzip

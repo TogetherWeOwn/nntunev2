@@ -23,12 +23,14 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { ApiError } from '#lib/api/client.js';
 	import { PlaylistClient } from '#lib/api/playlist-client.js';
-	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { playTracks } from '#lib/catalogue/play.js';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { browserStorage, invalidateLibraryCache } from '#lib/library/cache.js';
@@ -55,9 +57,18 @@
 	let requiresSignIn = $state(false);
 	let browse = $state.raw<{ albums: Collection[]; artists: Collection[] } | 'error'>();
 
+	let reread = false, signedOutHere = false;
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
+		onAccessRefused: (status) => {
+			// After a purge the player admits only the signed-in listener's songs, so an earlier listener's leftover library must not stop them.
+			const ownSongs = player.needsAdmission && player.sessionOwner?.isCurrent();
+			if (status || !ownSongs) player.purgeAtAuthBoundary();
+			// The refusal cleared that leftover, so the next read is for the signed-in listener.
+			if (!status && !reread) queueMicrotask(() => void refresher.refresh());
+			reread ||= !status;
+		},
 		onStateChange: (state, update) => {
 			requiresSignIn = state.requiresSignIn;
 			if (update.authBoundary) {
@@ -72,6 +83,7 @@
 		}
 	});
 	onMount(() => mountLibraryRefresher(refresher));
+	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
@@ -87,14 +99,15 @@
 		focusSearchBox();
 	}
 
-	let shown = $state.raw<{ tab: Tab; q: string } & Found>();
+	let shown = $state.raw<{ tab: Tab; q: string; session: AccountSession } & Found>();
 	let phase = $state<'idle' | 'loading' | 'error' | 'sign-in'>('idle');
 	let reference = $state<string>();
 	let attempt = $state(0);
-	const account = observeAccountSession(() => { shown = browse = undefined; });
+	const account = observeAccountSession(() => { shown = browse = undefined; attempt++; });
 	onDestroy(account.dispose);
 
-	async function read<T>(signal: AbortSignal, run: (client: PlaylistClient, owner: object) => Promise<T>): Promise<T | undefined> {
+	async function read<T>(signal: AbortSignal, run: (client: PlaylistClient, owner: AccountSession) => Promise<T>): Promise<T | undefined> {
+		await signInSettled(signal);
 		const owner = await account.capture();
 		if (!owner || signal.aborted) return;
 		const value = await run(new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), owner);
@@ -115,7 +128,7 @@
 			const playableOnly = await catalogueVisibility.playableOnly();
 			const key = `${active.id} ${playableOnly} ${q}`;
 			const hit = resultsCache(owner).get(key);
-			if (hit && Date.now() - hit.at < CACHE_MS) return hit.found;
+			if (hit && Date.now() - hit.at < CACHE_MS) return { found: hit.found, session: owner };
 			let complete = true;
 			const lyricsRows = lyricsWanted ? searchLyrics(client, q, signal, lyricsTab ? LYRICS_PAGE : LYRICS_PREVIEW, playableOnly) : Promise.resolve([]);
 			const playlistRows = playlistsTab || active.id === 'all' ? client.searchPublicPlaylists(q, playlistsTab ? PLAYLISTS_PAGE : PLAYLISTS_PREVIEW, signal) : Promise.resolve([]);
@@ -125,12 +138,14 @@
 				: await Promise.all([searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10, playableOnly), lyricsRows.catch(() => { complete = false; return []; }), playlistRows.catch(() => { complete = false; return []; })])
 					.then(([results, lyrics, playlists]) => ({ results, lyrics, playlists }));
 			if (complete) remember(owner, key, found);
-			return found;
-		}).then((found) => {
+			return { found, session: owner };
+		}).then((loaded) => {
 			if (signal.aborted) return;
-			if (!found) return void (phase = 'sign-in');
-			shown = { tab: active.id, q, ...found };
+			if (!loaded) return void (phase = 'sign-in');
+			shown = { tab: active.id, q, session: loaded.session, ...loaded.found };
 			phase = 'idle';
+			// Another tab changed the account, and this search answered for the new listener.
+			if (requiresSignIn && !signedOutHere) void refresher.refresh();
 		}, (cause: unknown) => {
 			if (signal.aborted) return;
 			phase = cause instanceof ApiError && cause.status === 401 ? 'sign-in' : 'error';
@@ -162,7 +177,12 @@
 		if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
 	}
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void playTracks(player, tracks, chosen);
+	/** Another tab can change the account while these results stay open. The press then plays nothing and searches again for the new listener. */
+	function act(run: (session: AccountSession) => unknown) {
+		if (shown?.session.isCurrent()) void run(shown.session);
+		else attempt++;
+	}
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => act((session) => playTracks(player, tracks, chosen, undefined, session));
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 
@@ -200,7 +220,7 @@
 	{:else if view && query.length >= QUERY_MIN}
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
-				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
+				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} onradio={(row) => act((session) => songRadio(player, session)(row))} />
 			{:else if tab.id === 'lyrics' && !lyricsSearchable(query)}
 				<p class="hint">Lyrics search needs 3 or more words.</p>
 			{:else if phase !== 'loading'}

@@ -652,7 +652,7 @@ async fn an_album_of_one_release_is_found_past_twenty_namesakes() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    // Before the mirror applies 0114, or once a rollback has dropped its view, search still answers.
+    // Before the mirror applies 0115, or once a rollback has dropped its view, search still answers.
     tx.batch_execute("DROP MATERIALIZED VIEW public.mb_search_album_pair")
         .await
         .unwrap();

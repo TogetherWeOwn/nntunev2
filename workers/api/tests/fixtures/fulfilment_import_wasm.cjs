@@ -1,6 +1,6 @@
 'use strict';
 
-// New FLAC imports through the real handoff, fulfilment upload and 0109
+// New FLAC imports through the real handoff, fulfilment upload and 0110
 // statements in the Worker runtime, against a disposable database and an
 // in-memory S3. Every file and image is generated here; nothing is real.
 
@@ -102,7 +102,7 @@ function seed() {
       public.flac_import_publish(TEXT, UUID, UUID, TIMESTAMPTZ),
       public.flac_import_record_picture(TEXT, UUID, SMALLINT, BYTEA, BIGINT),
       public.flac_import_link_artwork(TEXT, UUID, SMALLINT, TIMESTAMPTZ) TO ${writer};
-    -- What 0109 grants the API runtime, which the intake runs on.
+    -- What 0110 grants the API runtime, which the intake runs on.
     GRANT SELECT ON public.flac_imports, public.flac_import_pictures, public.flac_import_uploads,
       public.flac_decoded_objects, public.flac_import_tracks, public.flac_release_artwork TO ${api};
     GRANT EXECUTE ON FUNCTION
@@ -1295,11 +1295,11 @@ test('new FLAC imports store exact audio once and publish each release on its ow
       GROUP BY 1 ORDER BY 1`);
   });
 
-  await t.test('the 0109 rollback runs with uploads stopped and leaves published tracks playing', async () => {
+  await t.test('the 0110 rollback runs with uploads stopped and leaves published tracks playing', async () => {
     storage.stopped = true;
     const calls = storage.calls.length;
     const rollback = join(__dirname, 'flac_import_identity_rollback.sql');
-    const migration = join(__dirname, '../../../../migrations/0109_flac_import_identity.sql');
+    const migration = join(__dirname, '../../../../migrations/0110_flac_import_identity.sql');
     const file = (path, ...vars) => promisify(execFile)('psql', [...psqlArgs, ...vars, '-f', path], { env: psqlEnv });
     await assert.rejects(file(rollback), /new-import rows exist/);
     assert.equal(await sql("SELECT to_regclass('public.flac_imports') IS NOT NULL"), 't');

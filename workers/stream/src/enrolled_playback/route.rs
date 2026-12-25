@@ -34,7 +34,10 @@ pub struct CatalogueMedia<'a> {
     pub media: EnrolledMedia<'a>,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait PrivateSource {
     type Body: ReadbackBody;
 
@@ -376,10 +379,14 @@ async fn try_join<T, U, E>(
                 right = Some(value?);
             }
         }
-        if left.is_some() && right.is_some() {
-            return Poll::Ready(Ok((left.take().unwrap(), right.take().unwrap())));
+        match (left.take(), right.take()) {
+            (Some(l), Some(r)) => Poll::Ready(Ok((l, r))),
+            (l, r) => {
+                left = l;
+                right = r;
+                Poll::Pending
+            }
         }
-        Poll::Pending
     })
     .await
 }

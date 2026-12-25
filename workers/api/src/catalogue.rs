@@ -734,6 +734,14 @@ pub fn owned_track_target_statement() -> &'static str {
     "SELECT 1 FROM library WHERE user_id = $1 AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
 }
 
+/// Whether private S3 storage holds a track named by its source job, track id or recording MBID.
+pub fn private_source_statement() -> &'static str {
+    "SELECT EXISTS (SELECT 1 FROM public.catalogue_s3_sources WHERE source_job_id = $1) \
+     OR EXISTS (SELECT 1 FROM public.tracks t \
+     JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
+     WHERE t.id = $2::text::uuid OR t.mbid = $2::text::uuid) AS held"
+}
+
 /// A track a member may like: a library job or recording of theirs or the shared library, or a
 /// recording the shared catalogue has published. A publication held for its release or kept
 /// in a member's own namespace does not count.
@@ -921,7 +929,7 @@ const VOUCHES_SQL: &str = "SELECT CASE WHEN j ? $1 \
      FROM mb_cc0_refresh_state s, to_jsonb(s) j WHERE s.singleton";
 
 /// Whether the mirror's state row vouches for `column` at its checkpoint; `None` where the
-/// column is missing (0118 adds `titles_sequence`), without a row, or where the API may not
+/// column is missing (0119 adds `titles_sequence`), without a row, or where the API may not
 /// read it. `to_jsonb` reads the column only where it exists. The privilege is checked first
 /// so the read never aborts the caller's transaction.
 async fn vouches(db: &impl crate::postgres::PgQuery, column: &str) -> Option<bool> {
@@ -1239,20 +1247,20 @@ pub fn catalogue_member_recording_pairs_statement() -> &'static str {
 }
 
 /// The checkpoints a mirror passes through, each with whether edition titles may show there, as
-/// a temp `mb_cc0_refresh_state` that hides the database's own. 0118 adds `titles_sequence` and
+/// a temp `mb_cc0_refresh_state` that hides the database's own. 0119 adds `titles_sequence` and
 /// `revision`. No migration adds `filled_sequence` yet.
 #[cfg(all(test, feature = "postgres-tests"))]
 pub(crate) mod checkpoints {
     pub(crate) const STEPS: [(&str, &str, bool); 10] = [
         (
-            "before 0118",
+            "before 0119",
             "DROP TABLE IF EXISTS pg_temp.mb_cc0_refresh_state;
              CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint);
              INSERT INTO pg_temp.mb_cc0_refresh_state VALUES (true, 6)",
             false,
         ),
         (
-            "0118 confirms the titles",
+            "0119 confirms the titles",
             "ALTER TABLE pg_temp.mb_cc0_refresh_state
                ADD titles_sequence bigint, ADD filled_sequence bigint, ADD revision bigint;
              UPDATE pg_temp.mb_cc0_refresh_state
@@ -1301,7 +1309,7 @@ pub(crate) mod checkpoints {
         ),
     ];
 
-    /// A mirror at 0118 that vouches for its titles.
+    /// A mirror at 0119 that vouches for its titles.
     pub(crate) const CONFIRMED: &str = "DROP TABLE IF EXISTS pg_temp.mb_cc0_refresh_state;
          CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint,
            titles_sequence bigint, filled_sequence bigint, revision bigint);

@@ -42,7 +42,7 @@ pub(super) fn remember_checkpoint(now: u64, checkpoint: Option<String>) {
     CHECKPOINT.set(Some((now, checkpoint)));
 }
 
-/// The replayed sequence, its publish time and the mirror's revision (0118), which moves with
+/// The replayed sequence, its publish time and the mirror's revision (0119), which moves with
 /// every replay write, a title backfill or fill reconcile at an unchanged sequence included.
 /// `None` when the mirror has no checkpoint or the API may not read it: keys then name the
 /// build alone, as before.
