@@ -373,6 +373,12 @@ AS $$
     ON CONFLICT (mbid) DO UPDATE SET artist_mbid = EXCLUDED.artist_mbid, title = EXCLUDED.title, year = EXCLUDED.year, deleted = EXCLUDED.deleted;
 $$;
 
+-- The artist with the shortest titles loses a word that stays broad without it, and then takes it back.
+UPDATE public.mb_artist SET name = '椎' WHERE mbid = '20000000-0000-0000-0000-000000000004';
+SELECT pg_temp.replay();
+SELECT pg_temp.check_first_releases('after an artist lost a word');
+UPDATE public.mb_artist SET name = '櫻庭椎' WHERE mbid = '20000000-0000-0000-0000-000000000004';
+
 -- The artist with most releases loses one word and gains another, which changes no release row.
 UPDATE public.mb_artist SET name = '新星と仲間' WHERE mbid = '20000000-0000-0000-0000-000000000003';
 SELECT pg_temp.replay();
