@@ -225,3 +225,35 @@ body:has(.nt-topbar) { padding-block-end: calc(var(--nt-tabbar-h) + var(--nt-act
 @media (forced-colors: active) {
 	.nt-player-range { appearance: auto; }
 }
+
+.nt-toasts {
+	position: fixed;
+	inset-inline-end: var(--nt-space-3);
+	bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) + var(--nt-space-3));
+	z-index: var(--nt-z-toast);
+	display: flex;
+	flex-direction: column;
+	gap: var(--nt-space-2);
+	max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
+}
+
+.nt-toast {
+	display: flex;
+	align-items: center;
+	gap: var(--nt-space-2) var(--nt-space-3);
+	padding: var(--nt-space-2) var(--nt-space-3);
+	box-shadow: var(--nt-shadow-overlay);
+	border: 1px solid var(--nt-border);
+	border-radius: var(--nt-radius);
+	background: var(--nt-bg-raised);
+	color: var(--nt-fg);
+}
+
+.nt-toast > button {
+	padding: var(--nt-space-1) var(--nt-space-2);
+	border: 1px solid var(--nt-border);
+	border-radius: var(--nt-radius);
+	background: var(--nt-bg);
+	color: var(--nt-fg);
+	white-space: nowrap;
+}

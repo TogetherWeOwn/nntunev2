@@ -250,16 +250,15 @@
 		const last = toasts.at(-1);
 		if (!last || ToastHost || loadingToast || last.id <= fallbackUpTo) return;
 		loadingToast = true;
-		void import('#lib/shell/ToastHost.svelte').then(
-			(loaded) => {
+		void import('#lib/shell/ToastHost.svelte')
+			.then((loaded) => {
 				loadingToast = false;
 				ToastHost = loaded.default;
-			},
-			() => {
+			})
+			.catch(() => {
 				loadingToast = false;
 				fallbackUpTo = untrack(() => toasts.at(-1)?.id ?? fallbackUpTo);
-			}
-		);
+			});
 	});
 
 	function clearShellAtAuthBoundary(): void {
@@ -444,7 +443,7 @@
 {#if toasts.length && (ToastHost || fallback)}
 	<div class="nt-toasts" role="status" aria-live="polite">
 		{#if fallback}
-			<div class="nt-toast" data-testid="toast">{fallback.message || fallback.requestId}</div>
+			<div class="nt-toast" data-testid="toast">{[fallback.message, fallback.requestId].filter(Boolean).join(' ')}</div>
 		{/if}
 		{#if ToastHost}
 			<ToastHost toasts={fallbackUpTo ? toasts.filter((toast) => toast.id > fallbackUpTo) : toasts} bare />
@@ -663,29 +662,6 @@
 	}
 
 	.nt-tabbar { display: none; background: var(--nt-shell-pane); }
-
-	.nt-toasts {
-		position: fixed;
-		inset-inline-end: var(--nt-space-3);
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) + var(--nt-space-3));
-		z-index: var(--nt-z-toast);
-		display: flex;
-		flex-direction: column;
-		gap: var(--nt-space-2);
-		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
-	}
-
-	.nt-toast {
-		display: flex;
-		align-items: center;
-		gap: var(--nt-space-2) var(--nt-space-3);
-		padding: var(--nt-space-2) var(--nt-space-3);
-		box-shadow: var(--nt-shadow-overlay);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg);
-	}
 
 	.nt-body:has(> .nt-right-panel) > :global(main) { width: 100%; }
 
