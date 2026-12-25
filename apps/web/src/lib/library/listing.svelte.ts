@@ -128,7 +128,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 		handleLocalAuthTransition() { boundary(); refresher.handleLocalAuthTransition(); },
 		start(): () => void {
 			const onStorage = (event: StorageEvent) => {
-				if (event.key === LIBRARY_AUTH_TRANSITION_KEY) boundary();
+				if (event.key === LIBRARY_AUTH_TRANSITION_KEY && !(event.oldValue != null && event.newValue === null)) boundary();
 				refresher.handleAuthTransition(event);
 			};
 			window.addEventListener('storage', onStorage);

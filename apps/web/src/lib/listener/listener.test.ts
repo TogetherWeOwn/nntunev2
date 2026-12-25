@@ -18,7 +18,8 @@ function setupBrowser() {
 	vi.stubGlobal('caches', { keys: async () => [], open: async () => {}, delete: async () => true });
 	return {
 		writeGen: (value: string) => storage.setItem(AUTH_GENERATION_KEY, value),
-		dispatchStorage: (key: string) => win.dispatchEvent(Object.assign(new Event('storage'), { key }))
+		dispatchStorage: (key: string, extra?: { oldValue?: string | null; newValue?: string | null }) =>
+			win.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue: null, newValue: null, ...extra }))
 	};
 }
 
@@ -127,9 +128,13 @@ describe('listener host whole-owner replacement', () => {
 
 		const ownerD = await listener.acquire();
 		expect(ownerD?.session.generation).toBe('gen-D');
+		browser.dispatchStorage(LIBRARY_AUTH_TRANSITION_KEY, { oldValue: 'tx-1', newValue: null });
+		expect(listener.current).toBe(ownerD);
+		expect(switches).toEqual(['stale', 'transition', 'fence']);
+
 		notifyLocalAuthTransition();
 		expect(listener.current).toBeNull();
-		expect(switches).toEqual(['stale', 'transition', 'fence', 'transition']);
+		expect(switches).toEqual(['stale', 'transition', 'fence', 'local']);
 		off();
 	});
 

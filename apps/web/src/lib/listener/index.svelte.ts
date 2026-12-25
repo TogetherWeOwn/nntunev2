@@ -20,7 +20,7 @@ export { deriveOwned, ownerOf, ownerOfItem, preserveOwner, type ListenerOwner, t
 
 const SIGN_IN_TURNS = 3;
 
-export type SwitchReason = 'transition' | 'fence' | 'stale' | 'expired';
+export type SwitchReason = 'local' | 'transition' | 'fence' | 'stale' | 'expired';
 
 function createListenerHost() {
 	let current = $state.raw<ManagedListenerOwner | null>(null);
@@ -36,7 +36,7 @@ function createListenerHost() {
 	function ensureWatched() {
 		if (!localWatched) {
 			localWatched = true;
-			unsubLocal = subscribeLocalAuthTransition(() => retire(undefined, 'transition'));
+			unsubLocal = subscribeLocalAuthTransition(() => retire(undefined, 'local'));
 		}
 		if (windowWatched || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
 		windowWatched = true;
@@ -44,8 +44,10 @@ function createListenerHost() {
 		subscribeAuthFenceInvalidation(() => retire(undefined, 'fence'), watcher.signal);
 		window.addEventListener(
 			'storage',
-			({ key }) => {
-				if (key === LIBRARY_AUTH_TRANSITION_KEY) retire(undefined, 'transition');
+			({ key, oldValue, newValue }) => {
+				if (key === LIBRARY_AUTH_TRANSITION_KEY && !(oldValue != null && newValue === null)) {
+					retire(undefined, 'transition');
+				}
 			},
 			{ signal: watcher.signal }
 		);

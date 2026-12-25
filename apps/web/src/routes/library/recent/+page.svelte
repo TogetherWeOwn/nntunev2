@@ -88,7 +88,7 @@
 				}
 				return;
 			}
-			if (reason === 'transition') {
+			if (reason === 'transition' || reason === 'local') {
 				abort?.abort();
 				activeOwner = undefined;
 				view = { kind: 'signin' };

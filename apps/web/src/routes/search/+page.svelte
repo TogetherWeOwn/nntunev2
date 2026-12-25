@@ -23,7 +23,6 @@
 	import { onMount } from 'svelte';
 	import { ApiError } from '#lib/api/client.js';
 	import { playlistClient } from '#lib/api/playlist-client.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
@@ -83,7 +82,6 @@
 		}
 	});
 	onMount(() => mountLibraryRefresher(refresher));
-	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; awaitCrossTabTransition = false; }));
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
@@ -104,17 +102,17 @@
 	let reference = $state<string>();
 	let attempt = $state(0);
 	let reload = $state(0);
-	let awaitCrossTabTransition = false;
+	let crossTabFence = false;
 
 	$effect(() => listener.onSwitch((reason) => {
 		shown = browse = undefined;
-		if (reason === 'transition') {
-			if (awaitCrossTabTransition && !signedOutHere) {
-				awaitCrossTabTransition = false;
-				reload += 1;
-			}
+		if (reason === 'local') {
+			signedOutHere = true;
+			crossTabFence = false;
+		} else if (reason === 'transition') {
+			if (crossTabFence && !signedOutHere) reload += 1;
 		} else {
-			if (reason === 'fence') awaitCrossTabTransition = true;
+			if (reason === 'fence') crossTabFence = true;
 			reload += 1;
 		}
 	}));
@@ -125,6 +123,7 @@
 		void reload;
 		void catalogueVisibility.version;
 		if (q.length < QUERY_MIN) return void (phase = 'idle');
+		if (signedOutHere) return void (phase = 'sign-in');
 		const controller = new AbortController();
 		const { signal } = controller;
 		phase = 'loading';
