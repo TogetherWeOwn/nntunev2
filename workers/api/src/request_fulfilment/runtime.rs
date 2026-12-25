@@ -42,7 +42,7 @@ use super::{
 use super::{
     import::Decoded,
     placement::Reference,
-    reference::{self, PlacementGate, Recorded},
+    reference::{self, Recorded},
     stored_import::Imported,
 };
 
@@ -468,9 +468,7 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
     let (mut app, mirror) = connect_fulfilment(env)
         .await
         .map_err(|_| "fulfilment_database_unavailable")?;
-    // A replacement an earlier tick lost keeps publications and catalogue
-    // changes out until its write is proven to have ended.
-    sink.settle(&mut app).await;
+    sink.settle_previous(&mut app).await;
     let mirror = PgMirror::new(mirror);
     let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
     let start_imports = var(START_IMPORTS).as_deref() == Some("1");

@@ -198,6 +198,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         # A default here would make a deleted variable look like a requested shutdown.
         self.assertEqual(deploy["env"]["REQUEST_FULFILMENT_PRODUCTION_ENABLED"],
                          "${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}")
+        # Nor may either import setting: unset must reach the renderer and the grants as unset, which imports nothing.
+        for name in ("REQUEST_FULFILMENT_PRODUCTION_IMPORTS", "REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS"):
+            self.assertEqual(deploy["env"][name], f"${{{{ vars.{name} }}}}")
         steps = deploy["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
@@ -214,6 +217,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(grants["name"], "Apply request-fulfilment database grants")
         self.assertEqual(grants["if"], "env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'")
         self.assertIn("request_fulfilment_database.py production", grants["run"])
+        self.assertEqual(grants["env"]["REQUEST_FULFILMENT_IMPORTS"], "${{ vars.REQUEST_FULFILMENT_PRODUCTION_IMPORTS }}")
         redact = steps[at["Apply and verify production query redaction"]]
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py apply", redact["run"])
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py\n", redact["run"])

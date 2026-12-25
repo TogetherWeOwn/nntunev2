@@ -711,6 +711,23 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
     gate.settle(&mut app, &claim(15)).await;
     assert_eq!(counted().await, (7, 7));
 
+    // A scheduled tick has no claim of its own. It still settles a proven
+    // publication after the grace period, even when no new release arrives.
+    assert!(gate.claim(&claim(25)).await);
+    let tx = app.transaction().await.unwrap();
+    gate.bind(&claim(25), &tx).await.unwrap();
+    tx.commit().await.unwrap();
+    lost.settle_claims(&mut other, None).await;
+    assert_eq!(counted().await, (8, 8));
+    set(backdate).await;
+    lost.settle_claims(&mut other, None).await;
+    lost.settle_claims(&mut other, None).await;
+    assert_eq!(counted().await, (7, 7));
+    assert_eq!(
+        receipts(25).await,
+        [(PUBLISHER.to_owned(), bound(25).await)]
+    );
+
     // A lost publisher's committed claim with its exact receipt is counted out
     // by the next settlement after a minute, and only that one.
     assert!(gate.claim(&claim(14)).await);

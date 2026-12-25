@@ -364,9 +364,11 @@ nothing is retried once a migration has started.
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
 `.github/scripts/request_fulfilment_database.py`. It only adds grants: removing one
-from the script does not revoke it in production. It runs after the Workers ship, so
-a refusal (writer role, database or object ownership not matching) fails the deploy
-run without holding back the code.
+from the script does not revoke it in production. The rights for
+[new imports](track-requests.md#pausing-new-imports) are the exception: each run
+withdraws them unless `REQUEST_FULFILMENT_PRODUCTION_IMPORTS` is `true`. It runs
+after the Workers ship, so a refusal (writer role, database or object ownership not
+matching) fails the deploy run without holding back the code.
 
 `production_migrate.py` applies through `.github/scripts/apply_migration.py`,
 which verifies the file bytes against `migrations/manifest.toml` and writes a

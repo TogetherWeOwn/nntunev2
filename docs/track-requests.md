@@ -403,6 +403,25 @@ paused request already published stay held until it resumes. Each paused cron
 logs `request fulfilment new imports paused: tick ran <true|false>, <n>
 releasing, <m> waiting to import`.
 
+In production two `production` Environment variables control this. Both are
+unset by default, so production imports nothing until someone opts in:
+
+- `REQUEST_FULFILMENT_PRODUCTION_IMPORTS=true` gives the writer its import
+  rights in the deploy's last step. A deploy without it withdraws them, and the
+  cron then stops at `fulfilment_imports_not_ready` before it takes a request.
+- `REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS=true` renders the Worker var. It
+  needs the import rights and the
+  [placement coordinator](../containers/mb-import/README.md#publication-during-catalogue-changes).
+  Without either, the deploy fails before Stream or the API changes. Unset or
+  `false` pauses.
+
+Opting in publishes only albums whose references are recorded. Any other album
+is fetched, held as `not_on_source` and fetched again each week.
+
+Any value other than `true`, `false` or unset fails the deploy at the same
+point. Both are read only while fulfilment is on: its own switch set to `false`
+[ends imports too](#source-connection-fulfilment), whatever these two say.
+
 Pausing imports and withdrawing database rights are separate operations.
 Before withdrawing rights, pause imports and confirm a tick with no releases
 in progress. Keep stored audio and publication receipts in place for replay.
@@ -780,9 +799,11 @@ Production arms it only when the `production` Environment variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
 adds the var and both secrets from the same Environment, or fails.
 Only a set `false` switches it off again. That deploy removes the cron, the
-catalogue writer binding and the vars `REQUEST_FULFILMENT_ENABLED`,
-`REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
+catalogue writer and placement coordinator bindings and the vars
+`REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
+`REQUEST_FULFILMENT_START_IMPORTS`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. It leaves the writer's database rights as
+they are. The music-P1 fixture shares the writer and
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
 fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
 fulfilment stays on, when the switch arrives empty, when the config is only

@@ -117,6 +117,26 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
+        start, rights = "REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS", "REQUEST_FULFILMENT_PRODUCTION_IMPORTS"
+        paused = launch.api_config(placement, verified_hyperdrive_ids=(*bindings, "9" * 32))
+        self.assertNotIn("REQUEST_FULFILMENT_START_IMPORTS", paused["vars"])
+        for settings in ({start: ""}, {start: "false"}, {rights: "true"}, {start: "false", rights: "true"}):
+            with self.subTest(settings=settings):
+                self.assertEqual(launch.api_config(placement | settings, verified_hyperdrive_ids=(*bindings, "9" * 32)), paused)
+        opted = placement | {start: "true", rights: "true"}
+        self.assertEqual(launch.api_config(opted, verified_hyperdrive_ids=(*bindings, "9" * 32)),
+                         paused | {"vars": paused["vars"] | {"REQUEST_FULFILMENT_START_IMPORTS": "1"}})
+        for wrong in ({rights: ""}, {rights: "false"}, {start: "1"}, {start: "TRUE"}, {start: "false", rights: "yes"}):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                launch.api_config(opted | wrong, verified_hyperdrive_ids=(*bindings, "9" * 32))
+        with self.assertRaises(ValueError):
+            launch.api_config(opted | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": ""}, verified_hyperdrive_ids=bindings)
+        # Fulfilment's own switch wins over the import settings, even malformed ones.
+        off = launch.api_config(env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false"}, verified_hyperdrive_ids=bindings[:-1])
+        for settings in ({}, {start: "yes", rights: "yes"}, {rights: ""}):
+            with self.subTest(off=settings):
+                self.assertEqual(launch.api_config(opted | settings | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false"},
+                                                   verified_hyperdrive_ids=bindings[:-1]), off)
 
     def test_request_fulfilment_policy_uses_private_catalogue_and_its_own_credential(self):
         env = PLAYBACK | {

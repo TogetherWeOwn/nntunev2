@@ -618,6 +618,17 @@ impl<'a> ProgrammaticSink<'a> {
         .await
     }
 
+    /// A lost publication reply can leave the album playable and its claim
+    /// counted. Recovery must not depend on another album being published.
+    pub(super) async fn settle_previous(&self, app: &mut impl PgConnect) {
+        let (environment, _) = self.scope();
+        if let Some(mut gate) = self.placement_gate(&environment).await {
+            gate.settle_reference(app).await;
+            let mut writer = self.writer().await;
+            gate.settle_claims(&mut writer, None).await;
+        }
+    }
+
     /// The coordinator's own path to the gate's primary, if one is bound.
     async fn placement_gate(&self, publisher: &str) -> Option<Gate> {
         let target = self.env.hyperdrive(PLACEMENT_BINDING).ok()?;
