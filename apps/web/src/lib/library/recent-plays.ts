@@ -1,5 +1,5 @@
 import { ApiError } from '../api/client.js';
-import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
+import { readTrack, type CatalogueTrack } from '../catalogue/client.js';
 import type { ListenerOwner, Owned } from '../listener/ownership.js';
 import { toLibraryItems, type LibraryItem } from './cache.js';
 
@@ -69,11 +69,17 @@ export async function unlistedPlayItems(
 ): Promise<Map<string, Owned<LibraryItem>>> {
 	const recordings = new Map(plays.filter(({ trackId }) => !listed.has(trackId)).map((play) => [play.trackId, play.recordingMbid ?? play.trackId]));
 	const found = new Map<string, Owned<CatalogueTrack> | null>();
-	try {
-		await readTracks(owner, [...recordings.values()], signal, found);
-	} catch (error) {
-		if (error instanceof ApiError && error.status === 401) throw error;
-	}
+	const todo = [...new Set(recordings.values())];
+	const lane = async () => {
+		for (let mbid = todo.shift(); mbid && !signal.aborted; mbid = todo.shift()) {
+			try {
+				found.set(mbid, await readTrack(owner, mbid, signal));
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 401) throw error;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: 4 }, lane));
 	return new Map([...recordings].flatMap(([trackId, recording]) => {
 		const track = found.get(recording);
 		if (!track?.available) return [];

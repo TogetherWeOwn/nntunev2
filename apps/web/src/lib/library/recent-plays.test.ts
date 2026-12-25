@@ -55,6 +55,7 @@ describe('unlistedPlayItems', () => {
 		const get = vi.fn(async (path: string) => {
 			const answer = answers[path.slice('/v1/tracks/'.length)] ?? refusal(404);
 			if (answer instanceof Error) throw answer;
+			await new Promise((resolve) => setTimeout(resolve)); // A refusal arrives before the songs do.
 			return answer;
 		});
 		const owner = { api: { get }, own: <T>(value: T) => value } as unknown as ListenerOwner;
@@ -70,13 +71,17 @@ describe('unlistedPlayItems', () => {
 		expect(get.mock.calls.map(([path]) => path)).toEqual([`/v1/tracks/${mbid(1)}`, `/v1/tracks/${mbid(2)}`]);
 	});
 
-	it('leaves out a song that no longer plays and keeps the rest when one lookup fails', async () => {
+	it('leaves out a song that no longer plays', async () => {
+		const { items } = lookUp({ [mbid(1)]: { mbid: mbid(1), title: 'Withdrawn', available: false } }, [played(mbid(1))]);
+		expect([...(await items).keys()]).toEqual([]);
+	});
+
+	it('keeps every other song when the first lookup fails', async () => {
+		const songs = [2, 3, 4, 5, 6].map(mbid);
 		const { items } = lookUp({
-			[mbid(1)]: { mbid: mbid(1), title: 'Found', available: true },
-			[mbid(2)]: { mbid: mbid(2), title: 'Withdrawn', available: false },
-			[mbid(3)]: refusal(503)
-		}, [played(mbid(1)), played(mbid(2)), played(mbid(3))]);
-		expect([...(await items).keys()]).toEqual([mbid(1)]);
+			[mbid(1)]: refusal(503), ...Object.fromEntries(songs.map((id) => [id, { mbid: id, title: 'Found', available: true }]))
+		}, [mbid(1), ...songs].map((id) => played(id)));
+		expect([...(await items).keys()]).toEqual(songs);
 	});
 
 	it('reports a session that ended', async () => {
