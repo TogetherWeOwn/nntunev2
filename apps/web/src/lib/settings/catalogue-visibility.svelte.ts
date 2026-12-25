@@ -1,3 +1,4 @@
+import { needsReload } from '../api/client.js';
 import { memberSettings } from './member-settings.svelte.js';
 
 export const catalogueVisibility = {
@@ -11,8 +12,9 @@ export const catalogueVisibility = {
 		return memberSettings.loaded;
 	},
 	playableOnly: () => memberSettings.load().then(() => !memberSettings.value.show_unavailable),
-	async set(next: boolean) {
+	/** False if it failed, and `reload` if only a new load of the page helps. */
+	async set(next: boolean): Promise<boolean | 'reload'> {
 		if (next === memberSettings.value.show_unavailable) return true;
-		return memberSettings.update({ show_unavailable: next }).then(() => true, () => false);
+		return memberSettings.update({ show_unavailable: next }).then(() => true, (cause) => needsReload(cause) && 'reload');
 	}
 };

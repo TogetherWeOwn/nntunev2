@@ -136,10 +136,19 @@ import also return `session_binding`, so the page can tell whose items it got.
 
 Hide, the account settings and the taste profile require the header on every change:
 `PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and `DELETE
-/v1/me/taste-exclusions`. The binding comes from the `GET` of the same routes. A change without
-it, or with one of another session, answers `412` and stores nothing. The web app then loads
-again for the listener of now, in every tab. It sends no header if no answer gave it a binding,
-as with an API from before this, which stores the change.
+/v1/me/taste-exclusions`. The `GET` of the same routes returns the binding. A change without it,
+or with one of another session, answers `412` and stores nothing.
+
+The web app takes the binding from the first question it asked that any answer names a session
+for, `GET /v1/me/likes/session` included.
+
+- **Wrong binding:** after the `412` the web app loads again for the listener of now, in every
+  tab.
+- **Missing binding:** no answer named a session, for example because the API was from before
+  this when the page loaded. The page does not load again by itself. After the `412` it asks the
+  listener to reload it. An API from before this ignores the header and stores the change.
+- **Named too late:** if only a question sent after the press was answered, the web app sends
+  nothing and says "Try again". The cookie can have changed before that question.
 
 | Route | Purpose |
 |---|---|

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, PENDING_PREFIX, SESSION_BINDING_HEADER } from '../auth-fence.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -9,16 +9,19 @@ const signInOf = (who: Who) => `${who.repeat(42)}A`;
 const SONG = 'aaaaaaaa-0000-4000-8000-000000000001', ARTIST = 'bbbbbbbb-0000-4000-8000-000000000001';
 
 /** The server: whose cookie the browser has, and what is stored for each listener. `api` is `before` for one that knows no names. */
-let cookie: Who, rows: Record<Who, Rows>, api: 'now' | 'before', down: boolean, said: string[];
-/** Runs before the server looks at the cookie of a read. */
+let cookie: Who, rows: Record<Who, Rows>, api: 'now' | 'before', down: boolean | ((path: string) => boolean), said: string[], cached: Set<string>;
+/** Holds back the answer to a read. */
 let read: ((path: string) => Promise<void> | void) | undefined;
 
 async function server(url: string, { method = 'GET', headers, body }: RequestInit = {}): Promise<Response> {
 	const path = url.replace('https://api.example.test/v1/me/', '');
 	if (method === 'GET') {
+		const asker = cookie;
 		await read?.(path);
-		if (down) return Response.json({}, { status: 503 });
-		const own = rows[cookie], name = api === 'now' && { session_binding: signInOf(cookie) };
+		if (typeof down === 'function' ? down(path) : down) return Response.json({}, { status: 503 });
+		// The browser puts the cookie on a request when it leaves. An API from before names a sign-in only for likes.
+		if (path === 'likes/session') return Response.json({ session_binding: signInOf(asker) });
+		const own = rows[asker], name = api === 'now' && { session_binding: signInOf(asker) };
 		if (path === 'settings') return Response.json({ show_unavailable: true, mono_audio: own.mono, ...name });
 		if (path === 'taste-exclusions') return Response.json({ items: own.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), ...name });
 		const of = (kind: string) => own.hidden.filter((entry) => entry.startsWith(kind)).map((entry) => ({ id: entry.split('/')[1], title: 'Song', artist: 'Band', name: 'Band' }));
@@ -36,13 +39,13 @@ async function server(url: string, { method = 'GET', headers, body }: RequestIni
 const generation = () => window.localStorage.getItem(AUTH_GENERATION_KEY);
 beforeEach(async () => {
 	vi.resetModules();
-	cookie = 'A', api = 'now', down = false, read = undefined, said = [];
+	cookie = 'A', api = 'now', down = false, read = undefined, said = [], cached = new Set();
 	rows = { A: { hidden: [], taste: [], mono: false }, B: { hidden: [], taste: [], mono: false } };
 	const kept: Record<string, string> = {};
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: Object.assign(Object.create({
 		getItem: (key: string) => kept[key] ?? null, setItem: (key: string, value: string) => void (kept[key] = value), removeItem: (key: string) => void delete kept[key]
 	})) }));
-	vi.stubGlobal('caches', { keys: async () => [] });
+	vi.stubGlobal('caches', { keys: async () => [...cached], open: async (name: string) => void cached.add(name), delete: async (name: string) => cached.delete(name) });
 	vi.stubGlobal('fetch', vi.fn(server));
 	(await import('../shell/toasts.js')).onToasts((toasts) => { said = toasts.map(({ message }) => message); });
 });
@@ -52,19 +55,19 @@ afterEach(() => vi.unstubAllGlobals());
 const choices = {
 	'a hidden song': async () => {
 		const { hidden } = await import('./hidden.svelte.js');
-		return { store: hidden, press: (on: boolean) => on ? hidden.hideTrack(SONG as never, 'Song', 'Band') : hidden.unhideTrack(SONG as never), shows: () => hidden.isTrackHidden({ recordingMbid: SONG as never }), kept: { hidden: [`tracks/${SONG}`] }, says: [] };
+		return { store: hidden, press: (on: boolean) => on ? hidden.hideTrack(SONG as never, 'Song', 'Band') : hidden.unhideTrack(SONG as never), shows: () => hidden.isTrackHidden({ recordingMbid: SONG as never }), kept: { hidden: [`tracks/${SONG}`] }, says: [], unnamed: 'reload' };
 	},
 	'a blocked artist': async () => {
 		const { hidden } = await import('./hidden.svelte.js');
-		return { store: hidden, press: (on: boolean) => on ? hidden.hideArtist(ARTIST, 'Band') : hidden.unhideArtist(ARTIST), shows: () => hidden.isArtistHidden({ artistMbid: ARTIST }), kept: { hidden: [`artists/${ARTIST}`] }, says: [] };
+		return { store: hidden, press: (on: boolean) => on ? hidden.hideArtist(ARTIST, 'Band') : hidden.unhideArtist(ARTIST), shows: () => hidden.isArtistHidden({ artistMbid: ARTIST }), kept: { hidden: [`artists/${ARTIST}`] }, says: [], unnamed: 'reload' };
 	},
 	'a song left out of the taste profile': async () => {
 		const { tasteExclusions } = await import('./taste-exclusions.svelte.js');
-		return { store: tasteExclusions, press: (on: boolean) => tasteExclusions.set('track', 't1', on), shows: () => tasteExclusions.has('track', 't1'), kept: { taste: ['t1'] }, says: ['We couldn’t update your taste profile. Try again.'] };
+		return { store: tasteExclusions, press: (on: boolean) => tasteExclusions.set('track', 't1', on), shows: () => tasteExclusions.has('track', 't1'), kept: { taste: ['t1'] }, says: ['We couldn’t update your taste profile. Try again.'], unnamed: false };
 	},
 	'an account setting': async () => {
 		const { memberSettings } = await import('./member-settings.svelte.js');
-		return { store: memberSettings, press: (on: boolean) => memberSettings.update({ mono_audio: on }).then(() => true, () => false), shows: () => memberSettings.value.mono_audio, kept: { mono: true }, says: [] };
+		return { store: memberSettings, press: (on: boolean) => memberSettings.update({ mono_audio: on }).then(() => true, () => false), shows: () => memberSettings.value.mono_audio, kept: { mono: true }, says: [], unnamed: false };
 	}
 };
 const none = (): Rows => ({ hidden: [], taste: [], mono: false });
@@ -99,10 +102,10 @@ describe.each(Object.entries(choices))('%s', (_, open) => {
 
 	it('is not stored while no answer has named the sign-in, and nobody is taken for a new listener because of it', async () => {
 		down = true;
-		const { store, press, kept } = await open();
+		const { store, press, kept, unnamed } = await open();
 		await store.load();
 		const before = generation();
-		expect(await press(true)).toBe(false);
+		expect(await press(true)).toBe(unnamed);
 		expect(rows).toEqual({ A: none(), B: none() });
 		expect(generation()).toBe(before);
 		down = false;
@@ -116,6 +119,8 @@ it('a song hidden before the list has come waits for it, and is stored for the l
 	const { store, press, shows, kept } = await choices['a hidden song']();
 	const answer = Promise.withResolvers<void>();
 	read = () => answer.promise;
+	void store.load();
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
 	const done = press(true);
 	expect(shows()).toBe(true);
 	await new Promise((resolve) => setTimeout(resolve));
@@ -141,4 +146,141 @@ it('an answer for someone else than the answers before it is dropped, and everyt
 	expect([song.shows(), taste.shows(), setting.shows()]).toEqual([false, true, false]);
 	expect(await song.press(true)).toBe(true);
 	expect(rows.B.hidden).toEqual([`tracks/${SONG}`]);
+});
+
+/** Another part of the page, such as the likes, asks whose it is. */
+async function askLikes() {
+	const [{ readSessionBinding }, { captureAuthFence }] = [await import('../library/session-verification.js'), await import('../auth-fence.js')];
+	const owner = (await captureAuthFence())!;
+	return readSessionBinding(owner.signal, owner);
+}
+const reads = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === 'GET' && !String(url).endsWith('likes/session')).length;
+
+describe('a Hide on a page that has loaded none of the three', () => {
+	const failing = (path: string) => path !== 'likes/session';
+
+	it('is not stored for the next listener when the likes said whose the page is', async () => {
+		down = failing;
+		const { store, press, shows } = await choices['a hidden song']();
+		await askLikes();
+		await store.load();
+		down = false;
+		const before = generation();
+		cookie = 'B';
+		expect(await press(true)).toBe(false);
+		expect(rows).toEqual({ A: none(), B: none() });
+		expect(generation()).not.toBe(before);
+		await vi.waitFor(() => expect(store.loaded).toBe(true));
+		expect(shows()).toBe(false);
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: none(), B: { ...none(), hidden: [`tracks/${SONG}`] } });
+	});
+
+	it('is not stored for the next listener when only the list was asked for and failed', async () => {
+		down = failing;
+		const { store, press } = await choices['a hidden song']();
+		await store.load();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+		down = false;
+		cookie = 'B';
+		expect(await press(true)).toBe(false);
+		expect(rows).toEqual({ A: none(), B: none() });
+	});
+
+	it('is not stored for the next listener when nothing has said whose the page is', async () => {
+		down = true;
+		const { store, press } = await choices['a hidden song']();
+		await store.load();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+		down = false;
+		cookie = 'B';
+		expect(await press(true)).toBe(false);
+		expect(rows).toEqual({ A: none(), B: none() });
+		// The list of the next listener is there now, and so the next press is theirs.
+		expect(store.loaded).toBe(true);
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: none(), B: { ...none(), hidden: [`tracks/${SONG}`] } });
+	});
+
+	it('is not stored for the next listener while the list asked for by the earlier one is still on its way', async () => {
+		const answer = Promise.withResolvers<void>();
+		read = () => answer.promise;
+		const { store, press } = await choices['a hidden song']();
+		void store.load();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+		cookie = 'B';
+		const done = press(true);
+		answer.resolve();
+		expect(await done).toBe(false);
+		expect(rows).toEqual({ A: none(), B: none() });
+	});
+
+	it('believes the question that left first, not the answer that came first', async () => {
+		const likes = Promise.withResolvers<void>();
+		read = (path) => path === 'likes/session' ? likes.promise : undefined;
+		const { store, press } = await choices['a hidden song']();
+		const asked = askLikes();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+		cookie = 'B';
+		await store.load();
+		likes.resolve();
+		await asked;
+		expect(await press(true)).toBe(false);
+		expect(rows.B).toEqual(none());
+	});
+
+	it('is stored once when the list failed once and then loads', async () => {
+		down = failing;
+		const { store, press, shows } = await choices['a hidden song']();
+		await store.load();
+		down = false;
+		expect(await press(true)).toBe(true);
+		expect([store.loaded, shows()]).toEqual([true, true]);
+		expect(rows).toEqual({ A: { ...none(), hidden: [`tracks/${SONG}`] }, B: none() });
+		expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+		expect(reads()).toBe(2);
+	});
+});
+
+describe('a page loaded from an API from before the names, once the newer one is back', () => {
+	const reload = 'We couldn’t do that. Reload this page and try again.';
+
+	it('says to reload it, for a Hide and for the taste profile', async () => {
+		api = 'before';
+		const [song, taste] = [await choices['a hidden song'](), await choices['a song left out of the taste profile']()];
+		await Promise.all([song.store.load(), taste.store.load()]);
+		api = 'now';
+		const { hiddenMenuActions } = await import('./hidden.svelte.js');
+		hiddenMenuActions({ recordingMbid: SONG as never, title: 'Song', artist: 'Band' })[0]!.run();
+		await vi.waitFor(() => expect(said).toEqual([reload]));
+		expect(song.shows()).toBe(false);
+		expect(await taste.press(true)).toBe(false);
+		expect(said).toContain('We couldn’t update your taste profile. Reload this page and try again.');
+		expect(rows).toEqual({ A: none(), B: none() });
+	});
+
+	it('works on without a reload if the likes said whose it is', async () => {
+		api = 'before';
+		const { store, press } = await choices['a hidden song']();
+		await store.load();
+		await askLikes();
+		api = 'now';
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: { ...none(), hidden: [`tracks/${SONG}`] }, B: none() });
+	});
+});
+
+describe('the next listener’s own menu on a page the earlier one left open', () => {
+	it.each(['refused by storage', 'missed'] as const)('stores a Hide on the first press (switch %s)', async (how) => {
+		const { store, press } = await choices['a hidden song']();
+		await store.load();
+		if (how === 'refused by storage') cached.add(`${PENDING_PREFIX}switch-to-b`);
+		else window.localStorage.setItem(AUTH_GENERATION_KEY, 'next-generation');
+		cookie = 'B';
+		const run = (await import('../interactions/opened-by.js')).openedBy();
+		let done: Promise<unknown> | undefined;
+		expect(await run(() => { done = press(true); })).toBe(true);
+		expect(await done).toBe(true);
+		expect(rows).toEqual({ A: none(), B: { ...none(), hidden: [`tracks/${SONG}`] } });
+	});
 });
