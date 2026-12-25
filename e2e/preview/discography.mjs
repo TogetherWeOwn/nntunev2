@@ -8,14 +8,16 @@ export default async function walk({ page, origin, shot, check }) {
   const releases = page.getByRole('region', { name: 'Releases', exact: true });
   const cards = releases.getByRole('link');
   const tracks = title => page.getByRole('list', { name: `${title} tracks`, exact: true }).getByRole('listitem');
-  // The preview's few database sessions can refuse a read. Press what a listener would, and
-  // no more than three times, so a read that keeps failing still stops the walk.
+  // The preview's few database sessions can refuse a read. Press what a listener would, but only
+  // twice in the whole walk: a page that keeps needing it is broken.
+  let presses = 0;
   const shown = async (wanted, name) => {
     const retry = page.getByRole('main').getByRole('button', { name: 'Try again', exact: true });
-    for (let presses = 0; ; presses++) {
+    for (;;) {
       await wanted.or(retry).first().waitFor();
       if (await wanted.isVisible()) return;
-      if (presses === 3) throw new Error(`${name} still did not load after ${presses} tries`);
+      if (presses === 2) throw new Error(`${name} did not load, and this walk has already tried twice`);
+      presses++;
       console.log(`${name} did not load, pressing Try again`);
       await retry.first().click();
     }
