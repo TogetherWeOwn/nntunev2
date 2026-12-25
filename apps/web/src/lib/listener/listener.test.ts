@@ -213,4 +213,29 @@ describe('listener host whole-owner replacement', () => {
 		offSwitch();
 		offStale();
 	});
+
+	it('re-checks navigator.locks on acquire() instead of returning a cached owner when locks are denied', async () => {
+		const browser = setupBrowser();
+		browser.writeGen('gen-A');
+		const { listener } = await import('./index.svelte.js');
+
+		const ownerA = await listener.acquire();
+		expect(ownerA).toBeDefined();
+
+		const originalLocks = navigator.locks;
+		Object.defineProperty(navigator, 'locks', {
+			configurable: true,
+			get() {
+				throw new DOMException('Locks denied', 'SecurityError');
+			}
+		});
+		try {
+			expect(await listener.acquire()).toBeUndefined();
+		} finally {
+			Object.defineProperty(navigator, 'locks', { configurable: true, value: originalLocks });
+		}
+
+		const ownerA2 = await listener.acquire();
+		expect(ownerA2).toBe(ownerA);
+	});
 });

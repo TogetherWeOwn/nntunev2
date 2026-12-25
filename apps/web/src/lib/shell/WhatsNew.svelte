@@ -35,8 +35,8 @@
 		activeOwner = undefined;
 		requestsPending = false;
 		clearData();
-		if (open) void refresh(true);
-		else if (untrack(() => following)) void refresh(false);
+		if (open) void refresh(true, true);
+		else if (untrack(() => following)) void refresh(false, true);
 	}));
 
 	const requestTime = (row: TrackRequest) => (row.resolved_at ?? 0) * 1000;
@@ -56,21 +56,21 @@
 		}
 	}
 
-	async function refresh(withRequests: boolean) {
+	async function refresh(withRequests: boolean, readOnly = false) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		const readRequests = (requestsPending ||= withRequests);
-		await read(readRequests, signal).catch(() => {});
+		await read(readRequests, signal, readOnly).catch(() => {});
 		if (signal.aborted) return;
 		requestsPending = false;
 		if (readRequests) loaded = true;
 	}
 
-	async function read(withRequests: boolean, signal: AbortSignal) {
+	async function read(withRequests: boolean, signal: AbortSignal, readOnly = false) {
 		await ensureLibraryScope();
 		if (activeOwner && !activeOwner.isCurrent()) clearData();
 		activeOwner = undefined;
-		const owner = await listener.acquire(signal);
+		const owner = await listener.acquire(signal, { readOnly });
 		if (!owner || signal.aborted) return;
 		activeOwner = owner;
 		const artists = saved.list('artist').slice(0, 50).map((row) => row.id);

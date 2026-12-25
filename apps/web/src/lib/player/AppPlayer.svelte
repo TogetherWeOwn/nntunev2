@@ -88,7 +88,8 @@
 	$effect(() => {
 		if (signedOut) return;
 		if (!activeListener) {
-			void untrack(() => listener.acquire());
+			const readOnly = untrack(() => listener.revision > 0);
+			void untrack(() => listener.acquire(undefined, { readOnly }));
 			return;
 		}
 		void untrack(() => {

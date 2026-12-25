@@ -118,10 +118,12 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 		violations.push({ line: lineAt(text, offset), rule, message });
 	};
 
+	const specifierName = ({ imported, local }: Node): string => imported?.name ?? local?.name ?? '';
+
 	function walk(node: Node, insideOnMount: boolean): void {
 		if (node.type === 'ImportDeclaration') {
 			const spec: string = node.source?.value ?? '';
-			const imported = (node.specifiers ?? []).map((item: Node) => item.imported?.name ?? item.local?.name ?? '');
+			const imported = (node.specifiers ?? []).map(specifierName);
 
 			if (/\/auth-fence(\.js|\.ts)?$/.test(spec) && !AUTH_FENCE_ALLOWED.has(file)) {
 				for (const item of node.specifiers ?? []) {
@@ -133,7 +135,7 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 						);
 						continue;
 					}
-					const name = item.imported?.name ?? item.local?.name ?? '';
+					const name = specifierName(item);
 					if (AUTH_FENCE_SYMBOLS.has(name)) {
 						record(
 							node.start,
@@ -173,6 +175,17 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 					node.start,
 					'forged-owned',
 					`casts to \`${target}\`; load playable data through listener (src/lib/listener) or transform with deriveOwned instead of casting`
+				);
+			}
+		}
+
+		if (!inListener && file !== '/src/lib/library/listing.svelte.ts' && node.type === 'CallExpression') {
+			const callee = node.callee;
+			if (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.name === 'fixtureOwner') {
+				record(
+					node.start,
+					'forged-owned',
+					'calls `.fixtureOwner()` outside src/lib/library/listing.svelte.ts; acquire the listener through useListenerLoad or listener.acquire'
 				);
 			}
 		}

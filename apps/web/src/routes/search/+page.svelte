@@ -103,16 +103,17 @@
 	let phase = $state<'idle' | 'loading' | 'error' | 'sign-in'>('idle');
 	let reference = $state<string>();
 	let attempt = $state(0);
+	let reload = $state(0);
 
-	$effect(() => {
-		void listener.revision;
+	$effect(() => listener.onSwitch((reason) => {
 		shown = browse = undefined;
-	});
+		if (reason !== 'transition') reload += 1;
+	}));
 
 	$effect(() => {
 		const [q, active] = [query, tab];
 		void attempt;
-		void listener.revision;
+		void reload;
 		void catalogueVisibility.version;
 		if (q.length < QUERY_MIN) return void (phase = 'idle');
 		const controller = new AbortController();
@@ -165,7 +166,7 @@
 	});
 
 	$effect(() => {
-		void listener.revision;
+		void reload;
 		if (query || !session || browse) return;
 		const controller = new AbortController();
 		const { signal } = controller;

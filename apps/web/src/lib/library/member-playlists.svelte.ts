@@ -350,26 +350,32 @@ async function activePlaylists(): Promise<MemberPlaylistsStore | undefined> {
 	return owner ? playlistsStore.forOwner(owner) : undefined;
 }
 
+function runOnPlaylists<T>(run: (store: MemberPlaylistsStore) => Promise<T>, fallback: T): Promise<T> {
+	const owner = listener.current;
+	if (owner?.isCurrent()) return run(playlistsStore.forOwner(owner));
+	return activePlaylists().then((store) => (store ? run(store) : fallback));
+}
+
 export const memberPlaylists: MemberPlaylistsStore = {
 	get playlists() { return playlistsStore.current.playlists; },
 	get folders() { return playlistsStore.current.folders; },
 	get status() { return playlistsStore.current.status; },
 	get: (id) => playlistsStore.current.get(id),
 	freeName: (base) => playlistsStore.current.freeName(base),
-	async load() { await (await activePlaylists())?.load(); },
+	load: () => runOnPlaylists((store) => store.load(), undefined),
 	tracksOf: (id) => playlistsStore.current.tracksOf(id),
 	holds: (id, mbid) => playlistsStore.current.holds(id, mbid),
-	read: async (id, signal) => (await activePlaylists())?.read(id, signal) ?? null,
-	recommendations: async (id, signal) => (await activePlaylists())?.recommendations(id, signal) ?? [],
-	create: async (options) => (await activePlaylists())?.create(options),
-	update: async (id, patch) => (await activePlaylists())?.update(id, patch) ?? false,
-	remove: async (id) => (await activePlaylists())?.remove(id) ?? false,
-	duplicate: async (id) => (await activePlaylists())?.duplicate(id),
-	add: async (id, ids) => (await activePlaylists())?.add(id, ids) ?? false,
-	removeTrack: async (id, mbid) => (await activePlaylists())?.removeTrack(id, mbid) ?? false,
-	reorderTracks: async (id, order) => (await activePlaylists())?.reorderTracks(id, order) ?? false,
-	setCover: async (id, cover) => (await activePlaylists())?.setCover(id, cover) ?? false,
-	createFolder: async (name) => (await activePlaylists())?.createFolder(name),
-	renameFolder: async (id, name) => (await activePlaylists())?.renameFolder(id, name) ?? false,
-	deleteFolder: async (id) => (await activePlaylists())?.deleteFolder(id) ?? false
+	read: (id, signal) => runOnPlaylists((store) => store.read(id, signal), null),
+	recommendations: (id, signal) => runOnPlaylists((store) => store.recommendations(id, signal), []),
+	create: (options) => runOnPlaylists((store) => store.create(options), undefined),
+	update: (id, patch) => runOnPlaylists((store) => store.update(id, patch), false),
+	remove: (id) => runOnPlaylists((store) => store.remove(id), false),
+	duplicate: (id) => runOnPlaylists((store) => store.duplicate(id), undefined),
+	add: (id, ids) => runOnPlaylists((store) => store.add(id, ids), false),
+	removeTrack: (id, mbid) => runOnPlaylists((store) => store.removeTrack(id, mbid), false),
+	reorderTracks: (id, order) => runOnPlaylists((store) => store.reorderTracks(id, order), false),
+	setCover: (id, cover) => runOnPlaylists((store) => store.setCover(id, cover), false),
+	createFolder: (name) => runOnPlaylists((store) => store.createFolder(name), undefined),
+	renameFolder: (id, name) => runOnPlaylists((store) => store.renameFolder(id, name), false),
+	deleteFolder: (id) => runOnPlaylists((store) => store.deleteFolder(id), false)
 };

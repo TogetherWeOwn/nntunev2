@@ -37,15 +37,13 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 	let requiresSignIn = $state(false);
 	let account = $state.raw<ListingAccount>();
 	let accountOwner = $state.raw<ListenerOwner>();
-	let legacyReady = $state(false);
 	let trackLikes = $state.raw<ReturnType<TrackLikesModule['createLibraryTrackLikes']>>();
 	let likesModule: TrackLikesModule | undefined;
 	let likesLoading: Promise<void> | undefined;
 	let alive = true;
 	const loadLikesModule = () => (likesLoading ??= import('./library-track-likes.svelte.js').then((module) => { likesModule = module; }));
 
-	const effectiveOwner = $derived(accountOwner ?? (legacyReady && legacyFixture() ? listener.current ?? undefined : undefined));
-	const ownedItems = $derived<Owned<LibraryItem>[]>(effectiveOwner ? effectiveOwner.ownAll(items) : []);
+	const ownedItems = $derived<Owned<LibraryItem>[]>(accountOwner ? accountOwner.ownAll(items) : []);
 
 	function boundary() {
 		options.onBoundary?.();
@@ -66,13 +64,11 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			if (receipt.accountSession && sessionBinding && !revoked) {
 				account = { owner: receipt.accountSession, binding: sessionBinding, deviceScope: receipt.deviceScope, storage: receipt.storageScope ?? null };
 				accountOwner = listener.fromSession(receipt.accountSession);
-				legacyReady = false;
 			} else if (revoked) {
 				account = undefined;
 				accountOwner = undefined;
-				legacyReady = false;
 			} else if (!authBoundary && !state.loading && !state.libraryUnavailable && legacyFixture()) {
-				legacyReady = true;
+				if (!accountOwner?.isCurrent()) accountOwner = listener.fixtureOwner();
 			}
 			if (sessionBinding && runIfCurrent) {
 				const publish = () => {
@@ -117,7 +113,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 	return {
 		get items() { return items; },
 		get ownedItems() { return ownedItems; },
-		get owner() { return effectiveOwner; },
+		get owner() { return accountOwner; },
 		get loading() { return loading; },
 		get staleAt() { return staleAt; },
 		get loadError() { return loadError; },
@@ -140,7 +136,6 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			const offStale = listener.onStalePress((stale) => {
 				if (stale !== accountOwner) return;
 				accountOwner = undefined;
-				legacyReady = false;
 				if (!listener.current) player.purgeAtAuthBoundary();
 				void refresher.refresh();
 			});

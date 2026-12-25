@@ -93,7 +93,7 @@
 	}
 
 	$effect(() => {
-		void listener.revision;
+		if (!listener.current) return;
 		untrack(() => refresh());
 	});
 

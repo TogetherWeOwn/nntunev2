@@ -106,15 +106,18 @@ function createListenerHost() {
 
 	async function acquire(signal?: AbortSignal, options?: Parameters<typeof captureAuthFence>[0]): Promise<ListenerOwner | undefined> {
 		ensureWatched();
-		if (current) {
-			if (current.isCurrent()) return current;
+		if (current && !current.isCurrent()) {
 			retire(current, 'expired');
 		}
 		for (let turn = 1; turn <= SIGN_IN_TURNS; turn++) {
 			await signInSettled(signal).catch(() => undefined);
 			if (signal?.aborted) return undefined;
-			if (current?.isCurrent()) return current;
-			const session = await captureAuthFence(options);
+			let session: AccountSession | undefined;
+			try {
+				session = await captureAuthFence(options);
+			} catch {
+				return undefined;
+			}
 			if (signal?.aborted) return undefined;
 			if (session?.isCurrent()) return install(session);
 			if (options?.readOnly) return undefined;
@@ -132,6 +135,29 @@ function createListenerHost() {
 		return createListenerOwner(session, { api, boundApi, onStale: handleStaleOwner });
 	}
 
+	function fixtureOwner(): ListenerOwner | undefined {
+		if (import.meta.env.MODE !== 'test' && import.meta.env.MODE !== 'browser-fixtures') return undefined;
+		ensureWatched();
+		if (current?.isCurrent()) return current;
+		const controller = new AbortController();
+		const session: AccountSession = {
+			generation: 'legacy-fixture',
+			signal: controller.signal,
+			isCurrent: () => !controller.signal.aborted,
+			run: async (work) => (controller.signal.aborted ? undefined : work())
+		};
+		const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } });
+		const boundApi = (binding?: string, baseUrl = PUBLIC_API_BASE_URL) =>
+			new ApiClient({ baseUrl, session: { owner: session, ...(binding && { binding }) } });
+		const scope = createListenerOwner(session, { api, boundApi, onStale: handleStaleOwner });
+		const offSwitch = (reason: SwitchReason) => {
+			if (reason !== 'expired') controller.abort();
+		};
+		switchListeners.add(offSwitch);
+		scope.onRetire(() => switchListeners.delete(offSwitch));
+		return scope;
+	}
+
 	return {
 		get current(): ListenerOwner | null {
 			ensureWatched();
@@ -143,6 +169,7 @@ function createListenerHost() {
 		},
 		acquire,
 		fromSession,
+		fixtureOwner,
 		reset(): void {
 			retire();
 		},
