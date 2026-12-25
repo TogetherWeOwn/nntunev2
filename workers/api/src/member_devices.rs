@@ -1023,9 +1023,9 @@ SELECT NOT $7 AND EXISTS (SELECT 1 FROM public.device_commands WHERE user_id = $
     AND created_at > now() - interval '30 seconds') AS stop FROM written
 "#;
 
-/// A device that says it is leaving is silent: no handoff waits on it any longer. This can arrive at any time after that,
-/// and the browser may have brought its page back by then. So it removes only what the page said up to its visit `$3`.
-/// An older page names none.
+/// A device that says it is leaving is silent: no handoff waits on it any longer, and its lease takes no place, as if the
+/// 45 seconds in `SOUNDING_SQL` were over. Its play stays valid, because the browser can bring the page back. That can even
+/// be before this arrives, so it removes only what the page said up to its visit `$3`. An older page names none.
 pub const REMOVE_SQL: &str = r#"
 WITH gone AS (
     DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 AND ($3::int8 IS NULL OR visit <= $3)
@@ -1035,6 +1035,14 @@ WITH gone AS (
 ), unsent AS (
     DELETE FROM public.device_commands WHERE user_id = $1 AND kind = 'pause' AND EXISTS (SELECT 1 FROM gone) AND target_device_id IN (
         SELECT unnest(waits) FROM public.member_handoffs WHERE user_id = $1 AND holds AND destination = $2 AND NOT delivered)
+), silent AS (
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM gone)
+        OR NOT EXISTS (SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = $2)
+            AND NOT EXISTS (SELECT 1 FROM public.member_away WHERE user_id = $1 AND device_id = $2 AND visit > $3)
+), zero AS (
+    UPDATE public.playback_leases SET updated_at = updated_at - 45 WHERE user_id = $1 AND session_id = $2 AND EXISTS (SELECT 1 FROM silent)
+), extra AS (
+    UPDATE public.playback_lease_slots SET updated_at = updated_at - 45 WHERE user_id = $1 AND session_id = $2 AND EXISTS (SELECT 1 FROM silent)
 )
 UPDATE public.member_handoffs SET waits = array_remove(waits, $2),
     created_at = CASE WHEN holds AND destination = $2 AND NOT delivered THEN now() - interval '30 seconds' ELSE created_at END

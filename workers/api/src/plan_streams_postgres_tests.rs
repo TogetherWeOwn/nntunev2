@@ -788,6 +788,75 @@ mod plan_streams {
         assert_eq!(rig.holders(MEMBER).await, ["phone", "tablet"]);
     }
 
+    /// A page that is reloaded or closed leaves its place at once: its next visit is another session and cannot take it back.
+    #[tokio::test]
+    async fn a_page_that_signs_off_leaves_its_place_on_a_plan_with_two() {
+        let rig = rig().await;
+        let member = rig.browser(MEMBER).await;
+        rig.db
+            .execute("UPDATE public.plans SET max_concurrent_streams = 2 WHERE id = 'plus'", &[])
+            .await
+            .unwrap();
+        let signs_off = async |tab: &str, body: Value| {
+            let path = format!("/v1/me/devices/{tab}");
+            let request = request("DELETE", &path, Some(&member.cookie), None, body);
+            let headers = HashMap::from([(SESSION_BINDING_HEADER.to_owned(), member.binding.clone())]);
+            let ctx = rig.ctx();
+            let reply = heap_future(|| handle_with_transport_headers(&ctx, request, &headers)).await;
+            assert_eq!(reply.status, 204, "{}", reply.body);
+        };
+        let room = async || {
+            let body = json!({"track_id": song(2), "session_id": "reloaded", "check": true});
+            rig.send(&member, "/v1/plays", body).await.1["room"].as_bool().unwrap()
+        };
+
+        // Whichever of the two leaves, the other one plays on beside the page that is there again.
+        for (leaves, stays, said) in [("laptop", "phone", json!({"visit": 0})), ("phone", "laptop", Value::Null)] {
+            let mut plays = HashMap::new();
+            for (n, tab) in ["laptop", "phone"].into_iter().enumerate() {
+                plays.insert(tab, (n, rig.play(&member, tab, n, None).await.unwrap()));
+                rig.sync(&member, tab, Some(n), false, 0).await;
+                rig.later(MEMBER, 2).await;
+            }
+            assert!(!room().await, "both places are taken");
+            signs_off(leaves, said).await;
+            assert!(room().await);
+            rig.play(&member, "reloaded", 2, None).await.unwrap();
+            rig.sync(&member, "reloaded", Some(2), false, 0).await;
+            assert_eq!(rig.holders(MEMBER).await, [stays, "reloaded"]);
+            let (n, play) = &plays[stays];
+            assert_eq!(rig.told_to(MEMBER, &member, stays, *n, false, 0).await, [""; 0]);
+            assert!(rig.reads(&member, stays, *n, play).await);
+            for tab in ["reloaded", stays] {
+                signs_off(tab, Value::Null).await;
+            }
+        }
+
+        // The browser brings a page back. It goes on with its play, and a sign-off that lands only then frees nothing.
+        let laptop = rig.play(&member, "laptop", 0, None).await.unwrap();
+        rig.sync(&member, "laptop", Some(0), false, 0).await;
+        signs_off("laptop", json!({"visit": 0})).await;
+        assert_eq!(rig.play(&member, "laptop", 0, Some(&laptop)).await.as_ref(), Some(&laptop));
+        assert!(rig.reads(&member, "laptop", 0, &laptop).await);
+        let back = json!({
+            "device_id": "laptop", "label": "laptop", "kind": "phone", "coordinated": true, "queue_version": 5,
+            "accepted": 0, "heard": 0, "visit": 1,
+            "state": {"track_id": song(0), "position_ms": 1000, "paused": false, "volume": 70},
+        });
+        assert_eq!(rig.send(&member, "/v1/me/devices/sync", back).await.0, 200);
+        rig.play(&member, "phone", 1, None).await.unwrap();
+        signs_off("laptop", json!({"visit": 0})).await;
+        assert!(!room().await, "it had signed off from the visit before");
+        signs_off("laptop", json!({"visit": 1})).await;
+        assert!(room().await);
+
+        // The phone has not even synced yet.
+        rig.play(&member, "laptop", 0, None).await.unwrap();
+        assert!(!room().await);
+        signs_off("phone", json!({"visit": 0})).await;
+        assert!(room().await);
+    }
+
     #[tokio::test]
     async fn two_starts_for_the_last_free_place_leave_one_waiting() {
         let rig = rig().await;

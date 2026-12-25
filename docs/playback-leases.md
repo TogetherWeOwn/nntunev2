@@ -470,6 +470,10 @@ account's devices. There is no push channel: each player polls.
   its visit only once the page has signed off. An API from before `visit`
   refuses that with `400`, and the player then leaves it out until its next
   visit. It keeps sending `heard`.
+  After a sign-off the page's play takes no place, so a reloaded page, which
+  is a new device, can start without stopping another one. The play stays
+  valid, because the page can come back. A page that went away without a
+  sign-off takes its place until 45 s after its last start or renewal.
 
 A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
 The selected entry must resolve in its own slot. A later entry cannot take

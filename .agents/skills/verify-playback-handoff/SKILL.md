@@ -42,7 +42,7 @@ Sync commit: the one that adds `migrations/0107_member_playback_handoff.sql`.
 | `workers/api/src/member_devices.rs` | `BESIDE_SQL` | Step | `8f35b18a5a89` |
 | `workers/api/src/member_devices.rs` | `HANDOFF_SQL` | Request | `ae10612b7e20` |
 | `workers/api/src/member_devices.rs` | `CANCEL_SQL` | Cancel | `3829ea3675dd` |
-| `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `109e6c0c7749` |
+| `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `6cba07ddfbde` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5f9739dfb2a6` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `b7386f9d78cb` |
