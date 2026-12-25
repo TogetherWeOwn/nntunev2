@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 import { build } from 'vite';
+import { pinnedPage } from './pinned.mjs';
 
 const origin = 'https://nntune.com';
 const { PLAYER_SHA: sha, PLAYER_CANDIDATE: version, PLAYER_TAB: tab, PLAYER_TRACK: track } = process.env;
@@ -77,11 +78,7 @@ async function probe() {
 	});
 	const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
 	try {
-		const context = await browser.newContext({
-			serviceWorkers: 'block',
-			extraHTTPHeaders: { 'Cloudflare-Workers-Version-Overrides': `nntune-web="${version}"`, 'Cache-Control': 'no-cache' }
-		});
-		const page = await context.newPage();
+		const { context, page } = await pinnedPage(browser, version);
 		const checkBuild = async () => {
 			const response = await page.goto(origin + '/api/build');
 			if (response.status() !== 200 || response.url() !== origin + '/api/build' ||
