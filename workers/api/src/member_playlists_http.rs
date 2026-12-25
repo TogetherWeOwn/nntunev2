@@ -163,6 +163,17 @@ fn daylist_slot(query: &str) -> Result<Option<String>, Response> {
     }
 }
 
+/// The hash of the order that a new one changes, in `?from=`. It is not in the body, so an API from before it still saves the new order.
+fn order_from(query: &str) -> Result<Option<String>, Response> {
+    let from = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "from");
+    match from {
+        Some((_, hash)) if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Err(validation_failed("invalid from"))
+        }
+        from => Ok(from.map(|(_, hash)| hash.into_owned())),
+    }
+}
+
 fn command<'a>(
     req: &'a Request,
     route: PlaylistRoute<'a>,
@@ -227,7 +238,10 @@ fn command<'a>(
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
         ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
         ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
-        ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
+        ("PUT", Order(id)) => (
+            204,
+            Command::Reorder(id, track_list(req)?, order_from(query)?),
+        ),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
             (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))
         }

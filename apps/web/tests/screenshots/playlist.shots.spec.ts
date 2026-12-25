@@ -138,6 +138,23 @@ test('Duplicate, Make public, Copy link and Add to folder work from the menu', a
 	await expect.poll(() => [...api.playlists.values()].some((row) => row.name === 'Late night drive (copy)' && !row.is_public)).toBe(true);
 });
 
+test('a page that was open before another device changed the order does not undo that', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	const grips = list.getByRole('button', { name: /^Reorder / });
+	await expect(grips).toHaveCount(6);
+	const theirs = [...mixed].reverse();
+	api.playlists.get('mix')!.track_mbids = theirs;
+	await grips.nth(0).focus();
+	await page.keyboard.press('Alt+ArrowDown');
+	await expect(page.getByText('We couldn’t save the new order.')).toBeVisible();
+	await expect(list.getByRole('listitem').nth(5)).toContainText('Northern Drift');
+	expect(api.playlists.get('mix')!.track_mbids).toEqual(theirs);
+	await grips.nth(5).focus();
+	await page.keyboard.press('Alt+ArrowUp');
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual([...theirs.slice(0, 4), theirs[5], theirs[4]]);
+});
+
 test('rows reorder from the keyboard and by dragging, and the new order is saved', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
