@@ -281,6 +281,20 @@ INSERT INTO public.mb_artist (mbid, name) VALUES
 INSERT INTO public.mb_release (mbid, title) VALUES
     ('00000000-0000-0000-0000-000000000001', 'ΜΑΣ''ΑΡΕΣΕΙ'),
     ('00000000-0000-0000-0000-000000000002', 'ΟΔΥΣΣΕΥΣ');
+-- Two artists share a word. The one with most releases also has the longer titles, so any
+-- limit on the matches before they are sorted shows only that artist.
+INSERT INTO public.mb_artist (mbid, name) VALUES
+    ('20000000-0000-0000-0000-000000000003', '櫻庭椎と仲間'),
+    ('20000000-0000-0000-0000-000000000004', '櫻庭椎');
+INSERT INTO public.mb_release (mbid, artist_mbid, title, year)
+SELECT ('10000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, '20000000-0000-0000-0000-000000000003'::uuid, 'Live 100% ' || slot, 1999
+FROM generate_series(1, 1100) slot
+UNION ALL
+SELECT ('f0000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, '20000000-0000-0000-0000-000000000004', 'Live', 2000 + slot
+FROM generate_series(1, 25) slot;
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0000-000000000099', '20000000-0000-0000-0000-000000000004', '櫻庭椎'),
+    ('f0000000-0000-0000-0001-000000000001', NULL, '');
 \ir ../prune-mirror.sql
 DO $$
 DECLARE
@@ -291,6 +305,16 @@ BEGIN
            OR (SELECT count(*) FROM mb_pruned.mb_artist_like(wanted)) <> 1
            OR (SELECT count(*) FROM mb_pruned.mb_release_like(wanted)) <> 1 THEN
             RAISE EXCEPTION 'substring search mismatch for % under ICU', wanted;
+        END IF;
+    END LOOP;
+    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', ''] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION 'the first releases for % differ from a full ranking', wanted;
         END IF;
     END LOOP;
 END $$;
