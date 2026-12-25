@@ -65,6 +65,34 @@ FROM mb_recording WHERE release_mbid = '00000000-0000-0000-0000-000000000006';
 -- An edition can print another title. No reader here shows it.
 UPDATE mb_track SET title = 'Track (radio edit)' WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
 
+-- Each recording on release a is credited to two performers one release apart, so leaving out any credit can name
+-- the wrong one. 'Fewer' has the earlier releases, so it also wins a tie. The release IDs follow the row order.
+INSERT INTO mb_artist (mbid, name) VALUES
+    ('a0000000-0000-0000-0000-000000000004', 'Fewer'),
+    ('a0000000-0000-0000-0000-000000000005', 'More');
+INSERT INTO mb_release (mbid, title, artist_mbid)
+VALUES ('c0000000-0000-0000-0000-00000000000a', 'Counted', '89ad4ac3-39f7-470e-963a-56509c546377');
+CREATE TEMP TABLE counted AS
+SELECT c.credits, o.name AS row_order, n,
+       ('f0000000-0000-0000-0000-' || lpad(dense_rank() OVER (ORDER BY c.credits, o.name)::text, 12, '0'))::uuid AS recording,
+       row_number() OVER (ORDER BY c.credits, o.name,
+                          CASE o.name WHEN 'rising' THEN n WHEN 'falling' THEN -n ELSE hashint4(n) END) AS place
+FROM (VALUES (199), (200), (201), (1000)) c(credits)
+CROSS JOIN (VALUES ('rising'), ('falling'), ('mixed')) o(name)
+CROSS JOIN LATERAL generate_series(1, c.credits) n;
+ALTER TABLE counted ADD release uuid;
+UPDATE counted SET release = ('e' || lpad(to_hex(place * 64), 7, '0') || '-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid;
+INSERT INTO mb_recording (mbid, title) SELECT DISTINCT recording, credits || ' ' || row_order FROM counted;
+INSERT INTO mb_release (mbid, title, artist_mbid, year)
+SELECT release, 'Counted', CASE WHEN n < credits / 2.0 THEN 'a0000000-0000-0000-0000-000000000004'
+                                ELSE 'a0000000-0000-0000-0000-000000000005' END::uuid, 1000 + n
+FROM counted ORDER BY place;
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT release, recording, 1, 1 FROM counted ORDER BY place;
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT 'c0000000-0000-0000-0000-00000000000a', recording, 1, row_number() OVER (ORDER BY recording)
+FROM (SELECT DISTINCT recording FROM counted) r;
+
 INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES
     ('10000000-0000-0000-0000-000000000001', 'USABC2400001'),
     ('ffff0000-0000-0000-0000-000000000005', 'USABC2400001'),

@@ -128,6 +128,7 @@ CROSS JOIN LATERAL unnest(p.mbids, p.artist_mbids, p.titles, p.release_types, p.
                           p.release_group_mbids, p.default_art_urls, p.art_url_overrides)
     AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override);
 
+-- OFFSET 0 stops the planner from searching the page again for every column.
 CREATE FUNCTION mb_pruned.mb_release_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, artist_mbid uuid, title text, release_type text, year smallint,
                caa_url text, release_group_mbid uuid)
@@ -139,7 +140,7 @@ AS $$
            p.release_group_mbids[s.slot]
     FROM (SELECT DISTINCT unnest(wanted) AS mbid) ids
     JOIN mb_pruned.mb_release_pages p ON p.bucket = mb_pruned.mb_bucket(ids.mbid)
-    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot) s
+    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot OFFSET 0) s
     WHERE s.slot IS NOT NULL
 $$;
 
@@ -631,6 +632,27 @@ AS $$
     JOIN mb_pruned.mb_track_pages p ON p.bucket = t.bucket
     JOIN mb_pruned.mb_release_pages releases ON releases.bucket = t.bucket
     WHERE r.bucket = mb_pruned.mb_bucket(wanted)
+$$;
+
+-- Who each of those releases credits, from the page the track ID already names,
+-- so that a recording on thousands of releases needs no lookup for each.
+CREATE FUNCTION mb_pruned.mb_credits_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint,
+               artist_mbid uuid, year smallint, release_group_mbid uuid)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT releases.mbids[b.slot], p.medium_nos[t.place], p.track_nos[t.place],
+           releases.artist_mbids[b.slot], releases.years[b.slot], releases.release_group_mbids[b.slot]
+    FROM mb_pruned.mb_recording_track_pages r
+    JOIN mb_pruned.mb_recording_pages rec USING (bucket)
+    CROSS JOIN LATERAL (SELECT array_position(rec.mbids, wanted) AS slot) s
+    CROSS JOIN LATERAL unnest(r.track_ids[coalesce(r.track_ends[s.slot - 1], 0) + 1:r.track_ends[s.slot]]) AS i(track_id)
+    CROSS JOIN LATERAL (SELECT i.track_id >> 15 AS bucket, i.track_id & 32767 AS place) t
+    JOIN mb_pruned.mb_track_pages p ON p.bucket = t.bucket
+    JOIN mb_pruned.mb_release_pages releases ON releases.bucket = t.bucket
+    CROSS JOIN LATERAL (SELECT width_bucket(t.place - 1, p.track_ends) + 1 AS slot OFFSET 0) b
+    WHERE r.bucket = mb_pruned.mb_bucket(wanted)
+    OFFSET 0
 $$;
 
 CREATE TABLE mb_pruned.mb_url_pages AS

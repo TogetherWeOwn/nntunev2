@@ -8,6 +8,7 @@ use tokio_postgres::{config::Host, Client, Config, NoTls};
 
 const MEMBER: &str = "parity-member";
 const COMPILATION: &str = "c0000000-0000-0000-0000-000000000009";
+const COUNTED: &str = "c0000000-0000-0000-0000-00000000000a";
 const RELEASES: [&str; 10] = [
     "00000000-0000-0000-0000-000000000001",
     "00000000-0000-0000-0000-000000000002",
@@ -211,12 +212,24 @@ async fn performers(store: &PgStore) -> Vec<Option<String>> {
     names
 }
 
+/// The one performer that every recording around the old limit of 200 credits is given.
+async fn counted(store: &PgStore) -> String {
+    let tracks = store.catalogue_release_tracks(COUNTED).await.unwrap();
+    assert_eq!(tracks.len(), 12, "four credit counts in three row orders");
+    let name = tracks[0].artist_name.clone().unwrap();
+    for track in tracks {
+        assert_eq!(track.artist_name.as_ref(), Some(&name), "{}", track.title);
+    }
+    name
+}
+
 #[tokio::test]
 async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     let owner = mirror("").await;
     let store = store();
     let rows = read_all(&store).await;
     let row_performers = performers(&store).await;
+    assert_eq!(counted(&store).await, "More");
     assert!(rows.iter().any(|(_, value)| value.contains("Red Bar")));
     assert!(!rows.iter().any(|(_, value)| value.contains("radio edit")));
 
@@ -233,10 +246,30 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         .unwrap();
     let packed = read_all(&store).await;
     let packed_performers = performers(&store).await;
+    assert_eq!(counted(&store).await, "More");
     for (packed, rows) in packed.iter().zip(&rows) {
         assert_eq!(packed, rows);
     }
     assert_eq!(packed.len(), rows.len());
+
+    // Replay writes a changed release here. One moved credit turns every answer, and undoing it turns them back.
+    owner
+        .batch_execute(
+            "INSERT INTO mb_pruned.delta_release (mbid, artist_mbid, title, year, deleted)
+             SELECT r.mbid, 'a0000000-0000-0000-0000-000000000004', r.title, r.year, false
+             FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid
+             JOIN mb_release r ON r.mbid = t.release_mbid
+             WHERE rec.mbid::text LIKE 'f0000000-%' AND r.mbid::text LIKE 'e%'
+               AND right(r.mbid::text, 12)::integer = split_part(rec.title, ' ', 1)::integer",
+        )
+        .await
+        .unwrap();
+    assert_eq!(counted(&store).await, "Fewer");
+    owner
+        .batch_execute("DELETE FROM mb_pruned.delta_release")
+        .await
+        .unwrap();
+    assert_eq!(counted(&store).await, "More");
 
     owner
         .batch_execute(
@@ -248,6 +281,7 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         .unwrap();
     assert_eq!(read_all(&store).await, rows);
     assert_eq!(performers(&store).await, row_performers);
+    assert_eq!(counted(&store).await, "More");
 
     assert_eq!(packed_performers, row_performers);
     let named = |names: [Option<&str>; 5]| names.map(|name| name.map(str::to_owned)).to_vec();

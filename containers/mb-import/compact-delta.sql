@@ -153,6 +153,30 @@ AS $$
     FROM mb_pruned.delta_track d WHERE d.recording_mbid = wanted AND NOT d.deleted
 $$;
 
+ALTER FUNCTION mb_pruned.mb_credits_for_recording(uuid) RENAME TO base_credits_for_recording;
+CREATE FUNCTION mb_pruned.mb_credits_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint,
+               artist_mbid uuid, year smallint, release_group_mbid uuid)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    -- An unchanged track can sit on a changed release.
+    SELECT b.release_mbid, b.medium_no, b.track_no,
+           CASE WHEN r.mbid IS NULL THEN b.artist_mbid ELSE r.artist_mbid END,
+           CASE WHEN r.mbid IS NULL THEN b.year ELSE r.year END,
+           CASE WHEN r.mbid IS NULL THEN b.release_group_mbid ELSE r.release_group_mbid END
+    FROM mb_pruned.base_credits_for_recording(wanted) b
+    LEFT JOIN mb_pruned.delta_release r ON r.mbid = b.release_mbid
+    WHERE r.deleted IS NOT TRUE AND NOT EXISTS (
+        SELECT FROM mb_pruned.delta_track d
+        WHERE (d.release_mbid, d.medium_no, d.track_no) = (b.release_mbid, b.medium_no, b.track_no)
+    )
+    UNION ALL
+    SELECT d.release_mbid, d.medium_no, d.track_no, r.artist_mbid, r.year, r.release_group_mbid
+    FROM mb_pruned.delta_track d
+    CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[d.release_mbid]) r
+    WHERE d.recording_mbid = wanted AND NOT d.deleted
+$$;
+
 ALTER FUNCTION mb_pruned.mb_url_lookup(uuid) RENAME TO base_url_lookup;
 CREATE FUNCTION mb_pruned.mb_url_lookup(wanted uuid) RETURNS text
 LANGUAGE sql STABLE PARALLEL SAFE

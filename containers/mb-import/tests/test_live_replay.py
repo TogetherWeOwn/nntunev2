@@ -283,13 +283,28 @@ class ReplayTest(unittest.TestCase):
             (change("track", "u", {"id": "71"}, {"recording": "51"}), renamed),
             (change("link_attribute", "d", video, {}), ""),
             (change("track", "u", {"id": "73"}, {"name": "A recording (radio edit)"}), ""),
+            (change("artist_credit_name", "i", {}, {"artist_credit": "301", "position": "0", "artist": "20"}), ""),
+            (change("release", "u", {"id": "31"}, {"artist_credit": "301"}), ""),
+            (change("release", "u", {"id": "31"}, {"artist_credit": "300"}), ""),
+            (change("track", "d", {"id": "72", "medium": "61", "recording": "50"}, {}), ""),
         )
-        packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n}" * 64, (edit,))
+        packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n:x}" * 64, (edit,))
                    for n, (edit, _) in enumerate(steps, 1)]
+        second = []
         for step, (_, shown) in zip(packets, steps):
             self.assertTrue(replay.stage_packet(self.db, step, self.work, True))
             self.assertEqual(replay.publish(self.db, self.work, True)[0], step.sequence)
             self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), shown)
+            credits, looked_up = (sql(
+                f"SELECT rec.mbid, c.* FROM mb_pruned.mb_recording rec CROSS JOIN LATERAL ({source}) c ORDER BY 1, 2, 3, 4"
+            ) for source in (
+                "SELECT * FROM mb_pruned.mb_credits_for_recording(rec.mbid)",
+                "SELECT t.release_mbid, t.medium_no, t.track_no, r.artist_mbid, r.year, r.release_group_mbid "
+                "FROM mb_pruned.mb_tracks_for_recording(rec.mbid) t "
+                "CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[t.release_mbid]) r"))
+            self.assertEqual(credits, looked_up)
+            second.append([line.split("|")[4][:8] for line in credits.splitlines() if "|bbbbbbbb-" in line])
+        self.assertEqual(second, [["11111111"]] * 7 + [["22222222"], ["11111111"], []])
         recording, moved = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
         self.assertEqual(sql("SELECT medium_no, track_no, recording_mbid, title FROM mb_pruned.mb_tracks_for_release("
                              "'55555555-5555-4555-8555-555555555555') ORDER BY 1, 2"),
