@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { AccountSession } from '../auth-fence.js';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
@@ -165,6 +165,51 @@ describe('after another listener signs in', () => {
 		expect(player.reconcileLibrary([{ id: 'own' }, ...player.queue.snapshot.tracks], () => true)).toBe(true);
 		await press(player as never, [row('c', true)]);
 		expect(queued()).toContain('c');
+	});
+
+	describe('in a tab that has no session for whoever pressed', () => {
+		const signIn = (who: string) => window.localStorage.setItem(AUTH_GENERATION_KEY, who);
+		beforeEach(() => {
+			const entries = new Map<string, string>();
+			vi.stubGlobal('window', Object.assign(new EventTarget(), {
+				localStorage: { getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => void entries.set(key, value), removeItem: (key: string) => void entries.delete(key) }
+			}));
+			vi.stubGlobal('caches', { keys: async () => [] });
+			session.read = async () => binding;
+			signIn('B');
+		});
+		afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+		it.each(['the hidden list arrives', 'the wait for it runs out'])('Play changes nothing for the next listener when %s, and their own press works', async (ends) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const { player, queued } = open(), list = Promise.withResolvers<void>();
+			const load = vi.spyOn(hidden, 'load').mockReturnValue(list.promise);
+			onTestFinished(() => load.mockRestore());
+			const pressed = playAll(player as never, [row('b', true)]);
+			signIn('A');
+			if (ends === 'the hidden list arrives') list.resolve();
+			else await vi.advanceTimersByTimeAsync(2_000);
+			await pressed;
+			expect(queued()).toEqual([]);
+			list.resolve();
+			await playAll(player as never, [row('a', true)]);
+			expect(queued()).toEqual(['a']);
+		});
+
+		it.each(actions)('%s waiting on the server changes nothing for the next listener', async (_, press) => {
+			const { player, queued } = open(), reply = Promise.withResolvers<string | null>(), asked = Promise.withResolvers<void>();
+			const load = vi.spyOn(hidden, 'load').mockResolvedValue();
+			onTestFinished(() => load.mockRestore());
+			session.read = () => { asked.resolve(); return reply.promise; };
+			const pressed = press(player as never, [row('b', true)]);
+			await asked.promise;
+			signIn('A');
+			reply.resolve(binding);
+			await pressed;
+			expect(queued()).toEqual([]);
+			await press(player as never, [row('a', true)]);
+			expect(queued()).toEqual(['a']);
+		});
 	});
 });
 

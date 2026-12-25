@@ -46,7 +46,7 @@ struct Server {
 impl Server {
     fn start(provider_failure: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("synthetic NNTP listener");
-        let addr = listener.local_addr().unwrap();
+        let addr = listener.local_addr().expect("read synthetic NNTP addr");
         let stop = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(Mutex::new(Observed::default()));
         let (stopping, record) = (stop.clone(), observed.clone());
@@ -55,18 +55,20 @@ impl Server {
             if stopping.load(Ordering::SeqCst) {
                 return;
             }
-            record.lock().unwrap().connections += 1;
+            record.lock().expect("lock observed record").connections += 1;
             socket
                 .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+                .expect("set read timeout");
             socket
                 .set_write_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            socket.write_all(b"200 synthetic NNTP ready\r\n").unwrap();
+                .expect("set write timeout");
+            socket
+                .write_all(b"200 synthetic NNTP ready\r\n")
+                .expect("write NNTP greeting");
             let mut reader = BufReader::new(socket);
             let mut command = Vec::new();
             reader.read_until(b'\n', &mut command).expect("BODY or EOF");
-            record.lock().unwrap().command = command.clone();
+            record.lock().expect("lock observed record").command = command.clone();
             if command.is_empty() {
                 return;
             }
@@ -74,7 +76,7 @@ impl Server {
             if provider_failure {
                 socket
                     .write_all(b"400 synthetic upstream failure\r\n")
-                    .unwrap();
+                    .expect("write upstream failure");
                 return;
             }
             let article = yenc::encode_part(
@@ -110,7 +112,7 @@ impl Server {
 
     fn finish(mut self) -> Observed {
         self.shutdown();
-        let observed = self.observed.lock().unwrap().clone();
+        let observed = self.observed.lock().expect("lock observed record").clone();
         observed
     }
 
