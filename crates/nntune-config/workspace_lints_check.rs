@@ -9,7 +9,7 @@ use toml_parser::{parse_toml, TomlValue};
 
 /// Existing packages whose lint-table enablement is blocked on open PRs.
 /// Any newly added package fails the build unless it obeys the table.
-pub const DEFERRED_FOR_OPEN_PRS: &[&str] = &["crates/nntune-core", "workers/api", "workers/mb"];
+pub const DEFERRED_FOR_OPEN_PRS: &[&str] = &["crates/nntune-core", "workers/api"];
 
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".svelte-kit"];
 
