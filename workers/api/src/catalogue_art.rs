@@ -439,7 +439,7 @@ pub(super) async fn decorate(
     response.body = body.to_string();
 }
 
-async fn mirror_releases(
+pub(super) async fn mirror_releases(
     store: &PgStore,
     ids: &[String],
 ) -> Vec<crate::catalogue::LibraryReleaseHit> {
@@ -451,7 +451,10 @@ async fn mirror_releases(
     };
     let Ok(rows) = db
         .query_typed(
-            crate::catalogue::library_releases_statement(),
+            db.mirror_statement(
+                crate::catalogue::library_releases_statement(),
+                crate::catalogue_compact::LIBRARY_RELEASES,
+            ),
             &[(&ids, Type::TEXT_ARRAY)],
         )
         .await
