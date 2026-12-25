@@ -396,6 +396,131 @@ fn an_underrun_buffers_then_resumes_when_the_next_piece_lands() {
     }
 }
 
+/// Plays until the bytes that have arrived run out.
+fn play_what_arrived(s: &mut Session) -> Vec<[f32; 2]> {
+    let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
+    let mut heard = Vec::new();
+    while !s.starved() {
+        assert!(!matches!(s.work_unit(), Unit::Failed(_)));
+        let n = s.render(&mut l, &mut r);
+        heard.extend((0..n).map(|i| [l[i], r[i]]));
+    }
+    heard
+}
+
+#[test]
+fn a_piece_plays_while_the_rest_of_it_is_still_arriving() {
+    let bytes = flac(&Spec::stereo16());
+    let want = reference(&bytes);
+    let server = Server::new();
+    let sealed = server.seal(0, &bytes);
+    let mut s = server.open(3000, 44_100);
+    s.set_playing(true);
+    s.push_part(0, sealed[..50_000].to_vec(), NOW, true, false)
+        .unwrap();
+    let early = play_what_arrived(&mut s);
+    assert!(early.is_empty(), "0.3 s is too little to start on");
+    s.push_part(0, sealed[50_000..120_000].to_vec(), NOW, false, false)
+        .unwrap();
+    let mut heard = play_what_arrived(&mut s);
+    assert!(!heard.is_empty(), "0.6 s is enough to start on");
+    assert_eq!(s.queued_pieces(), 1);
+
+    s.push_part(0, sealed[120_000..].to_vec(), NOW, false, true)
+        .unwrap();
+    heard.extend(play(&mut s, &[], 0, 10_000).out);
+    assert_eq!(s.state(), State::Ended);
+    assert_eq!(heard.len(), want.len());
+    assert_audio_eq(&heard, &want, "piece in two parts");
+}
+
+#[test]
+fn a_piece_that_breaks_off_goes_on_from_its_repeat_without_losing_or_repeating_audio() {
+    let bytes = flac(&Spec::stereo16());
+    let want = reference(&bytes);
+    let server = Server::new();
+    let sealed = server.seal(0, &bytes);
+    let again = server.seal_at(0, &bytes, NOW + 60);
+    let sub = SUBCHUNK_BYTES + 16;
+    for (cut, opened) in [
+        (1, 0),
+        (40, 0),
+        (600, 0),
+        (sub, 0),
+        (3 * sub + 200, 3),
+        (200_000, 12),
+        (sealed.len() - 1, 32),
+    ] {
+        let mut s = server.open(3000, 44_100);
+        s.set_playing(true);
+        s.push_part(0, sealed[..cut].to_vec(), NOW, true, false)
+            .unwrap();
+        let mut heard = play_what_arrived(&mut s);
+        assert_eq!(s.stats().subchunks_opened, opened, "cut at {cut}");
+
+        s.push_part(0, again[..cut / 2].to_vec(), NOW, true, false)
+            .unwrap();
+        heard.extend(play_what_arrived(&mut s));
+        s.push_part(0, again[cut / 2..].to_vec(), NOW, false, true)
+            .unwrap();
+        heard.extend(play(&mut s, &[], 0, 10_000).out);
+        assert_eq!(s.state(), State::Ended, "cut at {cut}");
+        assert_eq!(heard.len(), want.len(), "cut at {cut}");
+        assert_audio_eq(&heard, &want, &format!("cut at {cut}"));
+        assert_eq!(s.stats().subchunks_opened, 33, "cut at {cut}");
+    }
+}
+
+#[test]
+fn a_piece_cannot_start_inside_another_or_go_on_after_its_end() {
+    let server = Server::new();
+    let sealed = server.seal(0, &TONE[..20_000]);
+    let mut s = server.open(1800, 44_100);
+    s.push_part(0, sealed[..1000].to_vec(), NOW, true, false)
+        .unwrap();
+    assert_eq!(
+        s.push_piece(1, server.seal(1, TONE), NOW),
+        Err(Fault::Decode)
+    );
+
+    let mut s = server.open(1800, 44_100);
+    s.push_piece(0, sealed.clone(), NOW).unwrap();
+    assert_eq!(s.push_part(0, sealed, NOW, false, true), Err(Fault::Decode));
+}
+
+#[test]
+fn a_link_slower_than_the_audio_pauses_seldom_instead_of_stuttering() {
+    let spec = Spec {
+        seconds: 12.0,
+        ..Spec::stereo16()
+    };
+    let bytes = flac(&spec);
+    let server = Server::new();
+    let sealed = server.seal(0, &bytes);
+    let bytes_per_quantum = 128 * 4 * 7 / 10;
+    let mut parts = sealed.chunks(bytes_per_quantum).enumerate().peekable();
+    let mut s = server.open(12_000, 44_100);
+    s.set_playing(true);
+    let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
+    let (mut heard, mut pauses, mut sounding) = (0, 0, false);
+    for _ in 0..10_000 {
+        if let Some((at, part)) = parts.next() {
+            let last = parts.peek().is_none();
+            s.push_part(0, part.to_vec(), NOW, at == 0, last).unwrap();
+        } else {
+            s.finish_input();
+        }
+        let n = s.render(&mut l, &mut r);
+        heard += n;
+        pauses += usize::from(sounding && n == 0 && s.state() != State::Ended);
+        sounding = n > 0;
+        s.work_unit();
+    }
+    assert_eq!(s.state(), State::Ended);
+    assert_eq!(heard, reference(&bytes).len());
+    assert!(pauses <= 3, "paused {pauses} times in 12 seconds");
+}
+
 #[test]
 fn keys_differ_per_call_even_for_a_repeated_seed() {
     let mut id = Identity::default();

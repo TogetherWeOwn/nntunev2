@@ -407,6 +407,39 @@ fn reordered_truncated_and_spliced_subchunks_are_refused() {
 }
 
 #[test]
+fn an_arriving_piece_opens_every_subchunk_that_something_follows() {
+    let mut rng = Rng(11);
+    let (key, header) = fresh(&mut rng);
+    let plain = pattern(2 * SUBCHUNK_BYTES + 500);
+    let sealed = seal_piece(&header, &key, &plain).unwrap();
+    let body = sealed.len() - plain.len() - 3 * TAG_BYTES;
+    assert!(SealedPiece::parse_arriving(&sealed[..body])
+        .unwrap()
+        .is_none());
+    for (arrived, count) in [
+        (body + SEALED_CHUNK, 0),
+        (body + SEALED_CHUNK + 1, 1),
+        (body + 2 * SEALED_CHUNK, 1),
+        (body + 2 * SEALED_CHUNK + 1, 2),
+        (sealed.len(), 2),
+    ] {
+        let piece = SealedPiece::parse_arriving(&sealed[..arrived])
+            .unwrap()
+            .unwrap();
+        assert_eq!(*piece.header(), header);
+        assert_eq!(piece.subchunk_count(), count, "{arrived} bytes");
+        for i in 0..count {
+            let start = i as usize * SUBCHUNK_BYTES;
+            assert_eq!(
+                piece.open_subchunk(&key, i).unwrap(),
+                plain[start..start + SUBCHUNK_BYTES]
+            );
+        }
+        assert_eq!(piece.open_subchunk(&key, count), Err(Error::OutOfRange));
+    }
+}
+
+#[test]
 fn hostile_input_is_an_error_not_a_panic() {
     let mut rng = Rng(17);
     let (key, header) = fresh(&mut rng);

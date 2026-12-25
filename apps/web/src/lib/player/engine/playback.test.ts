@@ -3,21 +3,44 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { PlayPiece } from '../../api/client.js';
 import type { Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { Playback } from './playback.js';
+import type { PieceReader } from './types.js';
 
 const DURATION_MS = 200_000;
 const EVEN = Array.from({ length: 21 }, (_, n) => n * 10_000);
 const RING_MS = 2_000;
 const FRAME_MS = 93;
 
+/** The answer for one piece, sent by hand a part at a time. */
+function arriving() {
+	let body!: ReadableStreamDefaultController<Uint8Array>;
+	const response = new Response(new ReadableStream<Uint8Array>({ start: (controller) => void (body = controller) }));
+	return {
+		response,
+		part: async (byte: number) => {
+			body.enqueue(Uint8Array.of(byte));
+			await vi.advanceTimersByTimeAsync(20);
+		},
+		end: async () => {
+			body.close();
+			await vi.advanceTimersByTimeAsync(20);
+		},
+		breakOff: async () => {
+			body.error(new TypeError('network error'));
+			await vi.advanceTimersByTimeAsync(20);
+		}
+	};
+}
+type Arriving = ReturnType<typeof arriving>;
+
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-/**
- * A worklet that reports after every message and every 250 ms, and decodes a moment after each piece. `starts` holds where each piece begins. The
- * frame on that border needs both pieces, so decoding that begins at a piece begins one frame later.
- */
-async function open(starts = EVEN, fetchMs = 100) {
+/** A worklet that reports after every message and every 250 ms, and decodes a moment after each piece. `starts` holds where each piece begins. The
+ * frame on that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces a test sends by hand,
+ * one entry for each time the piece is asked for. */
+async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}) {
 	const requests: number[] = [];
+	const sent: string[] = [];
 	const status: WorkletStatus = {
 		state: 'paused', fault: 0, positionMs: 0, decodedUntilMs: 0, hasInfo: false, starved: true, queued: 0, seekReady: false, seekSeq: 0, lateMs: -1, at: 0
 	};
@@ -45,6 +68,7 @@ async function open(starts = EVEN, fetchMs = 100) {
 		handlers: null as WorkletLink['handlers'],
 		call: async (msg: Scoped) => {
 			if (msg.type !== 'seek') return { code: 0 };
+			sent.push('seek');
 			first = -1;
 			target = msg.ms;
 			allowLate = msg.allowLate;
@@ -55,9 +79,15 @@ async function open(starts = EVEN, fetchMs = 100) {
 		},
 		post: (msg: Scoped) => {
 			if (msg.type === 'piece') {
+				if (answers[msg.n]) sent.push(`${msg.n}:${msg.first ? 'first ' : ''}${[...new Uint8Array(msg.bytes)]}${msg.last ? ' last' : ''}`);
 				if (first < 0) first = msg.n;
-				Object.assign(status, { starved: false, queued: status.queued + 1 });
-				setTimeout(decode, 5, msg.n);
+				if (msg.last) {
+					Object.assign(status, { starved: false, queued: status.queued + 1 });
+					setTimeout(decode, 5, msg.n);
+				} else {
+					status.hasInfo = true;
+					if (msg.n === first && starts[msg.n]! + FRAME_MS > target && !allowLate) status.lateMs = starts[msg.n]! + FRAME_MS;
+				}
 			}
 			report();
 		}
@@ -70,8 +100,10 @@ async function open(starts = EVEN, fetchMs = 100) {
 		context: { state: 'running', currentTime: 0, resume: async () => {} } as unknown as AudioContext,
 		setVolume: () => {},
 		idle: () => {},
-		fetchPiece: (n, signal) => {
+		fetchPiece: (n, signal, read: PieceReader) => {
 			requests.push(n);
+			const answer = answers[n]?.shift();
+			if (answer) return read(answer.response).then((bytes) => ({ kind: 'piece', bytes }));
 			return new Promise<PlayPiece>((resolve, reject) => {
 				setTimeout(() => resolve({ kind: 'piece', bytes: new ArrayBuffer(8) }), fetchMs);
 				signal.addEventListener('abort', () => reject(signal.reason));
@@ -79,7 +111,8 @@ async function open(starts = EVEN, fetchMs = 100) {
 		}
 	});
 	setInterval(report, 250);
-	void playback.start();
+	const started = vi.fn();
+	void playback.start().then(started);
 	await vi.advanceTimersByTimeAsync(1_000);
 	const jump = async (ms: number) => {
 		const landed = vi.fn();
@@ -88,7 +121,7 @@ async function open(starts = EVEN, fetchMs = 100) {
 		expect(landed).toHaveBeenCalledOnce();
 		expect(playback.positionMs()).toBe(ms);
 	};
-	return { playback, requests, jump };
+	return { playback, requests, sent, started, jump };
 }
 
 test('a report sent before the first piece arrives does not ask for the second one', async () => {
@@ -142,4 +175,77 @@ test('a jump into the frame on a border between two pieces lands', async () => {
 	await jump(49_500);
 	await jump(50_050);
 	expect(requests).toEqual([0, 4, 5]);
+});
+
+test('the player starts on the first part of a piece, before the rest arrives', async () => {
+	const answer = arriving();
+	const { started, requests, sent } = await open(EVEN, 100, { 0: [answer] });
+	expect(started).not.toHaveBeenCalled();
+	await answer.part(1);
+	expect(started).toHaveBeenCalledOnce();
+	await answer.part(2);
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(requests).toEqual([0]);
+	await answer.end();
+	expect(sent).toEqual(['0:first 1', '0:2', '0: last']);
+});
+
+test('a piece that breaks off is asked for again and starts over in the worklet', async () => {
+	const [broken, whole] = [arriving(), arriving()];
+	const { playback, requests, sent } = await open(EVEN, 100, { 0: [broken, whole] });
+	await broken.part(1);
+	await broken.breakOff();
+	expect(requests).toEqual([0]);
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(requests).toEqual([0, 0]);
+	await whole.part(1);
+	await whole.part(2);
+	await whole.end();
+	expect(sent).toEqual(['0:first 1', '0:first 1', '0:2', '0: last']);
+	expect(playback.state).not.toBe('error');
+});
+
+test('a second jump into the piece on its way gets the parts that already arrived', async () => {
+	const answer = arriving();
+	const { playback, requests, sent, jump } = await open(EVEN, 100, { 3: [answer] });
+	void playback.seek(31_000);
+	await vi.advanceTimersByTimeAsync(50);
+	await answer.part(1);
+	const second = jump(32_000);
+	await answer.part(2);
+	await answer.end();
+	await second;
+	expect(sent).toEqual(['seek', '3:first 1', 'seek', '3:first 1', '3:2', '3: last']);
+	expect(requests).toEqual([0, 3]);
+});
+
+test('a jump away from a piece on its way sends no more of it, also while the first piece arrives', async () => {
+	const [first, third] = [arriving(), arriving()];
+	const { playback, requests, sent, jump } = await open(EVEN, 100, { 0: [first], 3: [third] });
+	await first.part(1);
+	void playback.seek(31_000);
+	await first.part(2);
+	await vi.advanceTimersByTimeAsync(500);
+	await third.part(1);
+	const away = jump(101_000);
+	await third.part(2);
+	await away;
+	expect(sent).toEqual(['0:first 1', 'seek', '3:first 1', 'seek']);
+	expect(requests).toEqual([0, 3, 10]);
+});
+
+test('a jump that lands late waits for the rest of its piece, so that piece is not asked for twice', async () => {
+	const answer = arriving();
+	const { playback, requests, sent } = await open(EVEN.with(5, 56_000), 100, { 5: [answer] });
+	const landed = vi.fn();
+	void playback.seek(52_000).then(landed);
+	await vi.advanceTimersByTimeAsync(50);
+	await answer.part(1);
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(requests).toEqual([0, 5]);
+	await answer.end();
+	await vi.advanceTimersByTimeAsync(2_000);
+	expect(landed).toHaveBeenCalledOnce();
+	expect(requests).toEqual([0, 5, 4]);
+	expect(sent.filter((what) => what === 'seek')).toHaveLength(2);
 });

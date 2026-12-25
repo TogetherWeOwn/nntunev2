@@ -12,6 +12,9 @@ use crate::Fault;
 
 const RING_MS: u64 = 2_000;
 const RESUME_MS: u64 = 100;
+/// Decoded audio needed to start while the piece is still arriving. Its parts pass through the
+/// page, so this covers a short stall there.
+const RESUME_ARRIVING_MS: u64 = 400;
 const SEEK_SLACK_MS: u64 = 150;
 const EXPIRY_GRACE_S: u64 = 600;
 const FADE_MS: f64 = 5.0;
@@ -55,10 +58,22 @@ enum Keys {
 }
 
 struct Queued {
+    n: u32,
     sealed: Vec<u8>,
-    key: PieceKey,
+    key: Option<PieceKey>,
     next: u32,
-    count: u32,
+    whole: bool,
+}
+
+impl Queued {
+    /// What can be opened so far, or nothing until the header is there.
+    fn arrived(&self) -> nntune_piece::Result<Option<SealedPiece<'_>>> {
+        if self.whole {
+            SealedPiece::parse(&self.sealed).map(Some)
+        } else {
+            SealedPiece::parse_arriving(&self.sealed)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -95,6 +110,7 @@ pub struct Session {
 
     wants_play: bool,
     buffering: bool,
+    ran_dry: bool,
     ended: bool,
     gain: f32,
     rate: f64,
@@ -143,6 +159,7 @@ impl Session {
             seek_ready: false,
             wants_play: false,
             buffering: true,
+            ran_dry: false,
             ended: false,
             gain: 0.0,
             rate: 1.0,
@@ -236,20 +253,92 @@ impl Session {
     }
 
     pub fn push_piece(&mut self, n: u32, sealed: Vec<u8>, now_s: u64) -> Result<(), Fault> {
-        let result = self.accept(n, sealed, now_s);
+        self.push_part(n, sealed, now_s, true, true)
+    }
+
+    /// Adds the next bytes of piece `n`. `first` starts the piece, or starts it over when its
+    /// download broke off. A piece sent again holds the same audio under a new key, so decoding
+    /// goes on from the sub-chunk it had reached.
+    pub fn push_part(
+        &mut self,
+        n: u32,
+        bytes: Vec<u8>,
+        now_s: u64,
+        first: bool,
+        last: bool,
+    ) -> Result<(), Fault> {
+        let result = self.accept(n, bytes, now_s, first, last);
         if let Err(fault) = result {
             self.fault = Some(fault);
         }
         result
     }
 
-    fn accept(&mut self, n: u32, sealed: Vec<u8>, now_s: u64) -> Result<(), Fault> {
+    fn accept(
+        &mut self,
+        n: u32,
+        bytes: Vec<u8>,
+        now_s: u64,
+        first: bool,
+        last: bool,
+    ) -> Result<(), Fault> {
+        if first {
+            self.start_piece(n)?;
+        }
+        let piece = match self.queue.back_mut() {
+            Some(piece) if piece.n == n && !piece.whole => piece,
+            _ => return Err(Fault::Decode),
+        };
+        if piece.sealed.is_empty() {
+            piece.sealed = bytes;
+        } else {
+            piece.sealed.extend_from_slice(&bytes);
+        }
+        piece.whole = last;
+        self.stuck = false;
+        self.read_header(now_s)
+    }
+
+    fn start_piece(&mut self, n: u32) -> Result<(), Fault> {
+        if let Some(broken) = self.queue.back_mut().filter(|piece| !piece.whole) {
+            if broken.n != n {
+                return Err(Fault::Decode);
+            }
+            broken.sealed.clear();
+            broken.key = None;
+            return Ok(());
+        }
         if let Some(last) = self.last_pushed {
             if last.checked_add(1) != Some(n) {
                 return Err(Fault::Decode);
             }
         }
-        let piece = SealedPiece::parse(&sealed).map_err(|_| Fault::Auth)?;
+        if self.fresh {
+            if n == 0 {
+                self.flac.restart();
+            } else {
+                self.flac.resync();
+            }
+            self.fresh = false;
+        }
+        self.queue.push_back(Queued {
+            n,
+            sealed: Vec::new(),
+            key: None,
+            next: 0,
+            whole: false,
+        });
+        self.last_pushed = Some(n);
+        Ok(())
+    }
+
+    fn read_header(&mut self, now_s: u64) -> Result<(), Fault> {
+        let Some(queued) = self.queue.back_mut().filter(|piece| piece.key.is_none()) else {
+            return Ok(());
+        };
+        let Some(piece) = queued.arrived().map_err(|_| Fault::Auth)? else {
+            return Ok(());
+        };
         let header = *piece.header();
         if header.expires_at.saturating_add(EXPIRY_GRACE_S) < now_s {
             return Err(Fault::Auth);
@@ -287,26 +376,10 @@ impl Session {
         let slot = PieceSlot {
             play_id,
             epoch: Epoch(epoch),
-            piece: PieceIndex(n),
+            piece: PieceIndex(queued.n),
         };
         let key = piece.key_for(transport, &slot).map_err(|_| Fault::Auth)?;
-        let count = piece.subchunk_count();
-        if self.fresh {
-            if n == 0 {
-                self.flac.restart();
-            } else {
-                self.flac.resync();
-            }
-            self.fresh = false;
-        }
-        self.queue.push_back(Queued {
-            sealed,
-            key,
-            next: 0,
-            count,
-        });
-        self.last_pushed = Some(n);
-        self.stuck = false;
+        queued.key = Some(key);
         Ok(())
     }
 
@@ -330,6 +403,7 @@ impl Session {
         self.late_at = None;
         self.seek_ready = false;
         self.buffering = true;
+        self.ran_dry = false;
         self.seek = Some(SeekTarget {
             sample: target.min(self.total_samples().saturating_sub(1)),
             allow_late,
@@ -378,14 +452,21 @@ impl Session {
             self.stuck = true;
             return Unit::Idle;
         };
-        let opened = SealedPiece::parse(&front.sealed)
-            .and_then(|piece| piece.open_subchunk(&front.key, front.next));
-        let bytes = match opened {
-            Ok(bytes) => bytes,
-            Err(_) => return Unit::Failed(Fault::Auth),
+        let (opened, count) = match (front.arrived(), &front.key) {
+            (Ok(Some(piece)), Some(key)) if front.whole || front.next < piece.subchunk_count() => {
+                (piece.open_subchunk(key, front.next), piece.subchunk_count())
+            }
+            (Ok(_), _) => {
+                self.stuck = true;
+                return Unit::Idle;
+            }
+            (Err(_), _) => return Unit::Failed(Fault::Auth),
+        };
+        let Ok(bytes) = opened else {
+            return Unit::Failed(Fault::Auth);
         };
         front.next += 1;
-        if front.next >= front.count {
+        if front.whole && front.next >= count {
             self.queue.pop_front();
         }
         self.flac.append(&bytes);
@@ -485,11 +566,19 @@ impl Session {
             right.fill(0.0);
             return 0;
         }
-        let resume = usize::try_from(src_rate * RESUME_MS / 1000).unwrap_or(usize::MAX);
+        let arriving = self.queue.back().is_some_and(|piece| !piece.whole);
+        let resume_ms = match (arriving, self.ran_dry) {
+            (false, _) => RESUME_MS,
+            (true, false) => RESUME_ARRIVING_MS,
+            // A piece that arrives slower than it plays would otherwise stop again and again.
+            (true, true) => RING_MS,
+        };
+        let resume = usize::try_from(src_rate * resume_ms / 1000).unwrap_or(usize::MAX);
         if self.buffering
             && (self.ring.len() >= resume || (self.input_done() && !self.ring.is_empty()))
         {
             self.buffering = false;
+            self.ran_dry = false;
         }
         let step = self.rate * src_rate as f64 / f64::from(self.out_rate);
         let fade = (1000.0 / (FADE_MS * f64::from(self.out_rate))) as f32;
@@ -514,6 +603,7 @@ impl Session {
                         self.ended = true;
                     } else {
                         self.buffering = true;
+                        self.ran_dry = true;
                     }
                     left[i] = 0.0;
                     right[i] = 0.0;

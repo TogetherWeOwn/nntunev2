@@ -43,10 +43,14 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 				this.port.postMessage({ type: 'reply', id: msg.id, code });
 				break;
 			}
-			case 'piece':
-				engine.push_piece(msg.n, new Uint8Array(msg.bytes), msg.nowS);
-					engine.read_stream_info();
+			case 'piece': {
+				// A page from an earlier release sends whole pieces without these two.
+				const { first = true, last = true } = msg;
+				engine.push_part(msg.n, new Uint8Array(msg.bytes), msg.nowS, first, last);
+				engine.read_stream_info();
+				if (!last && !this.changed()) return;
 				break;
+			}
 			case 'seek': {
 				this.seekSeq = msg.seq;
 				const code = engine.seek(msg.ms, msg.allowLate);
