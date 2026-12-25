@@ -4025,6 +4025,26 @@ test('Next on a device that plays starts what is next once its turn comes', asyn
 	expect([at(computer), queueOf(computer).slice(4, 8)]).toEqual([edition(30), [edition(5), edition(30), edition(7), edition(8)]]);
 });
 
+for (const press of ['Next', 'Previous'] as const) for (const during of ['waits for its turn', 'is being opened'] as const) {
+	test(`${press} while the song that Play asked for ${during} starts the other song here, and the other device stays silent`, async () => {
+		const { computer, phone, delay, step, until, seen } = owned();
+		await playing(phone, 9, 10);
+		await until(() => !!computer.connect.remote);
+		computer.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+		computer.player.replaceQueue({ tracks: QUEUE, currentIndex: 4 });
+		delay.grantMs = 1_000;
+		void computer.media.playCurrent();
+		await until(() => during === 'is being opened' ? computer.media.preparing : computer.connect.moving);
+		expect(computer.media.preparing).toBe(during === 'is being opened');
+		if (press === 'Next') computer.media.nextFromQueue();
+		else computer.media.previousFromTransport();
+		await until(computer.playing);
+		for (let ms = 0; ms < 5_000; ms += 50) await step();
+		expect([at(computer), computer.playing(), phone.playing(), seen.both, seen.unleased]).toEqual([edition(press === 'Next' ? 6 : 4), true, false, 0, 0]);
+		expect(approvals(computer)).toBe(during === 'is being opened' ? 2 : 1);
+	});
+}
+
 test.each(['queue', 'list'])('a song taken out of the queue while it waits does not start, and nobody stops for it (picked in the %s)', async (picked) => {
 	const { computer, phone, step, sounding } = await waitingPick((d) => picked === 'queue' ? d.player.playQueued(20) : pick(d, 20));
 	const started = approvals(computer);
