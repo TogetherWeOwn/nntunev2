@@ -1248,6 +1248,14 @@ thread_local! {
     static TEST_GATE: std::cell::Cell<Option<Option<bool>>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(all(test, feature = "postgres-tests"))]
+thread_local! {
+    /// The music source and matcher that live requests use in place of the Worker's.
+    pub(crate) static TEST_LIVE_SOURCE: std::cell::RefCell<
+        Option<std::rc::Rc<crate::request_fulfilment::MemoryDeps>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
 struct PgStore {
     env: Option<Env>,
     trace_id: String,
@@ -9592,6 +9600,12 @@ impl Store for PgStore {
             )
             .await;
         }
+        #[cfg(all(test, feature = "postgres-tests"))]
+        if let Some(source) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
+            return crate::request_fulfilment::match_live(&*source, mbid, now)
+                .await
+                .map_err(|_| StoreError);
+        }
         let _ = (mbid, now);
         Err(StoreError)
     }
@@ -9643,6 +9657,15 @@ impl Store for PgStore {
                 TOTAL_TIMEOUT_MS,
             )
             .await;
+        }
+        #[cfg(all(test, feature = "postgres-tests"))]
+        if let Some(live) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
+            use crate::request_fulfilment::{start_live, PgFulfilmentStore};
+            let store = PgFulfilmentStore::new(self.connect_owned().await?);
+            let (source, chosen) = (&live.source, chosen.clone());
+            return start_live(source, &store, None, request_id, mbid, chosen, now)
+                .await
+                .map_err(|_| StoreError);
         }
         let _ = (request_id, mbid, chosen, now);
         Err(StoreError)
