@@ -126,8 +126,10 @@ function fakeApi(page: Page) {
 			);
 			await page.route('**/v1/track-requests', (route) => {
 				api.posts += 1;
-				const body = route.request().postDataJSON() as { kind: 'recording'; mbid: string };
+				const body = route.request().postDataJSON() as { kind: 'recording'; mbid: string; release_mbid?: string; place?: { medium_no: number; track_no: number } };
 				const track = TRACKS.find((item) => item.mbid === body.mbid)!;
+				if (body.release_mbid !== RELEASE || body.place?.medium_no !== 1 || body.place.track_no !== TRACKS.indexOf(track) + 1)
+					return route.fulfill(json({ code: 'validation_failed', message: 'wrong edition', retryable: false }, 422));
 				const existing = api.rows.find((row) => row.mbid === body.mbid && row.status === 'open');
 				const reply = (outcome: string, id: string, status = 200) =>
 					route.fulfill(
@@ -135,8 +137,7 @@ function fakeApi(page: Page) {
 							{
 								id,
 								outcome,
-								kind: 'recording',
-								mbid: body.mbid,
+								...body,
 								title: track.title,
 								artist_name: ARTIST
 							},

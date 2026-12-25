@@ -11,7 +11,7 @@ const DAY: u64 = 86_400;
 const REWIND_GAP: u64 = 60 * DAY;
 const REWIND_MIN_PLAYS: u32 = 2;
 const WANTED_ARTISTS: usize = 30;
-const PLACEHOLDER_ARTISTS: [&str; 2] = [
+pub(crate) const PLACEHOLDER_ARTISTS: [&str; 2] = [
     crate::catalogue::VARIOUS_ARTISTS_MBID,
     "125ec42a-7229-4250-afc5-e057484327fe",
 ];

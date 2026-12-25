@@ -7,7 +7,7 @@
 	import {
 		ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
 		type RequestFulfilment, type TrackRequest, type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
-		type TrackRequestState, type TrackRequestSummary
+		type TrackRequestState, type TrackRequestSummary, type TrackRequestTrack
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -224,7 +224,7 @@
 		(button ?? queryInput)?.focus();
 	}
 
-	async function ask(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState) {
+	async function ask(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState | TrackRequestTrack) {
 		if (request || !owner || !release) return;
 		if (spent && trackRequestAction(state) !== 'requested') {
 			actionError = spentText;
@@ -233,8 +233,9 @@
 		actionError = notice = '';
 		const fence = owner;
 		const shown = release.release;
+		const chosen = 'track_no' in state ? { release: shown.mbid, place: { medium_no: state.medium_no, track_no: state.track_no } } : undefined;
 		let confirmed = false, check = false;
-		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
+		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal, chosen?.release, chosen?.place), (created) => {
 			confirmed = true;
 			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid, outcome: created.outcome });
 			notice = createdNotice(created.outcome, title, summary?.quota?.limit === null);
@@ -277,7 +278,7 @@
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(undefined); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>Requests — NNTune</title></svelte:head>
 
-{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState, primary = false)}
+{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState | TrackRequestTrack, primary = false)}
 	{@const next = trackRequestAction(state)}
 	{@const hint = trackRequestHint(state)}
 	{@const tone = primary ? 'nt-button' : 'nt-button nt-button--ghost'}

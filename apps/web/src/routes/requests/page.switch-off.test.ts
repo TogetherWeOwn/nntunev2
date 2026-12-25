@@ -69,7 +69,7 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 			for (const [name, send] of Object.entries(api))
 				(this as unknown as Record<string, Call>)[name] = (...args) => {
 					calls.push(name);
-					sent.push([name, session.binding, ...args.slice(0, -1)]);
+					sent.push([name, session.binding, ...args.filter((arg) => !(arg instanceof AbortSignal))]);
 					return send(...args);
 				};
 		}
@@ -211,7 +211,7 @@ describe('member track-request page', () => {
 		expect(sent.at(-1)).toEqual(['searchTrackRequestReleases', BINDING, hundred]);
 	});
 
-	it('sends the request under the summary binding and leaves Back to results in place', async () => {
+	it('sends a song request with the release and position it was picked on, under the summary binding, and leaves Back to results in place', async () => {
 		let refresh: (value: unknown) => void = () => {};
 		const { page, sent } = await mount({
 			readTrackRequests: () => Promise.resolve(SUMMARY),
@@ -225,7 +225,7 @@ describe('member track-request page', () => {
 		await page.backToResults();
 		refresh(RELEASE);
 		await asked;
-		expect(sent).toContainEqual(['createTrackRequest', BINDING, 'recording', TRACK_MBID]);
+		expect(sent).toContainEqual(['createTrackRequest', BINDING, 'recording', TRACK_MBID, RELEASE_MBID, { medium_no: 1, track_no: 1 }]);
 		expect(page.read()).toMatchObject({ release: null, notice: 'Requested “Coral”. This used 1 of your requests this month.', actionError: '' });
 	});
 

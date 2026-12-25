@@ -56,6 +56,14 @@ mod song_likes {
     const EXPLICIT: u32 = 31;
     const CLEAN: u32 = 32;
     const UNKNOWN: u32 = 99;
+    // Songs that play from SAMPLER, a Various Artists compilation. SOLE and CREDITED are also on one
+    // band's album, SHARED is on an album by each of two artists, and MIXED is on a DJ mix.
+    const SAMPLER: u32 = 80;
+    const SOLE: u32 = 80;
+    const CREDITED: u32 = 81;
+    const SHARED: u32 = 82;
+    const MIXED: u32 = 83;
+    const UNNAMED: u32 = 84;
     // Songs by three other artists, since a Daylist needs eight songs and takes two an artist.
     const OTHERS: std::ops::Range<u32> = 40..46;
 
@@ -130,9 +138,11 @@ mod song_likes {
         DELETE FROM storage_library_namespaces WHERE id::text LIKE '5ee1%';
         DELETE FROM tracks WHERE id::text LIKE '5ee1%';
         DELETE FROM mb_track WHERE release_mbid::text LIKE '5ee1%';
+        DELETE FROM mb_recording_credit WHERE recording_mbid::text LIKE '5ee1%';
         DELETE FROM mb_recording WHERE mbid::text LIKE '5ee1%';
         DELETE FROM mb_release WHERE mbid::text LIKE '5ee1%';
         DELETE FROM mb_release_group WHERE mbid::text LIKE '5ee1%';
+        DELETE FROM mb_release_group_info WHERE release_group_mbid::text LIKE '5ee1%';
         DELETE FROM stream_play_ledger WHERE idempotency_key LIKE 'zl-%';
         DELETE FROM mb_artist WHERE mbid::text LIKE '5ee1%';
         DELETE FROM track_lyrics_index WHERE track_id::text LIKE '5ee1%';
@@ -457,6 +467,48 @@ mod song_likes {
         db.batch_execute(&all.join(";\n")).await.unwrap();
     }
 
+    async fn seed_compilation(db: &Client) {
+        const DJ_MIX: i16 = 1 << 7;
+        let various = crate::catalogue::VARIOUS_ARTISTS_MBID;
+        let mut all = vec![
+            "SET session_replication_role = replica".to_owned(),
+            format!("INSERT INTO mb_artist (mbid, name) VALUES ('{various}', 'Various Artists') ON CONFLICT DO NOTHING"),
+        ];
+        for (release, artist, kinds, songs) in [
+            (SAMPLER, various.to_owned(), 1, &[SOLE, CREDITED, SHARED, MIXED, UNNAMED][..]),
+            (81, uid(1, 1), 0, &[SOLE, CREDITED, SHARED]),
+            (82, uid(1, 2), 0, &[SHARED]),
+            (83, uid(1, 2), DJ_MIX, &[MIXED]),
+        ] {
+            all.push(format!(
+                "INSERT INTO mb_release_group (mbid, name, artist_mbid, type) VALUES ('{0}', 'Zl Set {release}', '{artist}', 'Album');
+                 INSERT INTO mb_release_group_info (release_group_mbid, secondary_types) VALUES ('{0}', {kinds});
+                 INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, release_group_mbid)
+                   VALUES ('{1}', '{artist}', 'Zl Set {release}', 'Album', 2005, '{0}')",
+                uid(2, release),
+                uid(RELEASE, release)
+            ));
+            for song in songs {
+                all.push(format!(
+                    "INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES ('{0}', '{1}', 'Zl Song {song}', 180000) ON CONFLICT DO NOTHING;
+                     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{1}', '{0}', 1, {song})",
+                    uid(RECORDING, *song),
+                    uid(RELEASE, release)
+                ));
+            }
+        }
+        for song in [SOLE, CREDITED, SHARED, MIXED, UNNAMED] {
+            all.extend(copy(song, song, SAMPLER, song, 2, song.into()));
+        }
+        all.push(format!(
+            "INSERT INTO mb_recording_credit (recording_mbid, position, artist_mbid, credited_name) VALUES ('{}', 0, '{}', 'Zl Guest')",
+            uid(RECORDING, CREDITED),
+            uid(1, 3)
+        ));
+        all.push("SET session_replication_role = origin".into());
+        db.batch_execute(&all.join(";\n")).await.unwrap();
+    }
+
     /// Puts the songs of `seed_unknown_release` where search, lyrics search and the charts find them.
     /// The explicit edition prints its own title for CLEANED, and has no copy of it.
     async fn seed_found(db: &Client) {
@@ -673,6 +725,34 @@ mod song_likes {
             let (status, song) = read(n, None).await;
             assert_eq!((status, &song["available"], &song["track_id"]), (200, &json!(false), &Value::Null));
         }
+        // A song saved on a compilation names its performer where the catalogue has only one answer.
+        // The credit it stores comes first. Two artists or a lone DJ mix give no answer.
+        seed_compilation(&db).await;
+        // The state row above vouches for no credits.
+        db.batch_execute("DELETE FROM mb_cc0_refresh_state").await.unwrap();
+        let (band, various) = (uid(1, 1), crate::catalogue::VARIOUS_ARTISTS_MBID.to_owned());
+        let by = async |n: u32| {
+            let (status, song) = read(n, Some((SAMPLER, n))).await;
+            assert_eq!((status, &song["release"], &song["track_no"]), (200, &json!("Zl Set 80"), &json!(n)));
+            let credit = &song["artists"][0];
+            assert_eq!(song["artist_credit"], credit["name"]);
+            json!([credit["name"], credit["mbid"], song["track_id"]])
+        };
+        for (n, name, artist) in [
+            (SOLE, "Zl Band", &band),
+            (CREDITED, "Zl Guest", &uid(1, 3)),
+            (SHARED, "Various Artists", &various),
+            (MIXED, "Various Artists", &various),
+            (UNNAMED, "Various Artists", &various),
+        ] {
+            assert_eq!(by(n).await, json!([name, artist, uid(TRACK, n)]), "song {n}");
+        }
+        db.batch_execute("DELETE FROM mb_recording_credit WHERE recording_mbid::text LIKE '5ee1%'").await.unwrap();
+        assert_eq!(by(CREDITED).await, json!(["Zl Band", band, uid(TRACK, CREDITED)]), "no stored credit");
+        let held = format!("UPDATE catalogue_s3_sources SET accepted_seq = -accepted_seq WHERE track_id = '{}'", uid(TRACK, SOLE));
+        db.batch_execute(&held).await.unwrap();
+        assert_eq!(by(SOLE).await, json!(["Zl Band", band, null]), "the copy is gone");
+
         // The clean edition plays its own copy, and the explicit one does not borrow it.
         for (release, title, copy) in [(CLEAN, "Zl Loud (Clean)", json!(uid(TRACK, CLEANED))), (EXPLICIT, "Zl Loud", Value::Null)] {
             let (status, song) = read(CLEANED, Some((release, CLEANED))).await;

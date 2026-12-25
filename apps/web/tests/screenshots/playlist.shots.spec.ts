@@ -103,6 +103,29 @@ test('a playable song saves to Liked Songs by itself, and a missing one offers n
 	expect(writes).toEqual([`PUT ${tracks[0]!.mbid}`, `DELETE ${tracks[0]!.mbid}`]);
 });
 
+test('Request on a playlist song sends the release and position it was saved on', async ({ page, origin }) => {
+	const missing = tracks[2]!;
+	const place = { medium_no: 2, track_no: 3 };
+	const saved = { track_mbid: missing.mbid, release_mbid: missing.release_mbid, place };
+	const api = seed();
+	const sent: unknown[] = [];
+	await installCatalogueMocks(page);
+	await installPlaylistMocks(page, api);
+	await page.route(/\/v1\/me\/playlists\/mix(\?positions=0)?$/, (route) => route.fulfill({ json: { ...api.detail(api.playlists.get('mix')!),
+		entries: mixed.map((id) => ({ id, track_mbid: id, release_mbid: null, place: null, ...(id === missing.mbid && saved) })) } }));
+	await page.route(`**/v1/tracks/${missing.mbid}?release=${missing.release_mbid}&disc=2&track=3`, (route) => route.fulfill({ json: { ...missing, ...place, available: false } }));
+	await page.route('**/v1/track-requests', (route) => {
+		const body = route.request().postDataJSON() as Record<string, unknown>;
+		sent.push(body);
+		return route.fulfill({ status: 201, json: { id: 'req1', outcome: 'created', ...body, title: missing.title, artist_name: null } });
+	});
+	await page.goto(`${origin}/playlist/mix`);
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	await list.getByRole('button', { name: `Request ${missing.title}` }).click();
+	await expect(list.getByRole('status').filter({ hasText: 'Requested' })).toBeVisible();
+	expect(sent).toEqual([{ kind: 'recording', mbid: missing.mbid, release_mbid: missing.release_mbid, place }]);
+});
+
 test('hiding unavailable tracks preserves their slots and disables reordering', async ({ page, origin }) => {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, seed());

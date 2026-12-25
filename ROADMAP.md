@@ -22,11 +22,8 @@ for published releases.
 ## Product boundaries
 
 NNTune is intended for invite-only listening from a shared, curated catalogue.
-The listening model is FLAC first, then an official YouTube video embed where
-a suitable video is available; otherwise the track is unavailable. Unavailable
-tracks are hidden by default. YouTube remains a visible video feature, never
-an audio-only or background-playback source, and it is never sold, upsold or
-gated as a separate paid extra.
+The listening model is FLAC only: a track we cannot play in FLAC is unavailable.
+Each member chooses whether unavailable tracks are listed.
 
 The initial scope is one concurrent stream per user and private playlists.
 The [accepted plan matrix](docs/adr/0004-plan-matrix.md) specifies no trial or
@@ -39,7 +36,7 @@ invite during owner-scheduled windows.
 The first personal-use release is music-only for the owner and a small group
 of explicitly invited friends and family. It can use time-limited
 [private listening access](docs/ops.md#private-listening-qualification) while
-payment integration is being qualified. The music-video interface stays off.
+payment integration is being qualified. Playback is FLAC only, with no music video.
 
 ## Storage direction
 
@@ -94,9 +91,9 @@ Build towards useful listening-history views and optional ListenBrainz-based
 discovery, with meaningful fallbacks when history or linked data is absent.
 Genre browsing depends on licence-compatible data and coverage of the
 playable catalogue. Mood labels need their own data assessment.
-Music-video discovery is conditional on validated links and the official embed
-rules. The [embed decision](docs/adr/0012-compliant-youtube-video-and-brainz-data.md)
-records the launch legal question and the historical spike's flag-off status.
+Music video is not planned. The
+[embed decision](docs/adr/0012-compliant-youtube-video-and-brainz-data.md)
+records the owner's choice and the historical spike's flag-off status.
 Use [ADR 0007's amendment](docs/adr/0007-mb-mirror.md#2026-11-07-amendment-retirement-and-conditional-bounded-replacement)
 for the weekly core-CC0 mirror refresh plan. Genre browsing needs
 [measured coverage of at least 80% of playable artists](docs/genre-root-coverage.md#later-real-data-measurement-and-guardrails).

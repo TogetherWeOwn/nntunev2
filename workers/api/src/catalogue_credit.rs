@@ -10,6 +10,17 @@ const CREDITS_SQL: &str = "SELECT recording_mbid::text AS recording, artist_mbid
      FROM public.mb_recording_credit \
      WHERE recording_mbid = ANY($1::text[]::uuid[]) ORDER BY recording_mbid, position";
 
+/// The one artist whose releases list a recording. Releases by Various Artists do not count.
+/// 387 is Compilation, Soundtrack, DJ-mix and Mixtape in `secondary_types` (0087). Those often
+/// hold other artists' songs, so on their own they name nobody.
+const ONLY_ARTIST_SQL: &str = "SELECT a.mbid::text AS mbid, a.name FROM public.mb_artist a \
+     WHERE a.mbid = (SELECT min(r.artist_mbid::text)::uuid FROM public.mb_track t \
+       JOIN public.mb_release r ON r.mbid = t.release_mbid \
+       LEFT JOIN public.mb_release_group_info g ON g.release_group_mbid = r.release_group_mbid \
+       WHERE t.recording_mbid = $1::text::uuid AND r.artist_mbid <> ALL($2::text[]::uuid[]) \
+       HAVING count(DISTINCT r.artist_mbid) = 1 \
+         AND bool_or(coalesce(g.secondary_types, 0) & 387 = 0))";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditedArtist {
     pub mbid: String,
@@ -49,6 +60,24 @@ impl Credit {
             artist_credit: artist.map(Into::into),
         }
     }
+
+    /// For a recording with no stored credit: its artist where the catalogue has only one answer.
+    pub(crate) async fn only_artist(
+        db: &impl PgQuery,
+        recording: &str,
+    ) -> Result<Option<Self>, tokio_postgres::Error> {
+        let placeholders = &crate::mixes::PLACEHOLDER_ARTISTS[..];
+        db.query_typed_opt(
+            ONLY_ARTIST_SQL,
+            &[(&recording, Type::TEXT), (&placeholders, Type::TEXT_ARRAY)],
+        )
+        .await?
+        .map(|row| {
+            let (mbid, name): (String, String) = (row.try_get("mbid")?, row.try_get("name")?);
+            Ok(Self::single(Some(&mbid), Some(&name)))
+        })
+        .transpose()
+    }
 }
 
 pub trait Credited {
@@ -77,7 +106,7 @@ impl FromIterator<(String, CreditedArtist)> for Credits {
 impl Credits {
     /// The credits the mirror holds for `recordings`. While it has withdrawn its fill (a packet
     /// waits for the fill's reconcile, or a rolled-back replay stopped keeping it) they may be
-    /// stale, so none are read and each recording shows its release artist.
+    /// stale, so none are read.
     pub async fn read(db: &impl PgQuery, recordings: &[&str]) -> Result<Self, StoreError> {
         if recordings.is_empty()
             || crate::catalogue::filled(db).await == crate::catalogue::Filled::Withdrawn

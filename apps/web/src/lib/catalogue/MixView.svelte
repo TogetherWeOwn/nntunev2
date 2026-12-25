@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
-	import { savedSongs } from '../library/playlist-rows.js';
+	import { rowSelection, savedSongs } from '../library/playlist-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -19,7 +19,7 @@
 	import MixCover from './MixCover.svelte';
 	import { mixPlaylistName, mixTint } from './mixes.js';
 	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
-	import { playAll, playId, playTracks, shuffled, creditFields } from './play.js';
+	import { playAll, playTracks, shuffled, creditFields } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 
 	let { id }: { id: string } = $props();
@@ -33,11 +33,14 @@
 	loadMixesWhileMounted();
 	onMount(() => void memberPlaylists.load());
 
-	const row = (track: CatalogueTrack): TrackRow => ({
-		key: track.mbid, id: playId(track), title: track.title, ...creditFields(track),
-		album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
-		artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
-	});
+	function row(track: CatalogueTrack): TrackRow {
+		const { mbid, ...selection } = rowSelection(track);
+		return {
+			key: mbid, ...selection, title: track.title, ...creditFields(track),
+			album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
+			artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
+		};
+	}
 	const rows = $derived(mix?.tracks.map(row) ?? []);
 	const missingRows = $derived(catalogueVisibility.showUnavailable ? (mix?.missing.map(row) ?? []) : []);
 	const savedAs = $derived(mix ? memberPlaylists.playlists.find((row) => row.name === mixPlaylistName(mix)) : undefined);
@@ -78,7 +81,7 @@
 				<h2 id="mix-missing">Not on NNTune yet</h2>
 				<p>Ask for these and we’ll try to add them.</p>
 				<TrackTable onradio={songRadio(player)} rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
-					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} title={picked.title} />{/snippet}
+					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} release={picked.releaseMbid} place={picked.place} title={picked.title} />{/snippet}
 				</TrackTable>
 			</section>
 		{/if}

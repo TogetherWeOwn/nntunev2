@@ -6,6 +6,7 @@
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { AUTH_LOCK, observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { artAt, artUrl } from '../library/art.js';
+	import { rowSelection } from '../library/playlist-rows.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -147,8 +148,9 @@
 		/>
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
+			{@const song = track && rowSelection({ ...track, release_mbid: track.release_mbid ?? album.release_mbid })}
 			{#if track && (track.other_version || laterVersion(data)) && album.release_mbid}<RequestButton kind="release" mbid={album.release_mbid} title={`${track.title} on this version`} />
-			{:else if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{:else if track && song}<RequestButton kind="recording" mbid={song.mbid} release={song.releaseMbid} place={song.place} title={track.title} />{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}
