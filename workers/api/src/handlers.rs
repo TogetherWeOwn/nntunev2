@@ -24657,7 +24657,11 @@ pub(crate) mod tests {
         let call = |key: &str, n: u64, now: u64, play: &serde_json::Value| {
             // Calls 4 to 7 of every 8 repeat the four live calls for an unknown track or play.
             let unknown = serde_json::json!("noPlay");
-            let id = if n % 8 < 4 { &play["play_id"] } else { &unknown };
+            let id = if n % 8 < 4 {
+                &play["play_id"]
+            } else {
+                &unknown
+            };
             let track = if n % 8 == 4 { "nope" } else { "track-9" };
             let (path, body) = match n % 4 {
                 0 => (
