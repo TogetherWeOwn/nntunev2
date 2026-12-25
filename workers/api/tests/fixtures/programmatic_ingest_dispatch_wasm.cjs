@@ -239,6 +239,21 @@ module.exports = (dispatch) => {
       assert.equal(result.state, 'completed');
       assert.equal(s3.mock.callCount(), 9);
     });
+    await t.test('a cancelled upload leaves its file free for a new session', async (subtest) => {
+      const plaintext = readFileSync(join(__dirname, '../../../../fixtures/synthetic-flac/private-staging/tone-a.flac'));
+      const steps = [];
+      const upload = (sendS3) => exercise({
+        sendApi: (request) => dispatch(request, env), sendS3, base: origin,
+        origin: env.PROGRAMMATIC_INGEST_S3_ORIGIN, bucket, bearer, library, plaintext,
+        report: ({ step }) => steps.push(step),
+      });
+      const broken = mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN, { sidecarStatus: 500 });
+      await assert.rejects(upload(broken), /^Error: complete HTTP 503, expected 200$/);
+      assert.equal(steps.at(-1), 'abort failed exercise');
+      broken.mock.restore();
+      const result = await upload(mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN));
+      assert.equal(result.state, 'completed');
+    });
   });
 
   test('verifier defaults to staging only when the target is unset', () => {
@@ -344,7 +359,7 @@ module.exports = (dispatch) => {
   });
 };
 
-function mockStorage(t, origin) {
+function mockStorage(t, origin, { sidecarStatus = 200 } = {}) {
   const checksum = (bytes) => createHash('sha256').update(bytes).digest('base64');
   const etag = '"fixture-etag"';
   let mediaKey, wire, sidecar;
@@ -398,6 +413,7 @@ function mockStorage(t, origin) {
     }
     assert.match(key, /^media-digests\/[0-9a-f]{32}\/[0-9a-f]{32}\/[0-9a-f]{32}\/00000000$/);
     if (method === 'PUT') {
+      if (sidecarStatus !== 200) return new Response(null, { status: sidecarStatus });
       sidecar = Buffer.from(await request.arrayBuffer());
       assert.equal(request.headers.get('x-amz-checksum-sha256'), checksum(sidecar));
       return new Response(null, { headers: { 'x-amz-version-id': 'fixture-sidecar-version' } });
