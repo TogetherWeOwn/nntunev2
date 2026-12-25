@@ -19,7 +19,7 @@ fn signing_fixture(date: &str) -> (S3SigningKey, String) {
         "FIXTUREACCESS".into(),
         "fixture-secret".into(),
     )
-    .unwrap();
+    .expect("test fixture");
     let canonical = format!(
         "GET\n/bucket/media%20file\na=A%2BB&versionId=%2F\nhost:fixtures.invalid\nrange:bytes=0-9\nx-amz-content-sha256:{HASH}\nx-amz-date:{date}\n\n{NAMES}\n{HASH}"
     );
@@ -119,7 +119,9 @@ fn custody_fixture() -> CustodySnapshot {
         page_versions: vec!["p+/%".into()],
         usable_until_unix: 1_900_000_000,
         header: context.header.to_vec(),
-        envelope_record: wrap_scheme2(&[5; 32], &context, &[6; 32]).unwrap().to_vec(),
+        envelope_record: wrap_scheme2(&[5; 32], &context, &[6; 32])
+            .expect("test fixture")
+            .to_vec(),
         page_hashes: vec![[4; 32]],
     }
 }

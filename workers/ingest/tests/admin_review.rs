@@ -30,14 +30,14 @@ fn object(version: &str, digest: u8) -> ObjectRef {
     let id = 0x00000000_0000_4000_8000_000000000000_u128.to_be_bytes();
     let key = format!("media/{0}/{0}", hex::encode(id));
     let binding = S3Binding::VersionId(version.into());
-    let locator = S3Locator::new("fixture-bucket".into(), key, binding).unwrap();
+    let locator = S3Locator::new("fixture-bucket".into(), key, binding).expect("test fixture");
     let context = EnvelopeContext {
         identities: [id; 6],
         plaintext_len: 20,
         header: [0; 48],
     };
     ObjectRef {
-        media: S3MediaMetadata::from_trusted_context(locator, &context).unwrap(),
+        media: S3MediaMetadata::from_trusted_context(locator, &context).expect("test fixture"),
         plaintext_sha256: [digest; 32],
     }
 }
