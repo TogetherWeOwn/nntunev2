@@ -116,19 +116,31 @@ cand AS (
     -- editions of the most released songs first took several times as long on a full copy of the mirror (#3489).
     SELECT m.mbid, m.title, m.artist_name, m.release_mbid, m.release_group_mbid, m.pop, m.search_text, m.title
     FROM (WITH bar AS MATERIALIZED (
-              -- `least` is at most the lowest score in a full page of songs that start with the search. A title start adds
-              -- up to 0.85, so an edition of a song with fewer releases than `prefixed` cannot reach the page. Without free
-              -- text the similarity is 0 and every title adds 0.35, so nothing but the releases counts.
-              SELECT ceil(exp((least - CASE WHEN $1 = '' THEN 0.35 ELSE 1.85 END) / 0.3) - 1.001)::bigint AS prefixed
-              FROM (SELECT min(0.8 * word_similarity($1, search_text) + 0.35
+              -- `least` is at most the lowest score in the best page of songs that start with the search. A title start adds
+              -- 0.35 (0.85 when the title is the search whole), so an edition of a song with fewer releases than `prefixed`
+              -- (`exact` for an exact title) cannot reach the page. Without free text the similarity is 0 and every title
+              -- adds 0.35, so nothing but the releases counts.
+              SELECT ceil(exp((least - CASE WHEN $1 = '' THEN 0.35 ELSE 1.35 END) / 0.3) - 1.001)::bigint AS prefixed,
+                     ceil(exp((least - CASE WHEN $1 = '' THEN 0.85 ELSE 1.85 END) / 0.3) - 1.001)::bigint AS exact
+              FROM (SELECT min(least) AS least FROM (
+                        SELECT greatest(similarity(title, $1), similarity(search_text, $1),
+                                        0.8 * word_similarity($1, search_text)) + 0.35
                                + CASE WHEN lower(title) LIKE $3 AND ($14::text IS NULL OR title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
-                               + 0.3 * ln(1 + pop)) AS least
-                    FROM (SELECT * FROM starts LIMIT $2) f HAVING count(*) = $2) b),
+                               + 0.3 * ln(1 + pop) AS least
+                        FROM starts ORDER BY least DESC LIMIT $2) f HAVING count(*) = $2) b),
           top AS MATERIALIZED (
               -- Tags alone can name most of the titles ("track:the"), while few songs have the releases to reach the
               -- page. Read the editions of those songs, unless there are more than 1000 or the page is not full.
               SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM public.mb_search_track s
-              WHERE $1 = '' AND s.pop >= (SELECT prefixed FROM bar) LIMIT 1001),
+              WHERE $1 = '' AND s.pop >= (SELECT prefixed FROM bar)
+                AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
+                AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
+                AND ($15::text IS NULL OR s.artist_name ~* $15)
+                AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
+                                                  JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
+                                                  WHERE lower(g.name) LIKE $12
+                                                    AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
+              LIMIT 1001),
           near AS MATERIALIZED (
               -- What `<%` finds without tags.
               SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
@@ -159,7 +171,9 @@ cand AS (
                     -- `LIKE '%'` would keep the planner off the title index for a tag, so it is left out without free text.
                     WHERE $11::text IS NULL AND ($1 <> '' OR (SELECT count(*) FROM top) NOT BETWEEN 1 AND 1000)
                       AND ($3 = '' OR lower(p.title) LIKE $3 || '%') AND ($14::text IS NULL OR p.title ~* ('^' || $14))
-                      AND s.pop >= coalesce((SELECT prefixed FROM bar), 0)
+                      AND (s.pop >= coalesce((SELECT prefixed FROM bar), 0)
+                           OR (s.pop >= coalesce((SELECT exact FROM bar), 0)
+                               AND lower(p.title) LIKE $3 AND ($14::text IS NULL OR p.title ~* ('^' || $14 || '$'))))
                     UNION ALL
                     SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM top s
                     CROSS JOIN LATERAL (SELECT w.release_mbid, w.title FROM public.mb_search_edition w
