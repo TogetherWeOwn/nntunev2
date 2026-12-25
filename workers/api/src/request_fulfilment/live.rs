@@ -49,6 +49,7 @@ fn job(request_id: &str, mbid: &str, state: State, now: i64) -> FulfilmentJob {
         updated_at: now,
         version: 0,
         last_error: None,
+        requeues: 0,
     }
 }
 

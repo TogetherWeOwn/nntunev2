@@ -831,7 +831,10 @@ fn resolve_range(len: u64, range: Option<&str>) -> Result<Window, PlayError> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal response builder groups play outcome fields"
+)]
 fn respond(
     (status, content_range, start, end): Window,
     cache_hit: bool,
