@@ -135,3 +135,28 @@ it('closes open playlist dialogs and refuses update/remove when no current liste
 	expect(await store.remove('a')).toBe(false);
 	expect(calls()).toEqual(['GET /v1/me/playlists']);
 });
+
+it('preserves folder dialog initial name with empty fallback and enforces owner checks', async () => {
+	await loaded([], [{ id: 'f1', name: 'Road trips' }]);
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	const { listener } = await import('../listener/index.svelte.js');
+	const owner = listener.current;
+	expect(owner).toBeTruthy();
+
+	const submit = vi.fn();
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', title: 'Create folder', label: 'Name', initial: 'New folder', owner });
+
+	playlistDialogs.folder({ title: 'Rename folder', label: 'Name', initial: 'Road trips', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', title: 'Rename folder', initial: 'Road trips', owner });
+
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', initial: '', owner });
+
+	listener.reset();
+	expect(playlistDialogs.request).toBeNull();
+
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
+	expect(playlistDialogs.request).toBeNull();
+	expect(submit).not.toHaveBeenCalled();
+});

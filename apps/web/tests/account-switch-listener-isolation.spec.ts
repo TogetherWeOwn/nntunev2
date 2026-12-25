@@ -45,6 +45,7 @@ const recentSongs = (who: Who) => [1, 2].map((n) => song(who, 5, 'Recent', n));
 
 interface ServeOptions {
 	savedBy?: Partial<Record<Who, Array<{ kind: 'album' | 'artist'; id: string; title: string; subtitle: string; art_path: string | null; saved_at: number; pinned_at: null }>>>;
+	foldersBy?: Partial<Record<Who, Array<{ id: string; name: string }>>>;
 	album404ForB?: boolean;
 	mixFirstErrorForA?: boolean;
 }
@@ -53,6 +54,7 @@ async function serve(context: BrowserContext, origin: string, options: ServeOpti
 	const [{ body: audio }] = privateStagingAudio();
 	const plays: string[] = [];
 	const playlistWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
+	const folderWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
 	const hiddenWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
 	const tasteWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
 	const savedWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
@@ -61,6 +63,14 @@ async function serve(context: BrowserContext, origin: string, options: ServeOpti
 	const savedLibrary: Record<Who, Array<{ kind: 'album' | 'artist'; id: string; title: string; subtitle: string; art_path: string | null; saved_at: number; pinned_at: null }>> = {
 		A: [...(options.savedBy?.A ?? [])],
 		B: [...(options.savedBy?.B ?? [])]
+	};
+	const foldersBy: Record<Who, Array<{ id: string; name: string }>> = {
+		A: (options.foldersBy?.A ?? []).map((folder) => ({ ...folder })),
+		B: (options.foldersBy?.B ?? []).map((folder) => ({ ...folder }))
+	};
+	const playlistsBy: Record<Who, Array<typeof PRIVATE_PLAYLIST_A>> = {
+		A: [{ ...PRIVATE_PLAYLIST_A }],
+		B: []
 	};
 
 	const waitForHold = async (path: string, who: Who) => {
@@ -94,20 +104,43 @@ async function serve(context: BrowserContext, origin: string, options: ServeOpti
 			plays.push(`${who} plays ${trackId}`);
 			return route.fulfill({ headers, json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: `play_${plays.length}`, durationMs: 14_000 } });
 		}
+		if (pathname === '/v1/me/playlist-folders') {
+			const body = request.postData() ? request.postDataJSON() : null;
+			folderWrites.push({ who, method, path: pathname, body });
+			const created = { id: `folder-${folderWrites.length}`, name: String(body?.name ?? '') };
+			foldersBy[who].push(created);
+			return route.fulfill({ status: 201, headers, json: created });
+		}
+		if (pathname.startsWith('/v1/me/playlist-folders/')) {
+			const folderId = decodeURIComponent(pathname.slice('/v1/me/playlist-folders/'.length));
+			const body = request.postData() ? request.postDataJSON() : null;
+			folderWrites.push({ who, method, path: pathname, body });
+			const existing = foldersBy[who].find((row) => row.id === folderId);
+			if (method === 'PATCH' && existing && typeof body?.name === 'string') existing.name = body.name;
+			if (method === 'DELETE') {
+				foldersBy[who] = foldersBy[who].filter((row) => row.id !== folderId);
+				for (const row of playlistsBy[who]) if (row.folder_id === folderId) row.folder_id = null;
+			}
+			return route.fulfill({ status: 204, headers });
+		}
 		if (pathname === '/v1/me/playlists') {
 			if (method === 'GET') {
-				return route.fulfill({ headers, json: { folders: [], playlists: who === 'A' ? [PRIVATE_PLAYLIST_A] : [] } });
+				return route.fulfill({ headers, json: { folders: foldersBy[who], playlists: playlistsBy[who] } });
 			}
 			playlistWrites.push({ who, method, path: pathname, body: request.postDataJSON() });
 			return route.fulfill({ status: 201, headers, json: { ...PRIVATE_PLAYLIST_A, id: 'created-playlist', name: 'Created' } });
 		}
 		if (pathname === `/v1/me/playlists/${PRIVATE_PLAYLIST_A.id}`) {
+			const existing = playlistsBy[who].find((row) => row.id === PRIVATE_PLAYLIST_A.id);
 			if (method === 'GET') {
-				if (who !== 'A') return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
-				return route.fulfill({ headers, json: { ...PRIVATE_PLAYLIST_A, track_mbids: playlistSongsA().map(({ mbid }) => mbid) } });
+				if (!existing) return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
+				return route.fulfill({ headers, json: { ...existing, track_mbids: playlistSongsA().map(({ mbid }) => mbid) } });
 			}
-			playlistWrites.push({ who, method, path: pathname, body: request.postData() ? request.postDataJSON() : null });
-			return route.fulfill({ status: method === 'DELETE' ? 204 : 200, headers, json: method === 'DELETE' ? undefined : PRIVATE_PLAYLIST_A });
+			const body = request.postData() ? request.postDataJSON() : null;
+			playlistWrites.push({ who, method, path: pathname, body });
+			if (method === 'PATCH' && existing && body && typeof body === 'object') Object.assign(existing, body);
+			if (method === 'DELETE') playlistsBy[who] = playlistsBy[who].filter((row) => row.id !== PRIVATE_PLAYLIST_A.id);
+			return route.fulfill({ status: method === 'DELETE' ? 204 : 200, headers, json: method === 'DELETE' ? undefined : (existing ?? PRIVATE_PLAYLIST_A) });
 		}
 		if (pathname.startsWith('/v1/playlists/')) {
 			return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
@@ -254,7 +287,7 @@ async function serve(context: BrowserContext, origin: string, options: ServeOpti
 		return resolve;
 	};
 
-	return { plays, playlistWrites, hiddenWrites, tasteWrites, savedWrites, catalogueReads, hold };
+	return { plays, playlistWrites, folderWrites, hiddenWrites, tasteWrites, savedWrites, catalogueReads, hold };
 }
 
 async function signIn(page: Page, origin: string, who: Who) {
@@ -549,5 +582,176 @@ for (const surface of [
 
 		await expect(main(page)).not.toContainText(surface.aSong);
 		await expect(main(page).getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+	});
+}
+
+test('Your Library + Create a playlist folder prefills New folder and submits the default name', async ({ context, page, origin }) => {
+	const { folderWrites } = await serve(context, origin);
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+	await sidebar.getByRole('menuitem', { name: 'Create a playlist folder', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect.poll(() => folderWrites).toEqual([
+		{ who: 'A', method: 'POST', path: '/v1/me/playlist-folders', body: { name: 'New folder' } }
+	]);
+	await expect(sidebar.getByRole('button', { name: /New folder/ })).toBeVisible();
+});
+
+test('right-clicking a playlist to create a new folder submits New folder and moves the playlist', async ({ context, page, origin }) => {
+	const { folderWrites, playlistWrites } = await serve(context, origin, {
+		foldersBy: { A: [{ id: 'folder-road', name: 'Road trips' }] }
+	});
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	const playlistLink = sidebar.getByRole('link', { name: new RegExp(PRIVATE_PLAYLIST_A.name) });
+	await expect(playlistLink).toBeVisible();
+
+	await playlistLink.click({ button: 'right' });
+	const addToFolder = page.getByRole('menuitem', { name: 'Add to folder', exact: true });
+	await expect(addToFolder).toBeVisible();
+	await addToFolder.click();
+	await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect.poll(() => folderWrites).toEqual([
+		{ who: 'A', method: 'POST', path: '/v1/me/playlist-folders', body: { name: 'New folder' } }
+	]);
+	await expect.poll(() => playlistWrites).toEqual([
+		{ who: 'A', method: 'PATCH', path: `/v1/me/playlists/${PRIVATE_PLAYLIST_A.id}`, body: { folder_id: 'folder-1' } }
+	]);
+	await expect(sidebar.getByRole('button', { name: /New folder.*1 playlist/ })).toBeVisible();
+});
+
+test('right-clicking a folder to rename prefills its current name and submits the rename', async ({ context, page, origin }) => {
+	const { folderWrites } = await serve(context, origin, {
+		foldersBy: { A: [{ id: 'folder-road', name: 'Road trips' }] }
+	});
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	const folderRow = sidebar.getByRole('button', { name: /Road trips/ });
+	await expect(folderRow).toBeVisible();
+
+	await folderRow.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByLabel('Name')).toHaveValue('Road trips');
+
+	await dialog.getByLabel('Name').fill('Weekend trips');
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect.poll(() => folderWrites).toEqual([
+		{ who: 'A', method: 'PATCH', path: '/v1/me/playlist-folders/folder-road', body: { name: 'Weekend trips' } }
+	]);
+	await expect(sidebar.getByRole('button', { name: /Weekend trips/ })).toBeVisible();
+	await expect(sidebar.getByRole('button', { name: /Road trips/ })).toHaveCount(0);
+});
+
+for (const heard of [true, false]) {
+	test(`pre-opened Create folder dialog from + emits zero writes for either listener on valid-name submit (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { folderWrites, playlistWrites } = await serve(context, origin, {
+			foldersBy: { A: [{ id: 'folder-road', name: 'Road trips' }] }
+		});
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const sidebar = page.getByTestId('library-sidebar');
+		await expect(sidebar.getByRole('button', { name: /Road trips/ })).toBeVisible();
+
+		await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+		await sidebar.getByRole('menuitem', { name: 'Create a playlist folder', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(dialog).toHaveCount(0);
+		} else {
+			await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+			await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+		}
+		await expect(sidebar.getByText('Road trips')).toHaveCount(0);
+		await expect(sidebar.getByText('New folder')).toHaveCount(0);
+		expect(folderWrites).toEqual([]);
+		expect(playlistWrites).toEqual([]);
+	});
+
+	test(`pre-opened playlist New folder dialog emits zero folder or move writes for either listener on valid-name submit (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { folderWrites, playlistWrites } = await serve(context, origin, {
+			foldersBy: { A: [{ id: 'folder-road', name: 'Road trips' }] }
+		});
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const sidebar = page.getByTestId('library-sidebar');
+		const playlistLink = sidebar.getByRole('link', { name: new RegExp(PRIVATE_PLAYLIST_A.name) });
+		await expect(playlistLink).toBeVisible();
+
+		await playlistLink.click({ button: 'right' });
+		await page.getByRole('menuitem', { name: 'Add to folder', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(dialog).toHaveCount(0);
+		} else {
+			await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+			await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+		}
+		await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+		await expect(sidebar.getByText('New folder')).toHaveCount(0);
+		expect(folderWrites).toEqual([]);
+		expect(playlistWrites).toEqual([]);
+	});
+
+	test(`pre-opened Rename folder dialog emits zero writes for either listener on valid-name submit (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { folderWrites, playlistWrites } = await serve(context, origin, {
+			foldersBy: { A: [{ id: 'folder-road', name: 'Road trips' }] }
+		});
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const sidebar = page.getByTestId('library-sidebar');
+		const folderRow = sidebar.getByRole('button', { name: /Road trips/ });
+		await expect(folderRow).toBeVisible();
+
+		await folderRow.click({ button: 'right' });
+		await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog.getByLabel('Name')).toHaveValue('Road trips');
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(dialog).toHaveCount(0);
+			await expect(page.locator('body')).not.toContainText('Road trips');
+		} else {
+			await expect(dialog.getByLabel('Name')).toHaveValue('Road trips');
+			await dialog.getByLabel('Name').fill('Renamed by B');
+			await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+		}
+		await expect(sidebar.getByText('Road trips')).toHaveCount(0);
+		await expect(sidebar.getByText('Renamed by B')).toHaveCount(0);
+		expect(folderWrites).toEqual([]);
+		expect(playlistWrites).toEqual([]);
 	});
 }

@@ -44,7 +44,7 @@ export const playlistDialogs = {
 	},
 	folder: (options: { title: string; label: string; initial?: string; owner?: ListenerOwner | null; submit: (name: string, owner: ListenerOwner) => void }) => {
 		const scope = resolveOwner(options.owner);
-		if (scope) request = { kind: 'folder', initial: '', title: options.title, label: options.label, owner: scope, submit: options.submit };
+		if (scope) request = { kind: 'folder', initial: options.initial ?? '', title: options.title, label: options.label, owner: scope, submit: options.submit };
 	},
 	close: () => { request = null; }
 };
