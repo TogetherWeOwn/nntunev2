@@ -68,7 +68,9 @@ export function createQueueController(initial: QueueState) {
 		},
 		adoptCatalogueTracks(ids: readonly PlayId[]): void {
 			if (!alive || purging) return;
-			librarySources = new Map([...librarySources, ...ids.filter((id) => !librarySources.has(id)).map((id) => [id, new Set([''])] as const)]);
+			const added = ids.filter((id) => !librarySources.has(id));
+			// A new map ends every start that is on its way.
+			if (added.length) librarySources = new Map([...librarySources, ...added.map((id) => [id, new Set([''])] as const)]);
 		},
 		hasLibraryTrack(id: PlayId): boolean {
 			return alive && librarySources.has(id);

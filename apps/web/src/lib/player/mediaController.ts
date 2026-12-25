@@ -286,8 +286,12 @@ export function createMediaController(
 			const base = queue.snapshot;
 			const id = currentTrack(base)?.id;
 			if (!selectedSource()) {
-				const evidence = id && queue.sourceForQueuedPlay(id);
-				if (evidence) return (!refused && selection.reclaim?.('start')) || playSelected(base, base.currentIndex, evidence);
+				const startSelected: Edited = () => {
+					const now = queue.snapshot, selected = currentTrack(now), evidence = selected && queue.sourceForQueuedPlay(selected.id);
+					return evidence ? () => playSelected(now, now.currentIndex, evidence, '', undefined, undefined, startSelected) : undefined;
+				};
+				const start = startSelected();
+				if (start) return (!refused && selection.reclaim?.('start')) || start();
 			} else if (id) {
 				const held = !refused && selection.reclaim?.('resume');
 				if (held) return held;
@@ -829,7 +833,8 @@ export function createMediaController(
 					if (pendingGrant?.advisory) {
 						pendingGrant.advisory = false;
 						pendingGrant.atEnd = atEnd;
-						pendingGrant.edited = edited;
+						// An edit from before the end leaves this end valid, and the start below asks again for the queue it left.
+						pendingGrant.edited = () => atEnd() ? handoff : edited();
 					}
 					await pending;
 					if (grantBusy()) return;
