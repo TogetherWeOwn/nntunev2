@@ -1650,9 +1650,10 @@ def is_watched_non_migration_sql(rel_path):
     return True
 
 
-def _git(root, *args):
+def _git(root, *args, ok=None):
+    """Run git. Pass ok, the exit codes that are answers, wherever a failure could hide a change."""
     try:
-        return subprocess.run(
+        result = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
             timeout=GIT_TIMEOUT_SECONDS,
@@ -1661,6 +1662,10 @@ def _git(root, *args):
         raise LintError(f"git {' '.join(args)} timed out after {GIT_TIMEOUT_SECONDS}s") from exc
     except OSError as exc:
         raise LintError(f"failed to run git: {exc}") from exc
+    if ok is not None and result.returncode not in ok:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        raise LintError(f"git {' '.join(args)} failed ({result.returncode}): {detail}")
+    return result
 
 
 def resolve_effect_base(git_root, head_commit):
@@ -1678,18 +1683,16 @@ def resolve_effect_base(git_root, head_commit):
     best_base = None
     best_dist = None
     for cand in candidates:
-        rev = _git(git_root, "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}")
+        rev = _git(git_root, "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}", ok=(0, 1))
         if rev.returncode != 0:
             continue
-        mb = _git(git_root, "merge-base", head_commit, rev.stdout.decode("utf-8", "replace").strip())
+        mb = _git(git_root, "merge-base", head_commit, rev.stdout.decode("utf-8", "replace").strip(), ok=(0, 1))
         if mb.returncode != 0:
             continue
         mb_sha = mb.stdout.decode("utf-8", "replace").strip()
         if mb_sha == head_commit:
             continue
-        cnt = _git(git_root, "rev-list", "--count", f"{mb_sha}..{head_commit}")
-        if cnt.returncode != 0:
-            continue
+        cnt = _git(git_root, "rev-list", "--count", f"{mb_sha}..{head_commit}", ok=(0,))
         dist = int(cnt.stdout.decode("utf-8", "replace").strip() or "0")
         if dist > 0 and (best_dist is None or dist < best_dist):
             best_dist = dist
@@ -1717,13 +1720,13 @@ def base_tree_blobs(git_root, base_commit):
 def read_base_file(git_root, base_commit, rel_path):
     if not base_commit:
         return ""
-    result = _git(git_root, "show", f"{base_commit}:{rel_path}")
-    if result.returncode != 0:
+    if rel_path not in base_tree_blobs(git_root, base_commit):
         return ""
+    result = _git(git_root, "show", f"{base_commit}:{rel_path}", ok=(0,))
     return result.stdout.decode("utf-8", "replace")
 
 
-def accepted_on_main(git_root, migrations, blobs):
+def accepted_on_main(git_root, migrations, blobs, head="HEAD"):
     """Return migrations whose bytes origin/main already holds; no branch may edit those.
 
     A commit that is itself on main gets no exemption, so the push run still lints what it merged.
@@ -1734,7 +1737,7 @@ def accepted_on_main(git_root, migrations, blobs):
     if main.returncode != 0:
         return set()
     main_sha = main.stdout.decode("utf-8", "replace").strip()
-    if _git(git_root, "merge-base", "--is-ancestor", "HEAD", main_sha).returncode == 0:
+    if head and _git(git_root, "merge-base", "--is-ancestor", head, main_sha, ok=(0, 1)).returncode == 0:
         return set()
     main_blobs = base_tree_blobs(git_root, main_sha)
     return {rel for rel in migrations if rel in main_blobs and main_blobs[rel] == blobs.get(rel)}
@@ -2257,13 +2260,11 @@ def discover_changed_in_working_tree(root, base_commit):
             if blobs.get(rel) != git_blob_sha1(path.read_bytes()):
                 changed_migrations.append(rel)
 
-    diff = _git(root, "diff", "--no-renames", "--name-only", "--diff-filter=AMD", "-z", base_commit, "--", "*.sql")
-    candidates = set()
-    if diff.returncode == 0:
-        candidates.update(p for p in diff.stdout.decode("utf-8", "surrogateescape").split("\0") if p)
-    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", "*.sql")
-    if untracked.returncode == 0:
-        candidates.update(p for p in untracked.stdout.decode("utf-8", "surrogateescape").split("\0") if p)
+    diff = _git(
+        root, "diff", "--no-renames", "--name-only", "--diff-filter=AMD", "-z", base_commit, "--", "*.sql", ok=(0,)
+    )
+    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", "*.sql", ok=(0,))
+    candidates = {p for p in (diff.stdout + untracked.stdout).decode("utf-8", "surrogateescape").split("\0") if p}
     for rel in sorted(candidates):
         if not is_watched_non_migration_sql(rel):
             continue
@@ -2297,10 +2298,11 @@ def check_working_tree(root, base_commit):
 
 
 def _materialize_tree_files(git_root, tree, rel_paths, dest):
+    present = base_tree_blobs(git_root, tree)
     for rel in rel_paths:
-        res = _git(git_root, "cat-file", "blob", f"{tree}:{rel}")
-        if res.returncode != 0:
+        if rel not in present:
             continue
+        res = _git(git_root, "cat-file", "blob", f"{tree}:{rel}", ok=(0,))
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(res.stdout)
@@ -2321,7 +2323,7 @@ def check_staged(git_root, *, tree=None):
             raise LintError(f"git write-tree failed: {wt.stderr.decode('utf-8', 'replace').strip()}")
         tree = wt.stdout.decode("utf-8", "replace").strip()
 
-    head_res = _git(git_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    head_res = _git(git_root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", ok=(0, 1))
     base_commit = head_res.stdout.decode("utf-8", "replace").strip() if head_res.returncode == 0 else None
     empty_tree = _git(git_root, "hash-object", "-t", "tree", "/dev/null").stdout.decode().strip()
     diff_base = base_commit or empty_tree
@@ -2331,7 +2333,7 @@ def check_staged(git_root, *, tree=None):
     changed_sql = sorted(p for p in changed_paths if is_watched_non_migration_sql(p))
     if not changed_migrations and not changed_sql:
         return []
-    accepted = accepted_on_main(git_root, changed_migrations, base_tree_blobs(git_root, tree))
+    accepted = accepted_on_main(git_root, changed_migrations, base_tree_blobs(git_root, tree), base_commit)
 
     effect_base = resolve_effect_base(git_root, base_commit)
     if effect_base and effect_base != base_commit:
@@ -2344,12 +2346,11 @@ def check_staged(git_root, *, tree=None):
 
     with tempfile.TemporaryDirectory(prefix="nntune-sql-lint-") as tmp:
         stage = Path(tmp)
-        tree_files = _git(git_root, "ls-tree", "-r", "--name-only", "-z", tree, "--", "migrations/", ".squawk.toml")
+        tree_files = _git(
+            git_root, "ls-tree", "-r", "--name-only", "-z", tree, "--", "migrations/", ".squawk.toml", ok=(0,)
+        )
         to_copy = set(changed_migrations) | set(changed_sql) | set(effect_migrations) | set(effect_sql)
-        if tree_files.returncode == 0:
-            for p in tree_files.stdout.decode("utf-8", "surrogateescape").split("\0"):
-                if p:
-                    to_copy.add(p)
+        to_copy.update(p for p in tree_files.stdout.decode("utf-8", "surrogateescape").split("\0") if p)
         _materialize_tree_files(git_root, tree, sorted(to_copy), stage)
         existing_migrations = [
             rel for rel in changed_migrations if rel not in accepted and (stage / rel).is_file()
@@ -2392,7 +2393,7 @@ def main(argv=None):
             if rev.returncode != 0:
                 raise LintError(f"cannot resolve baseline ref {ref!r}")
             problems = check_working_tree(root, rev.stdout.decode("utf-8", "replace").strip())
-    except (LintError, OSError) as exc:
+    except (RuntimeError, OSError) as exc:
         print(f"migration-sql-lint: {exc}", file=sys.stderr)
         return 1
 

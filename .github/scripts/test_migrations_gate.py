@@ -1126,6 +1126,14 @@ class TestGitFailureIsNotApproval(MigrationsGateTestCase):
             "* rev-parse * origin/main^{commit} *", "* merge-base [0-9a-f]*", "* rev-list *",
         )
 
+    def test_first_commit_of_an_orphan_branch_is_not_a_git_failure(self):
+        self.git("checkout", "-q", "--orphan", "fresh")
+        result = subprocess.run(
+            ["python3", ".github/scripts/migration_sql_lint.py", "--root", str(self.root), "--staged"],
+            cwd=REPO_ROOT, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual((0, ""), (result.returncode, result.stderr))
+
 
 if __name__ == "__main__":
     unittest.main()

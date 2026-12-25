@@ -114,18 +114,20 @@ def violations(sql):
     return found
 
 
-def git(root, *args, check=True):
-    return subprocess.run(
+def git(root, *args, ok=(0,)):
+    result = subprocess.run(
         ["git", "-C", str(root), *args],
-        check=check,
         capture_output=True,
         text=True,
         timeout=GIT_TIMEOUT_SECONDS,
-    ).stdout
+    )
+    if result.returncode not in ok:
+        raise RuntimeError(f"git {' '.join(args)} failed ({result.returncode}): {result.stderr.strip()}")
+    return result
 
 
 def _existing_code_paths(root, base_ref):
-    out = git(root, "ls-tree", "--name-only", base_ref, "--", *CODE_PATHS, check=False)
+    out = git(root, "ls-tree", "--name-only", base_ref, "--", *CODE_PATHS).stdout
     found_roots = {line.strip() for line in out.splitlines() if line.strip()}
     present = [
         path for path in CODE_PATHS
@@ -136,12 +138,7 @@ def _existing_code_paths(root, base_ref):
 
 def used_at_base(root, base_ref, name, *, code_paths=None):
     paths = code_paths if code_paths is not None else _existing_code_paths(root, base_ref)
-    result = subprocess.run(
-        ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *paths],
-        capture_output=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-    )
-    return result.returncode == 0
+    return git(root, "grep", "-wiq", "-e", name, base_ref, "--", *paths, ok=(0, 1)).returncode == 0
 
 
 def check_files(git_root, base_ref, paths, *, file_root=None):
@@ -159,7 +156,9 @@ def check_files(git_root, base_ref, paths, *, file_root=None):
 
 
 def check(root, base_ref):
-    changed = git(root, "diff", "--name-only", "--diff-filter=AM", f"{base_ref}...HEAD", "--", "migrations/*.sql").split()
+    changed = git(
+        root, "diff", "--name-only", "--diff-filter=AM", f"{base_ref}...HEAD", "--", "migrations/*.sql"
+    ).stdout.split()
     return check_files(root, base_ref, changed)
 
 
