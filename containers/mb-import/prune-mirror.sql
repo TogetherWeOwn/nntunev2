@@ -210,6 +210,20 @@ WITH placement AS (
 )
 SELECT page, titles, recording_ends, recording_ids FROM labels JOIN postings USING (page);
 
+-- The trigrams that every text containing this one also has. Strip the
+-- word-boundary trigrams pg_trgm adds to each window.
+CREATE FUNCTION mb_pruned.mb_inner_trigrams(folded text) RETURNS text[]
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT array_agg(DISTINCT g.gram)
+    FROM (SELECT DISTINCT substr(folded, i, 3) AS part FROM generate_series(1, char_length(folded) - 2) AS i) w
+    CROSS JOIN LATERAL (
+        SELECT unnest(public.show_trgm(part)) AS gram
+        EXCEPT
+        SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
+    ) g
+$$;
+
 CREATE TEMP TABLE title_trigram_parts (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -255,6 +269,15 @@ FROM (
 ) bounds
 \gexec
 
+-- ILIKE folds a whole label, but pg_trgm folds each of its words. They can
+-- differ, as in a Greek final sigma. Keep the labels where that would hide a
+-- match as candidates for every pattern, under an empty trigram.
+INSERT INTO title_trigram_parts
+SELECT kind, '', public.rb_build_agg(id)
+FROM indexed_labels CROSS JOIN LATERAL (SELECT public.show_trgm(label) AS grams, lower(label) AS folded) l
+WHERE kind > 0 AND grams <> public.show_trgm(folded) AND NOT grams @> mb_pruned.mb_inner_trigrams(folded)
+GROUP BY kind;
+
 CREATE TABLE mb_pruned.mb_title_trigrams (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -275,38 +298,30 @@ SELECT kind, grams, public.rb_runoptimize(public.rb_or_agg(ids)) FROM title_leng
 DROP TABLE title_trigram_parts, title_length_parts;
 DROP VIEW indexed_labels;
 
--- A literal ASCII alphanumeric run in the pattern contributes only its interior
--- trigrams. Strip the word-boundary trigrams pg_trgm adds to each window.
--- Ignoring wildcard, escape and punctuation boundaries gives a superset,
--- which the caller rechecks with ILIKE. NULL means no usable trigram.
+-- Wildcards, escapes and punctuation are not word characters, so their windows
+-- have no trigrams. The rest give a superset, which the caller rechecks with
+-- ILIKE. NULL means no usable trigram.
 CREATE FUNCTION mb_pruned.mb_substring_candidates(label_kind smallint, pattern text)
 RETURNS public.roaringbitmap
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH words AS (
-        SELECT matches[1] AS word FROM regexp_matches(pattern COLLATE "C", '[0-9A-Za-z]{3,}', 'g') AS matches
-    ), windows AS (
-        SELECT DISTINCT substr(word, i, 3) AS part
-        FROM words CROSS JOIN LATERAL generate_series(1, char_length(word) - 2) AS i
-    ), grams AS (
-        SELECT DISTINCT g.gram
-        FROM windows CROSS JOIN LATERAL (
-            SELECT unnest(public.show_trgm(part)) AS gram
-            EXCEPT
-            SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
-        ) g
+    SELECT public.rb_or(
+        public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap)),
+        coalesce((SELECT u.ids FROM mb_pruned.mb_title_trigrams u WHERE u.kind = label_kind AND u.gram = ''), '{}')
     )
-    SELECT public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap))
-    FROM grams LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = grams.gram
+    FROM unnest(mb_pruned.mb_inner_trigrams(lower(pattern))) AS g(gram)
+    LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = g.gram
 $$;
 
+-- The planner expects more rows from rb_iterate than from unnest, and would
+-- then read every page instead of looking up those of the candidates.
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
 RETURNS TABLE (mbid uuid, name text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(1::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1], p.names[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_artist_pages p ON p.bucket = m.id & 65535
     WHERE p.names[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -322,7 +337,7 @@ LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(2::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_release_pages p ON p.bucket = m.id & 65535
     WHERE p.titles[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -330,6 +345,104 @@ AS $$
     FROM candidates CROSS JOIN mb_pruned.mb_release_pages p
     CROSS JOIN LATERAL unnest(p.mbids, p.titles) AS r(mbid, title)
     WHERE candidates.ids IS NULL AND r.title ILIKE pattern
+$$;
+
+-- Release titles and artist names in the order a release search shows them, 256
+-- releases a page. A broad search stops after a few pages. One with no match
+-- reads the text once, instead of a packed page for every candidate.
+-- U+0001 separates labels. Upstream text cannot hold it, and the CHECK proves it.
+CREATE TABLE mb_pruned.mb_release_rank_pages (
+    page integer PRIMARY KEY,
+    release_ids integer[] COMPRESSION lz4 NOT NULL,
+    titles text COMPRESSION lz4 NOT NULL,
+    artist_names text COMPRESSION lz4 NOT NULL,
+    CHECK (cardinality(string_to_array(titles, E'\x01')) = cardinality(release_ids)
+       AND cardinality(string_to_array(artist_names, E'\x01')) = cardinality(release_ids))
+);
+INSERT INTO mb_pruned.mb_release_rank_pages
+SELECT rank / 256, array_agg((bucket << 15) | slot ORDER BY rank),
+       string_agg(lower(title), E'\x01' ORDER BY rank),
+       -- Without an artist, repeat the title, which adds no match.
+       string_agg(lower(coalesce(name, title)), E'\x01' ORDER BY rank)
+FROM (
+    SELECT r.bucket, r.slot, r.title, a.name,
+           (row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) - 1)::integer AS rank
+    FROM release_seed r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+) ranked GROUP BY 1;
+
+-- Every release that matches by title or artist, or NULL when that takes more
+-- than `most` candidates or matches.
+CREATE FUNCTION mb_pruned.mb_few_matching_releases(pattern text, most integer)
+RETURNS uuid[]
+LANGUAGE plpgsql STABLE
+SET jit = off
+AS $$
+DECLARE
+    hits uuid[];
+BEGIN
+    IF public.rb_cardinality(mb_pruned.mb_substring_candidates(1::smallint, pattern)) <= most
+       AND public.rb_cardinality(mb_pruned.mb_substring_candidates(2::smallint, pattern)) <= most THEN
+        hits := ARRAY(
+            SELECT mb_pruned.mb_release_like(pattern)
+            UNION ALL
+            SELECT r.mbid FROM mb_pruned.mb_artist_like(pattern) a
+            -- OFFSET 0 keeps one page lookup for each artist, whatever the planner expects.
+            CROSS JOIN LATERAL (SELECT * FROM mb_pruned.mb_linked_releases(a.mbid, 'artist') OFFSET 0) AS r(mbid)
+            LIMIT most + 1
+        );
+        IF cardinality(hits) <= most THEN
+            RETURN hits;
+        END IF;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- The first releases whose title or artist matches, by title length, title and
+-- ID. Reading the pages in order needs no cap on matches before the sort.
+CREATE FUNCTION mb_pruned.mb_release_first(pattern text, wanted bigint)
+RETURNS TABLE (mbid uuid, title text, artist_name text, year smallint)
+LANGUAGE plpgsql STABLE
+SET jit = off
+SET enable_seqscan = off -- the index gives the page order, so the loop can stop early
+AS $$
+DECLARE
+    -- Each match costs random page reads, which a cold server answers slowly.
+    hits uuid[] := mb_pruned.mb_few_matching_releases(pattern, 256);
+    folded text := lower(pattern);
+    ids integer[] := '{}';
+    ranked record;
+BEGIN
+    IF hits IS NULL THEN
+        FOR ranked IN
+            SELECT p.release_ids, p.titles, p.artist_names FROM mb_pruned.mb_release_rank_pages p
+            WHERE p.titles LIKE '%' || folded || '%' OR p.artist_names LIKE '%' || folded || '%'
+            ORDER BY p.page
+        LOOP
+            ids := ids || ARRAY(
+                SELECT r.id
+                FROM unnest(ranked.release_ids, string_to_array(ranked.titles, E'\x01'),
+                            string_to_array(ranked.artist_names, E'\x01'))
+                    WITH ORDINALITY AS r(id, title, artist_name, place)
+                WHERE r.title LIKE folded OR r.artist_name LIKE folded
+                ORDER BY r.place LIMIT wanted - cardinality(ids)
+            );
+            EXIT WHEN cardinality(ids) >= wanted;
+        END LOOP;
+        hits := ARRAY(
+            SELECT p.mbids[i.id & 32767] FROM unnest(ids) AS i(id)
+            JOIN mb_pruned.mb_release_pages p ON p.bucket = i.id >> 15
+        );
+    END IF;
+    RETURN QUERY
+    SELECT r.mbid, r.title, a.name, r.year
+    FROM (
+        SELECT * FROM mb_pruned.mb_release_lookup(hits) m
+        ORDER BY length(m.title), m.title, m.mbid LIMIT wanted
+    ) r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY length(r.title), r.title, r.mbid;
+END
 $$;
 
 -- pg_trgm compares its real score with a double precision threshold, so a
