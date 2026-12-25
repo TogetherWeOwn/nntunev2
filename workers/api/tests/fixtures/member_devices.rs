@@ -76,6 +76,34 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
 }
 
 #[test]
+fn member_device_routes_refuse_a_player_of_another_session() {
+    let h = play_harness();
+    let cookie = play_user(&h);
+    let binding = current_likes_binding(&h, &cookie);
+    seed_user(&h, "other-user", "other@example.com");
+    let other_account = magic_login(&h, "other@example.com");
+    for (method, path, body) in [
+        (
+            "POST",
+            "/v1/me/devices/sync",
+            serde_json::json!({"device_id":"tab-1", "label":"Chrome", "kind":"desktop"}),
+        ),
+        (
+            "POST",
+            "/v1/me/devices/tab-2/commands",
+            serde_json::json!({"kind":"pause"}),
+        ),
+        ("DELETE", "/v1/me/devices/tab-1", serde_json::json!({})),
+    ] {
+        let refused = bound_play_request(&h, &other_account, &binding, method, path, body.clone());
+        assert_eq!(refused.status, 412, "{method} {path}");
+        // The fixture store keeps no devices, so a request that clears the check answers 503.
+        let own = bound_play_request(&h, &cookie, &binding, method, path, body);
+        assert_eq!(own.status, 503, "{method} {path}");
+    }
+}
+
+#[test]
 fn member_device_sync_polls_never_touch_the_slot_store() {
     let (h, cookie, _) = play_bearer_harness("library:read", false);
     let slots = || h.store.rate_limit_slots.borrow().len();
