@@ -1677,6 +1677,9 @@ class MirrorPostgresTest(unittest.TestCase):
                       subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as held):
                     held.stdin.write(f"BEGIN; LOCK TABLE {overlay} IN SHARE MODE;\n")
                     held.stdin.flush()
+                    while held.poll() is None and self.sql(f"""SELECT count(*) FROM pg_locks
+                            WHERE relation = '{overlay}'::regclass AND mode = 'ShareLock' AND granted""") == "0":
+                        time.sleep(0.05)
                     loading = pool.submit(load, overlay)
                     try:
                         while not loading.done() and self.sql(f"""SELECT count(*) FROM pg_locks
