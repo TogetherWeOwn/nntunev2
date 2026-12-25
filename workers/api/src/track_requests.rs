@@ -2,11 +2,16 @@ use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
-use crate::catalogue::{display_title, display_title_join, recording_artist_join, track_title};
+use crate::catalogue::{
+    display_title, display_title_join, recording_artist_join, track_title, Playable,
+};
 use crate::handlers::StoreError;
 use crate::member_playlists::Place;
 use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
+use crate::private_catalogue_playable::playable_tracks;
+use crate::private_listening::PrivateListening;
+use crate::private_playback::browser::BrowserScope;
 use crate::request_fulfilment::{IMPORTS_PAUSED, RECHECKED};
 
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
@@ -263,6 +268,48 @@ pub struct RequestTarget {
     pub(crate) unique_place: Option<Place>,
     pub title: String,
     pub artist_name: Option<String>,
+}
+
+/// What the listener must already play for a request to be refused, resolved from the mirror
+/// before the request's transaction opens.
+pub struct Playing<'a> {
+    pub policy: &'a PrivateListening,
+    /// The recording at each position. A repeat is listed once for each.
+    pub positions: Vec<String>,
+}
+
+impl Playing<'_> {
+    pub(crate) fn recordings(&self) -> Vec<&str> {
+        let mut asked: Vec<&str> = self.positions.iter().map(String::as_str).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        asked
+    }
+
+    /// A recording plays from any copy unless the member picked it on a release, a release only
+    /// when each of its positions has a copy published under that release. Another edition, or
+    /// part of this one, is not this release.
+    pub(crate) fn plays(&self, target: &RequestTarget, playable: &Playable) -> bool {
+        let release = match target.kind {
+            TargetKind::Release => Some(target.mbid.as_str()),
+            TargetKind::Recording => target.release_mbid.as_deref(),
+        };
+        if let Some(place) = target.place {
+            return playable.copies(&target.mbid).iter().any(|copy| {
+                copy.release.as_deref() == release
+                    && copy.position == Some((place.medium_no, place.track_no))
+            });
+        }
+        let asked = self.recordings();
+        // A recording a release holds twice needs a copy at each position.
+        let filled = |recording: &&str| {
+            let copies = playable.copies(recording).iter();
+            let on_release =
+                copies.filter(|a| release.is_none() || a.release.as_deref() == release);
+            on_release.count() >= self.positions.iter().filter(|p| p == recording).count()
+        };
+        !asked.is_empty() && asked.iter().all(filled)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -644,14 +691,15 @@ const AVAILABLE_SQL: &str = concat!(
     " AS available"
 );
 
-/// Held while a request for this kind and mbid is created, from before `plays` is asked until
+/// Held while a request for this kind and mbid is created, from before `playing` is read until
 /// the request commits. An owner album waits on it before reading the requests it completes.
 pub(crate) const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('track_request:' || $1 || ':' || $2))";
 
-/// `plays` says whether the listener can already play the exact target from the catalogue.
+/// `playing` is checked on this transaction. While requests hold their connections, a read on
+/// another one could wait for the pool until every one of them times out.
 #[allow(clippy::too_many_arguments)]
-pub async fn create_on(
+pub(crate) async fn create_on(
     client: &mut impl PgConnect,
     user_id: &str,
     target: &RequestTarget,
@@ -659,7 +707,7 @@ pub async fn create_on(
     _month: (u64, u64),
     now: u64,
     new_id: &str,
-    plays: impl AsyncFnOnce() -> Result<bool, StoreError>,
+    playing: Option<(&Playing<'_>, BrowserScope<'_>)>,
 ) -> Result<CreateOutcome, StoreError> {
     let kind = target.kind.as_str();
     let tx = client.transaction().await.map_err(|_| StoreError)?;
@@ -774,8 +822,12 @@ pub async fn create_on(
             return Ok(CreateOutcome::AlreadyAvailable);
         }
     }
-    if plays().await? {
-        return Ok(CreateOutcome::AlreadyAvailable);
+    if let Some((playing, scope)) = playing {
+        let (policy, asked) = (playing.policy, playing.recordings());
+        let found = playable_tracks(&tx, user_id, policy, scope, &asked).await?;
+        if playing.plays(target, &found.into_iter().collect()) {
+            return Ok(CreateOutcome::AlreadyAvailable);
+        }
     }
     if allowance == Allowance::OwnerOnly
         && open
