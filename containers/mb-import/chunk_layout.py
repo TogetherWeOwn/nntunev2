@@ -2,10 +2,22 @@
 
 
 def for_layout(table, packed, rows):
-    """Write the packed layout where there is one, and the rows unless it is live, so an undo finds them as the switch
-    left them. The first lock is the one the switch and an undo take (COMPACT_GRANT_LOCK in staging_replay_deploy.py).
-    The others keep replay and other loads out, in the order replay takes them."""
+    """While both layouts are at one checkpoint the rows go first, live or not, because replay hands them the overlay
+    only when it brings them there. Behind it they wait for that, and get no write while it is live. An undo gives up
+    on COMPACT_GRANT_LOCK (staging_replay_deploy.py) after 5 seconds, so take it after those rows. The checkpoint locks
+    keep replay and other loads out, in the order replay takes them."""
     return f"""\\.
+SELECT to_regclass('mb_pruned.delta_{table}') IS NOT NULL
+   AND to_regclass('public.mb_cc0_refresh_state') IS NOT NULL AS paired \\gset
+\\if :paired
+SELECT FROM public.mb_cc0_refresh_state FOR SHARE;
+SELECT FROM mb_pruned.mb_cc0_refresh_state FOR NO KEY UPDATE;
+SELECT EXISTS (SELECT FROM public.mb_cc0_refresh_state JOIN mb_pruned.mb_cc0_refresh_state
+               USING (sequence, snapshot_sha256)) AS level \\gset
+\\if :level
+{rows}
+\\endif
+\\endif
 SELECT pg_advisory_xact_lock_shared(392204, 164);
 SELECT to_regclass('mb_pruned.delta_{table}') IS NOT NULL AS packed,
        to_regclass('mb_pruned.mb_cutover_active') IS NOT NULL AS live \\gset
