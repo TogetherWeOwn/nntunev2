@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { installApprovedDesignFixture } from './fixtures/approved-design.js';
-import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 import { visualBinding } from './fixtures/signed-in-visual.js';
 
@@ -53,6 +53,47 @@ test('creating a folder works by keyboard after the dialog fails to load twice',
 	await expect(dialog).toHaveCount(0);
 	await expect(create).toBeFocused();
 	expect(writes(api)).toEqual(['POST /v1/me/playlist-folders']);
+	expect(errors).toEqual([]);
+});
+
+test('the browser asks before a page with an unsent playlist edit is left, and staying keeps the edits', async ({ page }) => {
+	const { api, errors } = await openLibrary(page);
+	const [first, second, third] = tracks.filter((track) => track.available);
+	api.playlists.get('run')!.track_mbids = [first!.mbid, second!.mbid, third!.mbid];
+	const { promise: answer, resolve: release } = Promise.withResolvers<void>();
+	await page.route('**/v1/me/playlists/run/tracks/*', async (route) => {
+		await answer;
+		await route.fallback();
+	});
+	await page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ }).click();
+	const songs = page.getByRole('list', { name: 'Morning run tracks' }).getByRole('listitem');
+	await expect(songs).toHaveCount(3);
+	for (const left of [2, 1]) {
+		await songs.first().getByRole('button', { name: /^More options for/ }).click();
+		await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+		await expect(songs).toHaveCount(left);
+	}
+	expect(writes(api)).toEqual([]);
+
+	const asked = page.waitForEvent('dialog', { timeout: 5_000 });
+	await page.evaluate(() => void setTimeout(() => location.reload()));
+	const question = await asked;
+	expect(question.type()).toBe('beforeunload');
+	await question.dismiss();
+	release();
+	await expect.poll(() => writes(api)).toEqual([first, second].map((track) => `DELETE /v1/me/playlists/run/tracks/${track!.mbid}`));
+	expect(api.playlists.get('run')!.track_mbids).toEqual([third!.mbid]);
+
+	// Both are answered, so nothing asks now.
+	await page.waitForLoadState('networkidle');
+	const again: string[] = [];
+	page.on('dialog', (dialog) => {
+		again.push(dialog.type());
+		void dialog.accept();
+	});
+	await page.reload();
+	await expect(songs).toHaveCount(1);
+	expect(again).toEqual([]);
 	expect(errors).toEqual([]);
 });
 
