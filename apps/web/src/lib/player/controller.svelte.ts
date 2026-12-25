@@ -41,16 +41,16 @@ export function createPlayerController(
 	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
 	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
-	let lease = $state.raw<GrantLease>({ kind: 'none' });
+	let activeGrant = $state.raw<BrowserPlaybackSource>();
+	let lease: GrantLease = { kind: 'none' };
 	let reclaim: MediaSelection['reclaim'];
-	const activeGrant = () => lease.kind === 'none' ? undefined : lease.source;
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
+		activeGrant = grant;
 		lease = grant ? { kind: 'current', source: grant } : { kind: 'none' };
 	}
 	function streamFor(track: Track | null): string {
 		if (!browserPlayback) return resolveStreamUrl(track);
-		const grant = activeGrant();
-		return grant && grant.trackId === track?.id && grant.isCurrent() ? grant.streamUrl : '';
+		return activeGrant && activeGrant.trackId === track?.id && activeGrant.isCurrent() ? activeGrant.streamUrl : '';
 	}
 	function retireBrowserPlayback() {
 		const previous = browserSession;
@@ -157,13 +157,13 @@ export function createPlayerController(
 					if (lease.kind === 'current' && lease.source === before) lease = { kind: 'contested', source: lease.source };
 				} : undefined,
 				onIssued: before ? (issuedPlayId) => {
-					if (lease.kind !== 'none' && lease.source === before && issuedPlayId !== before.playId) {
+					if (lease.kind !== 'none' && lease.source === before && (id !== before.trackId || issuedPlayId !== before.playId)) {
 						lease = { kind: 'superseded', source: lease.source };
 					}
 				} : undefined,
 				onDiscarded: retireSuperseded && before ? () => {
 					const track = currentTrack(queue.snapshot);
-					if (!retireSuperseded() || activeGrant() !== before || track?.id !== before.trackId) return;
+					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
 					if (retireActiveGrant(track, before.isCurrent)) {
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
@@ -221,8 +221,7 @@ export function createPlayerController(
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
 		const streamUrl = streamFor(track);
-		const grant = activeGrant();
-		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? grant?.protectedPlay : undefined };
+		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
 	});
 
 	function playQueued(index: number): void {
@@ -249,14 +248,14 @@ export function createPlayerController(
 		setActiveGrant();
 		retireNativeHost();
 		media.clearSeekFeedback();
-		const retained = !!track && stillCurrent() && currentTrack(queue.snapshot)?.id === track.id && lease.kind === 'none';
+		const retained = !!track && stillCurrent() && currentTrack(queue.snapshot)?.id === track.id && !activeGrant;
 		if (retained) media.bindPausedTransport(track);
 		return retained;
 	}
 
 	function stopPlayback(): void {
 		const track = currentTrack(queue.snapshot);
-		if (lease.kind === 'none' || !track) return;
+		if (!activeGrant || !track) return;
 		retireActiveGrant(track);
 	}
 
