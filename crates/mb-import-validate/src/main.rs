@@ -1,10 +1,10 @@
 use mb_import_validate::{escape_poison_field, plan_chunks, reason, Table};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 
 fn usage() -> ! {
-    eprintln!(
-        "usage:\n  mb-validate --table artist|release_group|release|recording|track|url|artist_url|recording_url|recording_music_video|recording_isrc --in <tsv> \\\n      --valid-out <tsv> --poison-out <tsv> --line-offset <n>\n  mb-validate --plan --completed <n> --total <n> --size <n>"
+    err_msg(
+        "usage:\n  mb-validate --table artist|release_group|release|recording|track|url|artist_url|recording_url|recording_music_video|recording_isrc|recording_artist|recording_redirect|artist_redirect --in <tsv> \\\n      --valid-out <tsv> --poison-out <tsv> --line-offset <n>\n  mb-validate --plan --completed <n> --total <n> --size <n>",
     );
     std::process::exit(2);
 }
@@ -21,11 +21,11 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 
 fn number(raw: Option<String>, name: &str) -> u64 {
     let raw = raw.unwrap_or_else(|| {
-        eprintln!("mb-validate: missing {name}");
+        err_msg(&format!("mb-validate: missing {name}"));
         usage();
     });
     raw.parse::<u64>().unwrap_or_else(|_| {
-        eprintln!("mb-validate: {name} must be a non-negative integer, got {raw:?}");
+        err_bad_int(name, &raw);
         usage();
     })
 }
@@ -35,25 +35,25 @@ fn run_plan(args: &[String]) {
     let total = number(flag(args, "--total"), "--total");
     let size = number(flag(args, "--size"), "--size");
     if size == 0 {
-        eprintln!("mb-validate: --size must be >= 1");
+        err_msg("mb-validate: --size must be >= 1");
         std::process::exit(2);
     }
-    let out = std::io::stdout();
+    let out = io::stdout();
     let mut out = BufWriter::new(out.lock());
     for (start, end) in plan_chunks(completed, total, size) {
         // A closed downstream (e.g. `| head -n 1`) reports BrokenPipe: that
         // is a clean shutdown, not a failed plan. Anything else is exit 2.
         if let Err(e) = writeln!(out, "{start}-{end}") {
-            if e.kind() == std::io::ErrorKind::BrokenPipe {
+            if e.kind() == io::ErrorKind::BrokenPipe {
                 return;
             }
-            eprintln!("mb-validate: cannot write plan: {e}");
+            err_msg(&format!("mb-validate: cannot write plan: {e}"));
             std::process::exit(2);
         }
     }
     if let Err(e) = out.flush() {
-        if e.kind() != std::io::ErrorKind::BrokenPipe {
-            eprintln!("mb-validate: cannot write plan: {e}");
+        if e.kind() != io::ErrorKind::BrokenPipe {
+            err_msg(&format!("mb-validate: cannot write plan: {e}"));
             std::process::exit(2);
         }
     }
@@ -68,14 +68,14 @@ fn run_validate(args: &[String]) {
     let offset = number(flag(args, "--line-offset"), "--line-offset");
 
     let file = File::open(&input).unwrap_or_else(|e| {
-        eprintln!("mb-validate: cannot open {input:?}: {e}");
+        err_msg(&format!("mb-validate: cannot open {input:?}: {e}"));
         std::process::exit(2);
     });
     let mut bytes = Vec::new();
     BufReader::new(file)
         .read_to_end(&mut bytes)
         .unwrap_or_else(|e| {
-            eprintln!("mb-validate: cannot read {input:?}: {e}");
+            err_msg(&format!("mb-validate: cannot read {input:?}: {e}"));
             std::process::exit(2);
         });
 
@@ -88,15 +88,15 @@ fn run_validate(args: &[String]) {
     }
 
     if !parts.is_empty() && offset.saturating_add(parts.len() as u64) > i64::MAX as u64 {
-        eprintln!("mb-validate: line numbers exceed the Postgres BIGINT range");
+        err_msg("mb-validate: line numbers exceed the Postgres BIGINT range");
         std::process::exit(2);
     }
     let valid_file = File::create(&valid_path).unwrap_or_else(|e| {
-        eprintln!("mb-validate: cannot write {valid_path:?}: {e}");
+        err_write(&valid_path, e);
         std::process::exit(2);
     });
     let poison_file = File::create(&poison_path).unwrap_or_else(|e| {
-        eprintln!("mb-validate: cannot write {poison_path:?}: {e}");
+        err_write(&poison_path, e);
         std::process::exit(2);
     });
     let mut valid = BufWriter::new(valid_file);
@@ -117,7 +117,7 @@ fn run_validate(args: &[String]) {
                     escape_poison_field(&lossy)
                 )
                 .unwrap_or_else(|e| {
-                    eprintln!("mb-validate: cannot write {poison_path:?}: {e}");
+                    err_write(&poison_path, e);
                     std::process::exit(2);
                 });
                 poison_n += 1;
@@ -127,7 +127,7 @@ fn run_validate(args: &[String]) {
                 match mb_import_validate::validate_line(table, line_no, line) {
                     Ok(normalized) => {
                         writeln!(valid, "{normalized}").unwrap_or_else(|e| {
-                            eprintln!("mb-validate: cannot write {valid_path:?}: {e}");
+                            err_write(&valid_path, e);
                             std::process::exit(2);
                         });
                         valid_n += 1;
@@ -135,7 +135,7 @@ fn run_validate(args: &[String]) {
                     Err((why, _)) => {
                         writeln!(poison, "{why}\t{line_no}\t{}", escape_poison_field(line))
                             .unwrap_or_else(|e| {
-                                eprintln!("mb-validate: cannot write {poison_path:?}: {e}");
+                                err_write(&poison_path, e);
                                 std::process::exit(2);
                             });
                         poison_n += 1;
@@ -147,14 +147,14 @@ fn run_validate(args: &[String]) {
     // BufWriter swallows flush errors on drop, so flush explicitly: without
     // this a full disk still exits 0 with a truncated output file.
     valid.flush().unwrap_or_else(|e| {
-        eprintln!("mb-validate: cannot write {valid_path:?}: {e}");
+        err_write(&valid_path, e);
         std::process::exit(2);
     });
     poison.flush().unwrap_or_else(|e| {
-        eprintln!("mb-validate: cannot write {poison_path:?}: {e}");
+        err_write(&poison_path, e);
         std::process::exit(2);
     });
-    println!("valid={valid_n} poison={poison_n}");
+    write_stdout_summary(&format!("valid={valid_n} poison={poison_n}"));
 }
 
 fn main() {
@@ -163,5 +163,27 @@ fn main() {
         run_plan(&args);
     } else {
         run_validate(&args);
+    }
+}
+
+fn err_msg(msg: &str) {
+    let _ = writeln!(io::stderr().lock(), "{msg}");
+}
+
+fn err_write(path: &str, e: io::Error) {
+    err_msg(&format!("mb-validate: cannot write {path:?}: {e}"));
+}
+
+fn err_bad_int(name: &str, raw: &str) {
+    err_msg(&format!(
+        "mb-validate: {name} must be a non-negative integer, got {raw:?}"
+    ));
+}
+
+fn write_stdout_summary(line: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(e) = writeln!(out, "{line}").and_then(|()| out.flush()) {
+        err_msg(&format!("mb-validate: cannot write summary: {e}"));
+        std::process::exit(2);
     }
 }

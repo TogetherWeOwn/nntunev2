@@ -20,7 +20,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
     let parker = Arc::new(Parker(std::thread::current()));
     let waker = Waker::from(Arc::clone(&parker));
     let mut cx = Context::from_waker(&waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     loop {
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
             return value;
@@ -207,7 +207,7 @@ fn assert_w6b_failures(stage: RepoStage, status: u16, code: &str) {
     ] {
         assert_eq!(resp.status, status);
         assert_eq!(resp.cache_ttl, None);
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        let body: serde_json::Value = serde_json::from_str(&resp.body).expect("test fixture");
         assert_eq!(body["code"], code);
     }
     assert_eq!(*cache.puts.borrow(), 0);

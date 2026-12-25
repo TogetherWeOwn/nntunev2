@@ -200,7 +200,9 @@ impl FulfilmentStore for MemoryStore {
         if self.fail_due.get() {
             return Err(StoreError);
         }
-        let ready = |j: &&FulfilmentJob| j.due_at <= now && j.state.is_workable();
+        let parked =
+            |j: &FulfilmentJob| super::is_follow_up(j) && matches!(j.state, State::Failed { .. });
+        let ready = |j: &&FulfilmentJob| j.due_at <= now && j.state.is_workable() && !parked(j);
         let js = self.jobs.borrow();
         let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
         let moving =

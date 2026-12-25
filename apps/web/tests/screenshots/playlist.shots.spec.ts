@@ -27,7 +27,7 @@ const test = base.extend<object, { origin: string }>({
 const mixed = [0, 3, 4, 7, 2].map((n) => tracks[n]!.mbid).concat('4000ffff-0000-4000-8000-00000000ffff');
 const seed = () => new PlaylistApi({
 	playlists: [
-		{ id: 'mix', name: 'Late night drive', description: 'Slow roads and neon.', track_mbids: mixed },
+		{ id: 'mix', name: 'Late night drive', description: 'Slow roads and neon.', track_mbids: [...mixed] },
 		{ id: 'empty', name: 'Fresh start' },
 		{ id: 'other', name: 'Focus', track_mbids: [tracks[1]!.mbid] }
 	],
@@ -209,16 +209,27 @@ test('rows reorder from the keyboard and by dragging, and the new order is saved
 
 test('Recommended songs add to the playlist and refresh', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
+	const sent = (method: string, route: string) => api.calls.filter((call) => call === `${method} /v1/me/playlists/mix/${route}`).length;
+	const mbidOf = (title: string) => tracks.find((track) => track.title === title)!.mbid;
+	const rows = page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem');
 	const block = page.getByRole('region', { name: 'Recommended' });
+	const offered = block.locator('.title');
 	await expect(block.getByText('Based on what’s in this playlist')).toBeVisible();
-	const first = block.getByRole('listitem').first();
-	const title = (await first.locator('.title').textContent())!;
-	await first.getByRole('button', { name: /^Add / }).click();
-	await expect(page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem')).toHaveCount(7);
-	await expect(block.getByRole('listitem').filter({ hasText: title })).toHaveCount(0);
-	await expect.poll(() => api.playlists.get('mix')!.track_mbids.length).toBe(7);
+	const [added, next, ...rest] = await offered.allTextContents() as [string, string, ...string[]];
+	await block.getByRole('button', { name: `Add ${added} to this playlist` }).click();
+	// Adding a song reads the playlist and its recommendations back. Wait for that read, or it could pass for Refresh.
+	await expect.poll(() => sent('GET', 'recommendations')).toBe(2);
+	await expect(offered).toHaveText([next, ...rest]);
+	await expect(rows).toHaveCount(7);
+	await expect(rows.last()).toContainText(added);
+	const stored = api.playlists.get('mix')!.track_mbids;
+	expect(stored).toEqual([...mixed, mbidOf(added)]);
+	// The next song joins the playlist on another device, so only a new read takes it off this page.
+	stored.push(mbidOf(next));
 	await block.getByRole('button', { name: 'Refresh recommended songs' }).click();
-	await expect.poll(() => api.calls.filter((call) => call.endsWith('/recommendations')).length).toBe(2);
+	await expect(offered).toHaveText(rest);
+	expect(sent('GET', 'recommendations')).toBe(3);
+	expect(sent('POST', 'tracks')).toBe(1);
 });
 
 test('Add to playlist lists the playlists with a check on those that hold the song, and searches a long list', async ({ page, origin }) => {

@@ -34,7 +34,7 @@ named AS MATERIALIZED (
     -- words as an artist's whole name with the rest starting the title ("rac hits world vud"), its trailing
     -- words as the start of an artist's name, the last perhaps half typed, with the leading words starting the
     -- title ("world vud rac hi"), and an `artist:` tag's start or a `genre:` tag's artists with the text starting
-    -- the title. At most 20 artists each, by name in order from migration 0113's name index, so a common word
+    -- the title. At most 20 artists each, by name in order from migration 0114's name index, so a common word
     -- costs the same as a rare one. Each row keeps the words it read as the artist (null for a genre).
     SELECT a.mbid, s.title, s.artist, true AS whole
     FROM (SELECT regexp_split_to_array(lower(btrim($1)), '\s+') AS w) q
@@ -64,17 +64,17 @@ named AS MATERIALIZED (
 crowded AS MATERIALIZED (
     -- Pairs whose artist read stopped at 20 names, so the artist may be past them ("and caberoz the", with
     -- thousands of artists named The): their albums are read by the whole title instead, below, and, where more
-    -- than 20 albums share that title too, from 0114's view of such albums by title and artist name.
+    -- than 20 albums share that title too, from 0115's view of such albums by title and artist name.
     SELECT title, artist, whole FROM named
     WHERE artist IS NOT NULL AND title <> ''
     GROUP BY title, artist, whole HAVING count(*) = 20),
 single AS MATERIALIZED (
     -- Albums the view leaves out for having one release, each with its live release count and first year:
     -- the first 300 release groups whose title starts with the text, or with an `album:` tag, in title order
-    -- from the prefix index (migration 0112); for each named pair, the artist's first 20 albums whose title
-    -- starts with the pair's, from 0113's artist and title index, 100 in all, pairs with a title first; for each
-    -- crowded pair, the first 20 groups with exactly its title (0112) whose artist's name is the pair's, and the
-    -- first 20 with that title and artist name in mb_search_album_pair (0114), which holds the albums whose title
+    -- from the prefix index (migration 0113); for each named pair, the artist's first 20 albums whose title
+    -- starts with the pair's, from 0114's artist and title index, 100 in all, pairs with a title first; for each
+    -- crowded pair, the first 20 groups with exactly its title (0113) whose artist's name is the pair's, and the
+    -- first 20 with that title and artist name in mb_search_album_pair (0115), which holds the albums whose title
     -- and artist's name more than 20 others share as of its last refresh, an arm between the `pairs` markers that
     -- is left out until the mirror has that view and the API may read it; and the label's albums. A group the view holds is left to the view, so no album is a candidate twice. The whole name and
     -- its punctuation are checked below, as every candidate's are; checking them in the title reads too makes

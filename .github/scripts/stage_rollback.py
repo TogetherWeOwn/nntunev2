@@ -33,7 +33,7 @@ It refuses, and writes nothing, when:
   the deployed API that hides them, never in the PR that reverts it;
 - the plans are already held (hold), not held (restore, revert), or something blocks the older API (see
   hold_blockers.sql), or that state was read at another ledger;
-- the mirror changed after 0119, so the pins below no longer describe the result.
+- the mirror changed after 0120, so the pins below no longer describe the result.
 
 Staging again an asset that is staged and not yet applied writes nothing and succeeds.
 
@@ -50,7 +50,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-# Measured after dropping the view on 0119. No earlier manifest prefix has this shape.
+# Measured after dropping the view on 0120. No earlier manifest prefix has this shape.
 WITHOUT_SEARCH_VIEW = {
     "MIRROR_SCHEMA": "90bfb23811baf655cfd58cf67b29f929272d1503804a8c5a094d8c9c38143511",
     "MIRROR_OBJECTS": "97c89d4f66c609aab22a3f64aee415ce6ddc9855d46ac8ef7f780c83ea3feaf8",
@@ -58,10 +58,10 @@ WITHOUT_SEARCH_VIEW = {
 
 ASSETS = {
     # asset: (target, the migration it follows, its opposite)
-    "hold_hidden_plans": ("app", "0106_owner_plans.sql", "restore_hidden_plans"),
-    "restore_hidden_plans": ("app", "0106_owner_plans.sql", "hold_hidden_plans"),
-    "drop_mb_search_album_pair": ("mirror", "0119_mb_search_edition.sql", "restore_mb_search_album_pair"),
-    "restore_mb_search_album_pair": ("mirror", "0119_mb_search_edition.sql", "drop_mb_search_album_pair"),
+    "hold_hidden_plans": ("app", "0107_owner_plans.sql", "restore_hidden_plans"),
+    "restore_hidden_plans": ("app", "0107_owner_plans.sql", "hold_hidden_plans"),
+    "drop_mb_search_album_pair": ("mirror", "0120_mb_search_edition.sql", "restore_mb_search_album_pair"),
+    "restore_mb_search_album_pair": ("mirror", "0120_mb_search_edition.sql", "drop_mb_search_album_pair"),
 }
 REVERT = "revert_owner_plans"
 ALBUMS = "workers/api/src/catalogue_search/albums.sql"
@@ -212,7 +212,7 @@ def read_plan_state(path, app_tip):
 
 
 def stage(asset, root, app_ledger, mirror_ledger, deployed, blockers=None):
-    target, subject, opposite = ASSETS.get(asset, ("app", "0106_owner_plans.sql", None))
+    target, subject, opposite = ASSETS.get(asset, ("app", "0107_owner_plans.sql", None))
     entries = manifest((root / MANIFEST).read_text())
     receipts = {"app": read_ledger(app_ledger, "app"), "mirror": read_ledger(mirror_ledger, "mirror")}
     names = {"app": app_ledger.name, "mirror": mirror_ledger.name}

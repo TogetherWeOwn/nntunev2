@@ -5,7 +5,8 @@ import {
 	type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary, type Place
 } from '../api/playlist-client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
-import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
+import type { RecordingId } from '../catalogue/ids.js';
 import { pushToast } from '../shell/toasts.js';
 import { saved } from './saved.svelte.js';
 
@@ -88,8 +89,9 @@ function createMemberPlaylists() {
 		await (loading ??= (async () => {
 			status = 'loading';
 			try {
-				apply(await (await client()).listPlaylists());
+				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
+				apply(library);
 				status = 'ready';
 				void importLegacy();
 			} catch {
@@ -182,14 +184,17 @@ function createMemberPlaylists() {
 		client,
 		entriesOf: (id: string): readonly PlaylistEntry[] | undefined => entries.get(id),
 		tracksOf: (id: string): readonly string[] | undefined => { const list = entries.get(id); return list && recordings(list); },
-		holds: (id: string, mbid: string) => entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false,
+		holds: (id: string, mbid: RecordingId) => entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
+			const at = epoch;
 			const api = await client();
 			try {
 				const playlist = await api.readPlaylist(id, signal);
-				setEntries(id, playlist.entries);
-				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				if (at === epoch) {
+					setEntries(id, playlist.entries);
+					if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				}
 				return { own: true, playlist };
 			} catch (cause) {
 				if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
@@ -202,7 +207,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async recommendations(id: string, signal?: AbortSignal): Promise<CatalogueTrack[]> {
+		async recommendations(id: string, signal?: AbortSignal): Promise<ListedTrack[]> {
 			const body = await (await client()).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
 			return parseTracks(body?.tracks);
 		},
@@ -250,7 +255,7 @@ function createMemberPlaylists() {
 		},
 
 		/** Adds songs as the page had them: a song keeps the edition it played or showed. */
-		async add(id: string, items: readonly (string | NewSong)[]): Promise<boolean> {
+		async add(id: string, items: readonly (RecordingId | NewSong)[]): Promise<boolean> {
 			const songs = songsOf(items);
 			if (!songs.length) {
 				pushToast('That song can’t go in a playlist.');
@@ -262,6 +267,7 @@ function createMemberPlaylists() {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
 			}
+			const at = epoch;
 			const sent = await change('We couldn’t add that song.', () => {
 				if (have) {
 					setEntries(id, [...have, ...fresh.map(entryOf)]);
@@ -269,7 +275,8 @@ function createMemberPlaylists() {
 				}
 			}, (api) => api.addPlaylistTracks(id, fresh), id);
 			if (sent) {
-				if (have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
+				// Read back the authoritative edition and position of any new copy.
+				if (at === epoch && have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
 			}

@@ -631,7 +631,7 @@ def is_non_file_reference(path):
 
 
 CARGO_TARGET_TOP_LEVEL = frozenset(
-    {'debug', 'release', 'doc', 'package', 'tmp',
+    {'debug', 'release', 'doc', 'package', 'tmp', 'build-dir',
      '.rustc_info.json', '.cargo-lock', 'CACHEDIR.TAG'})
 PROTECTED_SUFFIXES = frozenset(
     {'.rs', '.md', '.markdown', '.toml', '.bak', '.orig', '.rej', '.pem', '.key'})
