@@ -542,9 +542,16 @@ class ProductionLaunchConfig(unittest.TestCase):
             except ValueError:
                 return None
 
+        def never_passed(job):
+            return sorted(name for name in read if not re.search(rf"^ +{name}: |\b{name}=", job, re.M))
+
         self.assertIsNotNone(configs(), "Give the new setting a valid value in `env` above")
-        self.assertEqual(sorted(name for name in read if not re.search(rf"\b{name}\b", deploy)), [],
+        self.assertEqual(never_passed(deploy), [],
                          "production-launch-config.py reads these, but deploy-production.yml never passes them")
+        # A command that reads the setting does not pass it.
+        dropped = re.sub(r"^ +PROTECTED_PLAYER_PRODUCTION: .*\n", "", deploy, flags=re.M)
+        self.assertIn("$PROTECTED_PLAYER_PRODUCTION", dropped.replace("{", ""))
+        self.assertEqual(never_passed(dropped), ["PROTECTED_PLAYER_PRODUCTION"])
         silent = [name for name, fallback in passed if name in read and not fallback
                   and configs(**{name: ""}) not in (None, configs(**{name: "false"}))]
         self.assertEqual(

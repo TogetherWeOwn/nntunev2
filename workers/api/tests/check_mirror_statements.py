@@ -52,6 +52,7 @@ INSERT INTO mb_artist_relation VALUES (:id, :various, 1);
 INSERT INTO mb_artist_link VALUES (:id, 'official_site', '');
 INSERT INTO mb_url (mbid, url) VALUES (:id, '');
 INSERT INTO mb_artist_url (artist_mbid, url_mbid, link_name) VALUES (:id, :id, '');
+INSERT INTO mb_area (mbid, name) VALUES (:id, '');
 INSERT INTO mb_artist_info (artist_mbid, ended) VALUES (:id, false);
 INSERT INTO mb_artist_alias VALUES (:id, '', '', true);
 INSERT INTO mb_artist_recording VALUES (:id, 1, :id);
@@ -70,6 +71,8 @@ SELECT pg_restore_attribute_stats('schemaname', 'public', 'relname', relname::te
 FROM pg_class JOIN pg_attribute ON attrelid = pg_class.oid AND attnum > 0
 WHERE relname LIKE 'mb\_%%' AND relkind IN ('r', 'm') AND atttypid IN ('uuid'::regtype, 'text'::regtype);
 """ % (login.ID, VARIOUS_ARTISTS, json.dumps(SMALL), ROWS)
+# PostgreSQL ignores the statistics of a table without a row.
+EMPTY = r"SELECT relname FROM pg_class WHERE relname LIKE 'mb\_%' AND relkind IN ('r', 'm') AND pg_relation_size(oid) = 0"
 # What the Worker puts in a statement at run time, by the name in its braces.
 PARTS = {
     "isrcs": "NULL AS isrcs", "rec": "$1::text::uuid", "src": "$2::text",
@@ -256,7 +259,12 @@ def check(url):
     for name, count, least in (("Planned statements", planned, MIN_PLANNED), ("Songs credited", credited, MIN_CREDITED)):
         if count < least:
             failures.append(f"{name}: {count}, expected at least {least}.")
-    # The login check plans every statement too, and refuses one that no database here can plan.
+    for table in login.psql(url, "-c", EMPTY).split():
+        if table not in SMALL and any(re.search(rf"\b{table}\b", sql) for _, _, sql in statements.values()):
+            failures.append(f"{table} is empty here, so reading all of it looks cheap. Give it a row in CATALOGUE.")
+    # The login check refuses one that no database here can plan, but reads none that opens with a parenthesis.
+    failures += [f"{place}: the mirror cannot plan this, and no other check reads a statement in parentheses."
+                 for place in unplanned if not login.STATEMENT.match(statements[place][2])]
     skipped = f" Not checked, because the mirror cannot plan them: {', '.join(unplanned)}." if unplanned else ""
     return sorted(set(failures)), (
         f"Planned and ran {planned} mirror statements: {len(set(failures))} problems. "
