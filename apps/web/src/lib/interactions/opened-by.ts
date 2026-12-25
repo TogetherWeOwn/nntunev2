@@ -4,6 +4,8 @@ import { pushToast } from '../shell/toasts.js';
 const MARKS_MS = 500;
 
 async function listMarks(): Promise<string | undefined> {
+	// A browser without caches can leave no mark there.
+	if (!globalThis.caches) return '';
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
@@ -22,7 +24,13 @@ const signInMarks = async () => await listMarks() ?? await listMarks();
 export function openedBy() {
 	const opener = currentListener(), before = signInMarks();
 	return async () => {
-		if ((await before) === (await signInMarks()) && opener.isCurrent()) return true;
+		const then = await before, now = await signInMarks();
+		// Two lists that the browser could not give say nothing about whether they are the same.
+		if (now !== undefined && now === then && opener.isCurrent()) {
+			// A mark from before the menu opened: the page still holds the last listener's session, and the press is the next one's.
+			if (now) await captureAuthFence();
+			return true;
+		}
 		// The page now finds out as well, and loads for whoever is signed in.
 		await captureAuthFence();
 		if (opener.isCurrent()) pushToast('We couldn’t do that. Try again.');
