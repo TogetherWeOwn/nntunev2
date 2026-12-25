@@ -16,9 +16,30 @@ class Site {
 	slow = 0;
 	origin = '';
 	elsewhere = '';
+	private upstreamHost = '127.0.0.1';
+	private upstreamPort = 4173;
+	private timers = new Set<ReturnType<typeof setTimeout>>();
 	private server = http.createServer((req, res) => void this.answer(req, res).catch(() => res.destroy()));
 
-	async open() {
+	private async findUpstream(port: number) {
+		for (const host of ['127.0.0.1', '::1']) {
+			const ok = await new Promise<boolean>((resolve) => {
+				const req = http.request({ host, port, method: 'HEAD', path: '/login', timeout: 2000 }, (res) => {
+					res.resume();
+					resolve(true);
+				});
+				req.on('timeout', () => { req.destroy(); resolve(false); });
+				req.on('error', () => resolve(false));
+				req.end();
+			});
+			if (ok) return host;
+		}
+		throw new Error(`Preview server did not answer on 127.0.0.1 or ::1 port ${port}`);
+	}
+
+	async open(baseURL?: string) {
+		this.upstreamPort = Number(new URL(baseURL ?? 'http://localhost:4173').port) || 4173;
+		this.upstreamHost = await this.findUpstream(this.upstreamPort);
 		await new Promise<void>((ready) => this.server.listen(0, ready));
 		const { port } = this.server.address() as { port: number };
 		this.origin = `http://localhost:${port}`;
@@ -26,6 +47,8 @@ class Site {
 		return this;
 	}
 	close() {
+		for (const timer of this.timers) clearTimeout(timer);
+		this.timers.clear();
 		this.server.closeAllConnections();
 		this.server.close();
 	}
@@ -38,10 +61,20 @@ class Site {
 		const json = (value: unknown, status = 200, headers = {}) => void res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(status === 204 ? undefined : JSON.stringify(value));
 		if (pathname === '/elsewhere') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Elsewhere</title>');
 		if (!pathname.startsWith('/v1/') && pathname !== '/api/library') {
-			return void http.request({ host: 'localhost', port: 4173, method, path: req.url, headers: req.headers }, (page) => {
+			return void http.request({
+				host: this.upstreamHost,
+				port: this.upstreamPort,
+				method,
+				path: req.url,
+				agent: false,
+				headers: { ...req.headers, host: `localhost:${this.upstreamPort}` }
+			}, (page) => {
 				res.writeHead(page.statusCode!, page.headers);
 				page.pipe(res);
-			}).on('error', () => res.destroy()).end(body);
+			}).on('error', (error) => {
+				console.error('sign-out-leave upstream error:', error);
+				res.destroy();
+			}).end(body);
 		}
 		if (pathname === '/v1/auth/magic/finish') return json({ ok: true, email: 'b@example.test' }, 200, { 'set-cookie': 'sid=B; Path=/; HttpOnly' });
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
@@ -53,7 +86,11 @@ class Site {
 		}
 		const session = { 'x-nntune-session-binding': `${who.repeat(42)}A` };
 		if (pathname.startsWith('/v1/me/playlist')) {
-			if (method !== 'GET') await new Promise((done) => setTimeout(done, this.slow));
+			if (method !== 'GET') await new Promise<void>((done) => {
+				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.slow);
+				timer.unref?.();
+				this.timers.add(timer);
+			});
 			if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 			return this.api.handle({
 				request: () => ({ url: () => this.origin + req.url, method: () => method, headers: () => req.headers, postData: () => body.toString(), postDataJSON: () => JSON.parse(body.toString()) }),
@@ -71,8 +108,8 @@ class Site {
 }
 
 const test = base.extend<{ site: Site }>({
-	site: async ({}, use) => {
-		const site = await new Site().open();
+	site: async ({ baseURL }, use) => {
+		const site = await new Site().open(baseURL);
 		await use(site);
 		site.close();
 	}
@@ -168,9 +205,11 @@ for (const button of buttons) {
 	});
 
 	for (const leaves of [true, false]) test(`${button}: someone else who signs in during the wait stays signed in when the page ${leaves ? 'is left' : 'stays'}`, async ({ context, site }) => {
-		const page = await edit(context, site, button, 1, 3000), other = await context.newPage();
-		page.on('dialog', (dialog) => void dialog.accept());
+		const other = await context.newPage();
 		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 1, 4000);
+		page.on('dialog', (dialog) => void dialog.accept());
 		await press(page);
 		await other.getByRole('button', { name: /sign in with this link/i }).click();
 		await other.waitForURL('**/library');
@@ -181,7 +220,7 @@ for (const button of buttons) {
 }
 
 test('Sign out everywhere asks before the wait, and Cancel sends nothing', async ({ context, site }) => {
-	const page = await edit(context, site, 'Sign out everywhere', 1, 2000);
+	const page = await edit(context, site, 'Sign out everywhere', 1, 4000);
 	const question = page.waitForEvent('dialog');
 	const press = BUTTONS['Sign out everywhere'].press(page);
 	const dialog = await question;
@@ -194,12 +233,12 @@ test('Sign out everywhere asks before the wait, and Cancel sends nothing', async
 	expect(site.outs).toEqual([]);
 });
 
-test('Sign out everywhere still goes out after the member has gone to another page of the app', async ({ context, site }) => {
-	const page = await edit(context, site, 'Sign out everywhere', 2, 1000);
+for (const button of ['Sign out on Account security', 'Sign out everywhere'] as const) test(`${button}: still goes out after the member has gone to another page of the app`, async ({ context, site }) => {
+	const page = await edit(context, site, button, 2, 1000);
 	page.on('dialog', (dialog) => void dialog.accept());
-	await BUTTONS['Sign out everywhere'].press(page);
+	await BUTTONS[button].press(page);
 	await follow(page, '/library');
-	await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual(['A revoke-all']);
+	await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([BUTTONS[button].sent]);
 	expect(site.songs()).toBe(3);
 });
 
