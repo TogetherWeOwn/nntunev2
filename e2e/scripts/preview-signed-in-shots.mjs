@@ -140,15 +140,23 @@ export async function runProof({ origin, origins, key, session, specPath, out, s
       await context.addCookies([{ name: SESSION_COOKIE, value: session, url: origin, secure: true }]);
       const page = await context.newPage();
       page.setDefaultTimeout(30_000);
-      const shot = async (name) => {
+      const shot = async (name, from = page) => {
         if (!NAME.test(name)) throw new Error('invalid screenshot name');
-        await page.screenshot({ path: path.join(staging, `${name}.png`), fullPage: true });
+        await from.screenshot({ path: path.join(staging, `${name}.png`), fullPage: true });
+      };
+      // A separate browser with no cookies or storage, keyed like the first, for one more signed-in identity.
+      const fresh = async () => {
+        const other = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...contextOptions });
+        await scopeKey(other, { key, origins });
+        const opened = await other.newPage();
+        opened.setDefaultTimeout(30_000);
+        return opened;
       };
       let timer;
       try {
         const { default: walk } = await import(pathToFileURL(specPath).href);
         await Promise.race([
-          walk({ page, origin, shot, check }),
+          walk({ page, origin, shot, check, fresh }),
           new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('walk timed out')), timeoutMs); }),
         ]);
       } catch (error) {

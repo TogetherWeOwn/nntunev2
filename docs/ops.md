@@ -1075,7 +1075,9 @@ it by email with no end date. Assigning never goes through checkout, and only
 the owner can assign a hidden plan. **End term** ends that one member's access
 at once. They can still sign in, but Library,
 catalogue, new playback and requests are refused, including when the cohort
-lists their invite. Without a cohort, Library, catalogue and playback show the
+lists their invite. Saved library, playlists, likes, listening history, mixes
+and Daylist close too, and nothing saved is deleted. Account settings, data
+export and billing stay open. Without a cohort, Library, catalogue and playback show the
 lapsed paywall; a current paid subscription opens them again. While a cohort is
 set they answer 403 with `reason` `private_listening` instead, and the artist
 page says the account has no access and how to reach support. Requests
@@ -1157,9 +1159,9 @@ answers 404.
 **Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
 gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
 Environment job. The module's default export receives
-`{ page, origin, shot, check }`: `shot('name')` saves a full-page PNG,
+`{ page, origin, shot, check, fresh }`: `shot('name')` saves a full-page PNG,
 `check('name', ok)` records a pass or fail, and names are lowercase letters,
-digits and hyphens. A walk that records nothing fails.
+digits and hyphens. `fresh()` opens a page in a separate signed-out browser. A walk that records nothing fails.
 `e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
 the session as the `__Host-nntune-session` cookie, and adds the gateway header
 by a request route only when the request origin is this PR's `-web` or `-app`
@@ -1196,6 +1198,13 @@ Member pages such as `/library` and `/artist/<id>` open on the site's own origin
 only: the preview sets `TEST_SITE_ORIGIN` to it, and the web Worker still
 verifies the cookie through the site's own API. Production and staging never set
 it, and any other value keeps member pages refused with a 404.
+
+The preview Worker also adds the bearer to `POST /api/test-codes`, so a walk can
+read the email code for an `example.test` mailbox and finish the real `/signup`
+or `/login` form, and the mint seam takes `"role": "admin"` to mint an owner.
+Previews switch member requests on and name a fixed request owner
+(`REQUEST_FULFILMENT_OWNER_ID`); the minted admin takes that id once, so later
+walks sign in as it by email code. The owner still enables requests per plan.
 
 Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
