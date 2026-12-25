@@ -1,60 +1,23 @@
-import { captureAuthFence, type AccountSession } from '../auth-fence.js';
-import {
-	browserStorage, establishVerifiedLibraryScope, hasUnsent, libraryContextKey, libraryScopeBinding, LIBRARY_SAVED_KEY, type SnapshotStorage
-} from './cache.js';
-import { readSessionBinding } from './session-verification.js';
-import { hasOthers, lockAll } from './unsent.js';
+import { captureAuthFence } from '../auth-fence.js';
+import { browserStorage, establishVerifiedLibraryScope, libraryContextKey, LIBRARY_SAVED_KEY } from './cache.js';
 
-export { forget, lockOwn, openOwn, signInMark } from './unsent.js';
+let pending: Promise<string | undefined> | undefined;
 
-type Answer = { generation: string; signIn?: string };
-let pending: Promise<Answer | undefined> | undefined;
-
-/** Must be done before the storage goes to `binding`: playlists of anyone else that never reached the server are locked. Throws if that fails. */
-export async function lockUnsent(session: SnapshotStorage, owner: AccountSession, binding: string): Promise<void> {
-	if (hasUnsent()) await lockAll(session, owner, binding);
-}
-
-function ask(session: SnapshotStorage) {
-	return (pending = (async () => {
+export function ensureLibraryScope(): Promise<string | undefined> {
+	const session = browserStorage('session');
+	if (!session || libraryContextKey(session, LIBRARY_SAVED_KEY)) return Promise.resolve(undefined);
+	return (pending ??= (async () => {
 		try {
 			const fence = await captureAuthFence();
 			if (!fence) return;
-			let signIn: string | undefined;
 			try {
+				const { readSessionBinding } = await import('./session-verification.js');
 				const binding = await readSessionBinding(fence.signal, fence);
-				if (binding) {
-					await lockUnsent(session, fence, binding);
-					await fence.run(() => {
-						establishVerifiedLibraryScope(session, binding);
-						signIn = binding;
-					});
-				}
+				if (binding) await fence.run(() => establishVerifiedLibraryScope(session, binding));
 			} catch {}
-			return { generation: fence.generation, signIn };
+			return fence.generation;
 		} finally {
 			pending = undefined;
 		}
 	})());
-}
-
-export async function ensureLibraryScope(): Promise<string | undefined> {
-	const session = browserStorage('session');
-	if (!session) return;
-	if (libraryContextKey(session, LIBRARY_SAVED_KEY)) {
-		const signIn = libraryScopeBinding(session);
-		if (!signIn || !hasUnsent() || !(await hasOthers(session, signIn))) return;
-	}
-	return (await (pending ?? ask(session)))?.generation;
-}
-
-/**
- * Asks who is signed in even if this tab knew, because the cookie of another sign-in can arrive without any other sign of it in the browser.
- * The storage then goes to that one. Undefined if the server did not say.
- */
-export async function confirmSignIn(): Promise<string | undefined> {
-	const session = browserStorage('session');
-	// One that is under way can have asked before the cookie came.
-	while (pending) await pending;
-	return session ? (await ask(session))?.signIn : undefined;
 }

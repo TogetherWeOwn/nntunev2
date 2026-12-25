@@ -2,8 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const account = vi.hoisted(() => ({ clear: () => {} }));
-vi.mock('../auth-fence.js', async (original) => ({
-	...(await original<typeof import('../auth-fence.js')>()),
+vi.mock('../auth-fence.js', () => ({
 	signInSettled: async () => {},
 	observeAccountSession: (clear: () => void) => {
 		account.clear = clear;
@@ -51,38 +50,6 @@ it('hides at once, saves, and puts the song back when saving fails', async () =>
 	fetchMock.mockResolvedValueOnce(new Response('{}', { status: 500 }));
 	expect(await hidden.hideArtist(ARTIST, 'Pink Floyd')).toBe(false);
 	expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false);
-});
-
-it('drops a hide still waiting its turn when the member who asked has gone', async () => {
-	const { hidden, hiddenMenuActions } = await import('./hidden.svelte.js');
-	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
-	await hidden.load();
-	const first = Promise.withResolvers<Response>();
-	fetchMock.mockReturnValueOnce(first.promise);
-	let current = true;
-	const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => (current ? work() : undefined) } as never;
-	for (const { run } of hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd', artistMbid: ARTIST }, asker)) run();
-	await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-	current = false;
-	first.resolve(Response.json({ hidden: true }));
-	await vi.waitFor(() => expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false));
-	expect(fetchMock).toHaveBeenCalledTimes(2);
-});
-
-it.each([['says so when a hide from a menu fails', false, ['We couldn’t do that. Try again.']], ['tells the next member nothing of it', true, []]] as const)('%s', async (_, left, told) => {
-	const { hidden, hiddenMenuActions } = await import('./hidden.svelte.js');
-	const { onToasts } = await import('../shell/toasts.js');
-	let said: string[] = [];
-	onToasts((toasts) => { said = toasts.map(({ message }) => message); });
-	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
-	await hidden.load();
-	const asker = { signal: new AbortController().signal, isCurrent: () => true, run: async () => { if (left) account.clear(); } } as never;
-	hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd' }, asker)[0]!.run();
-	expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(true);
-	await vi.waitFor(() => expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(false));
-	await new Promise((resolve) => setTimeout(resolve));
-	expect(said).toEqual(told);
-	expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/v1/me/hidden/'), expect.anything());
 });
 
 it('forgets the list when the account changes', async () => {

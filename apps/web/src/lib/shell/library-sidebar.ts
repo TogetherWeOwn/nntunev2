@@ -16,13 +16,13 @@ export const SORT_LABELS: Record<LibrarySort, string> = {
 export type LibraryKind = SavedKind | 'playlist';
 export const FILTER_LABELS: Record<LibraryKind, string> = { playlist: 'Playlists', album: 'Albums', artist: 'Artists' };
 
-export type LibraryItem = SavedItem | (Omit<SavedItem, 'kind'> & { kind: 'playlist'; pinnedAt?: undefined; folderId: string | null; songs: string; pending?: string });
+export type LibraryItem = SavedItem | (Omit<SavedItem, 'kind'> & { kind: 'playlist'; pinnedAt?: undefined; folderId: string | null });
 
 const songs = (count: number) => `${count} ${count === 1 ? 'song' : 'songs'}`;
 
 export const playlistItem = (playlist: PlaylistSummary): LibraryItem => ({
-	kind: 'playlist', id: playlist.id, title: playlist.name, subtitle: playlist.pending ?? songs(playlist.track_count), artPath: playlist.cover_url,
-	savedAt: playlist.updated_at * 1000, folderId: playlist.folder_id, songs: songs(playlist.track_count), pending: playlist.pending
+	kind: 'playlist', id: playlist.id, title: playlist.name, subtitle: songs(playlist.track_count), artPath: playlist.cover_url,
+	savedAt: playlist.updated_at * 1000, folderId: playlist.folder_id
 });
 
 export const LIBRARY_SIDEBAR_KEY = 'nntune:library-sidebar:v1';
@@ -56,7 +56,7 @@ export function writeLibraryPrefs(storage: Pick<Storage, 'setItem'> | null, pref
 const byText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 const creator = (item: LibraryItem) => (item.kind === 'artist' ? item.title : item.kind === 'playlist' ? '' : item.subtitle || item.title);
 
-const matches = (item: LibraryItem, needle: string) => [item.title, item.kind === 'playlist' ? item.songs : item.subtitle].some((text) => text.toLowerCase().includes(needle));
+const matches = (item: LibraryItem, needle: string) => [item.title, item.subtitle].some((text) => text.toLowerCase().includes(needle));
 
 export function arrangeSaved(items: readonly LibraryItem[], filter: LibraryKind | null, sort: LibrarySort, opened: Opened = {}, query = ''): LibraryItem[] {
 	const needle = query.trim().toLowerCase();

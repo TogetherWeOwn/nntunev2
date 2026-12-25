@@ -3,7 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, StaleSessionError } from '#lib/api/client.js';
-	import { invalidateLibraryCache, ownerInDoubt } from '#lib/library/cache.js';
+	import { invalidateLibraryCache } from '#lib/library/cache.js';
 	import {
 		clearSignedInEmail,
 		readSignedInEmail,
@@ -32,7 +32,7 @@
 
 	onMount(() => {
 		mounted = true;
-		signedInEmail = ownerInDoubt() ? null : readSignedInEmail();
+		signedInEmail = readSignedInEmail();
 		const captured = new URLSearchParams(window.location.search).get('token');
 		window.history.replaceState(null, '', window.location.pathname);
 		if (captured === null || captured.length === 0) {
@@ -68,7 +68,6 @@
 			}
 			if (!(error instanceof ApiError) || (error.status >= 500 && error.status < 600)) {
 				redeemError = 'Could not reach NNTune. Try again.';
-				signedInEmail = null;
 				status = 'confirm';
 				return;
 			}

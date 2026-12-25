@@ -426,9 +426,8 @@ pub(crate) fn cors_headers(
         headers.push((
             "access-control-allow-headers",
             format!(
-                "content-type, authorization, if-none-match, {}, {}",
-                handlers::SESSION_BINDING_HEADER,
-                handlers::PAGE_HEADER
+                "content-type, authorization, if-none-match, {}",
+                handlers::SESSION_BINDING_HEADER
             ),
         ));
         headers.push(("access-control-max-age", "86400".to_string()));
@@ -6855,23 +6854,6 @@ impl Store for PgStore {
         .await
     }
 
-    async fn earlier_sign_in(
-        &self,
-        user_id: &str,
-        mark: &[u8],
-        now: u64,
-        end: bool,
-    ) -> Result<Option<bool>, StoreError> {
-        Self::bounded(
-            async {
-                let mut db = self.connect().await?;
-                crate::member_playlists::earlier_sign_in(&mut db, user_id, mark, now, end).await
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
     async fn session_with_private_library(
         &self,
         id: &str,
@@ -10797,7 +10779,6 @@ async fn account_export_response<M, D, N>(
     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
     req: &handlers::Request,
     collected: &CollectedBody,
-    names_itself: bool,
     trace: &str,
 ) -> WorkerResult<Response>
 where
@@ -10807,9 +10788,6 @@ where
 {
     let cors = |status| cors_headers(status, req.origin.as_deref(), &ctx.cfg.origin);
     let refuse = |error: handlers::Response| render(&error, &cors(error.status), trace);
-    if let Some(refusal) = handlers::refuse_older_page(req, names_itself) {
-        return refuse(refusal);
-    }
     if req.authorization.is_some() {
         return refuse(handlers::not_found());
     }
@@ -10987,10 +10965,6 @@ where
     }
     if let Some(response) = handlers::dbsc::route(ctx, &request, headers).await {
         return response;
-    }
-    let names_itself = headers.contains_key(handlers::PAGE_HEADER);
-    if let Some(refusal) = handlers::refuse_older_page(&request, names_itself) {
-        return refusal;
     }
     let expected_session_binding = headers
         .get(handlers::SESSION_BINDING_HEADER)
@@ -11277,7 +11251,7 @@ pub(crate) fn route_path(
             Method::Get,
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
         ) => (),
-        (Method::Get, "/v1/radio") | (Method::Post, "/v1/me/playlists") => (),
+        (Method::Get, "/v1/radio") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}
@@ -11463,7 +11437,6 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "secure-session-response",
         "stripe-signature",
         handlers::SESSION_BINDING_HEADER,
-        handlers::PAGE_HEADER,
         "x-nntune-browser-playback",
         "x-nntune-smoke-scope",
     ]
@@ -11786,9 +11759,7 @@ pub async fn dispatch(
         return finish_early(result, "/v1/{catalogue}/artwork");
     }
     if request.method == "POST" && request.path == handlers::account_export::PATH {
-        let names_itself = headers_map.contains_key(handlers::PAGE_HEADER);
-        let result =
-            account_export_response(&ctx, &request, &collected, names_itself, &trace_id).await;
+        let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
         return finish_early(result, handlers::account_export::PATH);
     }
     if !cfg!(feature = "browser-playback-worker") {

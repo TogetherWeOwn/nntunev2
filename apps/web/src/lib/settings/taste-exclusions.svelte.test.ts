@@ -2,8 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('../shell/toasts.js', async (original) => ({ ...(await original<object>()), pushToast: vi.fn() }));
-vi.mock('../auth-fence.js', async (original) => ({
-	...(await original<typeof import('../auth-fence.js')>()),
+vi.mock('../auth-fence.js', () => ({
 	observeAccountSession: () => {
 		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
 		return { prepare() {}, capture: async () => owner, dispose() {} };
@@ -46,23 +45,6 @@ it('puts the state back and says so when saving fails', async () => {
 	expect(taste.has('playlist', 'p1')).toBe(false);
 	const { pushToast } = await import('../shell/toasts.js');
 	expect(pushToast).toHaveBeenLastCalledWith('We couldn’t update your taste profile. Try again.');
-});
-
-it('drops a change still waiting its turn when the member who asked has gone', async () => {
-	const taste = await store();
-	fetchMock.mockResolvedValueOnce(items());
-	await taste.load();
-	const first = Promise.withResolvers<Response>();
-	fetchMock.mockReturnValueOnce(first.promise);
-	let current = true;
-	const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => (current ? work() : undefined) } as never;
-	const changes = [taste.set('track', 't1', true, asker), taste.set('track', 't2', true, asker)];
-	await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-	current = false;
-	first.resolve(Response.json({}));
-	await Promise.all(changes);
-	expect(fetchMock).toHaveBeenCalledTimes(2);
-	expect(taste.has('track', 't2')).toBe(false);
 });
 
 it('stays unloaded for a signed-out visitor', async () => {

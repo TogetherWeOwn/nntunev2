@@ -205,7 +205,6 @@ function privilegedHeaders(
     ...accessHeaders(),
     Cookie: `__Host-nntune-session=${sessionValue(account)}`,
     Origin: new URL(webBase).origin,
-    'x-nntune-page': '1',
   };
 }
 

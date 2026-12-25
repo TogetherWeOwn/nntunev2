@@ -49,9 +49,6 @@ describe('library sidebar', () => {
 		expect(savedSubtitle(item('album', 'a', 'Zebra', 'Mira', 3))).toBe('Album, Mira');
 		expect(savedSubtitle(item('artist', 'b', 'Aurora', '', 1))).toBe('Artist');
 		expect(savedSubtitle(playlistItem(playlist('c', 'Mix', 2)))).toBe('Playlist, 2 songs');
-		const unsure = playlistItem({ ...playlist('c', 'Mix', 2), pending: 'Visibility unknown' });
-		expect(savedSubtitle(unsure)).toBe('Playlist, Visibility unknown');
-		expect(arrangeSaved([unsure], null, 'recents', {}, '2 songs')).toEqual([unsure]);
 		expect(likedSubtitle(1)).toBe('Playlist, 1 song');
 		expect(likedSubtitle(0)).toBe('Playlist, 0 songs');
 		expect(likedSubtitle()).toBe('Playlist');

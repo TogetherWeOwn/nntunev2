@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	clearSnapshot,
-	invalidateLibraryCache,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	loadSnapshot,
 	saveSnapshot,
@@ -195,22 +194,6 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		expect(body.observed.signal?.aborted).toBe(false);
 		expect(body.pulls()).toBe(0);
 		expect(body.cancelSource).toHaveBeenCalledTimes(1);
-	});
-
-	it.each([[401, 'forgets'], [403, 'keeps']])('%i %s which playlists were opened, because only a 401 ends the sign-in, and keeps which changes have no answer', async (status, how) => {
-		const kept = { 'nntune.playlist.access.v1.change': '["hash",0,1,"mark"]', 'nntune.library.opened.v1.tab': '{"playlist:mine":1}' };
-		const local = Object.assign(memoryStorage(), kept);
-		for (const [key, value] of Object.entries(kept)) local.setItem(key, value);
-		const tab = memoryStorage();
-		tab.setItem('nntune.library.auth-context.v1', 'tab');
-		tab.setItem('nntune.library.session-binding.v1', '["tab","login"]');
-		vi.stubGlobal('window', { localStorage: local, sessionStorage: tab });
-		vi.stubGlobal('navigator', {});
-		const refresher = createLibraryRefresher({ sessionStorage: () => null, invalidateLibraryCache, timeoutMs: 60_000 });
-		refreshers.push(refresher);
-		await expectSettled(refresher.refresh(refusal(status).fetchFn));
-		expect(Object.keys(kept).map((key) => local.getItem(key))).toEqual(how === 'keeps' ? Object.values(kept) : [Object.values(kept)[0], null]);
-		vi.unstubAllGlobals();
 	});
 
 	it('503 does not authenticate a snapshot loaded from storage alone', async () => {

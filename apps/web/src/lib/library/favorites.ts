@@ -2,7 +2,6 @@ import {
 	LIBRARY_FAVORITES_KEY,
 	libraryContextKey,
 	purgeFavorites,
-	storedContextKey,
 	withFavoritesLock,
 	type SnapshotStorage
 } from './cache.js';
@@ -93,7 +92,7 @@ export async function clearFavoritesAtAuthBoundary(
 	local: SnapshotStorage | null
 ): Promise<void> {
 	if (!local) return;
-	const key = storedContextKey(session, LIBRARY_FAVORITES_KEY);
+	const key = favoritesKey(session);
 	try {
 		local.removeItem(LIBRARY_FAVORITES_KEY);
 	} catch {}
