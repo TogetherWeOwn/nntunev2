@@ -1496,18 +1496,18 @@ class MirrorPostgresTest(unittest.TestCase):
         unread = ["public.mb_recording_url", "public.mb_recording_music_video"]
         self.sql(f"""ALTER ROLE {api} LOGIN; ALTER ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
             GRANT SELECT ON {", ".join(rows)} TO {other}, {migrator};
-            GRANT SELECT, TRIGGER ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT, TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
             GRANT SELECT ON {", ".join(row for row in rows if row not in unread)} TO {api};
             GRANT SELECT ON {", ".join(unread)} TO {group};
             CREATE EXTENSION roaringbitmap;""")
         barcodes = Path(__file__).resolve().parents[3] / "migrations/0091_mb_release_barcode.sql"
         self.sql(barcodes.read_text().partition("DO $$")[0]  # Its grants copy those of a search view this fixture lacks.
                  + f"""INSERT INTO mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
-                    GRANT SELECT, MAINTAIN ON mb_release_barcode TO {migrator}""")
+                    GRANT SELECT, INSERT, UPDATE ON mb_release_barcode TO {migrator}""")
         self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
         self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
         self.env = {**self.env, "PGDATABASE": database}
-        self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}; GRANT INSERT ON mb_release_barcode TO {migrator}')
+        self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}')
         coordinator = {**self.env, "PGUSER": migrator}
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
@@ -1525,7 +1525,8 @@ class MirrorPostgresTest(unittest.TestCase):
 
         schema = f"SET search_path = pg_catalog; SELECT {deploy.SCHEMA}"
         planned = self.sql(schema)
-        for right in (f"TRIGGER ON {deploy.CHECKPOINT}", "INSERT ON mb_release_barcode"):
+        for right in (*(f"{right} ON {deploy.CHECKPOINT}" for right in ("TRIGGER", "UPDATE")),
+                      *(f"{right} ON mb_release_barcode" for right in ("SELECT", "INSERT", "UPDATE"))):
             with self.subTest(f"a build without {right}"):
                 self.sql(f"REVOKE {right} FROM {migrator}")
                 with self.assertRaisesRegex(deploy.Refused, "compact_barcode_rights_missing"):
@@ -1575,6 +1576,11 @@ class MirrorPostgresTest(unittest.TestCase):
                 SELECT name FROM mb_pruned.mb_artist_like('%First%');
                 SELECT mbid FROM mb_pruned.mb_release_like('%A release%') r(mbid)"""),
                 "First Artist\n55555555-5555-4555-8555-555555555555")
+        for reader in (api, other, replay):
+            self.assertEqual(self.sql(f"SET ROLE {reader}; SELECT barcode FROM mb_pruned.mb_release_barcode"), f"{1:014}")
+            for table in ("mb_release_barcode", "delta_release_barcode"):
+                self.assertEqual(self.sql(f"""SELECT has_table_privilege('{reader}', 'mb_pruned.{table}', 'SELECT'),
+                    has_table_privilege('{reader}', 'mb_pruned.{table}', 'INSERT, UPDATE, DELETE')"""), "t|f")
         deploy.undo_compact(coordinator)
         self.assertEqual(packed(), "f|")
 

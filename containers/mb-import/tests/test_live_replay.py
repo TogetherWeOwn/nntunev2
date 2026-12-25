@@ -347,8 +347,10 @@ class ReplayTest(unittest.TestCase):
             with login(migrator):
                 load_barcodes(source, 20000, 0)
             self.assertEqual(sql(barcodes), loaded)
+            # The size cap leaves room only for what the rows cannot hold, here the added release.
+            self.assertEqual(sql("SELECT count(barcode) FROM mb_pruned.delta_release_barcode"), str(loaded.count("2")))
         with self.assertRaises(subprocess.CalledProcessError):
-            sql(f"INSERT INTO mb_pruned.mb_release_barcode VALUES ('{packed}', '{3:014}')")
+            sql(f"UPDATE mb_pruned.delta_release_barcode SET barcode = '{3:014}' WHERE release_mbid = '{packed}'")
 
         # An undo puts the kept store back, and the rows replay the same packets as a login that cannot write barcodes.
         self.assertEqual(sql(f"SELECT has_any_column_privilege('{runtime}', 'mb_release_barcode', 'INSERT')"), "f")

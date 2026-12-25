@@ -232,18 +232,27 @@ AS $$
       AND ((kind = 'artist' AND d.artist_mbid = wanted) OR (kind = 'group' AND d.release_group_mbid = wanted))
 $$;
 
--- Replay carries no barcodes, so release_barcode_load.py also writes this copy. No foreign
--- key can name a packed release, so two triggers keep the row table's rule: a barcode needs
--- its release and goes with it. The checkpoint's lock keeps the two from passing each other.
-LOCK TABLE public.mb_release_barcode IN SHARE MODE;
-CREATE TABLE mb_pruned.mb_release_barcode AS
+-- Replay carries no barcodes, so release_barcode_load.py loads them. The row table stays the base, as a copy would
+-- not fit the size cap. While this layout is live the row table lacks each release that replay adds and keeps each
+-- one it removes, so the overlay has the barcodes of the first and a NULL to mask the second.
+CREATE TABLE mb_pruned.delta_release_barcode (
+    release_mbid uuid PRIMARY KEY,
+    barcode text CHECK (barcode ~ '^[0-9]{14}$')
+);
+CREATE INDEX ON mb_pruned.delta_release_barcode (barcode);
+-- PostgreSQL cannot join on a release by index if either side of the UNION ALL has a condition of its own.
+CREATE VIEW mb_pruned.mb_release_barcode AS
 SELECT b.release_mbid, b.barcode
-FROM public.mb_release_barcode b JOIN mb_pruned.mb_release r ON r.mbid = b.release_mbid;
-ALTER TABLE mb_pruned.mb_release_barcode ADD PRIMARY KEY (release_mbid),
-    ALTER barcode SET NOT NULL, ADD CHECK (barcode ~ '^[0-9]{14}$');
-CREATE INDEX ON mb_pruned.mb_release_barcode (barcode);
-ANALYZE mb_pruned.mb_release_barcode;
+FROM (
+    SELECT release_mbid, barcode, false AS changed FROM public.mb_release_barcode
+    UNION ALL
+    SELECT release_mbid, barcode, true FROM mb_pruned.delta_release_barcode
+) b
+WHERE b.barcode IS NOT NULL
+  AND (b.changed OR NOT EXISTS (SELECT FROM mb_pruned.delta_release_barcode d WHERE d.release_mbid = b.release_mbid));
 
+-- No foreign key can name a packed release, so triggers keep the row table's rule: a barcode needs its release and
+-- goes with it. The checkpoint's lock keeps the two from passing each other.
 CREATE FUNCTION mb_pruned.mb_barcode_needs_release() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
@@ -255,28 +264,29 @@ BEGIN
     RETURN NULL;
 END
 $$;
-CREATE TRIGGER needs_release AFTER INSERT OR UPDATE OF release_mbid ON mb_pruned.mb_release_barcode
-    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcode_needs_release();
+CREATE TRIGGER needs_release AFTER INSERT OR UPDATE ON mb_pruned.delta_release_barcode
+    FOR EACH ROW WHEN (NEW.barcode IS NOT NULL) EXECUTE FUNCTION mb_pruned.mb_barcode_needs_release();
 
 -- Runs as its owner, as a foreign key's cascade does: the replay role cannot write barcodes.
 CREATE FUNCTION mb_pruned.mb_barcode_follows_release() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
 AS $$
 BEGIN
-    PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR NO KEY UPDATE;
-    DELETE FROM mb_pruned.mb_release_barcode b
-    WHERE b.release_mbid IN (OLD.mbid, NEW.mbid)
-      AND NOT EXISTS (SELECT FROM mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]));
+    INSERT INTO mb_pruned.delta_release_barcode SELECT mbid FROM changed WHERE deleted
+    ON CONFLICT (release_mbid) DO UPDATE SET barcode = NULL;
     RETURN NULL;
 END
 $$;
 REVOKE EXECUTE ON FUNCTION mb_pruned.mb_barcode_follows_release() FROM PUBLIC;
-CREATE TRIGGER barcode_follows_release AFTER INSERT OR UPDATE OR DELETE ON mb_pruned.delta_release
-    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
+CREATE TRIGGER barcode_follows_release_on_insert AFTER INSERT ON mb_pruned.delta_release
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
+CREATE TRIGGER barcode_follows_release_on_update AFTER UPDATE ON mb_pruned.delta_release
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
 
--- After an undo this copy alone holds the barcodes loaded for releases the rows had not reached.
+-- After an undo this overlay alone holds the barcodes loaded for releases the rows had not reached.
 -- Hand them back when replay brings the rows to this checkpoint, the one place where both hold
 -- the same releases. Later, a release that left and came back would take a stale one.
+-- In key order, a large hand-back fits replay's statement limit on a small server.
 CREATE FUNCTION mb_pruned.mb_barcodes_return() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
 AS $$
@@ -285,8 +295,10 @@ BEGIN
                WHERE (s.sequence, s.snapshot_sha256) = (NEW.sequence, NEW.snapshot_sha256)) THEN
         INSERT INTO public.mb_release_barcode (release_mbid, barcode)
         SELECT b.release_mbid, b.barcode
-        FROM mb_pruned.mb_release_barcode b JOIN public.mb_release r ON r.mbid = b.release_mbid
-        WHERE NOT EXISTS (SELECT FROM public.mb_release_barcode o WHERE o.release_mbid = b.release_mbid);
+        FROM mb_pruned.delta_release_barcode b JOIN public.mb_release r ON r.mbid = b.release_mbid
+        WHERE b.barcode IS NOT NULL
+          AND NOT EXISTS (SELECT FROM public.mb_release_barcode o WHERE o.release_mbid = b.release_mbid)
+        ORDER BY b.release_mbid;
     END IF;
     RETURN NULL;
 END

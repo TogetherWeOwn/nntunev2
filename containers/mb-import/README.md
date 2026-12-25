@@ -802,19 +802,25 @@ MusicBrainz later removes stays until the table is rebuilt. To refresh, rerun
 both steps with a newer dump. Rollback is to stop running the loader and ship a
 forward migration dropping the table.
 
-The dormant compact layout has its own copy, `mb_pruned.mb_release_barcode`.
-`compact-delta.sql` fills it from the row table, then `load` writes every layout
-the mirror has, so the copy that readers are not using stays ready for a switch
-or an undo. A packed release cannot be the target of a foreign key, so triggers
-refuse a barcode without its release and remove it with its release. Releases
-that replay adds have no barcode until the next `load`. After an undo, the rows
-take back the barcodes loaded while the compact layout was live when replay
-brings them to its checkpoint, so keep `mb_pruned` until then. A `load` run
-before the rows catch up misses newer releases, so run it again afterwards.
-The rows take them back as the login that built the copy, so `compact-build`
-refuses with `compact_barcode_rights_missing`, before it changes anything, unless
-`migrator` has `TRIGGER` on `mb_cc0_refresh_state` and `INSERT` on
-`mb_release_barcode`.
+The dormant compact layout shows the same barcodes in `mb_pruned.mb_release_barcode`.
+It keeps no copy, because one would not fit the size cap. The row table stays the
+base, and `mb_pruned.delta_release_barcode` holds only what that table cannot: the
+barcodes of releases that replay added while the layout was live, and a mark for
+each release it removed. `load` always writes the rows, and the overlay as well where
+there is one, so the overlay grows with replay and not with the size of a load. A
+packed release cannot be the target of a foreign key, so triggers refuse a barcode
+without its release and remove it with its release. Releases that replay adds or
+brings back have no barcode until the next `load`. After an undo, the rows take back
+the barcodes they lack when replay brings them to the compact layout's checkpoint,
+so keep `mb_pruned` until then. A `load` run before the rows catch up misses newer
+releases, so run it again afterwards.
+
+The login that builds the compact layout owns that view and hands the barcodes
+back. `compact-build` refuses with `compact_barcode_rights_missing`, before it
+changes anything, unless `migrator` has `SELECT`, `INSERT` and `UPDATE` on
+`mb_release_barcode`, and `TRIGGER` and `UPDATE` on `mb_cc0_refresh_state`.
+The row barcodes must outlive the other row tables, so `compact-retire` does not
+drop them. Their foreign key to `mb_release` refuses it until that key is dropped.
 
 ## Dormant CC0 export refresh
 

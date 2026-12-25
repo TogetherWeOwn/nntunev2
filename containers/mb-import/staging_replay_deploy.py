@@ -185,7 +185,7 @@ COMPACT_PROOF = """DO $proof$
         END
         $proof$;"""
 RETIRED_RELATIONS = (
-    "recording_artist", "recording_redirect", "artist_redirect", "release_barcode", *TABLES, "cc0_refresh_state",
+    "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
 )
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 # compact-delta.sql puts this one trigger on a row table, and it goes with the packed copy. The mirror's schema leaves out
@@ -1174,9 +1174,11 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
         if mode == "compact-build":
             require(not active and original and source_state(original) == original, "compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
-            # The build puts COMPACT_TRIGGER on the rows, and after an undo it inserts barcodes there as this login.
-            require(sql(migrator, f"""SELECT has_table_privilege('{CHECKPOINT}', 'TRIGGER')
-                AND has_table_privilege('public.mb_release_barcode', 'INSERT');""") == "t",
+            # This login owns the packed view of the barcodes and the hand-back after an undo, and runs their loads.
+            require(sql(migrator, f"""SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
+                    ('{CHECKPOINT}', '{{TRIGGER,UPDATE}}'::text[]),
+                    ('public.mb_release_barcode', '{{SELECT,INSERT,UPDATE}}')) needed(name, privileges),
+                unnest(privileges) privilege;""") == "t",
                     "compact_barcode_rights_missing")
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
