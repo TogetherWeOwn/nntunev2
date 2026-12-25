@@ -1288,6 +1288,31 @@ class WorkflowBoundary(unittest.TestCase):
         self.assertIn("  pull-requests: read", workflow)
 
 
+class CatalogueRenameRecords(unittest.TestCase):
+    def test_each_record_names_its_merge_and_is_scoped_to_the_pr(self):
+        repository = {"id": 1417703572, "full_name": "TogetherWeOwn/nntunev2"}
+        expected = {
+            "number": 3245,
+            "base": {"repo": repository, "ref": "main"},
+            "head": {"repo": repository, "ref": "integration/catalogue-fulfilment-verified"},
+        }
+        policy = migrations_rename_check.unapplied_policy(expected)
+        other_pr = migrations_rename_check.unapplied_policy(dict(expected, number=3246))
+        fork = migrations_rename_check.unapplied_policy(
+            dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
+        )
+        self.assertEqual(len({pin.new_path for pin in policy["unapplied"]}), 12)
+        for pin in policy["unapplied"]:
+            with self.subTest(path=pin.new_path):
+                self.assertEqual(pin.reviewed_merge, "3c33ca8c2954c73713efc5288f01917dc24ad578")
+                old, new = (path.removeprefix("migrations/") for path in (pin.old_path, pin.new_path))
+                self.assertEqual((int(old[:4]) + 1, old[4:]), (int(new[:4]), new[4:]))
+                for scoped in (policy, other_pr, fork):
+                    self.assertIn((old, pin.sha256), scoped["unapplied_aliases"])
+        for unrelated in (other_pr, fork):
+            self.assertEqual(unrelated["unapplied"], ())
+
+
 class FreshImportInputs(unittest.TestCase):
     def setUp(self):
         self.source = {
