@@ -26,7 +26,8 @@ $$;
 -- checkpoint occupy the overlay, plus the URL of every newly visible link,
 -- because the base omits URLs that had none. A tombstone masks a base row by its
 -- source key.
-CREATE TABLE mb_pruned.delta_artist AS SELECT *, false AS deleted FROM mb_pruned.mb_artist WITH NO DATA;
+CREATE TABLE mb_pruned.delta_artist AS
+SELECT *, false AS deleted, name AS base_name FROM mb_pruned.mb_artist WITH NO DATA;
 ALTER TABLE mb_pruned.delta_artist ADD PRIMARY KEY (mbid);
 CREATE INDEX ON mb_pruned.delta_artist USING gin (name public.gin_trgm_ops) WHERE NOT deleted;
 
@@ -34,7 +35,8 @@ CREATE TABLE mb_pruned.delta_release_group AS
 SELECT *, false AS deleted FROM mb_pruned.mb_release_group WITH NO DATA;
 ALTER TABLE mb_pruned.delta_release_group ADD PRIMARY KEY (mbid);
 
-CREATE TABLE mb_pruned.delta_release AS SELECT *, false AS deleted FROM mb_pruned.mb_release WITH NO DATA;
+CREATE TABLE mb_pruned.delta_release AS
+SELECT *, false AS deleted, 0 AS base_id, title AS base_artist_name FROM mb_pruned.mb_release WITH NO DATA;
 ALTER TABLE mb_pruned.delta_release ADD PRIMARY KEY (mbid);
 CREATE INDEX ON mb_pruned.delta_release USING gin (title public.gin_trgm_ops) WHERE NOT deleted;
 CREATE INDEX ON mb_pruned.delta_release (artist_mbid) WHERE NOT deleted;
@@ -423,6 +425,122 @@ AS $$
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid = b.mbid)
     UNION ALL
     SELECT d.mbid FROM mb_pruned.delta_release d WHERE d.title ILIKE pattern AND NOT d.deleted
+$$;
+
+-- The base never changes, so each overlay row keeps what mb_release_first needs from it. A search then opens no
+-- packed page for a pending change.
+CREATE FUNCTION mb_pruned.mb_keep_base_artist() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.base_name := (SELECT b.name FROM mb_pruned.base_artist_lookup(ARRAY[NEW.mbid]) b);
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER keep_base BEFORE INSERT ON mb_pruned.delta_artist
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_keep_base_artist();
+
+CREATE FUNCTION mb_pruned.mb_keep_base_release() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.base_id := (SELECT (p.bucket << 15) | array_position(p.mbids, NEW.mbid)
+                    FROM mb_pruned.mb_release_pages p WHERE p.bucket = mb_pruned.mb_bucket(NEW.mbid));
+    NEW.base_artist_name := (SELECT b.name FROM mb_pruned.base_artist_lookup(ARRAY[NEW.artist_mbid]) b);
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER keep_base BEFORE INSERT OR UPDATE OF artist_mbid ON mb_pruned.delta_release
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_keep_base_release();
+
+-- The first pending releases that match, with settings of its own: reading every pending row by index is slow.
+CREATE FUNCTION mb_pruned.mb_pending_first(pattern text, longest integer, wanted bigint)
+RETURNS SETOF uuid LANGUAGE sql STABLE
+SET jit = off
+SET enable_seqscan = on
+AS $$
+    SELECT d.mbid FROM mb_pruned.delta_release d LEFT JOIN mb_pruned.delta_artist a ON a.mbid = d.artist_mbid
+    WHERE NOT d.deleted AND length(d.title) <= longest
+      AND (d.title ILIKE pattern
+           OR CASE WHEN a.mbid IS NULL THEN d.base_artist_name WHEN NOT a.deleted THEN a.name END ILIKE pattern)
+    ORDER BY length(d.title), d.title, d.mbid LIMIT wanted
+$$;
+
+-- As in prune-mirror.sql, but the ranked pages skip overlaid releases, follow renamed artists, and end with a merge
+-- of the pending releases.
+CREATE OR REPLACE FUNCTION mb_pruned.mb_release_first(pattern text, wanted bigint)
+RETURNS TABLE (mbid uuid, title text, artist_name text, year smallint)
+LANGUAGE plpgsql STABLE
+SET jit = off
+SET enable_seqscan = off
+AS $$
+DECLARE
+    hits uuid[] := mb_pruned.mb_few_matching_releases(pattern, 256);
+    folded text := lower(pattern);
+    ids integer[] := '{}';
+    ranked record;
+    hidden public.roaringbitmap;  -- base releases that the overlay holds itself
+    gained public.roaringbitmap;  -- base releases whose artist matches only by its new name
+    lost public.roaringbitmap;    -- base releases whose artist matched only by its old name
+    longest integer;
+BEGIN
+    IF hits IS NULL THEN
+        hidden := (SELECT coalesce(public.rb_build_agg(d.base_id), '{}')
+                   FROM mb_pruned.delta_release d WHERE d.base_id IS NOT NULL);
+        WITH changed AS MATERIALIZED (
+            SELECT d.mbid, NOT d.deleted AND d.name ILIKE pattern AS now FROM mb_pruned.delta_artist d
+            WHERE (NOT d.deleted AND d.name ILIKE pattern) <> (d.base_name ILIKE pattern)
+        ), linked AS (
+            SELECT c.now, l.id FROM changed c
+            JOIN mb_pruned.mb_release_links a
+              ON a.target_kind = 'artist' AND a.bucket = mb_pruned.mb_bucket(c.mbid)
+            CROSS JOIN LATERAL (
+                SELECT array_position(a.target_mbids, c.mbid) AS at,
+                       cardinality(array_positions(a.target_mbids, c.mbid)) AS size OFFSET 0
+            ) s
+            CROSS JOIN LATERAL unnest(a.release_ids[s.at:s.at + s.size - 1]) AS l(id)
+        )
+        SELECT coalesce(public.rb_build_agg(k.id) FILTER (WHERE k.now), '{}'),
+               coalesce(public.rb_build_agg(k.id) FILTER (WHERE NOT k.now), '{}')
+        INTO gained, lost FROM linked k;
+        FOR ranked IN
+            SELECT p.release_ids, p.titles, p.artist_names FROM mb_pruned.mb_release_rank_pages p
+            WHERE p.titles LIKE '%' || folded || '%' OR p.artist_names LIKE '%' || folded || '%'
+               OR (NOT public.rb_is_empty(gained)
+                   AND public.rb_intersect(public.rb_build(p.release_ids), gained))
+            ORDER BY p.page
+        LOOP
+            ids := ids || ARRAY(
+                SELECT r.id
+                FROM unnest(ranked.release_ids, string_to_array(ranked.titles, E'\x01'),
+                            string_to_array(ranked.artist_names, E'\x01'))
+                    WITH ORDINALITY AS r(id, title, artist_name, place)
+                WHERE NOT public.rb_contains(hidden, r.id)
+                  AND (r.title LIKE folded OR public.rb_contains(gained, r.id)
+                       OR (r.artist_name LIKE folded AND NOT public.rb_contains(lost, r.id)))
+                ORDER BY r.place LIMIT wanted - cardinality(ids)
+            );
+            EXIT WHEN cardinality(ids) >= wanted;
+        END LOOP;
+        hits := ARRAY(
+            SELECT p.mbids[i.id & 32767] FROM unnest(ids) AS i(id)
+            JOIN mb_pruned.mb_release_pages p ON p.bucket = i.id >> 15
+        );
+        -- A pending release displaces one of a full page only if its title is no longer than the last one.
+        IF cardinality(ids) >= wanted THEN
+            longest := (SELECT max(length(r.title)) FROM mb_pruned.mb_release_lookup(hits) r);
+        END IF;
+        hits := hits || ARRAY(SELECT mb_pruned.mb_pending_first(pattern, coalesce(longest, 2147483647), wanted));
+    END IF;
+    RETURN QUERY
+    SELECT r.mbid, r.title, a.name, r.year
+    FROM (
+        SELECT * FROM mb_pruned.mb_release_lookup(hits) m
+        ORDER BY length(m.title), m.title, m.mbid LIMIT wanted
+    ) r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY length(r.title), r.title, r.mbid;
+END
 $$;
 
 ALTER FUNCTION mb_pruned.mb_artist_search(text, integer, integer) RENAME TO base_artist_search;

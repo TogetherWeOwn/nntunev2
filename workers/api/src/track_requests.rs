@@ -1126,18 +1126,11 @@ const SEARCH_SQL: &str = "WITH hits AS (\
      FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
+// Ranks every match, so it needs no $3.
 const COMPACT_SEARCH_SQL: &str = "
-    WITH hits AS (
-        (SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid) LIMIT $3)
-        UNION
-        (SELECT r.mbid FROM mb_pruned.mb_artist_like($1) a
-         CROSS JOIN LATERAL mb_pruned.mb_linked_releases(a.mbid, 'artist') AS r(mbid)
-         LIMIT $3)
-    )
-    SELECT r.mbid::text, r.title, a.name AS artist_name, r.year
-    FROM mb_pruned.mb_release_lookup(ARRAY(SELECT mbid FROM hits)) r
-    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
-    ORDER BY length(r.title), r.title, r.mbid LIMIT $2";
+    SELECT r.mbid::text, r.title, r.artist_name, r.year
+    FROM mb_pruned.mb_release_first($1, $2) r
+    ORDER BY length(r.title), r.title, r.mbid";
 
 fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
     Ok(ReleaseHit {

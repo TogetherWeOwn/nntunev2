@@ -197,7 +197,8 @@ COMPACT_PROOF = """DO $proof$
                     WHERE release_mbid=printed.release_mbid)
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
                 AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
-                AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
+                AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))
+                AND EXISTS (SELECT FROM mb_pruned.mb_release_first('%', 1))) IS NOT TRUE  -- Reads the ranked pages.
                 OR credit.credited_name IS DISTINCT FROM (SELECT c.credited_name FROM mb_pruned.mb_recording_credit c
                     WHERE (c.recording_mbid, c.position) = (credit.recording_mbid, credit.position))
                 OR titled.title IS DISTINCT FROM (SELECT t.title FROM mb_pruned.mb_recording_display_title t

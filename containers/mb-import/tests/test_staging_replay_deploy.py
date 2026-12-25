@@ -1600,6 +1600,9 @@ class MirrorPostgresTest(unittest.TestCase):
         self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
         refused("psql_failed", deploy.activate_compact, replay, api)
         self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
+        self.sql("ALTER TABLE mb_pruned.mb_release_rank_pages RENAME TO away")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql("ALTER TABLE mb_pruned.away RENAME TO mb_release_rank_pages")
         # A release without a row may have a mark. These sort before every release here.
         marks = """INSERT INTO mb_pruned.delta_release_barcode
             SELECT lpad(to_hex(n), 32, '0')::uuid FROM generate_series(1, 1000) n"""
