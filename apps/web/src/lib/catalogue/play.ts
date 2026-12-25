@@ -1,5 +1,5 @@
 import { holdOwner } from '../api/client.js';
-import { captureAuthFence, currentListener, type AccountSession } from '../auth-fence.js';
+import { captureAuthFence, currentListener, type AccountSession, type Listener } from '../auth-fence.js';
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
@@ -23,9 +23,23 @@ function refuse(asker?: AccountSession, quiet = false): false {
 	return false;
 }
 
+/** False once the listener who pressed has gone. A press made while someone signed in is nobody's, so whoever is there now is told to press again. */
+export async function stays(presser: Pick<Listener, 'isCurrent' | 'interrupted'>, quiet = false): Promise<boolean> {
+	const interrupted = await presser.interrupted;
+	if (presser.isCurrent()) return true;
+	if (interrupted && !quiet) {
+		// A page that finds out about a switch takes back what it has said, so it finds out first.
+		await captureAuthFence();
+		pushToast('We couldn’t do that. Try again.');
+	}
+	return false;
+}
+
 /** False if the listener who pressed has gone by the time the session is ready or, for an `asker`, if the browser cannot tell. */
 async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
 	const presser = asker ?? pressedBy(), needed = player.needsBrowserSession;
+	// During a sign-in there is no session yet, and afterwards it is someone else's.
+	if (!asker && !await stays(presser, quiet)) return false;
 	const owner = asker ?? (needed ? await captureAuthFence() : undefined);
 	const binding = needed && owner && await readSessionBinding(owner.signal, owner).catch(() => null);
 	// Looked at last, because the answer can be about someone who signed in since the press.
@@ -55,7 +69,7 @@ export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: r
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	await Promise.race([hidden.load(), new Promise((resolve) => { timer = setTimeout(resolve, HIDDEN_WAIT_MS); })]);
 	clearTimeout(timer);
-	if (!isLatest() || !presser.isCurrent()) return;
+	if (!isLatest() || !await stays(presser)) return;
 	await playTracks(player, tracks, firstOpen(tracks), suggestions, asker);
 }
 

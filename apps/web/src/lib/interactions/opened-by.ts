@@ -1,39 +1,44 @@
-import { captureAuthFence, currentListener, PENDING_PREFIX } from '../auth-fence.js';
+import { actAs, captureAuthFence, currentListener, generation, isSameListener, signInMarks, signInSettled, type Listener } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
-const MARKS_MS = 500;
+/** A second time if the browser is slow. */
+const marksNow = async () => await signInMarks() ?? await signInMarks();
 
-async function listMarks(): Promise<string | undefined> {
-	// A browser without caches can leave no mark there.
-	if (!globalThis.caches) return '';
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		return await Promise.race([
-			caches.keys().then((keys) => keys.filter((key) => key.startsWith(PENDING_PREFIX)).sort().join()),
-			new Promise<undefined>((resolve) => { timer = setTimeout(resolve, MARKS_MS, undefined); })
-		]);
-	} catch { return undefined; } finally { clearTimeout(timer); }
+/** Lets the page find out who is signed in. It takes its turn: while another tab signs in, or puts its session in order, asking once would tell nothing. */
+async function findOut() {
+	await signInSettled();
+	return captureAuthFence();
 }
-/** Where storage refused a sign-in, only its mark in the caches tells of it. This just looks, a second time if the browser is slow: the page finds out in its own time. */
-const signInMarks = async () => await listMarks() ?? await listMarks();
 
 /**
- * Call it when something opens that a listener acts on later. The answer says whether that listener is still the one signed in,
- * also in a tab that has missed the switch. Someone who opens it on a page the last listener left has opened it for themselves.
+ * Call it when something opens that a listener acts on later. What it returns runs an action for that listener, also in a tab that has missed the switch to them,
+ * or not at all once someone else has signed in. Someone who opens it on a page the last listener left has opened it for themselves.
  */
 export function openedBy() {
-	const opener = currentListener(), before = signInMarks();
-	return async () => {
-		const then = await before, now = await signInMarks();
+	const opener = currentListener(), before = marksNow();
+	/** Who the action is for, or undefined if that is not the opener. */
+	async function presser(): Promise<Listener | undefined> {
+		const then = await before, now = await marksNow();
+		if (then === '' && now === '' && opener.isCurrent()) return opener;
+		// The page now finds out as well, and loads for whoever is signed in. That can take a while, so who that is counts only by what the opener was known by.
+		const session = await findOut();
 		// Two lists that the browser could not give say nothing about whether they are the same.
-		if (now !== undefined && now === then && opener.isCurrent()) {
-			// A mark from before the menu opened: the page still holds the last listener's session, and the press is the next one's.
-			if (now) await captureAuthFence();
-			return true;
+		if (then === undefined || now === undefined) return;
+		if (session) return isSameListener(session, opener.generation, then) ? session : undefined;
+		// Storage still refuses, so there is no session, and what needs one fails and says so.
+		const { generation: id } = opener, isCurrent = () => generation() === id;
+		return now === then && isCurrent() ? { generation: id, isCurrent } : undefined;
+	}
+	return async (run: () => void): Promise<boolean> => {
+		const pressed = currentListener(), listener = await presser();
+		if (listener) actAs(listener, run);
+		else {
+			// A page that finds out about a switch takes back what it has said, so it finds out first. Another tab can have been faster than the first try.
+			const nobodys = await opener.interrupted;
+			if (await pressed.interrupted || nobodys || opener.isCurrent()) await findOut();
+			// Who opened it earlier and has gone is told nothing.
+			if (nobodys || opener.isCurrent()) pushToast('We couldn’t do that. Try again.');
 		}
-		// The page now finds out as well, and loads for whoever is signed in.
-		await captureAuthFence();
-		if (opener.isCurrent()) pushToast('We couldn’t do that. Try again.');
-		return false;
+		return !!listener;
 	};
 }

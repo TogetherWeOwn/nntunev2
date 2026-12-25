@@ -9,7 +9,7 @@
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
 	import Artwork from '../player/Artwork.svelte';
-	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { hidden, hiddenMenuActions, showAgain } from '../settings/hidden.svelte.js';
 	import { pushToast } from '../shell/toasts.js';
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
@@ -61,7 +61,7 @@
 	});
 
 	const target = (row: TrackRow) => ({ recordingMbid: row.recordingMbid, artistMbid: row.artistMbid });
-	const unhide = (row: TrackRow) => void (hidden.isTrackHidden(target(row)) ? hidden.unhideTrack(row.recordingMbid!) : hidden.unhideArtist(row.artistMbid!));
+	const unhide = (row: TrackRow) => showAgain(target(row));
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 

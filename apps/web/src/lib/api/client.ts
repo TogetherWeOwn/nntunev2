@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	captureAuthFence, currentListener, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signInSettled, validSessionBinding,
-	type AccountSession, type observeAccountSession
+	actingListener, captureAuthFence, currentListener, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signingIn, signInMarks, signInSettled, validSessionBinding,
+	type AccountSession, type Listener, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
@@ -1407,21 +1407,45 @@ export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) =
 	return sent.reply;
 }
 
+type ObservedAccount = ReturnType<typeof observeAccountSession>;
+
 /**
  * Call it at the press, before anything waits. What it returns sends for the listener who pressed, or for nobody: never for someone who has signed in since.
+ * A press made during a sign-in is nobody's. So is one on what the page still showed of an earlier listener. The page then loads for the next one, whose next press works.
  * `asker` is the session a page already holds for the press.
  */
-export function bindPress(account: ReturnType<typeof observeAccountSession>, asker?: AccountSession) {
-	account.prepare();
-	const presser = asker ?? currentListener();
+export function bindPress(account: ObservedAccount, asker?: AccountSession) {
+	const known = asker ?? actingListener();
+	const leftBehind = account.prepare() && !known;
+	const presser: Listener = known ?? currentListener();
+	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
 	// The store then also hears when this session ends.
 	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
 	return {
-		isCurrent: () => presser.isCurrent(),
+		isCurrent: () => !leftBehind && presser.isCurrent(),
+		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
+		async tells(kept = true) {
+			// A page that finds out about a switch takes back what it has said, so it finds out first.
+			await captured;
+			return leftBehind || (kept && presser.isCurrent()) || await nobodys || !!await marks;
+		},
 		async send<T>(request: (api: ApiClient) => Promise<T>): Promise<T> {
 			const owner = 'run' in presser ? presser as AccountSession : await captured;
-			if (!owner || !presser.isCurrent()) throw new Error('Account changed');
+			if (leftBehind || !owner || await nobodys || !presser.isCurrent()) throw new Error('Account changed');
 			return asOwner(owner, request);
 		}
 	};
+}
+
+const SIGN_IN_TURNS = 3;
+
+/** For a store that keeps something of the listener. Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
+export async function accountClient(account: ObservedAccount): Promise<ApiClient> {
+	for (let turn = 1; turn <= SIGN_IN_TURNS; turn++) {
+		await signInSettled();
+		account.prepare();
+		const owner = await account.capture();
+		if (owner) return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+	throw new Error('No account session');
 }

@@ -1,5 +1,4 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, bindPress, type TasteKind } from '../api/client.js';
+import { accountClient, ApiError, bindPress, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
@@ -20,13 +19,6 @@ function createTasteExclusions() {
 		excluded = new Set();
 	});
 
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
-
 	const write = (key: string, on: boolean) => {
 		const next = new Set(excluded);
 		if (on) next.add(key);
@@ -39,7 +31,7 @@ function createTasteExclusions() {
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const items = await (await client()).getTasteExclusions();
+				const items = await (await accountClient(account)).getTasteExclusions();
 				if (run === epoch) {
 					excluded = new Set(items.map(({ kind, target_id }) => keyOf(kind, target_id)));
 					loaded = true;
@@ -60,7 +52,6 @@ function createTasteExclusions() {
 			const presser = bindPress(account, asker);
 			const run = epoch;
 			const key = keyOf(kind, id);
-			const say = (message: string) => { if (presser.isCurrent()) pushToast(message); };
 			write(key, on);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
@@ -69,11 +60,11 @@ function createTasteExclusions() {
 			saves = save.catch(() => {});
 			try {
 				await save;
-				say(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
+				if (presser.isCurrent()) pushToast(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
 				return true;
 			} catch {
 				if (run === epoch && excluded.has(key) === on) write(key, !on);
-				say('We couldn’t update your taste profile. Try again.');
+				if (await presser.tells()) pushToast('We couldn’t update your taste profile. Try again.');
 				return false;
 			}
 		}

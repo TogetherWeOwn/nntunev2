@@ -1,6 +1,5 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, bindPress, type HiddenArtist, type HiddenTrack } from '../api/client.js';
-import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
+import { accountClient, ApiError, bindPress, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
 import { pushToast } from '../shell/toasts.js';
@@ -8,7 +7,6 @@ import { pushToast } from '../shell/toasts.js';
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
-const SIGN_IN_TURNS = 3;
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function createHidden() {
@@ -30,27 +28,12 @@ function createHidden() {
 		if (wanted) queueMicrotask(() => void load());
 	});
 
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
-
-	/** Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
-	async function settledClient() {
-		for (let turn = 1; ; turn++) {
-			await signInSettled();
-			try { return await client(); } catch (cause) { if (turn === SIGN_IN_TURNS) throw cause; }
-		}
-	}
-
 	function load() {
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await (await settledClient()).getHidden();
+				const list = await (await accountClient(account)).getHidden();
 				if (run !== epoch) return;
 				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
 				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);
@@ -61,7 +44,7 @@ function createHidden() {
 		})());
 	}
 
-	/** False if it failed, and undefined if the listener who pressed has gone meanwhile. */
+	/** False if it failed, and undefined if the listener who pressed has gone while it waited. */
 	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
 		const key = id.toLowerCase();
 		const presser = bindPress(account, asker);
@@ -89,9 +72,8 @@ function createHidden() {
 			await save;
 			return true;
 		} catch {
-			if (run !== epoch) return;
-			if (map().get(key) === (next ?? undefined)) write(before);
-			return presser.isCurrent() ? false : undefined;
+			if (run === epoch && map().get(key) === (next ?? undefined)) write(before);
+			return await presser.tells(run === epoch) ? false : undefined;
 		}
 	}
 
@@ -127,11 +109,16 @@ export const isQueueTrackBlocked = (track: Track) =>
 export const queueTrackMenuActions = (track: Track) =>
 	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
 
+const say = (saved: Promise<boolean | undefined>) => void saved.then((done) => { if (done === false) pushToast('We couldn’t do that. Try again.'); });
+
+/** For a button that shows a hidden song again, or a song of a hidden artist. */
+export const showAgain = (target: HideTarget) =>
+	say(hidden.isTrackHidden(target) ? hidden.unhideTrack(target.recordingMbid!) : hidden.unhideArtist(target.artistMbid!));
+
 export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }, asker?: AccountSession): { label: string; run: () => void }[] {
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
 	const artistMbid = MBID.test(song.artistMbid ?? '') ? song.artistMbid : null;
 	const artist = song.artist?.trim() ?? '';
-	const say = (saved: Promise<boolean | undefined>) => void saved.then((done) => { if (done === false) pushToast('We couldn’t do that. Try again.'); });
 	return [
 		...(recordingMbid
 			? [hidden.isTrackHidden({ recordingMbid })

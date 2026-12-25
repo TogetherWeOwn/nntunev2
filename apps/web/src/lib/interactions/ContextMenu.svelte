@@ -15,7 +15,7 @@
 		opener?: ReturnType<typeof openedBy>;
 	} = $props();
 	// A press is for whoever opened the menu. The page can miss that someone else has signed in since.
-	const isOpener = untrack(() => opener) ?? openedBy();
+	const asOpener = untrack(() => opener) ?? openedBy();
 	let menu: HTMLDivElement;
 	let opening: MenuRequest;
 	let active = $state(0);
@@ -97,7 +97,7 @@
 		else {
 			finish();
 			if (action.atOnce) action.run();
-			else void isOpener().then((same) => { if (same) action.run(); });
+			else void asOpener(action.run);
 		}
 	}
 
@@ -294,7 +294,7 @@
 	{/each}
 	{#if child}
 		{#key child}
-			<ContextMenu request={child} submenu opener={isOpener} onclose={() => (child = null)} onactivate={finish} />
+			<ContextMenu request={child} submenu opener={asOpener} onclose={() => (child = null)} onactivate={finish} />
 		{/key}
 	{/if}
 </div>

@@ -1,5 +1,4 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, type MemberSettings } from '../api/client.js';
+import { accountClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 
 function createMemberSettings() {
@@ -24,19 +23,12 @@ function createMemberSettings() {
 		publish(DEFAULT_MEMBER_SETTINGS);
 	});
 
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
-
 	function load() {
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const settings = await (await client()).getMemberSettings();
+				const settings = await (await accountClient(account)).getMemberSettings();
 				if (run === epoch) {
 					loaded = true;
 					confirmed = settings;

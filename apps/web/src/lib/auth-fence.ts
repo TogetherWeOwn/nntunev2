@@ -70,6 +70,9 @@ const leftMarkers = async () => [...withStorage<string[]>(Object.keys, []), ...a
 /** Markers that a new generation already stands in for, should the caches fail to remove them. */
 const replaced = new Set<string>();
 let settling: Promise<boolean> | undefined;
+/** The last new generation that this tab gave to a sign-in that storage had refused: what stood there before it, and which markers. */
+let settled: { from: string | null; marks: string; to: string | null } | undefined;
+const markList = (keys: string[]) => keys.filter(pendingMarker).sort().join();
 /**
  * A sign-in that storage refused leaves its marker behind for good. Whoever holds the lock knows that this sign-in is over.
  * A new generation then ends every session from before, in every tab, as the marker did. Only after that the marker goes.
@@ -80,6 +83,7 @@ const settleReceipts = () => (settling ??= (async () => (await leftMarkers()).le
 		if (left.some((key) => !replaced.has(key))) {
 			const before = generation();
 			if (!invalidateGeneration(false) || generation() === before) return false;
+			settled = { from: before, marks: markList(left), to: generation() };
 			for (const key of left) replaced.add(key);
 			endSessions();
 		}
@@ -124,19 +128,69 @@ export const heldAccountSession = () => account?.scope;
 /** A sign-in in any tab holds the lock, so this waits for the account it leaves. */
 export const signInSettled = async (signal?: AbortSignal) => void await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', ...(signal && { signal }) }, () => {});
 
-export type Listener = Pick<AccountSession, 'isCurrent'>;
+/**
+ * Whether someone is signing in at this moment. It is known once they are done.
+ * Only the lock can tell: what another tab wrote to storage last can arrive here some milliseconds after that tab has let the lock go.
+ */
+export async function signingIn(): Promise<boolean> {
+	const locks = globalThis.navigator?.locks, id = generation();
+	try {
+		if (!locks || await locks.request(AUTH_LOCK, { mode: 'shared', ifAvailable: true }, (lock) => !!lock)) return false;
+		await signInSettled();
+		for (let n = 0; n < LATE_STORAGE_TURNS && generation() === id; n++) await new Promise((resolve) => setTimeout(resolve, 10));
+		return true;
+	} catch { return false; }
+}
+const LATE_STORAGE_TURNS = 20;
 
-/** Whoever is signed in right now, even in a tab that missed the switch to them and holds no session for them yet. */
+export interface Listener extends Pick<AccountSession, 'isCurrent'> {
+	readonly generation: string | null;
+	/** Whether someone was signing in at that moment. It is known once they are done. */
+	readonly interrupted?: Promise<boolean>;
+}
+
+let acting: Listener | undefined;
+/** Runs `work` for a listener who is known already. Until it first waits, nothing in it looks again who is signed in. */
+export function actAs(listener: Listener, work: () => void) {
+	acting = listener;
+	try { work(); } finally { acting = undefined; }
+}
+export const actingListener = () => acting;
+
+/**
+ * Whoever is signed in right now, even in a tab that missed the switch to them and holds no session for them yet.
+ * During a sign-in that is nobody: the generation of that moment is gone once it is over.
+ */
 export function currentListener(): Listener {
+	if (acting) return acting;
 	const held = heldAccountSession();
 	if (held?.isCurrent()) return held;
 	const epoch = localEpoch;
 	if (!generation() && !receiptsBlocked()) invalidateGeneration(false);
-	let id = generation();
-	// The lock queue is in order: this is granted after a sign-in already under way, and before any later one.
-	void globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared' }, () => { id = generation(); }).catch(() => undefined);
-	return { isCurrent: () => epoch === localEpoch && generation() === id };
+	// It is never read again for this listener: after any wait it can be someone else's.
+	const id = generation();
+	let nobodys = false;
+	const interrupted = signingIn().then((during) => (nobodys = during));
+	return { generation: id, interrupted, isCurrent: () => !nobodys && epoch === localEpoch && generation() === id };
 }
+
+/**
+ * The markers of sign-ins that storage refused. With the generation they tell who is signed in. Undefined if the browser cannot say, or while someone signs in.
+ * This only looks: the page finds out in its own time. The lock keeps a slow answer from telling of a sign-in that began after the question.
+ */
+export async function signInMarks(): Promise<string | undefined> {
+	// A browser without caches can leave no marker there.
+	const list = async () => {
+		const kept = await inTime((async () => globalThis.caches?.keys() ?? [])());
+		return kept && markList([...withStorage<string[]>(Object.keys, []), ...kept]);
+	};
+	const locks = globalThis.navigator?.locks;
+	return locks ? locks.request(AUTH_LOCK, { mode: 'shared', ifAvailable: true }, (lock) => lock ? list() : undefined).catch(list) : list();
+}
+
+/** Whether `session` is of the listener who had this generation and these markers. Both change with every sign-in, and also when a tab gives a refused sign-in its generation. Only this tab's own is known. */
+export const isSameListener = (session: AccountSession, from: string | null, marks: string) => session.isCurrent() &&
+	(session.generation === from || (settled?.to === session.generation && settled.from === from && settled.marks === marks));
 
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;
@@ -185,8 +239,11 @@ export function observeAccountSession(clear: () => void) {
 		clear();
 	};
 	return {
-		prepare() {
-			if (observed && !observed.isCurrent()) retire();
+		/** True if what the page shows was still of a listener who has gone. */
+		prepare(): boolean {
+			if (!observed || observed.isCurrent()) return false;
+			retire();
+			return true;
 		},
 		async capture(options?: Parameters<typeof captureAuthFence>[0]) {
 			if (lifetime.signal.aborted) return;
