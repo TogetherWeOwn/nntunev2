@@ -1408,7 +1408,8 @@ mod tests {
         let plain = vec![7; 200_000];
         let whole = seal(sealer_for(plain.len()), &plain, usize::MAX);
         assert_eq!(whole.len(), sealer_for(plain.len()).sealed_len());
-        assert_eq!(seal(sealer_for(plain.len()), &plain, 7_000), whole);
+        // A body this slow still has bytes to send when the piece is closed.
+        assert_eq!(seal(sealer_for(plain.len()), &plain, 1_000), whole);
 
         let body = SlowBody {
             step: usize::MAX,
