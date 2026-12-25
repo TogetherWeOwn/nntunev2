@@ -156,7 +156,7 @@ COMPACT_RELATION_CAP = 5_589_530_303
 # The API switches layout once the marker commits, so its own role must first find a known release through each packed
 # read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
 COMPACT_PROOF = """DO $proof$
-        DECLARE known record;
+        DECLARE known record; credit record; titled record;
         BEGIN
             SELECT * INTO known FROM (
                 SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
@@ -171,6 +171,12 @@ COMPACT_PROOF = """DO $proof$
                 LIMIT 100) plain
             ORDER BY least(length(title), length(name)) DESC LIMIT 1;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
+            -- Either table may be empty. The login then has to find no row, which still takes the right to look.
+            SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
+                SELECT FROM mb_pruned.delta_recording_credit d
+                WHERE (d.recording_mbid, d.position) = (c.recording_mbid, c.position)) LIMIT 1;
+            SELECT * INTO titled FROM public.mb_recording_display_title t WHERE NOT EXISTS (
+                SELECT FROM mb_pruned.delta_recording_display_title d WHERE d.recording_mbid = t.recording_mbid) LIMIT 1;
             IF (known.name = (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY[known.artist]))
                 AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
                 AND known.recording = (SELECT mbid FROM mb_pruned.mb_recording_lookup(ARRAY[known.recording]))
@@ -180,6 +186,10 @@ COMPACT_PROOF = """DO $proof$
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
                 AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
                 AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
+                OR credit.credited_name IS DISTINCT FROM (SELECT c.credited_name FROM mb_pruned.mb_recording_credit c
+                    WHERE (c.recording_mbid, c.position) = (credit.recording_mbid, credit.position))
+                OR titled.title IS DISTINCT FROM (SELECT t.title FROM mb_pruned.mb_recording_display_title t
+                    WHERE t.recording_mbid = titled.recording_mbid)
             THEN RAISE EXCEPTION 'the API reader cannot read the packed layout'; END IF;
             RESET ROLE;
         END
