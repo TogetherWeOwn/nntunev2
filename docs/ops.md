@@ -862,6 +862,42 @@ then delete the config and the login. The revert refuses while a publication cla
 or a reference hold is open. The bound API settles its own, so set the variable
 again, let a tick finish and repeat. Requests that were waiting stay open.
 
+### Source start record binding
+
+`SOURCE_RECORD` holds every request that opens, uses or closes a start at the
+music source. It is how the API still knows which slots are taken after a lost
+reply or a restore of the app database. So it needs a database of its own that no
+restore of the app's data touches. Keep its backup apart too.
+
+It is off by default: with `PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID` unset, the
+deploy renders no such binding and fulfilment starts nothing at the source. The
+source must also offer `/v1/starts`, refuse jobs without a start, and allow this
+key exactly `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` jobs at once. Until then the API
+starts nothing either. To set it up:
+
+1. As the database's owner, run
+   [`source_record.sql`](../workers/api/source_record.sql).
+2. Insert the first line. It says that jobs from before this record are unknown,
+   so the API relies on the source's own count of them:
+
+   ```sql
+   INSERT INTO source_requests VALUES (1, jsonb_build_object(
+     'at', extract(epoch FROM now())::bigint, 'begins', 'before the first start'));
+   ```
+3. Create a login that may only `SELECT` and `INSERT` on `source_requests`.
+4. Create a Hyperdrive config for that login with `--caching-disabled`, and check
+   it with `workers/api/check_hyperdrive_cache.sh --config-id <id>`. A cached read
+   can miss a start that is still open.
+5. Set the variable in the `production` Environment and dispatch a deploy.
+
+While the variable is set, the cron also runs with fulfilment off, because only a
+run closes starts. Never edit or delete a line: a gap stops every new start.
+
+To roll back, [switch fulfilment off](track-requests.md#going-back-to-an-older-build)
+and keep the variable until no start is open. Then unset it and dispatch a deploy.
+An older build does not know the record, so never run one with fulfilment on while
+a start is open.
+
 ## Cost basis
 
 Public list prices and cost-as-function-of-usage formulas for Workers,

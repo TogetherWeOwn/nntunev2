@@ -76,6 +76,7 @@ jobs:
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
+      PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID: ${{ vars.PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID }}
       # No default: the live-var check lets fulfilment go off for a set `false`, never for a missing variable.
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}
       # Both unset by default, which withdraws the import rights and starts no import.
@@ -189,6 +190,9 @@ jobs:
           fi
           if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true && -n "$PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID" ]]; then
             verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID")
+          fi
+          if [[ -n "$PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID" ]]; then
+            verified+=(--verified-hyperdrive-id "$PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID")
           fi
           PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true PRODUCTION_INVITES_REQUIRED=true \
             python3 -I ci/production-launch-config.py api "${verified[@]}" > "$api"

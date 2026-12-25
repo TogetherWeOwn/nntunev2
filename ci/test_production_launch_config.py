@@ -110,6 +110,15 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 launch.api_config(placement | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": wrong},
                                   verified_hyperdrive_ids=verified)
+        record = env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": "7" * 32}
+        for arm, verified in (("true", bindings), ("false", bindings[:-1])):
+            with self.subTest(arm=arm):
+                recorded = launch.api_config(record | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": arm},
+                                             verified_hyperdrive_ids=(*verified, "7" * 32))
+                self.assertIn({"binding": "SOURCE_RECORD", "id": "7" * 32}, recorded["hyperdrive"])
+                self.assertEqual(recorded["triggers"]["crons"], ["*/5 * * * *"])
+        with self.assertRaises(ValueError):
+            launch.api_config(env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": APP_DB}, verified_hyperdrive_ids=bindings)
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
         self.assertNotIn("MB_PLACEMENT_DB", json.dumps(launch.api_config(
             fixture | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32}, verified_hyperdrive_ids=bindings)))
