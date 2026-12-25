@@ -100,7 +100,7 @@ for table in "${tables[@]}"; do
   fi
   # The validator loads more spellings than ts_re matches, so ask it about the rest.
   awk -F'\t' -v ts="$ts" '$NF != ts' "$dump_dir/mbdump-$table.tsv" >"$work/other-ts.tsv"
-  if [[ "$table" != "recording_artist" && -s "$work/other-ts.tsv" ]]; then
+  if [[ -s "$work/other-ts.tsv" ]]; then
     "$VALIDATE_BIN" --table "$table" --in "$work/other-ts.tsv" --valid-out "$work/valid.tsv" --poison-out "$work/poison.tsv" --line-offset 0 >/dev/null
     if ! awk -F'\t' -v ts="$ts" '$(NF - 1) != ts { exit 1 }' "$work/valid.tsv"; then
       echo "import: refusing $table dump with more than one timestamp" >&2
@@ -191,7 +191,7 @@ for table in "${tables[@]}"; do
       columns="recording_mbid, position, artist_mbid, updated_at"
       upsert="artist_mbid = EXCLUDED.artist_mbid, updated_at = EXCLUDED.updated_at"
       conflict="(recording_mbid, position)"
-      final_prune_sql="DELETE FROM mb_recording_artist old WHERE old.updated_at < '$ts' AND old.recording_mbid IN (SELECT w.recording_mbid FROM mb_recording_artist w WHERE w.updated_at = '$ts');"
+      subject_columns=(recording_mbid)
       ;;
     recording_redirect|artist_redirect)
       parent="${table%_redirect}"
