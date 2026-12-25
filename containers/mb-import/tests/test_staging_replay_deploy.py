@@ -1505,11 +1505,14 @@ class MirrorPostgresTest(unittest.TestCase):
             CREATE EXTENSION roaringbitmap;""")
         loaded = ("public.mb_recording_credit", "public.mb_recording_display_title")
         migrations = Path(__file__).resolve().parents[3] / "migrations"
-        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql"):
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql",
+                          "0091_mb_release_barcode.sql"):
             # The grants copy those of a search view this fixture lacks.
             self.sql((migrations / migration).read_text().partition("DO $$")[0])
         self.sql(f"""INSERT INTO {loaded[0]} SELECT mbid, 0, mbid, 'Red', '' FROM public.mb_recording;
             INSERT INTO {loaded[1]} VALUES ('88888888-8888-4888-8888-888888888888', 'Red Bar');
+            INSERT INTO mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
+            GRANT SELECT, MAINTAIN ON mb_release_barcode TO {migrator};
             GRANT SELECT ON {", ".join(loaded)} TO {api};
             GRANT TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
             GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(loaded)} TO {migrator}""")

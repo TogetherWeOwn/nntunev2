@@ -21,6 +21,7 @@ from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from recording_credit_load import load as load_credits
 from recording_display_title_load import load as load_display_titles
 from refresh import RefreshError, TABLES
+from release_barcode_load import load as load_barcodes
 from test_live_source import seed_fixture
 from test_refresh import sql
 
@@ -257,7 +258,7 @@ class ReplayTest(unittest.TestCase):
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
                           "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
-        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql"):
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql", "0091_mb_release_barcode.sql"):
             # The grants copy those of a search view this fixture lacks.
             sql((TESTS.parents[2] / "migrations" / migration).read_text().partition("DO $$")[0])
         for table, (names, _, _) in TABLES.items():
@@ -282,6 +283,8 @@ class ReplayTest(unittest.TestCase):
         steady, first, added = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "abababab-abab-4bab-8bab-abababababab"
         sql(f"""INSERT INTO mb_recording_credit SELECT mbid, n, mbid, 'Old', '' FROM mb_recording, generate_series(0, 2, 2) n;
             INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
+        packed = "55555555-5555-4555-8555-555555555555"
+        sql(f"INSERT INTO mb_release_barcode VALUES ('{packed}', '{9:014}')")
         for script in ("prune-mirror.sql", "compact-delta.sql"):
             sql((TESTS.parent / script).read_text())
         self.db.execute("VACUUM INTO ?", (str(self.work / "rows.sqlite"),))
@@ -349,6 +352,26 @@ class ReplayTest(unittest.TestCase):
             replay.stage_packet(rows_store, step, self.work)
             replay.publish(rows_store, self.work)
         self.assertEqual(shown("public"), without_first)
+
+        source = self.work / "barcodes.tsv"
+        source.write_text(f"{packed}\t{1:014}\n{added}\t{2:014}\n")
+        new = {"id": "39", "gid": added, "name": "Added", "artist_credit": "300", "release_group": "40"}
+        barcodes = "SELECT string_agg(ltrim(barcode, '0'), ',' ORDER BY barcode) FROM mb_pruned.mb_release_barcode"
+        for step, (edit, replayed, loaded) in enumerate((
+            (change("release", "i", {}, new), "9", "1,2"),
+            (change("release", "d", {"id": "39"}, {}), "1", "1"),
+            (change("release", "i", {}, new), "1", "1,2"),
+            (change("release", "d", {"id": "30"}, {}), "2", "2"),
+        ), 1):
+            before = replay.local_state(self.db)
+            replay.stage_packet(self.db, packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64,
+                                                (edit,)), self.work, True)
+            replay.publish(self.db, self.work, True)
+            self.assertEqual(sql(barcodes), replayed)
+            load_barcodes(source, 20000, 0)
+            self.assertEqual(sql(barcodes), loaded)
+        with self.assertRaises(subprocess.CalledProcessError):
+            sql(f"INSERT INTO mb_pruned.mb_release_barcode VALUES ('{packed}', '{3:014}')")
 
         with self.db:
             self.db.execute("UPDATE track_title SET state='published'")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_release_barcode (0091) from the CC0 core dump."""
+"""Fill mb_release_barcode (0091) from the CC0 core dump, in each layout the mirror has."""
 
 import argparse
 import gzip
@@ -20,12 +20,28 @@ STAGE_SQL = """BEGIN;
 CREATE TEMP TABLE barcode_stage (release_mbid uuid, barcode text) ON COMMIT DROP;
 COPY pg_temp.barcode_stage FROM STDIN;
 """
-UPSERT_SQL = """\\.
-INSERT INTO public.mb_release_barcode AS b (release_mbid, barcode)
+UPSERT = """INSERT INTO {layout}.mb_release_barcode AS b (release_mbid, barcode)
 SELECT s.release_mbid, s.barcode FROM pg_temp.barcode_stage s
-JOIN public.mb_release r ON r.mbid = s.release_mbid
+JOIN {releases} r ON r.mbid = s.release_mbid
 ON CONFLICT (release_mbid) DO UPDATE SET barcode = EXCLUDED.barcode
-WHERE b.barcode IS DISTINCT FROM EXCLUDED.barcode;
+WHERE b.barcode IS DISTINCT FROM EXCLUDED.barcode;"""
+ROWS = UPSERT.format(layout="public", releases="public.mb_release")
+PACKED = UPSERT.format(layout="mb_pruned", releases="mb_pruned.mb_release_lookup("
+                       "ARRAY(SELECT release_mbid FROM pg_temp.barcode_stage))")
+# A compact build copies the row table under a lock, so look for its copy only after writing the rows.
+# The checkpoint's lock comes before the barcodes' own, in the order replay takes them.
+UPSERT_SQL = f"""\\.
+SELECT to_regclass('public.mb_release_barcode') IS NULL
+   AND to_regclass('mb_pruned.mb_release_barcode') IS NOT NULL AS rows_retired \\gset
+\\if :rows_retired
+\\else
+{ROWS}
+\\endif
+SELECT to_regclass('mb_pruned.mb_release_barcode') IS NOT NULL AS compact \\gset
+\\if :compact
+SELECT FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
+{PACKED}
+\\endif
 COMMIT;
 """
 

@@ -195,7 +195,7 @@ COMPACT_PROOF = """DO $proof$
         END
         $proof$;"""
 RETIRED_RELATIONS = (
-    "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
+    "recording_artist", "recording_redirect", "artist_redirect", "release_barcode", *TABLES, "cc0_refresh_state",
 )
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 # compact-delta.sql puts this one trigger on a row table, and it goes with the packed copy. The mirror's schema leaves out

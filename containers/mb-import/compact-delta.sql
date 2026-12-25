@@ -314,6 +314,48 @@ AS $$
       AND ((kind = 'artist' AND d.artist_mbid = wanted) OR (kind = 'group' AND d.release_group_mbid = wanted))
 $$;
 
+-- Replay carries no barcodes, so release_barcode_load.py also writes this copy. No foreign
+-- key can name a packed release, so two triggers keep the row table's rule: a barcode needs
+-- its release and goes with it. The checkpoint's lock keeps the two from passing each other.
+LOCK TABLE public.mb_release_barcode IN SHARE MODE;
+CREATE TABLE mb_pruned.mb_release_barcode AS
+SELECT b.release_mbid, b.barcode
+FROM public.mb_release_barcode b JOIN mb_pruned.mb_release r ON r.mbid = b.release_mbid;
+ALTER TABLE mb_pruned.mb_release_barcode ADD PRIMARY KEY (release_mbid),
+    ALTER barcode SET NOT NULL, ADD CHECK (barcode ~ '^[0-9]{14}$');
+CREATE INDEX ON mb_pruned.mb_release_barcode (barcode);
+ANALYZE mb_pruned.mb_release_barcode;
+
+CREATE FUNCTION mb_pruned.mb_barcode_needs_release() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
+    IF NOT EXISTS (SELECT FROM mb_pruned.mb_release_lookup(ARRAY[NEW.release_mbid])) THEN
+        RAISE foreign_key_violation USING MESSAGE = 'barcode names a release the compact mirror does not have';
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER needs_release AFTER INSERT OR UPDATE OF release_mbid ON mb_pruned.mb_release_barcode
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcode_needs_release();
+
+-- Runs as its owner, as a foreign key's cascade does: the replay role cannot write barcodes.
+CREATE FUNCTION mb_pruned.mb_barcode_follows_release() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+BEGIN
+    PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR NO KEY UPDATE;
+    DELETE FROM mb_pruned.mb_release_barcode b
+    WHERE b.release_mbid IN (OLD.mbid, NEW.mbid)
+      AND NOT EXISTS (SELECT FROM mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]));
+    RETURN NULL;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION mb_pruned.mb_barcode_follows_release() FROM PUBLIC;
+CREATE TRIGGER barcode_follows_release AFTER INSERT OR UPDATE OR DELETE ON mb_pruned.delta_release
+    FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcode_follows_release();
+
 ALTER FUNCTION mb_pruned.mb_artist_like(text) RENAME TO base_artist_like;
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
 RETURNS TABLE (mbid uuid, name text) LANGUAGE sql STABLE PARALLEL SAFE
