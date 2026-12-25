@@ -11,12 +11,14 @@
 	import {
 		BillingApiError,
 		fetchPlans,
+		fetchSubscription,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
 	let plans = $state<Plan[]>([]);
 	let loaded = $state(false);
+	let planLocked = $state(false);
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
@@ -34,6 +36,10 @@
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
 			plans = hydrated;
 			loaded = true;
+			if (hydrated.length > 0 && !hydrated.some((plan) => plan.selectable)) {
+				const subscription = await fetchSubscription();
+				planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
+			}
 		} catch {} finally {
 			if (alive) mounted = true;
 		}
@@ -90,6 +96,13 @@
 		</p>
 	{/if}
 
+	{#if planLocked}
+		<p role="status">
+			You already have a plan, and changing plans isn&apos;t available yet. Your listening
+			hours reset on the 1st of each month, 00:00 UTC.
+		</p>
+	{/if}
+
 	<ul class="plan-grid" role="list">
 		{#each plans as plan (plan.id)}
 			<li class="nt-panel plan-card">
@@ -120,8 +133,8 @@
 		<h2 class="nt-workbench-heading" id="cap">What happens at the cap</h2>
 		<p>
 			No overage bills, ever. When you reach your monthly hours, new playback pauses
-			until your hours reset (the 1st, 00:00 UTC) or you upgrade — a track already
-			playing finishes. Every plan plays one stream at a time; starting playback on a
+			until your hours reset (the 1st, 00:00 UTC) — a track already playing
+			finishes. Every plan plays one stream at a time; starting playback on a
 			second device hands over from the first.
 		</p>
 		<p><a href="/account/billing">Check your current usage</a></p>

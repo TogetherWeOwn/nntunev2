@@ -387,3 +387,23 @@ test('a plans API error shows the error and offers no checkout', async ({ page }
 	await expect(page.locator('.plan-card')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /^Choose / })).toHaveCount(0);
 });
+
+for (const { member, subscription, explained } of [
+	{ member: 'on a plan', subscription: { state: 'active', planId: 'plus', status: 'active' }, explained: true },
+	{ member: 'without a plan', subscription: { state: 'no_subscription', planId: null, status: null }, explained: false }
+]) {
+	test(`closed plans ${explained ? 'say why' : 'claim no plan'} for a member ${member}`, async ({ page }) => {
+		await servePublicPlans(page, PUBLIC_PLANS.map((plan) => ({ ...plan, selectable: false })));
+		await page.route('**/v1/me/subscription', (route) => route.fulfill({ json: {
+			...subscription, currentPeriodEnd: null, graceUntil: null, cancelAtPeriodEnd: false, canChangePlan: false
+		} }));
+		const answered = page.waitForResponse('**/v1/me/subscription', { timeout: 5_000 });
+		await page.goto('/pricing');
+		await answered;
+		await expect(page.getByText('Unavailable', { exact: true })).toHaveCount(3);
+		const reason = page.getByRole('status').filter({ hasText: "changing plans isn't available yet" });
+		await expect(reason).toHaveCount(explained ? 1 : 0);
+		if (explained) await expect(reason).toContainText('hours reset on the 1st of each month, 00:00 UTC');
+		await expect(page.locator('main')).not.toContainText(/upgrade/i);
+	});
+}
