@@ -458,12 +458,13 @@ test('songs that still load after a move stay through Play next, a skip, a remov
 		await here.press('Next track');
 		await expect.poll(here.granted).toEqual(pick(0, 6));
 		await expect.poll(here.sounding).toBe(true);
-		await here.pressRow(`Remove ${TRACKS[0]!.title} from queue`);
-		await expect.poll(here.rows).toEqual(pick(6, 1, 2, 3));
+		// The panel lists the playing song and what follows it.
+		await here.pressRow(`Remove ${TRACKS[1]!.title} from queue`);
+		await expect.poll(here.rows).toEqual(pick(6, 2, 3));
 		await here.pressRow(`Move ${TRACKS[3]!.title} up`);
-		await expect.poll(here.rows).toEqual(pick(6, 1, 3, 2));
+		await expect.poll(here.rows).toEqual(pick(6, 3, 2));
 		slow.resolve();
-		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(6, 1, 3, 2, 4, 5, 7, 8, 9));
+		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(6, 3, 2, 4, 5, 7, 8, 9));
 		await expect.poll(here.sounding).toBe(true);
 		expect(here.granted()).toEqual(pick(0, 6));
 	} finally {
