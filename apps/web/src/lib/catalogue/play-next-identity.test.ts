@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'svelte/server';
 import type { CatalogueTrack } from './client.js';
-import type { LibraryItem } from '../library/cache.js';
+import type { LibraryItem, SnapshotStorage } from '../library/cache.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('../library/session-verification.js', () => ({ readSessionBinding: async () => null }));
 
-const auth = vi.hoisted(() => ({ clear: () => {} }));
+const appPlayerState = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock('../player/appPlayerContext.js', () => ({
+	getAppPlayer: () => appPlayerState.current
+}));
+
+const auth = vi.hoisted(() => ({ clears: [] as (() => void)[] }));
 vi.mock('../auth-fence.js', () => {
 	const owner = {
 		generation: 'fixture',
@@ -19,17 +25,21 @@ vi.mock('../auth-fence.js', () => {
 		signInSettled: async () => {},
 		validSessionBinding: () => true,
 		observeAccountSession: (clear: () => void) => {
-			auth.clear = clear;
+			auth.clears.push(clear);
 			return { prepare() {}, capture: async () => owner, dispose() {} };
 		}
 	};
 });
 
+import { LIBRARY_AUTH_CONTEXT_KEY } from '../library/cache.js';
 import { rowFromCatalogue, rowsFromLibrary } from '../library/library-rows.js';
-import { addRowsToQueue, queuedRow } from '../library/play-rows.js';
+import { addRowsToQueue, playRows, queuedRow } from '../library/play-rows.js';
 import { createPlayerController } from '../player/controller.svelte.js';
+import { createCurrentTrackFavorite } from '../player/currentTrackFavorite.svelte.js';
+import { createLibraryQueuePersistence } from '../player/libraryQueuePersistence.js';
+import NowPlayingPanel from '../player/NowPlayingPanel.svelte';
 import { createQueue, currentTrack, naturalEndPolicy, previousTrack, selectTrack } from '../player/queue.js';
-import { hidden, isQueueTrackBlocked, queueTrackMenuActions } from '../settings/hidden.svelte.js';
+import { hidden, isQueueTrackBlocked, queueTrackHideTarget, queueTrackMenuActions } from '../settings/hidden.svelte.js';
 import { enqueueNext, enqueueTracks } from './play.js';
 
 const RECORDING = '40000000-0000-4000-8000-000000000001';
@@ -86,7 +96,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function loadRealPlayer(fixture: HiddenFixture, items: LibraryItem[]) {
 	fetchMock.mockImplementation(async () => Response.json(fixture));
-	auth.clear();
+	for (const clear of auth.clears) clear();
 	await Promise.resolve();
 	await hidden.load();
 	expect(hidden.loaded).toBe(true);
@@ -98,7 +108,7 @@ async function loadRealPlayer(fixture: HiddenFixture, items: LibraryItem[]) {
 		undefined,
 		isQueueTrackBlocked
 	);
-	player.queue.adoptCatalogueTracks(tracks.map((track) => track.id));
+	player.reconcileLibrary(tracks.map((track) => ({ id: track.id, streamUrl: `/audio/${track.id}` })), () => true);
 	return player;
 }
 
@@ -256,6 +266,177 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 			expect(currentTrack(ended.queue)?.id).toBe('vis-1');
 			const menuLabels = queueTrackMenuActions(enriched).map((action) => action.label);
 			expect(menuLabels).toEqual(['Show this song', 'Don’t play this artist']);
+		} finally {
+			player.destroy();
+		}
+	});
+
+	it.each([
+		['Play Next', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(player as never, [catalogueSong])],
+		['Add to queue', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(player as never, [catalogueSong])]
+	])('Now Playing shares hide-target resolution after UUID hide + %s, deletes original UUID, and Previous returns', async (_, act) => {
+		const calls: { url: string; method: string }[] = [];
+		const player = await loadRealPlayer(HIDE_NONE, [libraryItems[2]!, libraryItems[1]!]);
+		appPlayerState.current = {
+			...player,
+			get selection() {
+				return { ...player.selection, track: currentTrack(player.queue.snapshot) };
+			},
+			currentFavorite: createCurrentTrackFavorite(player.queue)
+		};
+		try {
+			fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+				calls.push({ url: String(input), method: init?.method ?? 'GET' });
+				return Response.json({ hidden: true });
+			});
+
+			const initial = currentTrack(player.queue.snapshot)!;
+			expect(queueTrackHideTarget(initial)).toBe(PLAY_ID);
+			const hideButton = queueTrackMenuActions(initial, { title: 'Library Copy', artist: 'Lead & Guest', artistMbid: null })
+				.find((action) => action.label === 'Hide this song');
+			expect(hideButton).toBeDefined();
+			hideButton!.run();
+			await vi.waitFor(() => expect(calls).toEqual([
+				{ url: `https://api.example.test/v1/me/hidden/tracks/${PLAY_ID}`, method: 'PUT' }
+			]));
+
+			await act(player);
+			const enriched = currentTrack(player.queue.snapshot)!;
+			expect(enriched.recordingMbid).toBe(RECORDING);
+			expect(enriched.artistMbid).toBe(ARTIST);
+			expect(isQueueTrackBlocked(enriched)).toBe(true);
+			expect(queueTrackHideTarget(enriched)).toBe(PLAY_ID);
+
+			const rendered = render(NowPlayingPanel).body;
+			expect(rendered).toContain('Show this song');
+			expect(rendered).not.toContain('Hide this song');
+			expect(rendered).toContain('Don’t play this artist');
+			expect(rendered).toContain(`/artist/${ARTIST}`);
+
+			const unhideButton = queueTrackMenuActions(enriched, { title: 'Library Copy', artist: 'Lead', artistMbid: ARTIST })
+				.find((action) => action.label === 'Show this song');
+			expect(unhideButton).toBeDefined();
+			unhideButton!.run();
+			await vi.waitFor(() => expect(calls).toEqual([
+				{ url: `https://api.example.test/v1/me/hidden/tracks/${PLAY_ID}`, method: 'PUT' },
+				{ url: `https://api.example.test/v1/me/hidden/tracks/${PLAY_ID}`, method: 'DELETE' }
+			]));
+			expect(calls.some((call) => call.url.includes(RECORDING))).toBe(false);
+			expect(isQueueTrackBlocked(enriched)).toBe(false);
+
+			player.media.nextFromQueue();
+			expect(currentTrack(player.queue.snapshot)?.id).toBe('vis-1');
+			player.media.previousFromTransport();
+			expect(currentTrack(player.queue.snapshot)?.id).toBe(PLAY_ID);
+		} finally {
+			appPlayerState.current = null;
+			player.destroy();
+		}
+	});
+
+	it('queueTrackMenuActions preserves Now Playing artist lookup and custom display metadata', async () => {
+		const player = await loadRealPlayer(HIDE_NONE, [libraryItems[2]!]);
+		try {
+			const calls: { url: string; body: string | undefined }[] = [];
+			fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+				calls.push({ url: String(input), body: typeof init?.body === 'string' ? init.body : undefined });
+				return Response.json({ hidden: true });
+			});
+			const stale = currentTrack(player.queue.snapshot)!;
+			const actions = queueTrackMenuActions(stale, { title: 'Display Title', artist: 'Resolved Artist', artistMbid: ARTIST });
+			expect(actions.map((action) => action.label)).toEqual(['Hide this song', 'Don’t play this artist']);
+			actions[0]!.run();
+			actions[1]!.run();
+			await vi.waitFor(() => expect(calls).toHaveLength(2));
+			expect(calls[0]).toEqual({
+				url: `https://api.example.test/v1/me/hidden/tracks/${PLAY_ID}`,
+				body: JSON.stringify({ title: 'Display Title', artist: 'Resolved Artist' })
+			});
+			expect(calls[1]).toEqual({
+				url: `https://api.example.test/v1/me/hidden/artists/${ARTIST}`,
+				body: JSON.stringify({ name: 'Resolved Artist' })
+			});
+		} finally {
+			player.destroy();
+		}
+	});
+
+	it.each([
+		['rich then stale', [
+			{ id: 'cur-1', title: 'Opening Track', artist: 'Opener', occurrence_key: 'job:cur' },
+			{ id: PLAY_ID, title: 'Library Copy', artist: 'Lead', artist_mbid: ARTIST, release: 'Album', occurrence_key: 'job:rich' },
+			{ id: PLAY_ID, title: 'Library Copy', artist: 'Lead', occurrence_key: 'job:stale' },
+			{ id: 'vis-1', title: 'Visible Next', artist: 'Open Band', occurrence_key: 'job:vis' }
+		]],
+		['stale then rich', [
+			{ id: 'cur-1', title: 'Opening Track', artist: 'Opener', occurrence_key: 'job:cur' },
+			{ id: PLAY_ID, title: 'Library Copy', artist: 'Lead', occurrence_key: 'job:stale' },
+			{ id: PLAY_ID, title: 'Library Copy', artist: 'Lead', artist_mbid: ARTIST, release: 'Album', occurrence_key: 'job:rich' },
+			{ id: 'vis-1', title: 'Visible Next', artist: 'Open Band', occurrence_key: 'job:vis' }
+		]]
+	])('addRowsToQueue and playRows preserve artist identity across duplicate Library rows (%s)', async (_, duplicateItems: LibraryItem[]) => {
+		const player = await loadRealPlayer(HIDE_ARTIST, []);
+		try {
+			addRowsToQueue(player as never, rowsFromLibrary(duplicateItems));
+			expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['cur-1', PLAY_ID, 'vis-1']);
+			expect(player.queue.snapshot.tracks[1]?.artistMbid).toBe(ARTIST);
+			expect(isQueueTrackBlocked(player.queue.snapshot.tracks[1]!)).toBe(true);
+			const ended = naturalEndPolicy(player.queue.snapshot, {
+				repeat: 'off', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false,
+				skip: isQueueTrackBlocked
+			});
+			expect(currentTrack(ended.queue)?.id).toBe('vis-1');
+
+			const blockedFirst = duplicateItems.slice(1);
+			await playRows(player as never, rowsFromLibrary(blockedFirst));
+			expect(currentTrack(player.queue.snapshot)?.id).toBe('vis-1');
+			const queuedBlocked = player.queue.snapshot.tracks.find((track) => track.id === PLAY_ID);
+			expect(queuedBlocked?.artistMbid).toBe(ARTIST);
+			expect(isQueueTrackBlocked(queuedBlocked!)).toBe(true);
+		} finally {
+			player.destroy();
+		}
+	});
+
+	it.each([
+		['hidden recording after Play Next', HIDE_RECORDING, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(p as never, [catalogueSong])],
+		['blocked artist after Play Next', HIDE_ARTIST, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(p as never, [catalogueSong])],
+		['hidden recording after Add to queue', HIDE_RECORDING, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(p as never, [catalogueSong])],
+		['blocked artist after Add to queue', HIDE_ARTIST, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(p as never, [catalogueSong])]
+	])('queue save and restore keep %s skipped against stale Library rows', async (_, fixture, act) => {
+		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'listener-ctx-a']]);
+		const storage: SnapshotStorage = {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => { store.set(key, value); },
+			removeItem: (key) => { store.delete(key); }
+		};
+		const staleCatalogue = () => rowsFromLibrary(libraryItems).map(queuedRow);
+		const player = await loadRealPlayer(fixture, [libraryItems[0]!, libraryItems[2]!, libraryItems[1]!]);
+		try {
+			const beforeReload = createLibraryQueuePersistence();
+			expect(beforeReload.restore(storage, player.queue.snapshot, staleCatalogue)).toBeNull();
+			await act(player);
+			beforeReload.save(player.queue.snapshot);
+
+			const afterReload = createLibraryQueuePersistence();
+			const restored = afterReload.restore(storage, createQueue([]), staleCatalogue);
+			expect(restored).not.toBeNull();
+			expect(restored!.tracks[1]).toMatchObject({
+				id: PLAY_ID,
+				recordingMbid: RECORDING,
+				artistMbid: ARTIST,
+				artistName: 'Lead'
+			});
+			expect(isQueueTrackBlocked(restored!.tracks[1]!)).toBe(true);
+			const ended = naturalEndPolicy(restored!, {
+				repeat: 'off', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false,
+				skip: isQueueTrackBlocked
+			});
+			expect(currentTrack(ended.queue)?.id).toBe('vis-1');
+
+			store.set(LIBRARY_AUTH_CONTEXT_KEY, 'listener-ctx-b');
+			const otherListener = createLibraryQueuePersistence();
+			expect(otherListener.restore(storage, createQueue([]), staleCatalogue)).toBeNull();
 		} finally {
 			player.destroy();
 		}

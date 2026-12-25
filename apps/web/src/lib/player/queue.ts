@@ -1,5 +1,8 @@
 import type { PlayId, RecordingId } from '../catalogue/ids.js';
-import { MAX_SERIALIZED_CHARS } from './localStateBounds.js';
+import { MAX_OPAQUE_ID_CHARS, MAX_SERIALIZED_CHARS } from './localStateBounds.js';
+
+const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export interface Track {
 	id: PlayId;
@@ -18,7 +21,7 @@ export interface Track {
 
 /** A Library song, or a queue saved by an older version, has only `id`, which can be either. */
 export const recordingOf = (track: Track): RecordingId =>
-	track.recordingMbid?.trim() ? track.recordingMbid : (track.id as string);
+	track.recordingMbid?.trim() || (track.id as string);
 
 export type Suggestion = 'smart-shuffle' | 'autoplay';
 
@@ -117,8 +120,8 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
 	const existingRecording = recordingOf(queued);
 	const incomingRecording = recordingOf(incoming);
-	const recording = existingRecording === (queued.id as string) && incomingRecording !== existingRecording;
-	const artist = !queued.artistMbid?.trim() && incoming.artistMbid?.trim() ? incoming.artistMbid : undefined;
+	const recording = sameId(existingRecording, queued.id) && !sameId(incomingRecording, existingRecording);
+	const artist = !queued.artistMbid?.trim() ? incoming.artistMbid?.trim() || undefined : undefined;
 	if (!recording && !artist) return queued;
 	const artistName = queued.artistName?.trim()
 		? queued.artistName
@@ -128,6 +131,16 @@ export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
 		...(recording && { recordingMbid: incomingRecording }),
 		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
 	};
+}
+
+export function dedupeTracks(tracks: readonly Track[]): Track[] {
+	const byId = new Map<PlayId, Track>();
+	for (const track of tracks) {
+		if (!track.id) continue;
+		const prior = byId.get(track.id);
+		byId.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
+	}
+	return [...byId.values()];
 }
 
 export function appendTracks(state: QueueState, incoming: readonly Track[]): QueueState {
@@ -335,10 +348,76 @@ export function formatQueueM3U(state: QueueState): string {
 	].join('\n');
 }
 
+type SavedIdentity = { recordingMbid?: RecordingId; artistMbid?: string; artistName?: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function savedIdentity(track: Track): SavedIdentity | null {
+	const recording = recordingOf(track);
+	const recordingMbid = !sameId(recording, track.id) && MBID.test(recording) ? recording.toLowerCase() : undefined;
+	const artist = track.artistMbid?.trim();
+	const artistMbid = artist && MBID.test(artist) ? artist.toLowerCase() : undefined;
+	if (!recordingMbid && !artistMbid) return null;
+	const artistName = artistMbid ? track.artistName?.trim() : undefined;
+	return {
+		...(recordingMbid && { recordingMbid }),
+		...(artistMbid && { artistMbid }),
+		...(artistName && artistName.length <= MAX_OPAQUE_ID_CHARS && { artistName })
+	};
+}
+
+function decodeIdentities(raw: unknown, allowedIds: ReadonlySet<string>): Map<PlayId, SavedIdentity> | null {
+	if (raw === undefined) return new Map();
+	if (!isPlainObject(raw)) return null;
+	const entries = Object.entries(raw);
+	if (entries.length > allowedIds.size) return null;
+	const identities = new Map<PlayId, SavedIdentity>();
+	for (const [id, entry] of entries) {
+		if (!allowedIds.has(id) || !isPlainObject(entry)) return null;
+		let recordingMbid: RecordingId | undefined;
+		let artistMbid: string | undefined;
+		let artistName: string | undefined;
+		for (const [key, value] of Object.entries(entry)) {
+			if (key === 'recordingMbid') {
+				if (typeof value !== 'string' || !MBID.test(value)) return null;
+				recordingMbid = value.toLowerCase();
+			} else if (key === 'artistMbid') {
+				if (typeof value !== 'string' || !MBID.test(value)) return null;
+				artistMbid = value.toLowerCase();
+			} else if (key === 'artistName') {
+				if (typeof value !== 'string' || !value.trim() || value.length > MAX_OPAQUE_ID_CHARS) return null;
+				artistName = value.trim();
+			} else {
+				return null;
+			}
+		}
+		if (!recordingMbid && !artistMbid) return null;
+		if (artistName && !artistMbid) return null;
+		identities.set(id, {
+			...(recordingMbid && { recordingMbid }),
+			...(artistMbid && { artistMbid }),
+			...(artistName && { artistName })
+		});
+	}
+	return identities;
+}
+
 export function serializeQueue(state: QueueState): string {
+	const identities: Record<string, SavedIdentity> = Object.create(null);
+	let hasIdentities = false;
+	for (const track of state.tracks) {
+		const identity = savedIdentity(track);
+		if (identity) {
+			identities[track.id] = identity;
+			hasIdentities = true;
+		}
+	}
 	return JSON.stringify({
 		orderIds: state.tracks.map((t) => t.id),
-		currentId: currentTrack(state)?.id ?? null
+		currentId: currentTrack(state)?.id ?? null,
+		...(hasIdentities && { identities })
 	});
 }
 
@@ -351,20 +430,30 @@ export function decodeQueue(
 ): QueueState | null {
 	if (raw.length > MAX_SERIALIZED_CHARS) return null;
 	try {
-		const parsed = JSON.parse(raw) as { orderIds?: unknown; currentId?: unknown };
-		if (!Array.isArray(parsed.orderIds) || parsed.orderIds.length > catalogue.length ||
-			!parsed.orderIds.every((id) => typeof id === 'string') ||
-			(!allowInvalidCurrentId && parsed.currentId != null && typeof parsed.currentId !== 'string')) {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!isPlainObject(parsed)) return null;
+		const { orderIds, currentId, identities: rawIdentities } = parsed;
+		if (!Array.isArray(orderIds) || orderIds.length > catalogue.length ||
+			!orderIds.every((id): id is string => typeof id === 'string') ||
+			(!allowInvalidCurrentId && currentId != null && typeof currentId !== 'string')) {
 			return null;
 		}
-		if (parsed.orderIds.length === 0) return { tracks: [], currentIndex: -1 };
-		if (new Set(parsed.orderIds).size !== parsed.orderIds.length) return null;
-		const byId = new Map(catalogue.map((t) => [t.id, t]));
-		const tracks = parsed.orderIds.map((id) => byId.get(id as string));
+		const uniqueIds = new Set(orderIds);
+		if (uniqueIds.size !== orderIds.length) return null;
+		const identities = decodeIdentities(rawIdentities, uniqueIds);
+		if (!identities) return null;
+		if (orderIds.length === 0) return { tracks: [], currentIndex: -1 };
+		const byId = new Map(dedupeTracks(catalogue).map((t) => [t.id, t]));
+		const tracks = orderIds.map((id) => {
+			const track = byId.get(id);
+			if (!track) return undefined;
+			const identity = identities.get(id);
+			return identity ? mergeTrackIdentity(track, { ...track, ...identity }) : track;
+		});
 		if (tracks.some((t) => t === undefined)) return null;
 		const list = tracks as Track[];
 		const currentIndex =
-			typeof parsed.currentId === 'string' ? list.findIndex((t) => t.id === parsed.currentId) : -1;
+			typeof currentId === 'string' ? list.findIndex((t) => t.id === currentId) : -1;
 		return { tracks: list, currentIndex: currentIndex >= 0 ? currentIndex : 0 };
 	} catch {
 		return null;

@@ -115,20 +115,33 @@ function createHidden() {
 
 export const hidden = createHidden();
 
-export const isQueueTrackBlocked = (track: Track) =>
-	hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid }) ||
-	(recordingOf(track) !== (track.id as string) && hidden.isTrackHidden({ recordingMbid: track.id as string }));
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export const queueTrackMenuActions = (track: Track) => {
-	const recording = recordingOf(track);
-	const target =
-		recording !== (track.id as string) &&
-		!hidden.isTrackHidden({ recordingMbid: recording }) &&
-		hidden.isTrackHidden({ recordingMbid: track.id as string })
-			? (track.id as string)
-			: recording;
-	return hiddenMenuActions({ recordingMbid: target, title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
+export const isQueueTrackBlocked = (track: Track) => {
+	const playId = track.id as string;
+	return hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid }) ||
+		(!sameId(recordingOf(track), playId) && hidden.isTrackHidden({ recordingMbid: playId }));
 };
+
+export function queueTrackHideTarget(track: Track): RecordingId {
+	const recording = recordingOf(track);
+	const playId = track.id as string;
+	return !sameId(recording, playId) &&
+		!hidden.isTrackHidden({ recordingMbid: recording }) &&
+		hidden.isTrackHidden({ recordingMbid: playId })
+		? playId
+		: recording;
+}
+
+export const queueTrackMenuActions = (
+	track: Track,
+	details?: { title?: string; artist?: string | null; artistMbid?: string | null }
+) => hiddenMenuActions({
+	recordingMbid: queueTrackHideTarget(track),
+	title: details?.title ?? track.title,
+	artist: details && 'artist' in details ? details.artist : (track.artistName ?? track.artist),
+	artistMbid: details && 'artistMbid' in details ? details.artistMbid : track.artistMbid
+});
 
 export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
