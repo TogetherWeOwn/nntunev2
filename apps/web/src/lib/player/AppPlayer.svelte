@@ -118,6 +118,11 @@
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
 	});
+	// Queue and Connect notices ("Could not reach …") reach a screen reader with the queue closed too. The open queue speaks
+	// them itself, so whatever it already said is not said again here when it closes.
+	const queueClosed = $derived(!showQueue && !shellQueue.hosted);
+	let spoken = $state.raw(player.queueAnnouncement);
+	$effect.pre(() => { if (!queueClosed) spoken = player.queueAnnouncement; });
 	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
 	$effect(() => {
 		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
@@ -149,6 +154,9 @@
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(showNowPlaying ? nowPlayingSlot : null)}
 {#if ListeningBar}<ListeningBar />{/if}
+{#if player.device}
+	<p class="nt-visually-hidden" role="status" data-testid="player-announcement">{#key player.queueAnnouncement}{queueClosed && player.queueAnnouncement !== spoken ? player.queueAnnouncement.text : ''}{/key}</p>
+{/if}
 {#snippet connectAction()}
 	{#if controls}<controls.ConnectPicker />{/if}
 {/snippet}

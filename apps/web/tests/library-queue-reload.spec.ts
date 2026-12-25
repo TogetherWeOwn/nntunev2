@@ -217,10 +217,26 @@ test('a cross-tab auth generation change invalidates a saved queue', async ({ pa
 	await expect(nowPlaying(page)).toHaveCount(0);
 });
 
+test('Library restores the selected copy of a repeated song', async ({ page }) => {
+	await mockLibrary(page);
+	await addTracks(page);
+	const saved = { orderIds: ['first', 'second', 'first'], currentId: 'first', currentIndex: 2 };
+	await page.evaluate(({ prefix, saved }) => {
+		const key = Object.keys(sessionStorage).find((key) => key.startsWith(prefix))!;
+		sessionStorage.setItem(key, JSON.stringify(saved));
+	}, { prefix: queuePrefix, saved });
+	await page.reload();
+	await expect(listings(page)).toHaveCount(3);
+	await openQueue(page);
+	await expect(queueRows(page)).toHaveText([/First Song/]);
+	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
+	expect(await storedQueue(page)).toEqual([saved]);
+});
+
 for (const [kind, raw] of [
 	['invalid JSON', '['],
 	['invalid current ID', '{"orderIds":["first"],"currentId":12}'],
-	['duplicate IDs', '{"orderIds":["first","first"],"currentId":"first"}'],
+	['invalid repeated ID', '{"orderIds":["first","first",null],"currentId":"first"}'],
 	['stale IDs', '{"orderIds":["first","missing"],"currentId":"first"}'],
 	['oversized JSON', `{"orderIds":["first"],"currentId":"first"}${' '.repeat(65_536)}`]
 ] as const) {

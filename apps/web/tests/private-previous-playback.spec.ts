@@ -52,6 +52,7 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 		const restart = scenario === 'restart';
 		const playsUrl = origin + player.plays;
 		const grants: Request[] = [];
+		let starts = 0;
 		let currentLease: { url: string; body: Buffer } | undefined;
 		const previousIssued = Promise.withResolvers<void>();
 		const releasePrevious = Promise.withResolvers<void>();
@@ -74,11 +75,15 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 				await request.headerValue('x-nntune-session-binding') !== binding) return route.fulfill({ status: 403 });
 			const { track_id, session_id, play_id } = request.postDataJSON();
 			const body = audioBodies.get(track_id);
-			if (!body || typeof session_id !== 'string' || !/^[0-9a-f-]{36}$/.test(session_id) || play_id !== undefined) {
+			if (!body || typeof session_id !== 'string' || !/^[0-9a-f-]{36}$/.test(session_id)) {
 				return route.fulfill({ status: 400 });
 			}
-			const playId = `previous_fixture_${grants.length}`;
-			currentLease = { url: `${playsUrl}/media/${track_id}/${session_id}/${playId}`, body };
+			const playId = play_id === undefined ? `previous_fixture_${++starts}` : play_id;
+			const url = `${playsUrl}/media/${track_id}/${session_id}/${playId}`;
+			if (play_id !== undefined && (typeof play_id !== 'string' || url !== currentLease?.url)) {
+				return route.fulfill({ status: 409 });
+			}
+			if (play_id === undefined) currentLease = { url, body };
 			if (scenario === 'edit' && grants.length === 2) {
 				previousIssued.resolve();
 				await releasePrevious.promise;
@@ -174,8 +179,10 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 			await expect(audio).toHaveJSProperty('currentSrc', previousSource);
 			await expectPlaying(previousSource);
 			expect(await native.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
-			expect(grants.map((request) => request.postDataJSON())).toEqual([
-				{ track_id: selected.id, session_id: tab }, { track_id: predecessor.id, session_id: tab }
+			const previous = { track_id: predecessor.id, session_id: tab };
+			expect(grants.map((request) => request.postDataJSON())).toStrictEqual([
+				{ track_id: selected.id, session_id: tab }, previous,
+				...(scenario === 'blocked' ? [{ ...previous, play_id: 'previous_fixture_2' }] : [])
 			]);
 			expect([...mediaRequests]).toEqual([source, previousSource]);
 		}

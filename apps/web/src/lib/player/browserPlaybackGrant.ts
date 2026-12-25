@@ -1,3 +1,4 @@
+import { ApiError } from '../api/errors.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { ProtectedPlay } from './protected/play.js';
 import type { QueuedPlaySource } from './queueController.js';
@@ -6,12 +7,11 @@ type Target = { readonly trackId: string; readonly playId?: string; readonly aut
 type Owner = { readonly sessionBinding: string; readonly playbackSessionId: string };
 type Reply = Owner & { trackId: string; playId: string; durationMs: number };
 type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{
-	data: unknown; expired?: () => boolean; protectedPlay?: ProtectedPlay; discardProtected?: () => void
+	data: unknown; protectedPlay?: ProtectedPlay; discardProtected?: () => void
 } | undefined>;
 export type BrowserPlaybackSource = QueuedPlaySource & {
 	readonly trackId: string;
 	readonly playId: string;
-	readonly expired?: () => boolean;
 	readonly protectedPlay?: ProtectedPlay;
 };
 
@@ -27,7 +27,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		dispose: () => lifetime.abort(),
 		async open(
 			{ trackId, playId, autoAdvance }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
-			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void
+			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void, onMissing?: () => void
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
 			const ownsAccount = () => !signal.aborted && owner.isCurrent();
@@ -38,7 +38,10 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			let discardProtected: (() => void) | undefined;
 			try {
 				const dispatched = await owner.run(() => current() && {
-					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch(() => undefined)
+					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch((error) => {
+						if (playId && current() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) onMissing?.();
+						return undefined;
+					})
 				});
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;
@@ -56,7 +59,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 					}
 					const protectedPlay = prepared?.protectedPlay;
 					publish({ streamUrl: protectedPlay ? `protected:${issuedPlayId}` : `/v1/plays/media/${trackId}/${playbackSessionId}/${issuedPlayId}`, trackId,
-						playId: issuedPlayId, expired: prepared?.expired, isCurrent: ownsAccount, ...(protectedPlay && { protectedPlay }) }, durationMs);
+						playId: issuedPlayId, isCurrent: ownsAccount, ...(protectedPlay && { protectedPlay }) }, durationMs);
 					discardProtected = undefined;
 					return true;
 				})) ?? false;

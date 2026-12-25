@@ -38,6 +38,16 @@ describe('playTracks', () => {
 		expect(queue.hasLibraryTrack('track-a')).toBe(true);
 	});
 
+	it('plays a song listed twice in both places, from the copy chosen', async () => {
+		const queue = createQueueController(createQueue([]));
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		const rows = ['c', 'n', 'n', 'c'].map((mbid) => row(mbid, true));
+		await playTracks({ queue, media: { playSelected } } as never, rows, rows[2]);
+		const [base, index] = playSelected.mock.calls[0];
+		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['c', 'n', 'n', 'c']);
+		expect(index).toBe(2);
+	});
+
 	it('ignores an unavailable start row', async () => {
 		const playSelected = vi.fn();
 		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], row('a', false));
@@ -259,6 +269,18 @@ describe('enqueueNext', () => {
 		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('a', true), row('b', false)]);
 		expect(replaceQueue.mock.calls[0]![0].tracks.map((track) => track.id)).toEqual(['now', 'a', 'later']);
 		expect(announceQueue).toHaveBeenCalledWith('T a will play next.', true);
+	});
+
+	it('does not promise another play when only the later copy gains its identity', async () => {
+		const copy = { id: 'a', title: 'A', artist: '', streamUrl: '' };
+		const queue = createQueueController(createQueue([copy, { ...copy, id: 'b' }, copy]));
+		const replaceQueue = vi.fn(() => true);
+		const announceQueue = vi.fn();
+		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('recording', true, 'a')]);
+		expect(replaceQueue).toHaveBeenCalledWith({
+			tracks: [copy, { ...copy, id: 'b' }, { ...copy, recordingMbid: 'recording' }], currentIndex: 0
+		});
+		expect(announceQueue).toHaveBeenCalledWith('Already playing.', true);
 	});
 
 	it('says so, and queues nothing, when the song is already playing or next', async () => {

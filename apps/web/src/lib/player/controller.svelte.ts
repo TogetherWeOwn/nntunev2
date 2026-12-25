@@ -36,9 +36,8 @@ export function createPlayerController(
 	let privateListening = $state.raw<PrivateListeningState>();
 	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
-	let grantExpiry: BrowserPlaybackSource['expired'];
+	let reclaim: MediaSelection['reclaim'];
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
-		grantExpiry = grant?.expired;
 		activeGrant = grant;
 	}
 	function streamFor(track: Track | null): string {
@@ -122,8 +121,8 @@ export function createPlayerController(
 	const media = createMediaController(queue, {
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
-		grantExpired: (id) => activeGrant?.trackId === id && grantExpiry?.() === true,
-		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded } = {}) => {
+		reclaim: (reason) => reclaim?.(reason),
+		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
 			const before = activeGrant;
@@ -131,10 +130,7 @@ export function createPlayerController(
 			if (retry && !playId) return false;
 			const session = entry.active ?? await loadBrowserSession(entry);
 			if (!session || browserSession !== entry || !current()) return false;
-			return session.open(id, current, (source) => {
-				if (retry) grantExpiry = source.expired;
-				publish(source);
-			}, playId,
+			return session.open(id, current, publish, playId,
 				retireSuperseded && before && (() => {
 					const track = currentTrack(queue.snapshot);
 					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
@@ -145,7 +141,7 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}), autoAdvance);
+				}), autoAdvance, onMissing);
 		} : undefined
 	}, matchesNative, skip);
 	const playbackStatus = fromStore(media.playbackStatus);
@@ -155,9 +151,8 @@ export function createPlayerController(
 		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
 	});
 
-	function playQueued(id: string): void {
+	function playQueued(index: number): void {
 		const snapshot = queue.snapshot;
-		const index = snapshot.tracks.findIndex((track) => track.id === id);
 		const track = snapshot.tracks[index];
 		if (!track) return;
 		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
@@ -320,6 +315,11 @@ export function createPlayerController(
 		streamFor, bindBrowserPlayback, admitSongs, get needsAdmission() { return awaitingLibrary; }, get sessionOwner() { return browserSession?.owner; }, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
+		/** Connect brings the member's playback here when Play finds it elsewhere; returns the undo. */
+		reclaimWith(handler: NonNullable<MediaSelection['reclaim']>): () => void {
+			reclaim = handler;
+			return () => { if (reclaim === handler) reclaim = undefined; };
+		},
 		setPrivateListening,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,

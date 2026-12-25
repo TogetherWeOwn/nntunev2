@@ -189,7 +189,7 @@
 					{#key track.id}
 						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true && track.id === arrivedOn} />
 					{/key}
-					<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
+					<a class="queue-link" href="/queue"><Icon name="list-music" size={17} /> Queue</a>
 				</div>
 			</div>
 		</PlaybackView>

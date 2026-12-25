@@ -30,6 +30,7 @@ function silence() {
 /** One browser, one cookie: every reply is for whoever is signed in when the request leaves. */
 async function serve(context: BrowserContext, origin: string) {
 	const plays: string[] = [];
+	const owners = new Map<string, Who>();
 	const audio = silence();
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.route((url) => url.origin === origin && url.pathname.startsWith('/v1/'), async (route) => {
@@ -46,9 +47,14 @@ async function serve(context: BrowserContext, origin: string) {
 		if (pathname === '/v1/me/daylist') return route.fulfill({ json: { slot: '2026-01-01-morning', part: 'morning', title: 'Thursday morning', subtitle: `For ${who}`, tracks: songs('Daylist'), reason: null } });
 		if (pathname === `/v1/release-groups/${album}`) return route.fulfill({ json: { album: { mbid: album, title: 'Shared Album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null }, tracks: songs('Album'), versions: [] } });
 		if (pathname === '/v1/plays') {
-			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
-			plays.push(`${who} ${[...songs('Album'), ...songs('Daylist')].find(({ mbid }) => mbid === trackId)?.title}`);
-			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: `play_${plays.length}`, durationMs: 60_000 } });
+			const { track_id: trackId, session_id: playbackSessionId, play_id: resumed } = request.postDataJSON();
+			// As the API does: a listener's own play goes on under its id, and nobody else can resume it.
+			const own = owners.get(resumed) === who;
+			if (!own) plays.push(`${who} ${[...songs('Album'), ...songs('Daylist')].find(({ mbid }) => mbid === trackId)?.title}`);
+			if (resumed && !own) return route.fulfill({ status: 404, json: { code: 'not_found', message: 'x', retryable: false } });
+			const playId = resumed ?? `play_${plays.length}`;
+			owners.set(playId, who);
+			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId, durationMs: 60_000 } });
 		}
 		return route.fulfill({ status: 404, json: { code: 'not_found', message: 'x', retryable: false } });
 	});

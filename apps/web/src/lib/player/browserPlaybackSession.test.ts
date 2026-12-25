@@ -36,7 +36,7 @@ test('new plays use the acknowledged mode in the same tab and continuations keep
 	expect(player.privateListening?.enabled).toBe(true);
 	refresh();
 	await media.playCurrent();
-	expect([src(), audio.play.mock.calls.length, fetchFn.mock.calls.length]).toEqual([first, 1, 2]);
+	expect([src(), audio.play.mock.calls.length, fetchFn.mock.calls.length, requests().at(-1)?.play_id]).toEqual([first, 1, 3, 'play-1']);
 	audio.failAt(36);
 	for (const response of refusedContinuations(tab)) {
 		fetchFn.mockResolvedValueOnce(response);
@@ -45,7 +45,7 @@ test('new plays use the acknowledged mode in the same tab and continuations keep
 	}
 	await media.retryCurrent();
 	expect([src(), audio.currentTime, audio.load.mock.calls.length]).toEqual([first, 36, 1]);
-	expect(requests().slice(2).map((body) => body.play_id)).toEqual(Array(3).fill('play-1'));
+	expect(requests().slice(2).map((body) => body.play_id)).toEqual(Array(4).fill('play-1'));
 	media.sleepTimer.start({ kind: 'duration', ms: 60_000 }, 'Armed');
 	const successor = delayGrant();
 	system.get('nexttrack')!();
@@ -63,7 +63,7 @@ test('new plays use the acknowledged mode in the same tab and continuations keep
 	await vi.waitFor(() => expect(src()).toBe(`/v1/plays/media/first/${tab}/play-3`));
 	expect(requests().at(-1)).toEqual({ track_id: 'first', session_id: tab, auto_advance: true });
 	expect(starts).toEqual([false, true, false]);
-	expect(requests().map((body) => body.session_id)).toEqual(Array(8).fill(tab));
+	expect(requests().map((body) => body.session_id)).toEqual(Array(9).fill(tab));
 });
 
 test('account retirement during the first toggle prevents private session construction', async () => {

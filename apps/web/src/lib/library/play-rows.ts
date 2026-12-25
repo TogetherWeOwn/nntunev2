@@ -27,7 +27,7 @@ const unique = (rows: readonly TrackRow[]) => [...new Map(rows.filter((row) => r
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: string): Promise<void> {
 	const playable = unique(rows);
 	const start = playable.find((row) => row.id === startId) ?? playable.find((row) => !hidden.isBlocked(row)) ?? playable[0];
-	if (start) await playQueue(player, playable.map(queuedRow), start.id);
+	if (start) await playQueue(player, playable.map(queuedRow), playable.indexOf(start));
 }
 
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {

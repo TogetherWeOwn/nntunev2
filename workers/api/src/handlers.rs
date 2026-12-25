@@ -33,6 +33,9 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
             && crate::native_rest::member_library_item(path).is_some_and(|(_, _, pin)| !pin))
     {
         MEMBER_LIST_BODY_LIMIT_BYTES
+    } else if method == "POST" && path.starts_with("/v1/me/devices/") {
+        // A device's queue rides on its sync and on a transfer: up to member_devices::MAX_QUEUE ids.
+        MEMBER_LIST_BODY_LIMIT_BYTES
     } else if method == "POST"
         && matches!(
             path,
@@ -820,6 +823,16 @@ pub trait Store {
         _target: &str,
         _command: &crate::member_devices::Command,
     ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn device_handoff(
+        &self,
+        _user_id: &str,
+        _destination: &str,
+        _handoff: &crate::member_devices::Handoff,
+    ) -> impl Future<Output = Result<crate::member_devices::HandoffOutcome, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -10462,6 +10475,10 @@ where
         #[cfg(not(feature = "browser-playback-worker"))]
         DeviceCommand(target) => {
             heap_route(|| member_devices_http::command(ctx, req, &claims, target)).await
+        }
+        #[cfg(not(feature = "browser-playback-worker"))]
+        DeviceHandoff(target) => {
+            heap_route(|| member_devices_http::handoff(ctx, req, &claims, target)).await
         }
         #[cfg(not(feature = "browser-playback-worker"))]
         DeviceRemove(target) => {

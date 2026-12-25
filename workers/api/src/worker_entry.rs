@@ -5564,6 +5564,11 @@ impl Store for PgStore {
                 let paused = state.is_none_or(|state| state.paused);
                 let volume = state.map_or(100, |state| i16::from(state.volume));
                 let has_state = state.is_some();
+                let queue = sync.queue.as_ref();
+                let has_queue = queue.is_some();
+                let queue_ids = queue.map(|queue| queue.ids.as_slice());
+                // Mark a coordinated device on insertion, before its first queue upload.
+                let queue_rev = queue.map(|queue| queue.rev.as_str()).or(sync.pending_rev);
                 let written = db
                     .query_typed_one(
                         devices::UPSERT_SQL,
@@ -5577,6 +5582,9 @@ impl Store for PgStore {
                             (&position_ms, Type::INT4),
                             (&paused, Type::BOOL),
                             (&volume, Type::INT2),
+                            (&has_queue, Type::BOOL),
+                            (&queue_ids, Type::TEXT_ARRAY),
+                            (&queue_rev, Type::TEXT),
                         ],
                     )
                     .await
@@ -5599,7 +5607,11 @@ impl Store for PgStore {
                 for row in db
                     .query_typed(
                         devices::LIST_SQL,
-                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&sync.device_id, Type::TEXT),
+                            (&sync.queue_of, Type::TEXT),
+                        ],
                     )
                     .await
                     .map_err(|_| StoreError)?
@@ -5615,6 +5627,8 @@ impl Store for PgStore {
                         .ok_or(StoreError)?,
                         is_self: row.try_get("is_self").map_err(|_| StoreError)?,
                         seen_ago_ms: row.try_get("seen_ago_ms").map_err(|_| StoreError)?,
+                        queue_rev: row.try_get("queue_rev").map_err(|_| StoreError)?,
+                        queue: row.try_get("queue").map_err(|_| StoreError)?,
                         state: match state_ago_ms {
                             None => None,
                             Some(state_ago_ms) => Some(devices::StateView {
@@ -5627,25 +5641,55 @@ impl Store for PgStore {
                         },
                     });
                 }
-                let mut commands = Vec::new();
-                for row in db
-                    .query_typed(
-                        devices::POP_SQL,
-                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
+                let step = db
+                    .query_typed_one(
+                        devices::STEP_SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&sync.device_id, Type::TEXT),
+                            (&sync.accepted, Type::INT8),
+                        ],
                     )
                     .await
+                    .map_err(|_| StoreError)?;
+                let mut commands: Vec<devices::PendingCommand> = serde_json::from_str(
+                    &step
+                        .try_get::<_, String>("commands")
+                        .map_err(|_| StoreError)?,
+                )
+                .map_err(|_| StoreError)?;
+                if let Some(seq) = step
+                    .try_get::<_, Option<i64>>("delivered_seq")
                     .map_err(|_| StoreError)?
                 {
-                    let args: String = row.try_get("args").map_err(|_| StoreError)?;
-                    commands.push(devices::PendingCommand {
-                        id: row.try_get("id").map_err(|_| StoreError)?,
-                        kind: row.try_get("kind").map_err(|_| StoreError)?,
-                        args: serde_json::from_str(&args).map_err(|_| StoreError)?,
-                    });
+                    commands.extend(devices::delivered_command(
+                        seq,
+                        step.try_get::<_, Option<bool>>("resume")
+                            .map_err(|_| StoreError)?
+                            .unwrap_or(false),
+                        step.try_get("displaced").map_err(|_| StoreError)?,
+                        step.try_get("track_id").map_err(|_| StoreError)?,
+                        step.try_get("position_ms").map_err(|_| StoreError)?,
+                        step.try_get("queue").map_err(|_| StoreError)?,
+                    ));
                 }
+                let handoff = match step
+                    .try_get::<_, Option<i64>>("seq")
+                    .map_err(|_| StoreError)?
+                {
+                    Some(seq) => Some(devices::HandoffView {
+                        seq,
+                        source: step.try_get("source").map_err(|_| StoreError)?,
+                        pending: step.try_get("pending").map_err(|_| StoreError)?,
+                        accepted: step.try_get("accepted").map_err(|_| StoreError)?,
+                        destination: step.try_get("destination").map_err(|_| StoreError)?,
+                    }),
+                    None => None,
+                };
                 Ok(devices::SyncOutcome::Synced(devices::SyncReply {
                     devices: views,
                     commands,
+                    handoff,
                 }))
             },
             TOTAL_TIMEOUT_MS,
@@ -5676,6 +5720,57 @@ impl Store for PgStore {
                     .await
                     .map_err(|_| StoreError)?
                     .is_some())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_handoff(
+        &self,
+        user_id: &str,
+        destination: &str,
+        handoff: &crate::member_devices::Handoff,
+    ) -> Result<crate::member_devices::HandoffOutcome, StoreError> {
+        use crate::member_devices::{Handoff, HandoffOutcome, HANDOFF_SQL};
+        let Handoff {
+            from,
+            after,
+            local,
+            displaced,
+            follow,
+        } = handoff;
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let row = db
+                    .query_typed_one(
+                        HANDOFF_SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&destination, Type::TEXT),
+                            (from, Type::TEXT),
+                            (after, Type::INT8),
+                            (local, Type::BOOL),
+                            (displaced, Type::BOOL),
+                            (follow, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                if row.try_get::<_, i64>("named").map_err(|_| StoreError)? == 0 {
+                    return Ok(HandoffOutcome::Unknown);
+                }
+                Ok(
+                    match row
+                        .try_get::<_, Option<i64>>("seq")
+                        .map_err(|_| StoreError)?
+                    {
+                        Some(seq) => HandoffOutcome::Accepted(seq),
+                        None => HandoffOutcome::Superseded,
+                    },
+                )
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -11118,6 +11213,13 @@ fn served_display_path(path: &str) -> String {
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/me/devices/{id}/commands".to_string()
+    } else if !cfg!(feature = "browser-playback-worker")
+        && bare
+            .strip_prefix("/v1/me/devices/")
+            .and_then(|rest| rest.strip_suffix("/handoff"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "/v1/me/devices/{id}/handoff".to_string()
     } else if bare
         .strip_prefix("/v1/releases/")
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))

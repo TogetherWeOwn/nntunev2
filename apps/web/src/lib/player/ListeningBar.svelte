@@ -54,7 +54,7 @@
 	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar" bind:this={bar}>
 		<DeviceIcon kind={device.kind} size={18} />
 		<span class="text">
-			<strong role="status">Listening on {device.label}</strong>
+			<strong role="status">{connect.moving ? 'Moving playback…' : `Listening on ${device.label}`}</strong>
 			{#if track}<small>{track.title}{track.artist ? ` — ${track.artist}` : ''} · {formatDuration(position / 1000)}</small>{/if}
 		</span>
 		<button type="button" class="icon" data-testid="remote-previous" disabled={connect.moving} aria-label="Previous"

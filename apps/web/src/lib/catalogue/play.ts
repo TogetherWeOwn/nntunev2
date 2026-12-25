@@ -2,7 +2,7 @@ import { captureAuthFence, currentListener, type AccountSession } from '../auth-
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { currentTrack, insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -54,17 +54,24 @@ export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: r
 
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
+	if (!chosen?.available) return;
 	const playable = tracks.filter((track) => track.available);
-	if (!chosen?.available || !playable.some((track) => playId(track) === playId(chosen))) return;
+	// The very copy picked. A row read again is another object, so it is found by what it plays.
+	const picked = playable.indexOf(chosen);
+	const start = picked >= 0 ? picked : playable.findIndex((track) => playId(track) === playId(chosen));
+	if (start < 0) return;
 	const isLatest = claimPlay();
 	if (!await bindBrowserSession(player, asker)) return;
 	if (!isLatest()) return;
-	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), playId(chosen), asker);
+	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker);
 }
 
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: PlayId, asker?: AccountSession): Promise<void> {
+/** Plays `playable` from position `start`; a song listed twice keeps both places. */
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, asker?: AccountSession): Promise<void> {
 	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
 	claimPlay();
+	const startId = playable[start]?.id;
+	if (!startId) return;
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const current = queue.snapshot;
@@ -72,7 +79,7 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
 	const base = insertTracks(current, playable, boundary?.id ?? null);
 	const evidence = queue.sourceForQueuedPlay(startId);
-	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
+	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => chosen.has(track.id)) + start, evidence);
 }
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
@@ -91,11 +98,14 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
-	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
-	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
-	if (player.replaceQueue(next)) {
-		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
-	}
+	const before = player.queue.snapshot;
+	const next = insertTracksNext(before, available.map(queuedTrack));
+	if (next !== before && !player.replaceQueue(next)) return;
+	const playing = currentTrack(before)?.id;
+	const moved = available.filter((track) => playId(track) !== playing);
+	if (!moved.length) return void player.announceQueue('Already playing.', true);
+	if (next === before) return void player.announceQueue('Already next in the queue.', true);
+	player.announceQueue(moved.length === 1 ? `${moved[0]!.title} will play next.` : `${moved.length} songs will play next.`, true);
 }
 
 export function creditFields(track: CatalogueTrack) {

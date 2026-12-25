@@ -53,7 +53,7 @@ async function wireInviteeContext(
 		(await request.headerValue('cookie'))?.split('; ')
 			.find((part) => part.startsWith(`${fixtureCookie}=`))?.slice(fixtureCookie.length + 1) ?? '';
 	const inviteeFor = async (request: Request) => sessions.get(await sessionToken(request));
-	const grantedMedia = new Map<string, { invitee: Invitee; audio: Buffer }>();
+	let grant: { invitee: Invitee; track: Track; sessionId: string } | undefined;
 
 	await context.route('**/*', (route) =>
 		new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -80,18 +80,23 @@ async function wireInviteeContext(
 			await request.headerValue('x-nntune-browser-playback') !== '1') return route.fulfill({ status: 400 });
 		const { track_id: trackId, session_id: playbackSessionId, play_id: priorPlayId } = request.postDataJSON();
 		const track = invitee.tracks.find(({ item }) => item.id === trackId);
-		if (!track || typeof playbackSessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(playbackSessionId) ||
-			priorPlayId !== undefined) return route.fulfill({ status: 400 });
+		if (!track || typeof playbackSessionId !== 'string' || !/^[0-9a-f-]{36}$/.test(playbackSessionId)) {
+			return route.fulfill({ status: 400 });
+		}
+		if (priorPlayId !== undefined && (grant?.invitee !== invitee || grant.track.item.id !== trackId ||
+			grant.sessionId !== playbackSessionId || priorPlayId !== grant.track.playId)) return route.fulfill({ status: 409 });
 		if (denyGrant(invitee)) return route.fulfill({ status: 403, json: privateListeningRefusal });
 
-		grantedMedia.set(origin + mediaPath(track, playbackSessionId), { invitee, audio: track.audio });
+		if (priorPlayId === undefined) grant = { invitee, track, sessionId: playbackSessionId };
 		return route.fulfill({ json: { trackId, playbackSessionId, sessionBinding: invitee.binding, playId: track.playId, durationMs } });
 	});
 	await context.route(`${origin}${mediaPrefix}**`, async (route) => {
 		const request = route.request();
-		const grant = grantedMedia.get(request.url());
-		if (!grant || grant.invitee !== await inviteeFor(request)) return route.fulfill({ status: 404 });
-		return serveFlac(route, grant.audio);
+		const invitee = await inviteeFor(request);
+		if (!grant || grant.invitee !== invitee || request.url() !== origin + mediaPath(grant.track, grant.sessionId)) {
+			return route.fulfill({ status: 404 });
+		}
+		return serveFlac(route, grant.track.audio);
 	});
 	await context.route(`${origin}${logoutPath}`, async (route) => {
 		const request = route.request();
@@ -182,7 +187,15 @@ test('private Library and playback stay isolated when another invitee signs out'
 	const otherContext = await browser.newContext({ serviceWorkers: 'block' });
 	try {
 		const other = await otherContext.newPage();
-		await openInviteePages(page, other, origin, first, second);
+		const grants = (tab: Page) => {
+			const requests: unknown[] = [];
+			tab.on('request', (request) => {
+				if (request.url() === origin + player.plays) requests.push(request.postDataJSON());
+			});
+			return requests;
+		};
+		const firstGrants = grants(page), secondGrants = grants(other);
+		const [firstSession, secondSession] = await openInviteePages(page, other, origin, first, second);
 		await test.step('Sign out one invitee and resume the other', async () => {
 			await expect.poll(async () => (await playbackState(other)).time).toBeGreaterThan(1);
 			await toggle(other, 'Pause').click();
@@ -226,6 +239,9 @@ test('private Library and playback stay isolated when another invitee signs out'
 			}).toBe(true);
 			const eventMinimum = await resume.evaluate((evidence) => evidence.minimumTime);
 			expect(Math.min(minimumTime, eventMinimum), 'playback restarted on resume').toBeGreaterThanOrEqual(before.time - 0.25);
+			expect(firstGrants).toStrictEqual([{ track_id: first.tracks[0].item.id, session_id: firstSession }]);
+			const start = { track_id: second.tracks[0].item.id, session_id: secondSession };
+			expect(secondGrants).toStrictEqual([start, { ...start, play_id: second.tracks[0].playId }]);
 		});
 	} finally {
 		await otherContext.close();

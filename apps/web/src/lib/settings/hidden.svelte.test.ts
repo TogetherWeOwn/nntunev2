@@ -67,3 +67,23 @@ it('offers only the menu entries it can act on', async () => {
 		.toEqual(['Hide this song', 'Don’t play this artist']);
 	expect(hiddenMenuActions({ recordingMbid: 'track-1', title: 'Time', artist: 'Pink Floyd' })).toEqual([]);
 });
+
+it('skips an unresolved credit only while artists are hidden and still checks the recording', async () => {
+	const { hidden, isQueueTrackBlocked } = await import('./hidden.svelte.js');
+	const song = { id: SONG, title: 'Time', artist: 'Pink Floyd', streamUrl: '', creditStatus: 'unverified' as const };
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await hidden.load();
+	expect(isQueueTrackBlocked(song)).toBe(false);
+	expect(isQueueTrackBlocked({ ...song, creditStatus: 'denied' })).toBe(true);
+	fetchMock.mockResolvedValueOnce(Response.json({ hidden: true }));
+	await hidden.hideArtist(ARTIST, 'Pink Floyd');
+	expect(isQueueTrackBlocked(song)).toBe(true);
+	expect(isQueueTrackBlocked({ ...song, artistMbid: 'another artist' })).toBe(false);
+	expect(isQueueTrackBlocked({ ...song, artistMbid: ARTIST })).toBe(true);
+	fetchMock.mockResolvedValueOnce(Response.json({}));
+	await hidden.unhideArtist(ARTIST);
+	expect(isQueueTrackBlocked(song)).toBe(false);
+	fetchMock.mockResolvedValueOnce(Response.json({ hidden: true }));
+	await hidden.hideTrack(SONG, song.title, song.artist);
+	expect(isQueueTrackBlocked(song)).toBe(true);
+});

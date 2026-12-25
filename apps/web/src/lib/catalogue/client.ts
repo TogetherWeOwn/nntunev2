@@ -17,7 +17,7 @@ export type CatalogueTrack = {
 	mbid: RecordingId; title: string; artist: string | null; artist_mbid: string | null;
 	release_mbid: string | null; release: string | null; year: number | null; duration_ms: number | null;
 	medium_no: number | null; track_no: number | null; art_url: string | null;
-	artists?: CatalogueCredit[]; artist_credit?: string;
+	artists?: CatalogueCredit[]; artist_credit?: string; unreadable_artist_id?: true;
 	available: boolean;
 	/** Marked explicit by the API. */
 	explicit?: true;
@@ -87,23 +87,30 @@ function version(row: Json): AlbumVersion | null {
 	return { release_mbid, title, year: count(row.year), countries, track_count, playable_count };
 }
 
-function credits(value: unknown): CatalogueCredit[] {
-	return rows(value, (row) => {
-		const mbid = id(row.mbid), name = text(row.name);
-		return mbid && name ? { mbid, name, join_phrase: typeof row.join_phrase === 'string' ? row.join_phrase : '' } : null;
+function trackCredits(row: Json) {
+	const artist_mbid = id(row.artist_mbid);
+	let supplied = row.artist_mbid != null;
+	const artists = rows(row.artists, (credit) => {
+		supplied ||= credit.mbid != null;
+		const mbid = id(credit.mbid), name = text(credit.name);
+		return mbid && name ? { mbid, name, join_phrase: typeof credit.join_phrase === 'string' ? credit.join_phrase : '' } : null;
 	});
+	return {
+		artist_mbid, ...(artists.length && { artists }),
+		...(supplied && !artist_mbid && !artists.length && { unreadable_artist_id: true as const })
+	};
 }
 
 export function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
 	const release_mbid = id(row.release_mbid), track_id = id(row.track_id), plays = count(row.plays);
-	const artists = credits(row.artists), artist_credit = text(row.artist_credit);
+	const artist_credit = text(row.artist_credit);
 	return {
-		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
+		mbid, title, artist: text(row.artist), ...trackCredits(row), release_mbid, release: text(row.release),
 		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
-		...(artists.length && { artists }), ...(artist_credit && { artist_credit }),
+		...(artist_credit && { artist_credit }),
 		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_version === true && { other_version: true as const }), ...(row.explicit === true && { explicit: true as const })
 	};
 }
@@ -126,7 +133,8 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
+	const tracks = rows(body.tracks, (row) => track({ ...row, release_mbid: row.release_mbid ?? head.release_mbid }))
+		.map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 
@@ -185,11 +193,24 @@ export async function readAlbum(client: Reader, mbid: string, signal: AbortSigna
 	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
 }
 
-export async function readTrack(client: Reader, mbid: RecordingId, signal: AbortSignal): Promise<CatalogueTrack | null> {
-	if (!id(mbid)) return null;
+/** A saved song: its recording and, when it was saved on one, the edition. */
+export type SavedSong = { mbid: RecordingId; release_mbid?: string | null };
+/** One key per saved song: a recording alone, or with its edition. */
+export const songKey = (song: RecordingId | SavedSong) => typeof song === 'string' ? song
+	: [song.mbid, song.release_mbid].filter(Boolean).join('@');
+
+/** A song saved on an edition reads as that edition's copy or as unavailable, never as another edition's. */
+export async function readTrack(client: Reader, song: RecordingId | SavedSong, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	return (await lookupTrack(client, song, signal)) ?? null;
+}
+
+/** Only a 404 confirms absence. An invalid ID or malformed response is inconclusive. */
+export async function lookupTrack(client: Reader, song: RecordingId | SavedSong, signal: AbortSignal) {
+	const { mbid, release_mbid: release } = typeof song === 'string' ? { mbid: song } : song;
+	if (!id(mbid) || (release && !id(release))) return;
 	try {
-		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
-		return row && track({ available: true, ...row });
+		const row = obj(await client.get(`/v1/tracks/${mbid}${release ? `?release=${release}` : ''}`, undefined, signal));
+		return (row && track({ available: true, ...row })) ?? undefined;
 	} catch (cause) {
 		if (cause instanceof ApiError && cause.status === 404) return null;
 		throw cause;
