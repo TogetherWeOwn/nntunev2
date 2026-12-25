@@ -37,6 +37,8 @@ test('creating a folder works by keyboard after the dialog fails to load twice',
 		const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.url().includes('/PlaylistDialogs.'), timeout: 5_000 });
 		await choose();
 		await failed;
+		await expect(failure(page)).toHaveCount(1);
+		await expect(failure(page)).toBeInViewport();
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 		await expect(create).toBeFocused();
 	}
@@ -46,6 +48,7 @@ test('creating a folder works by keyboard after the dialog fails to load twice',
 	await choose();
 	const dialog = page.getByRole('dialog', { name: 'Create folder' });
 	await expect(dialog).toHaveCount(1);
+	await expect(failure(page)).toHaveCount(0);
 	await expect(dialog.getByLabel('Name')).toBeFocused();
 	await dialog.getByLabel('Name').fill('Workouts');
 	await page.keyboard.press('Enter');
