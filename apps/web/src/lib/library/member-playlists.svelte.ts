@@ -666,8 +666,19 @@ function createMemberPlaylists() {
 				pushToast('That song can’t go in a playlist.');
 				return false;
 			}
-			const have = tracks.get(id);
-			const fresh = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
+			const at = epoch;
+			let have = tracks.get(id);
+			// Another device can have removed the song since this page read the playlist, so what it holds is asked again.
+			if (mbids.some((mbid) => have?.includes(mbid))) {
+				try {
+					const found = await this.read(id);
+					have = found?.own ? found.playlist.track_mbids : undefined;
+				} catch (cause) {
+					if (current(at)) fail(cause, 'We couldn’t add that song.');
+					return false;
+				}
+			}
+			const fresh = mbids.filter((mbid) => !have?.includes(mbid));
 			if (!fresh.length) {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
