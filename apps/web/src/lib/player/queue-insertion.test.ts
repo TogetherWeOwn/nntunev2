@@ -4,6 +4,9 @@ import {
 	currentTrack,
 	insertTracks,
 	insertTracksNext,
+	naturalEndPolicy,
+	recordingOf,
+	selectTrack,
 	type QueueState,
 	type Track
 } from './queue.js';
@@ -141,5 +144,62 @@ describe('insertTracksNext', () => {
 		const result = insertTracksNext(state, [track('c', { title: 'Other' })]);
 		expect(ids(result)).toEqual(['a', 'c', 'b']);
 		expect(result.tracks[1]).toBe(state.tracks[2]);
+	});
+});
+
+describe('playing next a song already queued without its recording or artist', () => {
+	const known = { recordingMbid: 'recording-1', artistMbid: 'artist-1' };
+	const older = track('library', { album: 'Kept' });
+	const queued: QueueState = { tracks: [track('current'), track('visible'), older], currentIndex: 0 };
+	const again = track('library', { ...known, artistName: 'Lead', title: 'Other', album: 'Other' });
+	const afterEnd = (state: QueueState, hidden?: string) => {
+		const { queue: next, action } = naturalEndPolicy(state, {
+			repeat: 'off', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false,
+			skip: (t) => hidden !== undefined && (recordingOf(t) === hidden || t.artistMbid === hidden)
+		});
+		return [action, currentTrack(next)?.id];
+	};
+
+	it.each([
+		['the recording is hidden', known.recordingMbid, 'visible'],
+		['the artist is hidden', known.artistMbid, 'visible'],
+		['nothing is hidden', undefined, 'library']
+	])('when %s, the next song is the same as without the older entry', (_, hidden, expected) => {
+		expect(afterEnd(insertTracksNext(queue(['current', 'visible']), [again]), hidden)).toEqual(['play', expected]);
+		expect(afterEnd(insertTracksNext(queued, [again]), hidden)).toEqual(['play', expected]);
+	});
+
+	it('moves the older entry with only its missing identity filled in', () => {
+		const result = insertTracksNext(queued, [again]);
+		expect(ids(result)).toEqual(['current', 'library', 'visible']);
+		expect(result.currentIndex).toBe(0);
+		expect(result.tracks[1]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(queued.tracks[2]).toEqual(track('library', { album: 'Kept' }));
+	});
+
+	it('fills the identity of an entry that is already next', () => {
+		const next: QueueState = { tracks: [track('current'), older, track('visible')], currentIndex: 0 };
+		const result = insertTracksNext(next, [again]);
+		expect(ids(result)).toEqual(['current', 'library', 'visible']);
+		expect(afterEnd(result, known.recordingMbid)).toEqual(['play', 'visible']);
+		expect(insertTracksNext(result, [again])).toBe(result);
+	});
+
+	it('replaces a play id that a Library row stored as the recording', () => {
+		const state: QueueState = { tracks: [track('current'), track('visible'), track('library', { recordingMbid: 'library' })], currentIndex: 0 };
+		expect(afterEnd(insertTracksNext(state, [again]), known.recordingMbid)).toEqual(['play', 'visible']);
+	});
+
+	it.each([
+		[{ recordingMbid: 'recording-0' }, { recordingMbid: 'recording-0', artistMbid: 'artist-1', artistName: 'Lead' }],
+		[{ artistMbid: 'artist-0' }, { recordingMbid: 'recording-1', artistMbid: 'artist-0' }]
+	])('never replaces an identity the entry already has: %o', (own, expected) => {
+		const state: QueueState = { tracks: [track('current'), track('visible'), track('library', own)], currentIndex: 0 };
+		expect(insertTracksNext(state, [again]).tracks[1]).toEqual(track('library', expected));
+	});
+
+	it('still lets the listener choose the hidden song', () => {
+		const result = selectTrack(insertTracksNext(queued, [again]), 1);
+		expect(currentTrack(result)?.id).toBe('library');
 	});
 });
