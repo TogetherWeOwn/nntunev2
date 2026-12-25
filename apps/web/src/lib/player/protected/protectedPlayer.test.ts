@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { SESSION_BINDING_HEADER, type AccountSession } from '../../auth-fence.js';
 import { binding, initial, receipt } from '../fixtures/browserPlayback.js';
-import type { EnginePlayback, EngineState } from '../engine/types.js';
+import type { EnginePlayback, EngineState, PieceFetch } from '../engine/types.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: '' }));
 
@@ -126,8 +126,8 @@ test('an allowed account starts on the engine and its pieces come from the piece
 	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
 	expect(hosts[0]!.duration).toBe(120);
 
-	const fetchPiece = engine.opened[0]!.args.fetchPiece as (n: number, signal: AbortSignal) => Promise<unknown>;
-	await expect(fetchPiece(2, new AbortController().signal)).resolves.toMatchObject({ kind: 'piece' });
+	const fetchPiece = engine.opened[0]!.args.fetchPiece as PieceFetch;
+	await expect(fetchPiece(2, new AbortController().signal, (response) => response.arrayBuffer())).resolves.toMatchObject({ kind: 'piece' });
 	expect(pieces).toEqual([expect.stringMatching(/^\/v1\/plays\/pieces\/first\/[^/]+\/play-1\/2$/)]);
 	destroy();
 });

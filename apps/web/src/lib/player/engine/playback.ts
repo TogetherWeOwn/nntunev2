@@ -3,7 +3,7 @@ import { EngineError, faultCode } from './errors.js';
 import type { LinkHandlers, Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { PieceCache } from './pieceCache.js';
 import { PieceMap } from './pieceMap.js';
-import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch } from './types.js';
+import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch, PieceReader } from './types.js';
 
 export const PIECE_MS = 10_000;
 const FETCH_WHEN_AHEAD_MS = 5_000;
@@ -15,7 +15,8 @@ const NETWORK_RETRIES = 3;
 const MIN_BUDGET_WAIT_S = 1;
 const MAX_BUDGET_WAIT_S = 60;
 
-type Fetched = { kind: 'piece'; bytes: ArrayBuffer } | { kind: 'missing' };
+type Fetched = { kind: 'piece'; bytes: ArrayBuffer; sent: boolean } | { kind: 'missing' };
+type TakePart = (part: Uint8Array) => void;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -77,7 +78,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private loadMs = 0;
 	/** Where playback started or the last jump landed. */
 	private landedMs = 0;
-	private flight: { n: number; reply: ReturnType<PieceFetch>; abort: AbortController } | null = null;
+	private flight: { n: number; reply: ReturnType<PieceFetch>; abort: AbortController; parts: Uint8Array<ArrayBuffer>[]; take: TakePart } | null = null;
 	private soughtAt = -Infinity;
 	private inputFinished = false;
 	private budgetWait = false;
@@ -169,12 +170,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const dragged = now - this.soughtAt < DRAG_REST_MS;
 		this.soughtAt = now;
 		this.seekJob?.done();
-		if (this.status?.hasInfo) {
-			this.abort.abort();
-			if (this.flight?.n !== piece) this.dropFlight();
-			this.abort = new AbortController();
-			this.budgetWait = false;
-		}
+		if (this.status?.hasInfo) this.leave(piece);
 		return new Promise<void>((resolve) => {
 			const job: SeekJob = {
 				ms: target,
@@ -296,7 +292,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			case 'playing':
 				return 'playing';
 			default:
-				return 'paused';
+				return this.wantsPlay ? 'buffering' : 'paused';
 		}
 	}
 
@@ -316,9 +312,18 @@ export class Playback extends EventTarget implements EnginePlayback {
 		else if (!this.abort.signal.aborted) this.fail('unavailable');
 	}
 
+	/** Stops feeding the worklet, except that a jump into the piece already on its way can join it. */
+	private leave(next: number): void {
+		this.abort.abort();
+		if (this.flight?.n !== next) this.dropFlight();
+		this.abort = new AbortController();
+		this.budgetWait = false;
+	}
+
 	private async restartSeek(job: SeekJob): Promise<void> {
 		await this.until(() => this.status?.hasInfo === true);
 		if (this.seekJob !== job) return;
+		this.leave(job.piece);
 		job.seq = ++this.seekCalls;
 		const reply = await this.link.call({ type: 'seek', session: this.session, seq: job.seq, ms: job.ms, allowLate: job.piece === 0 });
 		const code = faultCode(reply.code ?? 0);
@@ -345,12 +350,16 @@ export class Playback extends EventTarget implements EnginePlayback {
 				return this.finishInput();
 			}
 			this.pushed = n;
-			this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000) }, [fetched.bytes]);
+			this.sendPiece(n, fetched.bytes, !fetched.sent, true);
 			this.unreported = this.status?.hasInfo === true;
 			if (n >= this.maxIndex) this.finishInput();
 		} catch (error) {
 			if (!signal.aborted) this.crashed(error);
 		}
+	}
+
+	private sendPiece(n: number, bytes: ArrayBuffer, first: boolean, last: boolean): void {
+		this.send({ type: 'piece', n, bytes, nowS: Math.floor(Date.now() / 1000), first, last }, [bytes]);
 	}
 
 	private finishInput(): void {
@@ -360,15 +369,19 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private async obtain(n: number, signal: AbortSignal): Promise<Fetched> {
 		const cached = this.cache.get(n);
-		if (cached) return { kind: 'piece', bytes: cached };
+		if (cached) return { kind: 'piece', bytes: cached, sent: false };
 		let failures = 0;
 		for (;;) {
+			let sent = false;
 			try {
-				const piece = await this.request(n, signal);
+				const piece = await this.request(n, signal, (part) => {
+					this.sendPiece(n, part.slice().buffer, !sent, false);
+					sent = true;
+				});
 				switch (piece.kind) {
 					case 'piece':
 						this.setBudgetWait(false);
-						return { kind: 'piece', bytes: piece.bytes.slice(0) };
+						return { kind: 'piece', bytes: sent ? new ArrayBuffer(0) : piece.bytes.slice(0), sent };
 					case 'budget': {
 						this.setBudgetWait(true);
 						const seconds = Math.min(MAX_BUDGET_WAIT_S, Math.max(MIN_BUDGET_WAIT_S, piece.retryAfterSeconds ?? MIN_BUDGET_WAIT_S));
@@ -391,11 +404,24 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	/** A jump into the piece already on its way joins that request, because the server charges for every piece it sends. */
-	private request(n: number, signal: AbortSignal): ReturnType<PieceFetch> {
+	private request(n: number, signal: AbortSignal, send: TakePart): ReturnType<PieceFetch> {
+		const take: TakePart = (part) => {
+			if (!signal.aborted) send(part);
+		};
 		if (this.flight?.n !== n) {
 			const abort = new AbortController();
+			const parts: Uint8Array<ArrayBuffer>[] = [];
+			const read: PieceReader = async (response) => {
+				const body = response.body!.getReader();
+				for (;;) {
+					const { done, value } = await body.read();
+					if (done) return new Blob(parts).arrayBuffer();
+					parts.push(value);
+					if (this.flight?.abort === abort) this.flight.take(value);
+				}
+			};
 			const sentAt = performance.now();
-			const reply = this.fetchPiece(n, abort.signal)
+			const reply = this.fetchPiece(n, abort.signal, read)
 				.then((piece) => {
 					if (piece.kind === 'piece') {
 						this.cache.put(n, piece.bytes);
@@ -406,7 +432,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 				.finally(() => {
 					if (this.flight?.abort === abort) this.flight = null;
 				});
-			this.flight = { n, reply, abort };
+			this.flight = { n, reply, abort, parts, take };
+		} else {
+			this.flight.take = take;
+			this.flight.parts.forEach(take);
 		}
 		const { reply } = this.flight;
 		return new Promise((resolve, reject) => {
@@ -430,6 +459,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private async pump(): Promise<void> {
 		if (this.pumping) {
+			// It may be waiting for the end of a piece whose first part already holds the sound of a jump.
+			if (this.seekJob && this.status?.seekReady && this.status.seekSeq === this.seekJob.seq) this.land(this.seekJob);
 			this.again = true;
 			return;
 		}
@@ -465,17 +496,23 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private async stepSeek(job: SeekJob, s: WorkletStatus): Promise<void> {
 		if (s.seekSeq !== job.seq) return;
 		if (s.lateMs >= 0 && job.piece > 0) {
+			// The rest of this piece is already paid for, and the jump plays into it.
+			if (this.pushed < 0) return;
 			this.map.learn(job.piece, s.lateMs);
 			job.piece = Math.min(job.piece - 1, this.map.pieceAt(job.ms));
 			job.dragged = false;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
-			this.landedMs = job.ms;
-			job.done();
-			this.refresh();
+			this.land(job);
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
 			await this.feed(this.pushed + 1);
 			this.again = true;
 		}
+	}
+
+	private land(job: SeekJob): void {
+		this.landedMs = job.ms;
+		job.done();
+		this.refresh();
 	}
 }
