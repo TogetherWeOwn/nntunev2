@@ -198,8 +198,15 @@ the queue. The source takes album jobs only at normal priority, and the
 recording plays once its complete release is published, like any request. The
 request is charged like any other (a repeat or a join costs what ADR 0018 says),
 and the normal callback, pull and ingest finish it, so the next play comes from
-the library. A source that is down gives 503 and the request it made is declined
-and refunded.
+the library.
+
+It also answers `live` when all source slots are taken. No fetch runs yet then: the
+request keeps its charge and waits first in the queue, and the cron starts it when a
+slot is free. When no fetch can start at all, it answers 503, and the request it
+made is declined and refunded. That covers a source that is down, a missing
+[record of source starts](ops.md#source-start-record-binding) and every other
+reason why no start can open. A request that others made stays open. Joining one
+costs a unit and is not refunded, and answers `live` also while that request waits.
 
 ## Fulfilment
 

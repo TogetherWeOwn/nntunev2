@@ -182,7 +182,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
-        # The source key allows 8 jobs, and the source queues its own upstream transfers.
+        # Must equal `max_jobs_in_flight` of the source key. The API starts nothing while they differ.
         variables["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"] = "4"
         if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
             variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
