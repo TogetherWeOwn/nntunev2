@@ -45,6 +45,8 @@ mod search_playable {
         crate::worker_entry::private_browser_worker::hex(&text).unwrap()
     }
 
+    include!("metadata_correction_postgres_tests.rs");
+
     struct Catalogue(Vec<String>);
 
     impl Catalogue {

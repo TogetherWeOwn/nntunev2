@@ -1504,6 +1504,26 @@ seed and enables the timer. If it lists them again, retry as above.
    `plan` and `apply`. Kept job code names tracks again from a later export, as
    its notes describe.
 
+## Recording corrections
+
+When MusicBrainz merges or replaces a recording, the mirror drops its old id. A published track keeps that id, so its audio stops playing from the album, playlists and Liked Songs. [metadata_correction.py](../scripts/metadata_correction.py) moves such tracks to the recording that the mirror now lists for the same release and position. It moves playlist entries, likes and other track preferences, hidden songs and library membership with them. Files, track ids and listening history stay as they are.
+
+`NNTUNE_APP_DATABASE_URL` and `NNTUNE_MIRROR_DATABASE_URL` name the two databases. Without arguments the script is a dry run. It prints the corrections, the digest of that plan, and under `review` every track that it will not decide on. Nothing changes those tracks or what members saved from them:
+
+| `reason` | Meaning |
+| --- | --- |
+| `release_missing` | The mirror no longer has the release. `editions` lists releases with the same recordings at the same positions, which can be a remaster with other audio. |
+| `position_moved` | The release lists the recording at another position. |
+| `recording_still_listed` | The recording still exists, but this release no longer has it. |
+| `merge_disagrees` | The merge target is not what the release lists there. |
+| `position_missing` | The release has nothing at that position. |
+| `different_song` | The title or length differs, or a length is unknown. |
+| `copies_disagree` | Copies of one recording would move to different places. |
+
+`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It refuses when a new dry run would give another plan. `--rollback FILE` restores the tracks and saved songs from the receipt and leaves out songs that a member has removed since. Receipts hold account ids, so delete them when they are no longer needed. Requests and playlist entries without a published track are not corrected.
+
+A production run needs the owner's approval and a database role that can lock and write those tables.
+
 ## Turnstile
 
 Cloudflare Turnstile (free) can challenge sign-in starts (`register/start`, `login/start`,
