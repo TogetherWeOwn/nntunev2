@@ -175,6 +175,7 @@ COMPACT_PROOF = """DO $proof$
                 AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
                 AND known.recording = (SELECT mbid FROM mb_pruned.mb_recording_lookup(ARRAY[known.recording]))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_tracks_for_release(known.release))
+                AND known.release IN (SELECT release_mbid FROM mb_pruned.mb_tracks_for_recording(known.recording))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
                 AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
@@ -1164,8 +1165,11 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
         quiet(migrator, None, None)
         active, original, candidate, receipt, size = status()
         if mode in ("compact-build", "compact-activate"):
-            # The packed layout cannot hold the title an edition prints, and replay stops rather than drop one.
-            require(title_state() == "untitled", "compact_track_titles_unsupported")
+            # Publishing or clearing titles leaves the checkpoint where it was, so a build counts only for the title
+            # state it copied.
+            titles = title_state()
+            require(titles != "unchecked", "track_titles_unchecked")
+            digest = hashlib.sha256(f"{digest}|{titles}".encode()).hexdigest()
         if mode == "compact-build":
             require(not active and original and source_state(original) == original, "compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")

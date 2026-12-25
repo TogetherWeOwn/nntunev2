@@ -1057,6 +1057,8 @@ another working reader from the API's. Before changing anything, it refuses when
 (`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
 (`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
 the API's packed reads as that role. If one fails, activation reports `psql_failed` and commits neither.
+A packed copy holds the track titles that were published when `compact-build` ran. Publishing or clearing titles after
+that makes `compact-activate` refuse it (`compact_build_artifact_mismatch`): drop the `mb_pruned` schema and build again.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
