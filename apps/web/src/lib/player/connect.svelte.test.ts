@@ -6,6 +6,10 @@ import { currentTrack } from './queue.js';
 import { binding, initial, setup } from './fixtures/browserPlayback.js';
 import { createPlayerController } from './controller.svelte.js';
 
+const fence = vi.hoisted(() => ({ held: undefined as unknown }));
+vi.mock('../auth-fence.js', async (real) => ({ ...await real<object>(), heldAccountSession: () => fence.held }));
+vi.mock('../library/session-verification.js', () => ({ readSessionBinding: async () => 'A'.repeat(43) }));
+
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const [M1, P1, P2] = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
@@ -307,4 +311,37 @@ test('a transfer to a tab that has only registered binds its playback session an
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
 	expect(player.device?.id).toBe(id);
+});
+
+test('nothing is reported or sent for a listener that the browser cannot vouch for', async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
+	vi.stubGlobal('window', new EventTarget());
+	const { player, account } = setup(), run = account.run, sent: string[] = [];
+	vi.stubGlobal('fetch', async (path: string) => {
+		sent.push(path);
+		return Response.json({ devices: [other(null)], commands: [], poll_hint_ms: 1_000 });
+	});
+	const connect = createDeviceConnect(player);
+	const end = connect.start(player.device!);
+	onTestFinished(() => { end(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+	await vi.waitFor(() => expect(sent).toEqual(['/v1/me/devices/sync']));
+	account.run = async () => undefined;
+	await vi.advanceTimersByTimeAsync(40_000);
+	expect(sent).toHaveLength(1);
+	account.run = run;
+	await vi.advanceTimersByTimeAsync(20_000);
+	expect(sent.length).toBeGreaterThan(1);
+});
+
+test('an idle player is registered only for a listener that the browser vouches for', async () => {
+	const { registerIdleDevice } = await import('./registerIdleDevice.js');
+	const { player, account } = setup(60, false), run = account.run;
+	fence.held = account;
+	account.run = async () => undefined;
+	await registerIdleDevice(player);
+	expect(player.device).toBeUndefined();
+	account.run = run;
+	await registerIdleDevice(player);
+	expect(player.device).toMatchObject({ owner: account, binding });
 });

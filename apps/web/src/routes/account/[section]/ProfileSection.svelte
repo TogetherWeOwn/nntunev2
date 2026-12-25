@@ -25,7 +25,9 @@
 	});
 	$effect(() => {
 		if (!memberSettings.loaded) {
-			edited = false;
+			// What was said here was said to the listener before.
+			edited = saved = false;
+			failure = null;
 			return;
 		}
 		const value = memberSettings.value;

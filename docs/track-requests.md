@@ -82,6 +82,58 @@ signed-in admin gets the plain 404 first. A
 navigation cannot send the header, so it cannot reach the queue read's
 sweep. Member rows carry no `revision`.
 
+`GET /v1/me/likes/session` takes the header too, but there it is optional and names
+an earlier session by its mark, the SHA-256 of the 32 bytes of its binding in base64url.
+A browser keeps the mark and not the binding of a session that has left it. The answer
+then adds `same_member`, `true` only if that session, ended or not, was this member's,
+and `ended`, `true` only if nothing that it sent can still change who can open a
+playlist. `DELETE /v1/me/likes/session` with the same header ends such a session. It
+answers `404` for a session of someone else and for the current one.
+
+A request to a playlist route may name its session with the header. If the cookie is of
+another one by then, the answer is `412` and nothing changes.
+
+`POST /v1/me/playlists/import/key` gives the key that locks playlists which are still
+only in a browser. The body names their session by its mark as `sign_in`. Without
+`nonce` the answer is a new `nonce` and `key` for anyone who is signed in. With a
+`nonce` from before it is the same `key` again, and only for the member of that
+session. Anyone else gets `403`. Keys come from the KEK whose version the `nonce`
+starts with, so a retired KEK must stay in `prior_keks` as long as such playlists do.
+
+`POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
+next to `playlists`. A missing binding, or one of another session, answers `412` and
+stores nothing. A page from before this sends none. It deletes what it could not send when
+it signs someone in, or when `GET /api/library` answers `401`. So a refused import without a
+binding also sets the cookie `__Host-nntune-old-page`. With that cookie, a request that has
+no `x-nntune-session-binding` header gets `503` from the three routes that finish a sign-in,
+before anything is used up, and `404` instead of `401` from `/api/library`. The web app of
+now sends the header there, so a reload is all it takes. No date makes this safe to leave
+out, because a page can stay open for any time. It goes out in the same deploy as the page
+check below, which decides the order. In a browser that has the cookie, a web app from before
+cannot finish a sign-in for as long as the API has this requirement.
+
+A page from before this can still show the listener before, and nothing gives it away. It can ask
+who is signed in and name that one, its Save and Hide name nobody, and a session from before
+does not know who was in the browser. So the web app of now sends `x-nntune-page` with every
+request, and a write that has a session cookie and no `x-nntune-page` answers `412` and
+changes nothing. That starts with the first request to the new API. Every tab that was open
+before has to be reloaded once, also in browsers where nobody else ever signed in. Until then
+it can read, sign in and sign out. Requests with a bearer token are not affected.
+
+An old page does not say any of this. Hide and Play next do nothing, Save says that it could
+not make the playlist, and music stops at the end of the song without a message, because each
+song starts with a write (`POST /v1/plays`). A reload that a cache answers with the old page
+needs a second one. What an old page already stored for the next listener stays.
+
+[Releases that old pages cannot write to](ops.md#releases-that-old-pages-cannot-write-to) has
+the order of a release, what to check before it, and how to go back. The header is a promise
+that the page acts only for the listener it shows, so do not add it to an older web app.
+
+`POST /v1/me/library/import`, for saved albums and artists, works the same way, with
+`session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
+binding in the header; one of another session answers `412`. `GET /v1/me/library` and the
+import also return `session_binding`, so the page can tell whose items it got.
+
 | Route | Purpose |
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |

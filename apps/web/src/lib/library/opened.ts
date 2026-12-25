@@ -1,6 +1,5 @@
-import { browserStorage, libraryContextKey } from './cache.js';
+import { browserStorage, libraryContextKey, LIBRARY_OPENED_KEY } from './cache.js';
 
-const OPENED_KEY = 'nntune.library.opened.v1';
 const MAX_OPENED = 500;
 
 export type Opened = Readonly<Record<string, number>>;
@@ -8,7 +7,7 @@ export const openedKey = (kind: string, id: string) => `${kind}:${id}`;
 
 export function readOpened(): Opened {
 	try {
-		const key = libraryContextKey(browserStorage('session'), OPENED_KEY);
+		const key = libraryContextKey(browserStorage('session'), LIBRARY_OPENED_KEY);
 		const parsed: unknown = JSON.parse((key && browserStorage('local')?.getItem(key)) || '{}');
 		return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Opened) : {};
 	} catch {
@@ -20,7 +19,7 @@ export function recordOpened(kind: string, id: string, now = Date.now()): Opened
 	const next = Object.fromEntries(Object.entries({ ...readOpened(), [openedKey(kind, id)]: now })
 		.filter(([, at]) => typeof at === 'number').sort((a, b) => b[1] - a[1]).slice(0, MAX_OPENED));
 	try {
-		const key = libraryContextKey(browserStorage('session'), OPENED_KEY);
+		const key = libraryContextKey(browserStorage('session'), LIBRARY_OPENED_KEY);
 		if (key) browserStorage('local')?.setItem(key, JSON.stringify(next));
 	} catch {}
 	return next;
