@@ -1,6 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	captureAuthFence, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
+	captureAuthFence, currentListener, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signInSettled, validSessionBinding,
+	type AccountSession, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
@@ -1404,4 +1405,23 @@ export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) =
 	const sent = await holdOwner(owner, () => send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } })), 0);
 	if (!sent) throw new Error('Account changed');
 	return sent.reply;
+}
+
+/**
+ * Call it at the press, before anything waits. What it returns sends for the listener who pressed, or for nobody: never for someone who has signed in since.
+ * `asker` is the session a page already holds for the press.
+ */
+export function bindPress(account: ReturnType<typeof observeAccountSession>, asker?: AccountSession) {
+	account.prepare();
+	const presser = asker ?? currentListener();
+	// The store then also hears when this session ends.
+	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
+	return {
+		isCurrent: () => presser.isCurrent(),
+		async send<T>(request: (api: ApiClient) => Promise<T>): Promise<T> {
+			const owner = 'run' in presser ? presser as AccountSession : await captured;
+			if (!owner || !presser.isCurrent()) throw new Error('Account changed');
+			return asOwner(owner, request);
+		}
+	};
 }

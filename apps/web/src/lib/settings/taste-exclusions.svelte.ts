@@ -1,5 +1,5 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, asOwner, type TasteKind } from '../api/client.js';
+import { ApiClient, ApiError, bindPress, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
@@ -14,6 +14,7 @@ function createTasteExclusions() {
 
 	const account = observeAccountSession(() => {
 		epoch++;
+		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		excluded = new Set();
@@ -56,14 +57,14 @@ function createTasteExclusions() {
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
 		async set(kind: TasteKind, id: string, on: boolean, asker?: AccountSession) {
+			const presser = bindPress(account, asker);
 			const run = epoch;
 			const key = keyOf(kind, id);
-			const say = (message: string) => { if (!asker || asker.isCurrent()) pushToast(message); };
+			const say = (message: string) => { if (presser.isCurrent()) pushToast(message); };
 			write(key, on);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				const send = (api: ApiClient) => api.setTasteExclusion(kind, id, on);
-				await (asker ? asOwner(asker, send) : send(await client()));
+				await presser.send((api) => api.setTasteExclusion(kind, id, on));
 			});
 			saves = save.catch(() => {});
 			try {

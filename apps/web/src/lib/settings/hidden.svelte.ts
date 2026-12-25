@@ -1,5 +1,5 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, asOwner, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiClient, ApiError, bindPress, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
@@ -22,6 +22,7 @@ function createHidden() {
 	const account = observeAccountSession(() => {
 		const wanted = pending !== undefined;
 		epoch++;
+		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		tracks = new Map();
@@ -60,9 +61,10 @@ function createHidden() {
 		})());
 	}
 
-	/** False if it failed, and undefined if this store was cleared for another listener meanwhile. */
+	/** False if it failed, and undefined if the listener who pressed has gone meanwhile. */
 	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
 		const key = id.toLowerCase();
+		const presser = bindPress(account, asker);
 		const run = epoch;
 		const map = () => (kind === 'track' ? tracks : artists) as ReadonlyMap<string, HiddenTrack | HiddenArtist>;
 		const write = (value: HiddenTrack | HiddenArtist | undefined) => {
@@ -76,12 +78,11 @@ function createHidden() {
 		write(next ?? undefined);
 		const save = saves.then(async () => {
 			if (run !== epoch) throw new Error('Account changed');
-			const send = (api: ApiClient) => {
+			await presser.send<unknown>((api) => {
 				if (!next) return api.unhide(kind, key);
 				return api.hide(kind === 'track' ? { kind, id: key, title: (next as HiddenTrack).title, artist: (next as HiddenTrack).artist }
 					: { kind, id: key, name: (next as HiddenArtist).name });
-			};
-			await (asker ? asOwner(asker, send) : send(await client()));
+			});
 		});
 		saves = save.catch(() => {});
 		try {
@@ -90,7 +91,7 @@ function createHidden() {
 		} catch {
 			if (run !== epoch) return;
 			if (map().get(key) === (next ?? undefined)) write(before);
-			return false;
+			return presser.isCurrent() ? false : undefined;
 		}
 	}
 

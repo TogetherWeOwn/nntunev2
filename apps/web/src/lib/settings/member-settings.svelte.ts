@@ -1,5 +1,5 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, DEFAULT_MEMBER_SETTINGS, type MemberSettings } from '../api/client.js';
+import { ApiClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 
 function createMemberSettings() {
@@ -17,6 +17,7 @@ function createMemberSettings() {
 	};
 	const account = observeAccountSession(() => {
 		epoch++;
+		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		confirmed = DEFAULT_MEMBER_SETTINGS;
@@ -59,11 +60,12 @@ function createMemberSettings() {
 		},
 		load,
 		async update(patch: Partial<MemberSettings>) {
+			const presser = bindPress(account);
 			const run = epoch;
 			publish({ ...value, ...patch });
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await (await client()).putMemberSettings(patch);
+				await presser.send((api) => api.putMemberSettings(patch));
 				if (run === epoch) confirmed = { ...confirmed, ...patch };
 			});
 			saves = save.catch(() => {});
