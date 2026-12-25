@@ -45,11 +45,13 @@ impl Fixture {
             }
         };
         let scratch = root.join("job space");
-        fs::create_dir(&scratch).unwrap();
+        fs::create_dir(&scratch).expect("create job scratch dir");
         let binary = root.join("fake-par2.sh");
-        fs::write(&binary, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(scratch.join("set.par2"), b"fake binary fixture\n").unwrap();
+        fs::write(&binary, format!("#!/bin/sh\nset -eu\n{script}\n"))
+            .expect("write fake par2 script");
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))
+            .expect("chmod fake par2 script");
+        fs::write(scratch.join("set.par2"), b"fake binary fixture\n").expect("write par2 fixture");
         Self {
             scratch,
             root,

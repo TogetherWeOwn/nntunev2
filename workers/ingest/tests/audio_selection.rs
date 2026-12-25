@@ -18,7 +18,8 @@ fn original(names: &[&str]) -> String {
 
 fn plan(names: &[&str]) -> AudioSelectionPlan {
     let xml = original(names);
-    AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes())).unwrap()
+    AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes()))
+        .expect("test fixture")
 }
 
 fn flac() -> Vec<u8> {
