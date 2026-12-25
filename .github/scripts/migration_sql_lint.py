@@ -9,6 +9,7 @@ Runs pinned squawk (.squawk.toml) plus repo-specific checks:
 """
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -129,6 +130,7 @@ EXEMPT_SQL_PREFIXES = (
 
 IDENT = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 QUALIFIED = rf"{IDENT}(?:\s*\.\s*{IDENT})*"
+PG_NAME_BYTES = 63
 DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 
 CREATE_TABLE_RE = re.compile(
@@ -201,6 +203,7 @@ DROP_COLUMN_CLAUSE_RE = re.compile(
     rf"^\s*DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?!(?:CONSTRAINT)\b)({IDENT})\b",
     re.I,
 )
+COLUMN_ENTRY_RE = re.compile(rf"({IDENT})\s+(.*)$", re.S)
 ALTER_COLUMN_CLAUSE_RE = re.compile(
     rf"^\s*ALTER\s+(?:COLUMN\s+)?({IDENT})\s+(.*)",
     re.I | re.S,
@@ -210,17 +213,40 @@ RENAME_COLUMN_CLAUSE_RE = re.compile(
     re.I,
 )
 ADD_CONSTRAINT_CLAUSE_RE = re.compile(
-    r"^\s*ADD\s+(?:CONSTRAINT\s+(" + IDENT + r")\s+)?(PRIMARY\s+KEY|UNIQUE|CHECK|FOREIGN\s+KEY)\b(.*)",
+    rf"^\s*ADD\s+((?:CONSTRAINT\s+{IDENT}\s+)?(?:PRIMARY\s+KEY|UNIQUE|CHECK|FOREIGN\s+KEY|EXCLUDE)\b.*)",
     re.I | re.S,
 )
 DROP_CONSTRAINT_CLAUSE_RE = re.compile(
-    rf"^\s*DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?({IDENT})\b",
+    rf"^\s*DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?({IDENT})",
     re.I,
 )
-VALIDATE_CONSTRAINT_CLAUSE_RE = re.compile(
-    rf"^\s*VALIDATE\s+CONSTRAINT\s+({IDENT})\b",
+RENAME_CONSTRAINT_CLAUSE_RE = re.compile(
+    rf"^\s*RENAME\s+CONSTRAINT\s+({IDENT})\s+TO\s+({IDENT})",
     re.I,
 )
+ALTER_CONSTRAINT_CLAUSE_RE = re.compile(
+    rf"^\s*ALTER\s+CONSTRAINT\s+({IDENT})\s+(.*)",
+    re.I | re.S,
+)
+RENAME_TABLE_CLAUSE_RE = re.compile(rf"^\s*RENAME\s+TO\s+({IDENT})", re.I)
+CONSTRAINT_RE = re.compile(
+    rf"^\s*(?:CONSTRAINT\s+({IDENT})\s+)?"
+    r"(PRIMARY\s+KEY|UNIQUE|CHECK|FOREIGN\s+KEY|REFERENCES|EXCLUDE)\b(.*)$",
+    re.I | re.S,
+)
+FK_TARGET_RE = re.compile(rf"^\s*({QUALIFIED})\s*(?:\(([^)]*)\))?(.*)$", re.S)
+CONSTRAINT_OPTION_RE = re.compile(
+    r"\b(?:not valid|(?:not )?deferrable|initially (?:deferred|immediate)|(?:not )?enforced|no inherit"
+    r"|match (?:full|partial|simple)|nulls (?:not )?distinct"
+    r"|on (?:delete|update) (?:cascade|restrict|no action|set (?:null|default)(?: ?\([^)]*\))?))"
+)
+# Spelling out a default changes nothing. NOT VALID ends with VALIDATE, which reads the same rule.
+DEFAULT_CONSTRAINT_OPTIONS = frozenset({
+    "not valid", "not deferrable", "initially immediate", "enforced", "match simple",
+    "nulls distinct", "on delete no action", "on update no action",
+})
+# An identifier that can be a column: not a literal, a type cast, a qualified part or a function call.
+COLUMN_TOKEN_RE = re.compile(r"""'(?:[^']|'')*'|"([^"]+)"|(?<![\w$.:])([a-z_][a-z0-9_$]*)\b(?!\s*\()""")
 VOLATILE_FUNC_RE = re.compile(
     r"\b(?:pg_catalog\s*\.\s*)?"
     r"(?:gen_random_uuid|uuidv[47]|uuid_generate_v[14](?:mc)?|random|clock_timestamp|timeofday|nextval|setval|txid_current|pg_current_xact_id)\s*\(",
@@ -237,6 +263,23 @@ DO_BLOCK_RE = re.compile(r"\bDO\s+(?:LANGUAGE\s+\w+\s+)?(\$(?:[A-Za-z_][A-Za-z0-
 EXECUTE_LITERAL_RE = re.compile(
     r"\bEXECUTE\s+(?:'((?:[^']|'')*)'|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)(.*?)\2)",
     re.I | re.S,
+)
+PRODUCTION_DATABASE = "nntunev2_production"
+PRODUCTION_CHECK_RE = re.compile(
+    rf"\(?\s*(?:pg_catalog\s*\.\s*)?current_database\s*\(\s*\)\s*(<>|!=|=)\s*'{PRODUCTION_DATABASE}'\s*\)?\s*",
+    re.I,
+)
+PLPGSQL_CONTROL_RE = re.compile(
+    r"(?:<<\s*\w+\s*>>\s*)?"
+    r"(DECLARE|BEGIN|IF|ELSIF|ELSEIF|ELSE|CASE|WHEN|FOR|FOREACH|WHILE|LOOP|EXCEPTION|RETURN|END)\b\s*",
+    re.I,
+)
+THEN_RE = re.compile(r"THEN\b\s*", re.I)
+LOOP_RE = re.compile(r"LOOP\b\s*", re.I)
+UNCERTAIN_DDL_NOTE = (
+    "DDL inside a DO block's IF, LOOP or EXCEPTION may not run in production; write plain "
+    "ALTER TABLE IF EXISTS statements, or guard the block only with "
+    f"IF current_database() <> '{PRODUCTION_DATABASE}' THEN RETURN"
 )
 COL_CONSTRAINT_BOUNDARY_RE = re.compile(
     r"\b(?:CONSTRAINT|NOT\s+NULL|NULL|DEFAULT|CHECK|PRIMARY\s+KEY|UNIQUE|REFERENCES|GENERATED\s+(?:ALWAYS|BY\s+DEFAULT))\b",
@@ -278,10 +321,14 @@ class ColumnSpec(NamedTuple):
 class ConstraintSpec(NamedTuple):
     kind: str
     name: str
+    named: bool
     expr: str
+    columns: tuple
+    options: tuple
 
-    def semantic_key(self):
-        return (self.kind, self.expr)
+    def rule(self):
+        """What the constraint enforces, whatever it is called."""
+        return (self.kind, self.expr, self.options)
 
 
 class TableSpec:
@@ -308,12 +355,11 @@ class IndexSpec(NamedTuple):
     def signature(self):
         return (self.unique, self.schema, self.table, self.method, self.key_expr, self.include_expr, self.where_expr)
 
-    def effective_name(self):
+    def effective_name(self, used=()):
         if self.name:
             return self.name
-        cols = re.findall(r"[a-z_][a-z0-9_]*", self.key_expr)
-        col_part = "_".join(cols) if cols else "expr"
-        return f"{self.table}_{col_part}_idx"[:63]
+        columns = index_column_names(", ".join(filter(None, (self.key_expr, self.include_expr))))
+        return unused_object_name(self.table, "_".join(columns), "idx", used)
 
     def label(self):
         prefix = "UNIQUE " if self.unique else ""
@@ -327,8 +373,43 @@ class IndexEntry(NamedTuple):
     eff_name: str
 
 
+def pg_object_name(table, addition, label):
+    """Join name parts as PostgreSQL's makeObjectName does, shortening the longer part first."""
+    room = PG_NAME_BYTES - len(label) - (2 if addition else 1)
+    while len(table) + len(addition) > room:
+        if len(table) > len(addition):
+            table = table[:-1]
+        else:
+            addition = addition[:-1]
+    return "_".join(part for part in (table, addition, label) if part)
+
+
+def unused_object_name(table, addition, label, used):
+    """Pick the name PostgreSQL gives an unnamed object: label, then label1, label2 and so on."""
+    name = pg_object_name(table, addition, label)
+    number = 0
+    while name in used:
+        number += 1
+        name = pg_object_name(table, addition, f"{label}{number}")
+    return name
+
+
+def index_column_names(elements):
+    """Name each index element as PostgreSQL does: its column or function, else expr."""
+    names = []
+    for element in split_top_level_commas(elements):
+        leading = re.match(IDENT, element)
+        base = name = bare_name(leading.group(0)) if leading else "expr"
+        number = 0
+        while name in names:
+            number += 1
+            name = f"{base}{number}"
+        names.append(name)
+    return names
+
+
 def split_qualified(identifier):
-    parts = [p.strip().strip('"').lower() for p in identifier.split(".") if p.strip()]
+    parts = [p.strip().strip('"').lower()[:PG_NAME_BYTES] for p in identifier.split(".") if p.strip()]
     if len(parts) >= 2:
         return parts[-2], parts[-1]
     return "", parts[0] if parts else ""
@@ -973,37 +1054,68 @@ def parse_create_function(stmt, default_schema="public"):
     )
 
 
-def _parse_fk_expr(local_cols, ref_clause):
-    m = re.match(rf"^\s*({QUALIFIED})(?:\s*\(([^)]+)\))?(.*)$", ref_clause.strip(), re.I | re.S)
-    if not m:
-        return normalize_expr(f"{local_cols} references {ref_clause}")
-    ref_schema, ref_table = split_qualified(m.group(1))
-    ref_cols = normalize_expr(m.group(2)) if m.group(2) else ""
-    tail = m.group(3) or ""
-    on_del = ""
-    dm = re.search(r"\bON\s+DELETE\s+(CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT)\b", tail, re.I)
-    if dm:
-        on_del = " ".join(dm.group(1).lower().split())
-    on_upd = ""
-    um = re.search(r"\bON\s+UPDATE\s+(CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT)\b", tail, re.I)
-    if um:
-        on_upd = " ".join(um.group(1).lower().split())
-    return f"{local_cols}->{ref_schema or 'public'}.{ref_table}({ref_cols})|del={on_del}|upd={on_upd}"
+def constraint_options(text):
+    """Return the non-default options after a constraint's body, in a fixed order."""
+    norm = normalize_expr(text)
+    options = set(CONSTRAINT_OPTION_RE.findall(norm)) - DEFAULT_CONSTRAINT_OPTIONS
+    if "initially deferred" in options:
+        options.add("deferrable")
+    unknown = " ".join(CONSTRAINT_OPTION_RE.sub(" ", norm).split())
+    if unknown:
+        options.add(unknown)
+    return tuple(sorted(options))
 
 
-def _next_auto_name(base, used):
-    if base not in used:
-        used.add(base)
-        return base
-    idx = 1
-    while f"{base}{idx}" in used:
-        idx += 1
-    chosen = f"{base}{idx}"
-    used.add(chosen)
-    return chosen
+def expression_columns(expr, columns):
+    """Return the table columns a normalized expression reads, once each."""
+    tokens = (quoted.lower() or word for quoted, word in COLUMN_TOKEN_RE.findall(expr))
+    return tuple(dict.fromkeys(token for token in tokens if token in columns))
 
 
-def parse_column_def(col_name, rest, table_name, used_constraint_names):
+def parse_constraint(text, table, columns, used, column=""):
+    """Parse one constraint. column names the column definition it is written on, if any."""
+    match = CONSTRAINT_RE.match(text)
+    if not match:
+        return None
+    kind = " ".join(match.group(2).lower().split())
+    head, inner, tail = "", column, match.group(3)
+    if not column or kind in ("check", "exclude"):
+        open_idx = tail.find("(")
+        if open_idx == -1:
+            return None
+        head = tail[:open_idx]
+        inner, end = extract_balanced_parens(tail, open_idx)
+        tail = tail[end:]
+
+    if kind == "check":
+        expr = strip_outer_parens(normalize_expr(inner))
+        local = expression_columns(expr, columns)
+        addition, label = local[0] if len(local) == 1 else "", "check"
+    elif kind == "exclude":
+        expr = f"{normalize_expr(head)} ({normalize_expr(inner)})"
+        head = ""
+        local = tuple(index_column_names(inner))
+        addition, label = "_".join(local), "excl"
+    else:
+        local = tuple(bare_name(name) for name in split_top_level_commas(inner))
+        expr = ", ".join(local)
+        addition, label = ("", "pkey") if kind == "primary key" else ("_".join(local), "key")
+        if kind in ("foreign key", "references"):
+            kind, label = "foreign key", "fkey"
+            target = FK_TARGET_RE.match(re.sub(r"^\s*REFERENCES\b", "", tail, flags=re.I))
+            if not target:
+                return None
+            schema, referenced = split_qualified(target.group(1))
+            expr += f" -> {schema or 'public'}.{referenced} ({normalize_expr(target.group(2) or '')})"
+            tail = target.group(3)
+
+    named = bool(match.group(1))
+    name = bare_name(match.group(1)) if named else unused_object_name(table, addition, label, used)
+    used.add(name)
+    return ConstraintSpec(kind, name, named, expr, local, constraint_options(f"{head} {tail}"))
+
+
+def parse_column_def(col_name, rest, table_name, columns, used_constraint_names):
     positions = _column_constraint_positions(rest)
     type_end = positions[0].start() if positions else len(rest)
     data_type = normalize_pg_type(rest[:type_end])
@@ -1015,23 +1127,16 @@ def parse_column_def(col_name, rest, table_name, used_constraint_names):
 
     for i, m in enumerate(positions):
         kw = " ".join(m.group(0).upper().split())
-        seg_start = m.end()
         seg_end = positions[i + 1].start() if i + 1 < len(positions) else len(rest)
-        seg = rest[seg_start:seg_end].strip()
+        seg = rest[m.end():seg_end].strip()
 
         if kw == "CONSTRAINT":
-            nm = re.match(rf"^({IDENT})\b", seg)
-            if nm:
-                pending_name = bare_name(nm.group(1))
-        elif kw == "NOT NULL":
-            not_null = True
-            pending_name = ""
-        elif kw == "NULL":
-            not_null = False
-            pending_name = ""
+            pending_name = f"CONSTRAINT {seg} "
+            continue
+        if kw in ("NOT NULL", "NULL"):
+            not_null = kw == "NOT NULL"
         elif kw == "DEFAULT":
             default_expr = normalize_expr(seg)
-            pending_name = ""
         elif kw.startswith("GENERATED "):
             full_gen = kw + " " + seg
             stored = extract_generated_stored(full_gen)
@@ -1040,85 +1145,20 @@ def parse_column_def(col_name, rest, table_name, used_constraint_names):
                 generated_expr = f"stored:{stored}"
             elif ident_m:
                 generated_expr = f"identity:{' '.join(ident_m.group(1).lower().split())}"
-            pending_name = ""
-        elif kw == "PRIMARY KEY":
-            not_null = True
-            cname = pending_name or _next_auto_name(f"{table_name}_pkey", used_constraint_names)
-            used_constraint_names.add(cname)
-            constraints.append(ConstraintSpec("primary key", cname, col_name))
-            pending_name = ""
-        elif kw == "UNIQUE":
-            cname = pending_name or _next_auto_name(f"{table_name}_{col_name}_key", used_constraint_names)
-            used_constraint_names.add(cname)
-            constraints.append(ConstraintSpec("unique", cname, col_name))
-            pending_name = ""
-        elif kw == "CHECK":
-            open_p = seg.find("(")
-            if open_p != -1:
-                inner, _ = extract_balanced_parens(seg, open_p)
-                expr = strip_outer_parens(normalize_expr(inner))
-                cname = pending_name or _next_auto_name(f"{table_name}_{col_name}_check", used_constraint_names)
-                used_constraint_names.add(cname)
-                constraints.append(ConstraintSpec("check", cname, expr))
-            pending_name = ""
-        elif kw == "REFERENCES":
-            cname = pending_name or _next_auto_name(f"{table_name}_{col_name}_fkey", used_constraint_names)
-            used_constraint_names.add(cname)
-            constraints.append(ConstraintSpec("foreign key", cname, _parse_fk_expr(col_name, seg)))
-            pending_name = ""
+        else:
+            not_null = not_null or kw == "PRIMARY KEY"
+            constraint = parse_constraint(
+                f"{pending_name}{kw} {seg}", table_name, columns, used_constraint_names, col_name
+            )
+            if constraint is not None:
+                constraints.append(constraint)
+        pending_name = ""
 
     return ColumnSpec(col_name, data_type, not_null, default_expr, generated_expr), constraints
 
 
-def parse_table_constraint(entry, table_name, used_constraint_names):
-    text = entry.strip()
-    cname = ""
-    cm = re.match(rf"^CONSTRAINT\s+({IDENT})\s+(.*)$", text, re.I | re.S)
-    if cm:
-        cname = bare_name(cm.group(1))
-        text = cm.group(2).strip()
-
-    pk_m = re.match(r"^PRIMARY\s+KEY\s*\(", text, re.I)
-    if pk_m:
-        inner, _ = extract_balanced_parens(text, pk_m.end() - 1)
-        cols = normalize_expr(inner)
-        name = cname or _next_auto_name(f"{table_name}_pkey", used_constraint_names)
-        used_constraint_names.add(name)
-        return ConstraintSpec("primary key", name, cols)
-
-    uq_m = re.match(r"^UNIQUE\s*\(", text, re.I)
-    if uq_m:
-        inner, _ = extract_balanced_parens(text, uq_m.end() - 1)
-        cols = normalize_expr(inner)
-        col_tokens = re.findall(r"[a-z_][a-z0-9_]*", cols)
-        name = cname or _next_auto_name(f"{table_name}_{'_'.join(col_tokens)}_key", used_constraint_names)
-        used_constraint_names.add(name)
-        return ConstraintSpec("unique", name, cols)
-
-    chk_m = re.match(r"^CHECK\s*\(", text, re.I)
-    if chk_m:
-        inner, _ = extract_balanced_parens(text, chk_m.end() - 1)
-        expr = strip_outer_parens(normalize_expr(inner))
-        name = cname or _next_auto_name(f"{table_name}_check", used_constraint_names)
-        used_constraint_names.add(name)
-        return ConstraintSpec("check", name, expr)
-
-    fk_m = re.match(r"^FOREIGN\s+KEY\s*\(", text, re.I)
-    if fk_m:
-        inner, end_p = extract_balanced_parens(text, fk_m.end() - 1)
-        cols = normalize_expr(inner)
-        rest = text[end_p:].lstrip()
-        ref_m = re.match(r"^REFERENCES\s+(.*)$", rest, re.I | re.S)
-        if ref_m:
-            col_tokens = re.findall(r"[a-z_][a-z0-9_]*", cols)
-            name = cname or _next_auto_name(f"{table_name}_{'_'.join(col_tokens)}_fkey", used_constraint_names)
-            used_constraint_names.add(name)
-            return ConstraintSpec("foreign key", name, _parse_fk_expr(cols, ref_m.group(1)))
-    return None
-
-
 def parse_create_table(stmt, default_schema="public"):
-    match = CREATE_TABLE_RE.search(stmt)
+    match = CREATE_TABLE_RE.match(stmt)
     if not match:
         return None
     if_not_exists = bool(match.group(1))
@@ -1127,32 +1167,33 @@ def parse_create_table(stmt, default_schema="public"):
     if open_idx == -1:
         return TableSpec(schema or default_schema, name), if_not_exists
     inner, _ = extract_balanced_parens(stmt, open_idx)
+    entries = []
+    for entry in split_top_level_commas(inner):
+        is_constraint = re.match(r"CONSTRAINT\b", entry, re.I) or CONSTRAINT_RE.match(entry)
+        col_m = None if is_constraint else COLUMN_ENTRY_RE.match(entry)
+        entries.append((entry, bare_name(col_m.group(1)) if col_m else "", col_m))
+    column_names = {col_name for _, col_name, _ in entries if col_name}
     columns = {}
     constraints = []
     used_names = set()
-    for entry in split_top_level_commas(inner):
-        if re.match(r"^\s*(?:CONSTRAINT|PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK|EXCLUDE)\b", entry, re.I):
-            con = parse_table_constraint(entry, name, used_names)
-            if con is not None:
-                constraints.append(con)
-            continue
-        col_m = re.match(rf"^\s*({IDENT})\s+(.*)$", entry, re.S)
+    for entry, col_name, col_m in entries:
         if col_m:
-            col_name = bare_name(col_m.group(1))
-            col_spec, col_cons = parse_column_def(col_name, col_m.group(2), name, used_names)
-            columns[col_name] = col_spec
-            constraints.extend(col_cons)
-    for con in constraints:
-        if con.kind == "primary key":
-            for pk_col in [c.strip().strip('"').lower() for c in con.expr.split(",")]:
-                if pk_col in columns and not columns[pk_col].not_null:
-                    c = columns[pk_col]
-                    columns[pk_col] = ColumnSpec(c.name, c.data_type, True, c.default_expr, c.generated_expr)
+            columns[col_name], col_constraints = parse_column_def(
+                col_name, col_m.group(2), name, column_names, used_names
+            )
+            constraints.extend(col_constraints)
+        elif (constraint := parse_constraint(entry, name, column_names, used_names)) is not None:
+            constraints.append(constraint)
+    for constraint in constraints:
+        if constraint.kind == "primary key":
+            for pk_col in constraint.columns:
+                if pk_col in columns:
+                    columns[pk_col] = columns[pk_col]._replace(not_null=True)
     return TableSpec(schema or default_schema, name, columns, constraints), if_not_exists
 
 
 def parse_create_index(stmt, default_schema="public"):
-    match = CREATE_INDEX_PREFIX_RE.search(stmt)
+    match = CREATE_INDEX_PREFIX_RE.match(stmt)
     if not match:
         return None
     unique = bool(match.group(1))
@@ -1188,72 +1229,23 @@ def parse_create_index(stmt, default_schema="public"):
 
 def extract_file_specs(sql):
     """Extract canonical views, functions, tables, indexes, and ACLs from a SQL file."""
-    views = {}
-    functions = {}
-    tables = {}
-    other_objects = {}
-    indexes = []
+    state = SchemaState()
+    default_schema_ref = ["public"]
     acl_statements = []
     all_normalized = []
-    default_schema = "public"
-
     for stmt in split_top_level_statements(sql):
         norm = normalize_sql(stmt)
         all_normalized.append(norm)
-
-        sp_m = SEARCH_PATH_RE.search(stmt)
-        if sp_m:
-            schemas = [p.strip().strip('"').lower() for p in sp_m.group(1).split(",") if p.strip()]
-            if schemas:
-                default_schema = schemas[0]
-            continue
-
-        parsed_idx = parse_create_index(stmt, default_schema)
-        if parsed_idx is not None:
-            spec, _ = parsed_idx
-            indexes.append(IndexEntry(spec, spec.effective_name()))
-            continue
-
-        parsed_view = parse_create_view(stmt, default_schema)
-        if parsed_view is not None:
-            vspec, _ = parsed_view
-            views[(vspec.kind, vspec.schema, vspec.name)] = vspec
-            continue
-
-        parsed_fn = parse_create_function(stmt, default_schema)
-        if parsed_fn is not None:
-            functions[(parsed_fn.kind, parsed_fn.schema, parsed_fn.name)] = parsed_fn
-            continue
-
-        parsed_tbl = parse_create_table(stmt, default_schema)
-        if parsed_tbl is not None:
-            tspec, _ = parsed_tbl
-            tables[(tspec.schema, tspec.name)] = tspec
-            continue
-
-        create_match = DDL_CREATE_OBJECT_RE.search(stmt)
-        if create_match:
-            kind = " ".join(create_match.group(1).lower().split())
-            schema, name = split_qualified(create_match.group(2))
-            other_objects[(kind, schema or default_schema, name)] = normalize_expr(stmt)
-            continue
-
-        alter_match = ALTER_OBJECT_RE.search(stmt)
-        if alter_match:
-            kind = " ".join(alter_match.group(1).lower().split())
-            schema, name = split_qualified(alter_match.group(2))
-            other_objects[(kind, schema or default_schema, name)] = normalize_expr(stmt)
-            continue
-
-        if ACL_STMT_RE.search(stmt) or DO_BLOCK_RE.search(stmt):
+        for inner, _ in migration_statements(stmt):
+            _apply_statement_to_state(inner, state, default_schema_ref)
+        if ACL_STMT_RE.match(stmt) or DO_BLOCK_RE.match(stmt):
             acl_statements.append(norm)
-
     return {
-        "views": views,
-        "functions": functions,
-        "tables": tables,
-        "other_objects": other_objects,
-        "indexes": indexes,
+        "views": state.views,
+        "functions": state.functions,
+        "tables": state.tables,
+        "other_objects": state.other_objects,
+        "indexes": state.indexes,
         "acl_statements": acl_statements,
         "all_normalized": all_normalized,
     }
@@ -1280,7 +1272,10 @@ def extract_ddl_objects(sql):
 class SchemaState:
     """Mutable schema state folded across migrations in numeric order."""
 
-    def __init__(self, initial_specs, prior_tables=None, prior_indexes=None):
+    def __init__(self, initial_specs=None, prior_tables=None, prior_indexes=None):
+        initial_specs = initial_specs or {
+            "views": {}, "functions": {}, "tables": {}, "other_objects": {}, "indexes": [],
+        }
         self.views = dict(initial_specs["views"])
         self.functions = dict(initial_specs["functions"])
         self.tables = {k: v.copy() for k, v in initial_specs["tables"].items()}
@@ -1292,8 +1287,124 @@ class SchemaState:
         self.noop_notes = []
 
 
+def altered_options(options, change):
+    """Apply ALTER CONSTRAINT, which resets only the deferral or enforcement it names."""
+    replaced = set()
+    if re.search(r"\b(?:deferrable|initially)\b", change, re.I):
+        replaced |= {"deferrable", "initially deferred"}
+    if re.search(r"\benforced\b", change, re.I):
+        replaced.add("not enforced")
+    return tuple(sorted((set(options) - replaced) | set(constraint_options(change))))
+
+
+def _record_other_statement(state, key, stmt):
+    """Keep every statement about an object this lint does not model, so no edit hides another."""
+    state.other_objects[key] = "; ".join(filter(None, (state.other_objects.get(key), normalize_expr(stmt))))
+
+
+def _alter_table(state, key, clauses):
+    tspec = state.tables[key]
+    used_names = {c.name for c in tspec.constraints}
+    for clause in split_top_level_commas(clauses):
+        add_col = ADD_COLUMN_CLAUSE_RE.match(clause)
+        if add_col:
+            if_not_exists = bool(add_col.group(1))
+            col_name = bare_name(add_col.group(2))
+            if col_name in tspec.columns:
+                if if_not_exists:
+                    state.noop_notes.append(
+                        f"ADD COLUMN IF NOT EXISTS {tspec.name}.{col_name} is a no-op because that column already exists"
+                    )
+                continue
+            col_spec, col_cons = parse_column_def(
+                col_name, add_col.group(3), tspec.name, {*tspec.columns, col_name}, used_names
+            )
+            tspec.columns[col_name] = col_spec
+            tspec.constraints.extend(col_cons)
+            continue
+
+        drop_col = DROP_COLUMN_CLAUSE_RE.match(clause)
+        if drop_col:
+            col_name = bare_name(drop_col.group(1))
+            tspec.columns.pop(col_name, None)
+            tspec.constraints = [c for c in tspec.constraints if col_name not in c.columns]
+            continue
+
+        ren_col = RENAME_COLUMN_CLAUSE_RE.match(clause)
+        if ren_col:
+            old_c, new_c = bare_name(ren_col.group(1)), bare_name(ren_col.group(2))
+            if old_c in tspec.columns:
+                c = tspec.columns.pop(old_c)
+                tspec.columns[new_c] = c._replace(name=new_c)
+            continue
+
+        alter_con = ALTER_CONSTRAINT_CLAUSE_RE.match(clause)
+        if alter_con:
+            alter_name = bare_name(alter_con.group(1))
+            tspec.constraints = [
+                c._replace(options=altered_options(c.options, alter_con.group(2))) if c.name == alter_name else c
+                for c in tspec.constraints
+            ]
+            continue
+
+        alt_col = ALTER_COLUMN_CLAUSE_RE.match(clause)
+        if alt_col:
+            col_name = bare_name(alt_col.group(1))
+            action = alt_col.group(2).strip()
+            if col_name in tspec.columns:
+                cur = tspec.columns[col_name]
+                type_m = re.match(r"^(?:SET\s+DATA\s+)?TYPE\s+(.*?)(?:\s+USING\b.*)?$", action, re.I | re.S)
+                set_def_m = re.match(r"^SET\s+DEFAULT\s+(.*)$", action, re.I | re.S)
+                if type_m:
+                    tspec.columns[col_name] = cur._replace(data_type=normalize_pg_type(type_m.group(1)))
+                elif set_def_m:
+                    tspec.columns[col_name] = cur._replace(default_expr=normalize_expr(set_def_m.group(1)))
+                elif re.match(r"^DROP\s+DEFAULT\b", action, re.I):
+                    tspec.columns[col_name] = cur._replace(default_expr="")
+                elif re.match(r"^SET\s+NOT\s+NULL\b", action, re.I):
+                    tspec.columns[col_name] = cur._replace(not_null=True)
+                elif re.match(r"^DROP\s+NOT\s+NULL\b", action, re.I):
+                    tspec.columns[col_name] = cur._replace(not_null=False)
+            continue
+
+        add_con = ADD_CONSTRAINT_CLAUSE_RE.match(clause)
+        if add_con:
+            constraint = parse_constraint(add_con.group(1), tspec.name, tspec.columns, used_names)
+            if constraint is not None:
+                tspec.constraints.append(constraint)
+            continue
+
+        drop_con = DROP_CONSTRAINT_CLAUSE_RE.match(clause)
+        if drop_con:
+            drop_name = bare_name(drop_con.group(1))
+            if drop_name not in {c.name for c in tspec.constraints}:
+                state.noop_notes.append(
+                    f"DROP CONSTRAINT {drop_name} drops nothing because {tspec.name} has no constraint of that name"
+                )
+            tspec.constraints = [c for c in tspec.constraints if c.name != drop_name]
+            continue
+
+        rename_con = RENAME_CONSTRAINT_CLAUSE_RE.match(clause)
+        if rename_con:
+            old_name, new_name = bare_name(rename_con.group(1)), bare_name(rename_con.group(2))
+            tspec.constraints = [
+                c._replace(name=new_name, named=True) if c.name == old_name else c for c in tspec.constraints
+            ]
+            continue
+
+        rename_table = RENAME_TABLE_CLAUSE_RE.match(clause)
+        if rename_table:
+            tspec.name = bare_name(rename_table.group(1))
+            state.tables[(tspec.schema, tspec.name)] = state.tables.pop(key)
+            state.indexes = [
+                IndexEntry(e.spec._replace(table=tspec.name), e.eff_name)
+                if (e.spec.schema, e.spec.table) == key else e
+                for e in state.indexes
+            ]
+
+
 def _apply_statement_to_state(stmt, state, default_schema_ref):
-    sp_m = SEARCH_PATH_RE.search(stmt)
+    sp_m = SEARCH_PATH_RE.match(stmt)
     if sp_m:
         schemas = [p.strip().strip('"').lower() for p in sp_m.group(1).split(",") if p.strip()]
         if schemas:
@@ -1304,11 +1415,10 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
     parsed_idx = parse_create_index(stmt, default_schema)
     if parsed_idx is not None:
         spec, if_not_exists = parsed_idx
-        eff_name = spec.effective_name()
-        existing = any(
-            e.spec.schema == spec.schema and e.eff_name == eff_name for e in state.indexes
-        ) or ((spec.schema, eff_name) in state.prior_indexes)
-        if existing:
+        taken = {e.eff_name for e in state.indexes if e.spec.schema == spec.schema}
+        taken |= {name for schema, name in state.prior_indexes if schema == spec.schema}
+        eff_name = spec.effective_name(taken)
+        if eff_name in taken:
             if if_not_exists:
                 state.noop_notes.append(
                     f"CREATE INDEX IF NOT EXISTS {eff_name} is a no-op because that index already exists"
@@ -1317,7 +1427,7 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
         state.indexes.append(IndexEntry(spec, eff_name))
         return
 
-    drop_idx = DROP_INDEX_RE.search(stmt)
+    drop_idx = DROP_INDEX_RE.match(stmt)
     if drop_idx:
         for raw_name in drop_idx.group(3).split(","):
             schema, name = split_qualified(raw_name.strip())
@@ -1328,7 +1438,7 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
             state.prior_indexes.discard((eff_schema, name))
         return
 
-    ren_idx = ALTER_INDEX_RENAME_RE.search(stmt)
+    ren_idx = ALTER_INDEX_RENAME_RE.match(stmt)
     if ren_idx:
         schema, old_name = split_qualified(ren_idx.group(1))
         new_name = bare_name(ren_idx.group(2))
@@ -1391,87 +1501,17 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
         state.tables[key] = tspec
         return
 
-    alter_tbl = ALTER_TABLE_STMT_RE.search(stmt)
+    alter_tbl = ALTER_TABLE_STMT_RE.match(stmt)
     if alter_tbl:
         schema, tname = split_qualified(alter_tbl.group(1))
         key = (schema or default_schema, tname)
-        tspec = state.tables.get(key)
-        if tspec is None:
-            tspec = TableSpec(key[0], key[1])
-            state.tables[key] = tspec
-        used_names = {c.name for c in tspec.constraints}
-        for clause in split_top_level_commas(alter_tbl.group(2)):
-            add_col = ADD_COLUMN_CLAUSE_RE.match(clause)
-            if add_col:
-                if_not_exists = bool(add_col.group(1))
-                col_name = bare_name(add_col.group(2))
-                if col_name in tspec.columns:
-                    if if_not_exists:
-                        state.noop_notes.append(
-                            f"ADD COLUMN IF NOT EXISTS {tname}.{col_name} is a no-op because that column already exists"
-                        )
-                    continue
-                col_spec, col_cons = parse_column_def(col_name, add_col.group(3), tname, used_names)
-                tspec.columns[col_name] = col_spec
-                tspec.constraints.extend(col_cons)
-                continue
-
-            drop_col = DROP_COLUMN_CLAUSE_RE.match(clause)
-            if drop_col:
-                col_name = bare_name(drop_col.group(1))
-                tspec.columns.pop(col_name, None)
-                tspec.constraints = [
-                    c for c in tspec.constraints if not re.search(rf"\b{re.escape(col_name)}\b", c.expr)
-                ]
-                continue
-
-            ren_col = RENAME_COLUMN_CLAUSE_RE.match(clause)
-            if ren_col:
-                old_c, new_c = bare_name(ren_col.group(1)), bare_name(ren_col.group(2))
-                if old_c in tspec.columns:
-                    c = tspec.columns.pop(old_c)
-                    tspec.columns[new_c] = c._replace(name=new_c)
-                continue
-
-            alt_col = ALTER_COLUMN_CLAUSE_RE.match(clause)
-            if alt_col:
-                col_name = bare_name(alt_col.group(1))
-                action = alt_col.group(2).strip()
-                if col_name in tspec.columns:
-                    cur = tspec.columns[col_name]
-                    type_m = re.match(r"^(?:SET\s+DATA\s+)?TYPE\s+(.*?)(?:\s+USING\b.*)?$", action, re.I | re.S)
-                    set_def_m = re.match(r"^SET\s+DEFAULT\s+(.*)$", action, re.I | re.S)
-                    if type_m:
-                        tspec.columns[col_name] = cur._replace(data_type=normalize_pg_type(type_m.group(1)))
-                    elif set_def_m:
-                        tspec.columns[col_name] = cur._replace(default_expr=normalize_expr(set_def_m.group(1)))
-                    elif re.match(r"^DROP\s+DEFAULT\b", action, re.I):
-                        tspec.columns[col_name] = cur._replace(default_expr="")
-                    elif re.match(r"^SET\s+NOT\s+NULL\b", action, re.I):
-                        tspec.columns[col_name] = cur._replace(not_null=True)
-                    elif re.match(r"^DROP\s+NOT\s+NULL\b", action, re.I):
-                        tspec.columns[col_name] = cur._replace(not_null=False)
-                continue
-
-            add_con = ADD_CONSTRAINT_CLAUSE_RE.match(clause)
-            if add_con:
-                con_body = clause[clause.upper().find("ADD") + 3 :].strip()
-                con = parse_table_constraint(con_body, tname, used_names)
-                if con is not None:
-                    tspec.constraints.append(con)
-                continue
-
-            drop_con = DROP_CONSTRAINT_CLAUSE_RE.match(clause)
-            if drop_con:
-                drop_name = bare_name(drop_con.group(1))
-                tspec.constraints = [c for c in tspec.constraints if c.name != drop_name]
-                continue
-
-            if VALIDATE_CONSTRAINT_CLAUSE_RE.match(clause):
-                continue
+        if key in state.tables:
+            _alter_table(state, key, alter_tbl.group(2))
+        else:
+            _record_other_statement(state, ("table", *key), stmt)
         return
 
-    drop_match = DROP_OBJECT_RE.search(stmt)
+    drop_match = DROP_OBJECT_RE.match(stmt)
     if drop_match:
         kind = " ".join(drop_match.group(1).lower().split())
         for item in split_top_level_commas(drop_match.group(2)):
@@ -1494,46 +1534,104 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
                 state.other_objects.pop((kind, eff_schema, name), None)
         return
 
-    create_other = DDL_CREATE_OBJECT_RE.search(stmt)
+    create_other = DDL_CREATE_OBJECT_RE.match(stmt)
     if create_other:
         kind = " ".join(create_other.group(1).lower().split())
         schema, name = split_qualified(create_other.group(2))
         state.other_objects[(kind, schema or default_schema, name)] = normalize_expr(stmt)
         return
 
-    acl = ACL_STMT_RE.search(stmt)
+    alter_other = ALTER_OBJECT_RE.match(stmt)
+    if alter_other:
+        kind = " ".join(alter_other.group(1).lower().split())
+        schema, name = split_qualified(alter_other.group(2))
+        _record_other_statement(state, (kind, schema or default_schema, name), stmt)
+        return
+
+    acl = ACL_STMT_RE.match(stmt)
     if acl:
         state.acl_verbs.add(acl.group(1).lower())
 
 
-def fold_migrations_onto_state(initial_specs, migration_texts, *, prior_tables=None, prior_indexes=None):
+def _all_run(outcomes):
+    """Combine run outcomes: False never runs, None may not run, True always runs."""
+    if False in outcomes:
+        return False
+    return None if None in outcomes else True
+
+
+def _do_block_statements(body):
+    """Yield (statement, certain) for a DO body, following only branches production can take."""
+    chunks = split_top_level_statements(body)
+    # A handler can roll back anything before it, so a body with one proves nothing.
+    reached = None if any(re.match(r"EXCEPTION\b", chunk, re.I) for chunk in chunks) else True
+    blocks = []
+    declaring = False
+    for chunk in chunks:
+        while control := PLPGSQL_CONTROL_RE.match(chunk):
+            word = control.group(1).upper()
+            if word in ("DECLARE", "BEGIN"):
+                declaring = word == "DECLARE"
+                if word == "BEGIN":
+                    blocks.append(True)
+            elif declaring:
+                break
+            elif word == "END":
+                del blocks[-1:]
+                chunk = ""
+                break
+            elif word == "RETURN":
+                if (here := _all_run([reached, *blocks])) is not False:
+                    reached = None if here is None else False
+                chunk = ""
+                break
+            elif word == "ELSE":
+                blocks[-1:] = [None if blocks[-1:] in ([], [None]) else not blocks[-1]]
+            elif word != "EXCEPTION":
+                loops = word in ("FOR", "FOREACH", "WHILE", "LOOP")
+                body_start = next(iter(_top_level_keyword_positions(chunk, LOOP_RE if loops else THEN_RE)), None)
+                if body_start is None:
+                    chunk = ""
+                    break
+                if word in ("ELSIF", "ELSEIF", "WHEN"):
+                    del blocks[-1:]
+                check = PRODUCTION_CHECK_RE.fullmatch(chunk[control.end():body_start.start()]) if word == "IF" else None
+                blocks.append(check.group(1) == "=" if check else None)
+                chunk = chunk[body_start.end():]
+                continue
+            chunk = chunk[control.end():]
+        certain = _all_run([reached, *blocks])
+        if declaring or not chunk or certain is False:
+            continue
+        literal = EXECUTE_LITERAL_RE.fullmatch(chunk)
+        if literal:
+            inner_sql = literal.group(1).replace("''", "'") if literal.group(1) is not None else literal.group(3)
+            for stmt in split_top_level_statements(inner_sql):
+                yield stmt, certain is True
+        else:
+            yield chunk, certain is True
+
+
+def migration_statements(sql):
+    """Yield (statement, certain), opening DO blocks. certain is False when production may skip it."""
+    for stmt in split_top_level_statements(sql):
+        do_match = DO_BLOCK_RE.match(stmt)
+        if do_match:
+            yield from _do_block_statements(do_match.group(2))
+        else:
+            yield stmt, True
+
+
+def fold_migrations_onto_state(
+    initial_specs, migration_texts, *, prior_tables=None, prior_indexes=None, run_uncertain=True
+):
     """Apply migrations in numeric order onto initial_specs to compute the final schema state."""
     state = SchemaState(initial_specs, prior_tables=prior_tables, prior_indexes=prior_indexes)
     for sql in migration_texts:
         default_schema_ref = ["public"]
-        for stmt in split_top_level_statements(sql):
-            do_match = DO_BLOCK_RE.search(stmt)
-            if do_match:
-                body = do_match.group(2)
-                for lit in EXECUTE_LITERAL_RE.finditer(body):
-                    inner_sql = lit.group(1).replace("''", "'") if lit.group(1) is not None else lit.group(3)
-                    for inner_stmt in split_top_level_statements(inner_sql):
-                        _apply_statement_to_state(inner_stmt, state, list(default_schema_ref))
-
-                if re.search(r"\bDROP\s+CONSTRAINT\b", body, re.I) and re.search(r"\bpg_constraint\b", body, re.I):
-                    body_norm = normalize_expr(body)
-                    for (_t_schema, t_name), tspec in state.tables.items():
-                        if re.search(rf"\b{re.escape(t_name)}\b", body, re.I):
-                            tspec.constraints = [
-                                c for c in tspec.constraints
-                                if not (c.kind == "check" and c.expr in body_norm)
-                            ]
-
-                for inner_stmt in split_top_level_statements(body):
-                    if not re.search(r"\bEXECUTE\b", inner_stmt, re.I):
-                        _apply_statement_to_state(inner_stmt, state, list(default_schema_ref))
-                continue
-            _apply_statement_to_state(stmt, state, default_schema_ref)
+        for stmt, certain in migration_statements(sql):
+            if certain or run_uncertain:
+                _apply_statement_to_state(stmt, state, default_schema_ref)
     return state
 
 
@@ -1679,8 +1777,9 @@ def prior_objects_before_migrations(root, changed_migrations):
         if not m or int(m.group(1)) >= cutoff:
             continue
         sql = path.read_text(encoding="utf-8", errors="replace")
-        for stmt in split_top_level_statements(sql):
-            for created in CREATE_TABLE_RE.finditer(stmt):
+        for stmt, _ in migration_statements(sql):
+            created = CREATE_TABLE_RE.match(stmt)
+            if created:
                 s, t = split_qualified(created.group(2))
                 tables.add((s or "public", t))
             parsed_idx = parse_create_index(stmt)
@@ -1817,16 +1916,134 @@ def _diff_table_specs(before_tbl, after_tbl, state_tbl, qual):
                 f"(expected type={a_col.data_type!r} not_null={a_col.not_null} default={a_col.default_expr!r})"
             )
 
-    b_cons = {c.semantic_key() for c in before_tbl.constraints}
-    a_cons = {c.semantic_key() for c in after_tbl.constraints}
-    s_cons = {c.semantic_key() for c in state_tbl.constraints}
-    for ck in sorted(a_cons - b_cons):
-        if ck not in s_cons:
-            diffs.append(f"table {qual} constraint {ck[0]} ({ck[1]}) is not applied")
-    for ck in sorted(b_cons - a_cons):
-        if ck in s_cons:
-            diffs.append(f"table {qual} old constraint {ck[0]} ({ck[1]}) was not dropped")
+    return diffs + _diff_constraints(before_tbl, after_tbl, state_tbl, qual)
+
+
+def constraint_rules(table):
+    """Return what a table enforces and the names its definition spells out."""
+    return (
+        Counter(c.rule() for c in table.constraints),
+        {(c.rule(), c.name) for c in table.constraints if c.named},
+    )
+
+
+def _diff_constraints(before_tbl, after_tbl, state_tbl, qual):
+    """Compare every constraint once the file changes any, so none is left behind or lost."""
+    if constraint_rules(before_tbl) == constraint_rules(after_tbl):
+        return []
+    diffs = []
+    wanted, wanted_names = constraint_rules(after_tbl)
+    actual, _ = constraint_rules(state_tbl)
+    actual_names = {}
+    for c in state_tbl.constraints:
+        actual_names.setdefault(c.rule(), []).append(c.name)
+    before = constraint_rules(before_tbl)[0]
+    for rule in sorted(set(wanted) | set(actual)):
+        kind, expr, options = rule
+        label = f"{kind} ({expr})" + "".join(f" {option}" for option in options)
+        if actual[rule] < wanted[rule]:
+            diffs.append(f"table {qual} constraint {label} is not applied")
+        elif actual[rule] > wanted[rule]:
+            names = ", ".join(actual_names[rule])
+            fate = "was not dropped" if rule in before else "is not in the file"
+            age = "old constraint" if rule in before else "constraint"
+            diffs.append(f"table {qual} {age} {label} {fate} (named {names})")
+    for rule, name in sorted(wanted_names):
+        names = actual_names.get(rule, [])
+        if names and name not in names:
+            diffs.append(f"table {qual} constraint {rule[0]} ({rule[1]}) is named {', '.join(names)}, not {name}")
     return diffs
+
+
+def _missing_effects(rel, before, after, state, has_migrations):
+    """List each change to a schema file that the folded migrations do not produce."""
+    missing = []
+
+    for key in sorted(set(before["views"]) | set(after["views"])):
+        kind, schema, name = key
+        b_v, a_v = before["views"].get(key), after["views"].get(key)
+        if b_v == a_v:
+            continue
+        qual = f"{schema}.{name}"
+        s_v = state.views.get(key)
+        if a_v is None:
+            if s_v is not None:
+                missing.append(f"removed {kind} {qual} was not dropped")
+        elif s_v != a_v:
+            missing.append(f"{kind} {qual} final definition in migrations does not match {rel}")
+
+    for key in sorted(set(before["functions"]) | set(after["functions"])):
+        kind, schema, name = key
+        b_f, a_f = before["functions"].get(key), after["functions"].get(key)
+        if b_f == a_f:
+            continue
+        qual = f"{schema}.{name}"
+        s_f = state.functions.get(key)
+        if a_f is None:
+            if s_f is not None:
+                missing.append(f"removed {kind} {qual} was not dropped")
+        elif s_f != a_f:
+            missing.append(f"{kind} {qual} final definition in migrations does not match {rel}")
+
+    for key in sorted(set(before["tables"]) | set(after["tables"])):
+        schema, name = key
+        qual = f"{schema}.{name}"
+        b_t, a_t, s_t = before["tables"].get(key), after["tables"].get(key), state.tables.get(key)
+        if a_t is None:
+            if s_t is not None:
+                missing.append(f"removed table {qual} was not dropped")
+        elif b_t is None:
+            missing.extend(_diff_table_specs(TableSpec(schema, name), a_t, s_t, qual))
+        else:
+            missing.extend(_diff_table_specs(b_t, a_t, s_t, qual))
+
+    for key in sorted(set(before["other_objects"]) | set(after["other_objects"])):
+        kind, schema, name = key
+        b_o, a_o = before["other_objects"].get(key), after["other_objects"].get(key)
+        if b_o == a_o:
+            continue
+        qual = f"{schema}.{name}"
+        s_o = state.other_objects.get(key)
+        if a_o is None:
+            if s_o is not None:
+                missing.append(f"removed {kind} {qual} was not dropped")
+        elif s_o != a_o:
+            missing.append(f"{kind} {qual} final definition in migrations does not match {rel}")
+
+    before_idx_map = {(e.spec.name, e.spec.signature()): e for e in before["indexes"]}
+    after_idx_map = {(e.spec.name, e.spec.signature()): e for e in after["indexes"]}
+    for key, entry in sorted(after_idx_map.items(), key=lambda kv: kv[1].spec.label()):
+        if key in before_idx_map:
+            continue
+        if not _index_exists_in_state(entry.spec, state.indexes):
+            missing.append(entry.spec.label())
+    for key, entry in sorted(before_idx_map.items(), key=lambda kv: kv[1].spec.label()):
+        if key in after_idx_map:
+            continue
+        if _index_exists_in_state(entry.spec, state.indexes):
+            missing.append(f"removed {entry.spec.label()} (name {entry.eff_name}) was not dropped")
+
+    if not missing and before["all_normalized"] != after["all_normalized"]:
+        structured_changed = (
+            before["views"] != after["views"]
+            or before["functions"] != after["functions"]
+            or before["other_objects"] != after["other_objects"]
+            or before_idx_map != after_idx_map
+            or set(before["tables"]) != set(after["tables"])
+            or any(
+                before["tables"][k].columns != after["tables"][k].columns
+                or constraint_rules(before["tables"][k])
+                != constraint_rules(after["tables"][k])
+                for k in set(before["tables"]) & set(after["tables"])
+            )
+        )
+        if not structured_changed:
+            if before["acl_statements"] != after["acl_statements"]:
+                if not state.acl_verbs:
+                    missing.append("ACL statements")
+            elif not has_migrations:
+                missing.append("SQL statements")
+    return missing
 
 
 def check_unapplied_sql_files(changed_sql, effect_migrations, root, git_root, base_commit):
@@ -1865,102 +2082,25 @@ def check_unapplied_sql_files(changed_sql, effect_migrations, root, git_root, ba
         after_text = target_path.read_text(encoding="utf-8", errors="replace")
         before = extract_file_specs(before_text)
         after = extract_file_specs(after_text)
-        state = fold_migrations_onto_state(
-            before,
-            migration_texts,
-            prior_tables=prior_tables,
-            prior_indexes=prior_indexes,
-        )
         missing = []
-
-        for key in sorted(set(before["views"]) | set(after["views"])):
-            kind, schema, name = key
-            b_v, a_v = before["views"].get(key), after["views"].get(key)
-            if b_v == a_v:
-                continue
-            qual = f"{schema}.{name}"
-            s_v = state.views.get(key)
-            if a_v is None:
-                if s_v is not None:
-                    missing.append(f"removed {kind} {qual} was not dropped")
-            elif s_v != a_v:
-                missing.append(f"{kind} {qual} final definition in migrations does not match {rel}")
-
-        for key in sorted(set(before["functions"]) | set(after["functions"])):
-            kind, schema, name = key
-            b_f, a_f = before["functions"].get(key), after["functions"].get(key)
-            if b_f == a_f:
-                continue
-            qual = f"{schema}.{name}"
-            s_f = state.functions.get(key)
-            if a_f is None:
-                if s_f is not None:
-                    missing.append(f"removed {kind} {qual} was not dropped")
-            elif s_f != a_f:
-                missing.append(f"{kind} {qual} final definition in migrations does not match {rel}")
-
-        for key in sorted(set(before["tables"]) | set(after["tables"])):
-            schema, name = key
-            qual = f"{schema}.{name}"
-            b_t, a_t, s_t = before["tables"].get(key), after["tables"].get(key), state.tables.get(key)
-            if a_t is None:
-                if s_t is not None:
-                    missing.append(f"removed table {qual} was not dropped")
-            elif b_t is None:
-                missing.extend(_diff_table_specs(TableSpec(schema, name), a_t, s_t, qual))
-            else:
-                missing.extend(_diff_table_specs(b_t, a_t, s_t, qual))
-
-        for key in sorted(set(before["other_objects"]) | set(after["other_objects"])):
-            kind, schema, name = key
-            b_o, a_o = before["other_objects"].get(key), after["other_objects"].get(key)
-            if b_o == a_o:
-                continue
-            qual = f"{schema}.{name}"
-            s_o = state.other_objects.get(key)
-            if a_o is None:
-                if s_o is not None:
-                    missing.append(f"removed {kind} {qual} was not dropped")
-            elif s_o != a_o:
-                missing.append(f"{kind} {qual} final definition in migrations does not match {rel}")
-
-        before_idx_map = {(e.spec.name, e.spec.signature()): e for e in before["indexes"]}
-        after_idx_map = {(e.spec.name, e.spec.signature()): e for e in after["indexes"]}
-        for key, entry in sorted(after_idx_map.items(), key=lambda kv: kv[1].spec.label()):
-            if key in before_idx_map:
-                continue
-            if not _index_exists_in_state(entry.spec, state.indexes):
-                missing.append(entry.spec.label())
-        for key, entry in sorted(before_idx_map.items(), key=lambda kv: kv[1].spec.label()):
-            if key in after_idx_map:
-                continue
-            if _index_exists_in_state(entry.spec, state.indexes):
-                missing.append(f"removed {entry.spec.label()} (name {entry.eff_name}) was not dropped")
-
-        if not missing and before["all_normalized"] != after["all_normalized"]:
-            structured_changed = (
-                before["views"] != after["views"]
-                or before["functions"] != after["functions"]
-                or before["other_objects"] != after["other_objects"]
-                or before_idx_map != after_idx_map
-                or set(before["tables"]) != set(after["tables"])
-                or any(
-                    before["tables"][k].columns != after["tables"][k].columns
-                    or {c.semantic_key() for c in before["tables"][k].constraints}
-                    != {c.semantic_key() for c in after["tables"][k].constraints}
-                    for k in set(before["tables"]) & set(after["tables"])
-                )
+        noop_notes = []
+        for run_uncertain in (True, False):
+            state = fold_migrations_onto_state(
+                before,
+                migration_texts,
+                prior_tables=prior_tables,
+                prior_indexes=prior_indexes,
+                run_uncertain=run_uncertain,
             )
-            if not structured_changed:
-                if before["acl_statements"] != after["acl_statements"]:
-                    if not state.acl_verbs:
-                        missing.append("ACL statements")
-                elif not ordered_migs:
-                    missing.append("SQL statements")
+            found = _missing_effects(rel, before, after, state, bool(ordered_migs))
+            if not run_uncertain and any(item not in missing for item in found):
+                state.noop_notes.append(UNCERTAIN_DDL_NOTE)
+            missing.extend(item for item in found if item not in missing)
+            noop_notes.extend(note for note in state.noop_notes if note not in noop_notes)
 
         if missing:
             listed = "; ".join(missing)
-            noop_hint = f" ({'; '.join(state.noop_notes)})" if state.noop_notes else ""
+            noop_hint = f" ({'; '.join(noop_notes)})" if noop_notes else ""
             problems.append((
                 "unapplied-sql-file",
                 rel,
