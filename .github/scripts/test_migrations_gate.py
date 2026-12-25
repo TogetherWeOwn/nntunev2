@@ -1150,6 +1150,20 @@ class TestRuntimeQueryEdits(MigrationsGateTestCase):
         for problems in (sql_lint.check_working_tree(self.root, "HEAD"), sql_lint.check_staged(self.root)):
             self.assertEqual({path for _, path, _ in problems}, sql_lint.WATCHED_SCHEMA_SQL)
 
+    def test_sql_that_another_tool_runs_needs_no_migration(self):
+        import sys
+        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
+        import migration_sql_lint as sql_lint
+        self.write_migration("0001_base.sql")
+        self.init_git_base()
+        product = "workers/api/src/new_schema.sql"
+        for name in (product, "scripts/new_grants.sql", "scripts/rollback/drop_view.sql", "containers/mb-import/new.sql"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("CREATE TABLE public.fresh (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+        self.git("add", "-A")
+        for problems in (sql_lint.check_working_tree(self.root, "HEAD"), sql_lint.check_staged(self.root)):
+            self.assertEqual([path for _, path, _ in problems], [product])
+
     def test_changed_limit_in_a_query_passes_the_gate(self):
         name = "workers/api/src/library_page.sql"
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
