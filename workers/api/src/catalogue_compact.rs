@@ -1,4 +1,4 @@
-use crate::catalogue::{display_title, display_title_join};
+use crate::catalogue::display_title;
 
 // `to_regclass` would raise for a reader without USAGE on `mb_pruned`, which is every
 // reader until the marker exists.
@@ -52,7 +52,16 @@ macro_rules! performer_join {
         )
     };
 }
-pub(crate) use {performer_join, performers};
+/// The packed form of `display_title_join`. `OFFSET 0` keeps the read a lookup for each recording:
+/// PostgreSQL cannot join this view by index.
+macro_rules! packed_title_join {
+    () => {
+        "
+    LEFT JOIN LATERAL (SELECT title FROM mb_pruned.mb_recording_display_title
+                       WHERE recording_mbid = rec.mbid OFFSET 0) dt ON true"
+    };
+}
+pub(crate) use {packed_title_join, performer_join, performers};
 
 pub(crate) const LIBRARY_ENRICHMENT: &str = concat!(
     "
@@ -75,7 +84,7 @@ pub(crate) const LIBRARY_ENRICHMENT: &str = concat!(
            NULL::smallint AS medium_no, NULL::smallint AS track_no,
            NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name
     FROM mb_pruned.mb_recording_lookup($2::uuid[]) rec",
-    display_title_join!(),
+    packed_title_join!(),
     "
     UNION ALL
     SELECT 'track', r.recording_mbid::text, NULL, NULL, r.release_mbid::text,
@@ -151,7 +160,7 @@ pub(crate) const RELEASE_TRACKS: &str = concat!(
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid",
-    display_title_join!(),
+    packed_title_join!(),
     "
     LEFT JOIN releases r ON true",
     performer_join!("t.recording_mbid"),
@@ -191,7 +200,7 @@ macro_rules! member_tracks {
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid",
-            display_title_join!(),
+            packed_title_join!(),
             "
     JOIN releases r ON r.mbid = t.rel",
             performer_join!("t.recording_mbid"),
