@@ -259,11 +259,16 @@ ACL_STMT_RE = re.compile(
     rf"\b(GRANT|REVOKE)\b[^;]*?\bON\s+(?:TABLE\s+|ALL\s+TABLES\s+IN\s+SCHEMA\s+|FUNCTION\s+|SCHEMA\s+)?({QUALIFIED}(?:\s*,\s*{QUALIFIED})*)",
     re.I | re.S,
 )
-DO_BLOCK_RE = re.compile(r"\bDO\s+(?:LANGUAGE\s+\w+\s+)?(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)(.*?)\1", re.I | re.S)
+DO_BLOCK_RE = re.compile(
+    r"\bDO\s*(?:LANGUAGE\s+\w+\s*)?(?:'((?:[^']|'')*)'|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)(.*?)\2)", re.I | re.S
+)
 EXECUTE_LITERAL_RE = re.compile(
     r"\bEXECUTE\s+(?:'((?:[^']|'')*)'|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)(.*?)\2)",
     re.I | re.S,
 )
+# Statements that define schema. A file without one holds a query, which ships inside its Worker.
+SCHEMA_STATEMENT_RE = re.compile(r"(?:CREATE|ALTER|DROP|DO|GRANT|REVOKE|COMMENT|SECURITY|TRUNCATE)\b", re.I)
+LOCKING_DDL_RE = re.compile(r"(?:CREATE|ALTER|DROP|TRUNCATE|REINDEX)\b", re.I)
 PRODUCTION_DATABASE = "nntunev2_production"
 PRODUCTION_CHECK_RE = re.compile(
     rf"\(?\s*(?:pg_catalog\s*\.\s*)?current_database\s*\(\s*\)\s*(<>|!=|=)\s*'{PRODUCTION_DATABASE}'\s*\)?\s*",
@@ -431,19 +436,19 @@ def git_blob_sha1(data):
 
 
 def strip_sql_comments(sql):
-    """Strip -- and /* ... */ comments while preserving quotes and dollar-quoted bodies."""
+    """Blank -- and /* ... */ comments, keeping every other character in place, quoted text included."""
     out = []
     i = 0
     n = len(sql)
     while i < n:
         ch = sql[i]
         if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            newline = sql.find("\n", i + 2)
-            if newline == -1:
-                break
-            out.append("\n")
-            i = newline + 1
+            end = sql.find("\n", i)
+            end = n if end == -1 else end
+            out.append(" " * (end - i))
+            i = end
         elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            start = i
             depth = 1
             i += 2
             while i < n and depth > 0:
@@ -454,10 +459,8 @@ def strip_sql_comments(sql):
                     depth -= 1
                     i += 2
                 else:
-                    if sql[i] == "\n":
-                        out.append("\n")
                     i += 1
-            out.append(" ")
+            out.append(re.sub(r"[^\n]", " ", sql[start:i]))
         elif ch in ("'", '"'):
             quote = ch
             out.append(ch)
@@ -1560,14 +1563,25 @@ def _all_run(outcomes):
     return None if None in outcomes else True
 
 
-def _do_block_statements(body):
-    """Yield (statement, certain) for a DO body, following only branches production can take."""
+def _do_block_body(stmt):
+    """Return the code a DO statement runs, or None for any other statement."""
+    block = DO_BLOCK_RE.match(stmt)
+    if not block:
+        return None
+    return block.group(3) if block.group(1) is None else block.group(1).replace("''", "'")
+
+
+def _do_block_chunks(body):
+    """Yield (chunk, certain, end) for a DO body, following only branches production can take."""
+    cleaned = strip_sql_comments(body)
+    end = 0
     chunks = split_top_level_statements(body)
     # A handler can roll back anything before it, so a body with one proves nothing.
     reached = None if any(re.match(r"EXCEPTION\b", chunk, re.I) for chunk in chunks) else True
     blocks = []
     declaring = False
     for chunk in chunks:
+        end = cleaned.index(chunk, end) + len(chunk)
         while control := PLPGSQL_CONTROL_RE.match(chunk):
             word = control.group(1).upper()
             if word in ("DECLARE", "BEGIN"):
@@ -1603,23 +1617,60 @@ def _do_block_statements(body):
         certain = _all_run([reached, *blocks])
         if declaring or not chunk or certain is False:
             continue
-        literal = EXECUTE_LITERAL_RE.fullmatch(chunk)
-        if literal:
-            inner_sql = literal.group(1).replace("''", "'") if literal.group(1) is not None else literal.group(3)
-            for stmt in split_top_level_statements(inner_sql):
-                yield stmt, certain is True
-        else:
-            yield chunk, certain is True
+        yield chunk, certain is True, end
+
+
+def _executed_sql(chunk):
+    """Return the text of EXECUTE '...', or the chunk itself."""
+    literal = EXECUTE_LITERAL_RE.fullmatch(chunk)
+    if not literal:
+        return chunk
+    return literal.group(3) if literal.group(1) is None else literal.group(1).replace("''", "'")
 
 
 def migration_statements(sql):
     """Yield (statement, certain), opening DO blocks. certain is False when production may skip it."""
     for stmt in split_top_level_statements(sql):
-        do_match = DO_BLOCK_RE.match(stmt)
-        if do_match:
-            yield from _do_block_statements(do_match.group(2))
-        else:
+        body = _do_block_body(stmt)
+        if body is None:
             yield stmt, True
+            continue
+        for chunk, certain, _ in _do_block_chunks(body):
+            for inner in split_top_level_statements(_executed_sql(chunk)):
+                yield inner, certain
+
+
+def _comments_only(sql):
+    """Blank the code in sql, keeping its comments and line breaks."""
+    return "".join(ch if ch != code or ch == "\n" else " " for ch, code in zip(sql, strip_sql_comments(sql)))
+
+
+def lift_do_blocks(sql):
+    """Put the DDL of each DO block at the top level, on the same lines, so squawk reads it too."""
+    cleaned = strip_sql_comments(sql)
+    out = []
+    copied = end = 0
+    for stmt in split_top_level_statements(sql):
+        start = cleaned.index(stmt, end)
+        end = start + len(stmt)
+        body = _do_block_body(stmt)
+        if body is None:
+            continue
+        lifted = ["\n" * re.match(r"[^'$]*", stmt).group(0).count("\n")]
+        done = 0
+        for chunk, _, stop in _do_block_chunks(body):
+            ddl = [s for s in split_top_level_statements(_executed_sql(chunk)) if LOCKING_DDL_RE.match(s)]
+            if ddl:
+                begin = stop - len(chunk)
+                # A chunk that is itself the DDL keeps its comments, which may hold a squawk-ignore.
+                lifted += [_comments_only(body[done:begin]), body[begin:stop] if ddl == [chunk] else ";".join(ddl), ";"]
+                done = stop
+        rest = _comments_only(body[done:])
+        lifted.append(rest[: rest.rfind("\n") + 1])
+        text = "".join(lifted)
+        out += [sql[copied:start], text, "\n" * (stmt.count("\n") - text.count("\n"))]
+        copied = end
+    return "".join([*out, sql[copied:]])
 
 
 def fold_migrations_onto_state(
@@ -1831,7 +1882,7 @@ def check_large_table_indexes(changed_migrations, root):
         prior_tables = tables_created_before(root, rel)
         created_fresh_here = set()
         created_indexes_here = set()
-        for stmt in split_top_level_statements(cleaned):
+        for stmt, _ in migration_statements(cleaned):
             for created in CREATE_TABLE_RE.finditer(stmt):
                 table = bare_name(created.group(2))
                 if table not in prior_tables:
@@ -2085,6 +2136,8 @@ def check_unapplied_sql_files(changed_sql, effect_migrations, root, git_root, ba
         after_text = target_path.read_text(encoding="utf-8", errors="replace")
         before = extract_file_specs(before_text)
         after = extract_file_specs(after_text)
+        if not any(map(SCHEMA_STATEMENT_RE.match, before["all_normalized"] + after["all_normalized"])):
+            continue
         missing = []
         noop_notes = []
         for run_uncertain in (True, False):
@@ -2207,16 +2260,22 @@ def run_squawk(changed_migrations, root):
         raise LintError("missing .squawk.toml configuration")
 
     squawk_bin = resolve_squawk()
-    abs_files = [str(root / rel) for rel in changed_migrations]
-    try:
-        result = subprocess.run(
-            [squawk_bin, "-c", str(config), "--reporter", "json", *abs_files],
-            capture_output=True, text=True, timeout=SQUAWK_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise LintError(f"squawk timed out after {SQUAWK_TIMEOUT_SECONDS}s") from exc
-    except OSError as exc:
-        raise LintError(f"failed to execute squawk: {exc}") from exc
+    with tempfile.TemporaryDirectory(prefix="nntune-squawk-") as tmp:
+        lifted_files = {}
+        for number, rel in enumerate(changed_migrations):
+            sql = (root / rel).read_text(encoding="utf-8", errors="surrogateescape")
+            lifted = Path(tmp) / f"{number}.sql"
+            lifted.write_text(lift_do_blocks(sql), encoding="utf-8", errors="surrogateescape")
+            lifted_files[str(lifted)] = rel
+        try:
+            result = subprocess.run(
+                [squawk_bin, "-c", str(config), "--reporter", "json", *lifted_files],
+                capture_output=True, text=True, timeout=SQUAWK_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LintError(f"squawk timed out after {SQUAWK_TIMEOUT_SECONDS}s") from exc
+        except OSError as exc:
+            raise LintError(f"failed to execute squawk: {exc}") from exc
 
     raw = result.stdout.strip()
     if not raw:
@@ -2230,12 +2289,9 @@ def run_squawk(changed_migrations, root):
         raise LintError(f"invalid squawk JSON output: {exc}") from exc
 
     problems = []
-    root_prefix = str(root.resolve()) + os.sep
     for item in findings:
-        file_path = item.get("file", "")
-        if file_path.startswith(root_prefix):
-            file_path = file_path[len(root_prefix):]
-        line = item.get("line", 0)
+        file_path = lifted_files.get(item.get("file", ""), "")
+        line = item.get("line", 0) + 1  # squawk counts from 0
         rule = item.get("rule_name", "squawk")
         msg = item.get("message", "").strip()
         help_text = (item.get("help") or "").strip()
