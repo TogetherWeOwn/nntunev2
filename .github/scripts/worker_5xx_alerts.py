@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -12,23 +10,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-
-from json_boundary import (
-    decode_json,
-    dump_json,
-    expect_object,
-    object_keys,
-    optional_list,
-    optional_str,
-    optional_value,
-    require_bool,
-    require_list,
-    require_str,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 PROOF = "ts-nntunev2-cx5xx"
@@ -42,34 +23,6 @@ REQUIRED = ("nntune-api", "nntune-web", "nntune-stream", "nntune-dropbox-product
 OPTIONAL = ("nntune-ingest", "nntune-mb-production")
 
 
-@dataclass(frozen=True)
-class WorkerBinding:
-    name: str
-    kind: str | None = None
-    text: str | None = None
-
-
-@dataclass(frozen=True)
-class WorkerSettings:
-    bindings: tuple[WorkerBinding, ...]
-
-
-@dataclass(frozen=True)
-class TailConsumer:
-    service: str
-    raw: dict[str, object]
-
-
-@dataclass(frozen=True)
-class WorkerScriptSettings:
-    tail_consumers: tuple[TailConsumer, ...]
-
-
-@dataclass(frozen=True)
-class WorkerSchedule:
-    cron: str
-
-
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -78,105 +31,30 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open
 
 
-def parse_worker_settings(
-    raw: WorkerSettings | object,
-    *,
-    label: str = "Cloudflare worker settings",
-) -> WorkerSettings:
-    if isinstance(raw, WorkerSettings):
-        return raw
-    obj = expect_object(raw, label=label)
-    entries = optional_list(obj, "bindings", label=label)
-    bindings: list[WorkerBinding] = []
-    for entry in entries:
-        item = expect_object(entry, label=f"{label}.bindings[]")
-        bindings.append(
-            WorkerBinding(
-                name=require_str(item, "name", label=f"{label}.bindings[]", non_empty=True),
-                kind=optional_str(item, "type", label=f"{label}.bindings[]"),
-                text=optional_str(item, "text", label=f"{label}.bindings[]"),
-            )
-        )
-    return WorkerSettings(bindings=tuple(bindings))
-
-
-def parse_script_settings(
-    raw: WorkerScriptSettings | object,
-    *,
-    label: str = "Cloudflare script settings",
-) -> WorkerScriptSettings:
-    if isinstance(raw, WorkerScriptSettings):
-        return raw
-    obj = expect_object(raw, label=label)
-    entries = optional_list(obj, "tail_consumers", label=label)
-    consumers: list[TailConsumer] = []
-    for entry in entries:
-        item = expect_object(entry, label=f"{label}.tail_consumers[]")
-        service = require_str(item, "service", label=f"{label}.tail_consumers[]", non_empty=True)
-        consumers.append(
-            TailConsumer(
-                service=service,
-                raw={key: optional_value(item, key) for key in object_keys(item)},
-            )
-        )
-    return WorkerScriptSettings(tail_consumers=tuple(consumers))
-
-
-def parse_schedules(raw: object, *, label: str = "Cloudflare schedules") -> tuple[WorkerSchedule, ...]:
-    obj = expect_object(raw, label=label)
-    entries = require_list(obj, "schedules", label=label)
-    schedules: list[WorkerSchedule] = []
-    for entry in entries:
-        item = expect_object(entry, label=f"{label}.schedules[]")
-        schedules.append(WorkerSchedule(cron=require_str(item, "cron", label=f"{label}.schedules[]", non_empty=True)))
-    return tuple(schedules)
-
-
-def parse_subdomain(raw: object) -> str:
-    obj = expect_object(raw, label="Cloudflare subdomain response")
-    return optional_str(obj, "subdomain", label="Cloudflare subdomain response") or ""
-
-
-def api(method: str, path: str, body: object = None, *, missing: bool = False) -> object:
+def api(method, path, body=None, *, missing=False):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
     if not re.fullmatch(r"[a-f0-9]{32}", account):
         raise ValueError("Invalid Cloudflare account ID")
     request = urllib.request.Request(
         f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/{path}",
-        None if body is None else dump_json(body).encode(),
-        {
-            "Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}",
-            "Content-Type": "application/json",
-        },
+        None if body is None else json.dumps(body).encode(),
+        {"Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}",
+         "Content-Type": "application/json"},
         method=method,
     )
     try:
         with OPEN(request, timeout=20) as response:
-            raw = response.read()
+            data = json.load(response)
     except urllib.error.HTTPError as error:
         if missing and error.code == 404:
             return None
         raise RuntimeError(f"Cloudflare {method} {path}: HTTP {error.code}") from None
-    try:
-        data = expect_object(decode_json(raw), label=f"Cloudflare {method} {path} response")
-        success = require_bool(data, "success", label=f"Cloudflare {method} {path} response")
-    except (ValueError, RecursionError) as exc:
-        raise RuntimeError(f"Cloudflare {method} {path} malformed response: {exc}") from None
-    if not success:
+    if not data.get("success"):
         raise RuntimeError(f"Cloudflare {method} {path} failed")
-    return optional_value(data, "result")
+    return data.get("result")
 
 
-def deploy(
-    directory: Path,
-    name: str,
-    entry: str,
-    config: str,
-    bindings: Mapping[str, str],
-    *,
-    public: bool = False,
-    logs: bool = False,
-) -> None:
+def deploy(directory, name, entry, config, bindings, *, public=False, logs=False):
     path = directory / "wrangler.toml"
     main = ROOT / "workers/observability" / entry
     path.write_text(
@@ -187,29 +65,16 @@ def deploy(
         '[observability.traces]\nenabled = false\n'
     )
     secret_file = directory / "worker-secrets.json"
-    secret_file.write_text(json.dumps(dict(bindings)))
+    secret_file.write_text(json.dumps(bindings))
     subprocess.run(
-        [
-            str(ROOT / "apps/web/node_modules/.bin/wrangler"),
-            "deploy",
-            "--config",
-            str(path),
-            "--secrets-file",
-            str(secret_file),
-        ],
+        [str(ROOT / "apps/web/node_modules/.bin/wrangler"), "deploy",
+         "--config", str(path), "--secrets-file", str(secret_file)],
         env={key: os.environ[key] for key in ("PATH", "HOME", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")},
         check=True,
     )
 
 
-def consumer(
-    directory: Path,
-    name: str,
-    mode: str,
-    *,
-    canary: str | None = None,
-    sha: str = "",
-) -> None:
+def consumer(directory, name, mode, *, canary=None, sha=""):
     webhook = os.environ.get("OPS_ALERT_WEBHOOK_URL", "")
     if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]{1,32}/[A-Za-z0-9_-]{1,256}", webhook):
         raise RuntimeError("Missing or invalid Discord alert binding")
@@ -241,53 +106,49 @@ MUSIC_CANARY_BUILD_SHA = "{sha}"
 """, bindings, public=enabled and mode == "test", logs=enabled)
 
 
-def attachments(script: str, target: str, enabled: bool) -> bool:
+def attachments(script, target, enabled):
     path = f"scripts/{script}/script-settings"
     current = api("GET", path, missing=True)
     if current is None:
         return False
-    previous = parse_script_settings(current, label=f"{script} script-settings").tail_consumers
-    previous_raw = [item.raw for item in previous]
-    updated_raw: list[dict[str, object]] = [item.raw for item in previous if item.service != target]
+    previous = current.get("tail_consumers") or []
+    updated = [item for item in previous if item["service"] != target]
     if enabled:
-        updated_raw.append({"service": target})
-    if updated_raw != previous_raw:
-        api("PATCH", path, {"tail_consumers": updated_raw})
-    actual = parse_script_settings(api("GET", path), label=f"{script} script-settings").tail_consumers
-    if (
-        sum(item.service == target for item in actual) != int(enabled)
-        or [item.raw for item in actual if item.service != target]
-        != [item.raw for item in previous if item.service != target]
-    ):
+        updated.append({"service": target})
+    if updated != previous:
+        api("PATCH", path, {"tail_consumers": updated})
+    actual = api("GET", path).get("tail_consumers") or []
+    if (sum(item["service"] == target for item in actual) != int(enabled)
+            or [item for item in actual if item["service"] != target]
+            != [item for item in previous if item["service"] != target]):
         raise RuntimeError(f"Unexpected Tail attachment state on {script}")
     return True
 
 
-def owned(settings: WorkerSettings | Mapping[str, object]) -> bool:
-    parsed = parse_worker_settings(settings)
-    return any(binding.name == OWNER_VAR and binding.text == "true" for binding in parsed.bindings)
+def owned(settings):
+    return any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
+               for binding in (settings.get("bindings") or []))
 
 
-def canary_enabled(settings: WorkerSettings | Mapping[str, object]) -> bool:
-    parsed = parse_worker_settings(settings)
-    return any(binding.name == CONFIG for binding in parsed.bindings)
+def canary_enabled(settings):
+    return any(binding.get("name") == CONFIG for binding in settings["bindings"])
 
 
-def delete_proof_worker(name: str) -> None:
+def delete_proof_worker(name):
     path = f"scripts/{name}"
     if name == PRODUCTION_PROOF:
         settings = api("GET", f"{path}/settings", missing=True)
         if settings is None:
             return
-        if not owned(parse_worker_settings(settings, label=f"{name} settings")):
+        if not owned(settings):
             raise RuntimeError("The production proof Worker name is already in use")
     api("DELETE", path, missing=True)
     if api("GET", f"{path}/settings", missing=True) is not None:
         raise RuntimeError(f"Proof Worker still exists: {name}")
 
 
-def disarm() -> None:
-    failed: list[str] = []
+def disarm():
+    failed = []
     for script in REQUIRED + OPTIONAL:
         try:
             print(f"{script}: {'detached' if attachments(script, CONSUMER, False) else 'absent'}")
@@ -302,9 +163,8 @@ def disarm() -> None:
         raise RuntimeError(f"Rollback unverified: {', '.join(failed)}")
 
 
-def arm(directory: Path) -> None:
-    existing_raw = api("GET", f"scripts/{CONSUMER}/settings", missing=True)
-    existing = None if existing_raw is None else parse_worker_settings(existing_raw, label=f"{CONSUMER} settings")
+def arm(directory):
+    existing = api("GET", f"scripts/{CONSUMER}/settings", missing=True)
     if existing is not None and not owned(existing):
         raise RuntimeError("The production consumer name is already in use")
     if existing is not None and canary_enabled(existing):
@@ -312,11 +172,9 @@ def arm(directory: Path) -> None:
     if api("GET", f"scripts/{PRODUCTION_PROOF}/settings", missing=True) is not None:
         raise RuntimeError("A production proof Worker is still present. Run disarm before arming.")
     for script in REQUIRED + OPTIONAL:
-        raw_settings = api("GET", f"scripts/{script}/script-settings", missing=script in OPTIONAL)
-        if raw_settings is not None:
-            parsed = parse_script_settings(raw_settings, label=f"{script} script-settings")
-            if any(t.service == CONSUMER for t in parsed.tail_consumers):
-                raise RuntimeError("Disarm the active consumer before a new arm")
+        settings = api("GET", f"scripts/{script}/script-settings", missing=script in OPTIONAL)
+        if settings and any(t["service"] == CONSUMER for t in (settings.get("tail_consumers") or [])):
+            raise RuntimeError("Disarm the active consumer before a new arm")
     consumer(directory, CONSUMER, "production")
     try:
         for script in REQUIRED + OPTIONAL:
@@ -330,11 +188,10 @@ def arm(directory: Path) -> None:
         raise
 
 
-def probe(origin: str, key: str, path: str) -> tuple[int, bytes]:
+def probe(origin, key, path):
     # workers.dev can reject urllib's default user agent before the Worker runs.
     request = urllib.request.Request(
-        f"{origin}{path}",
-        headers={"Authorization": f"Bearer {key}", "User-Agent": "NNTuneAlertProof/1.0"},
+        f"{origin}{path}", headers={"Authorization": f"Bearer {key}", "User-Agent": "NNTuneAlertProof/1.0"},
     )
     try:
         with OPEN(request, timeout=10) as response:
@@ -345,7 +202,7 @@ def probe(origin: str, key: str, path: str) -> tuple[int, bytes]:
         return error.code, b""
 
 
-def wait_for(check: Callable[[], object], seconds: float, failure: str) -> object:
+def wait_for(check, seconds, failure):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
@@ -357,11 +214,11 @@ def wait_for(check: Callable[[], object], seconds: float, failure: str) -> objec
     raise RuntimeError(failure)
 
 
-def proof(directory: Path, *, production: bool = False) -> None:
+def proof(directory, *, production=False):
     script = PRODUCTION_PROOF if production else PROOF
     tail = CONSUMER if production else f"{PROOF}-alerts"
     disposable = (script,) if production else (script, tail)
-    subdomain = parse_subdomain(api("GET", "subdomain"))
+    subdomain = api("GET", "subdomain").get("subdomain", "")
     if not re.fullmatch(r"[a-z0-9-]+", subdomain):
         raise RuntimeError("No Workers.dev subdomain")
     for name in disposable:
@@ -387,11 +244,8 @@ script_name = "{tail}"
             raise RuntimeError("Test producer missing before attachment")
         if not production:
             deploy(*producer, public=True)
-            parsed = parse_script_settings(
-                api("GET", f"scripts/{script}/script-settings"),
-                label=f"{script} script-settings",
-            )
-            if [item.service for item in parsed.tail_consumers] != [tail]:
+            settings = api("GET", f"scripts/{script}/script-settings")
+            if [item["service"] for item in (settings.get("tail_consumers") or [])] != [tail]:
                 raise RuntimeError("Producer redeploy changed its Tail attachment")
         wait_for(lambda: probe(origin, key, "/")[0] == 204, 60, "Test site did not become ready")
         status, previous = probe(origin, key, "/receipt")
@@ -400,16 +254,15 @@ script_name = "{tail}"
         if probe(origin, key, "/burst")[0] != 503:
             raise RuntimeError("Synthetic response did not return 503")
 
-        def accepted() -> int | None:
+        def accepted():
             status, body = probe(origin, key, "/receipt")
             if status == 200 and body != previous and re.fullmatch(rb"[1-9][0-9]{12}", body):
                 return int(body)
-            return None
 
         receipt = wait_for(accepted, 120, "No confirmed Discord delivery after one 503 response")
         print(f"Discord accepted the {script} synthetic 503 alert (receipt {receipt} ms UTC)")
     finally:
-        failed: list[str] = []
+        failed = []
         for name in disposable:
             try:
                 delete_proof_worker(name)
@@ -420,58 +273,38 @@ script_name = "{tail}"
         print(f"Verified disposable Workers deleted: {', '.join(disposable)}")
 
 
-def canary_settings(name: str) -> WorkerSettings | None:
-    raw = api("GET", f"scripts/{name}/settings", missing=True)
-    if raw is None:
-        return None
-    parsed = parse_worker_settings(raw, label=f"{name} settings")
-    if not owned(parsed):
+def canary_settings(name):
+    value = api("GET", f"scripts/{name}/settings", missing=True)
+    if value is not None and not owned(value):
         raise RuntimeError(f"Unowned Worker: {name}")
-    return parsed
+    return value
 
 
-def canary_schedules(name: str) -> list[str]:
-    return [item.cron for item in parse_schedules(api("GET", f"scripts/{name}/schedules"), label=f"{name} schedules")]
+def canary_schedules(name):
+    return [item["cron"] for item in api("GET", f"scripts/{name}/schedules")["schedules"]]
 
 
-def verify_canary(name: str, sha: str) -> None:
+def verify_canary(name, sha):
     value = canary_settings(name)
     if value is None or canary_schedules(name) != [CRON]:
         raise RuntimeError("Canary schedule readback disagrees with deployment")
-    bindings = {binding.name: binding for binding in value.bindings}
-    sha_binding = bindings.get("MUSIC_CANARY_BUILD_SHA")
-    enabled_binding = bindings.get("MUSIC_CANARY_ENABLED")
-    config_binding = bindings.get(CONFIG)
-    if (
-        sha_binding is None
-        or sha_binding.text != sha
-        or enabled_binding is None
-        or enabled_binding.text != "true"
-        or config_binding is None
-        or config_binding.kind != "secret_text"
-    ):
+    bindings = {binding["name"]: binding for binding in value["bindings"]}
+    if (bindings.get("MUSIC_CANARY_BUILD_SHA", {}).get("text") != sha
+            or bindings.get("MUSIC_CANARY_ENABLED", {}).get("text") != "true"
+            or bindings.get(CONFIG, {}).get("type") != "secret_text"):
         raise RuntimeError("Canary build, flag or secret readback disagrees with deployment")
     print(f"{name}: verified enabled on {sha}")
 
 
-def disarm_canary() -> None:
+def disarm_canary():
     api("PUT", f"scripts/{CONSUMER}/schedules", [])
     api("DELETE", f"scripts/{CONSUMER}/secrets/{CONFIG}", missing=True)
-    if canary_schedules(CONSUMER):
-        raise RuntimeError("Canary disarm did not clear the schedule and credential")
-    settings = canary_settings(CONSUMER)
-    if settings is None or canary_enabled(settings):
+    if canary_schedules(CONSUMER) or canary_enabled(canary_settings(CONSUMER)):
         raise RuntimeError("Canary disarm did not clear the schedule and credential")
     print(f"{CONSUMER}: verified disabled")
 
 
-def launch_canary(
-    directory: Path,
-    name: str,
-    mode: str,
-    sha: str,
-    rollback: Callable[[], None],
-) -> None:
+def launch_canary(directory, name, mode, sha, rollback):
     value = os.environ.get(CONFIG, "")
     if not 0 < len(value) <= 2048:
         raise RuntimeError("Missing or invalid dedicated canary configuration")
@@ -483,7 +316,7 @@ def launch_canary(
         raise
 
 
-def production_canary(directory: Path, phase: str, sha: str) -> None:
+def production_canary(directory, phase, sha):
     value = canary_settings(CONSUMER)
     if value is None:
         raise RuntimeError("Production 5xx alerts Worker must be deployed first")
@@ -497,13 +330,13 @@ def production_canary(directory: Path, phase: str, sha: str) -> None:
     launch_canary(directory, CONSUMER, "production", sha, disarm_canary)
 
 
-def clean_canary_stage() -> None:
+def clean_canary_stage():
     if canary_settings(STAGE) is not None:
         delete_proof_worker(STAGE)
     print(f"{STAGE}: verified deleted")
 
 
-def stage_canary(directory: Path, sha: str) -> None:
+def stage_canary(directory, sha):
     if canary_settings(STAGE) is not None:
         raise RuntimeError("Disposable canary Worker already exists")
     launch_canary(directory, STAGE, "test", sha, clean_canary_stage)

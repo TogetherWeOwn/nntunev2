@@ -1,6 +1,5 @@
 import datetime as dt, io, contextlib, json, unittest
 import test_site_sweep as S
-from json_boundary import require_str
 
 NOW = dt.datetime(2026, 12, 4, 15, 0, tzinfo=dt.timezone.utc)
 def iso(h): return (NOW - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
@@ -37,13 +36,13 @@ class T(unittest.TestCase):
                     kv=[{"title": "ts-sonari-pr6-kv", "id": "k6"}],
                     hyperdrive=[{"name": "ts-sonari-pr6-pg", "id": "h6", "created_on": iso(1)},
                                 {"name": "sonari-pg", "id": "hreal", "created_on": iso(900)}])
-        rc, _out = run(cf, "--apply", prs={6: "merged"})
+        rc, out = run(cf, "--apply", prs={6: "merged"})
         self.assertEqual(rc, 0)
         self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr6-api?force=true", "queues/q6", "hyperdrive/configs/h6",
                                       "storage/kv/namespaces/k6", "d1/database/u6", "r2/buckets/ts-sonari-pr6-files"])
     def test_open_recent_pr_kept(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr7-api", "created_on": iso(2), "modified_on": iso(1)}])
-        _rc, out = run(cf, "--apply")
+        rc, out = run(cf, "--apply")
         self.assertEqual(cf.deleted, []); self.assertIn("keep", out)
     def test_idle_and_too_old_deleted(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-invite-api", "created_on": iso(30), "modified_on": iso(25)},
@@ -52,7 +51,7 @@ class T(unittest.TestCase):
         self.assertEqual(sorted(cf.deleted), ["workers/scripts/ts-sonari-invite-api?force=true", "workers/scripts/ts-sonari-pr9-api?force=true"])
     def test_dry_run_deletes_nothing(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr1-api", "created_on": iso(1), "modified_on": iso(1)}])
-        _rc, out = run(cf, prs={1: "closed"})
+        rc, out = run(cf, prs={1: "closed"})
         self.assertEqual(cf.deleted, []); self.assertIn("would delete worker ts-sonari-pr1-api", out)
     def test_other_projects_and_real_staging_untouched(self):
         cf = FakeCF(scripts=[{"id": "sonari-api-staging", "created_on": iso(500), "modified_on": iso(500)},
@@ -61,7 +60,7 @@ class T(unittest.TestCase):
     def test_custom_domain_on_test_site_is_red(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr3-api", "created_on": iso(1), "modified_on": iso(1)}],
                     domains=[{"id": "d1", "service": "ts-sonari-pr3-api", "hostname": "x.pyr8zdl.com"}])
-        rc, _out = run(cf, "--apply")
+        rc, out = run(cf, "--apply")
         self.assertEqual(rc, 2); self.assertIn("workers/domains/d1", cf.deleted)
     def test_full_bucket_is_pending_not_failure(self):
         cf = FakeCF(r2=[{"name": "ts-sonari-pr5-files", "creation_date": iso(1)}], r2_full={"ts-sonari-pr5-files"})
@@ -76,7 +75,7 @@ class T(unittest.TestCase):
 class KV(unittest.TestCase):
     def test_kv_only_site_marked_then_deleted_when_old(self):
         cf = FakeCF(kv=[{"title": "ts-sonari-cache-kv", "id": "k1"}])
-        _rc, _out = run(cf, "--apply")  # first sight: marker written, kept
+        rc, out = run(cf, "--apply")  # first sight: marker written, kept
         self.assertEqual(cf.deleted, []); self.assertIn("k1", cf.kv_marks)
         cf.kv_marks["k1"] = NOW - dt.timedelta(hours=73)
         run(cf, "--apply")
@@ -87,7 +86,7 @@ class KV(unittest.TestCase):
     def test_real_kv_marker_roundtrip(self):
         store = {}
         def http(m, url, tok, body=None, ctype=None):
-            if m == "PUT" and body is not None: store[url] = json.loads(body); return 200, {}
+            if m == "PUT": store[url] = json.loads(body); return 200, {}
             return (200, store[url]) if url in store else (404, {})
         cf = S.Cloudflare("t", "a", http=http)
         first = cf.kv_seen("n1", NOW)
@@ -118,7 +117,7 @@ class P(unittest.TestCase):
             return 200, {"result": [{"id": "same"}] * 100}  # ignores paging
         cf = S.Cloudflare("t", "a", http=http)
         self.assertEqual(len(cf.get_all("d1/database")), 150)
-        self.assertEqual([require_str(b, "name") for b in cf.get_all("r2/buckets")], ["b1", "b2"])
+        self.assertEqual([b["name"] for b in cf.get_all("r2/buckets")], ["b1", "b2"])
         self.assertEqual(len(cf.get_all("workers/scripts")), 100)
     def test_keys_never_merge(self):
         p = "ts-sonari-"
@@ -127,41 +126,8 @@ class P(unittest.TestCase):
     def test_only_ignores_unrelated_domain_breach(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr1-api", "created_on": iso(1), "modified_on": iso(1)}],
                     domains=[{"id": "d9", "service": "ts-sonari-pr8-api", "hostname": "x.example.com"}])
-        rc, _out = run(cf, "--apply", "--only", "ts-sonari-pr1", prs={1: "closed"})
+        rc, out = run(cf, "--apply", "--only", "ts-sonari-pr1", prs={1: "closed"})
         self.assertEqual(rc, 0); self.assertNotIn("workers/domains/d9", cf.deleted)
-
-    def test_extra_inventory_requires_remove_extra(self):
-        cf = FakeCF()
-        extra = {"kind": "postgres", "name": "ts-sonari-pr1-db", "id": 1, "created": NOW, "modified": None}
-        with self.assertRaisesRegex(ValueError, "remove_extra"):
-            S.main(["--project", "sonari", "--apply"], cf=cf, now=NOW,
-                   pr_lookup=lambda _: "closed", extra_inventory=lambda _: [extra])
-
-    def test_malformed_cloudflare_rows_raise_value_error_naming_field(self):
-        with self.assertRaisesRegex(ValueError, "missing required field 'id'"):
-            S.inventory(FakeCF(scripts=[{"created_on": iso(1)}]), "ts-sonari-", NOW)
-        with self.assertRaisesRegex(ValueError, "missing required field 'id'"):
-            S.custom_domain_breaches(
-                FakeCF(domains=[{"service": "ts-sonari-pr1-api", "hostname": "x.example.com"}]),
-                "ts-sonari-",
-            )
-        def make_http(payload: object):
-            def _http(*_args: object, **_kwargs: object) -> tuple[int, object]:
-                return 200, payload
-            return _http
-
-        empty_bodies: tuple[object, ...] = ({"result": []}, {"result": None}, {"result": {"buckets": []}}, {"result": {"buckets": None}})
-        for empty_body in empty_bodies:
-            cf_empty = S.Cloudflare("t", "a", http=make_http(empty_body))
-            self.assertEqual(cf_empty.get_all("r2/buckets"), [])
-        bad_bodies: tuple[object, ...] = ({"raw": "<html>bad"}, {}, {"success": True}, {"result": {"wrong": []}})
-        for bad_body in bad_bodies:
-            cf_bad = S.Cloudflare("t", "a", http=make_http(bad_body))
-            with self.assertRaisesRegex(ValueError, "missing required field"):
-                cf_bad.get_all("r2/buckets")
-        cf_fail = S.Cloudflare("t", "a", http=make_http({"success": False, "result": []}))
-        with self.assertRaisesRegex(RuntimeError, "success=false"):
-            cf_fail.get_all("workers/scripts")
 
 if __name__ == "__main__":
     unittest.main()

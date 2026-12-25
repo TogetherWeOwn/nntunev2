@@ -1210,7 +1210,7 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         tracked = subprocess.run(['git', '-C', str(workspace), 'ls-files', '-z', '--', 'target'],
                                  capture_output=True, check=True, env=git_env)
         ignored = subprocess.run(['git', '-C', str(workspace), 'check-ignore', '-q', 'target'],
-                                 env=git_env, check=False)
+                                 env=git_env)
         if tracked.stdout or ignored.returncode != 0:
             result['reason'] = 'tracked or not ignored'
             continue

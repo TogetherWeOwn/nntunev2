@@ -178,7 +178,7 @@ COMMIT;
 """
     result = subprocess.run(
         ["psql", "--no-psqlrc", "--no-password", "--quiet", "--tuples-only", "--no-align",
-         "--set", "ON_ERROR_STOP=1"], input=sql, text=True, capture_output=True, timeout=60, env=child, check=False)
+         "--set", "ON_ERROR_STOP=1"], input=sql, text=True, capture_output=True, timeout=60, env=child)
     if result.returncode or not re.fullmatch(r"[tf](?:\|[tf]){8}\n", result.stdout):
         raise StagingApplyError("staging target, baseline or catalog read could not be verified")
     checks = ("issued identities", "login attributes", "role membership", "staging access", "database isolation",

@@ -5,13 +5,7 @@ if [[ $# != 0 || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != githu
 fi
 dir="$(mktemp -d)"
 trap 'jobs -pr | xargs -r kill; wait || :; rm -rf -- "$dir"' EXIT
-short_deadline="(\\+ *interval '|deadline *- *interval '23 hours 59 minutes )[0-9]{1,2} seconds?'"
-psql_run() {
-  if [[ "$*" =~ $short_deadline ]]; then
-    printf 'opening connections can use up this deadline: open the sessions it times, wait_for_marker for each, then set it with monitor\n' >&2; return 1
-  fi
-  env -i PATH="$PATH" PGAPPNAME="${PGAPPNAME:-}" PGOPTIONS='-c search_path=public,pg_catalog -c statement_timeout=30000' psql 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci?hostaddr=127.0.0.1' -X -q -v ON_ERROR_STOP=1 "$@"
-}
+psql_run() { env -i PATH="$PATH" PGAPPNAME="${PGAPPNAME:-}" PGOPTIONS='-c search_path=public,pg_catalog -c statement_timeout=30000' psql 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci?hostaddr=127.0.0.1' -X -q -v ON_ERROR_STOP=1 "$@"; }
 
 psql_run <<'SQL'
 INSERT INTO public.storage_environments VALUES

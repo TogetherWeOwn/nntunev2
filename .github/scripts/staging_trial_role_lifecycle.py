@@ -43,7 +43,7 @@ def connection(key, fixture, isolated):
 def psql_output(env, sql, stage):
     proc = subprocess.run(
         ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"], input=sql,
-        capture_output=True, text=True, env=env, timeout=60, check=False,
+        capture_output=True, text=True, env=env, timeout=60,
     )
     if proc.returncode:
         raise StagingApplyError(stage)

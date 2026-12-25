@@ -5,6 +5,7 @@ import io
 import hashlib
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -153,10 +154,11 @@ class EventMetadata(unittest.TestCase):
         value = {"number": 7, "repository": {"id": 1, "full_name": "o/r"},
                  "pull_request": meta(base=sha(1), head=sha(2))}
         value.update(overrides)
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
-            self.addCleanup(os.unlink, handle.name)
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(os.unlink, handle.name)
+        with handle:
             json.dump(value, handle)
-            return handle.name
+        return handle.name
 
     def test_event_matches_pinned_commits_and_repository(self):
         self.assertEqual(snapshot.event_metadata(self.event(), sha(1), sha(2))["number"], 7)
@@ -424,7 +426,7 @@ class SnapshotAndResume(GitCase):
         self.assertEqual(pairs, set())
 
     def test_snapshot_forgery_fails(self):
-        files_text, _text, evidence = self.evidence()
+        files_text, text, evidence = self.evidence()
         for name, mutate in (
                 ("bracket differs", lambda e: e["after"].update(changed_files=1)),
                 ("event differs", lambda e: e["event"]["base"].update(ref="release")),

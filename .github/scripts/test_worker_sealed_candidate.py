@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile

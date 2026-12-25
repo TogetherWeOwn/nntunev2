@@ -344,12 +344,12 @@ def main(argv=None):
             port = sock.getsockname()[1]
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp / "home"),
                "WRANGLER_SEND_METRICS": "false", "CI": "1", "NO_COLOR": "1"}
-        with open(tmp / "wrangler.log", "wb") as log:
-            proc = subprocess.Popen(
-                [shutil.which("node"), str(wrangler), "dev", "--config", str(tmp / "wrangler.toml"), "--local",
-                 "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(tmp / "state"),
-                 "--show-interactive-dev-session=false"],
-                cwd=str(tmp), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        log = open(tmp / "wrangler.log", "wb")
+        proc = subprocess.Popen(
+            [shutil.which("node"), str(wrangler), "dev", "--config", str(tmp / "wrangler.toml"), "--local",
+             "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(tmp / "state"),
+             "--show-interactive-dev-session=false"],
+            cwd=str(tmp), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         base = f"http://127.0.0.1:{port}"
         tail = lambda: redact("\n".join((tmp / "wrangler.log").read_text(errors="replace").splitlines()[-40:]))
         deadline = time.monotonic() + 180

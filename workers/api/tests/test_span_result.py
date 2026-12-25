@@ -1,3 +1,4 @@
+import copy
 import unittest
 
 from span_result import evaluate_negative, evaluate_positive

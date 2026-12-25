@@ -286,7 +286,7 @@ def strings(path, items, known):
         index = part[1] if part else index + 1
 
 
-def statements(kept=STATEMENT.match):
+def statements():
     files = sources()
     text_macros = macros(files)
     constants = {}
@@ -302,7 +302,7 @@ def statements(kept=STATEMENT.match):
     for path, items in sorted(files.items()):
         known = shared | constants[path]
         for line, sql in strings(path, items, text_macros):
-            if kept(sql):
+            if STATEMENT.match(sql):
                 for _ in range(3):
                     sql = PLACEHOLDER.sub(lambda match: known.get(match[1], match[0]), sql)
                 yield path.relative_to(SRC).as_posix(), line, sql.replace("{{}}", "{}")

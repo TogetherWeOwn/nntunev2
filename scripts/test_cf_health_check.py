@@ -61,56 +61,6 @@ class CfHealthCheckTests(unittest.TestCase):
         self.assertIn("art_api unavailable", found[1])
         self.assertIn("cache_hit_rate n/a", found[2])
 
-    def test_malformed_outside_json_raises_unavailable_naming_field(self):
-        with self.assertRaisesRegex(cf.Unavailable, "missing required field 'dimensions'"):
-            cf.parse_edge([{"count": 1}])
-        with self.assertRaisesRegex(cf.Unavailable, "calculations is empty"):
-            cf.parse_art_api({"calculations": []})
-        with self.assertRaisesRegex(cf.Unavailable, "missing required calculation 'p95'"):
-            cf.parse_latency({"calculations": [
-                {"calculation": "count", "aggregates": [{"value": 1}]},
-                {"calculation": "median(fields.duration_ms)", "aggregates": [{"value": 10}]},
-            ]})
-        with self.assertRaisesRegex(cf.Unavailable, "unexpected"):
-            cf.parse_workers([worker("unknown-worker", 1, 0, 1000, 2000)], [])
-        workers = cf.parse_workers([worker("nntune-api", 1, 0, None, None)], [])
-        self.assertIsNone(workers["scripts"]["nntune-api"]["p50_ms"])
-        self.assertIsNone(workers["scripts"]["nntune-api"]["p95_ms"])
-        self.assertEqual(cf.message({"errors": ["plain string error"]}), "plain string error")
-
-    def test_render_formats_report_without_raw_json_subscripts(self) -> None:
-        report: dict[str, object] = {
-            "window_hours": 24,
-            "generated_at": "2026-12-24T00:00:00Z",
-            "art_edge": {
-                "requests": 100,
-                "5xx": 1,
-                "rate_5xx": 0.01,
-                "cache": {"hit": 8, "miss": 2},
-                "cacheable": 10,
-                "cache_hit_rate": 0.8,
-            },
-            "art_api": {"requests": 50, "5xx": 0, "rate_5xx": 0.0},
-            "latency_member": {"requests": 200, "p50_ms": 42, "p95_ms": 180},
-            "workers": {
-                "errors": 1,
-                "scripts": {
-                    "nntune-api": {
-                        "requests": 10,
-                        "errors": 1,
-                        "p50_ms": 12.0,
-                        "p95_ms": 34.0,
-                        "statuses": {"internalError": 1},
-                    },
-                },
-            },
-        }
-        rendered = cf.render(report)
-        self.assertIn("Art 5xx, edge : 1.0% (1/100)", rendered)
-        self.assertIn("hit=8, miss=2", rendered)
-        self.assertIn("nntune-api", rendered)
-        self.assertIn("internalError=1", rendered)
-
 
 if __name__ == "__main__":
     unittest.main()

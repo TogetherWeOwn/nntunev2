@@ -183,7 +183,7 @@ def rows_of(path):
 
 def run_psql(script, what):
     done = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                          input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+                          input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if done.returncode:
         fail(f"psql failed in {what} (nothing of it was applied): "
              + done.stderr.decode(errors="replace").strip()[-400:])

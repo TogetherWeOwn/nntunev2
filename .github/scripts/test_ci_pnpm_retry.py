@@ -130,7 +130,7 @@ def job_needs(job_chunk):
 
 
 _PLAIN_KEY = r"[A-Za-z_][A-Za-z0-9_-]*:(?:\s|$)"
-_JOB_KEY_LINE = re.compile(r"^    (?!\s)(.*)$")
+_JOB_KEY_LINE = re.compile(rf"^    (?!\s)(.*)$")
 _STEP_DASH_LINE = re.compile(r"^      -(.*)$")
 _STEP_KEY_LINE = re.compile(r"^        (?!\s)(.*)$")
 

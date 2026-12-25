@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from check_traceability import TraceabilityError, main, parse_list_output
+from check_traceability import TraceabilityError, check, main, parse_list_output
 
 LIST_TWO_FILES = """\
 Listing tests:

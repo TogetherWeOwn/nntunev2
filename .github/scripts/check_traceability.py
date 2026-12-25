@@ -196,7 +196,7 @@ def main(argv=None):
         return 2
     for drift in drifts:
         print(f"::error::traceability: {drift}")
-    listed, _total = parse_list_output(list_text)
+    listed, total = parse_list_output(list_text)
     print(
         f"traceability: checked {len(listed)} spec files "
         f"({sum(len(t) for t in listed.values())} tests) "

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -12,9 +13,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_web_bundle_budget import (
+    BUDGET_CLIENT_JS_BYTES,
+    TOP_FILES_ON_REPORT,
     BudgetError,
     BudgetExceeded,
     check,
+    default_client_dir,
+    measure,
 )
 from check_web_bundle_budget import (
     main as budget_main,

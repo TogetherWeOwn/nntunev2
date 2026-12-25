@@ -42,7 +42,7 @@ def run_sql(child, sql):
              "--set", "ON_ERROR_STOP=1", "--set", "VERBOSITY=verbose", "--set", "SHOW_CONTEXT=never",
              "--single-transaction"],
             input=sql, text=True, capture_output=True, timeout=120,
-            env={**child, "PGOPTIONS": SESSION_OPTIONS}, check=False)
+            env={**child, "PGOPTIONS": SESSION_OPTIONS})
     except subprocess.TimeoutExpired:
         raise FixtureError("psql timed out; the transaction outcome is unknown") from None
     if result.returncode != 0:

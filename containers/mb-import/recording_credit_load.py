@@ -194,7 +194,7 @@ def load(path, chunk_rows, pause):
     for chunk in chunks(path, chunk_rows):
         script = STAGE_SQL.encode() + b"".join(chunk) + APPLY_SQL.encode()
         done = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                              input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+                              input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if done.returncode:
             fail(f"psql failed in chunk {count + 1} (nothing of it was applied): "
                  + done.stderr.decode(errors="replace").strip()[-400:])

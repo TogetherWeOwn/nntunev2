@@ -1,6 +1,6 @@
 import signal
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import process_group
 

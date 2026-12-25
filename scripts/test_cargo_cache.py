@@ -111,7 +111,7 @@ class CacheTests(unittest.TestCase):
                 (parent / 'debug').mkdir(exist_ok=True)
                 (parent / 'debug' / 'release').touch()
         for child in (first, second):
-            _output, error = child.communicate(timeout=5)
+            output, error = child.communicate(timeout=5)
             self.assertEqual(child.returncode, 0, error.decode())
         self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
         slot, _, fd = cache.acquire(self.pool, self.policy, self.root)
@@ -309,7 +309,7 @@ class CacheTests(unittest.TestCase):
                              [slot_b / 'scratch' / ws_b])
         finally:
             os.close(fd_b)
-        _slot_a2, target_a2, fd_a2 = cache.acquire(self.pool, self.policy, work_a)
+        slot_a2, target_a2, fd_a2 = cache.acquire(self.pool, self.policy, work_a)
         try:
             (target_a2 / 'debug').mkdir()
             (target_a2 / 'debug' / 'marker-a2').write_text('a2')

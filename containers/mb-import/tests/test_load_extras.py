@@ -168,7 +168,7 @@ class PostgresTest(unittest.TestCase):
                                   f"FROM mb_release_group_info WHERE release_group_mbid = '{RG}'"), "2001-01-01|4|5")
         self.assertEqual(self.sql("SELECT catalogue_number FROM mb_release_label WHERE catalogue_number = ''"), "")
         self.assertEqual(self.sql(f"SELECT detail IS NULL FROM mb_artist_recording WHERE artist_mbid = '{B}'"), "t")
-        self.assertEqual(self.sql("SELECT source_sha256, rows FROM mb_extras_load WHERE table_name = 'mb_genre'"),
+        self.assertEqual(self.sql(f"SELECT source_sha256, rows FROM mb_extras_load WHERE table_name = 'mb_genre'"),
                          hashlib.sha256((self.dir / "mbdump-genre.tsv").read_bytes()).hexdigest() + "|2")
         self.assertNotIn("synthetic-fixture-only", result.stdout + result.stderr)
 

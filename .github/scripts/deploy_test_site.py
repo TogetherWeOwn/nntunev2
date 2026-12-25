@@ -1,4 +1,3 @@
-from collections.abc import Mapping
 import datetime as dt
 import hashlib
 import hmac
@@ -16,19 +15,6 @@ from urllib import error, request
 import staging_api_schema_gate as schema
 from apply_migration import (
     ApplyError, connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, sql_statements, transaction_body,
-)
-from json_boundary import (
-    JsonObject,
-    JsonValue,
-    expect_list,
-    expect_object,
-    object_keys,
-    optional_value,
-    require_bool,
-    require_field,
-    require_list,
-    require_object,
-    require_str,
 )
 from migration_rollback_safe import violations
 from nntune_test_site_sweep import (
@@ -128,7 +114,7 @@ def migration_body(entry):
     return transaction_body(data.decode())
 
 
-def seed_database(site: str) -> tuple[dict[str, object], str | None]:
+def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
     with Stage('PlanetScale connect'):
@@ -142,10 +128,8 @@ def seed_database(site: str) -> tuple[dict[str, object], str | None]:
     if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
         raise ValueError('invalid database branch suffix')
     username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
-    origin: dict[str, object] = {
-        'host': str(admin['PGHOST']), 'port': int(admin['PGPORT']), 'database': db,
-        'scheme': 'postgres', 'user': username,
-    }
+    origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
+              'scheme': 'postgres', 'user': username}
     if created is not None:
         print(f'Preview database reused, originally created at {created.isoformat()}')
         return origin, None
@@ -207,26 +191,11 @@ class Stage:
         suffix = suffix or f' [{exc.reason if isinstance(exc, ApplyError) and exc.reason else type(exc).__name__}]'
         raise StageError(f'{self.name} failed{suffix}') from None
 
-    def api(
-        self,
-        cloud: sweep.CloudflareClient,
-        method: str,
-        path: str,
-        body: object = None,
-        content_type: str = 'application/json',
-    ) -> JsonValue:
-        self.status, payload = cloud.http(
-            method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type
-        )
-        if self.status not in (200, 201, 204):
+    def api(self, cloud, method, path, body=None, content_type='application/json'):
+        self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
+        if self.status not in (200, 201, 204) or payload.get('success') is False:
             raise RuntimeError('Cloudflare request failed')
-        label = f'Cloudflare {method} {path} response'
-        obj = expect_object(payload, label=label)
-        if not object_keys(obj):
-            return None
-        if not require_bool(obj, 'success', label=label):
-            raise RuntimeError('Cloudflare request failed')
-        return optional_value(obj, 'result')
+        return payload.get('result')
 
 
 def pending_migrations(entries, rows):
@@ -321,15 +290,7 @@ def prepare_preview_database(site, reuse, *, seed_reused=None):
             psql(owner, transaction_body(seed_reused()), single_transaction=True)
 
 
-def _origin_matches(drive_origin: JsonObject, expected: Mapping[str, object]) -> bool:
-    for field, value in expected.items():
-        actual = require_field(drive_origin, field, label='Cloudflare Hyperdrive origin')
-        if type(actual) is not type(value) or actual != value:
-            return False
-    return True
-
-
-def app_worker_missing(cloud: sweep.CloudflareClient, site: str) -> bool:
+def app_worker_missing(cloud, site):
     # Only Cloudflare's own 404 counts. Any other failure stops the run and leaves the preview alone.
     with Stage('Preview bindings') as stage:
         stage.status, _ = cloud.http('GET', f'{sweep.CF}/accounts/{cloud.a}/workers/scripts/{site}-app/settings', cloud.t)
@@ -338,43 +299,26 @@ def app_worker_missing(cloud: sweep.CloudflareClient, site: str) -> bool:
     return stage.status == 404
 
 
-def existing_drive_id(cloud: sweep.CloudflareClient, site: str) -> str:
+def existing_drive_id(cloud, site):
     with Stage('Preview bindings') as stage:
-        settings = expect_object(
-            stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings'),
-            label='Cloudflare preview settings',
-        )
-        raw_bindings = require_list(settings, 'bindings', label='Cloudflare preview settings')
-        bindings: dict[str, JsonObject] = {}
-        for raw_binding in raw_bindings:
-            binding = expect_object(raw_binding, label='Cloudflare preview binding')
-            name = require_str(binding, 'name', label='Cloudflare preview binding', non_empty=True)
-            bindings[name] = binding
+        settings = stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings')
+        bindings = {binding['name']: binding for binding in settings['bindings']}
         drive = bindings['HYPERDRIVE']
-        audio = bindings['TEST_AUDIO']
-        session_secret = bindings['SESSION_SECRET_BASE64']
-        vault_kek = bindings['VAULT_KEK_BASE64']
-        if (require_str(drive, 'type', label='HYPERDRIVE binding') != 'hyperdrive'
-                or require_str(audio, 'type', label='TEST_AUDIO binding') != 'r2_bucket'
-                or require_str(audio, 'bucket_name', label='TEST_AUDIO binding') != f'{site}-audio'
-                or require_str(session_secret, 'type', label='SESSION_SECRET_BASE64 binding') != 'secret_text'
-                or require_str(vault_kek, 'type', label='VAULT_KEK_BASE64 binding') != 'secret_text'):
+        id_ = drive['id']
+        if (drive['type'] != 'hyperdrive' or bindings['TEST_AUDIO']['type'] != 'r2_bucket'
+                or bindings['TEST_AUDIO']['bucket_name'] != f'{site}-audio'
+                or bindings['SESSION_SECRET_BASE64']['type'] != 'secret_text'
+                or bindings['VAULT_KEK_BASE64']['type'] != 'secret_text'):
             raise RuntimeError('Incomplete preview bindings')
-        id_ = require_str(drive, 'id', label='HYPERDRIVE binding', non_empty=True)
     with Stage('Preview inventory'):
         for path, field, suffix in (('r2/buckets', 'name', 'audio'), ('queues', 'queue_name', 'jobs'),
                                     ('storage/kv/namespaces', 'title', 'state')):
-            matches = 0
-            for raw_row in cloud.get_all(path):
-                row = expect_object(raw_row, label=f'Cloudflare {path} item')
-                if require_str(row, field, label=f'Cloudflare {path} item', non_empty=True) == f'{site}-{suffix}':
-                    matches += 1
-            if matches != 1:
+            if sum(row[field] == f'{site}-{suffix}' for row in cloud.get_all(path)) != 1:
                 raise RuntimeError('Incomplete preview inventory')
     return id_
 
 
-def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
+def deploy(key, sha, subdomain, artifact):
     config = site_settings(key, sha, subdomain)
     site = config['name'].removesuffix('-app')
     work = Path(artifact).resolve()
@@ -391,7 +335,7 @@ def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
     fixtures = list(fixture_objects())
     # A Cloudflare failure after the database exists strands it, so prove access first.
     with Stage('Cloudflare preflight') as stage:
-        expect_list(stage.api(cloud, 'GET', 'hyperdrive/configs'), label='Cloudflare preflight result')
+        stage.api(cloud, 'GET', 'hyperdrive/configs')
     with Stage('PlanetScale seed'):
         origin, password = seed_database(site)
     if password is None and app_worker_missing(cloud, site):
@@ -408,28 +352,18 @@ def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
         id_ = existing_drive_id(cloud, site)
     else:
         with Stage('Hyperdrive create') as stage:
-            created_drive = expect_object(
-                stage.api(cloud, 'POST', 'hyperdrive/configs', {
-                    'name': f'{site}-hyperdrive', 'origin': {**origin, 'password': password},
-                    'caching': {'disabled': True}, 'origin_connection_limit': 5,
-                }),
-                label='Cloudflare Hyperdrive create result',
-            )
-            id_ = require_str(created_drive, 'id', label='Cloudflare Hyperdrive create result', non_empty=True)
+            id_ = stage.api(cloud, 'POST', 'hyperdrive/configs', {
+                'name': f'{site}-hyperdrive', 'origin': {**origin, 'password': password},
+                'caching': {'disabled': True}, 'origin_connection_limit': 5,
+            })['id']
     with Stage('Hyperdrive readback') as stage:
         if not re.fullmatch(r'[a-f0-9]{32}', id_):
             raise RuntimeError('Hyperdrive identity unavailable')
-        drive = expect_object(
-            stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}'),
-            label='Cloudflare Hyperdrive readback result',
-        )
-        caching = require_object(drive, 'caching', label='Cloudflare Hyperdrive readback')
-        drive_origin = require_object(drive, 'origin', label='Cloudflare Hyperdrive readback')
-        if (not require_bool(caching, 'disabled', label='Cloudflare Hyperdrive caching')
-                or require_str(drive_origin, 'database', label='Cloudflare Hyperdrive origin') != f'{site}-db'):
+        drive = stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}')
+        if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
             raise RuntimeError('Hyperdrive isolation readback failed')
-        if reuse and (require_str(drive, 'name', label='Cloudflare Hyperdrive readback') != f'{site}-hyperdrive'
-                      or not _origin_matches(drive_origin, origin)):
+        if reuse and (drive['name'] != f'{site}-hyperdrive'
+                      or any(drive['origin'][field] != value for field, value in origin.items())):
             raise RuntimeError('Hyperdrive origin mismatch')
     prepare_preview_database(site, reuse, seed_reused=catalogue_sql)
     # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.

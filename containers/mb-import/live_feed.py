@@ -89,7 +89,7 @@ def verify(archive, signature, keyring, fingerprint, work):
             result = subprocess.run(
                 ["gpgv", "--homedir", directory, "--keyring", str(keyring), "--status-fd", "1",
                  str(path / "signature"), str(path / "packet")],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, timeout=20, check=False,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, timeout=20,
             )
     except (OSError, subprocess.SubprocessError):
         raise RefreshError("signature_verifier_failed") from None

@@ -27,7 +27,7 @@ DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 
 def run(command, env, *, data=None, check=True, timeout=90):
     try:
-        result = subprocess.run(command, input=data, capture_output=True, env=env, timeout=timeout, check=False)
+        result = subprocess.run(command, input=data, capture_output=True, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{Path(command[0]).name} command exceeded its deadline") from None
     if check and result.returncode:

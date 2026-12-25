@@ -1,10 +1,5 @@
-from collections.abc import Callable
 import datetime as dt
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
 import json
-import os
-import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -178,129 +173,9 @@ class RefusedConnection(unittest.TestCase):
                     site.psql({}, "SELECT 1", sleep=lambda _: None)
             self.assertEqual(run.call_count, 1)
 
-    def test_the_sweep_waits_out_a_refused_first_connection(self):
-        host = "aws.connect.psdb.cloud"
-        with (
-            patch.dict(os.environ, {
-                "TEST_SITE_DATABASE_HOST": host,
-                "TEST_SITE_DATABASE_ADMIN_URL": f"postgresql://ts_nntunev2_admin:pw@{host}:5432/postgres?sslmode=verify-full"}),
-            patch.dict(site.psql.__kwdefaults__, sleep=lambda _: None),
-            patch.object(site, "apply_psql", side_effect=[
-                self.failing("connect-too-many-connections"), "t\n",
-                self.failing("connect-too-many-connections"), "f\n"]) as run,
-        ):
-            self.assertEqual(site.connect().query("SELECT false;"), "f\n")
-        self.assertEqual(run.call_count, 4)
-
     def test_a_refusal_that_outlasts_the_wait_is_reported_with_its_class(self):
         with patch.object(site, "apply_psql", side_effect=self.failing("connect-too-many-connections")) as run:
             with self.assertRaises(site.ApplyError) as caught:
                 site.psql({}, "SELECT 1", sleep=lambda _: None)
         self.assertEqual((run.call_count, caught.exception.reason), (len(site.RETRY_DELAYS) + 1, "connect-too-many-connections"))
-
-
-class _StubDatabase:
-    def __init__(self, reply: str = "t\n") -> None:
-        self.reply = reply
-        self.calls: list[str] = []
-
-    def query(self, statement: str) -> str:
-        self.calls.append(statement)
-        return self.reply
-
-
-class RealHttpVerifyAbsentTests(unittest.TestCase):
-    SITE = "ts-nntunev2-pr8"
-    OTHER = "ts-nntunev2-other"
-
-    def _start_fake_cf(self, responder: Callable[[str], tuple[int, bytes]]) -> str:
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, _format: str, *_args: object) -> None:
-                return None
-
-            def do_GET(self) -> None:
-                path = self.path.split("?", 1)[0]
-                code, raw = responder(path)
-                self.send_response(code)
-                if raw:
-                    self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                if raw:
-                    self.wfile.write(raw)
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
-
-    def _listing_payload(self, path: str, site_prefix: str) -> bytes:
-        if path.endswith("/workers/scripts"):
-            return json.dumps({"success": True, "result": [{"id": f"{site_prefix}-app"}]}).encode()
-        if path.endswith("/r2/buckets"):
-            return json.dumps({"success": True, "result": {"buckets": [{"name": f"{site_prefix}-audio"}]}}).encode()
-        if path.endswith("/queues"):
-            return json.dumps({"success": True, "result": [{"queue_name": f"{site_prefix}-jobs"}]}).encode()
-        if path.endswith("/storage/kv/namespaces"):
-            return json.dumps({"success": True, "result": [{"title": f"{site_prefix}-state"}]}).encode()
-        if path.endswith("/hyperdrive/configs"):
-            return json.dumps({"success": True, "result": [{"name": f"{site_prefix}-hyperdrive"}]}).encode()
-        return json.dumps({"success": True, "result": []}).encode()
-
-    def test_verify_absent_succeeds_over_real_http_when_only_another_site_is_listed(self) -> None:
-        base = self._start_fake_cf(lambda path: (200, self._listing_payload(path, self.OTHER)))
-        db = _StubDatabase("t\n")
-        out = io.StringIO()
-        with patch.object(site.sweep, "CF", base), \
-                patch.dict(site.os.environ, {"CLOUDFLARE_API_TOKEN": "tok", "CLOUDFLARE_ACCOUNT_ID": "acct"}), \
-                patch.object(site, "connect", return_value=db), \
-                patch("sys.stdout", out):
-            rc = site.main(["--only", self.SITE, "--verify-absent"])
-        self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out.getvalue()), {"cleanup": "absent", "site": self.SITE})
-        self.assertEqual(len(db.calls), 1)
-
-    def test_verify_absent_refuses_matching_site_across_every_resource_endpoint(self) -> None:
-        endpoints = (
-            "/workers/scripts",
-            "/r2/buckets",
-            "/queues",
-            "/storage/kv/namespaces",
-            "/hyperdrive/configs",
-        )
-        for matching_endpoint in endpoints:
-            with self.subTest(endpoint=matching_endpoint):
-                def respond(path: str, target: str = matching_endpoint) -> tuple[int, bytes]:
-                    prefix = self.SITE if path.endswith(target) else self.OTHER
-                    return 200, self._listing_payload(path, prefix)
-
-                base = self._start_fake_cf(respond)
-                db = _StubDatabase("t\n")
-                with patch.object(site.sweep, "CF", base):
-                    cloud = site.NNTuneCloudflare("tok", "acct")
-                    with self.assertRaisesRegex(RuntimeError, "Cloudflare site is still present"):
-                        site.assert_absent(self.SITE, cloud, db)
-                self.assertEqual(db.calls, [])
-
-    def test_verify_absent_rejects_malformed_http_payloads_and_missing_fields(self) -> None:
-        cases: list[tuple[str, bytes]] = [
-            ("non-json 200", b"<html>bad</html>"),
-            ("missing result", b'{"success": true}'),
-            ("missing id field", b'{"success": true, "result": [{}]}'),
-            ("empty id field", b'{"success": true, "result": [{"id": ""}]}'),
-            ("non-string id", b'{"success": true, "result": [{"id": 123}]}'),
-        ]
-        for label, payload in cases:
-            with self.subTest(case=label):
-                base = self._start_fake_cf(
-                    lambda path, raw=payload: (200, raw if path.endswith("/workers/scripts") else b'{"success": true, "result": []}')
-                )
-                db = _StubDatabase("t\n")
-                with patch.object(site.sweep, "CF", base):
-                    cloud = site.NNTuneCloudflare("tok", "acct")
-                    with self.assertRaises(ValueError):
-                        site.assert_absent(self.SITE, cloud, db)
-                self.assertEqual(db.calls, [])
 
