@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page } from '@playwright/test';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 
 export const approvedDesignScenarios = [1440, 375].flatMap((width) =>
 	(['light', 'dark'] as const).map((colorScheme) => ({
@@ -57,6 +58,7 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 		localStorage.setItem(`nntune.library.favorites.v1.${context}`, JSON.stringify([trackId, 'bloom']));
 		localStorage.setItem('nntune:sound-preference:v1', JSON.stringify({ version: 1, volume: .72, muted: false }));
 	}, currentTrackId);
+	await hideNoSongs(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
 	await page.route('**/v1/releases', (route) => route.fulfill({ json: [{
 		mbid: rows[0].release_mbid, title: 'Catalogue fixture album', release_type: 'Album'

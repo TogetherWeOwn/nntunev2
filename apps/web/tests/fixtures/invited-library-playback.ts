@@ -1,5 +1,6 @@
 import { expect, type Page, type Route } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../../e2e/helpers/private-music-journey.js';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 import { fixtureCookie, hasFixtureSession, serveFlac } from '../helpers/private-music-fixture.js';
 
 const listener = 'synthetic-listener';
@@ -23,6 +24,7 @@ export async function mockInvitedLibraryPlayback(page: Page, origin: string, fix
 	let playback: { trackId: string; sessionId: string } | undefined;
 	const mediaPath = (trackId: string) => `/v1/plays/media/${trackId}/${playback?.sessionId}/${playIdFor(trackId)}`;
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+	await hideNoSongs(page);
 	await page.route(`${origin}/v1/me/likes/session`, async (route) => {
 		if (!isListener(await route.request().headerValue('cookie'))) return route.fulfill({ status: 401 });
 		if (fixture.isRevoked?.()) return route.fulfill({ status: 403 });

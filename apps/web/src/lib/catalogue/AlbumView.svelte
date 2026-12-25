@@ -16,7 +16,7 @@
 	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
-	import { songRadio } from './radio-actions.js';
+	import { openRadio, songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
@@ -138,7 +138,7 @@
 			menu={[
 				...(open.length ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, open, undefined, session)) }] : []),
 				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),
-				...(open.length ? [{ label: 'Go to album radio', run: () => act((session) => import('./radio.js').then((radio) => radio.startRadio(player, [{ kind: 'album', mbid: album.mbid }], album.title, session))) }] : []),
+				...(open.length ? [{ label: 'Go to album radio', run: () => act((session) => openRadio(player, [{ kind: 'album', mbid: album.mbid }], album.title, session)) }] : []),
 				shareMenuAction({ kind: 'album', id: pageId(album), title: album.title, ...(album.artist && { subtitle: album.artist }), ...(album.art_url && { artUrl: album.art_url }) })
 			]}
 			{sorts} bind:query bind:sort bind:view={layout}

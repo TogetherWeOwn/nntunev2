@@ -21,7 +21,7 @@
 	import { shareMenuAction } from '#lib/share/shareActions.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
-	import { songRadio } from '#lib/catalogue/radio-actions.js';
+	import { openRadio, songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import type { TrackRow } from '#lib/ui/track-table.js';
 
@@ -86,7 +86,7 @@
 		<div class="actions">
 			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => artist.act((session) => playAll(player, popular, undefined, session))}
 				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
-				menu={[...(firstPlayable >= 0 ? [{ label: 'Go to artist radio', run: () => artist.act((session) => import('#lib/catalogue/radio.js').then((radio) => radio.startRadio(player, [{ kind: 'artist', mbid }], head.name, session))) }] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
+				menu={[...(firstPlayable >= 0 ? [{ label: 'Go to artist radio', run: () => artist.act((session) => openRadio(player, [{ kind: 'artist', mbid }], head.name, session)) }] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}
 		</div>
 		{#if popular.length}

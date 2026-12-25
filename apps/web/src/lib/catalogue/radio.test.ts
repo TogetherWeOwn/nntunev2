@@ -5,6 +5,8 @@ import { hidden } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
 import type { PickedId } from './ids.js';
+import { claimPlay } from '../latest.js';
+import { clearToasts, readToasts } from '../shell/toasts.js';
 import { playTracks } from './play.js';
 import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
@@ -34,6 +36,7 @@ describe('smartShuffle', () => {
 
 	it('starts on a song the member has not blocked, as plain Shuffle does', async () => {
 		const [blocked, allowed] = [song('blocked'), song('allowed')];
+		vi.spyOn(hidden, 'known').mockResolvedValue(true);
 		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked.mbid);
 		vi.spyOn(Math, 'random').mockReturnValue(0.75);
 		const playSelected = vi.fn().mockResolvedValue(undefined);
@@ -83,7 +86,34 @@ describe('a radio that answers after the member chose another song', () => {
 		expect(playSelected.mock.calls[0][0].tracks.map((track: { id: string }) => track.id)).toEqual(['chosen']);
 	});
 
+	it.each([
+		['radio', (p: never) => startRadio(p, [{ kind: 'track', mbid: MBID }], 'Test')],
+		['Smart Shuffle', (p: never) => smartShuffle(p, [song('own'), song('two')])]
+	])('says nothing about a %s that fails after a newer control', async (_name, start) => {
+		const { player: fake, playSelected } = player();
+		const reply = late();
+		const started = start(fake);
+		claimPlay();
+		reply.reject(new Error('synthetic'));
+		await started;
+		expect(playSelected).not.toHaveBeenCalled();
+		expect(readToasts()).toEqual([]);
+		clearToasts();
+	});
+
+	it('does not start for a press that a control overtook while the code loaded', async () => {
+		const { player: fake, playSelected } = player();
+		const read = vi.fn(() => Promise.resolve({ items: [{ ...song('x'), mbid: MBID }] }));
+		radioReply.next = read;
+		const pressed = claimPlay();
+		claimPlay();
+		await startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test', undefined, undefined, pressed);
+		expect(read).not.toHaveBeenCalled();
+		expect(playSelected).not.toHaveBeenCalled();
+	});
+
 	it('still plays when nothing else was chosen meanwhile', async () => {
+		vi.spyOn(hidden, 'known').mockResolvedValue(true);
 		const { player: fake, playSelected } = player();
 		radioReply.next = () => Promise.resolve({ items: [{ ...song('x'), mbid: MBID }] });
 		await startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test');
@@ -98,6 +128,7 @@ describe('startRadio', () => {
 		const [blocked, allowed] = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
 		const items = [blocked, allowed].map((mbid) => ({ ...song(mbid), track_id: mbid }));
 		radioReply.next = () => Promise.resolve({ items });
+		vi.spyOn(hidden, 'known').mockResolvedValue(true);
 		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked);
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const player = { queue: createQueueController(createQueue([])), media: { playSelected }, announceQueue: () => {} };

@@ -7,6 +7,7 @@ import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DevicesApi, DeviceState, DeviceSync, MemberDevice } from './devicesApi.js';
+import { attempt, claimPlay, onAttemptEnd, sendControl } from '../latest.js';
 import { selectTrack, type QueueState } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
@@ -17,6 +18,8 @@ const parseWire = (wire: DeviceTrackId): { recording: RecordingId; edition?: Pla
 	const at = wire.indexOf('_');
 	return at < 0 ? { recording: wire as string } : { recording: wire.slice(0, at), edition: wire.slice(at + 1) };
 };
+
+const sameRecording = (a: DeviceTrackId | null | undefined, b: DeviceTrackId) => !!a && parseWire(a).recording === parseWire(b).recording;
 
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
@@ -66,6 +69,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let owed = false;
 	let fastUntil = 0;
 	let moving = $state.raw(false);
+	/** True once a song has sounded here since the last move began. */
+	let startedHere = false;
+	/** Gives playback back after a failed move, once every press of Play here has turned out to make no sound. */
+	let giveBack: (() => void) | undefined;
+	/** Songs a move started elsewhere after a newer choice here that has not started yet. They stop when it does. */
+	let overtaken: { device: MemberDevice; ids: readonly DeviceTrackId[] } | undefined;
+	/** The player a move paused, and whether it was playing, or a Play sent to it before the move has worked since. */
+	let source: { readonly id: string; playing: boolean } | undefined;
 	let watch: { check: (rows: MemberDevice[]) => void; cancel: () => void } | undefined;
 
 	const hidden = () => document.visibilityState !== 'visible';
@@ -146,12 +157,26 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		document.addEventListener('visibilitychange', wake);
 		window.addEventListener('pagehide', leave);
 		window.addEventListener('pageshow', back);
+		const unwatchSound = media.playbackStatus.subscribe((status) => {
+			// 'starting' can still end in an error or a refusal, so only sound counts.
+			if (status === 'playing') {
+				startedHere = true;
+				if (overtaken) pauseMoved(overtaken);
+				overtaken = undefined;
+			}
+			// The status also changes while the audio element attaches. Reading player state there would attach it again and cancel its play().
+			untrack(() => giveBack?.());
+		});
+		const unwatchAttempts = onAttemptEnd(() => giveBack?.());
 		kick(0);
 		return () => {
 			document.removeEventListener('visibilitychange', wake);
 			window.removeEventListener('pagehide', leave);
 			window.removeEventListener('pageshow', back);
 			clearTimeout(timer);
+			unwatchSound();
+			unwatchAttempts();
+			overtaken = giveBack = source = undefined;
 			watch?.cancel();
 			moving = false;
 			lifetime.abort();
@@ -181,7 +206,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		else if (command.kind === 'next') media.nextFromQueue();
 		else if (command.kind === 'previous') media.previousFromTransport();
 		else if (command.kind === 'volume') media.sound.setVolume(command.args.level / 100);
-		else await playHere(command.args.track_id, command.args.position_ms, command.args.queue);
+		else await attempt(playHere(command.args.track_id, command.args.position_ms, command.args.queue));
 		kick();
 	}
 
@@ -189,6 +214,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const session = mine, client = api;
 		if (!session || !client) return;
 		const here = () => mine === session && !queue.purging;
+		claimPlay();
 		player.ensurePlaybackSession();
 		player.stopPlayback();
 		let base: QueueState;
@@ -226,6 +252,13 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		devices = devices.map((row) => row.device_id === device.device_id && row.state ? { ...row, state: { ...row.state, ...patch } } : row);
 	}
 
+	/** Pauses `device` while it still plays one of the songs a move gave it, not one chosen there since. */
+	function pauseMoved({ device, ids }: { device: MemberDevice; ids: readonly DeviceTrackId[] }): void {
+		const session = mine, now = devices.find((row) => row.device_id === device.device_id);
+		if (!now || !isPlaying(now) || !ids.some((id) => sameRecording(now.state!.track_id, id))) return;
+		void send(device, { kind: 'pause' })?.catch(() => { if (session === mine) player.announceQueue(`Could not reach ${device.label}.`, true); });
+	}
+
 	function confirm(target: MemberDevice, trackId: DeviceTrackId): Promise<boolean | undefined> {
 		const sentAt = Date.now();
 		fastUntil = sentAt + CONFIRM_MS;
@@ -241,7 +274,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const me = {
 				check: (rows: MemberDevice[]) => {
 					const state = rows.find((row) => row.device_id === target.device_id)?.state;
-					if (state && state.track_id && parseWire(state.track_id).recording === parseWire(trackId).recording && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
+					if (state && sameRecording(state.track_id, trackId) && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
 				},
 				cancel: () => finish(undefined)
 			};
@@ -284,49 +317,79 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
 			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(wireId);
 			let moved: boolean | undefined = false;
-			moving = true;
+			// A song or control pressed here while the move is out wins over it, whether it works or fails.
+			const move = sendControl();
 			try {
-				if (from) await send(from, { kind: 'pause' });
-				else media.pauseCurrent();
-				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
-				moved = await confirm(device, trackId);
-			} catch {}
-			if (session !== mine) return;
-			moving = false;
-			if (moved === undefined) return;
-			if (moved) {
-				if (!from) player.stopPlayback();
-				return kick(0);
-			}
-			void send(device, { kind: 'pause' })?.catch(() => undefined);
-			if (wasPlaying) {
-				if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
-				else void media.playCurrent();
-			}
-			player.announceQueue(!wasPlaying ? 'Could not move playback.'
-				: from ? `Could not move playback. Still playing on ${from.label}.` : 'Could not move playback. Playing here.', true);
-			kick(0);
+				moving = true;
+				overtaken = giveBack = undefined;
+				if (!from) media.pauseForMove();
+				startedHere = false;
+				const held = source = from && { id: from.device_id, playing: wasPlaying };
+				try {
+					if (from) await send(from, { kind: 'pause' });
+					if (session !== mine) return;
+					if (startedHere && !move.isLatest()) { moving = false; return kick(0); }
+					await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
+					if (session !== mine) return;
+					move.worked();
+					moved = await confirm(device, trackId);
+				} catch {}
+				if (session !== mine) return;
+				moving = false;
+				if (moved === undefined) return;
+				if (moved) {
+					if (move.isLatest()) {
+						// A song picked before the move can still be loading here, or have started since.
+						if (from) media.pauseForMove();
+						else player.stopPlayback();
+					}
+					else if (startedHere) pauseMoved({ device, ids });
+					else overtaken = { device, ids };
+					return kick(0);
+				}
+				void send(device, { kind: 'pause' })?.catch(() => undefined);
+				const back = giveBack = () => {
+					if (giveBack !== back || (!startedHere && (player.transportStatus === 'starting' || move.trying(!!from)))) return;
+					giveBack = undefined;
+					// Next and Previous pressed while the move held this player choose what goes on. Only a pause asks for silence.
+					const resumes = (held?.playing ?? wasPlaying) && !startedHere && !move.pausedSince();
+					if (resumes) {
+						if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
+						else void media.resumeAfterMove();
+					}
+					player.announceQueue(!resumes ? 'Could not move playback.'
+						: from ? `Could not move playback. Still playing on ${from.label}.` : 'Could not move playback. Playing here.', true);
+					kick(0);
+				};
+				back();
+			} finally { move.finish(); }
 		},
 
 		async playHereFromRemote(): Promise<void> {
 			const device = remote;
 			const trackId = device?.state?.track_id;
 			if (moving || !device || !trackId) return;
+			overtaken = giveBack = undefined;
 			const position = positionAfter(device, performance.now() - receivedAt);
 			void send(device, { kind: 'pause' })?.catch(() => undefined);
-			await playHere(trackId, position);
+			await attempt(playHere(trackId, position));
 			kick(0);
 		},
 
 		async control(kind: 'play' | 'pause' | 'next' | 'previous'): Promise<void> {
 			const device = remote, session = mine;
-			if (moving || !device?.state) return;
+			if (moving || !session || !device?.state) return;
+			const press = sendControl();
+			overtaken = giveBack = undefined;
 			try {
 				await send(device, { kind });
+				if (session !== mine) return;
+				press.worked();
+				// This Play was pressed before the move that is out, and has only now worked.
+				if (kind === 'play' && moving && source?.id === device.device_id) source.playing = true;
 			} catch {
 				return player.announceQueue(`Could not reach ${device.label}.`, true);
-			}
-			if (session !== mine) return;
+			} finally { press.finish(); }
 			if (kind === 'play' || kind === 'pause') pin(device, { paused: kind === 'pause' });
 			if (kind === 'pause') resumableId = device.device_id;
 			kick(0);

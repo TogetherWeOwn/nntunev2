@@ -4,8 +4,11 @@ import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import type { PickedId } from './ids.js';
+import { playRows } from '../library/play-rows.js';
 import { hidden } from '../settings/hidden.svelte.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks } from './play.js';
+import { clearToasts, readToasts } from '../shell/toasts.js';
+import { claimPlay } from '../latest.js';
+import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks } from './play.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
@@ -22,6 +25,8 @@ const firstId = playId(row('a', true));
 // @ts-expect-error Play and Shuffle could start a hidden song if the first song's id passed as a pressed one.
 const notPicked: PickedId = firstId;
 void notPicked;
+
+beforeEach(() => void vi.spyOn(hidden, 'known').mockResolvedValue(true));
 
 describe('playTracks', () => {
 	it('queues only available tracks and starts the chosen one', async () => {
@@ -93,6 +98,48 @@ describe('where a list starts', () => {
 		expect(queue.snapshot).toBe(before);
 		expect(queue.hasLibraryTrack('a')).toBe(false);
 		expect(earlier()).toBe(true);
+	});
+});
+
+describe('while the hidden list is late or failed', () => {
+	beforeEach(() => void vi.mocked(hidden.known).mockResolvedValue(false));
+	afterEach(() => { clearToasts(); vi.restoreAllMocks(); });
+	const [a, b] = [row('a', true), row('b', true)];
+
+	it.each([
+		['Play starts nothing and says so', (player: never) => playAll(player, [a, b]), undefined],
+		['Play in the library starts nothing and says so', (player: never) => playRows(player, [a, b].map((track, index) => catalogueRow(track, index))), undefined],
+		['a picked row plays', (player: never) => playTracks(player, [a, b], b, picked), 'b'],
+		['a picked library row plays', (player: never) => playRows(player, [a, b].map((track, index) => catalogueRow(track, index)), 'b' as PickedId), 'b'],
+		['a button for one song plays it', (player: never) => playSong(player, a), 'a'],
+		['Play on a one-song list starts nothing and says so', (player: never) => playAll(player, [a]), undefined],
+		['Play with one song left to play starts nothing and says so', (player: never) => playAll(player, [row('off', false), b]), undefined],
+		['Play in the library with one song twice starts nothing and says so', (player: never) => playRows(player, [a, a].map((track, index) => catalogueRow(track, index))), undefined]
+	] as const)('%s', async (_, play, start) => {
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		await play({ queue: createQueueController(createQueue([])), media: { playSelected } } as never);
+		const [base, index] = playSelected.mock.calls[0] ?? [];
+		expect(base?.tracks[index].id).toBe(start);
+		expect(readToasts()).toHaveLength(start ? 0 : 1);
+	});
+
+	it('tells a member the server has signed out to sign in', async () => {
+		vi.spyOn(hidden, 'signedOut', 'get').mockReturnValue(true);
+		await playAll({ queue: createQueueController(createQueue([])), media: {} } as never, [a, b]);
+		expect(readToasts().map(({ message }) => message)).toEqual(['You’re signed out. Sign in to play.']);
+	});
+
+	it('says nothing to the next listener when the one who pressed has left', async () => {
+		const lifetime = new AbortController(), wait = Promise.withResolvers<boolean>();
+		const asker = { generation: 'synthetic', signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, run: async (work: () => unknown) => work() } as AccountSession;
+		vi.mocked(hidden.known).mockReturnValue(wait.promise);
+		const playSelected = vi.fn();
+		const pressed = playAll({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [a, b], undefined, asker);
+		lifetime.abort();
+		wait.resolve(false);
+		await pressed;
+		expect(playSelected).not.toHaveBeenCalled();
+		expect(readToasts()).toEqual([]);
 	});
 });
 

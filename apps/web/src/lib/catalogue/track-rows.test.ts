@@ -13,6 +13,7 @@ const byLibraryId = { id: 'library-track-1', title: 'First', artist_mbid: null, 
 const next = { id: '33333333-3333-4333-8333-333333333333', title: 'Next' };
 
 async function starts(first: LibraryItem, hide?: string, pick = false): Promise<string> {
+	vi.spyOn(hidden, 'known').mockResolvedValue(true);
 	vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid, artistMbid }) => !!hide && [recordingMbid, artistMbid].includes(hide));
 	const playSelected = vi.fn().mockResolvedValue(undefined);
 	const player = { queue: createQueueController(createQueue([])), media: { playSelected } } as never;

@@ -18,7 +18,7 @@ const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFu
 const LOOPS = new Set(['ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForOfStatement', 'ForInStatement']);
 const WRAPPERS = new Set(['TSNonNullExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'ParenthesizedExpression', 'ChainExpression']);
 const MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'set', 'add', 'delete', 'clear']);
-const PLAYS = new Set(['playAll', 'playTracks', 'playQueue', 'playRows', 'playSelected', 'playCurrent']);
+const PLAYS = new Set(['playAll', 'playSong', 'playTracks', 'playQueue', 'playRows', 'playSelected', 'playCurrent']);
 const QUEUES = new Set(['enqueueTracks', 'enqueueNext', 'addRowsToQueue']);
 const NOT_CODE = new Set(['loc', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments']);
 
