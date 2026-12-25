@@ -545,7 +545,15 @@ sha256 = "02e5e7f6c96c4bee0bc0766373ac9c61587092457fed59369b954d6f6405d2ff"
 [[migration]]
 file = "0108_track_request_release.sql"
 target = "app"
-sha256 = "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"
+sha256 = "70d5d4a3eaef8ea5580baff61a4cfee89af3a1d516404cd7a29a6b9b7a089783"
+
+[[migration.source_rename_history]]
+parent = "599c0da0e9dbd852ec4c632a6736d5c6e7c60360"
+commit = "3c33ca8c2954c73713efc5288f01917dc24ad578"
+old_path = "migrations/0107_track_request_release.sql"
+new_path = "migrations/0108_track_request_release.sql"
+old_sha256 = "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"
+new_sha256 = "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"
 
 [[migration]]
 file = "0109_ingest_part_receipt.sql"
@@ -560,7 +568,15 @@ sha256 = "c80f2f6d8e068d3ec27d4d432c44a453a2be3af3971666e2d797e61705f713b8"
 [[migration]]
 file = "0111_member_device_queue.sql"
 target = "app"
-sha256 = "ee0c60276d45d83f6e7f41134517cc435821eccf9b31f2b3636050cc01f03963"
+sha256 = "e8b30b9eb44f62214f9ab9b762776dc98354ff8078d51b36e82951e82946760b"
+
+[[migration.source_rename_history]]
+parent = "599c0da0e9dbd852ec4c632a6736d5c6e7c60360"
+commit = "3c33ca8c2954c73713efc5288f01917dc24ad578"
+old_path = "migrations/0110_member_device_queue.sql"
+new_path = "migrations/0111_member_device_queue.sql"
+old_sha256 = "ee0c60276d45d83f6e7f41134517cc435821eccf9b31f2b3636050cc01f03963"
+new_sha256 = "ee0c60276d45d83f6e7f41134517cc435821eccf9b31f2b3636050cc01f03963"
 
 [[migration]]
 file = "0112_mb_release_disambiguation.sql"
@@ -585,7 +601,15 @@ sha256 = "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"
 [[migration]]
 file = "0116_member_playlist_import.sql"
 target = "app"
-sha256 = "c335c67de23cc9f00fda1d8b003928564b9cf43264c9da0e98808ba691eaaba1"
+sha256 = "09f1f2a4d15190821ec7d1d43f9e3e9593c5ebf32c815ecb6e1f082907c5af95"
+
+[[migration.source_rename_history]]
+parent = "599c0da0e9dbd852ec4c632a6736d5c6e7c60360"
+commit = "3c33ca8c2954c73713efc5288f01917dc24ad578"
+old_path = "migrations/0115_member_playlist_import.sql"
+new_path = "migrations/0116_member_playlist_import.sql"
+old_sha256 = "c335c67de23cc9f00fda1d8b003928564b9cf43264c9da0e98808ba691eaaba1"
+new_sha256 = "c335c67de23cc9f00fda1d8b003928564b9cf43264c9da0e98808ba691eaaba1"
 
 [[migration]]
 file = "0117_member_handoffs.sql"
@@ -595,7 +619,15 @@ sha256 = "91e063b0e3d1ab7a13fa77ee6ccdf31ea44b4a7ae6379a71d2c0fc0dd701d081"
 [[migration]]
 file = "0118_liked_song_edition.sql"
 target = "app"
-sha256 = "b3240470e1de830ef4dcae71c8fb672811e5764b64c6dbf52ff130fc51084877"
+sha256 = "2d885b30c3ba6fbf26431026e053460b34bb85cb0a32995d92655eef203eed77"
+
+[[migration.source_rename_history]]
+parent = "599c0da0e9dbd852ec4c632a6736d5c6e7c60360"
+commit = "3c33ca8c2954c73713efc5288f01917dc24ad578"
+old_path = "migrations/0117_liked_song_edition.sql"
+new_path = "migrations/0118_liked_song_edition.sql"
+old_sha256 = "b3240470e1de830ef4dcae71c8fb672811e5764b64c6dbf52ff130fc51084877"
+new_sha256 = "b3240470e1de830ef4dcae71c8fb672811e5764b64c6dbf52ff130fc51084877"
 
 [[migration]]
 file = "0119_mb_title_confirmation.sql"
@@ -610,7 +642,15 @@ sha256 = "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"
 [[migration]]
 file = "0121_track_request_place.sql"
 target = "app"
-sha256 = "bc8fc92d4257588ae14308359ffd8411dacbd21ca5fcc66d78a1fb7a4494e352"
+sha256 = "5ae5ac8de0f7522c9fa25663abdcccd6c30988b11d9956a09634ad986e6d724d"
+
+[[migration.source_rename_history]]
+parent = "599c0da0e9dbd852ec4c632a6736d5c6e7c60360"
+commit = "3c33ca8c2954c73713efc5288f01917dc24ad578"
+old_path = "migrations/0120_track_request_place.sql"
+new_path = "migrations/0121_track_request_place.sql"
+old_sha256 = "bc8fc92d4257588ae14308359ffd8411dacbd21ca5fcc66d78a1fb7a4494e352"
+new_sha256 = "bc8fc92d4257588ae14308359ffd8411dacbd21ca5fcc66d78a1fb7a4494e352"
 
 [[migration]]
 file = "0122_flac_import_staging.sql"
@@ -621,3 +661,8 @@ sha256 = "99246aef023278a75da39bce93988d90253c39b8410b0c4e4bf70b93bb179c12"
 file = "0123_publication_receipts.sql"
 target = "app"
 sha256 = "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"
+
+[[migration]]
+file = "0124_validate_edition_checks.sql"
+target = "app"
+sha256 = "5c46565d1c01d958d5edd7ae9b2729cfc8fae6f482bc89d4b63296618b6f17d7"
