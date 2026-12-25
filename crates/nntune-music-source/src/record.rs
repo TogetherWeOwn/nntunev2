@@ -21,6 +21,11 @@ const REASK_UNKNOWN_SECS: i64 = 3_600;
 const REASK_SECS: i64 = 60;
 /// The source's longest lease. A restored ledger can have forgotten a download that runs this long.
 const RESTORE_WAIT_SECS: i64 = 1_200;
+/// How long the lines of a closed start stay in what is kept. A late answer or a second close
+/// within this time needs no read of the whole record.
+const KEEP_SECS: i64 = 3_600;
+/// How many lines may follow what is kept before it is made again.
+pub const KEEP_EVERY: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -65,6 +70,17 @@ pub struct Said {
     pub state: Option<String>,
 }
 
+impl Line {
+    fn at(&self) -> i64 {
+        match self {
+            Self::Sent { at, .. }
+            | Self::Restored { at, .. }
+            | Self::Begins { at, .. }
+            | Self::Answered { at, .. } => *at,
+        }
+    }
+}
+
 /// Append-only storage that a restore of the app's database leaves alone.
 #[allow(
     async_fn_in_trait,
@@ -72,26 +88,37 @@ pub struct Said {
 )]
 pub trait Record {
     fn now(&self) -> i64;
-    async fn lines(&self) -> Result<Vec<Line>, MusicSourceError>;
-    /// Adds the line that `next` makes of the lines so far, with none added in between.
+    async fn standing(&self) -> Result<Standing, MusicSourceError>;
+    /// Adds the line that `next` makes of the record so far, with none added in between, and
+    /// returns what the record says with it.
     async fn append(
         &self,
-        next: impl FnOnce(&[Line]) -> Result<Line, MusicSourceError>,
-    ) -> Result<Vec<Line>, MusicSourceError>;
+        next: impl FnOnce(&Standing) -> Result<Line, MusicSourceError>,
+    ) -> Result<Standing, MusicSourceError>;
+    /// Whether every line ever added is still there, also those that `standing` did not read.
+    async fn is_whole(&self) -> Result<bool, MusicSourceError>;
+    /// Whether the record has the opening of each of `starts`, however old.
+    async fn has_opened(&self, starts: &[StartId]) -> Result<bool, MusicSourceError>;
 }
 
 impl<R: Record> Record for std::rc::Rc<R> {
     fn now(&self) -> i64 {
         (**self).now()
     }
-    async fn lines(&self) -> Result<Vec<Line>, MusicSourceError> {
-        (**self).lines().await
+    async fn standing(&self) -> Result<Standing, MusicSourceError> {
+        (**self).standing().await
     }
     async fn append(
         &self,
-        next: impl FnOnce(&[Line]) -> Result<Line, MusicSourceError>,
-    ) -> Result<Vec<Line>, MusicSourceError> {
+        next: impl FnOnce(&Standing) -> Result<Line, MusicSourceError>,
+    ) -> Result<Standing, MusicSourceError> {
         (**self).append(next).await
+    }
+    async fn is_whole(&self) -> Result<bool, MusicSourceError> {
+        (**self).is_whole().await
+    }
+    async fn has_opened(&self, starts: &[StartId]) -> Result<bool, MusicSourceError> {
+        (**self).has_opened(starts).await
     }
 }
 
@@ -100,14 +127,20 @@ impl<R: Record> Record for Option<R> {
     fn now(&self) -> i64 {
         self.as_ref().map_or(0, R::now)
     }
-    async fn lines(&self) -> Result<Vec<Line>, MusicSourceError> {
-        self.as_ref().ok_or(UNRECORDED)?.lines().await
+    async fn standing(&self) -> Result<Standing, MusicSourceError> {
+        self.as_ref().ok_or(UNRECORDED)?.standing().await
     }
     async fn append(
         &self,
-        next: impl FnOnce(&[Line]) -> Result<Line, MusicSourceError>,
-    ) -> Result<Vec<Line>, MusicSourceError> {
+        next: impl FnOnce(&Standing) -> Result<Line, MusicSourceError>,
+    ) -> Result<Standing, MusicSourceError> {
         self.as_ref().ok_or(UNRECORDED)?.append(next).await
+    }
+    async fn is_whole(&self) -> Result<bool, MusicSourceError> {
+        self.as_ref().ok_or(UNRECORDED)?.is_whole().await
+    }
+    async fn has_opened(&self, starts: &[StartId]) -> Result<bool, MusicSourceError> {
+        self.as_ref().ok_or(UNRECORDED)?.has_opened(starts).await
     }
 }
 
@@ -121,13 +154,19 @@ impl Record for NoRecord {
     fn now(&self) -> i64 {
         0
     }
-    async fn lines(&self) -> Result<Vec<Line>, MusicSourceError> {
+    async fn standing(&self) -> Result<Standing, MusicSourceError> {
         Err(UNRECORDED)
     }
     async fn append(
         &self,
-        _: impl FnOnce(&[Line]) -> Result<Line, MusicSourceError>,
-    ) -> Result<Vec<Line>, MusicSourceError> {
+        _: impl FnOnce(&Standing) -> Result<Line, MusicSourceError>,
+    ) -> Result<Standing, MusicSourceError> {
+        Err(UNRECORDED)
+    }
+    async fn is_whole(&self) -> Result<bool, MusicSourceError> {
+        Err(UNRECORDED)
+    }
+    async fn has_opened(&self, _: &[StartId]) -> Result<bool, MusicSourceError> {
         Err(UNRECORDED)
     }
 }
@@ -155,16 +194,24 @@ impl Record for MemoryRecord {
     fn now(&self) -> i64 {
         self.now.get()
     }
-    async fn lines(&self) -> Result<Vec<Line>, MusicSourceError> {
-        Ok(self.lines.borrow().clone())
+    async fn standing(&self) -> Result<Standing, MusicSourceError> {
+        Ok(standing(&self.lines.borrow()))
     }
     async fn append(
         &self,
-        next: impl FnOnce(&[Line]) -> Result<Line, MusicSourceError>,
-    ) -> Result<Vec<Line>, MusicSourceError> {
-        let line = next(&self.lines.borrow())?;
+        next: impl FnOnce(&Standing) -> Result<Line, MusicSourceError>,
+    ) -> Result<Standing, MusicSourceError> {
+        let line = next(&standing(&self.lines.borrow()))?;
         self.lines.borrow_mut().push(line);
-        self.lines().await
+        self.standing().await
+    }
+    /// `standing` reads every line here, so it finds what is missing by itself.
+    async fn is_whole(&self) -> Result<bool, MusicSourceError> {
+        Ok(true)
+    }
+    async fn has_opened(&self, starts: &[StartId]) -> Result<bool, MusicSourceError> {
+        let now = standing(&self.lines.borrow());
+        Ok(starts.iter().all(|start| now.knows(start)))
     }
 }
 
@@ -204,6 +251,8 @@ pub struct Standing {
 }
 
 impl Standing {
+    /// Whether the lines read have the opening of `start`. They can leave out one that closed
+    /// over an hour ago. [`Record::has_opened`] finds that one too.
     pub fn knows(&self, start: &StartId) -> bool {
         self.known.contains(start.as_str())
     }
@@ -255,7 +304,120 @@ fn route(send: &str) -> Route<'_> {
     }
 }
 
+/// The lines up to a point that can still matter after it: the first line, restores, open starts,
+/// and what was asked in the last hour. All of them were there when this was made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    next: u64,
+    lines: Vec<Line>,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        let (next, lines) = (1, Vec::new());
+        Self { next, lines }
+    }
+}
+
+/// What is kept of the older lines, and every line after them. With nothing kept, `later` is the
+/// whole record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub kept: Kept,
+    pub later: Vec<Line>,
+}
+
+impl Reading {
+    /// What the whole record says. `None` if a later line needs an older one that was not kept:
+    /// a restore can undo any `closed`, and a late line can be about a start that was over.
+    pub fn standing(&self) -> Option<Standing> {
+        let judged = judge(&self.kept, &self.later);
+        (!judged.needs_all).then_some(judged.standing)
+    }
+
+    /// What to keep of all lines here. `None` if a line is missing, because then the whole record
+    /// has to go on saying so.
+    pub fn keep(&self) -> Option<Kept> {
+        let judged = judge(&self.kept, &self.later);
+        if judged.needs_all || !judged.standing.starts_known {
+            return None;
+        }
+        let lines: Vec<_> = self.kept.lines.iter().chain(&self.later).collect();
+        let newest = lines.iter().map(|line| line.at()).max()?;
+        let recent = |i: usize| newest - lines[i].at() < KEEP_SECS;
+        let mut keep = BTreeSet::new();
+        let mut starts = BTreeSet::new();
+        for (i, line) in lines.iter().enumerate() {
+            let kept = match line {
+                Line::Begins { .. } | Line::Restored { .. } => true,
+                Line::Sent { n, send, .. } => match route(send) {
+                    Route::Plain => true,
+                    Route::Use(id) | Route::Close(id) if recent(i) => {
+                        starts.insert(id);
+                        !judged.answered.contains(n)
+                    }
+                    _ => recent(i) && !judged.answered.contains(n),
+                },
+                Line::Answered { .. } => false,
+            };
+            if kept {
+                keep.insert(i);
+            }
+        }
+        let closes = || judged.closed.iter().chain(&judged.asked);
+        starts.extend(judged.standing.open.iter().map(|start| start.id.as_str()));
+        starts.extend(closes().filter(|(_, (_, i))| recent(*i)).map(|(id, _)| *id));
+        let opened = || judged.opened.iter().map(|(id, pair)| (id.as_str(), pair));
+        starts.extend(opened().filter(|(_, (_, i))| recent(*i)).map(|(id, _)| id));
+        for (id, (asked_in, i)) in opened().chain(closes().map(|(id, pair)| (*id, pair))) {
+            if starts.contains(&id) {
+                keep.extend([*asked_in, *i]);
+            }
+        }
+        let kept = keep.into_iter().map(|i| match lines[i].clone() {
+            Line::Sent {
+                n, at, send, label, ..
+            } => Line::Sent {
+                n,
+                at,
+                send,
+                label,
+                body: None,
+            },
+            line => line,
+        });
+        Some(Kept {
+            next: judged.standing.next,
+            lines: kept.collect(),
+        })
+    }
+}
+
+/// What the whole record says.
 pub fn standing(lines: &[Line]) -> Standing {
+    judge(&Kept::default(), lines).standing
+}
+
+/// Where a request and its answer are.
+type Pair = (usize, usize);
+
+struct Judged<'a> {
+    standing: Standing,
+    /// A line needs an older one that was not kept, so `standing` cannot be trusted.
+    needs_all: bool,
+    opened: Vec<(StartId, Pair)>,
+    /// An answer for each start that proves it closed.
+    closed: BTreeMap<&'a str, Pair>,
+    /// The last answer to each start's close.
+    asked: BTreeMap<&'a str, Pair>,
+    answered: BTreeSet<u64>,
+}
+
+fn judge<'a>(kept: &'a Kept, later: &'a [Line]) -> Judged<'a> {
+    let older = kept.lines.len();
+    let lines: Vec<_> = kept.lines.iter().chain(later).collect();
+    let mut needs_all =
+        older > 0 && (later.iter()).any(|line| matches!(line, Line::Restored { .. }));
     let begins = match lines.first() {
         Some(Line::Begins { begins, .. }) => begins.as_str(),
         _ => "",
@@ -273,20 +435,29 @@ pub fn standing(lines: &[Line]) -> Standing {
         _ => None,
     });
     let quiet_from = restored_at.max().unwrap_or(i64::MIN);
-    let (mut sent, mut next) = (BTreeMap::new(), 1);
-    let (mut open, mut closed) = (Vec::<OpenStart>::new(), BTreeSet::new());
+    let (mut sent, mut next) = (BTreeMap::new(), kept.next);
+    let (mut opened, mut answered) = (Vec::new(), BTreeSet::new());
+    let (mut closed, mut last_asked) = (BTreeMap::new(), BTreeMap::new());
+    let mut open = Vec::<OpenStart>::new();
     // Where each start is in `open`.
     let mut known = BTreeMap::<String, usize>::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in lines.iter().copied().enumerate() {
         match line {
             Line::Begins { .. } => starts_known &= i == 0,
             Line::Restored { .. } => {}
             Line::Sent { n, send, label, .. } => {
-                starts_known &= *n == next && !label.is_empty();
-                next = n + 1;
+                starts_known &= !label.is_empty();
+                if i >= older {
+                    starts_known &= *n == next;
+                    next = n + 1;
+                }
                 match route(send) {
                     Route::Open => {}
-                    Route::Use(id) | Route::Close(id) => starts_known &= known.contains_key(id),
+                    Route::Use(id) | Route::Close(id) if !known.contains_key(id) => {
+                        needs_all |= older > 0;
+                        starts_known = false;
+                    }
+                    Route::Use(_) | Route::Close(_) => {}
                     Route::Plain => plain_known = false,
                     Route::Other => starts_known = false,
                 }
@@ -299,12 +470,15 @@ pub fn standing(lines: &[Line]) -> Standing {
                 said,
             } => {
                 let Some((asked_in, send, label)) = sent.get(n) else {
+                    needs_all |= *n < kept.next;
                     starts_known = false;
                     continue;
                 };
+                answered.insert(*n);
                 match (route(send), said.start.as_deref().map(StartId::parse)) {
                     (Route::Open, Some(Ok(id))) if *status == 201 => {
                         known.entry(id.to_string()).or_insert(open.len());
+                        opened.push((id.clone(), (*asked_in, i)));
                         open.push(OpenStart {
                             id,
                             label: (*label).clone(),
@@ -318,11 +492,12 @@ pub fn standing(lines: &[Line]) -> Standing {
                         let kept = (restores.iter())
                             .all(|(r, cutoff)| r < asked_in || (i < *r && at < cutoff));
                         if kept && *status == 200 && said.state.as_deref() == Some("closed") {
-                            closed.insert(id);
+                            closed.insert(id, (*asked_in, i));
                         }
                         let last = restores.last().is_none_or(|(r, _)| r < asked_in);
                         if let Some(place) = known.get(id).filter(|_| last) {
                             open[*place].asked = Some((*at, *status));
+                            last_asked.insert(id, (*asked_in, i));
                         }
                     }
                     _ => {}
@@ -330,13 +505,211 @@ pub fn standing(lines: &[Line]) -> Standing {
             }
         }
     }
-    open.retain(|start| !closed.contains(start.id.as_str()));
-    Standing {
+    open.retain(|start| !closed.contains_key(start.id.as_str()));
+    let standing = Standing {
         open,
         complete: plain_known && starts_known,
         starts_known,
         quiet_from,
         next,
         known: known.into_keys().collect(),
+    };
+    Judged {
+        standing,
+        needs_all,
+        opened,
+        closed,
+        asked: last_asked,
+        answered,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    /// A made-up record: starts that open, are used and close, with late, lost and refused
+    /// answers, closes that are asked again, and restores of the source.
+    fn history(dice: &mut Dice, events: usize, restores: bool) -> Vec<Line> {
+        let begins = [FROM_THE_FIRST, BEFORE_THE_STARTS][dice.below(2)].to_owned();
+        let (mut at, mut n, mut opened) = (1_000_000, 0, 0);
+        let mut lines = vec![Line::Begins { at, begins }];
+        let (mut waiting, mut starts) = (Vec::<(u64, String)>::new(), Vec::<String>::new());
+        for _ in 0..events {
+            at += [0, 1, 30, 300, 2_000][dice.below(5)];
+            let one = starts.len().checked_sub(1 + dice.below(6));
+            let one = one.map(|i| starts[i].clone());
+            let send = match (dice.below(9), one) {
+                (0, _) => "POST /v1/starts".to_owned(),
+                (1, Some(id)) => format!("POST /v1/starts/{id}"),
+                (2 | 3, Some(id)) => format!("DELETE /v1/starts/{id}"),
+                (4, _) if restores && dice.below(8) == 0 => {
+                    let cutoff = at - [0, 600, 20_000][dice.below(3)];
+                    let restore = cutoff;
+                    lines.push(Line::Restored {
+                        at,
+                        restore,
+                        cutoff,
+                    });
+                    continue;
+                }
+                _ if !waiting.is_empty() => {
+                    let last = waiting.len() - 1;
+                    let late = last - dice.below(3).min(last);
+                    let (n, send) = waiting.remove(late);
+                    let (mut status, mut said) = (503, Said::default());
+                    match (route(&send), dice.below(4)) {
+                        (Route::Open, 1..) => {
+                            opened += 1;
+                            starts.push(format!("s{opened}"));
+                            (status, said.start) = (201, starts.last().cloned());
+                        }
+                        (Route::Use(_), 1..) => (status, said.job) = (202, Some("j".into())),
+                        (Route::Close(_), 1) => {
+                            (status, said.state) = (200, Some("running".into()));
+                        }
+                        (Route::Close(_), 2..) => {
+                            (status, said.state) = (200, Some("closed".into()));
+                        }
+                        _ => {}
+                    }
+                    lines.push(Line::Answered {
+                        n,
+                        at,
+                        status,
+                        said,
+                    });
+                    continue;
+                }
+                _ => continue,
+            };
+            n += 1;
+            let label = "nntune".to_owned();
+            waiting.push((n, send.clone()));
+            lines.push(Line::Sent {
+                n,
+                at,
+                send,
+                label,
+                body: Some(Value::Null),
+            });
+        }
+        lines
+    }
+
+    /// `known` can leave out a start that is over.
+    fn without_known(standing: Standing) -> Standing {
+        let known = BTreeSet::new();
+        Standing { known, ..standing }
+    }
+
+    #[test]
+    fn what_is_kept_and_the_later_lines_say_what_the_whole_record_says() {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+        let (mut short, mut all, mut open, mut lost) = (0, 0, 0, 0);
+        for round in 0..300 {
+            let mut lines = history(&mut dice, 160, round % 3 == 0);
+            let mut reading = Reading::default();
+            let loses = (round % 5 == 0).then(|| dice.below(lines.len()));
+            if let Some(at) = loses {
+                lines.remove(at);
+                lost += 1;
+            }
+            let mut kept_at = 0;
+            for at in 0..lines.len() {
+                let whole = standing(&lines[..=at]);
+                reading.later.push(lines[at].clone());
+                match reading.standing() {
+                    Some(now) => {
+                        short += usize::from(kept_at > 0);
+                        open += now.open.len();
+                        for start in &now.open {
+                            assert!(now.knows(&start.id));
+                        }
+                        assert!(now.known.is_subset(&whole.known));
+                        assert_eq!(without_known(now), without_known(whole), "{round}, {at}");
+                    }
+                    None => {
+                        all += 1;
+                        reading = Reading {
+                            kept: Kept::default(),
+                            later: lines[..=at].to_vec(),
+                        };
+                    }
+                }
+                if dice.below(12) == 0 {
+                    if let Some(kept) = reading.keep() {
+                        let saved = serde_json::to_string(&kept).unwrap();
+                        let kept = serde_json::from_str(&saved).unwrap();
+                        reading = Reading {
+                            kept,
+                            later: vec![],
+                        };
+                        kept_at = at;
+                    }
+                }
+            }
+        }
+        assert!(
+            open > 10_000 && lost == 60 && all > 10,
+            "{open} {lost} {all}"
+        );
+        assert!(short > 20 * all, "{short} short readings, {all} whole ones");
+    }
+
+    #[test]
+    fn what_is_kept_does_not_grow_with_the_starts_that_are_over() {
+        let kept = |starts: u64| {
+            let begins = BEFORE_THE_STARTS.to_owned();
+            let mut lines = vec![Line::Begins { at: 0, begins }];
+            for s in 0..starts {
+                let (id, at) = (format!("s{s}"), 60 * s as i64);
+                let steps = [
+                    ("POST /v1/starts".to_owned(), 201),
+                    (format!("POST /v1/starts/{id}"), 202),
+                    (format!("DELETE /v1/starts/{id}"), 200),
+                ];
+                for (n, (send, status)) in (3 * s + 1..).zip(steps) {
+                    let label = "nntune".to_owned();
+                    let said = Said {
+                        start: (status == 201).then(|| id.clone()),
+                        state: (status == 200).then(|| "closed".to_owned()),
+                        ..Said::default()
+                    };
+                    lines.push(Line::Sent {
+                        n,
+                        at,
+                        send,
+                        label,
+                        body: None,
+                    });
+                    lines.push(Line::Answered {
+                        n,
+                        at,
+                        status,
+                        said,
+                    });
+                }
+            }
+            let later = lines;
+            let reading = Reading {
+                later,
+                ..Reading::default()
+            };
+            reading.keep().unwrap().lines.len()
+        };
+        assert_eq!(kept(100), kept(5_000));
+        assert_eq!(kept(100), 1 + 60 * 4, "the first line and the last hour");
     }
 }

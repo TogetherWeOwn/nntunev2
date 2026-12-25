@@ -878,6 +878,7 @@ jobs:
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::mirror_postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::position_postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::release_postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::source_record_postgres_tests::
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

@@ -902,6 +902,12 @@ To set it up:
 While the variable is set, the cron also runs with fulfilment off, because only a
 run closes starts. Never edit or delete a line: a gap stops every new start.
 
+At least every 128 lines, the API also saves in `kept` what still matters of the
+older lines, and from then on reads only the lines after that. `kept` replaces no
+line. The API reads the whole record again when it needs an older line, such as
+after a restore of the source. It counts the lines before each new start, so an old
+line that is gone still stops it.
+
 Keep this first database for good. A second one never works: the app still names
 starts of the first one, so the next run marks the new record as incomplete, and
 nothing takes that back.
