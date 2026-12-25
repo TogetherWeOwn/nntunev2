@@ -59,7 +59,7 @@ fn manifest(hints: [Value; 2], frozen: bool) -> AcceptedAudioManifest {
     if frozen {
         record["effective_discs"] = json!([1, 1]);
     }
-    AcceptedAudioManifest::parse(&record.to_string()).unwrap()
+    AcceptedAudioManifest::parse(&record.to_string()).expect("test fixture")
 }
 
 struct AcceptanceStore(Option<AcceptedAudioManifest>);

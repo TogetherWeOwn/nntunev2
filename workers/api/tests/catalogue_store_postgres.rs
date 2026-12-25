@@ -2057,7 +2057,7 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
         .unwrap();
     assert_eq!(absent, None);
     // An id MusicBrainz merged away reads as the recording it merged into, one hop only, while
-    // the mirror vouches for its redirects (0106); without them it reads as absent, as above.
+    // the mirror vouches for its redirects (`filled_sequence`); without them it reads as absent, as above.
     let (merged, onward) = (keyset_ids(98).1, keyset_ids(97).1);
     let (old, older) = (merged.clone(), onward.clone());
     let redirects = move |filled: &str| {

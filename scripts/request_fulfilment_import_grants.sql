@@ -1,4 +1,4 @@
--- New FLAC imports (migration 0109). The entry points run as their owner and
+-- New FLAC imports (migration 0110). The entry points run as their owner and
 -- trust the principal they are given, so a guard keeps this writer to the
 -- ownerless catalogue and away from reference audio. A trusted original is
 -- recorded on another connection; a delivery never approves itself.
@@ -12,13 +12,19 @@ GRANT EXECUTE ON FUNCTION
     public.flac_import_link_artwork(TEXT, UUID, SMALLINT, TIMESTAMPTZ)
     TO __FULFILMENT_ROLE__;
 
--- The catalogue's reference audio, without any import's metadata.
+-- The catalogue's reference audio, without any import's metadata or a
+-- reference a later one at its position withdraws.
 CREATE OR REPLACE VIEW public.request_fulfilment_references WITH (security_barrier) AS
 SELECT i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no, i.decoded_sha256,
        i.sample_rate, i.bits_per_sample, i.channel_count, i.channel_mask, i.sample_count, i.recording_id
 FROM public.flac_imports i
 JOIN public.storage_library_namespaces n ON (n.environment_id, n.id) = (i.environment_id, i.library_id)
-WHERE n.owner_id IS NULL AND i.rejected_reason IS NULL AND jsonb_typeof(i.metadata -> 'reference') = 'object';
+WHERE n.owner_id IS NULL AND i.rejected_reason IS NULL AND jsonb_typeof(i.metadata -> 'reference') = 'object'
+  AND NOT EXISTS (SELECT FROM public.flac_imports w
+                  WHERE (w.environment_id, w.library_id, w.release_id, w.medium_no, w.track_no)
+                      = (i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no)
+                    AND w.rejected_reason IS NULL
+                    AND w.metadata -> 'reference' -> 'withdraws' ? i.import_id::text);
 REVOKE ALL ON public.request_fulfilment_references FROM PUBLIC;
 GRANT SELECT ON public.request_fulfilment_references TO __FULFILMENT_ROLE__;
 

@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import type { PlayId } from '../catalogue/ids.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import type { SnapshotStorage } from '../library/cache.js';
 import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
@@ -65,17 +66,17 @@ export function createQueueController(initial: QueueState) {
 			const selected = kept.findIndex(({ index }) => index === snapshot.currentIndex);
 			return { next: { tracks: kept.map(({ track }) => track), currentIndex: kept.length ? Math.max(0, selected) : -1 }, sources };
 		},
-		adoptCatalogueTracks(ids: readonly string[]): void {
+		adoptCatalogueTracks(ids: readonly PlayId[]): void {
 			if (!alive || purging) return;
 			librarySources = new Map([...librarySources, ...ids.filter((id) => !librarySources.has(id)).map((id) => [id, new Set([''])] as const)]);
 		},
-		hasLibraryTrack(id: string): boolean {
+		hasLibraryTrack(id: PlayId): boolean {
 			return alive && librarySources.has(id);
 		},
 		hasLibrarySource(id: string, streamUrl: string): boolean {
 			return alive && librarySources.get(id)?.has(streamUrl) === true;
 		},
-		sourceForQueuedPlay(id: string, preferred?: string): QueuedPlaySource | null {
+		sourceForQueuedPlay(id: PlayId, preferred?: string): QueuedPlaySource | null {
 			const evidence = librarySources;
 			const urls = evidence.get(id);
 			if (!alive || !urls) return null;

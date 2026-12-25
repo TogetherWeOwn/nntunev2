@@ -344,7 +344,7 @@ impl Editions {
     }
 }
 
-/// Whether album search reads 0114's `mb_search_album_pair`: only once the mirror has it and the
+/// Whether album search reads 0115's `mb_search_album_pair`: only once the mirror has it and the
 /// API may read it. The deploy ships the API on merge and the mirror applies its own migrations
 /// later, or drops the view first in a rollback. Asked on every read the cache misses, and again
 /// when a search finds it withdrawn ([`search_as`]).

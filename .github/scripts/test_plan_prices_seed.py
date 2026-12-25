@@ -5,8 +5,10 @@ import os
 import pathlib
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import plan_prices_seed as seed
+from test_ingest_session_migration_postgres import require_disposable_runner
 
 
 ACCOUNT = "acct_1Fixture"
@@ -108,6 +110,17 @@ class Offline(unittest.TestCase):
         self.assertEqual(run(b'{"a":1,"a":2}'), (2, "", "refused: duplicate_key\n"))
         self.assertEqual(run(b" " * (seed.MAX_BYTES + 1)), (2, "", "refused: too_large\n"))
 
+    def test_postgres_cases_refuse_off_the_disposable_runner_before_psql(self):
+        for runner in ({}, {"GITHUB_ACTIONS": "true"}, {"RUNNER_ENVIRONMENT": "github-hosted"},
+                       {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+            for entry in (lambda: psql("SELECT 1"), Postgres("test_seed_is_selectable_and_idempotent").setUp):
+                with self.subTest(runner=runner), \
+                        patch.dict(os.environ, {**runner, "NNTUNE_PLAN_PRICES_SEED_PG": "1"}, clear=True), \
+                        patch.object(subprocess, "run") as started:
+                    with self.assertRaisesRegex(SystemExit, "disposable GitHub-hosted PostgreSQL"):
+                        entry()
+                    started.assert_not_called()
+
 
 ADMIN = {
     "PATH": os.defpath, "PGHOSTADDR": "127.0.0.1",
@@ -126,6 +139,7 @@ RUNTIME = (
 
 
 def psql(statement, database=DATABASE):
+    require_disposable_runner()
     return subprocess.run(
         ["psql", "-XqAtw"], input=statement, env={**ADMIN, "PGDATABASE": database},
         capture_output=True, text=True, timeout=15,

@@ -547,7 +547,7 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         "ba0b0b0b-0000-4000-8000-000000000063",
         "ba0b0b0b-0000-4000-8000-000000000064",
     ];
-    // The mirror vouches for its barcodes as 0106's replay leaves it once filled.
+    // The mirror vouches for its barcodes as a replay that fills them would leave it. No migration adds the column yet.
     let vouch = "ALTER TABLE mb_cc0_refresh_state ADD COLUMN IF NOT EXISTS filled_sequence BIGINT;
          INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, \
            snapshot_sha256, filled_sequence) VALUES (true, 2, 31, now(), repeat('0', 64), 2)

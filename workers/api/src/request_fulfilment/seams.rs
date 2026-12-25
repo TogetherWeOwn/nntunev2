@@ -25,7 +25,10 @@ pub struct AlbumMatch {
     pub same_edition: bool,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait Mirror {
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError>;
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError>;
@@ -107,16 +110,6 @@ pub enum Released {
     Unproven,
 }
 
-/// A release whose every released track of the owner's plays the original
-/// approved at its own position, read from the catalogue alone: the recording
-/// each plays, by disc and track. It proves the release whole only once the
-/// mirror lists exactly these positions.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Playing {
-    pub release: String,
-    pub positions: BTreeMap<(u32, u32), String>,
-}
-
 /// A new import stored for a file and staged: it keeps its stored audio but
 /// holds no position until the release that publishes it commits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +135,10 @@ pub struct HandoffError {
     pub code: &'static str,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait IngestHandoff {
     /// Downloads and fully verifies a file without publishing it. `None`
     /// means it is already published or serving its position.
@@ -180,15 +176,26 @@ pub trait IngestHandoff {
     async fn released(&self, _release: &str, _entries: &[Entry]) -> Result<Released, HandoffError> {
         Ok(Released::Unproven)
     }
-    /// The releases that play any of these targets, a release or a recording
-    /// on it, as [`Playing`], newest first and at most `limit`. Nothing plays
-    /// until the catalogue says.
+    /// For each target, a release or a recording on one, the releases where a
+    /// released track of the owner's plays it, in id order after the release
+    /// given with it, at most `limit` each. Nothing plays until the catalogue
+    /// says.
     async fn playing(
         &self,
-        _targets: &[Target],
+        _wanted: &[(Target, Option<String>)],
         _limit: usize,
-    ) -> Result<Vec<Playing>, HandoffError> {
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
         Ok(Vec::new())
+    }
+    /// The recording each released track of the owner's on `release` plays,
+    /// by disc and track, read from the catalogue alone, when every one plays
+    /// the original approved at its own position. It proves the release whole
+    /// only once the mirror lists exactly these positions.
+    async fn positions(
+        &self,
+        _release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        Ok(None)
     }
     /// Drops what these tickets staged, which no release will publish now.
     async fn unstage(&self, _tickets: &[String]) -> Result<(), HandoffError> {

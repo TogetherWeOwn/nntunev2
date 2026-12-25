@@ -26,7 +26,10 @@ impl<D: FulfilmentDeps> MatchDeps for D {
     }
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait FulfilmentDeps {
     type Source: MusicSource;
     type Store: FulfilmentStore;

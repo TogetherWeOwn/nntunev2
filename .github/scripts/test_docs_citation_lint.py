@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import docs_link_lint  # noqa: E402
 from docs_citation_lint import (
     LintError,
     check_source,
@@ -402,6 +403,17 @@ class TestReadFailures(unittest.TestCase):
             self.assertEqual(1, rc)
             self.assertIn("src/lib.rs", buf.getvalue())
             self.assertNotIn("Traceback", buf.getvalue())
+
+    def test_tracked_name_that_cannot_be_decoded_fails_the_full_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / os.fsdecode(b"bad\xff.md")).write_text("[gone](gone.md)\n", encoding="utf-8")
+            for args in (["init", "-q"], ["add", "."]):
+                subprocess.run(["git", "-C", tmp, *args], check=True)
+            for lint in (main, docs_link_lint.main):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(2, lint(["--root", tmp]))
+                self.assertIn("cannot decode tracked path", buf.getvalue())
 
 
 class TestFixtureRepos(unittest.TestCase):

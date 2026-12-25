@@ -3,6 +3,7 @@ import { displayArtist, displayTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
+import type { PlayId } from '../catalogue/ids.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
@@ -72,6 +73,13 @@ export function createPlayerController(
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
+	/** After a purge, only songs that the verified session brings may enter the queue. False if `owner` is not that session. */
+	function admitSongs(owner: AccountSession | undefined, ids: readonly PlayId[]): boolean {
+		if (!awaitingLibrary) return true;
+		if (!owner?.isCurrent() || browserSession?.owner !== owner) return false;
+		for (const id of ids) admitted.add(id);
+		return true;
+	}
 	function loadBrowserSession(entry: PlaybackBinding): Promise<PlaybackSession | undefined> {
 		return entry.loading ??= import('./browserPlaybackSession.js').then(({ createBrowserPlaybackSession }) => {
 			if (browserSession !== entry || !entry.owner.isCurrent()) return;
@@ -95,6 +103,7 @@ export function createPlayerController(
 	let destroyed = false;
 	let accountGeneration = 0;
 	let awaitingLibrary = false;
+	const admitted = new Set<PlayId>();
 	let browseCopyGeneration = 0;
 	let browseCopyFeedback = $state.raw<Readonly<{ status: string; fallbackUrl: string | null }>>({ status: '', fallbackUrl: null });
 	const browseCopy = {
@@ -177,6 +186,7 @@ export function createPlayerController(
 		retireBrowserPlayback();
 		// Svelte can deliver nested queue notifications after the purge returns.
 		awaitingLibrary = true;
+		admitted.clear();
 		queue.purgeAtAuthBoundary(() => {
 			browseCopy.invalidate();
 			if (queueAnnouncement.text) queueAnnouncement = { ...queueAnnouncement, text: '' };
@@ -196,7 +206,7 @@ export function createPlayerController(
 
 	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource): boolean {
 		if ((library && !library.isCurrent()) || grant?.isCurrent() === false || destroyed || queue.purging ||
-			(!library && awaitingLibrary && next.tracks.length > 0)) return false;
+			(!library && awaitingLibrary && !next.tracks.every(({ id }) => admitted.has(id)))) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
 		const isCurrent = () => (!library || library.isCurrent()) && grant?.isCurrent() !== false &&
@@ -256,9 +266,11 @@ export function createPlayerController(
 		const ownsSnapshot = () => !queue.purging && isCurrent() && !destroyed && generation === accountGeneration;
 		if (!ownsSnapshot()) return false;
 		const { next, sources } = queue.prepareLibrary(items);
+		const { tracks } = queue.snapshot;
+		const hasLibrarySongs = items.some((item) => !tracks.some((track) => track === item));
 		beforeCommit?.(next !== queue.snapshot);
 		if (!commitQueue(next, 'replace', { sources, isCurrent: ownsSnapshot })) return false;
-		if (sources.size) awaitingLibrary = false;
+		if (hasLibrarySongs) awaitingLibrary = false;
 		return true;
 	}
 
@@ -300,7 +312,7 @@ export function createPlayerController(
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
-		streamFor, bindBrowserPlayback, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		streamFor, bindBrowserPlayback, admitSongs, get needsAdmission() { return awaitingLibrary; }, get sessionOwner() { return browserSession?.owner; }, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
 		/** Connect brings the member's playback here when Play finds it elsewhere; returns the undo. */

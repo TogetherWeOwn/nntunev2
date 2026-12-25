@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::{
@@ -32,7 +33,7 @@ use crate::{
     ingest_session_request::Request,
     ingest_session_stage_policy::worker::{database_target, secret, StageRuntime},
     ingest_session_upload::load_upload,
-    postgres::{PgClient, PgQuery},
+    postgres::{PgClient, PgConnect, PgQuery},
     private_listening::PrivateListening,
     storage_digest_read::uuid_text,
     worker_entry::{now_millis, with_deadline},
@@ -43,15 +44,15 @@ use super::{
     import_store::{self, Fingerprint, Position, Scope},
     placement::{At, Reference},
     placement_gate::{Claim, Gate},
-    publication,
+    publication, published,
     pull::{hex, refuse, retry},
-    reference::{self, Master, Recorded, NOT_READY},
+    reference::{self, Master, PlacementGate, Recorded, NOT_READY},
     service_admission::{admit_requesters, release_held},
     stored_import::{decoded, stored_flac, Imported},
     transitions::PLACEMENT_CLOSED,
     worker::{PULL_BUDGET_SECS, PULL_LANES},
-    Download, Entry, HandoffError, IngestStatus, Mirror, Playing, Released, Staged, Target,
-    TargetKind, VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
+    Download, Entry, HandoffError, IngestStatus, Mirror, Released, Staged, Target, TargetKind,
+    VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
 };
 
 pub(super) struct ProgrammaticSink<'a> {
@@ -498,7 +499,7 @@ impl<'a> ProgrammaticSink<'a> {
     /// it is never published, on the API login `app`. No writer takes part.
     pub(super) async fn record_references<M: Mirror, D: Download>(
         &self,
-        app: &impl PgQuery,
+        app: &mut impl PgConnect,
         mirror: &M,
         masters: &[Master],
         download: &D,
@@ -509,7 +510,7 @@ impl<'a> ProgrammaticSink<'a> {
             environment: &environment,
             library: &library,
         };
-        reference::intake(app, mirror, scope, masters, download, fingerprint).await
+        reference::intake(app, mirror, scope, masters, download, fingerprint, self).await
     }
 
     /// Publishes under a claim on the mirror's placement gate, so a catalogue
@@ -578,13 +579,30 @@ impl<'a> ProgrammaticSink<'a> {
         .await
     }
 
-    /// The releases that play these targets, read on the writer without the
-    /// mirror ([`publication::playing`]).
+    /// The releases that play each target after its own, read on the writer
+    /// without the mirror ([`published::playing`]).
     pub(super) async fn playing(
         &self,
-        targets: &[Target],
+        wanted: &[(Target, Option<String>)],
         limit: usize,
-    ) -> Result<Vec<Playing>, HandoffError> {
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        bounded(async {
+            let (environment, library) = self.scope();
+            let mine = (self.owner.as_str(), environment.as_str(), library.as_str());
+            let mut writer = self.writer().await;
+            let read = writer.transaction().await.map_err(|_| INGEST_UNAVAILABLE)?;
+            let playing = published::playing(&read, mine, wanted, limit).await;
+            playing.map_err(|_| INGEST_UNAVAILABLE)
+        })
+        .await
+    }
+
+    /// What `release` plays, read on the writer without the mirror
+    /// ([`publication::played`]).
+    pub(super) async fn positions(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
         bounded(async {
             let (environment, library) = self.scope();
             let scope = Scope {
@@ -594,10 +612,21 @@ impl<'a> ProgrammaticSink<'a> {
             };
             let mut writer = self.writer().await;
             let read = writer.transaction().await.map_err(|_| INGEST_UNAVAILABLE)?;
-            let playing = publication::playing(&read, scope, targets, limit).await;
-            playing.map_err(|_| INGEST_UNAVAILABLE)
+            let played = publication::played(&read, scope, release).await;
+            played.map_err(|_| INGEST_UNAVAILABLE)
         })
         .await
+    }
+
+    /// A lost publication reply can leave the album playable and its claim
+    /// counted. Recovery must not depend on another album being published.
+    pub(super) async fn settle_previous(&self, app: &mut impl PgConnect) {
+        let (environment, _) = self.scope();
+        if let Some(mut gate) = self.placement_gate(&environment).await {
+            gate.settle_reference(app).await;
+            let mut writer = self.writer().await;
+            gate.settle_claims(&mut writer, None).await;
+        }
     }
 
     /// The coordinator's own path to the gate's primary, if one is bound.
@@ -615,6 +644,31 @@ impl<'a> ProgrammaticSink<'a> {
             let _ = connection.await;
         });
         Some(Gate::new(PgClient::new(client), publisher.to_owned()))
+    }
+}
+
+impl PlacementGate for ProgrammaticSink<'_> {
+    async fn idle(&self) -> bool {
+        let (environment, _) = self.scope();
+        match self.placement_gate(&environment).await {
+            Some(gate) => gate.idle().await,
+            None => false,
+        }
+    }
+
+    async fn hold(&self, tx: &impl PgQuery, import: &str) -> bool {
+        let (environment, _) = self.scope();
+        match self.placement_gate(&environment).await {
+            Some(mut gate) => gate.hold(tx, import).await,
+            None => false,
+        }
+    }
+
+    async fn settle(&self, app: &mut impl PgConnect) {
+        let (environment, _) = self.scope();
+        if let Some(mut gate) = self.placement_gate(&environment).await {
+            gate.settle_reference(app).await;
+        }
     }
 }
 
@@ -909,6 +963,7 @@ where
         let CreateResult::New(created) = created else {
             return Err(INGEST_UNAVAILABLE);
         };
+        let created = *created;
         let session = created.context.identities[3];
         let parts = PartScope {
             environment: scope.environment,

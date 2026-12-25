@@ -25,6 +25,8 @@ function connected(bound = true) {
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
 	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
+	// Handoff replies wait for these, in order.
+	const held: Promise<void>[] = [];
 	let seq = 0;
 	const fetchFn: typeof fetch = async (input, init) => {
 		const path = String(input);
@@ -39,7 +41,7 @@ function connected(bound = true) {
 		const command = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path);
 		if (command) { sent.push({ device: command[1]!, body }); return Response.json({ ok: true }, { status: 202 }); }
 		const handoff = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
-		if (handoff) { sent.push({ device: handoff[1]!, body: { kind: 'handoff', ...body } }); return Response.json({ seq: ++seq }); }
+		if (handoff) { sent.push({ device: handoff[1]!, body: { kind: 'handoff', ...body } }); await held.shift(); return Response.json({ seq: ++seq }); }
 		const track = /^\/v1\/tracks\/(.+)$/.exec(path);
 		if (track) return [P1, P2].includes(track[1]!) ? new Response(null, { status: 404 }) : Response.json({ ...catalogue(track[1]!), ...(track[1] === M1 && { track_id: P1 }) });
 		return new Response(null, { status: 404 });
@@ -48,9 +50,10 @@ function connected(bound = true) {
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
 		return { ...createDevicesApi(client), get: client.get.bind(client) };
 	});
-	onTestFinished(connect.start(fixture.player.device!));
+	const end = connect.start(fixture.player.device!);
+	onTestFinished(end);
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-	return { ...fixture, connect, syncs, sent, reply, tick };
+	return { ...fixture, connect, syncs, sent, reply, tick, end, held };
 }
 
 test('it reports this player, then polls at the pace the server asks for', async () => {
@@ -235,6 +238,41 @@ test('a pick while a transfer is pending sends nothing', async () => {
 	expect(announce).toHaveBeenCalledTimes(1);
 });
 
+test('a command that waited behind another does not run once the session it was sent to has ended', async () => {
+	const { player, media, reply, tick, end } = connected();
+	await tick(1);
+	const play = vi.spyOn(media, 'playCurrent').mockResolvedValue();
+	const stop = vi.spyOn(player, 'stopPlayback').mockImplementationOnce(() => end());
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 0, paused: false, queue: [T1] } }, { id: 2, kind: 'play' }];
+	await tick(15_000);
+	expect(stop).toHaveBeenCalled();
+	expect(play).not.toHaveBeenCalled();
+});
+
+test.each(['move', 'Play here', 'Play'])('a late answer to a %s from an ended session leaves the next session\'s move alone', async (kind) => {
+	const { connect, player, media, play, reply, sent, tick, end, held } = connected();
+	const old = Promise.withResolvers<void>(), next = Promise.withResolvers<void>();
+	held.push(old.promise, next.promise);
+	reply.devices = [kind === 'move' ? other(null) : playing(T1)];
+	await tick(1);
+	if (kind === 'move') await play(0);
+	const first = kind === 'move' ? connect.transferTo(connect.others[0]!) : kind === 'Play' ? media.playCurrent() : connect.playHereFromRemote();
+	await tick(1);
+	expect([connect.moving, sent.length]).toEqual([true, 1]);
+	end();
+	onTestFinished(connect.start({ ...player.device! }));
+	reply.devices = [playing(T1)];
+	await tick(1_000);
+	void connect.playHereFromRemote();
+	await tick(1);
+	expect([connect.moving, sent.length]).toEqual([true, 2]);
+	old.resolve();
+	await first;
+	await tick(1);
+	expect(connect.moving).toBe(true);
+	next.resolve();
+});
+
 test('a failed move gives playback back only to a player that was playing', async () => {
 	const { player, connect, sent, reply, tick } = connected();
 	reply.devices = [playing('second'), tablet];
@@ -324,4 +362,24 @@ test('a transfer to a tab that has only registered binds its playback session an
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
 	expect(player.device?.id).toBe(id);
+});
+
+test('a move that fails after the session has ended does not start this player again', async () => {
+	const { connect, sent, media, play, reply, tick, end, held } = connected();
+	reply.devices = [other(null)];
+	await tick(1);
+	await play(0);
+	media.audio!.dispatchEvent(new Event('playing'));
+	await tick(1);
+	expect(connect.playing).toBe(true);
+	const resume = vi.spyOn(media, 'playCurrent');
+	const pending = Promise.withResolvers<void>();
+	held.push(pending.promise);
+	const done = connect.transferTo(connect.others[0]!);
+	end();
+	pending.reject(new TypeError('Connection lost'));
+	await done;
+	await tick(40_000);
+	expect(sent.map(({ body }) => body.kind)).toEqual(['handoff']);
+	expect(resume).not.toHaveBeenCalled();
 });

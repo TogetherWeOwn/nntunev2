@@ -89,6 +89,8 @@ fn waiting(request_id: &str, kind: TargetKind, mbid: &str, state: State) -> Fulf
         version: 0,
         last_error: None,
         releasing: None,
+        settle: None,
+        requeues: 0,
     }
 }
 

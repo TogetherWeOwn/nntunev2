@@ -1,18 +1,19 @@
 import { ApiError, type ApiClient } from '../api/client.js';
+import type { DeviceQueueId, DeviceTrackId } from '../catalogue/ids.js';
 
 export type DeviceKind = 'desktop' | 'phone' | 'tablet';
-export type DeviceState = { track_id: string | null; position_ms: number; paused: boolean; volume: number };
+export type DeviceState = { track_id: DeviceTrackId | null; position_ms: number; paused: boolean; volume: number };
 export type MemberDevice = {
 	device_id: string; label: string; kind: DeviceKind; is_self: boolean; seen_ago_ms: number;
 	state: (DeviceState & { state_ago_ms: number }) | null;
 	/** Names the device's stored queue; null when it has none, absent from an API that stores none. */
 	queue_rev?: string | null;
 };
-export type DeviceQueue = { rev: string; ids: string[] };
+export type DeviceQueue = { rev: string; ids: DeviceQueueId[] };
 export type DeviceCommand =
 	| { kind: 'play' } | { kind: 'pause' } | { kind: 'next' } | { kind: 'previous' }
 	| { kind: 'volume'; args: { level: number } }
-	| { kind: 'transfer'; args: { track_id: string; position_ms: number; paused: boolean; queue: string[] } };
+	| { kind: 'transfer'; args: { track_id: DeviceTrackId; position_ms: number; paused: boolean; queue: DeviceQueueId[] } };
 /** A command from the mailbox, or the start a handoff delivers, tagged with that handoff's `seq`. */
 export type PendingCommand = DeviceCommand & { id: number; handoff?: number; displaced?: boolean };
 /** The member's newest handoff: only its destination may start playback from it. */
