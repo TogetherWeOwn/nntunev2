@@ -8414,6 +8414,45 @@ impl Store for PgStore {
         .await
     }
 
+    async fn mix_starters(&self) -> Result<crate::mixes::Candidates, StoreError> {
+        use crate::{mixes, mixes_store};
+        Self::bounded(
+            async {
+                let app = self.connect().await?;
+                let newest = mixes_store::newest(&app)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_newest"))?;
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                let songs = mixes_store::songs(&mirror, &newest)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_songs"))?;
+                let mut starters = mixes::Candidates::default();
+                starters.add_songs(songs.into_values());
+                Ok(starters)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn member_mix_editions(
+        &self,
+        wanted: &[crate::mixes::Edition<'_>],
+    ) -> Result<std::collections::HashMap<String, crate::mixes::Song>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let db = self.connect_mirror().await?;
+                crate::mixes_store::editions(&db, wanted)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_editions"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn service_catalogue_tracks(
         &self,
         user_id: &str,

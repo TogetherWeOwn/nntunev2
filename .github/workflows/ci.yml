@@ -916,6 +916,7 @@ jobs:
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_song_likes_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::song_likes::
+          python3 workers/api/tests/run_postgres_tests.py mixes_store::mixes_postgres_tests::private_publications_
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

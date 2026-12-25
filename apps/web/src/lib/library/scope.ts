@@ -7,7 +7,7 @@ import { hasOthers, lockAll } from './unsent.js';
 
 export { forget, lockOwn, openOwn, signInMark } from './unsent.js';
 
-type Answer = { generation: string; signIn?: string };
+type Answer = { generation: string; signIn?: string | null };
 let pending: Promise<Answer | undefined> | undefined;
 
 /** Must be done before the storage goes to `binding`: playlists of anyone else that never reached the server are locked. Throws if that fails. */
@@ -20,7 +20,7 @@ function ask(session: SnapshotStorage) {
 		try {
 			const fence = await captureAuthFence();
 			if (!fence) return;
-			let signIn: string | undefined;
+			let signIn: string | null | undefined;
 			try {
 				const binding = await readSessionBinding(fence.signal, fence);
 				if (binding) {
@@ -29,7 +29,7 @@ function ask(session: SnapshotStorage) {
 						establishVerifiedLibraryScope(session, binding);
 						signIn = binding;
 					});
-				}
+				} else signIn = null;
 			} catch {}
 			return { generation: fence.generation, signIn };
 		} finally {
@@ -50,9 +50,9 @@ export async function ensureLibraryScope(): Promise<string | undefined> {
 
 /**
  * Asks who is signed in even if this tab knew, because the cookie of another sign-in can arrive without any other sign of it in the browser.
- * The storage then goes to that one. Undefined if the server did not say.
+ * The storage then goes to that one. Null if nobody is, undefined if the server did not say.
  */
-export async function confirmSignIn(): Promise<string | undefined> {
+export async function confirmSignIn(): Promise<string | null | undefined> {
 	const session = browserStorage('session');
 	// One that is under way can have asked before the cookie came.
 	while (pending) await pending;

@@ -12,14 +12,15 @@ import {
 	type SnapshotStorage
 } from './cache.js';
 import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
-import { ensureLibraryScope } from './scope.js';
+import { confirmSignIn, ensureLibraryScope } from './scope.js';
 
-vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined) }));
+const owner = vi.hoisted(() => ({ generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() }));
+vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined), confirmSignIn: vi.fn<() => Promise<string | null | undefined>>(async () => undefined) }));
 vi.mock('../auth-fence.js', async (original) => ({
 	...(await original<typeof import('../auth-fence.js')>()),
 	observeAccountSession: () => ({
 		prepare() {},
-		capture: async () => ({ generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() }),
+		capture: async () => owner,
 		dispose() {}
 	})
 }));
@@ -282,7 +283,7 @@ function accountServer(rows: Record<string, unknown>[], refuse?: { status: numbe
 	});
 	return { calls, down: () => (up = false), up: () => (up = true) };
 }
-const wire = (n: number, title: string, savedAt: number) => ({ kind: 'album', id: uuid(n), title, subtitle: 'Artist', art_path: null, saved_at: savedAt, pinned_at: null });
+const wire = (n: number, title: string, savedAt: number) => ({ kind: 'album' as const, id: uuid(n), title, subtitle: 'Artist', art_path: null, saved_at: savedAt, pinned_at: null });
 
 const MINE = `${'a'.repeat(42)}A`;
 /** This tab has proved whose it is. */
@@ -380,6 +381,69 @@ describe('saved items on the account', () => {
 		expect(saved.has('album', uuid(2))).toBe(true);
 		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(false));
 		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
+	});
+	it('puts back what the account holds when every save of an item is refused', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'refused-twice');
+		accountServer([wire(1, 'Account copy', 10)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
+		const { calls } = accountServer([], { status: 503, code: 'service_unavailable' });
+		saved.toggle(album(uuid(1)));
+		saved.toggle(album(uuid(1)));
+		await vi.waitFor(() => expect(calls).toHaveLength(2));
+		await settle();
+		expect(saved.items).toMatchObject([{ id: uuid(1), title: 'Account copy', savedAt: 10 }]);
+	});
+	it('corrects an account read for the saves it overlapped, and trusts the next one', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'overlap');
+		const held = [wire(1, 'Account copy', 10), wire(2, 'Elsewhere', 5)];
+		accountServer(held);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.items).toHaveLength(2));
+		const ids = (list: SavedItem[]) => list.map((item) => item.id);
+
+		saved.toggle(album(uuid(1)));
+		const during = await saved.accountItems(owner, Promise.resolve({ items: held }));
+		expect(ids(during())).toEqual([uuid(2)]);
+		saved.toggle(album(uuid(1)));
+		expect(ids(during())).toEqual([uuid(1), uuid(2)]);
+		expect(ids((await saved.accountItems({ ...owner }, Promise.resolve({ items: [] })))())).toEqual([]);
+		await settle();
+		await settle();
+		expect(ids((await saved.accountItems(owner, Promise.resolve({ items: [] })))())).toEqual([]);
+	});
+	it('takes no account read that another sign-in answered', async () => {
+		prove('answered-by');
+		accountServer([], undefined, MINE);
+		saved.reload();
+		await saved.settled();
+		const items = [wire(1, 'Theirs', 10)];
+		await expect(saved.accountItems(owner, Promise.resolve({ items, signIn: `${'b'.repeat(42)}A` }))).rejects.toThrow('another sign-in');
+		expect((await saved.accountItems(owner, Promise.resolve({ items, signIn: MINE })))()).toHaveLength(1);
+	});
+	it('gives its own list for a failed account read only to the sign-in that the server names', async () => {
+		const stored = (context: string) => local.setItem(`${LIBRARY_SAVED_KEY}.${context}`, JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }]));
+		prove('outage');
+		stored('outage');
+		accountServer([]).down();
+		saved.reload();
+		expect(await saved.keptItems()).toBeUndefined();
+		for (const named of [null, `${'b'.repeat(42)}A`]) {
+			vi.mocked(confirmSignIn).mockResolvedValueOnce(named);
+			expect((await saved.keptItems())!()).toEqual([]);
+		}
+		vi.mocked(confirmSignIn).mockResolvedValueOnce(MINE);
+		const kept = (await saved.keptItems())!;
+		expect(kept()).toHaveLength(1);
+		saved.toggle(album(uuid(1)));
+		expect(kept()).toEqual([]);
+		saved.toggle(album(uuid(1)));
+		expect(kept()).toHaveLength(1);
+		prove('next');
+		stored('next');
+		saved.reload();
+		expect(saved.items).toHaveLength(1);
+		expect(kept()).toEqual([]);
 	});
 	it('sends a save only after the account copy has been read', async () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'queued');

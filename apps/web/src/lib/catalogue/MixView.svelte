@@ -1,10 +1,11 @@
 <script lang="ts">
 	import '../design/signed-in.css';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
 	import { savedSongs } from '../library/playlist-rows.js';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -32,6 +33,8 @@
 
 	loadMixesWhileMounted();
 	onMount(() => void memberPlaylists.load());
+	const songLikes = createSongLikes();
+	onDestroy(() => songLikes.dispose());
 
 	const row = (track: CatalogueTrack): TrackRow => ({
 		key: track.mbid, id: playId(track), title: track.title, ...creditFields(track),
@@ -72,6 +75,7 @@
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
+			likes={(picked) => songLikes.controls(picked.key, picked.id)}
 			onplay={(picked) => mixes.act((session) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), undefined, session))} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">

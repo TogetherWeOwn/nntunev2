@@ -1209,16 +1209,18 @@ it.each(['album', 'artist'] as const)('changes no %s of B when A saves, pins or 
 	}
 });
 
-it('saves no album of A for B when B signs in just before it is sent', async () => {
+it.each([1, 2, 3, 4])('saves no album of A for B when B signs in at look %i of the save at who is signed in', async (at) => {
 	await openNamed();
 	await open(tab);
 	await shown();
 	const { saved } = await import('./saved.svelte.js');
-	let comes: Promise<void> | undefined;
-	vi.stubGlobal('caches', { keys: async () => { await (comes ??= signsIn('B', false)); return []; } });
+	await import('./saved-account.js');
+	let looks = 0, comes: Promise<void> | undefined;
+	vi.stubGlobal('caches', { keys: async () => { if (++looks === at) comes = signsIn('B', false); await comes; return []; } });
 	saved.toggle({ ...item('album', 'A'), subtitle: '', artPath: null });
-	await vi.waitFor(() => expect(answers).toHaveLength(1));
-	expect([answers, library]).toEqual([['B 412'], []]);
+	await vi.waitFor(() => expect(comes).toBeDefined());
+	await idle();
+	expect([answers.filter((answer) => answer !== 'B 412'), library]).toEqual([[], []]);
 });
 
 it('saves, pins and removes an album while the API is one from before', async () => {

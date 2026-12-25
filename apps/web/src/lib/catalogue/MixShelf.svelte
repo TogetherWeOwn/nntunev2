@@ -1,10 +1,9 @@
 <script lang="ts">
 	import MixCard from './MixCard.svelte';
 	import { homeMixes } from './mixes.js';
-	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
+	import { mixes } from './mixes.svelte.js';
 	import Shelf from './Shelf.svelte';
 
-	loadMixesWhileMounted();
 	const shown = $derived(mixes.state.kind === 'ready' ? homeMixes(mixes.state.data.mixes) : []);
 </script>
 
