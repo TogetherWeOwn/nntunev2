@@ -93,6 +93,33 @@ INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 SELECT 'c0000000-0000-0000-0000-00000000000a', recording, 1, row_number() OVER (ORDER BY recording)
 FROM (SELECT DISTINCT recording FROM counted) r;
 
+-- How one performer is chosen over another. 'Single groups' has two artists on several releases of one group each.
+-- The other two tie on release groups: in 'Earlier' the higher artist ID has the earlier year, in 'Lower ID' the
+-- years tie too.
+INSERT INTO mb_release (mbid, title, artist_mbid)
+VALUES ('c0000000-0000-0000-0000-00000000000b', 'Chosen', '89ad4ac3-39f7-470e-963a-56509c546377');
+INSERT INTO mb_recording (mbid, title) VALUES
+    ('f1000000-0000-0000-0000-000000000001', 'Single groups'),
+    ('f1000000-0000-0000-0000-000000000002', 'Earlier'),
+    ('f1000000-0000-0000-0000-000000000003', 'Lower ID');
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT 'c0000000-0000-0000-0000-00000000000b', mbid, 1, right(mbid::text, 1)::smallint
+FROM mb_recording WHERE mbid::text LIKE 'f1%';
+CREATE TEMP TABLE chosen (n integer, recording integer, artist integer, year integer, release_group integer);
+INSERT INTO chosen VALUES
+    (1, 1, 5, 1990, 1), (2, 1, 5, 1991, 1), (3, 1, 4, 1992, 2), (4, 1, 4, 1993, 2),
+    (5, 2, 5, 1990, NULL), (6, 2, 5, 1999, NULL), (7, 2, 4, 1991, NULL), (8, 2, 4, 1992, NULL),
+    (9, 3, 5, 1990, NULL), (10, 3, 5, 1991, NULL), (11, 3, 4, 1990, NULL), (12, 3, 4, 1999, NULL);
+INSERT INTO mb_release (mbid, title, artist_mbid, year, release_group_mbid)
+SELECT ('f1000000-0000-0000-0001-' || lpad(n::text, 12, '0'))::uuid, 'Chosen',
+       ('a0000000-0000-0000-0000-00000000000' || artist)::uuid, year,
+       ('90000000-0000-0000-0000-00000000000' || release_group)::uuid
+FROM chosen ORDER BY n;
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+SELECT ('f1000000-0000-0000-0001-' || lpad(n::text, 12, '0'))::uuid,
+       ('f1000000-0000-0000-0000-00000000000' || recording)::uuid, 1, 1
+FROM chosen ORDER BY n;
+
 INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES
     ('10000000-0000-0000-0000-000000000001', 'USABC2400001'),
     ('ffff0000-0000-0000-0000-000000000005', 'USABC2400001'),

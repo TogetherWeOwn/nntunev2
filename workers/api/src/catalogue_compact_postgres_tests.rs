@@ -9,6 +9,7 @@ use tokio_postgres::{config::Host, Client, Config, NoTls};
 const MEMBER: &str = "parity-member";
 const COMPILATION: &str = "c0000000-0000-0000-0000-000000000009";
 const COUNTED: &str = "c0000000-0000-0000-0000-00000000000a";
+const CHOSEN: &str = "c0000000-0000-0000-0000-00000000000b";
 const RELEASES: [&str; 10] = [
     "00000000-0000-0000-0000-000000000001",
     "00000000-0000-0000-0000-000000000002",
@@ -223,12 +224,30 @@ async fn counted(store: &PgStore) -> String {
     name
 }
 
+/// Two release groups are needed, then the earlier year wins a tie, then the lower artist ID.
+async fn assert_choice(store: &PgStore) {
+    let tracks = store.catalogue_release_tracks(CHOSEN).await.unwrap();
+    let chosen: Vec<_> = tracks
+        .iter()
+        .map(|track| (track.title.as_str(), track.artist_name.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        chosen,
+        [
+            ("Single groups", "Various Artists"),
+            ("Earlier", "More"),
+            ("Lower ID", "Fewer"),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     let owner = mirror("").await;
     let store = store();
     let rows = read_all(&store).await;
     let row_performers = performers(&store).await;
+    assert_choice(&store).await;
     assert_eq!(counted(&store).await, "More");
     assert!(rows.iter().any(|(_, value)| value.contains("Red Bar")));
     assert!(!rows.iter().any(|(_, value)| value.contains("radio edit")));
@@ -246,6 +265,7 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         .unwrap();
     let packed = read_all(&store).await;
     let packed_performers = performers(&store).await;
+    assert_choice(&store).await;
     assert_eq!(counted(&store).await, "More");
     for (packed, rows) in packed.iter().zip(&rows) {
         assert_eq!(packed, rows);
