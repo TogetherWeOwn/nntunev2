@@ -267,7 +267,9 @@ function neverRun(files, commands, read) {
     ...commands.flatMap((text) => namedIn(text)),
     ...files.filter((file) => file.endsWith(".rs")).flatMap((file) => namedIn(read(file), file)),
   ];
-  while (found.length) found = found.filter((file) => left.delete(file)).flatMap((file) => namedIn(read(file), file));
+  // A lint names its own test to leave it out, and starts nothing.
+  const started = (file) => namedIn(read(file), file).filter((name) => ![`test_${basename(file)}`, `test-${basename(file)}`].includes(basename(name)));
+  while (found.length) found = found.filter((file) => left.delete(file)).flatMap(started);
   return [...left].filter((file) => TEST_SCRIPT.test(file) && !NOT_TESTS.includes(file));
 }
 
@@ -282,14 +284,16 @@ test("every way CI starts a test script is recognised", () => {
     'python3 "$GITHUB_WORKSPACE/h/test_absolute.py"\nbash i/run.sh\npnpm --dir k test',
     "timeout 45s node --test l/a_wasm.cjs",
     "cd n && node --test tests/*.test.mjs",
+    "python3 p/some_lint.py",
     "node --check o/test_syntax.mjs && bash -n o/test_syntax.sh; node --check o/p.mjs\nnode --test o/test_after.mjs",
   ];
   const text = { "i/run.sh": 'for t in i/more/test_*.sh; do bash "$t"; done', "i/more/test_a.sh": 'python3 "$here/b/test_b.py"' };
   Object.assign(text, { "i/more/b/test_b.py": "import test_imported", "k/package.json": '{"scripts":{"test":"npm run unit","unit":"node --test k.test.mjs","old":"node --test old.test.mjs"}}' });
   Object.assign(text, { "l/a_wasm.cjs": 'require("./b_wasm.cjs")', "m/tests/m.rs": 'Command::new("python3").arg("tests/test_rust.py")' });
+  Object.assign(text, { "p/some_lint.py": 'LEAVE_OUT = {"p/test_some_lint.py"}\nHELPER = "p/test_helper.py"' });
   const run = ["a/test_path.py", "b/b.test.mjs", "c/test_named.py", "d/test_default.py", "e/test_module.py", "f/tests/test_relative.py"];
-  run.push("g/test-import.sh", "h/test_absolute.py", "k/k.test.mjs", "l/b_wasm.cjs", "m/tests/test_rust.py", "n/tests/n.test.mjs", "o/test_after.mjs");
-  const missed = ["a/test_commented_out.py", "i/more/b/test_imported.py", "c/test_other.py", "l/c_wasm.cjs", "k/old.test.mjs", "o/test_syntax.mjs", "o/test_syntax.sh"];
+  run.push("g/test-import.sh", "h/test_absolute.py", "k/k.test.mjs", "l/b_wasm.cjs", "m/tests/test_rust.py", "n/tests/n.test.mjs", "o/test_after.mjs", "p/test_helper.py");
+  const missed = ["a/test_commented_out.py", "i/more/b/test_imported.py", "c/test_other.py", "l/c_wasm.cjs", "k/old.test.mjs", "o/test_syntax.mjs", "o/test_syntax.sh", "p/test_some_lint.py"];
   assert.deepEqual(neverRun([...Object.keys(text), ...run, ...missed], commands, (file) => text[file] ?? ""), missed);
 });
 
@@ -362,7 +366,9 @@ test("CI runs every test script", () => {
   );
   // #2043 and #2323 each merged a test without a step. #2900 merged one, and deleted the only script that ran another.
   const past = ["test_private_trial_setup_recovery.py", "test_offline_boundaries.py", "test_production_worker_state.py", "test_public_edge_ttfb.py"];
-  for (const name of [...past, "sidecar_put_wasm.cjs"]) {
+  // Each of these is also in the ignore list of the lint it tests.
+  const lints = ["test_public_text_lint.py", "test_clean_room_lint.py", "test_check_fixture_licences.py"];
+  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs"]) {
     const without = commands.map((run) => run.replaceAll(name, ""));
     assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
   }
