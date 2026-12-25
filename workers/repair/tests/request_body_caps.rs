@@ -15,7 +15,7 @@ fn request_json_for_round(round: u32) -> Vec<u8> {
         "round": round,
         "scratch_prefix": format!("ingest-scratch/{JOB}/r{round}/"),
     }))
-    .unwrap()
+    .expect("request JSON serializes")
 }
 
 fn manifest_json() -> Vec<u8> {
@@ -26,7 +26,7 @@ fn manifest_json() -> Vec<u8> {
             {"file_name": "set.par2", "key": object_key_for_file_name("set.par2"), "size": 8, "role": "par2"},
         ]
     }))
-    .unwrap()
+    .expect("manifest JSON serializes")
 }
 
 fn padded_to(base: &[u8], target_len: usize) -> Vec<u8> {

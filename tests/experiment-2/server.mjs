@@ -81,9 +81,9 @@ export class Server {
 	}
 
 	piece(n, now) {
-		const start = n * this.pieceBytes;
-		if (start >= this.track.file.length) return { kind: 'not_found' };
-		const end = Math.min(this.track.file.length, start + this.pieceBytes);
+		const start = n * this.pieceBytes, count = Math.ceil(this.track.durationMs / PIECE_MS);
+		if (n >= count) return { kind: 'not_found' };
+		const end = n + 1 === count ? this.track.file.length : start + this.pieceBytes;
 		const wait = this.admit(now, this.costMs(end - start));
 		if (wait) return { kind: 'budget', retryAfterSeconds: wait };
 		return { kind: 'piece', sealed: this.seal(n, start, end), stored: this.storedBytes(start, end), reads: 1, start, end };

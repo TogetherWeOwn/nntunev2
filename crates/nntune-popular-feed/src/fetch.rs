@@ -29,13 +29,19 @@ impl Response {
     }
 }
 
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded isolate-local I/O needs no Send bound"
+)]
 pub trait Transport {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response, FeedError>;
     async fn sleep_ms(&self, ms: u64);
 }
 
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded isolate-local I/O needs no Send bound"
+)]
 pub trait Cache {
     async fn get(&self, key: &str) -> Option<String>;
     async fn put(&self, key: &str, value: &str, ttl_secs: u32);

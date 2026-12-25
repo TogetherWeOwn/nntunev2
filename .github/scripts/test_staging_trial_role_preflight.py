@@ -15,7 +15,7 @@ import staging_trial_role_lifecycle as lifecycle
 import staging_trial_role_preflight as preflight
 from staging_trial_isolated import APP_ROLE, HOSTS, KIND, ROLES
 from test_apply_migration_postgres import run_psql
-from test_ingest_session_migration_postgres import scratch_database
+from test_ingest_session_migration_postgres import require_disposable_runner, scratch_database
 
 
 ADMIN = {
@@ -31,11 +31,6 @@ BINDING_ROLES = {
     "PRIVATE_TRIAL_PUBLISH_DB": "preflight_fixture_publication_writer",
     "PRIVATE_TRIAL_ENROLL_DB": "preflight_fixture_registrar",
 }
-
-
-def require_disposable_runner():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("requires the disposable GitHub-hosted PostgreSQL service")
 
 
 class TrialBindingIdentityTests(unittest.TestCase):
@@ -92,7 +87,6 @@ class TrialBindingIdentityTests(unittest.TestCase):
                              dict.fromkeys(BINDING_ROLES, "pending"))
 
     def test_disposable_binding_identity_query(self):
-        require_disposable_runner()
         with scratch_database(ADMIN, preflight.DATABASE) as db:
             database_oid = int(run_psql(db, "SELECT oid FROM pg_database WHERE datname = current_database();"))
             pins = {binding: (role, int(run_psql(db, f"SELECT '{role}'::regrole::oid;")))

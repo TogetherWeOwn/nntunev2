@@ -13,6 +13,7 @@
 	} from '#lib/player/soundPreference.js';
 	import { page } from '$app/state';
 	import { deriveTrackTime } from '#lib/format.js';
+	import { latest } from '#lib/latest.js';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LevelingToggle from '#lib/player/LevelingToggle.svelte';
 	import ShuffleUpcoming from '#lib/player/ShuffleUpcoming.svelte';
@@ -1155,17 +1156,21 @@
 		gotoStatus = '';
 	});
 
+	const claimStorm = latest();
 	async function seekStorm(): Promise<{ completed: number; aborted: number; lastBytes: number }> {
+		const isLatest = claimStorm();
 		const controller = new SeekController(AUDIO_URL);
 		const attempts = Array.from({ length: 10 }, (_, i) =>
 			controller.seek(i * 1000, i * 1000 + 99)
 		);
 		await Promise.allSettled(attempts);
 		const after = await controller.seek(0, 99);
-		seekReady = true;
-		completedSeeks = controller.completed;
-		abortedSeeks = controller.aborted;
-		lastBytes = after.bytes.length;
+		if (isLatest()) {
+			seekReady = true;
+			completedSeeks = controller.completed;
+			abortedSeeks = controller.aborted;
+			lastBytes = after.bytes.length;
+		}
 		return {
 			completed: controller.completed,
 			aborted: controller.aborted,

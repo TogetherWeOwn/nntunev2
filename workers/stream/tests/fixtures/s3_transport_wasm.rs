@@ -55,21 +55,23 @@ pub struct PlaybackFixture {
 
 #[wasm_bindgen]
 pub fn make_s3_fixture() -> PlaybackFixture {
-    let mut seal = DigestEnrollment::new(LEN, [id(1), id(2), id(3), id(4), id(5)], id(6)).unwrap();
+    let mut seal = DigestEnrollment::new(LEN, [id(1), id(2), id(3), id(4), id(5)], id(6))
+        .expect("create digest enrollment");
     let context = EnvelopeContext {
         identities: [id(7), id(1), id(2), id(3), id(4), id(5)],
         plaintext_len: LEN,
         header: seal.header().to_bytes(),
     };
-    let envelope = wrap_scheme2(&ROOT, &context, seal.key().expose_secret()).unwrap();
+    let envelope =
+        wrap_scheme2(&ROOT, &context, seal.key().expose_secret()).expect("wrap envelope");
     let mut first_chunk = vec![b'A'; 65_536];
     first_chunk[65_534..].copy_from_slice(b"XY");
-    let first = seal.seal_chunk(&first_chunk).unwrap();
-    let last = seal.seal_chunk(b"Z").unwrap();
+    let first = seal.seal_chunk(&first_chunk).expect("seal first chunk");
+    let last = seal.seal_chunk(b"Z").expect("seal last chunk");
     PlaybackFixture {
         cipher: [context.header.as_slice(), &first.bytes, &last.bytes].concat(),
-        page: last.page.unwrap(),
-        manifest: seal.finish().unwrap(),
+        page: last.page.expect("final chunk emits page"),
+        manifest: seal.finish().expect("finish digest enrollment"),
         context,
         envelope,
     }
@@ -105,9 +107,9 @@ impl PlaybackFixture {
             usable_until_unix: u64::from(expires),
             header: self.context.header.to_vec(),
             envelope_record: self.envelope.to_vec(),
-            page_hashes: vec![page_hash(&self.page).unwrap()],
+            page_hashes: vec![page_hash(&self.page).expect("hash fixture page")],
         })
-        .unwrap()
+        .expect("serialize custody snapshot")
     }
 
     pub async fn read_digest_page(&self, endpoint: String) -> Result<Vec<u8>, JsValue> {
@@ -120,7 +122,9 @@ impl PlaybackFixture {
                 "FixtureAccess".into(),
                 Zeroizing::new("fixture-reader-signing-material".into()),
             )?;
-            let lifecycle = KEY.strip_prefix("media/").unwrap();
+            let lifecycle = KEY
+                .strip_prefix("media/")
+                .expect("fixture media key has media/ prefix");
             let key = format!("media-digests/{lifecycle}/{}/00000000", hex(&id(6)));
             let pin = ReadbackPin {
                 configuration: id(5),
@@ -179,15 +183,18 @@ impl PlaybackFixture {
             "etag" => Some(S3Binding::Etag("\"version\"".into())),
             _ => None,
         };
-        let alternate =
-            alternate.map(|binding| S3Locator::new(BUCKET.into(), KEY.into(), binding).unwrap());
+        let alternate = alternate.map(|binding| {
+            S3Locator::new(BUCKET.into(), KEY.into(), binding)
+                .expect("build alternate fixture locator")
+        });
         let locator = S3Locator::new(
             BUCKET.into(),
             KEY.into(),
             S3Binding::VersionId(VERSION.into()),
         )
-        .unwrap();
-        let media = S3MediaMetadata::from_trusted_context(locator, &self.context).unwrap();
+        .expect("build fixture locator");
+        let media = S3MediaMetadata::from_trusted_context(locator, &self.context)
+            .expect("build fixture media metadata");
         let versions = ["page-v1".into()];
         let pins = DigestReadSnapshot {
             environment_id: id(1),

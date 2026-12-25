@@ -54,8 +54,8 @@ async fn read_then<'a>(
                 existing.locator().key().into(),
                 S3Binding::VersionId(version.into()),
             )
-            .unwrap();
-            S3MediaMetadata::from_trusted_context(locator, &fixture.context).unwrap()
+            .expect("test fixture");
+            S3MediaMetadata::from_trusted_context(locator, &fixture.context).expect("test fixture")
         }
     };
     select(
@@ -76,13 +76,13 @@ async fn read_then<'a>(
                     &[&requested.job_id],
                 )
                 .await
-                .unwrap()
+                .expect("test fixture")
             else {
                 return Ok(None);
             };
             after_read().await;
             Ok(Some(ReviewJob {
-                view: serde_json::from_str(row.get(0)).unwrap(),
+                view: serde_json::from_str(row.get(0)).expect("test fixture"),
                 owner_id: row.get(1),
                 object: Some(ObjectRef {
                     media: media.clone(),
@@ -105,7 +105,7 @@ pub(super) async fn exercise(
     for client in [&mut *writer, &mut *refresh] {
         let selected = read(client, fixture, target, OWNED_READ)
             .await
-            .unwrap()
+            .expect("test fixture")
             .expect("the committed Operator selection must survive refresh");
         assert!(selected.selection == target);
         assert!(selected.locator == *fixture.media.metadata().locator());
@@ -116,14 +116,14 @@ pub(super) async fn exercise(
             .execute(
                 "UPDATE public.test_operator_review
              SET view = jsonb_set(view, '{status}', $2::text::jsonb) WHERE job_id = $1",
-                &[&JOB, &serde_json::to_string(&status).unwrap()],
+                &[&JOB, &serde_json::to_string(&status).expect("test fixture")],
             )
             .await
-            .unwrap();
+            .expect("test fixture");
         if status != Published {
             assert!(read(refresh, fixture, target, OWNED_READ)
                 .await
-                .unwrap()
+                .expect("test fixture")
                 .is_none());
         }
     }
@@ -155,7 +155,7 @@ pub(super) async fn exercise(
     ] {
         assert!(read(refresh, fixture, wrong_target, OWNED_READ)
             .await
-            .unwrap()
+            .expect("test fixture")
             .is_none());
     }
     assert!(read(
@@ -165,14 +165,14 @@ pub(super) async fn exercise(
         (OWNER, READ_SCOPE, Some("different-version")),
     )
     .await
-    .unwrap()
+    .expect("test fixture")
     .is_none());
     for (actor, scope) in [("catalogue-other", READ_SCOPE), (OWNER, RETRY_SCOPE)] {
         assert_eq!(
             read(refresh, fixture, target, (actor, scope, None))
                 .await
                 .err()
-                .unwrap()
+                .expect("test fixture")
                 .status,
             404
         );
@@ -188,16 +188,16 @@ pub(super) async fn refresh_during_replacement(
     let target = selection(fixture, track_id);
     let replacement = RefCell::new(Some(replacement));
     let inflight = read_then(refresh, fixture, target, OWNED_READ, async || {
-        let replacement = replacement.borrow_mut().take().unwrap();
-        replacement.commit().await.unwrap();
+        let replacement = replacement.borrow_mut().take().expect("test fixture");
+        replacement.commit().await.expect("test fixture");
     })
     .await
-    .unwrap()
+    .expect("test fixture")
     .expect("the refresh must see the source from the review snapshot");
     assert!(inflight.selection == target);
     assert!(inflight.locator == *fixture.media.metadata().locator());
     assert!(read(refresh, fixture, target, OWNED_READ)
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_none());
 }

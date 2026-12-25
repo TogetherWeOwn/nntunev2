@@ -64,7 +64,7 @@ fn request_cap_and_deadline_apply_until_eof() {
     let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
     let (deadline, fire) = futures_util::future::abortable(pending::<()>());
     let stalled = stream::iter([Ok(bytes)]).chain(stream::pending());
-    let mut read = Box::pin(read_job_request(stalled, deadline.map(|_| ())));
+    let mut read = std::pin::pin!(read_job_request(stalled, deadline.map(|_| ())));
     assert!(read.as_mut().poll(&mut cx).is_pending());
     fire.abort();
     let expired = Poll::Ready(Err(transcode_unavailable_fault()));

@@ -50,7 +50,7 @@ fn valid_result_bytes(digest: &str) -> Vec<u8> {
         }],
         manifest_digest: digest.to_string(),
     };
-    serde_json::to_vec(&result).unwrap()
+    serde_json::to_vec(&result).expect("repair result JSON serializes")
 }
 
 fn padded_to(base: &[u8], target_len: usize) -> Vec<u8> {
