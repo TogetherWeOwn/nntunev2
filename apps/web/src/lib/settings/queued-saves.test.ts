@@ -36,6 +36,7 @@ beforeEach(async () => {
 	said = [];
 	first = Promise.withResolvers();
 	vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
+		if (init?.method === 'GET') return Response.json({ tracks: [], artists: [] });
 		sent.push(`${browser.signedIn.name} ${init?.method}`);
 		return sent.length === 1 ? first.promise : Response.json({ ...(await import('../api/client.js')).DEFAULT_MEMBER_SETTINGS });
 	}));

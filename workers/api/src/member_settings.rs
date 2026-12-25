@@ -120,20 +120,27 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.member_settings(&claims.user_id).await {
-        Ok(settings) => answer(&settings),
+        Ok(settings) => match serde_json::to_value(settings) {
+            Ok(body) => taste_response(body, Some(session_binding(&claims))),
+            Err(_) => internal(),
+        },
         Err(_) => unavailable(),
     }
 }
 
-pub(super) async fn put<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn put<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    named: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_choice(ctx, req, named).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some(patch) = parse_patch(&req.body, ctx.now) else {

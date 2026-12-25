@@ -18,7 +18,7 @@ describe('member settings and account data client', () => {
 			.mockResolvedValueOnce(json({ kind: 'track', target_id: 't1', created_at: 6 }))
 			.mockResolvedValueOnce(json({ cleared: true }));
 		const client = new ApiClient({ baseUrl: 'https://api.example.test', fetchFn });
-		expect(await client.getTasteExclusions()).toEqual([{ kind: 'playlist', target_id: 'p1', created_at: 5 }]);
+		expect(await client.getTasteExclusions()).toEqual({ items: [{ kind: 'playlist', target_id: 'p1', created_at: 5 }] });
 		await client.setTasteExclusion('track', 't1', true);
 		expect(fetchFn).toHaveBeenLastCalledWith('https://api.example.test/v1/me/taste-exclusions', expect.objectContaining({ method: 'PUT', body: '{"kind":"track","target_id":"t1"}' }));
 		await client.setTasteExclusion('track', 't1', false);

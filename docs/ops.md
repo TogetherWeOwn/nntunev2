@@ -1284,6 +1284,13 @@ in one commit on `main`. The deploy always sends out the API and the web app of 
 commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
 write for the next listener, and a web app that does not send the header.
 
+The same order holds for the `x-nntune-session-binding` that Hide, the account settings and the
+taste profile require. A page that sends `x-nntune-page` but not that binding gets `412` for
+those changes until it is reloaded, and everything else on it works. This requirement alone can
+go back with a plain revert: the API from before ignores the header, and either web app can
+save there. After that, a page that missed a sign-in can again store these choices for the next
+listener.
+
 ## MusicBrainz mirror releases
 
 `deploy-production.yml` never writes the MusicBrainz mirror. Mirror migrations

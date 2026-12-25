@@ -40,21 +40,28 @@ where
     match ctx.store.taste_exclusions_list(&claims.user_id).await {
         Ok(rows) => json_response(
             200,
-            serde_json::json!({"items": rows.iter().map(row_json).collect::<Vec<_>>()}),
+            serde_json::json!({
+                "items": rows.iter().map(row_json).collect::<Vec<_>>(),
+                "session_binding": session_binding(&claims),
+            }),
         ),
         Err(_) => unavailable(),
     }
 }
 
-pub(super) async fn put<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn put<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    named: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_choice(ctx, req, named).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some((kind, target_id)) = parse(req) else {
@@ -71,15 +78,19 @@ where
     }
 }
 
-pub(super) async fn delete<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn delete<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    named: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_choice(ctx, req, named).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     let Some((kind, target_id)) = parse(req) else {

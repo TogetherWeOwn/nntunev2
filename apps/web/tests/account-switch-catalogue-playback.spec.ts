@@ -1124,3 +1124,72 @@ for (const heard of [true, false]) test(`the account settings work again by them
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect.poll(() => sent).toEqual([expect.stringMatching(/^B PUT .*"country":"FI"/)]);
 });
+
+/** The API with what it stores of each listener's own choices. An answer names its sign-in, and a change that names another one is refused. */
+async function storeChoices(context: BrowserContext, origin: string) {
+	const own = { A: { hidden: [] as string[], taste: [] as string[], mono: false }, B: { hidden: [] as string[], taste: [] as string[], mono: false } };
+	let refused = 0;
+	await context.route((url) => url.origin === origin && /^\/v1\/me\/(hidden|taste-exclusions|settings)/.test(url.pathname), async (route) => {
+		const request = route.request(), { pathname } = new URL(request.url()), method = request.method();
+		const who = /sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
+		if (!who) return route.fallback();
+		const mine = own[who], settings = () => ({ show_unavailable: true, mono_audio: mine.mono, session_binding: binding(who) });
+		if (method === 'GET') {
+			if (pathname === '/v1/me/settings') return route.fulfill({ json: settings() });
+			if (pathname === '/v1/me/taste-exclusions') return route.fulfill({ json: { items: mine.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), session_binding: binding(who) } });
+			return route.fulfill({ json: { tracks: mine.hidden.map((id) => ({ id, title: 'Song', artist: 'Band' })), artists: [], session_binding: binding(who) } });
+		}
+		if (await request.headerValue('x-nntune-session-binding') !== binding(who)) {
+			refused++;
+			return route.fulfill({ status: 412, json: { error: 'session binding mismatch' } });
+		}
+		if (pathname === '/v1/me/settings') mine.mono = request.postDataJSON().mono_audio;
+		else if (pathname === '/v1/me/taste-exclusions') mine.taste.push(request.postDataJSON().target_id);
+		else mine.hidden.push(pathname.split('/').at(-1)!);
+		return route.fulfill({ json: pathname === '/v1/me/settings' ? settings() : { ok: true } });
+	});
+	return { own, refused: () => refused };
+}
+/** Only the cookie changes. Nothing in the browser tells the open page. */
+const onlyTheCookie = (context: BrowserContext, origin: string) => context.addCookies([{ name: 'sid', value: 'B', url: origin, httpOnly: true, sameSite: 'Lax' }]);
+
+for (const [item, list] of [[HIDE, 'hidden'], [TASTE, 'taste']] as const) test(`${item}: after the cookie alone changed, the earlier listener’s page stores nothing, loads for the next one, and then works for them`, async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await watchSaves(context, origin);
+	const { own, refused } = await storeChoices(context, origin);
+	await signIn(page, origin, 'A');
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	await rows(page).first().click({ button: 'right' });
+	await expect(menuItem(page, item)).toBeVisible();
+	await onlyTheCookie(context, origin);
+	await menuItem(page, item).click();
+	await expect.poll(refused).toBe(1);
+	await expect(page.getByText(/Try again\./)).toBeVisible();
+	await expect(rows(page).first()).toContainText('B Search Song 1');
+	expect([own.A[list], own.B[list]]).toEqual([[], []]);
+	await pressMenu(page, 0, item);
+	await expect.poll(() => own.B[list]).toEqual([twoSongs('B', 'Search')[0]!.mbid]);
+	expect(own.A[list]).toEqual([]);
+	expect(refused()).toBe(1);
+});
+
+test('an account setting: after the cookie alone changed, the earlier listener’s page stores nothing, loads for the next one, and then works for them', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const { own, refused } = await storeChoices(context, origin);
+	own.B.mono = true;
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/settings`);
+	const mono = page.getByRole('switch', { name: 'Mono audio' });
+	await expect(mono).toBeEnabled();
+	await expect(mono).toHaveAttribute('aria-checked', 'false');
+	await onlyTheCookie(context, origin);
+	await mono.click();
+	await expect.poll(refused).toBe(1);
+	await expect(mono).toBeEnabled();
+	await expect(mono).toHaveAttribute('aria-checked', 'true');
+	expect([own.A.mono, own.B.mono]).toEqual([false, true]);
+	await mono.click();
+	await expect.poll(() => own.B.mono).toBe(false);
+	expect(refused()).toBe(1);
+});
