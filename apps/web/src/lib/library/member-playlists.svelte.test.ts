@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('../auth-fence.js', () => ({
 	observeAccountSession: () => {
@@ -117,4 +118,24 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+});
+
+it('keeps why the plan closed the list, and forgets it once the list opens again', async () => {
+	const { status, body } = (JSON.parse(contractRaw) as { refusals: Record<string, { status: number; body: unknown }> }).refusals['lapsed']!;
+	fetchMock.mockResolvedValueOnce(Response.json(body, { status }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(memberPlaylists.paywall).toMatchObject({ headline: 'Your subscription has lapsed', ctaHref: '/account/billing' });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Road')] }));
+	await memberPlaylists.load();
+	expect(memberPlaylists.paywall).toBeNull();
+	expect(memberPlaylists.playlists.map(({ id }) => id)).toEqual(['a']);
+});
+
+it.each([[500, 'internal'], [429, 'rate_limited']])('reports no plan refusal when the list fails with %i', async (status, code) => {
+	fetchMock.mockResolvedValueOnce(Response.json({ code, message: 'no' }, { status }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(memberPlaylists.status).toBe('error');
+	expect(memberPlaylists.paywall).toBeNull();
 });

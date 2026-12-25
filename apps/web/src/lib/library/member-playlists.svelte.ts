@@ -4,6 +4,7 @@ import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { pushToast } from '../shell/toasts.js';
@@ -21,6 +22,7 @@ function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
 	let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
+	let paywall = $state.raw<PaywallModel | null>(null);
 	let tracks = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
 	const setTracks = (id: string, order: readonly string[]) => (tracks = new Map(tracks).set(id, order));
 	const dropTracks = (id: string) => (tracks = new Map([...tracks].filter(([key]) => key !== id)));
@@ -35,6 +37,7 @@ function createMemberPlaylists() {
 		playlists = [];
 		folders = [];
 		status = 'idle';
+		paywall = null;
 		loading = refreshing = undefined;
 		tracks = new Map();
 	});
@@ -80,11 +83,13 @@ function createMemberPlaylists() {
 				if (at !== epoch) return;
 				apply(library);
 				status = 'ready';
+				paywall = null;
 				void importLegacy();
-			} catch {
+			} catch (cause) {
 				if (at !== epoch) return;
 				loading = undefined;
 				status = 'error';
+				paywall = cause instanceof ApiError && cause.paywall?.kind === 'terminal' ? cause.paywall : null;
 			}
 		})());
 	}
@@ -165,6 +170,8 @@ function createMemberPlaylists() {
 		get playlists() { return playlists; },
 		get folders() { return folders; },
 		get status() { return status; },
+		/** Set when the plan closed the saved library, so an empty list is not read as nothing saved. */
+		get paywall() { return paywall; },
 		get: (id: string) => playlists.find((row) => row.id === id),
 		freeName,
 		load,
