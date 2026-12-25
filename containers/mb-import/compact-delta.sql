@@ -48,6 +48,7 @@ CREATE INDEX ON mb_pruned.delta_recording USING gin (base_title public.gin_trgm_
 
 CREATE TABLE mb_pruned.delta_track AS SELECT *, false AS deleted FROM mb_pruned.mb_track WITH NO DATA;
 ALTER TABLE mb_pruned.delta_track ADD PRIMARY KEY (release_mbid, medium_no, track_no);
+CREATE INDEX ON mb_pruned.delta_track (recording_mbid) WHERE NOT deleted;
 
 CREATE TABLE mb_pruned.delta_url AS SELECT *, false AS deleted FROM mb_pruned.mb_url WITH NO DATA;
 ALTER TABLE mb_pruned.delta_url ADD PRIMARY KEY (mbid);
@@ -124,7 +125,7 @@ $$;
 
 ALTER FUNCTION mb_pruned.mb_tracks_for_release(uuid) RENAME TO base_tracks_for_release;
 CREATE FUNCTION mb_pruned.mb_tracks_for_release(wanted uuid)
-RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint)
+RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint, title text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT b.* FROM mb_pruned.base_tracks_for_release(wanted) b
@@ -133,8 +134,23 @@ AS $$
         WHERE (d.release_mbid, d.medium_no, d.track_no) = (wanted, b.medium_no, b.track_no)
     )
     UNION ALL
-    SELECT d.recording_mbid, d.medium_no, d.track_no
+    SELECT d.recording_mbid, d.medium_no, d.track_no, d.title
     FROM mb_pruned.delta_track d WHERE d.release_mbid = wanted AND NOT d.deleted
+$$;
+
+ALTER FUNCTION mb_pruned.mb_tracks_for_recording(uuid) RENAME TO base_tracks_for_recording;
+CREATE FUNCTION mb_pruned.mb_tracks_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint, title text)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT b.* FROM mb_pruned.base_tracks_for_recording(wanted) b
+    WHERE NOT EXISTS (
+        SELECT FROM mb_pruned.delta_track d
+        WHERE (d.release_mbid, d.medium_no, d.track_no) = (b.release_mbid, b.medium_no, b.track_no)
+    )
+    UNION ALL
+    SELECT d.release_mbid, d.medium_no, d.track_no, d.title
+    FROM mb_pruned.delta_track d WHERE d.recording_mbid = wanted AND NOT d.deleted
 $$;
 
 ALTER FUNCTION mb_pruned.mb_url_lookup(uuid) RENAME TO base_url_lookup;

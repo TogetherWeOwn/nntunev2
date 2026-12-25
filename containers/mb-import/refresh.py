@@ -137,8 +137,8 @@ def keyed_rows(source, keys):
         yield key, row
 
 
-def write_delta(table, before, after, sql, target_prefix="public.mb_", tables=TABLES):
-    column_string, keys, _ = tables[table]
+def write_delta(table, before, after, sql, target_prefix="public.mb_"):
+    column_string, keys, _ = TABLES[table]
     column_names = column_string.split()
     columns = ",".join(column_names)
     key = ",".join(column_names[i] for i in keys)

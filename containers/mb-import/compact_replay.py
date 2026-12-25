@@ -3,8 +3,6 @@
 from refresh import TABLES, emit
 
 STATE = "mb_pruned.mb_cc0_refresh_state"
-# The packed tracks have no column for the title an edition prints, so stage_packet refuses published titles.
-COMPACT_TABLES = {**TABLES, "track": ("release_mbid recording_mbid medium_no track_no", (0, 2, 3), ())}
 
 # Project only keys touched by this packet. The packed views expand all pages
 # and are for full snapshot comparison; none belongs on the hourly write path.
@@ -38,12 +36,11 @@ def packed(rows):
     links = {key: row for key, row in rows["recording_url"].items() if row.endswith(b"\ttrue\n")}
     linked = {key[1] for key in (*rows["artist_url"], *links)}
     return {**rows, "recording_url": links,
-            "url": {key: row for key, row in rows["url"].items() if key[0] in linked},
-            "track": {key: row.rpartition(b"\t")[0] + b"\n" for key, row in rows["track"].items()}}
+            "url": {key: row for key, row in rows["url"].items() if key[0] in linked}}
 
 
 def write_compact_changes(sql):
-    for table, (names, indices, _) in COMPACT_TABLES.items():
+    for table, (names, indices, _) in TABLES.items():
         columns = names.split()
         key_columns = [columns[i] for i in indices]
         key = ",".join(key_columns)
@@ -59,7 +56,7 @@ def write_compact_changes(sql):
              f"missing AS (SELECT {values} FROM old_{table} EXCEPT ALL SELECT {values} FROM existing)",
              "SELECT FROM unexpected UNION ALL SELECT FROM missing",
              ") THEN RAISE EXCEPTION 'compact mirror differs from the previous checkpoint'; END IF; END $$;")
-    for table, (names, indices, _) in COMPACT_TABLES.items():
+    for table, (names, indices, _) in TABLES.items():
         columns = names.split()
         key = ",".join(columns[i] for i in indices)
         values = ",".join(columns)
