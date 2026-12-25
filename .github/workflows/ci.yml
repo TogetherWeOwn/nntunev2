@@ -970,7 +970,9 @@ jobs:
             '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
-        run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+        run: |
+          env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+          python3 workers/api/tests/run_postgres_tests.py --check mb
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
         run: |
