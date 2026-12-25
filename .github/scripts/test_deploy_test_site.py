@@ -28,27 +28,6 @@ class SiteConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
 
-    def test_playback_render_has_only_site_local_bindings_and_all_switches_off(self):
-        for key in ('pr8', 'pr9'):
-            prefix = f'ts-nntunev2-{key}'
-            config = site.playback_preview_settings(key, 'a' * 40, 'nntune')
-            app, stream = config['app'], config['stream']
-            self.assertEqual(app['vars']['PROTECTED_PLAYER'], 'off')
-            self.assertEqual(app['vars']['PUBLIC_BROWSER_PLAYBACK'], '0')
-            self.assertEqual(app['hyperdrive'], [{'binding': 'HYPERDRIVE', 'id': '0' * 32,
-                             'localConnectionString': f'postgres://localhost:5432/{prefix}-db'}])
-            for worker in config.values():
-                self.assertEqual((worker['workers_dev'], worker['preview_urls'], worker['routes']), (False, False, []))
-                self.assertEqual(worker['vars']['PRIVATE_PLAYBACK_ENABLED'], 'false')
-                self.assertEqual(worker['vars']['PRIVATE_PLAYBACK_S3_BUCKET'], prefix + '-audio')
-                self.assertEqual([b['bucket_name'] for b in worker['r2_buckets']], [prefix + '-audio'])
-            base = site.site_settings(key, 'a' * 40, 'nntune')
-            self.assertEqual(app['services'], [*base['services'], {'binding': 'STREAM', 'service': prefix + '-stream'}])
-            self.assertEqual(app['vars']['TEST_SITE_ORIGIN'], base['vars']['TEST_SITE_ORIGIN'])
-            self.assertEqual(stream['services'], [{'binding': 'API', 'service': prefix + '-app', 'entrypoint': 'SiteApi'}])
-            self.assertEqual(stream['vars']['PRIVATE_PLAYBACK_S3_ENDPOINT'], f'https://{prefix}.invalid')
-            self.assertEqual(stream['durable_objects']['bindings'], [{'name': 'NNTP_POOL', 'class_name': 'NntpPool'}])
-
     @patch('time.sleep')
     @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_bounded_smoke_checks_auth_mint_catalogue_and_the_open_gate(self, send, sleep):

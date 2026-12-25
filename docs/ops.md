@@ -1103,14 +1103,6 @@ and built again. Each site gets its own disposable PlanetScale database and
 runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
 secrets.
 
-The disposable site currently builds the app without Stream. To inspect an isolated
-playback configuration locally, run
-`python3 .github/scripts/deploy_test_site.py --render-playback pr8 "$(git rev-parse HEAD)" example`.
-It prints app and Stream settings with playback off, site-specific service and
-bucket names, a localhost database and an unusable storage endpoint. It creates
-no resources. Live verification would also need a Stream bundle, isolated
-credentials, playable fixtures and cleanup for that Worker.
-
 Removing the label, or closing or merging the PR, tears the site down
 immediately
 ([`test-site-sweep.yml`](../.github/workflows/test-site-sweep.yml)); the
@@ -1195,17 +1187,18 @@ playable-only filtering cannot be checked on a preview.
 
 ## Production deploys
 
-Every merge to `main` deploys production without a separate staging deploy.
-The workflow `.github/workflows/deploy-production.yml`
+Every merge to `main` deploys production. There is no gate, no board
+approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
 builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
 the commit, applies the web Worker's query-string redaction, uploads and deploys
-the web Worker version (gradually for the [protected player](#protected-player-on-production)),
+the web Worker version at 100% (the [protected player](#protected-player-on-production)
+first checks playback on 10% and restores the previous web version if that fails),
 then confirms `https://nntune.com` serves the
 deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
-Only the protected web split has automatic rollback. For other failures,
-fix forward or revert the offending commit on `main` to deploy the previous code.
+There is no rollback automation: fix forward, or revert the offending commit
+on `main`, which deploys the previous code again through the same job.
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1623,6 +1616,16 @@ SHA-256 digest of the complete file checksum list. The next deploy requires
 an exact cache hit, that independent digest and every nonempty file intact,
 including the current and previous engines. Only immutable assets carry forward.
 The first switch from off has no protected snapshot to restore.
+
+GitHub drops a cache entry that nothing has read for seven days. The next deploy
+then stops before migrations, and so does every later one, fixes included. To
+recover, set the variable to `off` and redeploy, then set it back and redeploy:
+the first needs no snapshot and the second stores a new one.
+
+Before reverting to a commit without protocol negotiation, set the variable to
+`off` and let that deploy finish. Open tabs then move to the ordinary player at
+their next start. An older API refuses the `protocol` field with `400`, so after
+a revert alone their protected starts fail until they reload.
 
 To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
 is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as
