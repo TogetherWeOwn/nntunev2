@@ -16,10 +16,11 @@ const { test } = require("node:test");
 const ROOT = resolve(__dirname, "../..");
 const SCRIPT = join(ROOT, "scripts", "lint-workflows.sh");
 
-function runLint(cwd, args = []) {
+function runLint(cwd, args = [], env = process.env) {
   return spawnSync("bash", ["scripts/lint-workflows.sh", ...args], {
     cwd,
     encoding: "utf8",
+    env,
   });
 }
 
@@ -901,5 +902,95 @@ jobs:
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const NON_ACTION = "kind: fixture\n";
+
+function compositeUsing(...refs) {
+  const steps = refs.length
+    ? refs.map((ref) => `    - uses: ${ref}\n`).join("")
+    : "    - run: echo ok\n      shell: bash\n";
+  return `name: Synthetic composite\ndescription: Synthetic composite\nruns:\n  using: composite\n  steps:\n${steps}`;
+}
+
+const PARENT_CALLER = VALID_WORKFLOW.replace(
+  '      - run: echo "ok"\n',
+  `      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./tools/parent
+`,
+);
+
+function checkNestedComposites(env) {
+  const cases = [
+    { child: ".github/tools/child", links: { "tools/parent": "./.github/tools/child" } },
+    { child: "tools/child", links: { "tools/parent": "./tools/child" } },
+    {
+      child: "tools/child",
+      links: { "tools/parent": "./tools/middle", "tools/middle": "./tools/last", "tools/last": "./tools/child" },
+    },
+  ];
+  for (const { child, links } of cases) {
+    const files = {
+      ".github/zizmor.yml": "rules:\n  self-repository:\n    disable: true\n",
+      ".github/workflows/caller.yml": PARENT_CALLER,
+      [`${child}/action.yml`]: compositeUsing(),
+      "fixtures/action.yml": NON_ACTION,
+    };
+    for (const [from, ref] of Object.entries(links)) files[`${from}/action.yml`] = compositeUsing(ref);
+    const label = `${Object.keys(links).join(" -> ")} -> ${child}`;
+    const dir = makeSyntheticRepo(files);
+    try {
+      writeFileSync(join(dir, "fixtures/action.yml"), `${NON_ACTION}edited: true\n`, "utf8");
+      writeFileSync(join(dir, child, "action.yml"), `${compositeUsing()}# edited\n`, "utf8");
+      git(dir, ["add", "."]);
+      for (const args of [["--staged"], []]) {
+        const ok = runLint(dir, args, env);
+        assert.equal(ok.status, 0, `${label} ${args}: ${ok.stdout}${ok.stderr}`);
+      }
+
+      writeFileSync(join(dir, child, "action.yml"), NON_ACTION, "utf8");
+      git(dir, ["add", "."]);
+      for (const args of [["--staged"], []]) {
+        const broken = runLint(dir, args, env);
+        const output = `${broken.stdout}${broken.stderr}`;
+        assert.notEqual(broken.status, 0, `${label} ${args}: expected the broken child to fail`);
+        assert.ok(output.includes(`${child}/action.yml`), `${label} ${args}: ${output}`);
+        assert.ok(!output.includes("fixtures/action.yml"), `${label} ${args}: ${output}`);
+      }
+
+      // The child is already broken, and the staged change is a composite that starts using it.
+      const [caller, ref] = Object.entries(links).at(-1);
+      writeFileSync(join(dir, caller, "action.yml"), compositeUsing(), "utf8");
+      git(dir, ["add", "."]);
+      git(dir, ["commit", "-q", "-m", "unused broken child"]);
+      writeFileSync(join(dir, caller, "action.yml"), compositeUsing(ref), "utf8");
+      git(dir, ["add", "."]);
+      for (const args of [["--staged"], []]) {
+        const broken = runLint(dir, args, env);
+        const output = `${broken.stdout}${broken.stderr}`;
+        assert.notEqual(broken.status, 0, `${label} ${args}: expected the new reference to fail`);
+        assert.ok(output.includes(`local action "${ref}" is broken: ${child}/action.yml`), `${label} ${args}: ${output}`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+test("a broken action that only a composite outside .github/actions uses fails staged and full lint", () => {
+  checkNestedComposites(process.env);
+});
+
+const hasRuby = spawnSync("ruby", ["-ryaml", "-e", ""]).status === 0;
+test("the Ruby helper finds the same broken nested actions", { skip: !hasRuby && "ruby is not installed" }, () => {
+  const bin = mkdtempSync(join(tmpdir(), "wf-lint-no-python-"));
+  try {
+    writeFileSync(join(bin, "python3"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    checkNestedComposites({ ...process.env, PATH: `${bin}:${process.env.PATH}` });
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
   }
 });
