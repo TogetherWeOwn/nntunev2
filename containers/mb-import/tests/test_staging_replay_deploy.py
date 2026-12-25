@@ -1043,6 +1043,7 @@ os._exit(0)"""
             patch.object(deploy, "compact_artifact", return_value=True),
             patch.object(deploy, "sql", side_effect=lambda _, query, **reader:
                          "t|t" if reader else "migrator" if "current_user" in query else "100"),
+            patch.object(deploy, "row_views", return_value="mb_search_artist") as views,
             patch.object(deploy, "runtime_role", return_value="replay"),
             patch.object(deploy, "install", side_effect=[OSError, None, None, None]) as install,
             patch.object(deploy, "activate_compact") as activate,
@@ -1051,6 +1052,9 @@ os._exit(0)"""
             with self.assertRaisesRegex(deploy.Refused, "compact_track_titles_unsupported"):
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             titles.return_value = "untitled"
+            with self.assertRaisesRegex(deploy.Refused, "compact_search_views_unsupported"):
+                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
+            views.return_value = ""
             with self.assertRaisesRegex(deploy.Refused, "compact_api_reader_missing"):
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             install.assert_not_called()

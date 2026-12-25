@@ -149,7 +149,7 @@ COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
 COMPACT_MARKER = "mb_pruned.mb_cutover_active"
 COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
 COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
-# Serialize catalogue layout changes with ci/production-mb-reader.mjs.
+# Serializes changes to the catalogue's layout and its readers' grants.
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
 # 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
 COMPACT_RELATION_CAP = 5_589_530_303
@@ -1126,6 +1126,19 @@ def compact_artifact(migrator, digest):
     return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
 
 
+def row_views(migrator):
+    """The views that read the row tables. Compact replay leaves those tables at the checkpoint of the switch, so search
+    and suggestions would keep showing that catalogue, and refreshing the views would not help."""
+    names = ",".join(f"'mb_{name}'" for name in RETIRED_RELATIONS)
+    return sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL search_path=pg_catalog;
+        SELECT string_agg(DISTINCT v.relname, ' ' ORDER BY v.relname) FROM pg_depend d
+        JOIN pg_rewrite w ON w.oid=d.objid JOIN pg_class v ON v.oid=w.ev_class
+        JOIN pg_class c ON c.oid=d.refobjid
+        WHERE d.classid='pg_rewrite'::regclass AND d.refclassid='pg_class'::regclass
+          AND c.relnamespace='public'::regnamespace AND c.relname IN ({names});
+        ROLLBACK;""")
+
+
 def retire_row_layout(migrator):
     names = ", ".join(f"public.mb_{name}" for name in RETIRED_RELATIONS)
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; {COMPACT_GRANT_LOCK}
@@ -1201,6 +1214,8 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
             status()
             return
         require(proof == receipt, "stale_compact_plan")
+        if mode in ("compact-activate", "compact-retire"):
+            require(not row_views(migrator), "compact_search_views_unsupported")
         if mode == "compact-activate":
             require(original and candidate == original and source_state(original) == original,
                     "compact_cutover_checkpoint_moved")

@@ -16,6 +16,7 @@ from unittest.mock import ANY, patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
+import staging_replay_deploy as deploy
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from recording_credit_load import load as load_credits
@@ -403,6 +404,93 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
         self.assertEqual(sql(f"SELECT xmin,sequence FROM {replay.STATE}"), witness)
 
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_rollback_retry_and_replay_noop(self):
+        self.postgres_mirror(titles="absent", dbname="nntune_mb_prune_rehearsal")
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
+        sql((TESTS.parents[2] / "migrations/0070_mb_recording_credits.sql").read_text())
+        admin = os.environ.copy()
+        self.enterContext(patch.object(deploy, "DEPLOY", self.work))
+        (self.work / deploy.ARMED).touch()
+        roles = '"compact-reader", "api-login", compact_replay'
+        sql('CREATE EXTENSION roaringbitmap; CREATE ROLE "compact-reader" LOGIN; CREATE ROLE "api-login" LOGIN;'
+            'CREATE ROLE compact_replay LOGIN;')
+        self.addCleanup(sql, f"DROP OWNED BY {roles}; DROP ROLE {roles};", env=admin)
+        (sequence, digest), _, _ = self.base
+        for name in deploy.COMPACT_SQL:
+            deploy.compact_sql(admin, (TESTS.parent / name).read_bytes(), f"{sequence}|31|{digest}", "a" * 64)
+        role_tables = ", ".join(f"public.mb_{name}" for name in TABLES)
+        sql(f'GRANT SELECT ON {role_tables} TO "compact-reader", "api-login";'
+            ' GRANT SELECT ON public.mb_recording_credit, public.mb_recording_display_title TO "api-login";')
+        api = {**admin, "PGUSER": "api-login"}
+        self.assertTrue(deploy.compact_artifact(admin, "a" * 64))
+        deploy.activate_compact(admin, "compact_replay", "api-login")
+        self.assertEqual(sql("""SELECT has_schema_privilege('compact-reader','mb_pruned','USAGE'),
+            has_table_privilege('compact-reader','mb_pruned.mb_track_pages','SELECT'),
+            has_table_privilege('compact-reader','mb_pruned.delta_track','INSERT'),
+            has_table_privilege('compact-reader','mb_pruned.mb_cc0_refresh_state','SELECT')"""), "t|t|f|f")
+        self.assertEqual(sql("SELECT name FROM mb_pruned.mb_artist_like('%irst Art%')", env=api), "First Artist")
+        self.assertEqual(sql("SELECT * FROM mb_pruned.mb_release_like('%econd rel%')", env=api),
+                         "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        deploy.undo_compact(admin)
+        self.assertEqual(sql("""SELECT to_regclass('mb_pruned.mb_cutover_active') IS NULL,
+            has_schema_privilege('compact-reader','mb_pruned','USAGE'),
+            has_schema_privilege('api-login','mb_pruned','USAGE')"""), "t|f|f")
+        self.assertEqual(sql("SELECT name FROM mb_artist WHERE name ILIKE '%irst Art%'", env=api), "First Artist")
+        deploy.activate_compact(admin, "compact_replay", "api-login")
+        compact_state = replay.COMPACT_STATE
+        sql(f"""CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
+            CREATE TRIGGER reject_refresh BEFORE UPDATE ON {compact_state}
+                FOR EACH ROW EXECUTE FUNCTION refuse_checkpoint();""")
+        release = "55555555-5555-4555-8555-555555555555"
+        recording = "88888888-8888-4888-8888-888888888888"
+        change_packet = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest,
+                               (*self.packet.changes,
+                                change("recording", "u", {"id": "50"}, {"name": "New title"})))
+        self.assertTrue(replay.stage_packet(self.db, change_packet, self.work, compact=True))
+        with self.assertRaisesRegex(RefreshError, "outbox_mirror_layout_changed"):
+            replay.publish(self.db, self.work)
+        with patch.dict(os.environ, {"PGUSER": "compact_replay"}):
+            with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+                replay.publish(self.db, self.work, compact=True)
+        self.assertEqual(replay.mirror_state(compact=True), self.base[0])
+        self.assertEqual(sql("SELECT count(*) FROM mb_pruned.delta_recording"), "0")
+        self.assertEqual(sql("SELECT count(*) FROM mb_pruned.delta_track"), "0")
+
+        sql(f"DROP TRIGGER reject_refresh ON {compact_state}")
+        with patch.dict(os.environ, {"PGUSER": "compact_replay"}):
+            self.assertEqual(replay.publish(self.db, self.work, compact=True)[0], change_packet.sequence)
+        self.assertEqual(sql(f"SELECT title FROM mb_pruned.mb_recording_lookup(ARRAY['{recording}'::uuid])"),
+                         "New title")
+        self.assertEqual(sql("SELECT count(*) FROM mb_pruned.mb_recording_search('A recording',25,0)"
+                             f" WHERE mbid='{recording}'"), "0")
+        self.assertEqual(sql("SELECT label FROM mb_pruned.mb_recording_search('New title',1,0)"), "New title")
+        self.assertEqual(sql(f"SELECT string_agg(medium_no::text, ',' ORDER BY medium_no)"
+                             f" FROM mb_pruned.mb_tracks_for_release('{release}')"), "3,3")
+        witness = sql(f"SELECT xmin,sequence FROM {compact_state}")
+        self.assertFalse(replay.stage_packet(self.db, change_packet, self.work, compact=True))
+        self.assertEqual(replay.publish(self.db, self.work, compact=True)[0], change_packet.sequence)
+        self.assertEqual(sql(f"SELECT xmin,sequence FROM {compact_state}"), witness)
+        with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+            deploy.retire_row_layout(admin)
+        self.assertEqual(sql("SELECT count(*) FROM mb_track"), "4")
+        sql("""ALTER TABLE public.mb_recording_credit DROP CONSTRAINT mb_recording_credit_recording_mbid_fkey;
+            ALTER TABLE public.mb_recording_display_title
+                DROP CONSTRAINT mb_recording_display_title_recording_mbid_fkey""")
+        views = "mb_search_album mb_search_artist mb_search_track"
+        sql((TESTS.parents[2] / "migrations/0077_mb_search_views.sql").read_text())
+        self.assertEqual(deploy.row_views(admin), views)
+        with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+            deploy.retire_row_layout(admin)
+        self.assertEqual(sql("SELECT count(*) FROM mb_track"), "4")
+        sql(f"DROP MATERIALIZED VIEW {views.replace(' ', ', ')}")
+        self.assertEqual(deploy.row_views(admin), "")
+        deploy.retire_row_layout(admin)
+        self.assertEqual(sql("SELECT to_regclass('public.mb_track') IS NULL"), "t")
+        self.assertEqual(sql("SELECT label FROM mb_pruned.mb_recording_search('New title',1,0)",
+                             env={**admin, "PGUSER": "compact-reader"}), "New title")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_titles_reach_a_store_seeded_without_names(self):

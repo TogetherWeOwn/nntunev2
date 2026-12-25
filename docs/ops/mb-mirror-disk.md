@@ -51,12 +51,50 @@ titles averaging 20.16 payload bytes. Removing the entire existing
 track relation would leave 14.08 GB before further compaction. Block
 samples of the projected columns, scaled by the estimated row counts,
 put eight non-track relations at about 6.17 GB of tuple data before
-page overhead, indexes, track packs and WAL. The candidate is expected
-to exceed the 10 GB tier's growth threshold. That tier allocates
+page overhead, indexes, track packs and WAL. The initial row-oriented
+projection exceeded the 10 GB tier's growth threshold. That tier allocates
 10,737,418,240 bytes and grows at 7,516,192,768 bytes used (70%).
-Recording compaction or relocation is required before qualifying a
-full-corpus candidate for the 10 GB tier.
+The live cluster has `min_wal_size = 2048 MB` and
+`max_wal_size = 8192 MB`. Twelve hours of two-minute provider WAL
+samples on 2026-12-04 ranged from **2,147,483,648** to **2,264,924,160
+bytes**. The baseline volume less the database and 2 GiB of WAL
+leaves **852,920,641 bytes** of other overhead.
+
+The branch parameter API reports that both WAL settings are adjustable
+without a restart. A 256 MiB minimum and 512 MiB checkpoint trigger,
+with 1 GiB reserved for WAL, leave **5,589,530,303 bytes** for catalogue
+relations at the observed overhead. The checkpoint trigger is a soft
+limit. Check disk and WAL usage with normal replay and maintenance at
+the selected settings before relying on that projection.
 [PlanetScale autoscaling and shrink][shrink]
+
+## Full-corpus sizing
+
+The PostgreSQL 18 build used the verified CC0 export
+`20261128-002205` at sequence 190836. It packed 41,158,185 recordings,
+20,535,115 distinct recording titles and 59,287,059 track occurrences.
+
+| Packed relations, including indexes and TOAST | Bytes |
+|---|---:|
+| Recording pages | 1,389,568,000 |
+| Title dictionary and bitmap search indexes | 2,002,632,704 |
+| Track pages | 362,151,936 |
+| Releases, artists, groups, URLs, links, ISRCs, checkpoint and empty replay overlay | 1,654,390,784 |
+| **Total** | **5,408,743,424** |
+
+With a 1 GiB WAL reserve and the measured provider overhead, the trial
+projects **7,335,405,889 used bytes**, leaving **180,786,879 bytes**
+below the 70% growth threshold. With the current WAL minimum it would
+use **8,409,147,713 bytes**. Plan for a 256 MiB WAL minimum and a 512 MiB
+checkpoint trigger, and measure WAL usage with normal replay before shrinking.
+
+Seven recording searches took 7–117 ms on the trial database. They
+covered a common title, a deep offset, a missing title and both high
+and fallback similarity floors. Artist and release similarity probes
+took 9–36 ms. Substring probes with usable trigrams took 60–65 ms.
+Short substring probes without a usable trigram took 538–539 ms
+with a 100-hit limit. Verify latency on the serving Workers and
+measure the live overlay growth during the watch.
 
 ## Lookup columns and indexes
 
@@ -67,24 +105,26 @@ cover catalogue reads and ingest matching. Direct API callers include
 [collection/library](../../workers/api/src/catalogue.rs),
 [requests](../../workers/api/src/track_requests.rs),
 [request fulfilment](../../workers/api/src/request_fulfilment/mirror.rs),
-[art membership](../../workers/api/src/catalogue_art.rs) and
+[art membership](../../workers/api/src/catalogue_art.rs),
+[recording duration for metering](../../workers/api/src/meter_sink.rs) and
 [popular feed ISRC lookup](../../workers/api/src/popular_feed_history.rs).
 
 | Read relation | Queried columns | Index or access path |
 |---|---|---|
-| artist | `mbid, name, sort_name, type, country` | MBID key, name trigram for similarity and `ILIKE` |
-| release | `mbid, artist_mbid, title, release_type, year, caa_url, release_group_mbid` | MBID key, title trigram, non-null artist and group indexes |
-| release_group | `mbid, name, artist_mbid, type` | MBID key |
-| recording | `mbid, release_mbid, title, track_no, duration_ms` | MBID key, title trigram for the Worker's supported recording search |
-| track | `release_mbid, recording_mbid, medium_no, track_no` | Release key, then track positions. API occurrence reads supply release or release/recording pairs |
-| url | `mbid, url` | MBID key |
-| artist_url | `artist_mbid, url_mbid, link_name` | Relationship key beginning with artist |
-| recording_url | `recording_mbid, url_mbid, link_name, is_video` | Relationship key beginning with recording, then filter video rows |
+| artist | `mbid, name, sort_name, type, country` | UUID prefix for point reads, trigram bitmaps for similarity and substring search |
+| release | `mbid, artist_mbid, title, release_type, year, caa_url, release_group_mbid` | UUID prefix, trigram bitmaps, and packed reverse lists for non-null artists and groups. Point reads reconstruct the default artwork URL and preserve overrides and `NULL` |
+| release_group | `mbid, name, artist_mbid, type` | UUID prefix for point reads |
+| recording | `mbid, release_mbid, title, track_no, duration_ms` | UUID prefix for bounded lookup. Trigram and trigram-count bitmaps select matching dictionary titles and give their pg_trgm similarity |
+| track | `release_mbid, recording_mbid, medium_no, track_no` | Release UUID prefix, then the release's track span. API occurrence reads supply release or release/recording pairs |
+| url | `mbid, url` | UUID prefix, retaining artist and video relationship targets |
+| artist_url | `artist_mbid, url_mbid, link_name` | Artist UUID prefix |
+| recording_url | `recording_mbid, url_mbid, link_name, is_video` | Recording UUID prefix for video-marked rows, the only rows current readers request |
 | recording_music_video | `recording_a_mbid, recording_b_mbid` | Pair key plus the B-side index for symmetric lookup |
-| recording_isrc | `recording_mbid, isrc` | Pair key and reverse ISRC index for fulfilment and history |
+| recording_isrc | `recording_mbid, isrc` | Compact code arrays keyed by recording UUID prefix, and reverse postings keyed by ISRC prefix |
 
-The candidate retains the recording title trigram index even though the
-point-in-time counter was zero. The query supports recording search.
+The candidate retains recording title search through a bitmap trigram
+index. Artist and release substring search uses the same trigram postings
+as similarity search and checks each candidate with `ILIKE`.
 The existing track recording index and URL link reverse indexes also
 serve writer cascades. Migration
 [`0071`](../../migrations/0071_mb_url_link_indexes.sql) documents the
@@ -114,51 +154,94 @@ digest. ADR [0007](../adr/0007-mb-mirror.md) and
 [0016](../adr/0016-private-musicbrainz-live-data-feed.md) govern the mirror
 and the private replay source.
 
+Packed recording point reads use `mb_recording_lookup(uuid[])`. The
+`mb_recording` view expands every page and is used for snapshot equality
+checks. Each recording title page contains up to 256 ordered labels and
+stores the ranges of recordings carrying each label. The
+[roaringbitmap extension][extensions] stores one bitmap per trigram and
+trigram count. Their intersections give each title's exact shared count.
+Search computes the same score as pg_trgm and resolves recording UUIDs
+only from the postings that overlap the requested page.
+
+Replay maintains a small row overlay with tombstones over the packed
+snapshot. A packet compares touched keys with the effective lookup
+results, writes their replacements and tombstones, and advances the
+checkpoint in one transaction. A lost commit response leaves the
+durable outbox safe to retry. Track and title lookups use the same
+overlay, preserving ordering and pagination when changed rows mask
+base hits. Monitor overlay bytes along with WAL and provider usage.
+
 1. Use isolated test-site stock with room for the original snapshot, the
    candidate, index build scratch and WAL. Load the verified CC0 source in
-   `public` of `nntune_mb_prune_rehearsal`. Run
-   `psql -X -v ON_ERROR_STOP=1 -f containers/mb-import/prune-mirror.sql`
-   as the rehearsal schema owner. The transaction rolls back on error.
-2. Compare the projected columns of all ten source relations to the
-   candidate, with bidirectional `EXCEPT ALL` for track occurrences.
-   Verify release searches, empty releases, track keyset paging and
+   `public` of the isolated site database. The SQL also accepts the
+   CI database name `nntune_mb_prune_rehearsal`. Run
+   `CREATE EXTENSION roaringbitmap WITH SCHEMA public` as a role
+   authorized to install the supported extension. Run
+   `psql -X -v ON_ERROR_STOP=1 -f containers/mb-import/prune-mirror.sql -f containers/mb-import/compact-delta.sql`
+   as the rehearsal schema owner. Each transaction rolls back on error.
+2. Use normal PR tests for projected-column and track-occurrence equality,
+   including bidirectional `EXCEPT ALL` for tracks. For source parity, select
+   only `mb_recording_url` rows with `is_video` and `mb_url` rows referenced by
+   those rows or by `mb_artist_url`. On the workers.dev test site, verify
+   release searches, empty releases, track keyset paging and
    member-pair filtering, URL/video and reverse ISRC lookup. In the
    isolated database, grant equivalent API and Worker reader roles
    `USAGE` on `mb_pruned` and `SELECT` on their catalogue tables and
    track view using the live catalogue allowlist. Verify access through
    the view and role permissions on the backing table and checkpoint
-   separately. Probe unqualified queries with `mb_pruned` first on the
-   rehearsal search path and point statements that qualify `public` at
-   the candidate explicitly. Include the recording-only request
+   separately. Include the recording-only request
    fulfilment plans that resolve the release through the recording row.
    Run `ANALYZE` and check plans and p95 on representative and large
    releases using the usual Worker deadline.
-3. Measure candidate table, TOAST, and index space by summing
-   `pg_total_relation_size(oid)` for ordinary relations in `mb_pruned`.
-   Measure the provider volume with only the candidate loaded on
-   isolated 10 GB stock and allow for replay WAL, maintenance and growth.
-   Require a billing readback at the included tier and stable usage below
-   the growth threshold. Qualify the smaller recording layout or the
-   snapshot-backed projection with the same reader probes and measure
-   total cost, including any external storage and requests.
+3. Measure the full CC0 corpus, including table, TOAST, and index space,
+   by summing `pg_total_relation_size(oid)` for ordinary relations in
+   `mb_pruned`. Account for provider disk overhead and reserve headroom
+   for replay WAL, maintenance and growth below 7,516,192,768 used bytes.
+   Include storage and request charges in the cost comparison for any
+   data served from another origin.
 4. Roll back the rehearsal by discarding the isolated database. The
    original `public` snapshot remains usable throughout the comparison.
 
 ## Live apply and rollback
 
-The scratch migration has no manifest entry and the protected mirror
-runner dispatches only approved, manifest-pinned writes. A production
-candidate first needs a compatible publish path for its layout and
-qualified readers, including explicit-schema API queries. The current
-replay writes row-oriented `public.mb_track`, so a compatible publisher
-must update packed occurrences by release. The other projection tables
-copy data without foreign keys. Preserve cascade and set-null semantics
-with explicit updates and deletes in the publish transaction or with
-constraints and supporting indexes where applicable. Include the URL
-reverse lookups that keep cascade work bounded. Preserve checkpoint
-atomicity and demonstrate a real incremental cycle, including delete,
-replacement and retry. Use the license admission and writer coordination in
-the [mirror migration procedure](../../containers/mb-import/README.md#mirror-slimming-0065).
+The compact layout is off, and no workflow offers it:
+[`mb-mirror-release.yml`](../../.github/workflows/mb-mirror-release.yml) has no
+`compact-*` mode. The host's forced command holds those steps and refuses
+`compact-activate` and `compact-retire` while any view reads the row tables.
+Compact replay leaves those tables at the checkpoint of the switch, so the
+[search views](../../containers/mb-import/README.md#search-views-0077) would
+keep suggesting artists, albums and tracks from that day, and refreshing them
+would not help. It also refuses published edition titles, which the packed
+tracks cannot hold.
+
+`compact-activate` also refuses unless the role configured as `api_reader` can
+use the packed layout. It grants that role access, runs the API's packed reads
+as that role, and only then sets the marker, all in one transaction. This tests
+the configured role, not the API's connection. Before activation, run
+`SELECT current_user` over the API's own mirror connection and compare it with
+`api_reader`. If the marker is on and the API cannot read, run `compact-undo`.
+
+**Keep Hyperdrive query caching off on every MB mirror config before activation.**
+The readers detect `compact-activate` and `compact-undo` through a plain `SELECT`
+on the layout marker; with Hyperdrive query caching enabled, connections can hold
+the old layout for up to about 75 seconds after a switch or rollback. Verify
+`caching.disabled=true` on the mirror Hyperdrive config before switching
+(`checkMusicBrainzHyperdrive` in `ci/production-feature-arm.mjs` enforces this
+for production mirror configs; see [`docs/ops.md`](../ops.md)).
+
+Before a workflow offers these modes, move the search views and every other
+reader of the row tables to the packed layout and give the packed tracks their
+edition titles. Retirement also has to deal with `mb_recording_credit`,
+`mb_recording_display_title` and `mb_release_barcode`, whose foreign keys point
+at the row tables.
+
+**Save the replay store before `compact-activate`.** Until the first compact
+packet, `compact-undo` works with the store in place. After it, undo needs the
+store the row tables match, and no step keeps a copy. To go back before
+retirement, run `compact-pause`, put the saved store back, then run
+`compact-undo` and `compact-resume`; the row layout replays the packets since.
+After `compact-retire` the only way back is the provider backup restored with
+the store saved beside it.
 
 1. Record the production release evidence: exact checked and reviewed
    code, green CI and the [production deploy](../ops.md#production-deploys)
@@ -189,3 +272,5 @@ the [mirror migration procedure](../../containers/mb-import/README.md#mirror-sli
 
 [metrics]: https://planetscale.com/docs/api/reference/get_instant_branch_metrics
 [shrink]: https://planetscale.com/docs/postgres/cluster-configuration/disk-autoscaling#manually-shrinking
+
+[extensions]: https://planetscale.com/docs/postgres/extensions
