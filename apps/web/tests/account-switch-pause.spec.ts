@@ -81,6 +81,26 @@ const watchAudio = (page: Page) => page.addInitScript(() => {
 });
 const sounding = (page: Page) => page.evaluate(() =>
 	[...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].filter((audio) => !audio.paused && !audio.ended).length);
+const position = (page: Page) => page.evaluate(() =>
+	Math.max(...[...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].map((audio) => audio.currentTime)));
+
+/** Keeps each action the page gave the system, even one it later took back: the system may have already called it. */
+const watchSystemControls = (page: Page) => page.addInitScript(() => {
+	const given = new Map<string, MediaSessionActionHandler>(), live = new Set<string>();
+	Object.assign(globalThis, { given, live });
+	const register = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+	navigator.mediaSession.setActionHandler = (action, handler) => {
+		register(action, handler);
+		if (handler) given.set(action, handler);
+		live[handler ? 'add' : 'delete'](action);
+	};
+});
+const system = (page: Page, action: MediaSessionAction) => page.evaluate((name) =>
+	(globalThis as unknown as { given: Map<string, MediaSessionActionHandler> }).given.get(name)!({ action: name }), action);
+const systemControls = (page: Page) => page.evaluate(() => ({
+	song: navigator.mediaSession.metadata?.title ?? null,
+	actions: [...(globalThis as unknown as { live: Set<string> }).live].sort()
+}));
 const missSwitches = (page: Page) => page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
 
 const bar = (page: Page) => page.getByTestId('player-play-pause').first();
@@ -98,6 +118,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 async function playAlbumAsA(context: BrowserContext, page: Page, origin: string, missed: boolean) {
 	const plays = await serve(context, origin);
 	await watchAudio(page);
+	await watchSystemControls(page);
 	if (missed) await missSwitches(page);
 	await signIn(page, origin, 'A');
 	await page.goto(`${origin}/album/${album}`);
@@ -127,9 +148,15 @@ async function playDaylistAsB(page: Page, plays: string[]) {
 	await expect.poll(() => queued(page).catch(() => [])).toEqual(titles('Daylist'));
 }
 
-for (const control of ['player bar', 'album button'] as const) {
-	const pause = (page: Page) => (control === 'player bar' ? bar(page) : albumButton(page)).click();
+const press = (button: typeof bar) => (page: Page) => button(page).click();
+const ask = (action: MediaSessionAction) => (page: Page) => system(page, action);
+const controls = {
+	'player bar': { pause: press(bar), play: press(bar), stalePlay: press(bar) },
+	'album button': { pause: press(albumButton), play: press(albumButton), stalePlay: press(bar) },
+	'system controls': { pause: ask('pause'), play: ask('play'), stalePlay: ask('play') }
+};
 
+for (const [control, { pause, play, stalePlay }] of Object.entries(controls)) {
 	for (const path of [undefined, `/album/${album}`]) {
 		test(`Pause in the ${control} stops the earlier listener's song after a missed account switch${path ? ' and the new listener opens its album' : ''}`, async ({ context, page, origin }) => {
 			const plays = await playAlbumAsA(context, page, origin, true);
@@ -141,9 +168,13 @@ for (const control of ['player bar', 'album button'] as const) {
 			await expect(bar(page)).toHaveAccessibleName('Play');
 			await expect(albumButton(page)).toHaveAccessibleName('Play Shared Album');
 
-			await bar(page).click();
+			const stopped = await position(page);
+			await stalePlay(page);
 			await page.waitForTimeout(500);
 			expect(await sounding(page)).toBe(0);
+			expect(await position(page)).toBe(stopped);
+			await expect(bar(page)).toHaveAccessibleName('Play');
+			await expect(albumButton(page)).toHaveAccessibleName('Play Shared Album');
 			expect(plays).toEqual(['A Album Song 1']);
 			await playDaylistAsB(page, plays);
 		});
@@ -156,8 +187,10 @@ for (const control of ['player bar', 'album button'] as const) {
 		await expect(bar(page)).toHaveAccessibleName('Play');
 		await expect(albumButton(page)).toHaveAccessibleName('Play Shared Album');
 
-		await (control === 'player bar' ? bar(page) : albumButton(page)).click();
+		const stopped = await position(page);
+		await play(page);
 		await expect.poll(() => sounding(page)).toBe(1);
+		await expect.poll(() => position(page)).toBeGreaterThan(stopped);
 		await expect(bar(page)).toHaveAccessibleName('Pause');
 		expect(await queued(page)).toEqual(titles('Album'));
 		expect(plays).toEqual(['A Album Song 1']);
@@ -177,6 +210,12 @@ for (const how of ['the switch is heard', 'the tab that missed it opens another 
 		await expect.poll(() => sounding(page)).toBe(0);
 		await expect(page.getByTestId('library-now-playing')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
+		expect(await systemControls(page)).toEqual({ song: null, actions: [] });
+		for (const action of ['pause', 'play'] as const) await system(page, action);
+		await page.waitForTimeout(500);
+		expect(await sounding(page)).toBe(0);
+		// With no handler left, the browser answers system Play by resuming any element that still holds media.
+		expect(await page.evaluate(() => [...(globalThis as unknown as { heard: Set<HTMLMediaElement> }).heard].map((audio) => audio.readyState))).toEqual([0]);
 		expect(plays).toEqual(['A Album Song 1']);
 		await playDaylistAsB(page, plays);
 	});
