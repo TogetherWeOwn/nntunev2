@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_recording_display_title (0088) from the CC0 core dump."""
+"""Fill mb_recording_display_title (0088) from the CC0 core dump, in the layout the mirror uses."""
 
 import argparse
 import gzip
@@ -11,6 +11,9 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+from chunk_layout import for_layout
 
 FIELD_COUNTS = {"recording": 9, "recording_alias": 16}
 RECORDING_ID, RECORDING_GID, RECORDING_NAME = range(3)
@@ -35,18 +38,32 @@ STAGE_SQL = """BEGIN;
 CREATE TEMP TABLE title_stage (recording_mbid uuid, title text) ON COMMIT DROP;
 COPY pg_temp.title_stage FROM STDIN;
 """
-UPSERT_SQL = """\\.
+PACKED_UPSERT_SQL = """
+INSERT INTO mb_pruned.delta_recording_display_title
+SELECT changed.*, false FROM (
+    SELECT s.* FROM pg_temp.title_stage s
+    JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT recording_mbid FROM pg_temp.title_stage)) r ON r.mbid = s.recording_mbid
+    EXCEPT
+    SELECT * FROM mb_pruned.mb_recording_display_title
+) changed
+ON CONFLICT (recording_mbid) DO UPDATE SET title = EXCLUDED.title, deleted = false;
+"""
+UPSERT_SQL = """
 INSERT INTO public.mb_recording_display_title AS d (recording_mbid, title)
 SELECT s.recording_mbid, s.title
 FROM pg_temp.title_stage s JOIN public.mb_recording r ON r.mbid = s.recording_mbid
 ON CONFLICT (recording_mbid) DO UPDATE SET title = EXCLUDED.title
 WHERE d.title IS DISTINCT FROM EXCLUDED.title;
-COMMIT;
 """
-PRUNE_SQL = """\\.
+PACKED_PRUNE_SQL = """
+INSERT INTO mb_pruned.delta_recording_display_title
+SELECT d.*, true FROM mb_pruned.mb_recording_display_title d
+WHERE NOT EXISTS (SELECT FROM pg_temp.title_stage s WHERE s.recording_mbid = d.recording_mbid)
+ON CONFLICT (recording_mbid) DO UPDATE SET deleted = true;
+"""
+PRUNE_SQL = """
 DELETE FROM public.mb_recording_display_title d
 WHERE NOT EXISTS (SELECT 1 FROM pg_temp.title_stage s WHERE s.recording_mbid = d.recording_mbid);
-COMMIT;
 """
 
 
@@ -196,10 +213,10 @@ def load(path, prune, chunk_rows, pause):
         fail(f"{path}: refusing to prune with no rows")
     chunks = [rows[start:start + chunk_rows] for start in range(0, len(rows), chunk_rows)]
     for number, chunk in enumerate(chunks, 1):
-        run_psql(STAGE_SQL.encode() + b"".join(chunk) + UPSERT_SQL.encode(), f"chunk {number}")
+        run_psql(STAGE_SQL.encode() + b"".join(chunk) + for_layout("recording_display_title", PACKED_UPSERT_SQL, UPSERT_SQL), f"chunk {number}")
         time.sleep(pause)
     if prune:
-        run_psql(STAGE_SQL.encode() + b"".join(rows) + PRUNE_SQL.encode(), "prune")
+        run_psql(STAGE_SQL.encode() + b"".join(rows) + for_layout("recording_display_title", PACKED_PRUNE_SQL, PRUNE_SQL), "prune")
     print(f"loaded {len(rows)} rows in {len(chunks)} chunks{' and pruned' if prune else ''}, "
           f"{time.monotonic() - started:.0f}s", file=sys.stderr)
 
