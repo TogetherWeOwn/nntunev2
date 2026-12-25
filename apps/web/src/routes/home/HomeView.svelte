@@ -59,6 +59,7 @@
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
+		retryVerification: true,
 		onStateChange: (state, update) => {
 			items = state.items;
 			loading = state.loading;
@@ -125,6 +126,7 @@
 
 	function retryDiscovery(event: MouseEvent): void {
 		if (document.activeElement === event.currentTarget) stateBox?.focus();
+		loading = true;
 		void refresher.refresh();
 	}
 </script>

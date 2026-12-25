@@ -144,6 +144,44 @@ test('Home shows nothing kept until the server says who is signed in', async ({ 
 	await shows(page, server, [artist]);
 });
 
+/** Home has the listing, but neither the session check nor the library answers. */
+async function unverified(page: Page, server: Awaited<ReturnType<typeof api>>) {
+	await follow(page, server);
+	server.library = server.session = 503;
+	const listings: string[] = [];
+	page.on('request', (request) => void (request.url().endsWith('/api/library') && listings.push(request.url())));
+	await visit(page, '/home');
+	await expect(main(page).getByRole('alert')).toContainText('Could not verify your library session');
+	await forgotten(page, server);
+	return listings;
+}
+
+test('Home brings the follows back by itself when only the session check answers again', async ({ page }) => {
+	const server = await api(page);
+	await unverified(page, server);
+	await expect(main(page).getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+	server.session = undefined;
+	await shows(page, server, [artist]);
+	server.follows[MINE] = [];
+	server.library = undefined;
+	await shows(page, server, []);
+});
+
+for (const [end, change] of [
+	['the server refuses the session', { session: 401 }], ['the server refuses the listing', { listing: 401 }], ['another sign-in answers', { session: undefined, signIn: THEIRS }]
+] as const) {
+	test(`Home stops asking when ${end}`, async ({ page }) => {
+		const server = await api(page);
+		const listings = await unverified(page, server);
+		Object.assign(server, change);
+		await expect(main(page).getByText('Sign in to see your library.')).toBeVisible();
+		listings.length = 0;
+		await page.waitForTimeout(10_000);
+		await forgotten(page, server);
+		expect(listings).toEqual([]);
+	});
+}
+
 test('Home has no follows in a new tab during an outage, and has them after it', async ({ page }) => {
 	const server = await api(page);
 	await follow(page, server);

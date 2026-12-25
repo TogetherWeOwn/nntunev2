@@ -18,6 +18,8 @@ import {
 } from './cache.js';
 
 export const LIBRARY_REQUEST_TIMEOUT_MS = 10_000;
+const VERIFY_RETRY_MS = 2_000;
+const VERIFY_RETRY_MAX_MS = 60_000;
 export const LIBRARY_ACCESS_REFUSED_EVENT = 'nntune:library-access-refused';
 const legacyFixture = () => import.meta.env.MODE === 'test' || import.meta.env.MODE === 'browser-fixtures';
 
@@ -51,6 +53,8 @@ export interface LibraryRefresherDeps {
 	onAccessRefused?: (status?: number) => void;
 	onStateChange?: (state: LibraryRefreshState, update: LibraryRefreshUpdate) => void;
 	timeoutMs?: number;
+	/** Refreshes again by itself while the sign-in could not be checked, until the server confirms or refuses it. */
+	retryVerification?: boolean;
 }
 
 export interface LibraryRefresher {
@@ -78,14 +82,19 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 	let activeRequest: AbortController | null = null;
 	let requestGeneration = 0;
 	let disposed = false;
+	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let retryWait = VERIFY_RETRY_MS;
 
 	function startReceipt(): () => boolean {
+		clearTimeout(retryTimer);
 		const generation = ++requestGeneration;
 		return () => !disposed && generation === requestGeneration;
 	}
 
-	async function refresh(fetchFn: typeof fetch = fetch): Promise<void> {
+	/** `automatic` leaves what is shown as it is until there is an answer. */
+	async function refresh(fetchFn: typeof fetch = fetch, automatic = false): Promise<void> {
 		if (disposed || activeRequest) return;
+		if (!automatic) retryWait = VERIFY_RETRY_MS;
 		const isCurrent = startReceipt();
 		const controller = new AbortController();
 		activeRequest = controller;
@@ -233,8 +242,17 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 			return true;
 		}
 
+		/** Withholds as much as `refuse()`, but nobody refused the sign-in. It only could not be checked. */
+		function suspend(): void {
+			if (!isCurrent()) return;
+			refuse();
+			if (!deps.retryVerification || !state.verificationSuspended || disposed || activeRequest) return;
+			retryTimer = setTimeout(() => void refresh(fetchFn, true), retryWait);
+			retryWait = Math.min(retryWait * 2, VERIFY_RETRY_MAX_MS);
+		}
+
 		try {
-			deps.onStateChange?.(state, { isCurrent, authoritative: false, authBoundary: false });
+			if (!automatic) deps.onStateChange?.(state, { isCurrent, authoritative: false, authBoundary: false });
 			if (!isCurrent()) return;
 			const capture = captureAuthFence();
 			const fence = capture && await Promise.race([capture, timeout, aborted]);
@@ -314,7 +332,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				authoritative = true;
 			};
 			if (!label) return commit();
-			if (!fence) return void refuse();
+			if (!fence) return void (capture ? suspend() : refuse());
 			const started = await runBeforeDeadline(fence, () => {
 				const result = Promise.race([readSession(controller.signal, fence).then(async (named) => {
 					if (storage && named?.binding === label && hasUnsent()) await (await import('./scope.js')).lockUnsent(storage, fence, label);
@@ -323,7 +341,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				void result.catch(() => {});
 				return { result };
 			});
-			if (!started) return void refuse();
+			if (!started) return suspend();
 			const named = await started.result;
 			const committed = await runBeforeDeadline(fence, () => {
 				if (named?.binding !== label) return refuse(true);
@@ -336,10 +354,10 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 				if (unsettled || ownerInDoubt(storage)) void import('./saved.svelte.js').then(({ saved }) => saved.sync(), () => {});
 				return true;
 			});
-			if (!committed) refuse();
+			if (!committed) (named?.binding === label ? suspend : refuse)();
 		} catch {
 			if (!isCurrent()) return;
-			if (state.verificationSuspended || binding !== null) return void refuse();
+			if (state.verificationSuspended || binding !== null) return suspend();
 			if (authenticatedThisLoad && verified) {
 				const restore = () => { restoreSnapshot(); publish(); return true; };
 				if (timeoutFired && awaitingListing) {
@@ -347,7 +365,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 					const expired = new Promise<void>((resolve) => { timeoutId = setTimeout(() => { open = false; resolve(); }, 500); });
 					if (await Promise.race([verified.fence.run(() => open && isCurrent() && restore()), expired])) return;
 				} else if (await runBeforeDeadline(verified.fence, restore)) return;
-				refuse();
+				suspend();
 			} else restoreSnapshot();
 		} finally {
 			if (timeoutId !== undefined) clearTimeout(timeoutId);
@@ -399,6 +417,7 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 
 	function dispose(): void {
 		disposed = true;
+		clearTimeout(retryTimer);
 		activeRequest?.abort();
 		activeRequest = null;
 	}

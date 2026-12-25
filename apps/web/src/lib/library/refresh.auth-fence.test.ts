@@ -98,6 +98,50 @@ it.each([2, 3])('suspends when verification lock admission %i exceeds the deadli
 	expect(update().sessionBinding).toBe(label);
 });
 
+it('checks an unverified sign-in again on its own, further and further apart, until something else happens', async () => {
+	vi.useFakeTimers();
+	const { verify, onAccessRefused, session } = setup();
+	const listing = vi.fn(async () => Response.json([{ id: 'track' }], { headers: { 'x-nntune-session-binding': label } }));
+	const seen: string[] = [];
+	const refresher = createLibraryRefresher({ sessionStorage: () => session, invalidateLibraryCache: vi.fn(), onAccessRefused, retryVerification: true,
+		onStateChange: (state) => void seen.push(state.loading ? 'loading' : state.loadError ? 'unverified' : 'ready') });
+	/** The seconds until each of the next checks. */
+	const waits = async (count: number) => {
+		const found: number[] = [];
+		for (let at = 0; found.length < count && at < 300; at++) {
+			const { length } = listing.mock.calls;
+			await vi.advanceTimersByTimeAsync(1_000);
+			if (listing.mock.calls.length > length) found.push(at + 1 - found.reduce((sum, wait) => sum + wait, 0));
+		}
+		return found;
+	};
+	verify.mockImplementation(async () => new Response(null, { status: 503 }));
+	await refresher.refresh(listing);
+	expect(await waits(7)).toEqual([2, 4, 8, 16, 32, 60, 60]);
+	expect(seen).toEqual(['loading', ...Array(8).fill('unverified')]);
+
+	await refresher.refresh(listing);
+	expect(await waits(1)).toEqual([2]);
+	refresher.handleLocalAuthTransition();
+	expect(await waits(1)).toEqual([]);
+
+	await refresher.refresh(listing);
+	verify.mockImplementation(async () => new Response(null, { status: 401 }));
+	expect(await waits(2)).toEqual([2]);
+	expect(refresher.state.requiresSignIn).toBe(true);
+
+	verify.mockImplementation(async () => new Response(null, { status: 503 }));
+	await refresher.refresh(listing);
+	verify.mockImplementation(async () => proof());
+	expect(await waits(2)).toEqual([2]);
+	expect(seen.at(-1)).toBe('ready');
+
+	verify.mockImplementation(async () => new Response(null, { status: 503 }));
+	await refresher.refresh(listing);
+	refresher.dispose();
+	expect(await waits(1)).toEqual([]);
+});
+
 const deferredResults = [200, 401, 403, 'verifier 401', 'writer held', 'listing timeout', 'revoked listing timeout'] as const;
 it.each(deferredResults)('handles deferred refresh (%s) without rewriting favorites', async (result) => {
 	const timeout = result === 'listing timeout' || result === 'revoked listing timeout';
