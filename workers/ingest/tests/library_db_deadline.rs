@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 
 fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
     for _ in 0..32 {
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
@@ -48,7 +48,7 @@ fn stalled_upsert_expires_to_detail_free_transient_job_error() {
 
 #[test]
 fn pending_operation_waits_until_deadline_actually_fires() {
-    let mut future = Box::pin(with_db_deadline(
+    let mut future = std::pin::pin!(with_db_deadline(
         pending::<Result<(), ()>>(),
         FiresAfter(3),
         || (),

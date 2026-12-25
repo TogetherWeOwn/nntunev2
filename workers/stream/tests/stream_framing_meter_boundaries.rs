@@ -65,20 +65,26 @@ fn yenc_part_metadata_must_agree() {
 }
 
 fn with_body_reply(reply: &'static [u8], check: impl FnOnce(&mut NntpClient)) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind synthetic NNTP listener");
+    let addr = listener.local_addr().expect("read synthetic NNTP addr");
     let peer = thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
+        let (socket, _) = listener.accept().expect("accept synthetic NNTP client");
         let mut socket = BufReader::new(socket);
-        socket.get_mut().write_all(b"200 ready\n").unwrap();
+        socket
+            .get_mut()
+            .write_all(b"200 ready\n")
+            .expect("write NNTP ready line");
         let mut request = String::new();
-        socket.read_line(&mut request).unwrap();
+        socket.read_line(&mut request).expect("read NNTP request");
         assert_eq!(request, format!("BODY <{ARTICLE_ID}>\r\n"));
-        socket.get_mut().write_all(reply).unwrap();
+        socket
+            .get_mut()
+            .write_all(reply)
+            .expect("write synthetic BODY reply");
     });
-    let mut client = NntpClient::connect(&addr).unwrap();
+    let mut client = NntpClient::connect(&addr).expect("connect synthetic NNTP client");
     check(&mut client);
-    peer.join().unwrap();
+    peer.join().expect("join synthetic NNTP peer");
 }
 
 #[test]

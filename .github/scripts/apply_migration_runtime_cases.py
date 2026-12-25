@@ -50,12 +50,12 @@ MIRROR_FILES = [
     ("0097_mb_release_label_by_label.sql", "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"),
     ("0100_mb_credit_and_year_indexes.sql", "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"),
     ("0105_mb_track_title.sql", "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"),
-    ("0111_mb_release_disambiguation.sql", "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"),
-    ("0112_mb_release_group_title_prefix.sql", "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"),
-    ("0113_mb_artist_title_indexes.sql", "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"),
-    ("0114_mb_search_album_pair.sql", "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"),
-    ("0118_mb_title_confirmation.sql", "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"),
-    ("0119_mb_search_edition.sql", "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"),
+    ("0112_mb_release_disambiguation.sql", "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"),
+    ("0113_mb_release_group_title_prefix.sql", "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"),
+    ("0114_mb_artist_title_indexes.sql", "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"),
+    ("0115_mb_search_album_pair.sql", "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"),
+    ("0119_mb_title_confirmation.sql", "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"),
+    ("0120_mb_search_edition.sql", "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"),
 ]
 
 ADVISORY_KEY = 7271901

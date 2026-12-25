@@ -9,7 +9,7 @@ use crate::meter_sink::is_uuid_shaped;
 /// The owner's (`$1`) tracks published in environment `$2` and library `$3`:
 /// each from a finished ingest job, stored as a live validated object. A past
 /// `retain_until` is no fault: it only frees an unreferenced object to delete.
-pub(crate) const PUBLISHED: &str = "FROM public.ingest_jobs j
+pub(crate) const PUBLISHED_TRACKS: &str = "FROM public.ingest_jobs j
      JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
      JOIN public.tracks t ON t.id = s.track_id
      JOIN public.storage_validated_digest_winners w USING (object_id)
@@ -41,7 +41,7 @@ pub(crate) async fn playing(
                 "SELECT want.n, p.release_id::text
                  FROM unnest($4::text[]::uuid[], $5::text[]::uuid[])
                    WITH ORDINALITY AS want (target, after, n)
-                 CROSS JOIN LATERAL (SELECT DISTINCT t.release_id {PUBLISHED}
+                 CROSS JOIN LATERAL (SELECT DISTINCT t.release_id {PUBLISHED_TRACKS}
                      AND s.accepted_seq > 0
                      AND (t.release_id = want.target OR t.mbid = want.target)
                      AND t.release_id > coalesce(want.after, '00000000-0000-0000-0000-000000000000')
@@ -80,7 +80,7 @@ pub(crate) async fn tickets(
     let row = tx
         .query_typed_one(
             &format!(
-                "SELECT coalesce(array_agg(DISTINCT j.id), '{{}}') {PUBLISHED}
+                "SELECT coalesce(array_agg(DISTINCT j.id), '{{}}') {PUBLISHED_TRACKS}
                    AND s.accepted_seq > 0 AND t.release_id = $4::text::uuid"
             ),
             &[

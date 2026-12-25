@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "included internal FLAC modules expose helpers unused by this boundary test"
+)]
 
 #[path = "../src/flac_frame.rs"]
 mod flac_frame;
@@ -67,7 +70,8 @@ fn packed(fields: &[(u8, u32)]) -> Vec<u8> {
             if bits.is_multiple_of(8) {
                 bytes.push(0);
             }
-            *bytes.last_mut().unwrap() |= (((value >> bit) & 1) as u8) << (7 - bits % 8);
+            *bytes.last_mut().expect("test fixture") |=
+                (((value >> bit) & 1) as u8) << (7 - bits % 8);
             bits += 1;
         }
     }

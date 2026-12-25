@@ -43,8 +43,7 @@ as staging-equivalent evidence.
 - **Authorization.** A restore executes only on an explicit written
   authorization naming environment, source point-in-time, and target, held
   by the Operator (host executor). The author of this runbook does not
-  self-authorize. Required approvers before any step under §3 runs:
-  Operator plus one second reviewer. Production restore additionally needs
+  self-authorize. Production restore additionally needs
   the gated production workflow — this runbook alone never authorizes prod
   writes, prod migration, or clean-launch-database creation (see
   `docs/ops.md` data-plane-guarded checklist).

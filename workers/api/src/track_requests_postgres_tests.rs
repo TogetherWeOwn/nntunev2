@@ -1885,3 +1885,56 @@ async fn a_merged_recording_is_requested_as_the_one_it_merged_into() {
     }
     tx.rollback().await.unwrap();
 }
+
+/// Production's mirror login may read the entities but not `mb_recording_redirect`, and the other
+/// two redirect tables do not exist. The lookup must ask, then skip them: a refused read would
+/// answer 5xx and abort the caller's transaction. check_runtime_privileges.py excuses the read
+/// (`ASKED_FIRST`) because of this.
+#[tokio::test]
+async fn a_login_refused_the_redirects_skips_them() {
+    use crate::catalogue::{current, Entity};
+    const ARTIST_R: &str = "7a1c0e1e-0000-4000-8000-00000000f0ff";
+    const RELEASE_R: &str = "7a1c0e1e-0000-4000-8000-00000000f001";
+    const SURVIVOR: &str = "7a1c0e1e-0000-4000-8000-00000000f0a1";
+    const OLD: &str = "7a1c0e1e-0000-4000-8000-00000000f0b1";
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    // Everything else the lookup needs is there: the redirect, its target and a vouching mirror.
+    tx.batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST_R}', 'Refused Artist');
+         INSERT INTO mb_release (mbid, artist_mbid, title) VALUES ('{RELEASE_R}', '{ARTIST_R}', 'Refused Album');
+         INSERT INTO mb_recording (mbid, release_mbid, title) VALUES ('{SURVIVOR}', '{RELEASE_R}', 'Kept Song');
+         INSERT INTO mb_recording_redirect (old_mbid, recording_mbid) VALUES ('{OLD}', '{SURVIVOR}');
+         CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint, filled_sequence bigint);
+         INSERT INTO mb_cc0_refresh_state VALUES (true, 7, 7);
+         CREATE ROLE nntune_refused_redirects;
+         GRANT SELECT ON mb_recording, mb_release, mb_release_group, mb_cc0_refresh_state TO nntune_refused_redirects;
+         SET LOCAL ROLE nntune_refused_redirects;"
+    ))
+    .await
+    .unwrap();
+    let read = |entity, mbid| {
+        let tx = &tx;
+        async move { current(tx, entity, mbid).await.unwrap() }
+    };
+    for entity in [Entity::Recording, Entity::Release, Entity::ReleaseGroup] {
+        assert_eq!(read(entity, OLD).await, None, "{entity:?}");
+    }
+    // The caller's transaction still works.
+    let survivor = Some(SURVIVOR.to_string());
+    assert_eq!(read(Entity::Recording, SURVIVOR).await, survivor);
+    // The refusal is real, and a grant alone makes the same lookup follow the redirect.
+    tx.batch_execute("SAVEPOINT refused").await.unwrap();
+    let sql = "SELECT recording_mbid FROM mb_recording_redirect";
+    let error = tx.batch_execute(sql).await.unwrap_err();
+    assert_eq!(error.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    tx.batch_execute(
+        "ROLLBACK TO refused; RESET ROLE;
+         GRANT SELECT ON mb_recording_redirect TO nntune_refused_redirects;
+         SET LOCAL ROLE nntune_refused_redirects;",
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(Entity::Recording, OLD).await, survivor);
+    tx.rollback().await.unwrap();
+}

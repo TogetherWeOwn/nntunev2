@@ -1110,7 +1110,7 @@ export class ApiClient {
 	}
 
 	async readAdminTrackRequestUsage(userId: string, signal: AbortSignal): Promise<TrackRequestUsage> {
-		if (!isTrackRequestId(userId)) throw new TypeError('Invalid member id');
+		if (!isInviteTreeUserId(userId)) throw new TypeError('Invalid member id');
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			`${ADMIN_TRACK_REQUEST_USAGE}/${userId}`, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);

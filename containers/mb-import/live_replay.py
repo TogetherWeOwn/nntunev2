@@ -26,7 +26,7 @@ def local_state(db):
 
 
 def mirror_state():
-    # Read both confirmation columns to refuse a mirror without 0118 before a packet is staged for it.
+    # Read both confirmation columns to refuse a mirror without 0119 before a packet is staged for it.
     fields = psql(statement=f"SELECT sequence,schema_sequence,snapshot_sha256,revision,titles_sequence FROM {STATE} "
                             "WHERE singleton").split("|")
     if len(fields) != 5:

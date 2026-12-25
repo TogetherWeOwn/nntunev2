@@ -1,5 +1,5 @@
 -- Rollback asset: builds the album pair view again after drop_mb_search_album_pair.sql, mirror target. Its statements
--- are 0114's, which converge: the view, its indexes and the function are created only where missing or replaced.
+-- are 0115's, which converge: the view, its indexes and the function are created only where missing or replaced.
 -- stage_rollback.py copies it to the next free migration number in a PR whose API does not read the view yet; the API
 -- that reads it ships after this is applied to the mirror.
 SET search_path = public, pg_catalog;

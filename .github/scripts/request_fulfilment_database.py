@@ -27,7 +27,7 @@ FLAC_ENTRY_POINTS = (
 )
 RECEIPTS = "public.nntune_publication_receipts_v1"
 PLAYBACK_LOCK = "public.lock_storage_digest_winner(UUID, UUID, BYTEA, BIGINT, UUID, UUID, UUID)"
-# Migrations 0076, 0109 and 0122 grant these only in production, so on staging only this step gives them:
+# Migrations 0076, 0110 and 0123 grant these only in production, so on staging only this step gives them:
 # (name, login, privilege, object, column).
 STAGING_RIGHTS = tuple((entry.split("(")[0].removeprefix("public."), "app", "EXECUTE", entry, None)
                        for entry in (PLAYBACK_LOCK, *FLAC_ENTRY_POINTS)) + (
@@ -180,7 +180,7 @@ def grants(stage, oid, runtime_login, imports):
                           for name in ("request_fulfilment_grants.sql", NEW_IMPORTS[imports]))
     publication = publication.replace("__FULFILMENT_ROLE__", writer)
     # On staging the API login resolves every play through the lock 0076 grants, and records pinned originals
-    # through 0109's entry points. The writer adds a receipt, never its transaction, and reads receipts to settle.
+    # through 0110's entry points. The writer adds a receipt, never its transaction, and reads receipts to settle.
     # The rights already held are reported first.
     held = staging_held(app, writer) if stage == "staging" else ""
     staging = "" if stage != "staging" else (

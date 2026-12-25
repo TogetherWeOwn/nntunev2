@@ -1,7 +1,8 @@
 import { ApiError, type ApiClient } from '../api/client.js';
+import type { DeviceTrackId } from '../catalogue/ids.js';
 
 export type DeviceKind = 'desktop' | 'phone' | 'tablet';
-export type DeviceState = { track_id: string | null; position_ms: number; paused: boolean; volume: number };
+export type DeviceState = { track_id: DeviceTrackId | null; position_ms: number; paused: boolean; volume: number };
 export type MemberDevice = {
 	device_id: string; label: string; kind: DeviceKind; is_self: boolean; seen_ago_ms: number;
 	state: (DeviceState & { state_ago_ms: number }) | null;
@@ -9,7 +10,7 @@ export type MemberDevice = {
 export type DeviceCommand =
 	| { kind: 'play' } | { kind: 'pause' } | { kind: 'next' } | { kind: 'previous' }
 	| { kind: 'volume'; args: { level: number } }
-	| { kind: 'transfer'; args: { track_id: string; position_ms: number; paused: boolean; queue: string[] } };
+	| { kind: 'transfer'; args: { track_id: DeviceTrackId; position_ms: number; paused: boolean; queue: DeviceTrackId[] } };
 export type DeviceSync = { devices: MemberDevice[]; commands: (DeviceCommand & { id: number })[]; poll_hint_ms: number };
 
 const DEVICES = '/v1/me/devices';

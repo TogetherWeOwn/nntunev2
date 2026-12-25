@@ -24,6 +24,7 @@ RUST_ENV_EXACT = {"RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_
 RUST_ENV_PREFIXES = ("CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_UNSTABLE_", "CARGO_BUILD_",
                      "LD_", "DYLD_")
 RUST_ENV_ALLOWED = {"CARGO_BUILD_JOBS"}
+REPO_CARGO_CONFIG = {"build": {"build-dir": "{workspace-root}/target/build-dir/{workspace-path-hash}"}}
 
 
 def wasm_sections(module: bytes) -> list[tuple[int, bytes]]:
@@ -275,6 +276,11 @@ def rust_env_refusals(env, version: str) -> None:
         raise ValueError("RUSTUP_TOOLCHAIN is not the pinned version")
 
 
+def is_repo_cargo_config(path: Path) -> bool:
+    return (path.is_file() and not path.is_symlink() and not path.parent.is_symlink()
+            and tomllib.loads(path.read_text()) == REPO_CARGO_CONFIG)
+
+
 def cargo_config_refusals(env, root: Path = ROOT) -> None:
     for key in ("HOME", "CARGO_HOME"):
         if env.get(key) and not Path(env[key]).is_absolute():
@@ -286,6 +292,8 @@ def cargo_config_refusals(env, root: Path = ROOT) -> None:
     dirs = [home, *(d / ".cargo" for d in (*(work / w for w in LOCKED_WORKERS), work, *work.parents))]
     for directory in dirs:
         for name in ("config", "config.toml"):
+            if directory / name == root / ".cargo/config.toml" and is_repo_cargo_config(directory / name):
+                continue
             if os.path.lexists(directory / name):
                 raise ValueError(f"Cargo config {directory / name} may change the pinned Rust build")
 
@@ -540,7 +548,8 @@ def build_ledger(env=os.environ, dl=download, run=subprocess.run) -> None:
     rustc, cargo = verify_rust_boundary(child, dl, run)
     run([str(cargo), "build", "--locked", "--release", "--manifest-path", "workers/api/Cargo.toml",
          "--target", "wasm32-unknown-unknown", "--features", "staging-body-wasm-test,ledger-wasm-test",
-         "--target-dir", str(temp / "ledger-target")], check=True, cwd=ROOT, env={**child, "RUSTC": str(rustc)})
+         "--target-dir", str(temp / "ledger-target")], check=True, cwd=ROOT,
+        env={**child, "RUSTC": str(rustc), "CARGO_BUILD_BUILD_DIR": str(temp / "ledger-target")})
     artifact = temp / "ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm"
     print(f"synthetic ledger wasm sha256 {hashlib.sha256(artifact.read_bytes()).hexdigest()}", flush=True)
 

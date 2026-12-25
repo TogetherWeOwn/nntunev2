@@ -59,6 +59,22 @@ for (const allow of [true, false]) test(`a playlist's Play and Shuffle ${allow ?
 	}
 });
 
+test('with Allow explicit content off, a picked song marked explicit plays and the other marked songs are left out of the queue', async ({ page }) => {
+	const [picked, marked, clean] = [open[0]!, open[1]!, open[2]!];
+	const rows = [picked, marked, clean].map(({ medium_no: _m, track_no: _t, ...row }, index) => ({ ...row, track_id: row.mbid, ...(index < 2 && { explicit: true }) }));
+	await page.addInitScript(() => localStorage.setItem('nntune:preferences:v1', JSON.stringify({ explicit: false })));
+	await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p1', name: 'Road trip', track_mbids: rows.map((row) => row.mbid) }] }));
+	await page.route('**/v1/tracks/*', (route) => route.fulfill({ json: rows.find((row) => route.request().url().endsWith(row.mbid)) }));
+	await quiet(page);
+	await page.goto('/playlist/p1');
+	await page.getByRole('button', { name: `1. Play ${picked.title}`, exact: true }).click();
+	await expect(page.getByRole('link', { name: /Now Playing$/ })).toContainText(`${picked.title} — `);
+	await page.keyboard.press('Alt+Shift+KeyQ');
+	await expect(page).toHaveURL(/\/queue$/);
+	await expect(page.getByRole('button', { name: `Play ${clean.title} — ` })).toBeVisible();
+	await expect(page.getByRole('button', { name: `Play ${marked.title} — ` })).toHaveCount(0);
+});
+
 test('a song picked in the queue panel is not replaced by a radio that answers later', async ({ page }) => {
 	const [first, second, late] = [tracks[0]!, tracks[1]!, tracks[6]!];
 	expect([first, second, late].every((track) => track.available)).toBe(true);

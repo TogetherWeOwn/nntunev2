@@ -70,6 +70,8 @@ mod queue;
 mod queue_tests;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 pub(crate) mod ready_check;
+#[cfg(test)]
+mod ready_check_tests;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) mod reference;
 mod regrant;
@@ -122,7 +124,7 @@ pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRI
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
-pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress, PUBLISHED};
+pub(crate) use postgres::{owner_progress, published, retry_owner_request, OwnerProgress};
 pub use pull::{
     download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
 };
@@ -395,6 +397,8 @@ pub struct FulfilmentJob {
     /// transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle: Option<Settle>,
+    #[serde(default)]
+    pub requeues: u32,
 }
 
 /// How far the automatic check has walked a held job's releases, so that no
@@ -460,6 +464,9 @@ pub fn auto_popular_request_id(target: &Target) -> String {
 const FOLLOW_UP: &str = "follow-up.";
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+const TRANSIENT: [&str; 2] = ["source_unavailable", "source_throttled"];
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
     let mbid = recording_mbid.to_ascii_lowercase();
     FulfilmentJob {
@@ -479,6 +486,7 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         last_error: None,
         releasing: None,
         settle: None,
+        requeues: 0,
     }
 }
 

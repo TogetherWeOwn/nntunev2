@@ -39,6 +39,8 @@
 	let progress = $state('');
 	let result = $state('');
 	let error = $state('');
+	/** Goes up with each drop or choice, and when the page is left, so a folder that was slow to list can tell it is no longer wanted. */
+	let selection = 0;
 
 	const ranked = $derived(identified ? rankEditions(identified).ranked : []);
 	const release = $derived(identified?.releases.find((r) => r.release === edition));
@@ -53,6 +55,7 @@
 	}) : ''));
 
 	function clear(message = unavailable) {
+		selection++;
 		if (request && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
@@ -156,10 +159,13 @@
 	async function dropped(event: DragEvent) {
 		event.preventDefault();
 		over = false;
+		const mine = ++selection;
 		// Read before waiting, which empties the drop: an entry that can't be read leaves the plain files.
 		const files = picked(event.dataTransfer?.files ?? null);
 		const items = Array.from(event.dataTransfer?.items ?? []).map((item) => item.webkitGetAsEntry?.()).filter((item) => !!item);
-		await identify(items.length ? await Promise.all(items.map(filesOf)).then((found) => found.flat(), () => files) : files);
+		const found = items.length ? await Promise.all(items.map(filesOf)).then((listed) => listed.flat(), () => files) : files;
+		if (mine !== selection) return;
+		await identify(found);
 	}
 
 	function chosenFiles(event: Event & { currentTarget: HTMLInputElement }) {
@@ -170,6 +176,7 @@
 
 	async function identify(all: Picked[]) {
 		if (request) return;
+		selection++;
 		error = progress = result = '';
 		identified = undefined;
 		edition = '';
@@ -191,6 +198,7 @@
 				progress = `Reading the audio of file ${n + 1} of ${flac.length}…`;
 				reads.push(file.size > MAX_TRACK_BYTES ? { comments: [] } : await readFlac(file).catch(() => ({ comments: null })));
 			}
+			if (attempt.signal.aborted) return;
 			const heard = reads.flatMap((read, i) => read.audio ? [{ i, audio: read.audio }] : []);
 			const asked = forRequest?.kind === 'release' ? [forRequest.mbid] : forRequest?.wanted.map((choice) => choice.release_mbid) ?? [];
 			const named = [...asked, ...reads.flatMap((read) => taggedReleases(read.comments))];
@@ -230,8 +238,8 @@
 		const [fence, attempt] = started;
 		let held = 0;
 		try {
+			if (attempt.signal.aborted) return;
 			for (const [n, track] of target.tracks.entries()) {
-				if (attempt.signal.aborted) return;
 				const key = atKey(track);
 				const entry = fileAt(key);
 				const at = `${target.release}/${key}`;

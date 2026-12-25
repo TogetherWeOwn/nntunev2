@@ -1071,6 +1071,9 @@ where
     if let Err(resp) = require_session_binding(&claims, expected) {
         return resp;
     }
+    if !matches!(ctx.store.account_deleting(&claims.user_id).await, Ok(false)) {
+        return not_found();
+    }
     let Some(subject) = req
         .path
         .strip_prefix(ADMIN_USAGE_PREFIX)
@@ -1086,7 +1089,13 @@ where
     let allowance = if crate::admin::is_admin_role(Some(&role)) {
         Ok(Some(Allowance::Unlimited))
     } else {
-        paid_allowance(ctx, subject).await
+        match ctx.store.is_service_account(subject).await {
+            Ok(true) => Ok(Some(Allowance::Service {
+                limit: ctx.cfg.service_account_requests,
+            })),
+            Ok(false) => paid_allowance(ctx, subject).await,
+            Err(_) => return internal(),
+        }
     };
     let allowance = match allowance {
         Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {

@@ -110,7 +110,9 @@ Request outcomes:
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.
 
-Admin routes keep the non-enumerable admin posture:
+Admin routes keep the non-enumerable admin posture. Each read below also
+answers the plain 404 while the owner's own account is being deleted, or when
+the API cannot check that:
 
 | Route | Purpose |
 |---|---|
@@ -118,7 +120,7 @@ Admin routes keep the non-enumerable admin posture:
 | `PUT /v1/admin/track-requests/{id}` `{status, expected_status, expected_revision}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` or the revision is not `expected_revision` |
 | `GET /v1/admin/plan-features` | Every plan's `track_requests` switch, quota and `revision`, with `session_binding` |
 | `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000 per billing period, or `-1` for unlimited; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
-| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance (`limit: null` for admins and the owner) and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session |
+| `GET /v1/admin/track-request-usage/{user_id}` | One member's requests used, allowance and quota period `[period_start, period_end)`. Session-bound. `422` for an unknown member, since admin pages read 404 as a lost session. `limit` is `null` for every admin, a member on a `-1` plan, and a service account while `SERVICE_ACCOUNT_MONTHLY_REQUESTS` is `-1`; other service accounts show that variable's value. An admin who is not the owner also reads `null`, although the owner gate refuses them the member routes |
 
 Admin writes carry the revision the page last saw. Every status change,
 including the automatic fulfilment sweep, and every plan write bumps the
@@ -221,6 +223,11 @@ while its audio is already here stays open until an admin resolves it: no sweep
 or job fulfils, fetches or announces it again, and its members see it queued
 rather than ready. Any other reopened request goes back in the queue.
 
+While paid members are off, each five-minute tick admits up to 16 of the
+owner's own open requests, oldest first. A request whose target already has an
+unfinished job the owner cannot join, such as one parked in `needs_review`,
+waits for that job without taking a place in the 16.
+
 A queued request of either kind brings in the whole release it is confirmed on,
 a single or an EP included; a recording matched without a release waits for one.
 Nothing new from that release is published until the delivered disc and track
@@ -256,7 +263,7 @@ is lost. Each tick reopens a gate an earlier attempt left closed once the app
 primary shows the import, even after a restart or restore, or shows the write
 aborted under the start it began in. A write lost to a restart or restore
 shows neither, so the gate stays closed, as it does for a publication claim,
-until a maintainer reopens it
+until the Operator reopens it
 ([steps](#reopening-the-gate-after-a-restart-or-restore)). A write whose
 transaction number a crash lost keeps it closed too, and the steps stop. A
 reference recorded there meanwhile wins: the same pin counts as recorded, and
@@ -273,6 +280,8 @@ ships before its grants delays fulfilment and fails no request. This includes
 a reference view that predates the recording ID. Before reverting to a writer
 that ignores recording IDs, pause imports, drain work and withdraw the import
 grants. Leave imports off until recording checks are in place again.
+A build from before one job per edition needs more: follow
+[Going back to an older build](#going-back-to-an-older-build) first.
 Each import records the acoustic fingerprint the core computes from its own
 decode, as evidence only, and its version names how it was made: Chromaprint,
 or band levels for audio Chromaprint cannot describe, such as a short
@@ -404,9 +413,127 @@ paused request already published stay held until it resumes. Each paused cron
 logs `request fulfilment new imports paused: tick ran <true|false>, <n>
 releasing, <m> waiting to import`.
 
-Pausing imports and withdrawing database rights are separate operations.
-Before withdrawing rights, pause imports and confirm a tick with no releases
-in progress. Keep stored audio and publication receipts in place for replay.
+In production two `production` Environment variables control this. Both are
+unset by default, so production imports nothing until someone opts in:
+
+- `REQUEST_FULFILMENT_PRODUCTION_IMPORTS=true` gives the writer its import
+  rights in the deploy's last step. A deploy without it withdraws them, and the
+  cron then stops at `fulfilment_imports_not_ready` before it takes a request.
+- `REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS=true` renders the Worker var. It
+  needs the import rights and the
+  [placement coordinator](../containers/mb-import/README.md#publication-during-catalogue-changes).
+  Without either, the deploy fails before Stream or the API changes. Unset or
+  `false` pauses.
+
+Opting in publishes only albums whose references are recorded. Any other album
+is fetched, held as `not_on_source` and fetched again each week.
+
+Any value other than `true`, `false` or unset fails the deploy at the same
+point. Both are read only while fulfilment is on: its own switch set to `false`
+[ends imports too](#source-connection-fulfilment), whatever these two say.
+
+### Check for open claims before shutdown
+
+Before a planned withdrawal of import rights or a planned fulfilment shutdown,
+check that publication has finished. Either change stops the cron from
+settling claims. A paused tick can report `0 releasing` while a completed
+publication still has an open claim.
+
+1. Pause new imports. Keep existing import rights, the placement coordinator,
+   and the scheduled Worker available while claims settle. Pausing imports
+   still allows new source jobs. If source calls must stop immediately, do
+   not delay shutdown. Do not restart fulfilment to run this check.
+2. Wait until more than one minute after the last publication. Confirm that
+   a subsequent paused tick reports `tick ran true` and `0 releasing`.
+3. With existing read access, run this check on the placement mirror primary
+   immediately before the change.
+
+   ```sql
+   SELECT in_flight = 0 AND NOT offline AND writer IS NULL AND operation IS NULL
+          AND NOT EXISTS (
+              SELECT FROM public.nntune_placement_claims_v1
+              WHERE retired_at IS NULL
+          ) AS drained
+   FROM public.nntune_placement_gate_v1
+   WHERE singleton AND installed;
+   ```
+
+4. Proceed only if the query returns exactly one row with `drained = true`.
+   If publication resumes, repeat the check after the next grace period
+   and paused tick. If you cannot confirm the result, stop the planned change
+   and contact the placement owner. Never clear a hold or retire claims by hand.
+
+Keep stored audio and publication receipts in place for replay.
+
+### Going back to an older build
+
+Production goes back by reverting on `main`, which deploys the older code. A
+build from before one job per edition does not recognise these jobs. With
+fulfilment on, it starts open requests again, even one whose start was never
+confirmed or whose source job still runs. So switch fulfilment off before
+reverting to such a build, and keep it off until this build is live again.
+
+For a planned rollback, [check for open claims](#check-for-open-claims-before-shutdown) before step 1.
+
+1. **Switch off.** The switch is the `production` Environment variable
+   `REQUEST_FULFILMENT_PRODUCTION_ENABLED`. First check that no other level has
+   a copy. This prints a count for each level and no values:
+
+   ```bash
+   for level in environments/production/variables actions/variables actions/organization-variables; do
+     if names=$(gh api --paginate "repos/TogetherWeOwn/nntunev2/$level" --jq '.variables[].name'); then
+       echo "$level $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
+     else
+       echo "$level unreadable"
+     fi
+   done
+   ```
+
+   The counts must be `1`, `0` and `0`, in that order. On any other answer,
+   stop: do not change, deploy or revert anything until the owner has said
+   which copy is meant and only the Environment has one.
+
+   Then set it to `false` and redeploy `main`:
+
+   ```bash
+   gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \
+     --env production --body false
+   ```
+
+   Without `--env production` this writes a repository copy and fulfilment
+   stays on. Do not delete the variable either:
+   [what happens then](#source-connection-fulfilment) depends on the other
+   levels. The first deploy after the change logs
+   `Request fulfilment goes off with this deploy`. If it fails, or no deploy
+   since the change logged that line, treat fulfilment as still on: stop here.
+   This is a pause, so keep the source key and both Worker secrets: the jobs
+   resume with them.
+2. **Verify it stopped.** `https://nntune.com/healthz` reports the redeployed
+   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
+   answers 404, not 401. Then run this block twice on the app primary with app
+   reader access, at least 10 minutes apart. `running` must be `0` both times
+   and `steps` must not change. A tick that began before the deploy counts as
+   running until it ends, or for 15 minutes if it was cut off.
+
+   ```sql
+   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
+            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
+          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
+   ```
+
+3. **Revert** the code only after step 2, with the variable still `false`. Keep
+   the `migrations/` files and their manifest entries: the deploy refuses a
+   ledger that lists more than the manifest. Finished albums keep playing.
+   Request routes answer 404 until fulfilment is back.
+4. **Hold everything as it is.** Do not retry, edit or delete jobs, held
+   uploads, publication receipts or the variable. Reopen the placement gate
+   only by [its own steps](#reopening-the-gate-after-a-restart-or-restore). A
+   start that was never confirmed may still be running at the source.
+5. **Go forward.** Deploy this build with the variable still `false` and check
+   that `/healthz` reports it. Only then repeat the check in step 1, set the
+   same Environment variable to `true` and redeploy. Each job carries on from
+   the source job it recorded. A start that was never confirmed is not sent
+   again: the owner uploads that album.
 
 ### Recovery access
 
@@ -660,12 +787,28 @@ The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the
 library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget. A follow-up that cannot be fetched stays
-`failed` with its reason and is not tried again. A job whose target the source
+it shares the hourly job budget with member jobs. New follow-ups, retries and
+weekly rechecks together take at most half of it, rounded down, in any hour. At
+a budget of 1 they take the slot only while no request that can be admitted is
+waiting. While paid members are off, only the owner's own requests count as
+waiting. Half is a limit, not a guarantee: while members keep asking for the
+whole budget, follow-ups can wait until demand drops (ADR 0018). Follow-ups are
+queued release by release, so a run that stops early keeps what it queued.
+A follow-up that failed because the source was down or throttled
+(`source_unavailable`, `source_throttled`) is queued again after an hour, then
+after twice as long each time, at most seven times. Any other failure stays
+`failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
+check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet" and to members as queued) is matched again after a week, and an owner
-approval the source cannot deliver as a confirmed album waits the same way; `needs_review` is kept for a real doubt
-between candidates.
+yet" and to members as queued) is matched again after a week. So is one whose
+delivery fell short of what was asked: a different disc and track list, codes
+that name no listed position, a job for another item, or files without the
+requested recording (`album_tracklist_mismatch`,
+`fulfilment_occurrence_unconfirmed`, `source_job_mismatch`,
+`target_file_missing`). For a follow-up the ready check does this, oldest first,
+with what is left of the half; the rest stay due for a later hour. An owner
+approval the source cannot deliver as a confirmed album waits the same way.
+`needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
 
@@ -673,8 +816,9 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | --- | --- |
 | `api.ready_check.short` (error) | A request is short and some track has no recorded reason, including a recording that is in the library but not on the album page |
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
+| `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where |
+| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
 
 ## Data
 
@@ -692,8 +836,34 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. The fulfilment worker uses this configuration for the source connection.
 
-Production arms it only when the repository variable
+Production arms it only when the `production` Environment variable
 `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
-adds the var and both secrets from the `production` Environment, or fails.
-Switch-off: unset the variable and redeploy, then revoke the key at the
+adds the var and both secrets from the same Environment, or fails.
+Before a planned shutdown, [check for open claims](#check-for-open-claims-before-shutdown).
+Only a set `false` switches it off again. That deploy removes the cron, the
+catalogue writer and placement coordinator bindings and the vars
+`REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
+`REQUEST_FULFILMENT_START_IMPORTS`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. It leaves the writer's database rights as
+they are. The music-P1 fixture shares the writer and
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
+fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
+fulfilment stays on, when the switch arrives empty, when the config is only
+partly off, or when any other live var would go.
+
+Keep the variable in the Environment only. GitHub
+[takes the Environment's copy](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
+over a repository copy, and a repository copy over an organization one:
+
+- With `true` in the Environment, a repository or organization `false` does
+  nothing and fulfilment stays on.
+- Deleting the Environment's copy hands the switch to the next copy down. A
+  `true` there keeps fulfilment on, or turns it back on after a pause. A `false`
+  there switches it off.
+- With no copy left the switch arrives empty, so the deploy fails while
+  fulfilment is live.
+
+To pause, follow steps 1 and 2 of [going back](#going-back-to-an-older-build)
+and keep the key and both secrets. To remove fulfilment for good, follow the
+same two steps, leave the variable at `false`, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.

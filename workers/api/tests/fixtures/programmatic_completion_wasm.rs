@@ -151,6 +151,7 @@ pub async fn programmatic_completion_worker_test(
     .unwrap() else {
         panic!("expected a new completion fixture");
     };
+    let created = *created;
     let [_, _, _, session, generation, _] = created.context.identities;
     let header = nntune_core::media::Header::from_bytes(&created.context.header);
     let mut wire = header.to_bytes().to_vec();
