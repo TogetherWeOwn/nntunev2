@@ -52,7 +52,7 @@ fn hinted_manifest() -> AcceptedAudioManifest {
         })
         .to_string(),
     )
-    .unwrap()
+    .expect("test fixture")
 }
 
 fn snapshot(second_position: i32) -> MirrorSnapshot {

@@ -17,7 +17,7 @@ fn request_json() -> Vec<u8> {
         "round": 1,
         "scratch_prefix": "ingest-scratch/job_0123456789abcdef/r1/",
     }))
-    .unwrap()
+    .expect("request JSON serializes")
 }
 
 fn manifest_json_with_staging(staging_id: &str) -> Vec<u8> {
@@ -28,7 +28,7 @@ fn manifest_json_with_staging(staging_id: &str) -> Vec<u8> {
             {"file_name": "set.par2", "key": object_key_for_file_name("set.par2"), "size": 8, "role": "par2"},
         ]
     }))
-    .unwrap()
+    .expect("manifest JSON serializes")
 }
 
 fn manifest_json() -> Vec<u8> {

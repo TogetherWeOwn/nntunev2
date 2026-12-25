@@ -7,9 +7,14 @@ use nntune_piece::PieceGeometry;
 use super::source::WorkerSource;
 use super::*;
 use crate::{
+    enrolled_playback::route::reuse::{Reusing, Tails},
     piece::{self, CollectingWriter, PieceReply, PieceRequest},
     runtime::{post_pool, POOL_PIECE_URL},
 };
+
+thread_local! {
+    static TAILS: RefCell<Tails> = RefCell::default();
+}
 
 pub(crate) async fn serve(
     env: &Env,
@@ -30,13 +35,15 @@ pub(crate) async fn serve(
     };
     let source = WorkerSource::from_env(env, token, request.trace_id.as_deref(), None)
         .map(WorkerSource::reusing_across_pieces);
+    let held = TAILS.with_borrow(|tails| tails.get(&play_id));
+    let reusing = source.as_ref().map(|source| Reusing::new(source, held));
     let out = Rc::new(RefCell::new(Vec::new()));
     let granted = RefCell::new(None);
     let retry_after = Cell::new(None);
     let result = serve_verified(
         &request,
         verified,
-        source.as_ref(),
+        reusing.as_ref(),
         now,
         async |len, reference| {
             let (clock, _) = source
@@ -76,6 +83,9 @@ pub(crate) async fn serve(
         let extra = wait.as_deref().map(|secs| ("retry-after", secs));
         return api_error_response(&error, extra);
     };
+    if let Some(reusing) = reusing {
+        TAILS.with_borrow_mut(|tails| tails.put(play_id.clone(), reusing.into_tail()));
+    }
     let plaintext = out.take();
     if plaintext.len() as u64 != plan.range.end - plan.range.start {
         return api_error_response(&ApiError::upstream_unavailable(), None);

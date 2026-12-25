@@ -1,7 +1,7 @@
 use nntune_piece::{
     open_piece, seal_piece, Agreement, Epoch, Error, Header, PieceGeometry, PieceIndex, PieceKey,
-    PieceSlot, PlayId, PublicKey, SealedPiece, SharedSecret, TrackId, TransportKey, SUBCHUNK_BYTES,
-    TAG_BYTES,
+    PieceSlot, PlayId, PublicKey, SealedPiece, SharedSecret, TrackId, TransportKey, PIECE_MS,
+    SUBCHUNK_BYTES, TAG_BYTES,
 };
 use serde_json::Value;
 
@@ -86,6 +86,11 @@ fn geometry_matches_vectors_and_tiles_the_track() {
         let (total, ms) = (num(&case["plaintext_bytes"]), num(&case["duration_ms"]));
         let g = PieceGeometry::new(total, ms).unwrap();
         assert_eq!(u64::from(g.piece_count()), num(&case["piece_count"]));
+        assert_eq!(
+            u64::from(g.piece_count()),
+            ms.div_ceil(PIECE_MS).min(total),
+            "the player asks for this many pieces"
+        );
         for r in case["ranges"].as_array().unwrap() {
             let range = g.piece_range(PieceIndex(num(&r[0]) as u32)).unwrap();
             assert_eq!((range.start, range.end), (num(&r[1]), num(&r[2])));

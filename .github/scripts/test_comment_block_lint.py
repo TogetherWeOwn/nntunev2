@@ -27,6 +27,10 @@ class CommentBlockLintTests(unittest.TestCase):
         self.git("add", name)
         self.git("commit", "-qm", name)
 
+    def move(self, old, new, text):
+        self.git("mv", old, new)
+        self.commit(new, text)
+
     def lint(self):
         return subprocess.run(
             ["python3", str(LINT), "--base", self.base], cwd=self.root, capture_output=True, text=True
@@ -44,6 +48,51 @@ class CommentBlockLintTests(unittest.TestCase):
         self.assertEqual(1, result.returncode, result.stdout)
         self.assertIn("::error file=new.py,line=1::comment block of 5 lines", result.stdout)
         self.assertIn("::error file=old.rs,line=1::comment block of 5 lines", result.stdout)
+
+    def test_unusual_names_and_diff_settings_do_not_hide_a_long_block(self):
+        for name in ("two words.ts", "z\u00e9.ts", 'quote".ts'):
+            self.commit(name, "// a\n// b\n// c\n// d\n// e\n")
+        for key, value in (("noprefix", "true"), ("mnemonicPrefix", "true"), ("interHunkContext", "9")):
+            with self.subTest(setting=key):
+                self.git("config", f"diff.{key}", value)
+                result = self.lint()
+                self.assertEqual(1, result.returncode, result.stdout)
+                for name in ("two words.ts", "z\u00e9.ts", 'quote".ts'):
+                    self.assertIn(f"::error file={name},line=1::", result.stdout)
+                self.assertNotIn("old.rs", result.stdout)
+
+    def test_a_new_file_is_not_attributed_to_the_file_before_it(self):
+        block = "// a\n// b\n// c\n// d\n// e\n"
+        self.commit("handlers.rs", "fn a() {}\n" * 300 + block + "fn b() {}\n")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.commit("handlers.rs", "fn a() {}\n" * 300 + block + "fn b() {}\nfn c() {}\n")
+        self.commit("z\u00e9.txt", "".join(f"{n}\n" for n in range(700)))
+        result = self.lint()
+        self.assertEqual(0, result.returncode, result.stdout)
+
+    def test_only_a_rename_that_adds_to_a_long_block_fails(self):
+        block = "// a\n// b\n// c\n// d\n// e\n"
+        code = "".join(f"fn f{n}() {{}}\n" for n in range(20))
+        self.commit("old.rs", block + code)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.move("old.rs", "pure move.rs", block + code)
+        for renames in ("true", "false", "copies"):
+            self.git("config", "diff.renames", renames)
+            result = self.lint()
+            self.assertEqual(0, result.returncode, result.stdout)
+        self.commit("pure move.rs", block + code + "fn beside() {}\n")
+        result = self.lint()
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.commit("pure move.rs", block + "// f\n" + code)
+        result = self.lint()
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("::error file=pure move.rs,line=1::comment block of 6 lines", result.stdout)
+
+    def test_line_numbers_follow_git_past_a_form_feed(self):
+        self.commit("feed.py", "x = 1\n" + "\f\n" * 5 + "# a\n# b\n# c\n# d\n# e\n")
+        result = self.lint()
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("::error file=feed.py,line=7::", result.stdout)
 
 
 if __name__ == "__main__":
