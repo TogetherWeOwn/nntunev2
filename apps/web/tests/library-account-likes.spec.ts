@@ -208,6 +208,7 @@ test('a request stays on its row when the list is drawn again, and ends with the
 		localStorage.setItem('nntune.auth.generation.v1', 'another-account');
 		window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.auth.generation.v1' }));
 	});
+	await page.getByRole('button', { name: 'Try again' }).click();
 	await expect(ask).toBeVisible();
 });
 
