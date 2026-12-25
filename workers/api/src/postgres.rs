@@ -30,7 +30,7 @@ use tokio_postgres::{
 ///     client.batch_execute("SELECT 1").await.unwrap();
 /// }
 /// ```
-pub struct PgClient(Client);
+pub struct PgClient(Client, bool);
 
 /// ```compile_fail
 /// use nntune_api::postgres::PgTransaction;
@@ -38,7 +38,7 @@ pub struct PgClient(Client);
 ///     let _ = tx.client();
 /// }
 /// ```
-pub struct PgTransaction<'a>(Transaction<'a>);
+pub struct PgTransaction<'a>(Transaction<'a>, bool);
 
 type Param<'a> = (&'a (dyn ToSql + Sync), Type);
 
@@ -47,6 +47,18 @@ mod sealed {
 }
 
 pub trait PgQuery: sealed::Sealed {
+    fn compact_mirror(&self) -> bool {
+        false
+    }
+
+    fn mirror_statement<'a>(&self, row_query: &'a str, compact_query: &'a str) -> &'a str {
+        if self.compact_mirror() {
+            compact_query
+        } else {
+            row_query
+        }
+    }
+
     fn query_typed(
         &self,
         sql: &str,
@@ -83,10 +95,16 @@ pub trait PgConnect: PgQuery {
 }
 
 macro_rules! impl_pg_query {
-    ($pg:ty $(, $inner:tt)?) => {
+    ($pg:ty $(, $inner:tt, $layout:tt)?) => {
         impl sealed::Sealed for $pg {}
 
         impl PgQuery for $pg {
+            $(
+                fn compact_mirror(&self) -> bool {
+                    self.$layout
+                }
+            )?
+
             async fn query_typed(&self, sql: &str, params: &[Param<'_>]) -> Result<Vec<Row>, Error> {
                 self$(.$inner)?.query_typed(sql, params).await
             }
@@ -114,34 +132,40 @@ macro_rules! impl_pg_connect {
     ($pg:ty $(, $inner:tt)?) => {
         impl PgConnect for $pg {
             async fn transaction(&mut self) -> Result<PgTransaction<'_>, Error> {
-                self$(.$inner)?.transaction().await.map(PgTransaction)
+                let compact = self.compact_mirror();
+                self$(.$inner)?
+                    .transaction()
+                    .await
+                    .map(|tx| PgTransaction(tx, compact))
             }
 
             async fn read_only_snapshot(&mut self) -> Result<PgTransaction<'_>, Error> {
+                let compact = self.compact_mirror();
                 self$(.$inner)?
                     .build_transaction()
                     .isolation_level(IsolationLevel::RepeatableRead)
                     .read_only(true)
                     .start()
                     .await
-                    .map(PgTransaction)
+                    .map(|tx| PgTransaction(tx, compact))
             }
 
             async fn read_committed(&mut self) -> Result<PgTransaction<'_>, Error> {
+                let compact = self.compact_mirror();
                 self$(.$inner)?
                     .build_transaction()
                     .isolation_level(IsolationLevel::ReadCommitted)
                     .start()
                     .await
-                    .map(PgTransaction)
+                    .map(|tx| PgTransaction(tx, compact))
             }
 
         }
     };
 }
 
-impl_pg_query!(PgClient, 0);
-impl_pg_query!(PgTransaction<'_>, 0);
+impl_pg_query!(PgClient, 0, 1);
+impl_pg_query!(PgTransaction<'_>, 0, 1);
 impl_pg_connect!(PgClient, 0);
 
 #[cfg(any(
@@ -239,6 +263,10 @@ impl Drop for PooledClient<'_> {
 impl sealed::Sealed for PooledClient<'_> {}
 
 impl PgQuery for PooledClient<'_> {
+    fn compact_mirror(&self) -> bool {
+        PgQuery::compact_mirror(&**self)
+    }
+
     fn query_typed(
         &self,
         sql: &str,
@@ -290,7 +318,13 @@ impl PgConnect for PooledClient<'_> {
 
 impl PgClient {
     pub fn new(client: Client) -> Self {
-        Self(client)
+        Self(client, false)
+    }
+
+    pub(crate) async fn with_mirror_layout(mut self) -> Result<Self, Error> {
+        let layout = crate::catalogue_compact::LAYOUT;
+        self.1 = self.query_typed_one(layout, &[]).await?.try_get(0)?;
+        Ok(self)
     }
 
     pub(crate) fn is_closed(&self) -> bool {
