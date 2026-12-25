@@ -5,7 +5,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { openCredits } from '../catalogue/openCredits.js';
-	import { identifyQueued } from '../library/play-rows.js';
+	import { identifyQueued } from '../library/identify-queued.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
