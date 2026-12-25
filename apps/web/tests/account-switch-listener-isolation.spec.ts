@@ -127,20 +127,34 @@ async function serve(context: BrowserContext, origin: string, options: ServeOpti
 			if (method === 'GET') {
 				return route.fulfill({ headers, json: { folders: foldersBy[who], playlists: playlistsBy[who] } });
 			}
-			playlistWrites.push({ who, method, path: pathname, body: request.postDataJSON() });
-			return route.fulfill({ status: 201, headers, json: { ...PRIVATE_PLAYLIST_A, id: 'created-playlist', name: 'Created' } });
-		}
-		if (pathname === `/v1/me/playlists/${PRIVATE_PLAYLIST_A.id}`) {
-			const existing = playlistsBy[who].find((row) => row.id === PRIVATE_PLAYLIST_A.id);
-			if (method === 'GET') {
-				if (!existing) return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
-				return route.fulfill({ headers, json: { ...existing, track_mbids: playlistSongsA().map(({ mbid }) => mbid) } });
-			}
 			const body = request.postData() ? request.postDataJSON() : null;
 			playlistWrites.push({ who, method, path: pathname, body });
-			if (method === 'PATCH' && existing && body && typeof body === 'object') Object.assign(existing, body);
-			if (method === 'DELETE') playlistsBy[who] = playlistsBy[who].filter((row) => row.id !== PRIVATE_PLAYLIST_A.id);
-			return route.fulfill({ status: method === 'DELETE' ? 204 : 200, headers, json: method === 'DELETE' ? undefined : (existing ?? PRIVATE_PLAYLIST_A) });
+			const created = {
+				...PRIVATE_PLAYLIST_A,
+				id: `created-playlist-${playlistWrites.length}`,
+				name: typeof body?.name === 'string' && body.name ? body.name : 'Created',
+				description: '',
+				folder_id: typeof body?.folder_id === 'string' ? body.folder_id : null,
+				track_count: Array.isArray(body?.track_mbids) ? body.track_mbids.length : 0
+			};
+			playlistsBy[who].unshift(created);
+			return route.fulfill({ status: 201, headers, json: created });
+		}
+		if (pathname.startsWith('/v1/me/playlists/')) {
+			const playlistId = decodeURIComponent(pathname.slice('/v1/me/playlists/'.length));
+			if (!playlistId.includes('/')) {
+				const existing = playlistsBy[who].find((row) => row.id === playlistId);
+				if (method === 'GET') {
+					if (!existing) return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
+					const track_mbids = existing.id === PRIVATE_PLAYLIST_A.id ? playlistSongsA().map(({ mbid }) => mbid) : [];
+					return route.fulfill({ headers, json: { ...existing, track_mbids } });
+				}
+				const body = request.postData() ? request.postDataJSON() : null;
+				playlistWrites.push({ who, method, path: pathname, body });
+				if (method === 'PATCH' && existing && body && typeof body === 'object') Object.assign(existing, body);
+				if (method === 'DELETE') playlistsBy[who] = playlistsBy[who].filter((row) => row.id !== playlistId);
+				return route.fulfill({ status: method === 'DELETE' ? 204 : 200, headers, json: method === 'DELETE' ? undefined : (existing ?? PRIVATE_PLAYLIST_A) });
+			}
 		}
 		if (pathname.startsWith('/v1/playlists/')) {
 			return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
@@ -755,3 +769,224 @@ for (const heard of [true, false]) {
 		expect(playlistWrites).toEqual([]);
 	});
 }
+
+test('B creates and opens a new playlist on the first press from sidebar + after a missed switch', async ({ context, page, origin }) => {
+	const { playlistWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await sidebar.getByRole('menuitem', { name: 'Create a new playlist', exact: true }).click();
+
+	await expect.poll(() => playlistWrites).toEqual([
+		{ who: 'B', method: 'POST', path: '/v1/me/playlists', body: { name: 'My playlist #1' } }
+	]);
+	await expect(page).toHaveURL(/\/playlist\/created-playlist-1$/);
+	await expect(main(page).getByRole('heading', { name: 'My playlist #1' })).toBeVisible();
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+});
+
+test('B creates and opens a new playlist on the first press from /library + Create after a missed switch', async ({ context, page, origin }) => {
+	const { playlistWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await expect(main(page).getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await main(page).getByRole('button', { name: 'Create', exact: true }).click();
+	await expect(main(page).getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await page.getByRole('menuitem', { name: 'Create a new playlist', exact: true }).click();
+
+	await expect.poll(() => playlistWrites).toEqual([
+		{ who: 'B', method: 'POST', path: '/v1/me/playlists', body: { name: 'My playlist #1' } }
+	]);
+	await expect(page).toHaveURL(/\/playlist\/created-playlist-1$/);
+	await expect(main(page).getByRole('heading', { name: 'My playlist #1' })).toBeVisible();
+});
+
+test('pre-opened Create menu left open by A before a missed switch does not replay Create a new playlist for B', async ({ context, page, origin }) => {
+	const { playlistWrites, folderWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+	const createItem = sidebar.getByRole('menuitem', { name: 'Create a new playlist', exact: true });
+	await expect(createItem).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await createItem.click();
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await expect(page).toHaveURL(/\/library$/);
+	expect(playlistWrites).toEqual([]);
+	expect(folderWrites).toEqual([]);
+
+	const page2 = await context.newPage();
+	await missSwitches(page2);
+	await signIn(page2, origin, 'A');
+	await expect(main(page2).getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+	await main(page2).getByRole('button', { name: 'Create', exact: true }).click();
+	const mainCreateItem = page2.getByRole('menuitem', { name: 'Create a new playlist', exact: true });
+	await expect(mainCreateItem).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await mainCreateItem.click();
+	await expect(main(page2).getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await expect(page2).toHaveURL(/\/library$/);
+	expect(playlistWrites).toEqual([]);
+	expect(folderWrites).toEqual([]);
+	await page2.close();
+});
+
+test('signed-out Create a new playlist after a missed sign-out emits zero POST /v1/me/playlists', async ({ context, page, origin }) => {
+	const { playlistWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await signOutElsewhere(context, origin);
+
+	await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+	await sidebar.getByRole('menuitem', { name: 'Create a new playlist', exact: true }).click();
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await expect(page).toHaveURL(/\/library$/);
+	expect(playlistWrites).toEqual([]);
+});
+
+test('B opens and submits Create a playlist folder on the first press from sidebar + after a missed switch', async ({ context, page, origin }) => {
+	const { folderWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	const sidebar = page.getByTestId('library-sidebar');
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+	await sidebar.getByRole('menuitem', { name: 'Create a playlist folder', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByLabel('Name')).toHaveValue('New folder');
+
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect.poll(() => folderWrites).toEqual([
+		{ who: 'B', method: 'POST', path: '/v1/me/playlist-folders', body: { name: 'New folder' } }
+	]);
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await expect(sidebar.getByRole('button', { name: /New folder/ })).toBeVisible();
+});
+
+test('stale visible text on /home and /library/tracks clears when a missed switch is detected from the sidebar', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/home`);
+	await expect(main(page)).toContainText('A Library Song 1');
+	const sidebar = page.getByTestId('library-sidebar');
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+	await expect(sidebar.getByText(PRIVATE_PLAYLIST_A.name)).toHaveCount(0);
+	await expect(main(page)).not.toContainText('A Library Song 1');
+	await expect(main(page)).toContainText('B Library Song 1');
+
+	const page2 = await context.newPage();
+	await missSwitches(page2);
+	await signIn(page2, origin, 'A');
+	await page2.goto(`${origin}/library/tracks`);
+	await expect(page2.getByTestId('library-item').filter({ hasText: 'A Library Song 1' })).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await page2.getByTestId('library-sidebar').getByRole('button', { name: 'Create', exact: true }).click();
+	await expect(page2.getByTestId('library-item').filter({ hasText: 'A Library Song 1' })).toHaveCount(0);
+	await expect(page2.getByTestId('library-item').filter({ hasText: 'B Library Song 1' })).toBeVisible();
+	await expect(main(page2).getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0);
+	await page2.close();
+});
+
+test('Library Dislike after a missed switch drops A’s song and lets B dislike B’s own song in synthetic Chromium', async ({ context, page, origin }) => {
+	const { tasteWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/library/tracks`);
+	const rowA = page.getByTestId('library-item').filter({ hasText: 'A Library Song 1' });
+	await expect(rowA.getByRole('button', { name: 'Like A Library Song 1', exact: true })).toBeVisible();
+
+	await rowA.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Track preferences', exact: true }).click();
+	const staleDislike = page.getByRole('menuitemcheckbox', { name: 'Dislike', exact: true });
+	await expect(staleDislike).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await staleDislike.click();
+	await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
+	const rowB = page.getByTestId('library-item').filter({ hasText: 'B Library Song 1' });
+	await expect(rowB.getByRole('button', { name: 'Like B Library Song 1', exact: true })).toBeVisible();
+	await expect(page.getByTestId('library-item').filter({ hasText: 'A Library Song 1' })).toHaveCount(0);
+	expect(tasteWrites).toEqual([]);
+
+	await rowB.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Track preferences', exact: true }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Dislike', exact: true }).click();
+
+	await expect.poll(() => tasteWrites).toEqual([
+		{
+			who: 'B',
+			method: 'PUT',
+			path: '/v1/me/taste/session',
+			body: { kind: 'track', target_id: librarySongs('B')[0]!.mbid, signal: 'dislike' }
+		}
+	]);
+	await expect(main(page)).toContainText('Track preference saved to your account.');
+
+	await rowB.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Track preferences', exact: true }).click();
+	await expect(page.getByRole('menuitemcheckbox', { name: 'Dislike', exact: true })).toHaveAttribute('aria-checked', 'true');
+});
+
+test('opening More options on A’s stale /library/tracks row after a missed switch reloads B without timing out and enables B’s Dislike', async ({ context, page, origin }) => {
+	const { tasteWrites } = await serve(context, origin);
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/library/tracks`);
+	const rowA = page.getByTestId('library-item').filter({ hasText: 'A Library Song 1' });
+	await expect(rowA.getByRole('button', { name: 'Like A Library Song 1', exact: true })).toBeVisible();
+
+	await switchToB(context, origin);
+
+	await rowA.getByTestId('track-more').click();
+	await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
+	const rowB = page.getByTestId('library-item').filter({ hasText: 'B Library Song 1' });
+	await expect(rowB.getByRole('button', { name: 'Like B Library Song 1', exact: true })).toBeVisible();
+	await expect(page.getByTestId('library-item').filter({ hasText: 'A Library Song 1' })).toHaveCount(0);
+	expect(tasteWrites).toEqual([]);
+
+	await rowB.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Track preferences', exact: true }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Dislike', exact: true }).click();
+
+	await expect.poll(() => tasteWrites).toEqual([
+		{
+			who: 'B',
+			method: 'PUT',
+			path: '/v1/me/taste/session',
+			body: { kind: 'track', target_id: librarySongs('B')[0]!.mbid, signal: 'dislike' }
+		}
+	]);
+	await expect(main(page)).toContainText('Track preference saved to your account.');
+});

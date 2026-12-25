@@ -58,6 +58,17 @@
 		if (owner && !owner.ensureCurrent()) return;
 		menu = { ...menuAt(invoker, label, actions), owner, ...point };
 	};
+	const openCreateMenu = (invoker: HTMLElement) => {
+		const current = untrack(() => listener.current);
+		const owner = current && !current.isCurrent() ? (current.ensureCurrent(), null) : current;
+		menu = {
+			...menuAt(invoker, 'Create', [
+				{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen(undefined, owner) },
+				{ label: 'Create a playlist folder', run: () => void createFolder(owner) }
+			]),
+			owner
+		};
+	};
 	const actionsOf = (kind: LibraryKind | null, id: string) => {
 		const owner = untrack(() => listener.current);
 		const playlist = kind === 'playlist' ? memberPlaylists.get(id) : undefined;
@@ -70,10 +81,7 @@
 <main class="nt-workbench-page nt-signed-page library" id="main-content">
 	<div class="top">
 		<h1 class="nt-workbench-title">Your Library</h1>
-		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => show(event.currentTarget, 'Create', [
-			{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen() },
-			{ label: 'Create a playlist folder', run: createFolder }
-		])}><Icon name="plus" size={18} /> Create</button>
+		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => openCreateMenu(event.currentTarget)}><Icon name="plus" size={18} /> Create</button>
 	</div>
 
 	<div class="controls">

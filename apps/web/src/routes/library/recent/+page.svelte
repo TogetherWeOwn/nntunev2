@@ -79,11 +79,7 @@
 	$effect(() => {
 		const off = listener.onSwitch((reason, retired) => {
 			if (reason === 'expired') {
-				if (retired && retired === activeOwner) {
-					abort?.abort();
-					activeOwner = undefined;
-					view = { kind: 'error' };
-				}
+				if (retired && retired === activeOwner) void load();
 				return;
 			}
 			if (reason === 'transition' || reason === 'local') {

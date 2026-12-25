@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+const gotoMock = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('$app/navigation', () => ({ goto: gotoMock }));
 vi.mock('../auth-fence.js', () => {
 	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
 	return {
@@ -25,6 +27,7 @@ const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].bod
 beforeEach(() => {
 	vi.resetModules();
 	fetchMock.mockReset();
+	gotoMock.mockReset();
 	legacy.list = [];
 	legacy.dropped = [];
 	vi.stubGlobal('fetch', fetchMock);
@@ -159,4 +162,26 @@ it('preserves folder dialog initial name with empty fallback and enforces owner 
 	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
 	expect(playlistDialogs.request).toBeNull();
 	expect(submit).not.toHaveBeenCalled();
+});
+
+it('createPlaylistAndOpen refuses a stale explicit owner and creates for a fresh top-level press', async () => {
+	vi.stubGlobal('window', { location: { pathname: '/library' } });
+	await loaded([row('a', 'A Secret Mix')]);
+	const { createPlaylistAndOpen } = await import('./playlist-menu.js');
+	const { listener } = await import('../listener/index.svelte.js');
+	const staleOwner = listener.current;
+	expect(staleOwner).toBeTruthy();
+
+	listener.reset();
+	await createPlaylistAndOpen(undefined, staleOwner);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(gotoMock).not.toHaveBeenCalled();
+
+	fetchMock
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
+		.mockResolvedValueOnce(Response.json(row('b1', 'My playlist #1'), { status: 201 }));
+	await createPlaylistAndOpen(undefined, null);
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists', 'POST /v1/me/playlists']);
+	expect(bodyOf(2)).toEqual({ name: 'My playlist #1' });
+	expect(gotoMock).toHaveBeenCalledWith('/playlist/b1');
 });

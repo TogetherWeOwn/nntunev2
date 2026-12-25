@@ -149,6 +149,11 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 				if (stale !== accountOwner) return;
 				recoverStaleOwner();
 			});
+			const offSwitch = listener.onSwitch((reason, retired) => {
+				if ((reason === 'stale' || reason === 'expired') && retired && retired === accountOwner) {
+					recoverStaleOwner();
+				}
+			});
 			const lifetime = new AbortController();
 			subscribeAuthFenceInvalidation(() => trackLikes?.invalidate(), lifetime.signal);
 			clearSnapshot(browserStorage('local'));
@@ -157,6 +162,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 				alive = false;
 				lifetime.abort();
 				offStale();
+				offSwitch();
 				window.removeEventListener('storage', onStorage);
 				unsubscribe();
 				player.browseCopy.invalidate();

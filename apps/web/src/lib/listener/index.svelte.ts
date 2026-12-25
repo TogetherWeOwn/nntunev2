@@ -9,6 +9,8 @@ import {
 } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { LIBRARY_AUTH_TRANSITION_KEY } from '../library/storage-keys.js';
+import { clearToasts } from '../shell/toasts.js';
+import { clearSignedInEmail } from '../signed-in-email.js';
 import {
 	createListenerOwner,
 	type ListenerOwner,
@@ -73,6 +75,10 @@ function createListenerHost() {
 		if (target && previous !== target) return;
 		current = null;
 		if (previous) previous._dispose();
+		if (reason !== 'expired') {
+			clearToasts();
+			clearSignedInEmail();
+		}
 		bumpRevision();
 		notifySwitch(reason, previous);
 	}

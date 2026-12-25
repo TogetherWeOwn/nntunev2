@@ -16,11 +16,27 @@ const originOf = (owner?: ListenerOwner | null) => owner ?? untrack(() => listen
 
 /** Opens a playlist once it is made, unless the member has gone to another page meanwhile. */
 export async function createPlaylistAndOpen(folder?: string, owner?: ListenerOwner | null) {
-	const scope = originOf(owner);
-	if (scope && !scope.ensureCurrent()) return;
 	const { pathname } = window.location;
-	const row = await (scope ? playlistsFor(scope).create({ folder }) : memberPlaylists.create({ folder }));
-	if (row && (!scope || scope.isCurrent()) && window.location.pathname === pathname) await goto(playlistHref(row.id));
+	let scope: ListenerOwner | undefined;
+	if (owner) {
+		if (!owner.ensureCurrent()) return;
+		scope = owner;
+	} else if (folder) {
+		const current = untrack(() => listener.current);
+		if (!current || !current.ensureCurrent()) return;
+		scope = current;
+	} else {
+		const current = untrack(() => listener.current);
+		if (current && !current.isCurrent()) current.ensureCurrent();
+		const live = untrack(() => listener.current);
+		scope = live?.isCurrent() ? live : await listener.acquire();
+		if (!scope || !scope.isCurrent()) return;
+		const store = playlistsFor(scope);
+		if (store.status !== 'ready') await store.load();
+		if (!scope.isCurrent() || store.status !== 'ready') return;
+	}
+	const row = await playlistsFor(scope).create({ folder });
+	if (row && scope.isCurrent() && window.location.pathname === pathname) await goto(playlistHref(row.id));
 }
 
 export async function playlistFromLiked(ids: readonly string[], owner?: ListenerOwner | null) {
@@ -34,8 +50,22 @@ export async function playlistFromLiked(ids: readonly string[], owner?: Listener
 	if (row && scope.isCurrent() && window.location.pathname === pathname) await goto(playlistHref(row.id));
 }
 
-export const createFolder = (owner?: ListenerOwner | null) => {
-	const scope = originOf(owner);
+export async function createFolder(owner?: ListenerOwner | null) {
+	let scope: ListenerOwner | undefined;
+	if (owner) {
+		if (!owner.ensureCurrent()) return;
+		scope = owner;
+	} else if (owner === null) {
+		const current = untrack(() => listener.current);
+		if (current && !current.isCurrent()) current.ensureCurrent();
+		const live = untrack(() => listener.current);
+		scope = live?.isCurrent() ? live : await listener.acquire();
+		if (!scope || !scope.isCurrent()) return;
+	} else {
+		const current = untrack(() => listener.current);
+		if (!current || !current.ensureCurrent()) return;
+		scope = current;
+	}
 	playlistDialogs.folder({
 		title: 'Create folder',
 		label: 'Name',
@@ -43,7 +73,7 @@ export const createFolder = (owner?: ListenerOwner | null) => {
 		owner: scope,
 		submit: (name, active) => void playlistsFor(active).createFolder(name)
 	});
-};
+}
 
 export function addToPlaylistAction(ids: readonly string[], owner?: ListenerOwner | null): MenuAction {
 	const scope = originOf(owner);
