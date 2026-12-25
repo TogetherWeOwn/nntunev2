@@ -258,7 +258,9 @@
 		</li>
 	{/snippet}
 
-	{#if !library.length && !memberPlaylists.folders.length}
+	{#if memberPlaylists.paywall}
+		<p class="none">{memberPlaylists.paywall.headline}</p>
+	{:else if !library.length && !memberPlaylists.folders.length}
 		<div class="empty">
 			<h3>Create your first playlist</h3>
 			<p>It’s easy, we’ll help you. Albums and artists you save show up here too.</p>

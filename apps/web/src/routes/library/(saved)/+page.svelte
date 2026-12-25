@@ -137,7 +137,10 @@
 		{#each rootEntries as row (row.key)}{@render entryRow(row)}{/each}
 	</ul>
 
-	{#if !groups.items.length && !groups.folders.length}
+	{#if memberPlaylists.paywall}
+		{@const { headline, detail, ctaLabel, ctaHref } = memberPlaylists.paywall}
+		<EmptyState icon="library" title={headline} hint={detail} action={ctaHref ? { label: ctaLabel ?? 'See plans', href: ctaHref } : undefined} />
+	{:else if !groups.items.length && !groups.folders.length}
 		<EmptyState icon="library" title="Save something to start your library" hint="Albums, artists and playlists you save show up here." action={{ label: 'Find music', href: '/search' }} />
 	{/if}
 </main>

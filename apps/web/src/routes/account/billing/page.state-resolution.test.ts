@@ -115,7 +115,7 @@ describe('billing loader with a lapsed subscription', () => {
 			expect(data.hadFetchError).toBe(false);
 			expect(data.signedOut).toBe(false);
 			expect(data.loadError).toMatch(/manage billing to resolve/i);
-			expect(data.loadError).toMatch(/playback resumes/i);
+			expect(data.loadError).toContain('your library, the catalogue and playback resume once');
 			expectReadOnlyBillingCalls(calls);
 
 			const body = await renderPage(data);
@@ -145,6 +145,7 @@ describe('billing loader with a lapsed subscription', () => {
 		expect(data.usageStatus).toBeNull();
 		expect(data.loadError).toMatch(/subscription has ended/i);
 		expect(data.loadError).toMatch(/see plans to subscribe again/i);
+		expect(data.loadError).toContain('Your library and catalogue stay unavailable until you do');
 		expectReadOnlyBillingCalls(calls);
 
 		const body = await renderPage(data);
@@ -167,6 +168,8 @@ describe('billing loader with a lapsed subscription', () => {
 			};
 			const data = await loadPage(loaderFetch(subscription, []));
 
+			// A first payment that never finished closes nothing, so the notice must not say so.
+			expect(data.loadError?.includes('library')).toBe(status !== 'incomplete');
 			expect(data.canResubscribe).toBe(false);
 			const body = await renderPage(data);
 			expect(body).not.toContain('See plans');
@@ -245,5 +248,51 @@ describe('billing loader controls around server state', () => {
 		expect(data.loadError).toMatch(/paid period/i);
 		expect(data.loadError).not.toMatch(/grace/i);
 		expectReadOnlyBillingCalls(calls);
+	});
+});
+
+describe('billing for a member on an owner-assigned plan', () => {
+	const term = (state: 'active' | 'lapsed', billingStatus?: string, planId = 'tester') => ({
+		state, planId, status: 'assigned', currentPeriodEnd: state === 'lapsed' ? '2026-12-01T00:00:00Z' : null,
+		graceUntil: null, cancelAtPeriodEnd: true, ...(billingStatus && { billingStatus })
+	});
+	const shown = async (subscription: ReturnType<typeof term>) => {
+		const data = await loadPage(loaderFetch(subscription, []));
+		const html = await renderPage(data);
+		const actions = [...html.matchAll(/<(?:a|button) class="nt-button[^>]*>([^<]*)</g)].map((match) => match[1]!.trim());
+		return { actions, notice: data.loadError };
+	};
+
+	it.each(['past_due', 'unpaid', 'paused', 'incomplete'])(
+		'an open term still lets the member fix their own %s subscription', async (status) => {
+			const { actions, notice } = await shown(term('active', status));
+			expect(actions).toEqual(['Manage billing to resolve']);
+			expect(notice).toContain(`Your own subscription is ${status.replace('_', ' ')}`);
+			expect(notice).toContain('The plan set by the owner is not affected');
+		}
+	);
+
+	it.each(['unpaid', 'paused', 'incomplete'])(
+		'an ended term sends a member whose own subscription is %s to billing, not to a checkout that refuses them', async (status) => {
+			const { actions, notice } = await shown(term('lapsed', status));
+			expect(actions).toEqual(['Manage billing to resolve']);
+			expect(notice).toContain(`your own subscription is ${status}`);
+			expect(notice).not.toContain('choose a plan');
+		}
+	);
+
+	it('offers no upgrade while the member’s own payment is unresolved', async () => {
+		expect((await shown(term('active', undefined, 'plus'))).actions).toEqual(['Upgrade to pro']);
+		expect((await shown(term('active', 'past_due', 'plus'))).actions).toEqual(['Manage billing to resolve']);
+	});
+
+	it('keeps billing open to a member whose own subscription is over', async () => {
+		expect((await shown(term('active', 'canceled'))).actions).toEqual(['Manage billing']);
+		expect((await shown(term('lapsed', 'canceled'))).actions).toEqual(['See plans', 'Manage billing']);
+	});
+
+	it('never offers billing to a member who only has the owner’s plan', async () => {
+		expect((await shown(term('active'))).actions).toEqual([]);
+		expect((await shown(term('lapsed'))).actions).toEqual(['See plans']);
 	});
 });

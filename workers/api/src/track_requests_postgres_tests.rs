@@ -1798,3 +1798,6 @@ async fn a_login_refused_the_redirects_skips_them() {
     assert_eq!(read(Entity::Recording, OLD).await, survivor);
     tx.rollback().await.unwrap();
 }
+
+#[path = "owner_plans_postgres_tests.rs"]
+mod owner_plans;

@@ -52,6 +52,8 @@ def site_settings(key, sha, subdomain):
                  'QA_CODE_SEAM': '1',
                  # The one origin where the web Worker serves member pages; production and staging never set it.
                  'TEST_SITE_ORIGIN': f'https://{host}',
+                 # Members can request missing music; the owner still enables it per plan.
+                 'TRACK_REQUESTS_ENABLED': '1', 'REQUEST_FULFILMENT_PAID_MEMBERS': '1',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
                  'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
@@ -371,7 +373,10 @@ def deploy(key, sha, subdomain, artifact):
     # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}, {'binding': 'MB_DB', 'id': id_}]
     # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
-    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32)}
+    # A minted admin takes this id, so a walk can act as the request owner.
+    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32), 'REQUEST_FULFILMENT_OWNER_ID': 'preview-request-owner'}
+    # Paid-mode play issue refuses to start without a grant secret, so a walk could never reach its access check.
+    api_secrets['PLAY_GRANT_SECRET'] = secrets.token_urlsafe(32)
     if not reuse:
         with Stage('R2 bucket create') as stage:
             stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})

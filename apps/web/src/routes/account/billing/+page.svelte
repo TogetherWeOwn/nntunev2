@@ -4,7 +4,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import type { AccountSession } from '#lib/auth-fence.js';
 	import { BillingApiError } from '#lib/billing/billingClient.js';
-	import { getPlan, planFromDTO, type Plan } from '#lib/billing/plans.js';
+	import { getPlan, planFromDTO, planOrCustom, type Plan } from '#lib/billing/plans.js';
 	import { evaluateUsage, formatResetInstant } from '#lib/billing/usage.js';
 	import {
 		markUsageWarningsShown,
@@ -60,12 +60,12 @@
 		hydratedPlan !== null && hydratedPlan.id === data.planId ? hydratedPlan : null
 	);
 
-	const plan = $derived(livePlan ?? getPlan(data.planId) ?? getPlan('free')!);
+	const plan = $derived(livePlan ?? planOrCustom(data.planId));
 	const headingPlan = $derived(
 		!data.planUnknown || data.signedOut
 			? plan
 			: data.subscription?.planId
-				? (getPlan(data.subscription.planId) ?? plan)
+				? planOrCustom(data.subscription.planId)
 				: plan
 	);
 	const status = $derived.by(() => {
@@ -144,10 +144,17 @@
 
 <section class="nt-panel" aria-labelledby="plan">
 	<h2 class="nt-workbench-heading" id="plan">Current plan: {headingPlan.name}</h2>
-	{#if data.subscription?.status}
+	{#if data.assigned && data.subscription}
+		{@const periodEnd = data.subscription.currentPeriodEnd}
+		{@const ended = data.subscription.state === 'lapsed'}
+		<p>
+			Set by the owner ·
+			{periodEnd ? `${ended ? 'Ended' : 'Ends'} ${new Date(periodEnd).toLocaleDateString()}` : 'No end date'}
+		</p>
+	{:else if data.subscription?.status}
 		{@const periodEnd = data.subscription.currentPeriodEnd}
 		<p>
-			Status: {data.subscription.status}
+			Status: {data.subscription.state === 'lapsed' && data.subscription.status === 'active' ? 'no current payment' : data.subscription.status}
 			{#if periodEnd}
 				{@const displayDate = new Date(periodEnd).toLocaleDateString()}
 				<!-- HTML datetime requires a positive year and at most millisecond precision. -->
@@ -198,6 +205,12 @@
 			</div>
 		{/if}
 	</section>
+{:else if data.usage && data.planId && !status && !data.planUnknown}
+	<section class="nt-panel" aria-labelledby="usage">
+		<h2 class="nt-workbench-heading" id="usage">Usage for {data.usage.period}</h2>
+		<p>Streaming: {(data.usage.streamSecondsMonth / 3600).toFixed(1)} hrs this month</p>
+		<p>{formatResetInstant(data.usage.resetsAt)}</p>
+	</section>
 {/if}
 
 {#if actionError}
@@ -214,7 +227,7 @@
 		{#if data.subscription?.state === 'no_subscription' || data.canResubscribe}
 			<a class="nt-button" href="/pricing">See plans</a>
 		{/if}
-		{#if data.subscription?.state !== 'no_subscription'}
+		{#if data.canManageBilling}
 			<button class="nt-button nt-button--ghost" disabled={busy !== null} onclick={() => billingAction('portal')}>
 				{busy === 'portal'
 					? 'Opening…'

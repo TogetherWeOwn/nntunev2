@@ -537,6 +537,8 @@ pub struct PlanRow {
     pub price_cents: u64,
     pub stream_hours_month: u64,
     pub max_concurrent_streams: u64,
+    pub hidden: bool,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1019,6 +1021,10 @@ pub trait Store {
             Ok(0)
         }
     }
+    /// Preview-only: promote a freshly minted QA account to the owner role.
+    fn seed_qa_admin_role(&self, _user_id: &str) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
     fn seed_qa_ingest_usage(
         &self,
         user_id: &str,
@@ -1033,10 +1039,13 @@ pub trait Store {
     fn plans(&self) -> impl Future<Output = Result<Vec<PlanRow>, StoreError>> {
         async move { Err(StoreError) }
     }
+    /// The row that answers for access, whether the member ever had one, and,
+    /// behind an owner term, the status of their own paid subscription.
     fn subscription_snapshot(
         &self,
         user_id: &str,
-    ) -> impl Future<Output = Result<(Option<SubscriptionRow>, bool), StoreError>> {
+    ) -> impl Future<Output = Result<(Option<SubscriptionRow>, bool, Option<String>), StoreError>>
+    {
         async move {
             let _ = user_id;
             Err(StoreError)
@@ -1062,6 +1071,16 @@ pub trait Store {
         }
     }
     fn ever_subscribed(&self, user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
+        async move {
+            let _ = user_id;
+            Err(StoreError)
+        }
+    }
+    /// Postgres answers on one connection.
+    fn member_access(
+        &self,
+        user_id: &str,
+    ) -> impl Future<Output = Result<crate::playback::MemberAccess, StoreError>> {
         async move {
             let _ = user_id;
             Err(StoreError)
@@ -1580,6 +1599,42 @@ pub trait Store {
         _now: u64,
     ) -> impl Future<Output = Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError>>
     {
+        async { Err(StoreError) }
+    }
+    fn owner_plans(
+        &self,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::owner_plans::OwnerPlans, StoreError>> {
+        async { Err(StoreError) }
+    }
+    fn owner_put_plan(
+        &self,
+        _actor_user_id: &str,
+        _plan_id: &str,
+        _input: crate::owner_plans::PlanInput,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::owner_plans::PlanOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+    fn owner_assign_plan(
+        &self,
+        _actor_user_id: &str,
+        _email: &str,
+        _plan_id: &str,
+        _ends_at: Option<i64>,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::owner_plans::AssignOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+    fn owner_end_assignment(
+        &self,
+        _actor_user_id: &str,
+        _user_id: &str,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::owner_plans::EndOutcome, StoreError>> {
         async { Err(StoreError) }
     }
     fn admin_track_request_plan_features(
@@ -2383,9 +2438,13 @@ fn serialized_json_response(status: u16, body: String) -> Response {
     }
 }
 
+/// The same answer for everyone outside the cohort, and for everyone once it
+/// closes. `reason` tells it apart from other 403s without saying why.
 fn private_listening_required() -> Response {
     let error = crate::api_error::ApiError::forbidden("private listening access required");
-    json_response(error.status, serde_json::json!(error))
+    let mut body = serde_json::json!(error);
+    body["reason"] = serde_json::json!("private_listening");
+    json_response(error.status, body)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
@@ -2514,6 +2573,27 @@ where
     let pair = ctx.authenticate(req, mutation).await?;
     require_active_account(ctx.store, &pair.0.user_id).await?;
     Ok(pair)
+}
+
+/// For what a member saved or played. It closes, and keeps its rows, once their payment or
+/// owner term is over. Settings, export and billing use `preference_authenticate` and stay open.
+async fn member_data_authenticate<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    mutation: bool,
+) -> Result<(SessionClaims, String), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let pair = preference_authenticate(ctx, req, mutation).await?;
+    match ctx.lapsed_refusal(&pair.0.user_id).await {
+        Ok(None) => Ok(pair),
+        Ok(Some(refusal)) => Err(refusal),
+        Err(_) => Err(unavailable()),
+    }
 }
 
 async fn me_private_session<S, M, D, N>(
@@ -2659,7 +2739,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, false).await {
+    let (claims, _) = match member_data_authenticate(ctx, req, false).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -2707,7 +2787,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, false).await {
+    let (claims, _) = match member_data_authenticate(ctx, req, false).await {
         Ok(pair) => pair,
         Err(resp) if resp.status == 401 => {
             let error = crate::api_error::ApiError::unauthorized("authentication required");
@@ -3389,6 +3469,28 @@ where
             return Ok(Some(policy.expires_at));
         }
         Err(private_listening_required())
+    }
+
+    /// Library, catalogue and browser-play access. With a cohort this is the
+    /// cohort gate. Without one, only a member whose payment or owner term is
+    /// over is refused, like a lapsed play (402 `subscription_required`).
+    async fn member_access_deadline(&self, user_id: &str) -> Result<Option<u64>, Response> {
+        if self.cfg.private_listening.is_some() {
+            return self.private_listening_deadline(user_id).await;
+        }
+        match self.lapsed_refusal(user_id).await {
+            Ok(None) => Ok(None),
+            Ok(Some(refusal)) => Err(refusal),
+            Err(_) => Err(internal()),
+        }
+    }
+
+    /// The answer for a member who had a plan and whom nothing covers now. It never
+    /// asks about the cohort, so members who never had a plan are not refused.
+    async fn lapsed_refusal(&self, user_id: &str) -> Result<Option<Response>, StoreError> {
+        let access = self.store.member_access(user_id).await?;
+        let now = i64::try_from(self.now).unwrap_or(i64::MAX);
+        Ok(access.browse_refusal(now).map(subscription_refusal))
     }
 
     async fn authenticate(
@@ -5025,9 +5127,9 @@ where
         Ok(rows) => {
             let plans: Vec<serde_json::Value> = rows
                 .iter()
+                .filter(|row| !row.hidden && row.enabled)
                 .map(|row| {
-                    let selectable = crate::plan_limits::PlanId::parse_id(&row.id)
-                        .is_some_and(|plan| plan != crate::plan_limits::PlanId::Free)
+                    let selectable = row.id != crate::billing::FREE_PLAN_ID
                         && purchase_bindings.as_ref().is_none_or(|bindings| {
                             paid_invite_billing::selectable_price(
                                 bindings,
@@ -5102,7 +5204,7 @@ where
         return admitted(verified, access);
     }
     let user_id = catalogue_identity(ctx, req, bearer).await?;
-    ctx.private_listening_deadline(&user_id).await?;
+    ctx.member_access_deadline(&user_id).await?;
     Ok(user_id)
 }
 
@@ -5277,7 +5379,7 @@ where
         if entries.len() == crate::catalogue::CATALOGUE_MAX_PAGE_SIZE {
             return catalogue_response(&entries);
         }
-    } else if let Err(resp) = ctx.private_listening_deadline(user_id).await {
+    } else if let Err(resp) = ctx.member_access_deadline(user_id).await {
         return resp;
     }
     match ctx.store.catalogue_library(user_id).await {
@@ -5361,10 +5463,11 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let (row, ever_subscribed) = match ctx.store.subscription_snapshot(&claims.user_id).await {
-        Ok(snapshot) => snapshot,
-        Err(_) => return internal(),
-    };
+    let (row, ever_subscribed, own_status) =
+        match ctx.store.subscription_snapshot(&claims.user_id).await {
+            Ok(snapshot) => snapshot,
+            Err(_) => return internal(),
+        };
     let view = row.as_ref().map(|row| crate::billing::SubscriptionView {
         plan_id: &row.plan_id,
         status: &row.status,
@@ -5391,6 +5494,9 @@ where
     });
     if ctx.cfg.paid_billing_enabled() {
         body["canChangePlan"] = serde_json::Value::Bool(false);
+    }
+    if let Some(status) = own_status {
+        body["billingStatus"] = serde_json::Value::String(status);
     }
     json_response(200, body)
 }
@@ -6778,6 +6884,9 @@ mod track_requests_http;
 #[path = "service_credentials_http.rs"]
 mod service_credentials_http;
 
+#[path = "owner_plans_http.rs"]
+mod owner_plans_http;
+
 #[path = "live_requests_http.rs"]
 mod live_requests_http;
 
@@ -7161,6 +7270,7 @@ where
 struct QaTestAccountBody {
     email: String,
     plan: Option<String>,
+    role: Option<String>,
 }
 
 async fn qa_test_accounts<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
@@ -7210,14 +7320,28 @@ where
     ) {
         return refused("unsupported plan");
     }
+    if !matches!(body.role.as_deref(), None | Some("member") | Some("admin")) {
+        return refused("unsupported role");
+    }
     let overlimit = matches!(body.plan.as_deref(), Some("overlimit"));
+    let admin = matches!(body.role.as_deref(), Some("admin"));
     match ctx.store.user_by_email(&email).await {
         Ok(None) => {}
         Ok(Some(_)) => return refused("account exists"),
         Err(_) => return internal(),
     }
-    let Ok(user_id) = random_id::<16>() else {
-        return unavailable();
+    // A minted admin is the configured request owner, so a preview walk can
+    // manage request settings, which only that owner may change.
+    let user_id = match ctx.cfg.track_requests_owner.as_deref().filter(|_| admin) {
+        Some(owner) => match ctx.store.user_role(owner).await {
+            Ok(None) => owner.to_owned(),
+            Ok(Some(_)) => return refused("account exists"),
+            Err(_) => return internal(),
+        },
+        None => match random_id::<16>() {
+            Ok(id) => id,
+            Err(_) => return unavailable(),
+        },
     };
     let (token, record) = match ctx.prepare_session(&user_id) {
         Ok(prepared) => prepared,
@@ -7245,7 +7369,14 @@ where
             return internal();
         }
     }
-    ctx.audit(&user.id, "qa.test_account_mint", true).await;
+    if admin {
+        if ctx.store.seed_qa_admin_role(&user.id).await.is_err() {
+            return internal();
+        }
+        ctx.audit(&user.id, "qa.test_admin_mint", true).await;
+    } else {
+        ctx.audit(&user.id, "qa.test_account_mint", true).await;
+    }
     json_response(201, serde_json::json!({"email": email, "session": token}))
 }
 
@@ -8416,7 +8547,7 @@ where
 
     require_active_account(ctx.store, &claims.user_id).await?;
     let binding = binding?;
-    ctx.private_listening_deadline(&claims.user_id).await?;
+    ctx.member_access_deadline(&claims.user_id).await?;
     Ok(binding)
 }
 
@@ -8724,7 +8855,7 @@ where
     }
     let caps = match ctx.store.plan_caps(effective.plan.as_str()).await {
         Ok(Some(caps)) => caps,
-        Ok(None) => crate::plan_limits::PlanId::Free.caps(),
+        Ok(None) => crate::plan_limits::FREE_CAPS,
         Err(_) => return Err(internal()),
     };
     let period_month = crate::ledger::period_month_for_timestamp(ctx.now);
@@ -8882,7 +9013,7 @@ async fn enforced_concurrency_caps<S: Store>(
         subscription.as_ref().map(|row| row.as_view()),
         i64::try_from(now).unwrap_or(i64::MAX),
     );
-    let free = crate::plan_limits::PlanId::Free.caps();
+    let free = crate::plan_limits::FREE_CAPS;
     let current = if !effective.entitled {
         free
     } else {
@@ -10416,8 +10547,18 @@ where
     }
     let authenticated = if playback {
         ctx.authenticate(req, true).await
+    } else if matches!(
+        route,
+        LikesImport
+            | LikeTrack(_)
+            | UnlikeTrack(_)
+            | TasteList { .. }
+            | TastePut { .. }
+            | TasteClear { .. }
+    ) {
+        member_data_authenticate(ctx, req, !matches!(route, TasteList { .. })).await
     } else {
-        preference_authenticate(ctx, req, !matches!(route, TasteList { .. })).await
+        preference_authenticate(ctx, req, true).await
     };
     let (claims, _) = match authenticated {
         Ok(pair) => pair,
@@ -10894,6 +11035,18 @@ where
             heap_route(|| requests::admin_set_plan_feature(ctx, req, expected_session_binding))
                 .await
         }
+        ("GET", owner_plans_http::LIST_PATH) => {
+            heap_route(|| owner_plans_http::list(ctx, req)).await
+        }
+        ("PUT", path) if path.starts_with(owner_plans_http::ITEM_PREFIX) => {
+            heap_route(|| owner_plans_http::put_plan(ctx, req)).await
+        }
+        ("PUT", owner_plans_http::ASSIGN_PATH) => {
+            heap_route(|| owner_plans_http::assign(ctx, req)).await
+        }
+        ("POST", owner_plans_http::END_PATH) => {
+            heap_route(|| owner_plans_http::end(ctx, req)).await
+        }
         ("OPTIONS", path) if options_preflight_served(path, ctx.cfg.headless_playback) => {
             preflight_response()
         }
@@ -11054,8 +11207,45 @@ pub(crate) mod tests {
 
     type ServiceOpenCall = (String, String, String, String, bool);
 
+    #[derive(Clone)]
+    struct FakeAssignment {
+        plan_id: String,
+        price_cents: u32,
+        assigned_at: i64,
+        ends_at: Option<i64>,
+    }
+
+    impl FakeAssignment {
+        fn active(&self, now: u64) -> bool {
+            self.ends_at
+                .is_none_or(|ends| ends > i64::try_from(now).unwrap_or(i64::MAX))
+        }
+
+        /// Whether this term answers before the member's own subscription, in the
+        /// order that `subscription_live_select_statement` ranks them.
+        fn outranks(&self, own: Option<crate::billing::SubscriptionView<'_>>) -> bool {
+            let past_due = own.is_some_and(|own| own.status == "past_due");
+            let now = i64::try_from(NOW).unwrap();
+            let paid = !past_due && crate::billing::resolve_effective_plan(own, now).entitled;
+            !paid && (self.active(NOW) || !past_due)
+        }
+
+        /// The row the live-subscription statement maps a term onto.
+        fn as_subscription(&self) -> crate::playback::SubscriptionRow {
+            crate::playback::SubscriptionRow {
+                plan_id: self.plan_id.clone(),
+                status: "assigned".to_string(),
+                cancel_at_period_end: true,
+                paid_through_at_unix: self.ends_at,
+                grace_until_unix: None,
+                current_period_end_unix: self.ends_at,
+            }
+        }
+    }
+
     #[derive(Default)]
     struct FakeStore {
+        owner_assignments: RefCell<HashMap<String, FakeAssignment>>,
         taste_rows: RefCell<HashMap<(String, String, String), crate::preference_rows::TasteDbRow>>,
         taste_write_attempts: std::cell::Cell<usize>,
         preference_failure: std::cell::Cell<Option<(PreferenceFailure, &'static str)>>,
@@ -12198,18 +12388,27 @@ pub(crate) mod tests {
             owner_user_id: &str,
             invite_ids: &[i64],
         ) -> Result<bool, StoreError> {
+            let access = self.member_access(user_id).await?;
             let users = self.users.borrow();
             let Some(user) = users.get(user_id) else {
                 return Ok(false);
             };
-            Ok(user_id == owner_user_id
-                || self.invites.borrow().values().any(|invite| {
-                    invite_ids.contains(&invite.id)
-                        && invite.issued_by.as_deref() == Some(owner_user_id)
-                        && invite.redeemed_by.as_deref() == Some(user_id)
-                        && invite.email.as_deref() == Some(user.email.as_str())
-                        && invite.revoked_at.is_none()
-                }))
+            if user_id == owner_user_id {
+                return Ok(true);
+            }
+            if let Some(term) = self.owner_assignments.borrow().get(user_id) {
+                return Ok(term.active(NOW));
+            }
+            if access.browse_refusal(NOW as i64).is_some() {
+                return Ok(false);
+            }
+            Ok(self.invites.borrow().values().any(|invite| {
+                invite_ids.contains(&invite.id)
+                    && invite.issued_by.as_deref() == Some(owner_user_id)
+                    && invite.redeemed_by.as_deref() == Some(user_id)
+                    && invite.email.as_deref() == Some(user.email.as_str())
+                    && invite.revoked_at.is_none()
+            }))
         }
 
         async fn user_by_email(&self, email: &str) -> Result<Option<UserRecord>, StoreError> {
@@ -12418,6 +12617,12 @@ pub(crate) mod tests {
                 .copied()
                 .unwrap_or(0))
         }
+        async fn seed_qa_admin_role(&self, user_id: &str) -> Result<(), StoreError> {
+            self.user_roles
+                .borrow_mut()
+                .insert(user_id.to_string(), "admin".to_string());
+            Ok(())
+        }
         async fn seed_qa_ingest_usage(
             &self,
             user_id: &str,
@@ -12440,27 +12645,52 @@ pub(crate) mod tests {
         async fn subscription_snapshot(
             &self,
             user_id: &str,
-        ) -> Result<(Option<SubscriptionRow>, bool), StoreError> {
+        ) -> Result<(Option<SubscriptionRow>, bool, Option<String>), StoreError> {
             if *self.fail_billing_reads.borrow() {
                 return Err(StoreError);
             }
             let seeded = self.subscriptions.borrow().get(user_id).cloned();
             let folded = self.billing_rows.borrow();
             let row = folded.get(user_id);
+            let term = self.owner_assignments.borrow().get(user_id).cloned();
             let ever = self.ever_subscribed.borrow().contains(user_id)
+                || term.is_some()
                 || row.is_some_and(|row| row.paid_through_unix.is_some());
+            let own = seeded.or_else(|| {
+                row.map(|row| SubscriptionRow {
+                    plan_id: row.plan_id.clone(),
+                    status: row.status.clone(),
+                    paid_through_at_unix: row.paid_through_unix,
+                    grace_until_unix: row.grace_until_unix,
+                    current_period_end_unix: row.current_period_end_unix,
+                    cancel_at_period_end: row.cancel_at_period_end,
+                })
+            });
+            let answering = term.filter(|term| {
+                term.outranks(own.as_ref().map(|own| crate::billing::SubscriptionView {
+                    plan_id: &own.plan_id,
+                    status: &own.status,
+                    cancel_at_period_end: own.cancel_at_period_end,
+                    paid_through_at_unix: own.paid_through_at_unix,
+                    grace_until_unix: own.grace_until_unix,
+                    current_period_end_unix: own.current_period_end_unix,
+                }))
+            });
+            let Some(term) = answering else {
+                return Ok((own, ever, None));
+            };
+            let live = term.as_subscription();
             Ok((
-                seeded.or_else(|| {
-                    row.map(|row| SubscriptionRow {
-                        plan_id: row.plan_id.clone(),
-                        status: row.status.clone(),
-                        paid_through_at_unix: row.paid_through_unix,
-                        grace_until_unix: row.grace_until_unix,
-                        current_period_end_unix: row.current_period_end_unix,
-                        cancel_at_period_end: row.cancel_at_period_end,
-                    })
+                Some(SubscriptionRow {
+                    plan_id: live.plan_id,
+                    status: live.status,
+                    paid_through_at_unix: live.paid_through_at_unix,
+                    grace_until_unix: live.grace_until_unix,
+                    current_period_end_unix: live.current_period_end_unix,
+                    cancel_at_period_end: live.cancel_at_period_end,
                 }),
                 ever,
+                own.map(|own| own.status),
             ))
         }
         async fn stream_seconds_month(
@@ -12486,7 +12716,7 @@ pub(crate) mod tests {
                 return Err(StoreError);
             }
             let seeded = self.playback_subscriptions.borrow().get(user_id).cloned();
-            Ok(seeded.or_else(|| {
+            let own = seeded.or_else(|| {
                 self.billing_rows.borrow().get(user_id).map(|row| {
                     crate::playback::SubscriptionRow {
                         plan_id: row.plan_id.clone(),
@@ -12497,15 +12727,35 @@ pub(crate) mod tests {
                         cancel_at_period_end: row.cancel_at_period_end,
                     }
                 })
-            }))
+            });
+            let terms = self.owner_assignments.borrow();
+            let view = own.as_ref().map(crate::playback::SubscriptionRow::as_view);
+            Ok(
+                match terms.get(user_id).filter(|term| term.outranks(view)) {
+                    Some(term) => Some(term.as_subscription()),
+                    None => own,
+                },
+            )
         }
         async fn ever_subscribed(&self, user_id: &str) -> Result<bool, StoreError> {
             Ok(self.ever_paid_users.borrow().contains(user_id)
+                || self.owner_assignments.borrow().contains_key(user_id)
                 || self
                     .billing_rows
                     .borrow()
                     .get(user_id)
                     .is_some_and(|row| row.paid_through_unix.is_some()))
+        }
+        async fn member_access(
+            &self,
+            user_id: &str,
+        ) -> Result<crate::playback::MemberAccess, StoreError> {
+            let role = self.user_role(user_id).await?;
+            Ok(crate::playback::MemberAccess {
+                subscription: self.live_subscription(user_id).await?,
+                ever_paid: self.ever_subscribed(user_id).await?,
+                admin: crate::admin::is_admin_role(role.as_deref()),
+            })
         }
         async fn plan_caps(
             &self,
@@ -14387,6 +14637,183 @@ pub(crate) mod tests {
             rows.truncate(crate::track_requests::ADMIN_LIST_MAX as usize);
             Ok(Some(rows))
         }
+        async fn owner_plans(
+            &self,
+            now: u64,
+        ) -> Result<crate::owner_plans::OwnerPlans, StoreError> {
+            let assignments = self.owner_assignments.borrow();
+            let plans = self
+                .plans
+                .borrow()
+                .iter()
+                .filter(|plan| plan.id != crate::billing::FREE_PLAN_ID)
+                .map(|plan| crate::owner_plans::OwnerPlan {
+                    id: plan.id.clone(),
+                    price_cents: plan.price_cents as u32,
+                    stream_hours_month: plan.stream_hours_month as u32,
+                    max_concurrent_streams: plan.max_concurrent_streams as u32,
+                    hidden: plan.hidden,
+                    enabled: plan.enabled,
+                    members: assignments
+                        .values()
+                        .filter(|a| a.plan_id == plan.id && a.active(now))
+                        .count() as u64,
+                })
+                .collect();
+            let mut listed: Vec<_> = assignments
+                .iter()
+                .map(|(user, a)| crate::owner_plans::OwnerAssignment {
+                    user_id: user.clone(),
+                    email: self
+                        .users
+                        .borrow()
+                        .get(user)
+                        .map(|u| u.email.clone())
+                        .unwrap_or_default(),
+                    plan_id: a.plan_id.clone(),
+                    price_cents: a.price_cents,
+                    assigned_at: a.assigned_at,
+                    ends_at: a.ends_at,
+                    active: a.active(now),
+                    stream_seconds_month: 0,
+                    requests_month: 0,
+                })
+                .collect();
+            listed.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+            Ok(crate::owner_plans::OwnerPlans {
+                plans,
+                assignments: listed,
+            })
+        }
+        async fn owner_put_plan(
+            &self,
+            actor_user_id: &str,
+            plan_id: &str,
+            input: crate::owner_plans::PlanInput,
+            _source_ip: &str,
+            now: u64,
+        ) -> Result<crate::owner_plans::PlanOutcome, StoreError> {
+            if !crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) {
+                return Ok(crate::owner_plans::PlanOutcome::ActorNotAdmin);
+            }
+            let row = PlanRow {
+                id: plan_id.to_string(),
+                price_cents: u64::from(input.price_cents),
+                stream_hours_month: u64::from(input.stream_hours_month),
+                max_concurrent_streams: u64::from(input.max_concurrent_streams),
+                hidden: input.hidden,
+                enabled: input.enabled,
+            };
+            {
+                let mut plans = self.plans.borrow_mut();
+                match plans.iter_mut().find(|plan| plan.id == plan_id) {
+                    Some(existing) => *existing = row,
+                    None => plans.push(row),
+                }
+            }
+            let saved = self
+                .owner_plans(now)
+                .await?
+                .plans
+                .into_iter()
+                .find(|plan| plan.id == plan_id)
+                .ok_or(StoreError)?;
+            Ok(crate::owner_plans::PlanOutcome::Saved(saved))
+        }
+        async fn owner_assign_plan(
+            &self,
+            actor_user_id: &str,
+            email: &str,
+            plan_id: &str,
+            ends_at: Option<i64>,
+            _source_ip: &str,
+            now: u64,
+        ) -> Result<crate::owner_plans::AssignOutcome, StoreError> {
+            use crate::owner_plans::AssignOutcome;
+            if !crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) {
+                return Ok(AssignOutcome::ActorNotAdmin);
+            }
+            let member = self
+                .users
+                .borrow()
+                .values()
+                .find(|u| u.email == email)
+                .map(|u| u.id.clone())
+                .filter(|id| !self.deleting_users.borrow().contains(id));
+            let Some(user_id) = member else {
+                return Ok(AssignOutcome::MemberMissing);
+            };
+            let price = self
+                .plans
+                .borrow()
+                .iter()
+                .find(|plan| plan.id == plan_id && plan.enabled && plan.id != "free")
+                .map(|plan| plan.price_cents as u32);
+            let Some(price_cents) = price else {
+                return Ok(AssignOutcome::PlanNotAssignable);
+            };
+            self.owner_assignments.borrow_mut().insert(
+                user_id.clone(),
+                FakeAssignment {
+                    plan_id: plan_id.to_string(),
+                    price_cents,
+                    assigned_at: i64::try_from(now).unwrap_or(i64::MAX),
+                    ends_at,
+                },
+            );
+            let saved = self
+                .owner_plans(now)
+                .await?
+                .assignments
+                .into_iter()
+                .find(|a| a.user_id == user_id)
+                .ok_or(StoreError)?;
+            Ok(AssignOutcome::Assigned(saved))
+        }
+        async fn owner_end_assignment(
+            &self,
+            actor_user_id: &str,
+            user_id: &str,
+            _source_ip: &str,
+            now: u64,
+        ) -> Result<crate::owner_plans::EndOutcome, StoreError> {
+            use crate::owner_plans::EndOutcome;
+            if !crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) {
+                return Ok(EndOutcome::ActorNotAdmin);
+            }
+            {
+                let mut assignments = self.owner_assignments.borrow_mut();
+                let Some(term) = assignments.get_mut(user_id) else {
+                    return Ok(EndOutcome::NoAssignment);
+                };
+                if term.active(now) {
+                    term.ends_at = Some(i64::try_from(now).unwrap_or(i64::MAX));
+                }
+            }
+            let ended = self
+                .owner_plans(now)
+                .await?
+                .assignments
+                .into_iter()
+                .find(|a| a.user_id == user_id)
+                .ok_or(StoreError)?;
+            Ok(EndOutcome::Ended(ended))
+        }
         async fn admin_track_request_plan_features(
             &self,
             actor_user_id: &str,
@@ -16241,6 +16668,8 @@ pub(crate) mod tests {
             price_cents: 800,
             stream_hours_month: 100,
             max_concurrent_streams: 1,
+            hidden: false,
+            enabled: true,
         });
         let plus_selectable = |h: &Harness| {
             let reply = billing_get(h, "/v1/plans", Some(cookie.clone()));
@@ -16516,14 +16945,18 @@ pub(crate) mod tests {
         };
         let portal = |cookie| request("/v1/billing/portal", "POST", cookie);
         let authenticated_portal = || portal(Some(cookie.clone()));
-        for (plan_id, price_id) in [("free", "price_free"), ("pro-5x", "price_retired")] {
+        // A retired plan is disabled, so the binding query reports its price as not selectable.
+        for (plan_id, price_id, selectable) in [
+            ("free", "price_free", true),
+            ("pro-5x", "price_retired", false),
+        ] {
             h.store
                 .billing_bindings
                 .borrow_mut()
                 .push(crate::billing_reconcile::PriceBinding {
                     plan_id: plan_id.into(),
                     price_id: price_id.into(),
-                    selectable: true,
+                    selectable,
                     livemode: false,
                 });
             let response = h.call_full(
@@ -16547,6 +16980,8 @@ pub(crate) mod tests {
                 price_cents: 800,
                 stream_hours_month: 100,
                 max_concurrent_streams: 1,
+                hidden: false,
+                enabled: true,
             }));
         let plans = || {
             let reply = request("/v1/plans", "GET", Some(cookie.clone()));
@@ -16577,13 +17012,54 @@ pub(crate) mod tests {
             h.stripe.portal_reply.replace(Some(invalid));
             assert_eq!(authenticated_portal().status, 503);
         }
-        h.stripe.portal_reply.replace(Some(valid));
+        h.stripe.portal_reply.replace(Some(valid.clone()));
         assert_eq!(authenticated_portal().status, 200);
 
         assert_eq!(plans()["plans"][0]["selectable"], false);
-        let subscription = request("/v1/me/subscription", "GET", Some(cookie));
+        let subscription = request("/v1/me/subscription", "GET", Some(cookie.clone()));
         let subscription: serde_json::Value = serde_json::from_str(&subscription.body).unwrap();
         assert_eq!(subscription["canChangePlan"], false);
+
+        h.store.owner_assignments.borrow_mut().insert(
+            "u1".to_string(),
+            FakeAssignment {
+                plan_id: "vip".into(),
+                price_cents: 0,
+                assigned_at: 1,
+                ends_at: Some(1),
+            },
+        );
+        let checkout = || {
+            h.call_full(
+                "POST",
+                "/v1/billing/checkout",
+                Some(r#"{"planId":"plus"}"#.into()),
+                Some(cookie.clone()),
+                Some(ORIGIN),
+            )
+        };
+        for unfinished in ["unpaid", "paused", "incomplete", "past_due"] {
+            h.store
+                .billing_rows
+                .borrow_mut()
+                .get_mut("u1")
+                .unwrap()
+                .status = unfinished.into();
+            let refused = checkout();
+            assert_eq!(refused.status, 409, "{unfinished}: {}", refused.body);
+            h.stripe.portal_reply.replace(Some(valid.clone()));
+            assert_eq!(authenticated_portal().status, 200, "{unfinished}");
+        }
+        assert_eq!(*h.stripe.sessions_created.borrow(), 0);
+
+        h.store.billing_rows.borrow_mut().clear();
+        h.store.billing_customers.borrow_mut().clear();
+        h.stripe.portal_reply.replace(Some(valid));
+        assert_eq!(
+            authenticated_portal().status,
+            409,
+            "a member with only the owner's plan has no portal"
+        );
     }
 
     #[test]
@@ -17337,6 +17813,8 @@ pub(crate) mod tests {
             price_cents: 1_000,
             stream_hours_month: 100,
             max_concurrent_streams: 1,
+            hidden: false,
+            enabled: true,
         });
         h.store.plan_caps_rows.borrow_mut().insert(
             PLAN_PLUS.into(),
@@ -23043,6 +23521,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_plan_id_absent_from_plans_fails_closed_for_playback_and_requests() {
+        let h = play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "ghost", 100);
+        h.store.plan_caps_rows.borrow_mut().clear();
+        let resp = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+        );
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(body["code"], "plan_limit_exceeded");
+        assert!(h.store.playback_leases.borrow().is_empty());
+
+        let row = h.store.playback_subscriptions.borrow()["user-plays-1"].clone();
+        let ghost = crate::billing::resolve_effective_plan(
+            Some(row.as_view()),
+            i64::try_from(NOW).unwrap(),
+        );
+        assert_eq!(ghost.plan, "ghost", "the custom id keeps its own name");
+        let plus = crate::track_requests::PlanFeatureRow {
+            plan_id: "plus".into(),
+            enabled: true,
+            monthly_quota: None,
+            updated_at: 0,
+            revision: 0,
+        };
+        assert_eq!(
+            crate::track_requests::allowance(false, &ghost, &[plus]),
+            None,
+            "no plan_features row for the plan means no requests"
+        );
+    }
+
+    #[test]
     fn meter_sink_path_is_not_a_preflight_served_route() {
         let h = sink_harness();
         let sink = h.call_full(
@@ -23072,6 +23586,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/play_counts_daylist.rs");
     include!("../tests/fixtures/member_mixes.rs");
     include!("../tests/fixtures/radio.rs");
+    include!("owner_term_tests.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {
@@ -25637,6 +26152,646 @@ pub(crate) mod tests {
         assert!(h.store.sessions.borrow().is_empty());
     }
 
+    fn owner_harness() -> Harness {
+        let mut h = harness();
+        h.config = cfg()
+            .with_qa_code_seam(true)
+            .with_qa_auth_token(QA_TOKEN)
+            .with_play_grant_secret(PLAY_SECRET.to_vec());
+        h
+    }
+
+    fn mint_cookie(h: &Harness, email: &str, role: Option<&str>) -> String {
+        let mut payload = serde_json::json!({"email": email});
+        if let Some(role) = role {
+            payload["role"] = serde_json::json!(role);
+        }
+        let resp = h.call_mint_seam(payload, Some(QA_TOKEN));
+        assert_eq!(resp.status, 201, "{}", resp.body);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        format!(
+            "{}={}",
+            session::COOKIE_NAME,
+            body["session"].as_str().unwrap()
+        )
+    }
+
+    fn owner_call(
+        h: &Harness,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        body: Option<serde_json::Value>,
+    ) -> Response {
+        let mutation = method != "GET";
+        h.call_full(
+            method,
+            path,
+            body.map(|body| body.to_string()),
+            Some(cookie.to_string()),
+            mutation.then_some(ORIGIN),
+        )
+    }
+
+    fn vip_body(price_cents: u64, hidden: bool, enabled: bool) -> serde_json::Value {
+        serde_json::json!({
+            "priceCents": price_cents, "streamHoursMonth": 40, "maxConcurrentStreams": 1,
+            "hidden": hidden, "enabled": enabled,
+        })
+    }
+
+    #[test]
+    fn qa_mint_seam_mints_an_owner_only_when_asked_and_audits_it() {
+        let h = owner_harness();
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let member = mint_cookie(&h, "member@example.test", None);
+        assert_eq!(
+            owner_call(&h, "GET", "/v1/admin/plans", &owner, None).status,
+            200
+        );
+        assert_eq!(
+            owner_call(&h, "GET", "/v1/admin/plans", &member, None).status,
+            404
+        );
+        let audits = h.store.audits.borrow();
+        let actions: Vec<&str> = audits.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, ["qa.test_admin_mint", "qa.test_account_mint"]);
+        drop(audits);
+        for (body, bearer) in [
+            (
+                serde_json::json!({"email": "x@example.test", "role": "admin"}),
+                None,
+            ),
+            (
+                serde_json::json!({"email": "x@example.test", "role": "admin"}),
+                Some("wrong"),
+            ),
+            (
+                serde_json::json!({"email": "x@example.com", "role": "admin"}),
+                Some(QA_TOKEN),
+            ),
+            (
+                serde_json::json!({"email": "y@example.test", "role": "owner"}),
+                Some(QA_TOKEN),
+            ),
+        ] {
+            let resp = h.call_mint_seam(body, bearer);
+            assert!(matches!(resp.status, 401 | 404 | 422), "{}", resp.body);
+        }
+        let mut unarmed = harness();
+        unarmed.config = cfg().with_qa_code_seam(true);
+        let refused = unarmed.call_mint_seam(
+            serde_json::json!({"email": "o@example.test", "role": "admin"}),
+            Some(QA_TOKEN),
+        );
+        assert_eq!(refused.status, 404);
+        assert!(unarmed.store.user_roles.borrow().is_empty());
+
+        let mut configured = owner_harness();
+        configured.config.track_requests_owner = Some("u_request_owner".into());
+        let admin = |email: &str| {
+            configured.call_mint_seam(
+                serde_json::json!({"email": email, "role": "admin"}),
+                Some(QA_TOKEN),
+            )
+        };
+        assert_eq!(admin("a@example.test").status, 201);
+        assert!(configured
+            .store
+            .user_roles
+            .borrow()
+            .contains_key("u_request_owner"));
+        assert_eq!(admin("b@example.test").status, 422);
+    }
+
+    #[test]
+    fn owner_creates_prices_and_assigns_a_hidden_plan_without_checkout() {
+        let h = owner_harness();
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let friend = mint_cookie(&h, "friend@example.test", None);
+        h.store.plans.borrow_mut().push(PlanRow {
+            id: "plus".into(),
+            price_cents: 800,
+            stream_hours_month: 100,
+            max_concurrent_streams: 1,
+            hidden: false,
+            enabled: true,
+        });
+
+        for (method, path, body) in [
+            ("GET", "/v1/admin/plans", None),
+            ("PUT", "/v1/admin/plans/vip", Some(vip_body(0, true, true))),
+            (
+                "PUT",
+                "/v1/admin/members/plan",
+                Some(
+                    serde_json::json!({"email": "friend@example.test", "planId": "vip", "endsAt": null}),
+                ),
+            ),
+            (
+                "POST",
+                "/v1/admin/members/plan/end",
+                Some(serde_json::json!({"userId": "anyone"})),
+            ),
+        ] {
+            let resp = owner_call(&h, method, path, &friend, body);
+            assert_eq!(resp.status, 404, "a member must not see {method} {path}");
+        }
+        assert!(h.store.owner_assignments.borrow().is_empty());
+
+        for bad in ["free", "Free", "v", "vip_1", "1vip"] {
+            let resp = owner_call(
+                &h,
+                "PUT",
+                &format!("/v1/admin/plans/{bad}"),
+                &owner,
+                Some(vip_body(0, true, true)),
+            );
+            assert_eq!(resp.status, 422, "{bad}: {}", resp.body);
+        }
+        for body in [
+            vip_body(1_000_001, true, true),
+            serde_json::json!({"priceCents": 0, "streamHoursMonth": 1_000_001, "maxConcurrentStreams": 1, "hidden": true, "enabled": true}),
+            serde_json::json!({"priceCents": 0, "streamHoursMonth": 1, "maxConcurrentStreams": 0, "hidden": true, "enabled": true}),
+            serde_json::json!({"priceCents": 0, "streamHoursMonth": 1, "maxConcurrentStreams": 17, "hidden": true, "enabled": true}),
+            serde_json::json!({"priceCents": 0, "streamHoursMonth": 1, "maxConcurrentStreams": 1, "hidden": true, "enabled": true, "extra": 1}),
+        ] {
+            let resp = owner_call(&h, "PUT", "/v1/admin/plans/vip", &owner, Some(body));
+            assert_eq!(resp.status, 422, "{}", resp.body);
+        }
+        let created = owner_call(
+            &h,
+            "PUT",
+            "/v1/admin/plans/vip",
+            &owner,
+            Some(vip_body(500, true, true)),
+        );
+        assert_eq!(created.status, 200, "{}", created.body);
+        let created: serde_json::Value = serde_json::from_str(&created.body).unwrap();
+        assert_eq!(
+            created,
+            serde_json::json!({
+                "id": "vip", "priceCents": 500, "streamHoursMonth": 40, "maxConcurrentStreams": 1,
+                "hidden": true, "enabled": true, "members": 0,
+            })
+        );
+
+        let listed: serde_json::Value =
+            serde_json::from_str(&owner_call(&h, "GET", "/v1/plans", &friend, None).body).unwrap();
+        let ids: Vec<&str> = listed["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["plus"], "a hidden plan is not on the public list");
+
+        let now = i64::try_from(NOW).unwrap();
+        let assign = |body: serde_json::Value| {
+            owner_call(&h, "PUT", "/v1/admin/members/plan", &owner, Some(body))
+        };
+        for body in [
+            serde_json::json!({"email": "friend@example.test", "planId": "free", "endsAt": null}),
+            serde_json::json!({"email": "friend@example.test", "planId": "nope", "endsAt": null}),
+            serde_json::json!({"email": "friend@example.test", "planId": "vip", "endsAt": now}),
+            serde_json::json!({"email": "friend@example.test", "planId": "vip", "endsAt": now - 5}),
+        ] {
+            let resp = assign(body);
+            assert_eq!(resp.status, 422, "{}", resp.body);
+        }
+        assert_eq!(
+            assign(
+                serde_json::json!({"email": "ghost@example.test", "planId": "vip", "endsAt": null})
+            )
+            .status,
+            404
+        );
+        let granted = assign(
+            serde_json::json!({"email": "friend@example.test", "planId": "vip", "endsAt": null}),
+        );
+        assert_eq!(granted.status, 200, "{}", granted.body);
+        let granted: serde_json::Value = serde_json::from_str(&granted.body).unwrap();
+        assert_eq!(
+            (granted["planId"].as_str(), granted["priceCents"].as_u64()),
+            (Some("vip"), Some(500))
+        );
+
+        owner_call(
+            &h,
+            "PUT",
+            "/v1/admin/plans/vip",
+            &owner,
+            Some(vip_body(900, true, true)),
+        );
+        let read: serde_json::Value =
+            serde_json::from_str(&owner_call(&h, "GET", "/v1/admin/plans", &owner, None).body)
+                .unwrap();
+        assert_eq!(
+            read["assignments"][0]["priceCents"], 500,
+            "a price edit never changes a continuing member"
+        );
+        assert_eq!(
+            read["plans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == "vip")
+                .unwrap()["members"],
+            1
+        );
+
+        let me: serde_json::Value =
+            serde_json::from_str(&owner_call(&h, "GET", "/v1/me/subscription", &friend, None).body)
+                .unwrap();
+        assert_eq!(
+            (me["state"].as_str(), me["planId"].as_str()),
+            (Some("active"), Some("vip"))
+        );
+    }
+
+    #[test]
+    fn ending_one_members_term_refuses_only_that_member_and_keeps_sign_in() {
+        let h = owner_harness();
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let gone = mint_cookie(&h, "gone@example.test", None);
+        let kept = mint_cookie(&h, "kept@example.test", None);
+        let never = mint_cookie(&h, "never@example.test", None);
+        let gone_id = block_on(h.store.user_by_email("gone@example.test"))
+            .unwrap()
+            .unwrap()
+            .id;
+        h.store
+            .plan_caps_rows
+            .borrow_mut()
+            .insert("vip".into(), crate::plan_limits::caps_from_plan_row(40, 1));
+        let put = owner_call(
+            &h,
+            "PUT",
+            "/v1/admin/plans/vip",
+            &owner,
+            Some(vip_body(0, true, true)),
+        );
+        assert_eq!(put.status, 200, "{}", put.body);
+        for email in ["gone@example.test", "kept@example.test"] {
+            let resp = owner_call(
+                &h,
+                "PUT",
+                "/v1/admin/members/plan",
+                &owner,
+                Some(serde_json::json!({"email": email, "planId": "vip", "endsAt": null})),
+            );
+            assert_eq!(resp.status, 200, "{}", resp.body);
+        }
+        let play = |cookie: &str| {
+            play_call(
+                &h,
+                cookie,
+                serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+            )
+        };
+        let browse = |cookie: &str| owner_call(&h, "GET", "/v1/releases", cookie, None).status;
+        let library = |cookie: &str| owner_call(&h, "GET", "/v1/library", cookie, None).status;
+        for cookie in [&gone, &kept] {
+            assert_eq!(play(cookie).status, 200);
+            assert_eq!((browse(cookie), library(cookie)), (200, 200));
+        }
+
+        let ended = owner_call(
+            &h,
+            "POST",
+            "/v1/admin/members/plan/end",
+            &owner,
+            Some(serde_json::json!({"userId": gone_id})),
+        );
+        assert_eq!(ended.status, 200, "{}", ended.body);
+        let again = owner_call(
+            &h,
+            "POST",
+            "/v1/admin/members/plan/end",
+            &owner,
+            Some(serde_json::json!({"userId": gone_id})),
+        );
+        assert_eq!(again.body, ended.body, "ending twice answers the same");
+        assert_eq!(
+            owner_call(
+                &h,
+                "POST",
+                "/v1/admin/members/plan/end",
+                &owner,
+                Some(serde_json::json!({"userId": "nobody"}))
+            )
+            .status,
+            404
+        );
+
+        let refused = play(&gone);
+        assert_eq!(refused.status, 402, "{}", refused.body);
+        let refusal: serde_json::Value = serde_json::from_str(&refused.body).unwrap();
+        assert_eq!(
+            (refusal["code"].as_str(), refusal["reason"].as_str()),
+            (Some("subscription_required"), Some("lapsed"))
+        );
+        assert_eq!(refusal["upgrade_url"], "/pricing");
+        for path in ["/v1/releases", "/v1/library"] {
+            let resp = owner_call(&h, "GET", path, &gone, None);
+            assert_eq!(resp.body, refused.body, "{path} refuses with the play body");
+            assert_eq!(resp.status, 402);
+        }
+        let me: serde_json::Value =
+            serde_json::from_str(&owner_call(&h, "GET", "/v1/me/subscription", &gone, None).body)
+                .unwrap();
+        assert_eq!(
+            me["state"], "lapsed",
+            "sign-in and account reads still work"
+        );
+
+        assert_eq!(play(&kept).status, 200, "the other member is untouched");
+        assert_eq!((browse(&kept), library(&kept)), (200, 200));
+        assert_eq!(
+            (browse(&never), library(&never)),
+            (200, 200),
+            "never-subscribed members are unchanged"
+        );
+        assert_eq!(browse(&owner), 200, "owners are unchanged");
+        assert!(
+            h.store.plans.borrow().iter().any(|plan| plan.id == "vip"),
+            "the plan stays"
+        );
+    }
+
+    const ARTIST_PATH: &str = "/v1/artists/5b11f4ce-a62d-471e-81fc-a69a8278c7da";
+    const BROWSE_PATHS: [&str; 3] = ["/v1/releases", "/v1/library", ARTIST_PATH];
+
+    fn seed_artist(h: &Harness) {
+        *h.store.detail_page.borrow_mut() = Some(
+            serde_json::from_value(serde_json::json!({"Artist": {
+                "artist": {"mbid": "5b11f4ce-a62d-471e-81fc-a69a8278c7da", "name": "Fixture artist",
+                    "type": null, "country": null},
+                "albums": [], "tracks": [], "pool": null
+            }}))
+            .unwrap(),
+        );
+    }
+
+    fn contract_refusal(name: &str) -> (u16, serde_json::Value) {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/api-web-contract.json")).unwrap();
+        let refusal = &contract["refusals"][name];
+        let status = refusal["status"].as_u64().unwrap();
+        (u16::try_from(status).unwrap(), refusal["body"].clone())
+    }
+
+    fn refusal(response: &Response) -> (u16, serde_json::Value) {
+        (
+            response.status,
+            serde_json::from_str(&response.body).unwrap(),
+        )
+    }
+
+    /// One member's cookie and id, holding an owner term that ends at `ends_at`
+    /// (or never) when `term` is set.
+    fn member_with_term(h: &Harness, name: &str, term: Option<Option<i64>>) -> (String, String) {
+        let email = format!("{name}@example.test");
+        let cookie = mint_cookie(h, &email, None);
+        let id = block_on(h.store.user_by_email(&email)).unwrap().unwrap().id;
+        if let Some(ends_at) = term {
+            h.store.owner_assignments.borrow_mut().insert(
+                id.clone(),
+                FakeAssignment {
+                    plan_id: "vip".into(),
+                    price_cents: 0,
+                    assigned_at: 1,
+                    ends_at,
+                },
+            );
+        }
+        (cookie, id)
+    }
+
+    #[test]
+    fn missing_payment_closes_browsing_until_a_payment_or_term_is_current() {
+        const DAY: i64 = 86_400;
+        let now = i64::try_from(NOW).unwrap();
+        let h = owner_harness();
+        seed_artist(&h);
+        for plan in ["vip", "plus"] {
+            h.store
+                .plan_caps_rows
+                .borrow_mut()
+                .insert(plan.into(), crate::plan_limits::caps_from_plan_row(40, 1));
+        }
+        let payment = |status: &str, paid: i64, grace: Option<i64>| {
+            Some(crate::playback::SubscriptionRow {
+                plan_id: "plus".into(),
+                status: status.into(),
+                cancel_at_period_end: false,
+                paid_through_at_unix: Some(paid),
+                grace_until_unix: grace,
+                current_period_end_unix: Some(paid),
+            })
+        };
+        let old = now - 90 * DAY;
+        let past_grace = || payment("past_due", old, Some(old + DAY));
+        let ended = Some(Some(now));
+        // name, payment row, paid before, owner term, may browse, play refusal
+        let cases = [
+            ("never", None, false, None, true, Some("never_subscribed")),
+            ("canceled", None, true, None, false, Some("lapsed")),
+            (
+                "canceled-in-term",
+                payment("active", now + DAY, None).map(|row| crate::playback::SubscriptionRow {
+                    cancel_at_period_end: true,
+                    ..row
+                }),
+                true,
+                None,
+                true,
+                None,
+            ),
+            (
+                "past-grace",
+                past_grace(),
+                true,
+                None,
+                false,
+                Some("lapsed"),
+            ),
+            (
+                "unpaid",
+                payment("unpaid", old, None),
+                true,
+                None,
+                false,
+                Some("lapsed"),
+            ),
+            ("ended", None, false, ended, false, Some("lapsed")),
+            ("ended-canceled", None, true, ended, false, Some("lapsed")),
+            (
+                "ended-past-grace",
+                past_grace(),
+                true,
+                ended,
+                false,
+                Some("lapsed"),
+            ),
+            (
+                "ended-active",
+                payment("active", now + DAY, None),
+                true,
+                ended,
+                true,
+                None,
+            ),
+            (
+                "ended-settling",
+                payment("active", now - 60, None),
+                true,
+                ended,
+                true,
+                None,
+            ),
+            (
+                "ended-in-grace",
+                payment("past_due", now - DAY, Some(now + DAY)),
+                true,
+                ended,
+                true,
+                None,
+            ),
+            ("open", None, false, Some(None), true, None),
+            ("dated", None, false, Some(Some(now + 1)), true, None),
+        ];
+        for (name, row, paid_before, term, browses, play_refusal) in cases {
+            let (cookie, id) = member_with_term(&h, name, term);
+            if let Some(row) = row {
+                h.store
+                    .playback_subscriptions
+                    .borrow_mut()
+                    .insert(id.clone(), row);
+            }
+            if paid_before {
+                h.store.ever_paid_users.borrow_mut().insert(id.clone());
+            }
+            for path in BROWSE_PATHS {
+                let resp = owner_call(&h, "GET", path, &cookie, None);
+                if browses {
+                    assert_eq!(resp.status, 200, "{name} {path}: {}", resp.body);
+                } else {
+                    assert_eq!(refusal(&resp), contract_refusal("lapsed"), "{name} {path}");
+                }
+            }
+            let play = play_call(
+                &h,
+                &cookie,
+                serde_json::json!({"track_id": "track-9", "session_id": name}),
+            );
+            let body: serde_json::Value = serde_json::from_str(&play.body).unwrap();
+            assert_eq!(
+                (play.status, body["reason"].as_str()),
+                (if play_refusal.is_some() { 402 } else { 200 }, play_refusal),
+                "{name} play: {}",
+                play.body
+            );
+            let me = owner_call(&h, "GET", "/v1/me/subscription", &cookie, None);
+            assert_eq!(me.status, 200, "{name} stays signed in");
+        }
+
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let owner_id = block_on(h.store.user_by_email("owner@example.test"))
+            .unwrap()
+            .unwrap()
+            .id;
+        let (_, ended_id) = member_with_term(&h, "ended-again", ended);
+        let term = h.store.owner_assignments.borrow()[&ended_id].clone();
+        h.store
+            .owner_assignments
+            .borrow_mut()
+            .insert(owner_id.clone(), term);
+        h.store.ever_paid_users.borrow_mut().insert(owner_id);
+        assert_eq!(
+            owner_call(&h, "GET", "/v1/library", &owner, None).status,
+            200,
+            "missing payment never closes an admin's library"
+        );
+    }
+
+    #[test]
+    fn a_cohort_refuses_everyone_outside_it_with_one_typed_answer() {
+        let now = i64::try_from(NOW).unwrap();
+        let mut h = owner_harness();
+        seed_artist(&h);
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let owner_id = block_on(h.store.user_by_email("owner@example.test"))
+            .unwrap()
+            .unwrap()
+            .id;
+        let (ended, ended_id) = member_with_term(&h, "ended", Some(Some(now)));
+        let (assigned, _) = member_with_term(&h, "assigned", Some(None));
+        let (listed, listed_id) = member_with_term(&h, "listed", None);
+        let (run_out, run_out_id) = member_with_term(&h, "run-out", None);
+        let (stranger, _) = member_with_term(&h, "stranger", None);
+        let (payer, payer_id) = member_with_term(&h, "payer", None);
+        h.store
+            .ever_paid_users
+            .borrow_mut()
+            .extend([payer_id, run_out_id.clone()]);
+        for (id, member, name) in [
+            (7, &ended_id, "ended"),
+            (8, &listed_id, "listed"),
+            (9, &run_out_id, "run-out"),
+        ] {
+            let invite: auth::InviteRecord = serde_json::from_value(serde_json::json!({
+                "id": id, "code_hash": format!("hash-{id}"), "used": true, "created_at": 1,
+                "issued_by": owner_id, "kind": "admin", "email": format!("{name}@example.test"),
+                "expires_at": NOW, "redeemed_by": member, "redeemed_at": 2
+            }))
+            .unwrap();
+            h.store
+                .invites
+                .borrow_mut()
+                .insert(invite.code_hash.clone(), invite);
+        }
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": owner_id, "invite_ids": [7, 8, 9], "expires_at": NOW + 30})
+                .to_string(),
+        );
+        assert!(h.config.private_listening.is_some());
+        let expected = contract_refusal("private-listening");
+        for path in BROWSE_PATHS {
+            for (name, cookie) in [
+                ("owner", &owner),
+                ("listed", &listed),
+                ("assigned", &assigned),
+            ] {
+                let resp = owner_call(&h, "GET", path, cookie, None);
+                assert_eq!(resp.status, 200, "{name} {path}: {}", resp.body);
+            }
+            for (name, cookie) in [
+                ("ended", &ended),
+                ("run-out", &run_out),
+                ("stranger", &stranger),
+                ("payer", &payer),
+            ] {
+                let resp = owner_call(&h, "GET", path, cookie, None);
+                assert_eq!(refusal(&resp), expected, "{name} {path}");
+            }
+        }
+        let play = serde_json::json!({"track_id": "track-9", "session_id": "tab-a"});
+        assert_eq!(refusal(&play_call(&h, &ended, play.clone())), expected);
+        assert_eq!(refusal(&play_call(&h, &run_out, play)), expected);
+        assert_eq!(
+            owner_call(&h, "GET", "/v1/me/subscription", &ended, None).status,
+            200,
+            "the ended member stays signed in"
+        );
+
+        h.config.private_listening.as_mut().unwrap().expires_at = NOW;
+        for (name, cookie) in [("owner", &owner), ("listed", &listed), ("ended", &ended)] {
+            let resp = owner_call(&h, "GET", ARTIST_PATH, cookie, None);
+            assert_eq!(refusal(&resp), expected, "{name} after the deadline");
+        }
+    }
+
     fn mint_session(h: &Harness, email: &str, plan: Option<&str>) -> String {
         let mut payload = serde_json::json!({"email": email});
         if let Some(plan) = plan {
@@ -25703,24 +26858,32 @@ pub(crate) mod tests {
                 price_cents: 0,
                 stream_hours_month: 0,
                 max_concurrent_streams: 1,
+                hidden: false,
+                enabled: true,
             },
             PlanRow {
                 id: "plus".to_string(),
                 price_cents: 800,
                 stream_hours_month: 100,
                 max_concurrent_streams: 1,
+                hidden: false,
+                enabled: true,
             },
             PlanRow {
                 id: "pro".to_string(),
                 price_cents: 1500,
                 stream_hours_month: 300,
                 max_concurrent_streams: 1,
+                hidden: false,
+                enabled: true,
             },
             PlanRow {
                 id: "max".to_string(),
                 price_cents: 2500,
                 stream_hours_month: 750,
                 max_concurrent_streams: 1,
+                hidden: false,
+                enabled: true,
             },
         ];
     }
@@ -25740,6 +26903,20 @@ pub(crate) mod tests {
             let resp = h.call_bearer("GET", path, Some(format!("Bearer ntk_{}", "0".repeat(43))));
             assert_eq!(resp.status, 401, "{path} bearer: {}", resp.body);
         }
+    }
+
+    #[test]
+    fn checkout_never_sells_the_free_plan_even_with_a_price_binding() {
+        let bindings = [crate::billing_reconcile::PriceBinding {
+            price_id: "price_free".to_string(),
+            plan_id: "free".to_string(),
+            selectable: true,
+            livemode: false,
+        }];
+        assert_eq!(
+            super::paid_invite_billing::selectable_price(&bindings, false, "free"),
+            None
+        );
     }
 
     #[test]
@@ -25887,6 +27064,63 @@ pub(crate) mod tests {
             })
         );
         assert!(!resp.body.contains("stripe"));
+    }
+
+    #[test]
+    fn subscription_get_names_the_members_own_subscription_behind_an_owner_term() {
+        let h = harness();
+        seed_user(&h, "u-1", "listener@example.com");
+        let cookie = magic_login(&h, "listener@example.com");
+        let read = |ends_at: Option<i64>, own: Option<&str>| {
+            h.store.owner_assignments.borrow_mut().insert(
+                "u-1".to_string(),
+                FakeAssignment {
+                    plan_id: "vip".into(),
+                    price_cents: 0,
+                    assigned_at: 1,
+                    ends_at,
+                },
+            );
+            h.store.subscriptions.borrow_mut().clear();
+            if let Some(status) = own {
+                h.store.subscriptions.borrow_mut().insert(
+                    "u-1".to_string(),
+                    SubscriptionRow {
+                        plan_id: "plus".to_string(),
+                        status: status.to_string(),
+                        cancel_at_period_end: false,
+                        paid_through_at_unix: None,
+                        grace_until_unix: None,
+                        current_period_end_unix: None,
+                    },
+                );
+            }
+            let resp = billing_get(&h, "/v1/me/subscription", Some(cookie.clone()));
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+        };
+        let ended = Some(i64::try_from(NOW).unwrap());
+        for (ends_at, state) in [(None, "active"), (ended, "lapsed")] {
+            let alone = read(ends_at, None);
+            assert_eq!(alone["state"], state);
+            assert!(
+                alone.get("billingStatus").is_none(),
+                "a member with only the owner's plan has no billing of their own: {alone}"
+            );
+            // `active` here was never paid, so it covers nothing either.
+            for own in ["unpaid", "paused", "incomplete", "canceled", "active"] {
+                let body = read(ends_at, Some(own));
+                assert_eq!(body["state"], state, "{own} never changes access");
+                assert_eq!(body["status"], "assigned");
+                assert_eq!(body["billingStatus"], own);
+            }
+        }
+        let open = read(None, Some("past_due"));
+        assert_eq!(open["status"], "assigned");
+        assert_eq!(open["billingStatus"], "past_due");
+        let owed = read(ended, Some("past_due"));
+        assert_eq!(owed["status"], "past_due", "the payment itself answers");
+        assert!(owed.get("billingStatus").is_none(), "{owed}");
     }
 
     #[test]

@@ -47,7 +47,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, false).await {
+    let (claims, _) = match member_data_authenticate(ctx, req, false).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };

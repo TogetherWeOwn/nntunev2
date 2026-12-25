@@ -6,7 +6,7 @@ import {
 	fetchUsage,
 	type SubscriptionDTO
 } from '#lib/billing/billingClient.js';
-import { getPlan, resolveEffectivePlan } from '#lib/billing/plans.js';
+import { isBuiltInPlan, planOrCustom, resolveEffectivePlan } from '#lib/billing/plans.js';
 import { evaluateUsage, type LimitStatus, type UsageSnapshot } from '#lib/billing/usage.js';
 
 export type UsageDTO = UsageSnapshot & { period: string; resetsAt: string };
@@ -20,6 +20,11 @@ const LAPSED = new Set([
 	'incomplete_expired',
 	'trialing'
 ]);
+
+const FINISHED = new Set(['canceled', 'incomplete_expired']);
+
+// Stripe can still say "active" after the paid time is over, so a notice about it must not.
+const standing = (status: string) => (status === 'active' ? 'has no current payment' : `is ${status}`);
 
 interface LoadOutcome<T> {
 	value: T | null;
@@ -66,17 +71,21 @@ export const load: PageLoad = async ({ fetch }) => {
 	const signedOut = sub.status === 401 || use.status === 401;
 
 	const { plan, planUnknown } = resolveEffectivePlan(subscription);
+	const assigned = subscription?.status === 'assigned';
+	const ownStatus = assigned ? subscription.billingStatus : undefined;
+	const ownUnresolved = ownStatus !== undefined && !FINISHED.has(ownStatus);
 	const manageBillingOnly =
 		subscription !== null &&
 		(subscription.state === 'lapsed' ||
+			ownUnresolved ||
 			(subscription.status !== null && LAPSED.has(subscription.status)));
 	let usageStatus: LimitStatus | null =
-		!planUnknown && usage ? evaluateUsage(plan, usage) : null;
+		!planUnknown && usage && isBuiltInPlan(plan.id) ? evaluateUsage(plan, usage) : null;
 	const canUpgrade = !manageBillingOnly && subscription?.canChangePlan !== false;
 	const canResubscribe =
 		subscription?.state === 'lapsed' &&
-		subscription.status === null &&
-		subscription.planId === null;
+		((subscription.status === null && subscription.planId === null) || (assigned && !ownUnresolved));
+	const canManageBilling = assigned ? ownStatus !== undefined : subscription?.state !== 'no_subscription';
 	if (!canUpgrade && usageStatus) usageStatus = { ...usageStatus, upgradeTo: null };
 
 	const notices: string[] = [];
@@ -89,15 +98,21 @@ export const load: PageLoad = async ({ fetch }) => {
 			notices.push('Could not load your subscription — showing defaults.');
 		else if (planUnknown && subscription) {
 			notices.push(
-				subscription.state === 'no_subscription'
+				ownUnresolved
+					? `Your plan term has ended and your own subscription ${standing(ownStatus).replaceAll('_', ' ')} — manage billing to resolve. Your library, the catalogue and playback resume once it is active again.`
+					: assigned
+					? 'Your plan term has ended — choose a plan to keep listening. Your library and catalogue stay unavailable until you do.'
+					: subscription.state === 'no_subscription'
 					? "You don't have a subscription yet — see plans to start listening. Browsing and your library are fully usable."
 					: canResubscribe
-						? 'Your subscription has ended — see plans to subscribe again. Browsing and your library are fully usable.'
-						: `Subscription is ${subscription.status ?? 'lapsed'} — manage billing to resolve; playback resumes once your subscription is active again.`
+						? 'Your subscription has ended — see plans to subscribe again. Your library and catalogue stay unavailable until you do.'
+						: `Subscription ${standing(subscription.status ?? 'lapsed')} — manage billing to resolve; ${subscription.status === 'incomplete' ? 'playback resumes' : 'your library, the catalogue and playback resume'} once your subscription is active again.`
 			);
 		} else if (manageBillingOnly && subscription)
 			notices.push(
-				subscription.graceUntil
+				ownUnresolved
+					? `Your own subscription ${standing(ownStatus).replaceAll('_', ' ')} — manage billing to resolve. The plan set by the owner is not affected.`
+					: subscription.graceUntil
 					? 'Your last payment failed — manage billing to resolve; your plan stays active during the grace period.'
 					: 'Your last payment failed — manage billing to resolve; your plan stays active through the end of your paid period.'
 			);
@@ -105,7 +120,7 @@ export const load: PageLoad = async ({ fetch }) => {
 	}
 
 	const billingPlan =
-		manageBillingOnly && subscription?.planId ? getPlan(subscription.planId) : undefined;
+		manageBillingOnly && subscription?.planId ? planOrCustom(subscription.planId) : undefined;
 	return {
 		owner,
 		loadSeq: ++loadSequence,
@@ -114,8 +129,10 @@ export const load: PageLoad = async ({ fetch }) => {
 		signedOut,
 		hadFetchError: !signedOut && (subFailed || usageFailed || retryableLimit),
 		manageBillingOnly,
+		assigned,
 		canUpgrade,
 		canResubscribe,
+		canManageBilling,
 		subscription,
 		usage,
 		usageStatus,

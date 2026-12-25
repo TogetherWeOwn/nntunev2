@@ -1,9 +1,11 @@
 import { onDestroy, onMount } from 'svelte';
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
+import { isPrivateListeningRefusal } from '../api/errors.js';
 import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { isMbid, readArtist, type ArtistDetail, type CatalogueAlbum } from './client.js';
 
 export type ArtistView =
@@ -11,6 +13,8 @@ export type ArtistView =
 	| { kind: 'missing' }
 	| { kind: 'signed-out' }
 	| { kind: 'ready'; detail: ArtistDetail; session?: AccountSession }
+	| { kind: 'paused'; paywall: PaywallModel }
+	| { kind: 'private' }
 	| { kind: 'error'; reference?: string };
 
 export const releaseFilters = [
@@ -31,6 +35,15 @@ export function cardLines(albums: readonly CatalogueAlbum[]) {
 		[album.year, album.type].filter(Boolean).join(' · '),
 		...(album.track_count !== undefined && seen.get(key(album))! > 1 ? [`${album.track_count} ${album.track_count === 1 ? 'song' : 'songs'}`] : [])
 	];
+}
+
+export function refusedView(cause: unknown): Exclude<ArtistView, { kind: 'ready' }> {
+	if (!(cause instanceof ApiError)) return { kind: 'error' };
+	if (cause.status === 404) return { kind: 'missing' };
+	if (cause.status === 401) return { kind: 'signed-out' };
+	if (isPrivateListeningRefusal(cause)) return { kind: 'private' };
+	if (cause.paywall?.kind === 'terminal') return { kind: 'paused', paywall: cause.paywall };
+	return { kind: 'error', reference: cause.requestId };
 }
 
 export function artistView(mbid: () => string) {
@@ -62,10 +75,7 @@ export function artistView(mbid: () => string) {
 		read().then(
 			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', ...loaded }; },
 			(cause) => {
-				if (abort.signal.aborted) return;
-				const status = cause instanceof ApiError ? cause.status : 0;
-				view = status === 404 ? { kind: 'missing' } : status === 401 ? { kind: 'signed-out' }
-					: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+				if (!abort.signal.aborted) view = refusedView(cause);
 			}
 		);
 		return () => abort.abort();

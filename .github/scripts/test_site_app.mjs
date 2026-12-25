@@ -8,7 +8,7 @@ export default {
             const fixtures = await Promise.all(['tone-a.flac', 'tone-b.flac'].map(async name => [name, (await env.TEST_AUDIO.head(name))?.size]));
             return Response.json(Object.fromEntries(fixtures));
         }
-        if (path === '/api/test-accounts' && request.method === 'POST') {
+        if ((path === '/api/test-accounts' || path === '/api/test-codes') && request.method === 'POST') {
             // Only the gateway can reach this Worker, so a request here already holds the site key.
             // The API still demands its bearer; the secret is added here so no person or log ever holds it.
             const minted = new Request(request);

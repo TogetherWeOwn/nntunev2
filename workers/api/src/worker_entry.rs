@@ -660,21 +660,17 @@ async fn locked_concurrency_cap(
         i64::try_from(now).unwrap_or(i64::MAX),
     );
     if !effective.entitled {
-        return Ok(crate::plan_limits::PlanId::Free
-            .caps()
-            .max_concurrent_streams);
+        return Ok(crate::plan_limits::FREE_CAPS.max_concurrent_streams);
     }
     let rows = client
         .query_typed(
             crate::plan_limits::plan_caps_select_statement(),
-            &[(&effective.plan.as_str(), Type::TEXT)],
+            &[(&effective.plan, Type::TEXT)],
         )
         .await
         .map_err(|_| StoreError)?;
     match rows.as_slice() {
-        [] => Ok(crate::plan_limits::PlanId::Free
-            .caps()
-            .max_concurrent_streams),
+        [] => Ok(crate::plan_limits::FREE_CAPS.max_concurrent_streams),
         [row] => u32::try_from(
             row.try_get::<_, i32>("max_concurrent_streams")
                 .map_err(|_| StoreError)?,
@@ -2934,7 +2930,7 @@ async fn invite_issuer_deadline_on(
     }
     let statement = format!(
         "{} FOR SHARE",
-        crate::billing::subscription_live_select_statement()
+        crate::billing::subscription_stripe_live_select_statement()
     );
     let Some(row) = transaction.query_typed_opt(&statement, &params).await? else {
         return Ok(None);
@@ -3809,7 +3805,7 @@ async fn member_invite_summary_on(
 ) -> Result<Option<handlers::MemberInviteSummary>, StoreError> {
     use crate::admin::SettingKey;
     use handlers::{MemberInviteOpenWindow, MemberInviteSummary, MemberInviteWindowBounds};
-    let live = crate::billing::subscription_live_select_statement();
+    let live = crate::billing::subscription_stripe_live_select_statement();
     let sql = format!("WITH instant AS (SELECT floor(extract(epoch FROM statement_timestamp()))::bigint AS now),
         entitlement AS ({live})
         SELECT instant.now, e.*, w.starts_at AS open_start, w.ends_at AS open_end,
@@ -3946,7 +3942,7 @@ async fn member_issue_invite_on(
     if actor.try_get::<_, Option<i64>>(0)?.is_some() {
         return Ok(Outcome::Restricted);
     }
-    let live = crate::billing::subscription_live_select_statement();
+    let live = crate::billing::subscription_stripe_live_select_statement();
     let sql = format!("WITH open_window AS (
           SELECT id, starts_at, ends_at FROM invite_windows
           WHERE int8range(starts_at, ends_at, '[)') @> floor(extract(epoch FROM statement_timestamp()))::bigint FOR SHARE
@@ -6206,6 +6202,24 @@ impl Store for PgStore {
         .await
     }
 
+    async fn seed_qa_admin_role(&self, user_id: &str) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let promoted = client
+                    .execute_typed(
+                        "UPDATE users SET role = 'admin' WHERE id = $1",
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                (promoted == 1).then_some(()).ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn seed_qa_ingest_usage(
         &self,
         user_id: &str,
@@ -6256,6 +6270,8 @@ impl Store for PgStore {
                             price_cents: u64_of(i64::from(price_cents))?,
                             stream_hours_month: u64_of(i64::from(stream_hours))?,
                             max_concurrent_streams: u64_of(i64::from(concurrent))?,
+                            hidden: r.try_get("hidden").map_err(|_| StoreError)?,
+                            enabled: r.try_get("enabled").map_err(|_| StoreError)?,
                         })
                     })
                     .collect()
@@ -6268,7 +6284,7 @@ impl Store for PgStore {
     async fn subscription_snapshot(
         &self,
         user_id: &str,
-    ) -> Result<(Option<SubscriptionRow>, bool), StoreError> {
+    ) -> Result<(Option<SubscriptionRow>, bool, Option<String>), StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -6315,7 +6331,22 @@ impl Store for PgStore {
                         .map_err(|_| StoreError)?;
                     !any.is_empty()
                 };
-                Ok((live, ever))
+                let own_status: Option<String> =
+                    if live.as_ref().is_some_and(|row| row.status == "assigned") {
+                        client
+                            .query_typed(
+                                crate::billing::subscription_own_status_statement(),
+                                &[(&user_id, Type::TEXT)],
+                            )
+                            .await
+                            .map_err(|_| StoreError)?
+                            .first()
+                            .map(|row| row.try_get("status").map_err(|_| StoreError))
+                            .transpose()?
+                    } else {
+                        None
+                    };
+                Ok((live, ever, own_status))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -6364,13 +6395,67 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_access(
+        &self,
+        user_id: &str,
+    ) -> Result<crate::playback::MemberAccess, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        crate::billing::subscription_live_select_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                if rows.len() > 1 {
+                    return Err(StoreError);
+                }
+                let get = |row: &tokio_postgres::Row| -> Result<_, StoreError> {
+                    Ok(crate::playback::SubscriptionRow {
+                        plan_id: row.try_get("plan_id").map_err(|_| StoreError)?,
+                        status: row.try_get("status").map_err(|_| StoreError)?,
+                        cancel_at_period_end: row
+                            .try_get("cancel_at_period_end")
+                            .map_err(|_| StoreError)?,
+                        paid_through_at_unix: row
+                            .try_get("paid_through_at_unix")
+                            .map_err(|_| StoreError)?,
+                        grace_until_unix: row
+                            .try_get("grace_until_unix")
+                            .map_err(|_| StoreError)?,
+                        current_period_end_unix: row
+                            .try_get("current_period_end_unix")
+                            .map_err(|_| StoreError)?,
+                    })
+                };
+                let subscription = rows.first().map(get).transpose()?;
+                let standing = client
+                    .query_typed_one(
+                        crate::billing::member_standing_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(crate::playback::MemberAccess {
+                    subscription,
+                    ever_paid: standing.try_get("ever_paid").map_err(|_| StoreError)?,
+                    admin: standing.try_get("admin").map_err(|_| StoreError)?,
+                })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn ever_subscribed(&self, user_id: &str) -> Result<bool, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
                 let rows = client
                     .query_typed(
-                        crate::billing::subscription_ever_paid_statement(),
+                        crate::billing::member_standing_statement(),
                         &[(&user_id, Type::TEXT)],
                     )
                     .await
@@ -9475,6 +9560,95 @@ impl Store for PgStore {
             async {
                 let mut client = self.connect().await?;
                 crate::track_requests::admin_queue_on(&mut client, actor_user_id, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn owner_plans(&self, now: u64) -> Result<crate::owner_plans::OwnerPlans, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::owner_plans::owner_plans_on(&client, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn owner_put_plan(
+        &self,
+        actor_user_id: &str,
+        plan_id: &str,
+        input: crate::owner_plans::PlanInput,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<crate::owner_plans::PlanOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::owner_plans::put_plan_on(
+                    &mut client,
+                    actor_user_id,
+                    plan_id,
+                    input,
+                    source_ip,
+                    now,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn owner_assign_plan(
+        &self,
+        actor_user_id: &str,
+        email: &str,
+        plan_id: &str,
+        ends_at: Option<i64>,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<crate::owner_plans::AssignOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::owner_plans::assign_plan_on(
+                    &mut client,
+                    actor_user_id,
+                    email,
+                    plan_id,
+                    ends_at,
+                    source_ip,
+                    now,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn owner_end_assignment(
+        &self,
+        actor_user_id: &str,
+        user_id: &str,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<crate::owner_plans::EndOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::owner_plans::end_assignment_on(
+                    &mut client,
+                    actor_user_id,
+                    user_id,
+                    source_ip,
+                    now,
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )

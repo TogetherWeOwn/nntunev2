@@ -46,6 +46,18 @@ struct FakeStore {
 }
 
 impl handlers::Store for FakeStore {
+    // These members never held a term, so paid-mode access leaves them alone.
+    async fn member_access(
+        &self,
+        _user_id: &str,
+    ) -> Result<nntune_api::playback::MemberAccess, handlers::StoreError> {
+        Ok(nntune_api::playback::MemberAccess {
+            subscription: None,
+            ever_paid: false,
+            admin: false,
+        })
+    }
+
     async fn user_by_email(
         &self,
         email: &str,

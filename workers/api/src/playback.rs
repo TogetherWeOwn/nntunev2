@@ -1,4 +1,4 @@
-use crate::billing::{EffectivePlan, SubscriptionView};
+use crate::billing::{resolve_effective_plan, EffectivePlan, SubscriptionView};
 
 pub const LEASE_TTL_SECS: u64 = 45;
 pub const HEARTBEAT_INTERVAL_SECS: u64 = 15;
@@ -49,6 +49,26 @@ pub fn subscription_refusal(
     } else {
         SubscriptionRefusal::NeverSubscribed
     })
+}
+
+/// What library and catalogue access turns on when no cohort is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberAccess {
+    pub subscription: Option<SubscriptionRow>,
+    /// They paid once, or the owner gave them a term.
+    pub ever_paid: bool,
+    pub admin: bool,
+}
+
+impl MemberAccess {
+    /// Missing payment ends access (decision N18), so browsing closes with playback once a
+    /// payment or owner term is over. A member who never had either keeps browsing.
+    pub fn browse_refusal(&self, now_unix: i64) -> Option<SubscriptionRefusal> {
+        let current = self.subscription.as_ref().map(SubscriptionRow::as_view);
+        let effective = resolve_effective_plan(current, now_unix);
+        subscription_refusal(&effective, self.ever_paid)
+            .filter(|refusal| *refusal == SubscriptionRefusal::Lapsed && !self.admin)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,7 +339,6 @@ pub fn playback_lease_slots_live_statement() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan_limits::PlanId;
 
     const NOW: u64 = 1_800_000_000;
 
@@ -361,13 +380,13 @@ mod tests {
     #[test]
     fn subscription_gate_reasons() {
         let entitled = EffectivePlan {
-            plan: PlanId::Plus,
+            plan: "plus".to_string(),
             entitled: true,
         };
         assert_eq!(subscription_refusal(&entitled, false), None);
         assert_eq!(subscription_refusal(&entitled, true), None);
         let closed = EffectivePlan {
-            plan: PlanId::Free,
+            plan: "free".to_string(),
             entitled: false,
         };
         assert_eq!(

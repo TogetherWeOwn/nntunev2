@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { servePublicPlans } from './fixtures/public-plans.js';
 
 async function collectPaywallEvents(page: Page): Promise<void> {
 	await page.addInitScript(() => {
@@ -28,6 +29,10 @@ async function toCheckoutLimit(
 	await page.goto('/pricing');
 	await page.getByRole('button', { name: 'Choose' }).first().click();
 }
+
+test.beforeEach(async ({ page }) => {
+	await servePublicPlans(page);
+});
 
 test('checkout keeps the limit message usable when its dialog chunk fails', async ({ page }) => {
 	let requestedDialog = false;

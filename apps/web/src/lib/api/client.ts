@@ -305,6 +305,9 @@ const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 type Place = { medium_no: number; track_no: number };
 const ADMIN_ALBUMS = '/v1/admin/albums';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
+const ADMIN_PLANS = '/v1/admin/plans';
+const ADMIN_MEMBER_PLAN = '/v1/admin/members/plan';
+const ADMIN_MEMBER_PLAN_END = '/v1/admin/members/plan/end';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
@@ -516,7 +519,9 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'GET' && ([ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route) ||
 			route.startsWith(`${ADMIN_TRACK_REQUEST_USAGE}/`))) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
-		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
+		(method === 'GET' && route === ADMIN_PLANS) ||
+		(method === 'PUT' && (route === ADMIN_MEMBER_PLAN || /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests|plans\/[^/]+)$/.test(route))) ||
+		(method === 'POST' && route === ADMIN_MEMBER_PLAN_END);
 }
 
 export const STREAMING_QUALITIES = ['auto', 'lossless', 'data_saver'] as const;
@@ -852,6 +857,12 @@ export class ApiClient {
 			!rows.every(isAdminInvite) || new Set(rows.map(({ id }) => id)).size !== rows.length)
 			throw invalidAdminInvites(status);
 		return rows.map(({ id, status, issued_by, expires_at }) => ({ id, status, issued_by, expires_at }));
+	}
+
+	// Admin access only: the issue page never shows ledger rows, so a row it cannot parse must not read as "no access".
+	async checkAdminInviteAccess(signal: AbortSignal): Promise<void> {
+		const { status } = await this.requestWithStatus<unknown>(ADMIN_INVITES, { method: 'GET', cache: 'no-store', redirect: 'error', signal });
+		if (status !== 200) throw invalidAdminInvites(status);
 	}
 
 	async readAdminInviteTree(id: string, cursor: string | null, signal: AbortSignal): Promise<AdminInviteTreePage> {

@@ -22,11 +22,14 @@ export interface SubscriptionDTO {
 		| 'paused'
 		| 'incomplete'
 		| 'incomplete_expired'
+		| 'assigned'
 		| null;
 	currentPeriodEnd: string | null;
 	graceUntil: string | null;
 	cancelAtPeriodEnd: boolean;
 	canChangePlan?: boolean;
+	/** Status of the member's own paid subscription, sent only while `status` is `assigned`. */
+	billingStatus?: string;
 }
 
 export class BillingApiError extends Error {
@@ -74,7 +77,8 @@ const SUBSCRIPTION_STATUSES = [
 	'unpaid',
 	'paused',
 	'incomplete',
-	'incomplete_expired'
+	'incomplete_expired',
+	'assigned'
 ] as const;
 
 const SUBSCRIPTION_STATES = ['no_subscription', 'active', 'lapsed'] as const;
@@ -106,6 +110,7 @@ function isValidSubscriptionPayload(data: unknown): data is SubscriptionDTO {
 			return false;
 	}
 	if (typeof record.cancelAtPeriodEnd !== 'boolean') return false;
+	if (record.billingStatus !== undefined && (typeof record.billingStatus !== 'string' || !record.billingStatus)) return false;
 	return record.canChangePlan === undefined || typeof record.canChangePlan === 'boolean';
 }
 

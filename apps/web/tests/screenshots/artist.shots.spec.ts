@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
+import { refusals } from '../fixtures/api-refusals.js';
 import { artists, bareArtist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
@@ -94,6 +95,32 @@ test('an unknown artist says so and a failure shows its reference', async ({ pag
 	await page.getByRole('button', { name: 'Try again' }).click();
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Paper Satellites');
 });
+
+for (const discography of [false, true]) {
+	test(`a refused member learns why ${discography ? 'the discography' : 'the artist'} is closed and what to do`, async ({ page, origin }) => {
+		const answer = (name: keyof typeof refusals) => page.route('**/v1/artists/*', (route) =>
+			route.fulfill({ status: refusals[name].status, json: refusals[name].body }));
+		await installCatalogueMocks(page);
+		await answer('private-listening');
+		await page.goto(`${origin}?mbid=${artists[0].mbid}${discography ? '&discography' : ''}`);
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('You can’t open this artist right now');
+		await expect(page.getByText('this account doesn’t have access')).toBeVisible();
+		await expect(page.getByRole('link', { name: 'support@nntune.com' })).toHaveAttribute('href', 'mailto:support@nntune.com');
+		await expect(page.getByText(/something went wrong|subscription|billing/i)).toHaveCount(0);
+		const { violations } = await new AxeBuilder({ page }).analyze();
+		expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+
+		await page.unroute('**/v1/artists/*');
+		await answer('lapsed');
+		await page.getByRole('button', { name: 'Try again' }).click();
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Your subscription has lapsed');
+		await expect(page.getByRole('link', { name: 'Manage billing' })).toHaveAttribute('href', '/account/billing');
+
+		await page.unroute('**/v1/artists/*');
+		await page.reload();
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Aurora Signals');
+	});
+}
 
 test('the discography page lists every release, filters them and shares the artist states', async ({ page, origin }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });

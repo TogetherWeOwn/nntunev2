@@ -78,7 +78,7 @@
 
 	function authorize() {
 		clear('');
-		return run((client, signal) => client.listAdminInvites(null, signal), (_, fence) => { owner = fence; },
+		return run((client, signal) => client.checkAdminInviteAccess(signal), (_, fence) => { owner = fence; },
 			() => clear());
 	}
 
