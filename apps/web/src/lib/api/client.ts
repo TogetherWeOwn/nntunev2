@@ -1447,9 +1447,8 @@ export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) =
 type ObservedAccount = ReturnType<typeof observeAccountSession>;
 
 /**
- * Call it at the press, before anything waits. What it returns sends for the listener who pressed, or for nobody: never for someone who has signed in since.
- * A press made during a sign-in is nobody's. So is one on what the page still showed of an earlier listener. The page then loads for the next one, whose next press works.
- * `asker` is the session a page already holds for the press.
+ * Call it at the press, before anything waits. It sends for the listener who pressed (`asker`, if the page already holds their session) or for nobody.
+ * A press made during a sign-in, or on what the page still showed of an earlier listener, is nobody's. The next press works.
  */
 export function bindPress(account: ObservedAccount, asker?: AccountSession) {
 	const known = asker ?? actingListener();
