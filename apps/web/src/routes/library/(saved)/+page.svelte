@@ -11,8 +11,9 @@
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { createFolder, createPlaylistAndOpen, folderActions, playlistActions } from '#lib/library/playlist-menu.js';
 	import { saved } from '#lib/library/saved.svelte.js';
+	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 
 	const filters: { id: LibraryKind | 'all'; label: string }[] = [{ id: 'all', label: 'All' }, ...Object.entries(FILTER_LABELS).map(([id, label]) => ({ id: id as LibraryKind, label }))];
 	const hrefs: Record<LibraryKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
@@ -30,6 +31,12 @@
 		void likedCount.refresh();
 		void memberPlaylists.load();
 	});
+
+	$effect(() => {
+		if (memberPlaylists.state.kind === 'idle') untrack(() => void memberPlaylists.load());
+	});
+
+	const playlistState = $derived(memberPlaylists.state);
 
 	const likedSongs = $derived({ key: 'liked', kind: null, id: '', pin: undefined, pinned: false, title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });
 	const entry = (item: LibraryItem) => ({
@@ -137,7 +144,19 @@
 		{#each rootEntries as row (row.key)}{@render entryRow(row)}{/each}
 	</ul>
 
-	{#if !groups.items.length && !groups.folders.length}
+	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+		<p class="state" role="status">Loading your playlists…</p>
+	{:else if playlistState.kind === 'failed'}
+		<div class="state" role="alert">
+			{#if playlistState.reason === 'auth'}
+				<p>Sign in to see your playlists. <a href="/login">Sign in</a></p>
+			{:else}
+				<p>Your playlists didn’t load.</p>
+				{#if playlistState.reference}<p><ErrorReference reference={playlistState.reference} /></p>{/if}
+				<button type="button" class="retry" onclick={() => void memberPlaylists.load()}>Try again</button>
+			{/if}
+		</div>
+	{:else if !groups.items.length && !groups.folders.length}
 		<EmptyState icon="library" title="Save something to start your library" hint="Albums, artists and playlists you save show up here." action={{ label: 'Find music', href: '/search' }} />
 	{/if}
 </main>
@@ -182,4 +201,7 @@
 	.liked-card a::after { content: ''; position: absolute; inset: 0; }
 	.liked-card .heart-tile { margin-block-end: var(--nt-space-px-8); aspect-ratio: 1; border-radius: var(--nt-radius-pane); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
 	.liked-card .line { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.state { display: grid; justify-items: start; gap: var(--nt-space-px-8); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.state p { margin: 0; }
+	.retry { min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-fg); color: var(--nt-bg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
 </style>

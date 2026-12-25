@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const fence = vi.hoisted(() => ({
-	capture: null as null | (() => Promise<{ generation: string; signal: AbortSignal; isCurrent: () => boolean; run: <T>(work: () => T) => Promise<T | undefined> } | undefined>),
+	capture: null as null | ((options?: { readOnly?: boolean }) => Promise<{ generation: string; signal: AbortSignal; isCurrent: () => boolean; run: <T>(work: () => T) => Promise<T | undefined> } | undefined>),
 	signInSettled: null as null | (() => Promise<void>),
 	retire: null as null | (() => void),
 	invalidateListeners: new Set<() => void>(),
@@ -20,7 +20,7 @@ vi.mock('../auth-fence.js', () => ({
 		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T>(work: () => T) => work() };
 		return {
 			prepare() { fence.prepare?.(); },
-			capture: () => (fence.capture ? fence.capture() : Promise.resolve(owner)),
+			capture: (options?: { readOnly?: boolean }) => (fence.capture ? fence.capture(options) : Promise.resolve(owner)),
 			dispose() {}
 		};
 	}
@@ -231,4 +231,38 @@ it('reports auth and server failures in one library state and reloads when an ac
 		folders: [],
 		playlists: [row('b', 'Next account')]
 	}));
+});
+
+it('uses read-only session capture after invalidation so cross-tab generation loss stays failed until a new generation arrives', async () => {
+	let gen: string | null = 'g1';
+	const seenOptions: ({ readOnly?: boolean } | undefined)[] = [];
+	vi.stubGlobal('window', { localStorage: { getItem: () => gen } });
+	fence.capture = async (options) => {
+		seenOptions.push(options);
+		return gen ? makeOwner(gen) : undefined;
+	};
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'First')] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('b', 'Recovered')] }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(seenOptions).toEqual([{ readOnly: false }]);
+	expect(memberPlaylists.state).toMatchObject({ kind: 'loaded' });
+
+	gen = null;
+	for (const listener of fence.invalidateListeners) listener();
+	await memberPlaylists.load();
+	expect(seenOptions).toEqual([{ readOnly: false }, { readOnly: true }]);
+	expect(memberPlaylists.state).toEqual({ kind: 'failed', reason: 'auth' });
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+
+	gen = 'g2';
+	for (const listener of fence.invalidateListeners) listener();
+	expect(memberPlaylists.state).toEqual({ kind: 'idle' });
+	await memberPlaylists.load();
+	expect(seenOptions).toEqual([{ readOnly: false }, { readOnly: true }, { readOnly: true }]);
+	expect(memberPlaylists.state).toEqual({
+		kind: 'loaded',
+		folders: [],
+		playlists: [row('b', 'Recovered')]
+	});
 });

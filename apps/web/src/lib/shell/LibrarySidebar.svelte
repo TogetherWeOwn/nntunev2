@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { mount, onMount, unmount } from 'svelte';
+	import { mount, onMount, unmount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import Icon from '../design/Icon.svelte';
@@ -44,9 +44,14 @@
 	let input = $state<HTMLInputElement>();
 	const compact = $derived(prefs.view === 'compact');
 	const grid = $derived(prefs.view === 'grid');
+	const playlistState = $derived(memberPlaylists.state);
 	const library = $derived<LibraryItem[]>([...saved.items, ...memberPlaylists.playlists.map(playlistItem)]);
 	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
+
+	$effect(() => {
+		if (memberPlaylists.state.kind === 'idle') untrack(() => void memberPlaylists.load());
+	});
 
 	function refresh(external = false) {
 		if (external) saved.reload();
@@ -258,7 +263,19 @@
 		</li>
 	{/snippet}
 
-	{#if !library.length && !memberPlaylists.folders.length}
+	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+		<p class="none" role="status">Loading playlists…</p>
+	{:else if playlistState.kind === 'failed'}
+		<div class="empty">
+			<h3>{playlistState.reason === 'auth' ? 'Sign in to see your playlists' : 'Playlists didn’t load'}</h3>
+			<p>{playlistState.reason === 'auth' ? 'Your session ended. Sign in again to load your library.' : 'Something went wrong while loading your playlists.'}</p>
+			{#if playlistState.reason === 'auth'}
+				<a class="pill" href="/login">Log in</a>
+			{:else}
+				<button type="button" class="pill" onclick={() => void memberPlaylists.load()}>Reload playlists</button>
+			{/if}
+		</div>
+	{:else if !library.length && !playlistState.folders.length}
 		<div class="empty">
 			<h3>Create your first playlist</h3>
 			<p>It’s easy, we’ll help you. Albums and artists you save show up here too.</p>
