@@ -1030,14 +1030,15 @@ os._exit(0)"""
         read = lambda path: Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
+        built = {}
         with (
             patch.object(deploy, "DEPLOY", work),
             patch.object(deploy, "applier_locks", side_effect=contextlib.nullcontext),
             patch.object(deploy, "quiet"), patch.object(deploy, "check_credentials"),
             patch.object(deploy, "compact_status", return_value=(False, checkpoint, checkpoint)) as status,
             patch.object(deploy, "source_state", return_value=checkpoint),
-            patch.object(deploy, "title_state", return_value="published") as titles,
-            patch.object(deploy, "compact_artifact", return_value=True),
+            patch.object(deploy, "title_state", return_value="unchecked") as titles,
+            patch.object(deploy, "compact_artifact", side_effect=lambda _, sha: built.setdefault("sha", sha) == sha),
             patch.object(deploy, "sql", side_effect=lambda _, query, **reader:
                          "t|t" if reader else "migrator" if "current_user" in query else "100"),
             patch.object(deploy, "runtime_role", return_value="replay"),
@@ -1045,11 +1046,13 @@ os._exit(0)"""
             patch.object(deploy, "activate_compact") as activate,
             patch.object(deploy, "command") as command, patch("builtins.print"),
         ):
-            with self.assertRaisesRegex(deploy.Refused, "compact_track_titles_unsupported"):
-                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
-            titles.return_value = "untitled"
-            with self.assertRaisesRegex(deploy.Refused, "compact_api_reader_missing"):
-                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+            # A build made with titles, then the same checkpoint after they were cleared, then with them again.
+            for state, reason in (("unchecked", "track_titles_unchecked"), ("published", "compact_api_reader_missing"),
+                                  ("untitled", "compact_candidate_not_ready"),
+                                  ("published", "compact_api_reader_missing")):
+                titles.return_value = state
+                with self.subTest(state), self.assertRaisesRegex(deploy.Refused, reason):
+                    deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             install.assert_not_called()
             with self.assertRaises(OSError):
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
@@ -1539,6 +1542,9 @@ class MirrorPostgresTest(unittest.TestCase):
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
                 refused("psql_failed", deploy.activate_compact, replay, api)
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = {kind} WHERE kind = {kind + 10}")
+        self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
 
         for _ in range(2):  # A retry converges on the same grants.
             deploy.activate_compact(coordinator, replay, api)
