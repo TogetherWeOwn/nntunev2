@@ -28,6 +28,9 @@
 		window.location.href = '/login';
 	}
 
+	// Loaded at the press: a static import would add to the list that every page loads, and /login is at its size limit.
+	const playlists = () => import('#lib/library/member-playlists.svelte.js');
+
 	let busy = $state<'local' | 'everywhere' | null>(null);
 	let actionError = $state<string | null>(null);
 	let revokeIncomplete = $state(false);
@@ -38,7 +41,11 @@
 		actionError = null;
 		revokeIncomplete = false;
 		try {
-			await client.logout();
+			if (!await (await playlists()).afterEdits(() => client.logout().then(() => true))) {
+				busy = null;
+				if (alive) actionError = 'Could not sign out. Please try again.';
+				return;
+			}
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
 				await crossAuthBoundary();
@@ -60,12 +67,12 @@
 		if (!alive || busy !== null) return;
 		busy = 'everywhere';
 		try {
-			const revoked = await client.revokeAllSessions(() => {
+			const revoked = await (await playlists()).afterEdits(() => client.revokeAllSessions(() => {
 				if (!alive || !window.confirm('Sign out on every device?')) return false;
 				actionError = null;
 				revokeIncomplete = false;
 				return true;
-			});
+			}));
 			if (!revoked) { busy = null; return; }
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {

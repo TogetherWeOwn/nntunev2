@@ -10,14 +10,18 @@ export async function signOut(): Promise<void> {
 	signingOut = true;
 	let cache!: typeof import('#lib/library/cache.js');
 	try {
-		const [{ ApiClient, ApiError }, loaded] = await Promise.all([
+		const [{ ApiClient, ApiError }, loaded, { afterEdits }] = await Promise.all([
 			import('#lib/api/client.js'),
-			import('#lib/library/cache.js')
+			import('#lib/library/cache.js'),
+			import('#lib/library/member-playlists.svelte.js')
 		]);
 		cache = loaded;
 		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 		try {
-			await client.logout();
+			if (!await afterEdits(() => client.logout().then(() => true))) {
+				signingOut = false;
+				return;
+			}
 		} catch (error) {
 			if (error instanceof ApiError && error.status !== 401) showRequestReference(error.requestId);
 			if (!(error instanceof ApiError) || error.status !== 401) throw error;

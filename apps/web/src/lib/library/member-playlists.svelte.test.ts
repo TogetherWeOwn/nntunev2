@@ -132,6 +132,63 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
+/** Two songs removed one right after another, then Sign out. An edit gets its answer only from `answer`. */
+const signOutAfterEdits = async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting: ((reply: Response) => void)[] = [], { signOut } = await import('../shell/sign-out.js');
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json({ folders: [], playlists: [row('a', 'Mix')] });
+		return url.endsWith('/logout') ? new Response(null, { status: 204 }) : new Promise<Response>((resolve) => waiting.push(resolve));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	const out = signOut(), sent = (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count));
+	await sent(1);
+	const answer = (at: number, reply = new Response(null, { status: 204 })) => waiting[at]!(reply);
+	return { store, out, sent, answer, writes: () => calls().filter((call) => !call.startsWith('GET')) };
+};
+const REMOVED = [1, 2].map((n) => `DELETE /v1/me/playlists/a/tracks/${MBID(n)}`), LOGOUT = 'POST /v1/session/logout';
+
+it('signs out only once every edit has its answer, also one made meanwhile', async () => {
+	const { store, out, sent, answer, writes } = await signOutAfterEdits();
+	answer(0);
+	await sent(2);
+	void store.create({ name: 'Late' });
+	await sent(3);
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists']);
+	answer(1);
+	await turn();
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists']);
+	answer(2, Response.json(row('b', 'Late'), { status: 201 }));
+	await out;
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists', LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('signs out after five seconds when an edit gets no answer', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, writes } = await signOutAfterEdits();
+		await vi.advanceTimersByTimeAsync(4500);
+		expect(writes()).toEqual(REMOVED.slice(0, 1));
+		await vi.advanceTimersByTimeAsync(1000);
+		await out;
+		expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+		expect(window.location.href).toBe('/login');
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each([true, false])('does not end the session of someone who signed in while it waited (heard of it: %s)', async (heard) => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	switchAccount(heard);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};

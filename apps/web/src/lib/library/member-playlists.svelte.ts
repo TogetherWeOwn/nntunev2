@@ -6,6 +6,7 @@ import {
 import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
+import { openedBy } from '../interactions/opened-by.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import { hasUnsent } from './cache.js';
 import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
@@ -14,6 +15,8 @@ import { saved } from './saved.svelte.js';
 
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
+/** How long edits can hold up a sign-out. */
+const SIGN_OUT_MS = 5000;
 
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 /**
@@ -514,6 +517,8 @@ function createMemberPlaylists() {
 		freeName,
 		load,
 		client,
+		/** Settles once every edit has an answer, also one made meanwhile. Undefined if there was no edit. */
+		answered: () => edits && (async () => { for (let last; last !== edits;) await (last = edits); })(),
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
@@ -730,3 +735,19 @@ function createMemberPlaylists() {
 }
 
 export const memberPlaylists = createMemberPlaylists();
+
+/**
+ * Runs a sign-out once the edits made before it have their answers, because the server refuses them afterwards.
+ * Does nothing if someone else has signed in by then: it would end their session.
+ */
+export async function afterEdits<T>(signOut: () => Promise<T>): Promise<T | undefined> {
+	const answered = memberPlaylists.answered();
+	if (!answered) return signOut();
+	const forPresser = openedBy();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
+	clearTimeout(timer);
+	const sent: Promise<T>[] = [];
+	await forPresser(() => void sent.push(signOut()));
+	return sent[0];
+}
