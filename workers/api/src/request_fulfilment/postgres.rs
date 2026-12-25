@@ -88,9 +88,9 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
                    AND lower(other.target_mbid) = lower(parked.target_mbid)) \
              ORDER BY parked.due_at, parked.request_id LIMIT $2"
         );
+        let room = i64::from(self.follow_up_room(budget, now).await?);
         let rows = {
             let client = self.client.lock().await;
-            let room = i64::from(follow_up_room(&*client, budget, now).await?);
             let params: [Param<'_>; 2] = [(&now, Type::INT8), (&room, Type::INT8)];
             db(client.query_typed(&sql, &params).await)?
         };
@@ -100,6 +100,40 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
             queued += u32::from(self.queue_follow_up(&recording, now).await?);
         }
         Ok(queued)
+    }
+
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(super) async fn follow_up_room(
+        &self,
+        budget: super::fair_share::SourceBudget,
+        now: i64,
+    ) -> Res<u32> {
+        let hour = now.saturating_sub(3600);
+        // Owner-only mode admits just the owner's own requests, and none whose target has a live job.
+        let sql = format!(
+            "SELECT count(*), count(*) FILTER (WHERE request_id LIKE '{FOLLOW_UP}%'), \
+               EXISTS (SELECT FROM track_requests r \
+                 JOIN track_request_supporters s ON s.request_id = r.id \
+                 JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
+                 WHERE r.status = 'open' AND NOT EXISTS \
+                   (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id) \
+                   AND ($2::text IS NULL OR (s.user_id = $2 AND u.role = 'admin' \
+                     AND NOT EXISTS (SELECT FROM track_request_supporters other \
+                       WHERE other.request_id = r.id AND other.user_id <> $2) \
+                     AND NOT EXISTS (SELECT FROM fulfilment_jobs live \
+                       WHERE live.target_kind = r.target_kind \
+                         AND lower(live.target_mbid) = r.target_mbid \
+                         AND live.state NOT IN ('playable', 'failed'))))) \
+             FROM fulfilment_jobs WHERE created_at > $1"
+        );
+        let params: [Param<'_>; 2] = [(&hour, Type::INT8), (&self.owner, Type::TEXT)];
+        let client = self.client.lock().await;
+        let row = db(client.query_typed_one(&sql, &params).await)?;
+        let count = |i| db(u32::try_from(db(row.try_get::<_, i64>(i))?));
+        Ok(budget.follow_up_room(count(0)?, count(1)?, db(row.try_get(2))?))
     }
 
     async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
@@ -213,6 +247,36 @@ pub(crate) async fn retry_owner_request(
     all(test, feature = "postgres-tests"),
     all(target_arch = "wasm32", feature = "encrypted-upload-caller")
 ))]
+const OWNER_BATCH: i64 = 16;
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+pub(crate) async fn owner_admissions(pg: &impl PgQuery, owner: &str) -> Res<Vec<(String, Target)>> {
+    // Leave out what `insert` would refuse, or 16 blocked requests fill every batch.
+    let sql = format!(
+        "SELECT r.id, r.target_kind, r.target_mbid FROM track_requests r \
+         JOIN track_request_supporters s ON s.request_id = r.id AND s.user_id = $2 \
+         JOIN users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL \
+         WHERE r.status = 'open' AND NOT EXISTS \
+             (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id) \
+           AND NOT EXISTS (SELECT FROM track_request_supporters other \
+                           WHERE other.request_id = r.id AND other.user_id <> $2) \
+           AND COALESCE((SELECT state IN ('playable', 'failed') OR ({OWNER_REQUEST}) \
+             FROM fulfilment_jobs WHERE target_kind = r.target_kind \
+               AND lower(target_mbid) = r.target_mbid \
+             ORDER BY state IN ('playable', 'failed'), created_at LIMIT 1), true) \
+         ORDER BY r.created_at, r.id LIMIT $1"
+    );
+    let params: [Param<'_>; 2] = [(&OWNER_BATCH, Type::INT8), (&owner, Type::TEXT)];
+    admissions(&db(pg.query_typed(&sql, &params).await)?)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
 pub(crate) async fn member_admissions(
     pg: &impl PgQuery,
     budget: super::fair_share::SourceBudget,
@@ -241,6 +305,14 @@ pub(crate) async fn member_admissions(
          ORDER BY c.requesters DESC, r.created_at, r.id LIMIT $1";
     let limit = i64::from(room);
     let rows = db(pg.query_typed(waiting_sql, &[(&limit, Type::INT8)]).await)?;
+    admissions(&rows)
+}
+
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+fn admissions(rows: &[tokio_postgres::Row]) -> Res<Vec<(String, Target)>> {
     let mut admitted = Vec::with_capacity(rows.len());
     for row in rows {
         let kind: String = db(row.try_get(1))?;
@@ -254,30 +326,6 @@ pub(crate) async fn member_admissions(
         ));
     }
     Ok(admitted)
-}
-
-#[cfg(any(
-    all(test, feature = "postgres-tests"),
-    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
-))]
-pub(super) async fn follow_up_room(
-    pg: &impl PgQuery,
-    budget: super::fair_share::SourceBudget,
-    now: i64,
-) -> Res<u32> {
-    let hour = now.saturating_sub(3600);
-    let sql = format!(
-        "SELECT count(*), count(*) FILTER (WHERE request_id LIKE '{FOLLOW_UP}%'), \
-           EXISTS (SELECT FROM track_requests r \
-             JOIN track_request_supporters s ON s.request_id = r.id \
-             JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
-             WHERE r.status = 'open' AND NOT EXISTS \
-               (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id)) \
-         FROM fulfilment_jobs WHERE created_at > $1"
-    );
-    let row = db(pg.query_typed_one(&sql, &[(&hour, Type::INT8)]).await)?;
-    let count = |i| db(u32::try_from(db(row.try_get::<_, i64>(i))?));
-    Ok(budget.follow_up_room(count(0)?, count(1)?, db(row.try_get(2))?))
 }
 
 async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {

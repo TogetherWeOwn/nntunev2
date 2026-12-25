@@ -11,3 +11,6 @@ name = "nntune_test_fixtures"
 path = "src/lib.rs"
 
 [dependencies]
+
+[lints]
+workspace = true

@@ -67,7 +67,13 @@ vars, not code:
   bounded by its attempt limit, not by this cap. Ready-check follow-ups,
   their retries and their weekly rechecks count toward the same cap and
   together take at most half of it, rounded down (amended 2026-12-24).
-  At a cap of 1 they run only while no request is waiting.
+  At a cap of 1 they run only while no request that can be admitted is
+  waiting; while paid members are off, only the owner's own requests can.
+  Half is a ceiling for follow-ups, not a guarantee. When an hourly check
+  starts slightly earlier than the one before, last hour's jobs still
+  count, and members take the room as it frees up. While members keep
+  asking for the whole cap, follow-ups can then wait until demand drops.
+  This is intended: members come first, and the rolling cap holds.
 
 Staging sets both through repository variables of the same names; the
 deploy refuses values outside those ranges. Production runs four

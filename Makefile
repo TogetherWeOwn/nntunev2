@@ -41,6 +41,7 @@ check-changed:
 staged:
 	@set -euo pipefail; \
 	tree=$$(git write-tree); \
+	bash scripts/lint-workflows.sh --staged --tree "$$tree"; \
 	python3 .github/scripts/comment_block_lint.py --base HEAD --head "$$tree"; \
 	copy=$$(git rev-parse --absolute-git-dir)/staged-copy; \
 	mkdir -p "$$copy"; \

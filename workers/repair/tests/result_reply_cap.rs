@@ -15,7 +15,7 @@ fn valid_result_bytes() -> Vec<u8> {
         }],
         manifest_digest: String::new(),
     };
-    serde_json::to_vec(&result).unwrap()
+    serde_json::to_vec(&result).expect("repair result JSON serializes")
 }
 
 fn padded_to(base: &[u8], target_len: usize) -> Vec<u8> {

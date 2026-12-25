@@ -7,7 +7,7 @@ use nntune_ingest::retry::{
 };
 
 fn poison_msg() -> QueueMsg {
-    build_upload_dispatch("poison_user", SMALL_NZB).unwrap()
+    build_upload_dispatch("poison_user", SMALL_NZB).expect("test fixture")
 }
 
 fn checkpoint_for(msg: &QueueMsg) -> JobCheckpoint {
