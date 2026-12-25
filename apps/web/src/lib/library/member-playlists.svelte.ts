@@ -72,6 +72,8 @@ function createMemberPlaylists() {
 	let unsettled = $state.raw<ReadonlySet<string>>(new Set());
 	/** By request: the key of each create or duplicate that failed. It can still have been saved, and then the same request with the same key returns that playlist. */
 	const failed = new Map<string, string>();
+	/** Per playlist: how many edits this tab has asked for. A copy from before one of them is not what the next Duplicate asks for. */
+	const changes = new Map<string, number>();
 	/** Playlists known only from a read of their own. */
 	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
@@ -97,6 +99,7 @@ function createMemberPlaylists() {
 		slots.clear();
 		proofs.clear();
 		failed.clear();
+		changes.clear();
 		unsettled = new Set();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
@@ -460,6 +463,7 @@ function createMemberPlaylists() {
 		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
 		if (gone(id, message) || (says && last?.says === says)) return false;
 		const at = epoch, ask = { id, says };
+		changes.set(id, (changes.get(id) ?? 0) + 1);
 		let notice = message;
 		const settle = () => (waiting = waiting.filter((other) => other !== ask));
 		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */
@@ -667,7 +671,7 @@ function createMemberPlaylists() {
 			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
-				const made = once(['duplicate', id], (key) => write((api) => api.duplicatePlaylist(id, key), id));
+				const made = once(['duplicate', id, changes.get(id)], (key) => write((api) => api.duplicatePlaylist(id, key), id));
 				lanes.set(`copy ${id}`, lanes.get(id)!);
 				const row = await made;
 				if (!current(at)) return;

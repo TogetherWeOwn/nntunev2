@@ -190,6 +190,7 @@ function keepsKeys(loses: { reply: boolean; list: boolean }) {
 			if (loses.reply) throw new TypeError('Failed to fetch');
 			return Response.json(made.get(request_key), { status: 201 });
 		}
+		if (method !== 'GET') return method === 'PATCH' ? Response.json(row('a', 'Trip')) : new Response(null, { status: 204 });
 		if (loses.list) throw new TypeError('Failed to fetch');
 		return Response.json({ folders: [], playlists: [...made.values(), row('a', 'Mix')] });
 	});
@@ -224,6 +225,40 @@ it('makes two copies when Duplicate is pressed twice before the first answer', a
 	const store = await loaded([row('a', 'Mix')]), made = keepsKeys({ reply: false, list: false });
 	await Promise.all([store.duplicate('a'), store.duplicate('a')]);
 	expect(made.size).toBe(2);
+});
+
+const rename = (store: typeof memberPlaylists) => store.update('a', { name: 'Trip' });
+it.each([
+	['a song was removed', (store: typeof memberPlaylists) => store.removeTrack('a', MBID(2))],
+	['the songs were reordered', (store: typeof memberPlaylists) => store.reorderTracks('a', [MBID(2), MBID(1)])],
+	['it was renamed', rename]
+])('makes a new copy when %s after a Duplicate that got no answer', async (_, edit) => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	keepsKeys(loses);
+	await store.duplicate('a');
+	loses.reply = false;
+	expect(await edit(store)).toBe(true);
+	expect((await store.duplicate('a'))?.id).toBe('made-2');
+});
+
+it('makes a new copy when Duplicate is pressed again before the edit is answered', async () => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	keepsKeys(loses);
+	await store.duplicate('a');
+	loses.reply = false;
+	const [, copy] = await Promise.all([rename(store), store.duplicate('a')]);
+	expect(copy?.id).toBe('made-2');
+	expect(calls().slice(-2)).toEqual(['PATCH /v1/me/playlists/a', 'POST /v1/me/playlists/a/duplicate']);
+});
+
+it('makes a new copy when the edit was made before the first Duplicate failed', async () => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	keepsKeys(loses);
+	await Promise.all([store.duplicate('a'), rename(store)]);
+	loses.reply = false;
+	expect((await store.duplicate('a'))?.id).toBe('made-2');
+	expect(calls().filter((call) => !call.startsWith('GET'))).toEqual(
+		['POST /v1/me/playlists/a/duplicate', 'PATCH /v1/me/playlists/a', 'POST /v1/me/playlists/a/duplicate']);
 });
 
 it('does not keep the key of a failed create for the next account', async () => {
