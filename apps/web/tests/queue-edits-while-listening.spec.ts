@@ -34,6 +34,8 @@ function silence() {
 async function serve(context: BrowserContext, origin: string) {
 	const audio = silence(), asked: number[] = [];
 	let held: PromiseWithResolvers<void> | undefined;
+	let activePlay: string | undefined;
+	let failNext: 'refuse' | 'lose' | undefined;
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.route((url) => url.origin === origin && url.pathname.startsWith('/v1/'), async (route) => {
 		const request = route.request(), { pathname } = new URL(request.url());
@@ -52,7 +54,21 @@ async function serve(context: BrowserContext, origin: string) {
 		if (pathname === player.plays) {
 			const { track_id: trackId, session_id: playbackSessionId, play_id: resumed, check } = request.postDataJSON();
 			if (check) return route.fulfill({ json: { turnstile: null, playing: false } });
-			const playId = resumed ?? `play_${asked.push(...numbers([trackId]))}`;
+			if (resumed) {
+				if (resumed !== activePlay) {
+					return route.fulfill({ status: 404, json: { code: 'not_found', message: 'Not found', retryable: false } });
+				}
+				return route.fulfill({ json: { sessionBinding: 'A'.repeat(43), playbackSessionId, trackId, playId: resumed, durationMs: SECONDS * 1000 } });
+			}
+			const mode = failNext;
+			failNext = undefined;
+			if (mode === 'refuse') {
+				asked.push(...numbers([trackId]));
+				return route.fulfill({ status: 503, json: { code: 'unavailable', message: 'x', retryable: true } });
+			}
+			const playId = `play_${asked.push(...numbers([trackId]))}`;
+			activePlay = playId;
+			if (mode === 'lose') return route.abort('failed');
 			await held?.promise;
 			return route.fulfill({ json: { sessionBinding: 'A'.repeat(43), playbackSessionId, trackId, playId, durationMs: SECONDS * 1000 } });
 		}
@@ -64,7 +80,9 @@ async function serve(context: BrowserContext, origin: string) {
 		hold() {
 			const mine = held = Promise.withResolvers<void>();
 			return () => { held = undefined; mine.resolve(); };
-		}
+		},
+		refuseNext() { failNext = 'refuse'; },
+		loseNext() { failNext = 'lose'; }
 	};
 }
 
@@ -72,7 +90,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 /** Plays Song 1 with Songs 2 and 3 behind it, from the album page. */
 async function listen(context: BrowserContext, page: Page, origin: string) {
-	const { asked, hold } = await serve(context, origin);
+	const { asked, hold, refuseNext, loseNext } = await serve(context, origin);
 	await page.addInitScript(() => {
 		const heard = new Set<HTMLMediaElement>();
 		Object.assign(globalThis, { heard });
@@ -115,7 +133,7 @@ async function listen(context: BrowserContext, page: Page, origin: string) {
 	await openQueue(page);
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
 	await follows([1, 2, 3]);
-	return { asked, hold, edits, follows, nearEnd, visible, active, sounding };
+	return { asked, hold, refuseNext, loseNext, edits, follows, nearEnd, visible, active, sounding };
 }
 
 for (const handover of ['before the song ends', 'after the song has ended'] as const) {
@@ -263,4 +281,31 @@ test('removing the playing song silences it, and Play starts the song that took 
 		.toEqual({ visible: [2, 3], active: [2], sounding: [] });
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
 	await follows([2, 3]);
+});
+
+test('Play replays the ended song after an edit while opening and a refused second start', async ({ context, page, origin }) => {
+	await pinEndOfTrackAdvance(page);
+	const { asked, hold, refuseNext, edits, follows, nearEnd, sounding } = await listen(context, page, origin);
+	const release = hold();
+	await nearEnd(1);
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await expect.poll(sounding).toEqual([]);
+	await edits.add(4);
+	refuseNext();
+	release();
+	await expect(page.getByTestId('queue-announcement')).toHaveText('Could not start the next track. Choose a track to continue.');
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	await follows([1, 2, 3, 4]);
+});
+
+test('Play replays the ended song after a lost next-track answer without an edit', async ({ context, page, origin }) => {
+	await pinEndOfTrackAdvance(page);
+	const { asked, loseNext, follows, nearEnd, sounding } = await listen(context, page, origin);
+	loseNext();
+	await nearEnd(1);
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await expect.poll(sounding).toEqual([]);
+	await expect(page.getByTestId('queue-announcement')).toHaveText('Could not start the next track. Choose a track to continue.');
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	await follows([1, 2, 3]);
 });
