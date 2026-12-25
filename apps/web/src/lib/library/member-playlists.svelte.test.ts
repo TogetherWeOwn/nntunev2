@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
@@ -129,7 +130,38 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`]);
 	release();
 	await Promise.all([removed, order]);
-	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
+	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, orderFrom(MBID(2))]);
+});
+
+/** A new order of playlist `a`, and the order it says it changes. */
+const orderFrom = (...songs: string[]) => `PUT /v1/me/playlists/a/tracks/order?from=${createHash('sha256').update(songs.join()).digest('hex')}`;
+
+it('says which order a new one changes, so that the server can keep the order of another device', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const [one, two, three, four] = [1, 2, 3, 4].map(MBID) as [string, string, string, string];
+	const answers: (Response | Error)[] = [];
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json(url.endsWith('/a') ? { ...row('a', 'Mix'), track_mbids: [one, two, three] } : { folders: [], playlists: [row('a', 'Mix')] });
+		const answer = answers.shift() ?? new Response(null, { status: 204 });
+		if (answer instanceof Error) throw answer;
+		return answer;
+	});
+	const edits = () => calls().filter((call) => !call.startsWith('GET'));
+	await store.read('a');
+	await Promise.all([store.add('a', [four]), store.removeTrack('a', two), store.reorderTracks('a', [four, one, three]), store.reorderTracks('a', [one, four, three])]);
+	expect(edits().slice(2)).toEqual([orderFrom(one, three, four), orderFrom(four, one, three)]);
+
+	// Refused, because another device was first. The move queued behind it was made from the same list, so it must not get through either.
+	await store.read('a');
+	answers.push(Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 }));
+	await Promise.all([store.reorderTracks('a', [two, one, three]), store.reorderTracks('a', [two, three, one])]);
+	expect(edits().slice(4)).toEqual([orderFrom(one, two, three), orderFrom(one, two, three)]);
+
+	// Without an answer it can have been saved or not, so the next move, which has both, names no order.
+	await store.read('a');
+	answers.push(new TypeError('offline'));
+	await Promise.all([store.reorderTracks('a', [two, one, three]), store.reorderTracks('a', [two, three, one])]);
+	expect(edits().slice(6)).toEqual([orderFrom(one, two, three), 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {

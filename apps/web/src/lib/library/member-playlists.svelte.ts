@@ -41,6 +41,8 @@ function createMemberPlaylists() {
 	let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
 	let tracks = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
 	const setTracks = (id: string, order: readonly string[]) => (tracks = new Map(tracks).set(id, order));
+	/** Per playlist: the order the server last said it has, with the edits it has confirmed since. None once an edit got no answer, because it can still have been saved. */
+	const confirmed = new Map<string, readonly string[]>();
 	const dropTracks = (id: string) => (tracks = new Map([...tracks].filter(([key]) => key !== id)));
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
@@ -98,6 +100,7 @@ function createMemberPlaylists() {
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
+		confirmed.clear();
 		playlistDialogs.close();
 		clearToasts();
 	}
@@ -484,6 +487,18 @@ function createMemberPlaylists() {
 		}
 	}
 
+	/** Sends an edit to the songs of a playlist. `next` is what it makes of the order there. */
+	async function sendTracks(id: string, send: (order?: readonly string[]) => Promise<void>, next: (order: readonly string[]) => readonly string[]) {
+		const at = epoch, order = confirmed.get(id);
+		try {
+			await send(order);
+			if (order && at === epoch) confirmed.set(id, next(order));
+		} catch (cause) {
+			if (at === epoch && !refused(cause) && !missing(cause)) confirmed.delete(id);
+			throw cause;
+		}
+	}
+
 	function freeName(base: string) {
 		const taken = new Set(playlists.map((row) => row.name));
 		let n = 1;
@@ -528,6 +543,7 @@ function createMemberPlaylists() {
 			put(id, playlist);
 			if (playlist) {
 				setTracks(id, playlist.track_mbids);
+				confirmed.set(id, playlist.track_mbids);
 				heard(playlist);
 				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
@@ -677,7 +693,7 @@ function createMemberPlaylists() {
 					setTracks(id, [...have, ...fresh]);
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
-			}, (api) => api.addPlaylistTracks(id, fresh), id, () => {
+			}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]), id, () => {
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
 			});
@@ -688,11 +704,11 @@ function createMemberPlaylists() {
 			return change('We couldn’t remove that song.', () => {
 				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
-			}, (api) => api.removePlaylistTrack(id, mbid), id);
+			}, (api) => sendTracks(id, () => api.removePlaylistTrack(id, mbid), (order) => order.filter((entry) => entry !== mbid)), id);
 		},
 
 		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (from) => api.reorderPlaylistTracks(id, order, from), () => order), id);
 		},
 
 		setCover(id: string, cover: Blob | null) {

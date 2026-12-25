@@ -11279,6 +11279,11 @@ pub(crate) fn route_path(
                         | crate::native_rest::PlaylistRoute::Search
                 )
             ) => {}
+        (Method::Put, path)
+            if matches!(
+                crate::native_rest::playlist_route(path),
+                Some(crate::native_rest::PlaylistRoute::Order(_))
+            ) => {}
         _ => return path,
     }
     match url().as_ref().and_then(url::Url::query) {
