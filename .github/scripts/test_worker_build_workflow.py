@@ -43,9 +43,10 @@ def steps(section):
 
 def expression(text, matrix):
     """The value of a GitHub expression that reads only the matrix. Any other one raises LookupError."""
-    text = re.sub(r"\bmatrix\.([\w-]+)", lambda name: repr(matrix[name[1]]), text)
+    text = re.sub(r"\bmatrix\.([\w-]+)", lambda name: repr(matrix[name[1]]), re.sub(r"^\s*\$\{\{|\}\}\s*$", "", text))
     try:
-        return eval(text.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
+        return eval(text.replace("&&", " and ").replace("||", " or ").strip(),
+                    {"__builtins__": {}, "true": True, "false": False})
     except Exception as error:
         raise LookupError(text) from error
 
@@ -59,18 +60,11 @@ def fill(text, matrix):
     return re.sub(r"\$\{\{ *(.+?) *\}\}", value, str(text))
 
 
-# What a step runs, in order: an install of build tools, a move to a Worker's folder, or a build.
-COMMAND = re.compile(
-    r"""worker_tools\.py\ install\b\ *["']?(?P<profile>[^\s"';&|)]*)
-      | \bcd\ ["']?workers/(?P<folder>[^\s"')]+)
-      | (?P<build>worker-build\ --release|deploy\ --dry-run)""", re.X)
-
-
 def worker_builds(workflow):
-    """Yield (job, step name, Worker, tools installed before it) for every Worker build a workflow can run.
+    """Yield (job, step name, Worker, tools installed in an earlier step) for every Worker build a workflow can run.
 
-    A condition or a name that depends on more than the matrix is not known here: such a step counts as
-    run, and a build of an unknown Worker or with unknown tools is left out.
+    A condition or a name that depends on more than the matrix is not known here. A build under such a condition
+    counts, and an install does not. A build of an unknown Worker or with unknown tools is left out.
     """
     for name, job in workflow["jobs"].items():
         matrix = job.get("strategy", {}).get("matrix", {})
@@ -81,10 +75,11 @@ def worker_builds(workflow):
             tools = None
             for step in job.get("steps", ()):
                 try:
-                    if not expression(str(step.get("if", "True")), row):
-                        continue
+                    runs = expression(str(step.get("if", "True")), row)
                 except LookupError:
-                    pass
+                    runs = None
+                if runs is not None and not runs:
+                    continue
                 run = fill(step.get("run", ""), row)
                 env = {key: fill(value, row) for key, value in {**job.get("env", {}), **step.get("env", {})}.items()}
 
@@ -93,16 +88,14 @@ def worker_builds(workflow):
                     loop = re.search(rf"\bfor {re.escape(variable)} in (.+?); do", run)
                     return (loop[1] if loop else env.get(variable, "$")).split() if text.startswith("$") else [text]
 
-                folder = ""
-                for command in COMMAND.finditer(f"cd {step.get('working-directory', '')}\n{run}"):
-                    if command.lastgroup == "profile":
-                        tools = " ".join(words(command["profile"])) or "ordinary"
-                    elif command.lastgroup == "folder":
-                        folder = command["folder"]
-                    elif "$" not in (tools or ""):
+                if "$" not in (tools or "") and ("worker-build --release" in run or "deploy --dry-run" in run):
+                    for folder in re.findall(r"""\bcd ["']?workers/([^\s"')]+)""", f"cd {step.get('working-directory', '')}\n{run}"):
                         for worker in words(folder):
                             if (ROOT / "workers" / worker / "Cargo.toml").is_file():
                                 yield name, step.get("name"), worker, tools
+                # worker_tools.py writes GITHUB_PATH, which only later steps read.
+                for install in re.finditer(r"""worker_tools\.py install\b *["']?([^\s"';&|)]*)""", run):
+                    tools = (" ".join(words(install[1])) or "ordinary") if runs else None
 
 
 class WorkerBuildWorkflowTests(unittest.TestCase):
@@ -542,23 +535,35 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 built.add(worker)
                 with self.subTest(job=f"{path.name}:{job_name}", step=step, worker=worker):
                     needs, = [other for other in ("ordinary", "stream") if fits(other, worker)]
-                    self.assertTrue(tools and fits(tools, worker), "run `worker_tools.py install{}` in an earlier step".format(
+                    self.assertTrue(tools and fits(tools, worker), "run `worker_tools.py install{}` in an earlier step, with no `if` or one that reads only the matrix".format(
                         "" if needs == "ordinary" else f" {needs}"))
         self.assertLessEqual({"api", "mb", "ingest", "stream", "repair", "transcode"}, built)
 
-    def test_a_build_has_only_the_tools_installed_before_it(self):
-        def install(profile):
-            return f"python3 -I .github/scripts/worker_tools.py install {profile}\n"
-
-        def built(*runs):
-            return [found[2:] for found in worker_builds({"jobs": {"build": {"steps": [{"run": run} for run in runs]}}})]
-
-        api = "(cd workers/api && worker-build --release -- --locked)\n"
+    def test_a_build_has_only_the_tools_that_an_earlier_step_installed(self):
+        ordinary, stream_tools = (f"python3 -I .github/scripts/worker_tools.py install{name}\n" for name in ("", " stream"))
         stream = "cd workers/stream\nnpx wrangler deploy --dry-run\n"
-        self.assertEqual(built(install("stream") + stream), [("stream", "stream")])
-        self.assertEqual(built(stream + install("stream")), [("stream", None)])
-        self.assertEqual(built(stream + install("stream"), stream), [("stream", None), ("stream", "stream")])
-        self.assertEqual(built(install("") + api + install("stream") + stream), [("api", "ordinary"), ("stream", "stream")])
+
+        def tools(*runs):
+            return [found[3] for found in worker_builds({"jobs": {"build": {"steps": [{"run": run} for run in runs]}}})]
+
+        self.assertEqual(tools(stream_tools, stream), ["stream"])
+        self.assertEqual(tools(ordinary, stream_tools, stream), ["stream"])
+        self.assertEqual(tools(ordinary, stream_tools + stream, stream), ["ordinary", "stream"])
+        self.assertEqual(tools(stream + stream_tools), [None])
+
+    def test_an_install_counts_only_when_its_condition_is_known_to_hold(self):
+        def tools(condition):
+            install = {"run": "python3 -I .github/scripts/worker_tools.py install", "if": condition}
+            build = {"run": 'cd "workers/$WORKER"\nworker-build --release', "env": {"WORKER": "${{ matrix.worker }}"}}
+            matrix = {"worker": ["api", "mb"]}
+            return dict(found[2:] for found in worker_builds(
+                {"jobs": {"build": {"strategy": {"matrix": matrix}, "steps": [install, build]}}}))
+
+        for condition in ("matrix.worker == 'api'", "${{ matrix.worker == 'api' }}", "${{matrix.worker == 'api' && true}}"):
+            self.assertEqual(tools(condition), {"api": "ordinary", "mb": None}, condition)
+        for condition in (False, "${{ false }}", "github.ref == 'x'", "${{ steps.cache.outputs.hit != 'true' }}"):
+            self.assertEqual(tools(condition), {"api": None, "mb": None}, condition)
+        self.assertEqual(tools("${{ true }}"), {"api": "ordinary", "mb": "ordinary"})
 
     def test_test_site_build_installs_canonical_tools_before_the_api_build(self):
         workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
