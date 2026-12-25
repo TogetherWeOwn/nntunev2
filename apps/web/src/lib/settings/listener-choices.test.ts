@@ -1,0 +1,144 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
+
+vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+
+type Who = 'A' | 'B';
+type Rows = { hidden: string[]; taste: string[]; mono: boolean };
+const signInOf = (who: Who) => `${who.repeat(42)}A`;
+const SONG = 'aaaaaaaa-0000-4000-8000-000000000001', ARTIST = 'bbbbbbbb-0000-4000-8000-000000000001';
+
+/** The server: whose cookie the browser has, and what is stored for each listener. `api` is `before` for one that knows no names. */
+let cookie: Who, rows: Record<Who, Rows>, api: 'now' | 'before', down: boolean, said: string[];
+/** Runs before the server looks at the cookie of a read. */
+let read: ((path: string) => Promise<void> | void) | undefined;
+
+async function server(url: string, { method = 'GET', headers, body }: RequestInit = {}): Promise<Response> {
+	const path = url.replace('https://api.example.test/v1/me/', '');
+	if (method === 'GET') {
+		await read?.(path);
+		if (down) return Response.json({}, { status: 503 });
+		const own = rows[cookie], name = api === 'now' && { session_binding: signInOf(cookie) };
+		if (path === 'settings') return Response.json({ show_unavailable: true, mono_audio: own.mono, ...name });
+		if (path === 'taste-exclusions') return Response.json({ items: own.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), ...name });
+		const of = (kind: string) => own.hidden.filter((entry) => entry.startsWith(kind)).map((entry) => ({ id: entry.split('/')[1], title: 'Song', artist: 'Band', name: 'Band' }));
+		return Response.json({ tracks: of('tracks'), artists: of('artists'), ...name });
+	}
+	if (api === 'now' && new Headers(headers).get(SESSION_BINDING_HEADER) !== signInOf(cookie)) return Response.json({ error: 'session binding mismatch' }, { status: 412 });
+	const own = rows[cookie], sent = body ? JSON.parse(body as string) : {};
+	const put = (list: string[], entry: string) => method === 'PUT' ? [...new Set([...list, entry])] : list.filter((one) => one !== entry);
+	if (path === 'settings') own.mono = sent.mono_audio;
+	else if (path === 'taste-exclusions') own.taste = put(own.taste, sent.target_id);
+	else own.hidden = put(own.hidden, path.replace('hidden/', ''));
+	return Response.json({ show_unavailable: true });
+}
+
+const generation = () => window.localStorage.getItem(AUTH_GENERATION_KEY);
+beforeEach(async () => {
+	vi.resetModules();
+	cookie = 'A', api = 'now', down = false, read = undefined, said = [];
+	rows = { A: { hidden: [], taste: [], mono: false }, B: { hidden: [], taste: [], mono: false } };
+	const kept: Record<string, string> = {};
+	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: Object.assign(Object.create({
+		getItem: (key: string) => kept[key] ?? null, setItem: (key: string, value: string) => void (kept[key] = value), removeItem: (key: string) => void delete kept[key]
+	})) }));
+	vi.stubGlobal('caches', { keys: async () => [] });
+	vi.stubGlobal('fetch', vi.fn(server));
+	(await import('../shell/toasts.js')).onToasts((toasts) => { said = toasts.map(({ message }) => message); });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+/** Every choice, as a page shows it and changes it. */
+const choices = {
+	'a hidden song': async () => {
+		const { hidden } = await import('./hidden.svelte.js');
+		return { store: hidden, press: (on: boolean) => on ? hidden.hideTrack(SONG as never, 'Song', 'Band') : hidden.unhideTrack(SONG as never), shows: () => hidden.isTrackHidden({ recordingMbid: SONG as never }), kept: { hidden: [`tracks/${SONG}`] }, says: [] };
+	},
+	'a blocked artist': async () => {
+		const { hidden } = await import('./hidden.svelte.js');
+		return { store: hidden, press: (on: boolean) => on ? hidden.hideArtist(ARTIST, 'Band') : hidden.unhideArtist(ARTIST), shows: () => hidden.isArtistHidden({ artistMbid: ARTIST }), kept: { hidden: [`artists/${ARTIST}`] }, says: [] };
+	},
+	'a song left out of the taste profile': async () => {
+		const { tasteExclusions } = await import('./taste-exclusions.svelte.js');
+		return { store: tasteExclusions, press: (on: boolean) => tasteExclusions.set('track', 't1', on), shows: () => tasteExclusions.has('track', 't1'), kept: { taste: ['t1'] }, says: ['We couldn’t update your taste profile. Try again.'] };
+	},
+	'an account setting': async () => {
+		const { memberSettings } = await import('./member-settings.svelte.js');
+		return { store: memberSettings, press: (on: boolean) => memberSettings.update({ mono_audio: on }).then(() => true, () => false), shows: () => memberSettings.value.mono_audio, kept: { mono: true }, says: [] };
+	}
+};
+const none = (): Rows => ({ hidden: [], taste: [], mono: false });
+
+describe.each(Object.entries(choices))('%s', (_, open) => {
+	it.each([[true, 'made'], [false, 'taken back']])('of a page that never heard of a switch is not stored for the next listener, whose own is (%s: %s)', async (on) => {
+		const { store, press, shows, kept, says } = await open();
+		// Whatever the press asks for, it would change something for the next listener.
+		const begin = on ? none() : { ...none(), ...kept };
+		rows = { A: structuredClone(begin), B: structuredClone(begin) };
+		await store.load();
+		const before = generation();
+		cookie = 'B';
+		expect(await press(on)).toBe(false);
+		expect(rows).toEqual({ A: begin, B: begin });
+		expect(said).toEqual(says);
+		// The other tabs of this browser hear of it, and this page loads for the next listener by itself.
+		expect(generation()).not.toBe(before);
+		await vi.waitFor(() => expect(store.loaded).toBe(true));
+		expect(shows()).toBe(!on);
+		expect(await press(on)).toBe(true);
+		expect(rows).toEqual({ A: begin, B: on ? { ...none(), ...kept } : none() });
+	});
+
+	it('is stored without a name by an API from before the names, as after a rollback', async () => {
+		api = 'before';
+		const { store, press, kept } = await open();
+		await store.load();
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+	});
+
+	it('is not stored while no answer has named the sign-in, and nobody is taken for a new listener because of it', async () => {
+		down = true;
+		const { store, press, kept } = await open();
+		await store.load();
+		const before = generation();
+		expect(await press(true)).toBe(false);
+		expect(rows).toEqual({ A: none(), B: none() });
+		expect(generation()).toBe(before);
+		down = false;
+		await store.load();
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+	});
+});
+
+it('a song hidden before the list has come waits for it, and is stored for the listener who pressed', async () => {
+	const { store, press, shows, kept } = await choices['a hidden song']();
+	const answer = Promise.withResolvers<void>();
+	read = () => answer.promise;
+	const done = press(true);
+	expect(shows()).toBe(true);
+	await new Promise((resolve) => setTimeout(resolve));
+	expect(rows.A).toEqual(none());
+	answer.resolve();
+	expect(await done).toBe(true);
+	expect(store.loaded).toBe(true);
+	expect(shows()).toBe(true);
+	expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+});
+
+it('an answer for someone else than the answers before it is dropped, and everything loads for that one', async () => {
+	rows.A = { hidden: [`tracks/${SONG}`], taste: [], mono: true };
+	rows.B = { hidden: [], taste: ['t1'], mono: false };
+	const [song, taste, setting] = [await choices['a hidden song'](), await choices['a song left out of the taste profile'](), await choices['an account setting']()];
+	await Promise.all([song.store.load(), setting.store.load()]);
+	expect([song.shows(), setting.shows()]).toEqual([true, true]);
+	const before = generation();
+	cookie = 'B';
+	await taste.store.load();
+	expect(generation()).not.toBe(before);
+	await vi.waitFor(() => expect([song.store.loaded, taste.store.loaded, setting.store.loaded]).toEqual([true, true, true]));
+	expect([song.shows(), taste.shows(), setting.shows()]).toEqual([false, true, false]);
+	expect(await song.press(true)).toBe(true);
+	expect(rows.B.hidden).toEqual([`tracks/${SONG}`]);
+});

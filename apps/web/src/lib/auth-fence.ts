@@ -38,7 +38,7 @@ const pendingMarker = (key: string) => key.startsWith(PENDING_PREFIX);
 const invalidation = new EventTarget();
 
 /** The storage event that tells the other tabs does not come to this one. */
-function endSessions() {
+export function endSessions() {
 	retireAccountSession();
 	invalidation.dispatchEvent(new Event('invalidate'));
 }

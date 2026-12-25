@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
+import { ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, readChoices, reloadAfterSwitch, sendChoice, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 
 function createMemberSettings() {
@@ -32,7 +32,7 @@ function createMemberSettings() {
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const settings = await (await accountClient(account)).getMemberSettings();
+				const settings = await readChoices(account, (api) => api.getMemberSettings());
 				if (run === epoch) {
 					loaded = true;
 					confirmed = settings;
@@ -64,7 +64,7 @@ function createMemberSettings() {
 			publish({ ...value, ...patch });
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await presser.send((api) => api.putMemberSettings(patch));
+				await sendChoice(presser, (api, named) => api.putMemberSettings(patch, named));
 				if (run === epoch) confirmed = { ...confirmed, ...patch };
 			});
 			saves = save.catch(() => {});

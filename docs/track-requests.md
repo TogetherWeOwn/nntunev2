@@ -134,6 +134,13 @@ that the page acts only for the listener it shows, so do not add it to an older 
 binding in the header; one of another session answers `412`. `GET /v1/me/library` and the
 import also return `session_binding`, so the page can tell whose items it got.
 
+Hide, the account settings and the taste profile require the header on every change:
+`PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and `DELETE
+/v1/me/taste-exclusions`. The binding comes from the `GET` of the same routes. A change without
+it, or with one of another session, answers `412` and stores nothing. The web app then loads
+again for the listener of now, in every tab. It sends no header if no answer gave it a binding,
+as with an API from before this, which stores the change.
+
 | Route | Purpose |
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |

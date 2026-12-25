@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiError, bindPress, isOtherSignIn, readChoices, reloadAfterSwitch, sendChoice, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
@@ -34,7 +34,7 @@ function createHidden() {
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await (await accountClient(account)).getHidden();
+				const list = await readChoices(account, (api) => api.getHidden());
 				if (run !== epoch) return;
 				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
 				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);
@@ -65,19 +65,21 @@ function createHidden() {
 		write(next ?? undefined);
 		const save = saves.then(async () => {
 			if (run !== epoch) throw new Error('Account changed');
-			await presser.send<unknown>((api) => {
-				if (!next) return api.unhide(kind, key);
+			// The list can still be on its way, and only an answer says whose the page is.
+			if (!loaded) await load();
+			await sendChoice(presser, (api, named) => {
+				if (!next) return api.unhide(kind, key, named);
 				return api.hide(kind === 'track' ? { kind, id: key, title: (next as HiddenTrack).title, artist: (next as HiddenTrack).artist }
-					: { kind, id: key, name: (next as HiddenArtist).name });
+					: { kind, id: key, name: (next as HiddenArtist).name }, named);
 			});
 		});
 		saves = save.catch(() => {});
 		try {
 			await save;
 			return true;
-		} catch {
+		} catch (cause) {
 			if (run === epoch && map().get(key) === (next ?? undefined)) write(before);
-			return await presser.tells(run === epoch) ? false : undefined;
+			return isOtherSignIn(cause) || await presser.tells(run === epoch) ? false : undefined;
 		}
 	}
 

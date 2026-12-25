@@ -2577,6 +2577,27 @@ fn require_session_binding(
     Ok(binding)
 }
 
+/// For Hide, the account settings and what stays out of the taste profile. As a Like does, the page names the sign-in that it was loaded for.
+/// A page from before those names sends none. It can still show the listener before, so it is refused too.
+async fn authenticate_choice<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    named: Option<&str>,
+) -> Result<SessionClaims, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _) = preference_authenticate(ctx, req, true).await?;
+    if named.is_none() {
+        return Err(older_page());
+    }
+    require_session_binding(&claims, named)?;
+    Ok(claims)
+}
+
 /// Tells that a page in this browser still has something that it could not send. See [`require_import_binding`].
 const OLD_PAGE_COOKIE: &str = "__Host-nntune-old-page";
 
@@ -2609,6 +2630,13 @@ fn holds_old_page(req: &Request, named: Option<&str>) -> bool {
 /// so a web app without the account checks of `auth-fence.ts` must never send it.
 pub(crate) const PAGE_HEADER: &str = "x-nntune-page";
 
+fn older_page() -> Response {
+    json_response(
+        412,
+        serde_json::json!({"error": "this page is from an older web app, reload it"}),
+    )
+}
+
 /// Refuses a write with a session cookie from a page that does not send [`PAGE_HEADER`]. That page can still show the listener before.
 /// It can ask who is signed in and name that one, and its Save and Hide name nobody, so nothing in the request or in the session tells the two apart.
 /// It can still read, sign in and sign out. Imports have their own refusal, see [`require_import_binding`].
@@ -2624,12 +2652,7 @@ pub(crate) fn refuse_older_page(req: &Request, names_itself: bool) -> Option<Res
                 | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
         );
     let by_cookie = req.authorization.is_none() && session_cookie_value(req).is_some();
-    (by_cookie && !names_itself && !allowed).then(|| {
-        json_response(
-            412,
-            serde_json::json!({"error": "this page is from an older web app, reload it"}),
-        )
-    })
+    (by_cookie && !names_itself && !allowed).then(older_page)
 }
 
 pub(crate) const BOUND_TASTE_PATH: &str = "/v1/me/taste/session";
@@ -10791,10 +10814,12 @@ where
             heap_route(|| member_mixes::get(ctx, req, query)).await
         }
         ("GET", member_settings::PATH) => heap_route(|| member_settings::get(ctx, req)).await,
-        ("PUT", member_settings::PATH) => heap_route(|| member_settings::put(ctx, req)).await,
+        ("PUT", member_settings::PATH) => {
+            heap_route(|| member_settings::put(ctx, req, expected_session_binding)).await
+        }
         ("GET", member_hidden::PATH) => heap_route(|| member_hidden::list(ctx, req)).await,
         ("PUT" | "DELETE", path) if crate::native_rest::hidden_item_target(path).is_some() => {
-            heap_route(|| member_hidden::item(ctx, req)).await
+            heap_route(|| member_hidden::item(ctx, req, expected_session_binding)).await
         }
         ("GET", crate::native_rest::MEMBER_LIBRARY_PATH) => {
             heap_route(|| member_library::list(ctx, req)).await
@@ -10806,9 +10831,11 @@ where
             heap_route(|| daylist::get(ctx, req, query)).await
         }
         ("GET", taste_exclusions::PATH) => heap_route(|| taste_exclusions::get(ctx, req)).await,
-        ("PUT", taste_exclusions::PATH) => heap_route(|| taste_exclusions::put(ctx, req)).await,
+        ("PUT", taste_exclusions::PATH) => {
+            heap_route(|| taste_exclusions::put(ctx, req, expected_session_binding)).await
+        }
         ("DELETE", taste_exclusions::PATH) => {
-            heap_route(|| taste_exclusions::delete(ctx, req)).await
+            heap_route(|| taste_exclusions::delete(ctx, req, expected_session_binding)).await
         }
         ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
         ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
@@ -10999,6 +11026,7 @@ pub(crate) mod tests {
     mod member_playlists {
         mod postgres_tests {
             include!("../tests/fixtures/member_playlists_postgres.rs");
+            include!("../tests/fixtures/listener_choices_postgres.rs");
         }
     }
 
@@ -15951,6 +15979,34 @@ pub(crate) mod tests {
                 body: body.map(|b| b.into_bytes()).unwrap_or_default(),
             };
             block_on(handle(&self.ctx(), &req))
+        }
+
+        /// As `call_full`, from a page that was loaded for the sign-in of its cookie and names it.
+        fn call_named(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+            cookie: Option<String>,
+            origin: Option<&str>,
+        ) -> Response {
+            let named = cookie
+                .as_deref()
+                .map(|one| current_likes_binding(self, one));
+            let req = Request {
+                method: method.to_string(),
+                path: path.to_string(),
+                cookie,
+                origin: origin.map(str::to_string),
+                authorization: None,
+                stripe_signature: None,
+                body: body.map(|b| b.into_bytes()).unwrap_or_default(),
+            };
+            block_on(handle_with_session_binding(
+                &self.ctx(),
+                &req,
+                named.as_deref(),
+            ))
         }
 
         fn call_bearer(&self, method: &str, path: &str, authorization: Option<String>) -> Response {

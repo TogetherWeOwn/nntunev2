@@ -23,7 +23,7 @@ fn label(text: &str, required: bool) -> Option<String> {
     (chars <= MAX_LABEL_CHARS && (chars > 0 || !required)).then(|| text.to_owned())
 }
 
-fn list_body(rows: &[HiddenRow]) -> serde_json::Value {
+fn list_body(rows: &[HiddenRow], binding: &str) -> serde_json::Value {
     let of = |kind: HiddenKind| rows.iter().filter(move |row| row.kind == kind.as_str());
     serde_json::json!({
         "tracks": of(HiddenKind::Track)
@@ -32,6 +32,7 @@ fn list_body(rows: &[HiddenRow]) -> serde_json::Value {
         "artists": of(HiddenKind::Artist)
             .map(|row| serde_json::json!({"id": row.mbid, "name": row.title}))
             .collect::<Vec<_>>(),
+        "session_binding": binding,
     })
 }
 
@@ -47,12 +48,16 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.hidden_list(&claims.user_id).await {
-        Ok(rows) => json_response(200, list_body(&rows)),
+        Ok(rows) => json_response(200, list_body(&rows, &session_binding(&claims))),
         Err(_) => unavailable(),
     }
 }
 
-pub(super) async fn item<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn item<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    named: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -62,8 +67,8 @@ where
     let Some((kind, mbid)) = crate::native_rest::hidden_item_target(&req.path) else {
         return not_found();
     };
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
-        Ok(pair) => pair,
+    let claims = match authenticate_choice(ctx, req, named).await {
+        Ok(claims) => claims,
         Err(resp) => return resp,
     };
     if req.method == "DELETE" {

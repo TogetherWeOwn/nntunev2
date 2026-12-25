@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, reloadAfterSwitch, type TasteKind } from '../api/client.js';
+import { ApiError, bindPress, isOtherSignIn, readChoices, reloadAfterSwitch, sendChoice, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
@@ -34,7 +34,7 @@ function createTasteExclusions() {
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const items = await (await accountClient(account)).getTasteExclusions();
+				const { items } = await readChoices(account, (api) => api.getTasteExclusions());
 				if (run === epoch) {
 					excluded = new Set(items.map(({ kind, target_id }) => keyOf(kind, target_id)));
 					loaded = true;
@@ -61,16 +61,16 @@ function createTasteExclusions() {
 			write(key, on);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await presser.send((api) => api.setTasteExclusion(kind, id, on));
+				await sendChoice(presser, (api, named) => api.setTasteExclusion(kind, id, on, named));
 			});
 			saves = save.catch(() => {});
 			try {
 				await save;
 				if (presser.isCurrent()) pushToast(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
 				return true;
-			} catch {
+			} catch (cause) {
 				if (run === epoch && excluded.has(key) === on) write(key, !on);
-				if (await presser.tells()) pushToast('We couldn’t update your taste profile. Try again.');
+				if (isOtherSignIn(cause) || await presser.tells()) pushToast('We couldn’t update your taste profile. Try again.');
 				return false;
 			}
 		}
