@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test as base, type Page } from '@playwright/test';
+import { expect, test as base, type Page, type Route } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -101,6 +101,72 @@ test('Edit details renames, describes and covers a playlist, cropped to a small 
 	await expect(page.getByRole('heading', { level: 1, name: 'Morning run' })).toBeVisible();
 	await expect.poll(() => api.playlists.get('mix')).toMatchObject({ name: 'Morning run', description: 'Easy pace.', cover: true });
 	await expect(page.locator('header.collection img[src*="/playlist-covers/"]')).toBeVisible();
+});
+
+const editDetails = async (page: Page) => {
+	await page.getByRole('button', { name: 'Edit details' }).first().click();
+	return page.getByRole('dialog', { name: 'Edit details' });
+};
+const cut = (route: Route) => route.abort();
+const notSaved = (page: Page) => page.getByText('We couldn’t save that change.');
+
+for (const offline of [false, true]) test(`Edit details keeps the text when ${offline ? 'the connection is gone' : 'only the save is lost'}, and Save sends it again`, async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
+	let down = true;
+	await page.route('**/v1/me/playlists**', (route) => down && (offline || route.request().method() === 'PATCH') ? cut(route) : route.fallback());
+	let dialog = await editDetails(page);
+	await dialog.getByLabel('Name').fill('Morning run');
+	await dialog.getByLabel('Description').fill('Easy pace, then hills.');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect(notSaved(page)).toBeVisible();
+	const retry = page.getByRole('main').getByRole('button', { name: 'Try again' });
+	if (offline) await expect(retry).toBeVisible();
+	down = false;
+	if (offline) await retry.click();
+
+	dialog = await editDetails(page);
+	await expect(dialog.getByLabel('Name')).toHaveValue('Morning run');
+	await expect(dialog.getByLabel('Description')).toHaveValue('Easy pace, then hills.');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect.poll(() => api.playlists.get('mix')).toMatchObject({ name: 'Morning run', description: 'Easy pace, then hills.' });
+	await expect(page.getByRole('heading', { level: 1, name: 'Morning run' })).toBeVisible();
+});
+
+test('Edit details keeps a cropped photo that was not saved, until Cancel', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const covers: Buffer[] = [];
+	await page.route('**/v1/me/playlists/mix/cover', (route) => {
+		covers.push(route.request().postDataBuffer()!);
+		return covers.length < 3 ? cut(route) : route.fallback();
+	});
+	const saveFails = async () => {
+		const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/cover'));
+		await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+		await failed;
+		await expect(page.getByText('We couldn’t save the cover.').first()).toBeVisible();
+	};
+	let dialog = await editDetails(page);
+	await dialog.locator('input[type=file]').setInputFiles(photo);
+	await page.getByRole('button', { name: 'Use photo' }).click();
+	await saveFails();
+
+	dialog = await editDetails(page);
+	await expect(dialog.locator('.tile img')).toHaveAttribute('src', /^blob:/);
+	await saveFails();
+	expect(covers[1]!.equals(covers[0]!)).toBe(true);
+
+	dialog = await editDetails(page);
+	await expect(dialog.locator('.tile img')).toHaveAttribute('src', /^blob:/);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	dialog = await editDetails(page);
+	await expect(dialog.getByRole('button', { name: 'Remove photo' })).toHaveCount(0);
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(dialog).toHaveCount(0);
+	expect(covers).toHaveLength(2);
+	expect(api.playlists.get('mix')!.cover).toBe(false);
 });
 
 test('Delete asks first, then removes the playlist and leaves its page', async ({ page, origin }) => {

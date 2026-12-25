@@ -15,6 +15,8 @@ import { saved } from './saved.svelte.js';
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 
+/** What Edit details can change. `cover: null` takes the photo away. */
+export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 /**
  * How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell.
@@ -61,6 +63,8 @@ function createMemberPlaylists() {
 	let access = $state.raw<ReadonlyMap<string, PlaylistAccess>>(new Map());
 	/** Those that the browser had no room for. */
 	let unstored: ReadonlySet<string> = new Set();
+	/** What Edit details last sent of each playlist, until the server has it. `failed` once it was not saved. */
+	let drafts: { id: string; key: string; value: unknown; failed: boolean }[] = [];
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
@@ -95,6 +99,7 @@ function createMemberPlaylists() {
 		slots.clear();
 		proofs.clear();
 		unsettled = new Set();
+		drafts = [];
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -129,6 +134,18 @@ function createMemberPlaylists() {
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
+
+	/** Keeps what is sent until it is saved. A newer save of the same thing takes its place, whichever of them ends first. */
+	async function keepDraft(id: string, details: PlaylistDetails, send: (failed: () => void) => Promise<boolean>) {
+		const mine: typeof drafts = Object.entries(details).map(([key, value]) => ({ id, key, value, failed: false }));
+		drafts = [...drafts.filter((one) => one.id !== id || !(one.key in details)), ...mine];
+		const saved = await send(() => mine.forEach((one) => (one.failed = true)));
+		drafts = drafts.filter((one) => !mine.includes(one) || (one.failed && !saved));
+	}
+
+	/** Drops what the server has after all, because only its answer was lost. */
+	const landed = (found: readonly PlaylistSummary[]) => (drafts = drafts.filter(({ id, key, value, failed }) =>
+		!failed || !found.some((row) => row.id === id && value === row[key === 'cover' ? 'cover_url' : key as 'name' | 'description'])));
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
 
@@ -305,6 +322,7 @@ function createMemberPlaylists() {
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
+		landed(playlists);
 		unlisted = new Set();
 		unsettled = new Set();
 		playlists.forEach(({ daylist }) => turnedUp(daylist));
@@ -437,7 +455,7 @@ function createMemberPlaylists() {
 	/** Shows the edit at once. One with `says` changes who has access, so it shows only that until the server confirms it. */
 	async function change(
 		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
-		{ lane, says, check }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check } = {}
+		{ lane, says, check, failed }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check; failed?: () => void } = {}
 	): Promise<boolean> {
 		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
 		if (gone(id, message) || (says && last?.says === says)) return false;
@@ -479,6 +497,7 @@ function createMemberPlaylists() {
 			return true;
 		} catch (cause) {
 			if (current(at)) settle();
+			failed?.();
 			await recover(at, cause, notice, id);
 			return false;
 		}
@@ -527,6 +546,7 @@ function createMemberPlaylists() {
 			agreed(id);
 			put(id, playlist);
 			if (playlist) {
+				landed([playlist]);
 				setTracks(id, playlist.track_mbids);
 				heard(playlist);
 				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
@@ -584,14 +604,25 @@ function createMemberPlaylists() {
 			}
 		},
 
-		update(id: string, patch: PlaylistPatch) {
+		/** What Edit details sent and the server did not save. */
+		unsavedDetails: (id: string): PlaylistDetails => Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
+		discardDetails: (id: string) => void (drafts = drafts.filter((one) => one.id !== id || !one.failed)),
+
+		saveDetails(id: string, { cover, ...patch }: PlaylistDetails) {
+			// Both take their turn now, so a cover chosen later cannot be overtaken by this one.
+			if (Object.keys(patch).length) void keepDraft(id, patch, (failed) => this.update(id, patch, failed));
+			if (cover !== undefined) void keepDraft(id, { cover }, (failed) => this.setCover(id, cover, failed));
+		},
+
+		/** `failed` runs as soon as the edit is known not to be saved, before the library is read again. */
+		update(id: string, patch: PlaylistPatch, failed?: () => void) {
 			const name = patch.name === undefined ? undefined : cleanName(patch.name);
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			let signIn: string | undefined;
 			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch;
-			if (is_public === undefined) return change(message, show, send, id);
+			if (is_public === undefined) return change(message, show, send, id, undefined, { failed });
 			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
 				// Another tab can have stored a change since this one last looked.
 				recall();
@@ -695,8 +726,8 @@ function createMemberPlaylists() {
 			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
 		},
 
-		setCover(id: string, cover: Blob | null) {
-			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh);
+		setCover(id: string, cover: Blob | null, failed?: () => void) {
+			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh, { failed });
 		},
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {
