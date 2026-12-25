@@ -156,16 +156,9 @@ pub fn plans_select_statement() -> &'static str {
     "SELECT id, price_cents, stream_hours_month, max_concurrent_streams, hidden, enabled FROM plans ORDER BY price_cents ASC, id ASC"
 }
 
-pub fn subscription_ever_paid_statement() -> &'static str {
-    "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND paid_through_at IS NOT NULL) OR EXISTS(SELECT 1 FROM plan_assignments WHERE user_id = $1) AS ever_paid"
-}
-
 /// Whether the member paid once or held an owner term, and whether they are an admin.
-pub fn member_standing_statement() -> String {
-    format!(
-        "SELECT ({}) AS ever_paid, EXISTS(SELECT 1 FROM users WHERE id = $1 AND role = 'admin') AS admin",
-        subscription_ever_paid_statement()
-    )
+pub fn member_standing_statement() -> &'static str {
+    "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND paid_through_at IS NOT NULL) OR EXISTS(SELECT 1 FROM plan_assignments WHERE user_id = $1) AS ever_paid, EXISTS(SELECT 1 FROM users WHERE id = $1 AND role = 'admin') AS admin"
 }
 
 #[cfg(test)]
@@ -196,9 +189,9 @@ mod tests {
             "plans select",
         );
         assert_eq!(
-            subscription_ever_paid_statement(),
-            "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND paid_through_at IS NOT NULL) OR EXISTS(SELECT 1 FROM plan_assignments WHERE user_id = $1) AS ever_paid",
-            "ever-paid probe",
+            member_standing_statement(),
+            "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND paid_through_at IS NOT NULL) OR EXISTS(SELECT 1 FROM plan_assignments WHERE user_id = $1) AS ever_paid, EXISTS(SELECT 1 FROM users WHERE id = $1 AND role = 'admin') AS admin",
+            "member standing",
         );
     }
 

@@ -6433,7 +6433,7 @@ impl Store for PgStore {
                 let subscription = rows.first().map(get).transpose()?;
                 let standing = client
                     .query_typed_one(
-                        &crate::billing::member_standing_statement(),
+                        crate::billing::member_standing_statement(),
                         &[(&user_id, Type::TEXT)],
                     )
                     .await
@@ -6455,7 +6455,7 @@ impl Store for PgStore {
                 let client = self.connect().await?;
                 let rows = client
                     .query_typed(
-                        crate::billing::subscription_ever_paid_statement(),
+                        crate::billing::member_standing_statement(),
                         &[(&user_id, Type::TEXT)],
                     )
                     .await

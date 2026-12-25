@@ -132,7 +132,7 @@ async fn entitlement(client: &Client, user: &str, at: u64) -> (EffectivePlan, bo
         }
     };
     let ever_paid: bool = client
-        .query_one(billing::subscription_ever_paid_statement(), &[&user])
+        .query_one(billing::member_standing_statement(), &[&user])
         .await
         .unwrap()
         .get("ever_paid");
@@ -375,7 +375,7 @@ async fn member_access(client: &Client, user: &str) -> MemberAccess {
         .await
         .unwrap();
     let standing = client
-        .query_one(&billing::member_standing_statement(), &[&user])
+        .query_one(billing::member_standing_statement(), &[&user])
         .await
         .unwrap();
     MemberAccess {
