@@ -48,7 +48,6 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 // TWO Music abandons a live request after 15 s, and the match is its slowest step.
-#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
 const COVER_READ_MS: u64 = 4_000;
 
@@ -9581,12 +9580,12 @@ impl Store for PgStore {
         mbid: &str,
         now: i64,
     ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
-        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-        if let Some(env) = &self.env {
-            return Self::bounded(
-                async {
+        Self::bounded(
+            async {
+                #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                if let Some(env) = &self.env {
                     let mirror = self.connect_mirror().await?;
-                    crate::request_fulfilment::runtime::live_match(
+                    return crate::request_fulfilment::runtime::live_match(
                         env,
                         mirror,
                         &self.trace_id,
@@ -9594,20 +9593,20 @@ impl Store for PgStore {
                         now,
                     )
                     .await
-                    .map_err(|_| StoreError)
-                },
-                LIVE_MATCH_TIMEOUT_MS,
-            )
-            .await;
-        }
-        #[cfg(all(test, feature = "postgres-tests"))]
-        if let Some(source) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
-            return crate::request_fulfilment::match_live(&*source, mbid, now)
-                .await
-                .map_err(|_| StoreError);
-        }
-        let _ = (mbid, now);
-        Err(StoreError)
+                    .map_err(|_| StoreError);
+                }
+                #[cfg(all(test, feature = "postgres-tests"))]
+                if let Some(source) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
+                    return crate::request_fulfilment::match_live(&*source, mbid, now)
+                        .await
+                        .map_err(|_| StoreError);
+                }
+                let _ = (mbid, now);
+                Err(StoreError)
+            },
+            LIVE_MATCH_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn admit_service_recording(
@@ -9644,31 +9643,31 @@ impl Store for PgStore {
         chosen: &crate::request_fulfilment::Chosen,
         now: i64,
     ) -> Result<crate::request_fulfilment::LiveStart, StoreError> {
-        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-        if let Some(env) = &self.env {
-            return Self::bounded(
-                async {
+        Self::bounded(
+            async {
+                #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                if let Some(env) = &self.env {
                     let app = self.connect_owned().await?;
                     let live = (request_id, mbid, chosen.clone());
-                    crate::request_fulfilment::runtime::live_start(env, app, live, now)
+                    return crate::request_fulfilment::runtime::live_start(env, app, live, now)
                         .await
-                        .map_err(|_| StoreError)
-                },
-                TOTAL_TIMEOUT_MS,
-            )
-            .await;
-        }
-        #[cfg(all(test, feature = "postgres-tests"))]
-        if let Some(live) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
-            use crate::request_fulfilment::{start_live, PgFulfilmentStore};
-            let store = PgFulfilmentStore::new(self.connect_owned().await?);
-            let (source, chosen) = (&live.source, chosen.clone());
-            return start_live(source, &store, None, request_id, mbid, chosen, now)
-                .await
-                .map_err(|_| StoreError);
-        }
-        let _ = (request_id, mbid, chosen, now);
-        Err(StoreError)
+                        .map_err(|_| StoreError);
+                }
+                #[cfg(all(test, feature = "postgres-tests"))]
+                if let Some(live) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
+                    use crate::request_fulfilment::{start_live, PgFulfilmentStore};
+                    let store = PgFulfilmentStore::new(self.connect_owned().await?);
+                    let (source, chosen) = (&live.source, chosen.clone());
+                    return start_live(source, &store, None, request_id, mbid, chosen, now)
+                        .await
+                        .map_err(|_| StoreError);
+                }
+                let _ = (request_id, mbid, chosen, now);
+                Err(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn decline_live_request(&self, request_id: &str, now: u64) -> Result<(), StoreError> {
