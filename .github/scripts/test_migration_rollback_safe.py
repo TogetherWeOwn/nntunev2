@@ -1,7 +1,10 @@
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import migration_rollback_safe as safe
 
@@ -114,6 +117,27 @@ class RepositoryTests(unittest.TestCase):
             IF EXISTS (SELECT 1 FROM users) THEN ALTER TABLE users RENAME COLUMN a TO b; END IF;
         END $$;""")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
+
+    def assert_failed_git_call_is_not_approval(self, call, output=""):
+        root = self.repo("SELECT legacy_flag FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
+        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+        wrapper = root / ".git/wrapper/git"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f'#!/bin/sh\ncase " $* " in {call}) echo "{output}"; echo "fatal: injected failure" >&2; exit 128;; esac\n'
+            f'exec "{shutil.which("git")}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"):
+            with self.assertRaisesRegex(RuntimeError, "fatal: injected failure"):
+                safe.check(root, "HEAD~1")
+
+    def test_failed_search_is_not_taken_for_an_unused_name(self):
+        self.assert_failed_git_call_is_not_approval('*" grep "*')
+
+    def test_failed_listing_does_not_narrow_the_search(self):
+        self.assert_failed_git_call_is_not_approval('*" ls-tree "*', output="crates")
 
 
 if __name__ == "__main__":

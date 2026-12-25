@@ -1,5 +1,7 @@
 import hashlib
+import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -1023,6 +1025,106 @@ class TestConstraintEffects(MigrationsGateTestCase):
         for messages in self.findings(edit, migration):
             self.assertIn(f"was not dropped (named {UNIQUE_NAME})", messages[0])
             self.assertIn("drops nothing", messages[0])
+
+
+
+class TestGitFailureIsNotApproval(MigrationsGateTestCase):
+    """The lint refuses each change below, and must still refuse it when one of its Git calls fails."""
+
+    INDEX = "SET search_path = public, pg_catalog;\nCREATE INDEX by_email ON public.users (email);\n"
+
+    def setUp(self):
+        super().setUp()
+        bin_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(bin_dir.cleanup)
+        self.bin = pathlib.Path(bin_dir.name)
+        (self.bin / "git").write_text(
+            '#!/bin/sh\ncase " $* " in $FAILING_CALL) echo "fatal: injected failure" >&2; exit 128;; esac\n'
+            f'exec "{shutil.which("git")}" "$@"\n',
+            encoding="utf-8",
+        )
+        (self.bin / "git").chmod(0o755)
+        self.write(".squawk.toml", (REPO_ROOT / ".squawk.toml").read_text(encoding="utf-8"))
+        self.write("workers/api/src/lib.rs", 'const Q: &str = "SELECT email FROM users";\n')
+        self.write_migration("0001_users.sql", "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n")
+        self.init_git_base()
+        self.git("branch", "-m", "feature")
+        self.commit()
+
+    def write(self, name, text):
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_text(text, encoding="utf-8")
+
+    def commit(self, *, on_main=True):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "change")
+        if on_main:
+            self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def edit_schema(self):
+        name, old, new = SEQ_EDIT
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        self.write(name, text)
+        self.commit()
+        self.write(name, text.replace(old, new, 1))
+
+    def assert_refused(self, rule, args, *failing_calls):
+        for call in ("", *failing_calls):
+            with self.subTest(failing_call=call):
+                result = subprocess.run(
+                    ["python3", ".github/scripts/migration_sql_lint.py", "--root", str(self.root), *args],
+                    cwd=REPO_ROOT, text=True, capture_output=True, check=False,
+                    env={**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAILING_CALL": call},
+                )
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("fatal: injected failure" if call else rule, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_ci_listing_changed_files(self):
+        self.edit_schema()
+        self.commit(on_main=False)
+        self.assert_refused("unapplied-sql-file", ("--base-ref", "HEAD~1"), "* diff --no-renames *")
+
+    def test_ci_listing_untracked_files(self):
+        self.write("workers/api/src/new.sql", "CREATE TABLE public.fresh (id BIGINT);\n")
+        self.assert_refused("unapplied-sql-file", ("--base-ref", "HEAD"), "* ls-files *")
+
+    def test_reading_a_schema_file_at_the_base(self):
+        self.edit_schema()
+        self.write(LIBRARY, "-- moved\n")
+        self.assert_refused("unapplied-sql-file", ("--base-ref", "HEAD"), "* show *")
+
+    def test_asking_whether_the_commit_is_on_main(self):
+        self.write_migration("0002_index.sql", self.INDEX)
+        self.commit()
+        self.assert_refused(
+            "large-table-index-not-concurrent", ("--base-ref", "HEAD~1"), "* merge-base --is-ancestor *"
+        )
+
+    def test_hook_reading_the_staged_migrations(self):
+        self.write_migration("0002_index.sql", "CREATE TABLE IF NOT EXISTS public.users (id TEXT);\n" + self.INDEX)
+        self.git("add", "-A")
+        self.assert_refused(
+            "large-table-index-not-concurrent", ("--staged",), "* cat-file blob *", "* ls-tree -r --name-only *"
+        )
+
+    def test_hook_asking_what_production_still_uses(self):
+        self.write_migration("0002_drop.sql", "ALTER TABLE public.users DROP COLUMN email;\n")
+        self.git("add", "-A")
+        self.assert_refused(
+            "production-read-incompatible", ("--staged",), "* rev-parse * HEAD^{commit} *", "* grep *"
+        )
+
+    def test_hook_finding_where_the_branch_began(self):
+        self.edit_schema()
+        self.write_migration("0002_seq.sql", DROP_SEQ + ADD_SEQ)
+        self.commit(on_main=False)
+        self.write_migration("0002_seq.sql", ADD_SEQ)
+        self.git("add", "-A")
+        self.assert_refused(
+            "unapplied-sql-file", ("--staged",),
+            "* rev-parse * origin/main^{commit} *", "* merge-base [0-9a-f]*", "* rev-list *",
+        )
 
 
 if __name__ == "__main__":
