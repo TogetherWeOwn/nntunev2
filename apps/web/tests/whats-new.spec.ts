@@ -1,0 +1,138 @@
+import { expect, test, type Page, type Request } from '@playwright/test';
+import { installAccountLibrary } from './fixtures/account-library-mock.js';
+import { albums, artists } from './fixtures/catalogue-mocks.js';
+import { installRequestMocks, myRequests } from './fixtures/request-mocks.js';
+
+const context = 'whats-new-fixture';
+const [artist] = artists;
+const release = albums.find((album) => album.artist_mbid === artist.mbid)!;
+const readyTitle = myRequests.find((row) => 'status' in row && row.status === 'fulfilled')!.title;
+
+const bell = (page: Page) => page.getByTestId('shell-topbar').getByRole('button', { name: /^What’s new/ });
+const panel = (page: Page) => page.getByRole('dialog', { name: 'What’s new' });
+const ready = (page: Page) => panel(page).getByRole('region', { name: 'Requests ready to play' });
+const feed = (page: Page) => panel(page).getByRole('region', { name: 'New from artists you follow' });
+
+/** A member who follows one artist with one release they have not seen, and has one request ready to play. */
+async function installMember(page: Page) {
+	await installRequestMocks(page, { requests: myRequests });
+	await installAccountLibrary(page, [{ kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: null, savedAt: 1 }]);
+	await page.route('**/v1/new-releases?*', (route) => {
+		const { image: _, ...row } = release;
+		return route.fulfill({ json: { items: [{ ...row, release_date: '2026-12-05', available: true }], next_cursor: null } });
+	});
+	await page.addInitScript((context) => {
+		if (sessionStorage.getItem('nntune.library.auth-context.v1')) return;
+		sessionStorage.setItem('nntune.library.auth-context.v1', context);
+		localStorage.setItem(`nntune.library.whats-new-releases.v1.${context}`, '[]');
+	}, context);
+}
+
+/** Holds every response on `path` until `release()`. `live` has the requests the page is still waiting for. */
+async function hold(page: Page, path: string) {
+	const live = new Set<Request>();
+	let release!: () => void;
+	const released = new Promise<void>((resolve) => (release = resolve));
+	for (const event of ['requestfinished', 'requestfailed'] as const) page.on(event as 'requestfinished', (request) => live.delete(request));
+	await page.route((url) => url.pathname === path, async (route) => {
+		live.add(route.request());
+		await released;
+		await route.fallback();
+	});
+	return { live, release };
+}
+
+for (const first of ['releases', 'requests'] as const) {
+	test(`ready requests load when the follow list arrives after the bell opens and ${first} answer first`, async ({ page }) => {
+		await installMember(page);
+		const library = await hold(page, '/v1/me/library');
+		const reads = { releases: await hold(page, '/v1/new-releases'), requests: await hold(page, '/v1/me/track-requests') };
+		await page.goto('/install');
+		await bell(page).click();
+		await expect.poll(() => reads.requests.live.size).toBe(1);
+		library.release();
+		await expect.poll(() => reads.releases.live.size).toBe(1);
+
+		await expect.poll(() => reads[first].live.size, `${first} still being read`).toBe(1);
+		reads[first].release();
+		await expect.poll(() => reads[first].live.size).toBe(0);
+		reads.releases.release();
+		reads.requests.release();
+		await expect(feed(page).getByRole('link', { name: release.title })).toBeVisible();
+		await expect(ready(page).getByRole('listitem')).toContainText([readyTitle]);
+
+		await page.keyboard.press('Escape');
+		await expect(panel(page)).toBeHidden();
+		await bell(page).click();
+		await expect(ready(page).getByRole('listitem')).toContainText([readyTitle]);
+	});
+}
+
+/** Makes `navigator.locks` throw while the page is marked, which is the one way an account check can reject. */
+async function denyLocksOnDemand(page: Page) {
+	await page.addInitScript(() => {
+		const { locks } = navigator;
+		Object.defineProperty(navigator, 'locks', { get: () => {
+			if (document.documentElement.dataset['locks'] === 'denied') throw new DOMException('Locks denied', 'SecurityError');
+			return locks;
+		} });
+	});
+}
+
+test('a failed account check says so, and reopening loads requests', async ({ page }) => {
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	await installMember(page);
+	await denyLocksOnDemand(page);
+	await page.goto('/install');
+	await expect(bell(page)).toHaveAccessibleName('What’s new, 1 unread');
+	await page.evaluate(() => (document.documentElement.dataset['locks'] = 'denied'));
+	await bell(page).click();
+	await expect(ready(page)).toContainText('Couldn’t load your requests.');
+
+	await page.keyboard.press('Escape');
+	await expect(panel(page)).toBeHidden();
+	await page.evaluate(() => delete document.documentElement.dataset['locks']);
+	await bell(page).click();
+	await expect(ready(page).getByRole('listitem')).toContainText([readyTitle]);
+	expect(errors).toEqual([]);
+});
+
+test('a failed library scope says so when the bell opens', async ({ page }) => {
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	await installMember(page);
+	await denyLocksOnDemand(page);
+	await page.goto('/install');
+	await expect(bell(page)).toHaveAccessibleName('What’s new, 1 unread');
+	await page.evaluate(() => {
+		sessionStorage.removeItem('nntune.library.auth-context.v1');
+		document.documentElement.dataset['locks'] = 'denied';
+	});
+	await bell(page).click();
+	await expect(ready(page)).toContainText('Couldn’t load your requests.');
+	expect(errors).toEqual([]);
+});
+
+test('unfollowing the last artist clears their unread releases', async ({ page }) => {
+	await installMember(page);
+	await page.goto(`/artist/${artist.mbid}`);
+	await expect(bell(page)).toHaveAccessibleName('What’s new, 1 unread');
+	await page.getByRole('button', { name: 'Following', exact: true }).click();
+	await expect(bell(page)).toHaveAccessibleName('What’s new');
+	await page.getByRole('button', { name: 'Follow', exact: true }).click();
+	await expect(bell(page)).toHaveAccessibleName('What’s new, 1 unread');
+});
+
+test('releases that arrive after the last artist is unfollowed stay out of the bell', async ({ page }) => {
+	await installMember(page);
+	const releases = await hold(page, '/v1/new-releases');
+	await page.goto(`/artist/${artist.mbid}`);
+	await expect.poll(() => releases.live.size).toBe(1);
+	await page.getByRole('button', { name: 'Following', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Follow', exact: true })).toBeVisible();
+	releases.release();
+	await expect.poll(() => releases.live.size).toBe(0);
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await expect(bell(page)).toHaveAccessibleName('What’s new');
+});

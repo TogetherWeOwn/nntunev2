@@ -1,8 +1,7 @@
 use super::*;
 use crate::{
-    private_library::{
-        art_releases, page, shared_entry, stage_admission, Admission,
-    },
+    private_catalogue_playable::{playable_tracks, published_track},
+    private_library::{art_releases, page, stage_admission, Admission},
     worker_entry::playback_store_for_postgres_test,
 };
 use nntune_ingest::catalogue_publication::{stage, PublicationError::Refused, PublishedObject};
@@ -325,7 +324,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     for member in [&request, &unrelated] {
         assert!(!ids(handle(&ctx, member).await).contains(&track));
     }
-    Box::pin(shared_lyrics_lookup(&writer, policy, scope.publication, &track)).await;
+    Box::pin(shared_lyrics_lookup(&writer, policy, scope, &track)).await;
     let tx = writer.transaction().await.unwrap();
     assert!(stage_admission(&tx, Some(policy), admission).await.unwrap());
     tx.commit().await.unwrap();
@@ -548,9 +547,10 @@ async fn verify_replacement(
 async fn shared_lyrics_lookup(
     db: &Client,
     policy: &crate::private_listening::PrivateListening,
-    scope: crate::private_catalogue_read::PublicationScope<'_>,
+    browser: crate::private_playback::browser::BrowserScope<'_>,
     track: &str,
 ) {
+    let scope = browser.publication;
     let unscoped = crate::private_listening::PrivateListening {
         owner_user_id: policy.owner_user_id.clone(),
         invite_ids: policy.invite_ids.clone(),
@@ -558,7 +558,7 @@ async fn shared_lyrics_lookup(
         library_scope: None,
     };
     for id in [track, MBID] {
-        assert!(shared_entry(db, RECIPIENT, &unscoped, scope, id)
+        assert!(published_track(db, RECIPIENT, &unscoped, scope, id)
             .await
             .unwrap()
             .is_some());
@@ -566,8 +566,8 @@ async fn shared_lyrics_lookup(
             .await
             .unwrap()
             .is_some_and(|entries| entries.is_empty()));
-        let found = shared_entry(db, RECIPIENT, policy, scope, id).await.unwrap();
-        assert!(found.is_some_and(|entry| id != track || entry.id == track));
+        let found = published_track(db, RECIPIENT, policy, scope, id).await.unwrap();
+        assert!(found.is_some_and(|entry| id != track || entry.id() == track));
     }
     // Ingest retains a winner for a day; older published tracks must still read.
     let retain = |until: &'static str| async move {
@@ -583,12 +583,27 @@ async fn shared_lyrics_lookup(
         .unwrap()
     };
     assert!(retain("now() - interval '1 day'").await > 0);
-    assert!(shared_entry(db, RECIPIENT, policy, scope, track)
+    assert!(published_track(db, RECIPIENT, policy, scope, track)
         .await
         .unwrap()
         .is_some());
     retain("now() + interval '1 day'").await;
-    assert!(shared_entry(db, "catalogue-other", policy, scope, track)
+    // A published track that browser play can't open, such as one with no length, still has lyrics.
+    let plays = async || !playable_tracks(db, RECIPIENT, policy, browser, &[MBID], &[]).await.unwrap().is_empty();
+    let length: i32 = db
+        .query_one("SELECT duration_ms FROM public.tracks WHERE id = $1::text::uuid", &[&track])
+        .await
+        .unwrap()
+        .get(0);
+    let set_length = async |to: Option<i32>| {
+        db.execute("UPDATE public.tracks SET duration_ms = $2 WHERE id = $1::text::uuid", &[&track, &to]).await.unwrap()
+    };
+    assert!(plays().await);
+    assert_eq!(set_length(None).await, 1);
+    assert!(!plays().await);
+    assert!(published_track(db, RECIPIENT, policy, scope, track).await.unwrap().is_some());
+    assert_eq!(set_length(Some(length)).await, 1);
+    assert!(published_track(db, "catalogue-other", policy, scope, track)
         .await
         .unwrap()
         .is_none());

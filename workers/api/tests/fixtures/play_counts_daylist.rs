@@ -110,27 +110,28 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     list(vec![recording(1), recording(2)]);
     check("missing music hidden", "?playable=1", &["held"]);
     check("missing music shown", "", &["missing", "held"]);
-    // A list at its limit lacks songs, so the member's library is read instead.
-    let reads = |list_len: usize, query: &str, cards: &[&str]| -> Vec<bool> {
+    // How many times the member's copies are read. A list at its limit lacks songs, so then the
+    // artist's other lists are asked about too.
+    let reads = |list_len: usize, query: &str, cards: &[&str]| -> usize {
         list((100..100 + list_len).map(recording).collect());
         h.store.playable_reads.borrow_mut().clear();
         check(&format!("{list_len} songs listed{query}"), query, cards);
-        h.store.playable_reads.borrow().iter().map(Option::is_none).collect()
+        h.store.playable_reads.borrow().len()
     };
     for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
-        assert_eq!(reads(50_000, query, cards), [true]);
+        assert_eq!(reads(50_000, query, cards), 1);
     }
-    assert_eq!(reads(49_999, "", &["missing", "held"]), [false]);
+    assert_eq!(reads(49_999, "", &["missing", "held"]), 1);
     // More copies than one read returns, so the artist's releases are asked for as well, then
     // the page's own songs.
     let elsewhere = |n| (recording(1), crate::catalogue::Audio { release: Some(format!("elsewhere {n}")), track_id: Some(format!("copy-{n}")) });
     h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
-    assert_eq!(reads(49_999, "", &["missing", "held"]), [false, false, false]);
+    assert_eq!(reads(49_999, "", &["missing", "held"]), 3);
     // If one of those fails, the page shows what the reads before it found. Without the first,
     // it has no cards of the member's own, but its songs still play.
     for (failed, cards) in [(&[1][..], &["missing", "held"][..]), (&[2], &["missing", "held"]), (&[1, 2], &["missing", "held"]), (&[0], &["missing"]), (&[0, 2], &["missing"])] {
         h.store.failed_playable_reads.replace(failed.to_vec());
-        assert_eq!(reads(49_999, "", cards), [false, false, false], "{failed:?}");
+        assert_eq!(reads(49_999, "", cards), 3, "{failed:?}");
     }
     // With missing music hidden the page can't stand without the member's songs, and neither
     // page can without any read.
@@ -141,13 +142,10 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     }
     h.store.failed_playable_reads.borrow_mut().clear();
     h.store.browser_playable.borrow_mut().truncate(1);
-    h.store.whole_library_fails.set(true);
-    assert_eq!(reads(50_000, "", &["missing", "held"]), [true, false]);
-    // Nor can a library too large to read. Then the copy is found by its release, or as
-    // a song that another artist's release has too.
+    // The copy is found by its release, or as a song that another artist's release has too.
     for (list, found) in [(ArtistList::Releases, "held".to_owned()), (ArtistList::SharedSongs, recording(1))] {
         h.store.artist_lists.replace([(list, vec![found])].into());
-        assert_eq!(reads(50_000, "?playable=1", &["held"]), [true, false], "{list:?}");
+        assert_eq!(reads(50_000, "?playable=1", &["held"]), 1, "{list:?}");
     }
     // Or in the pages of all the artist's songs. An artist with too many has none, and the
     // list of shared songs can time out. The songs their page shows are still checked.
@@ -162,7 +160,7 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     ] {
         h.store.artist_lists.replace(lists.into_iter().collect());
         for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
-            assert_eq!(reads(50_000, query, cards), [true, false], "{case}{query}");
+            assert_eq!(reads(50_000, query, cards), 1, "{case}{query}");
         }
     }
     // The list is cached apart from the page.

@@ -584,7 +584,7 @@ trait AdmissionLedger {
 
 const ADMISSION_CLAIM_LEASE_SECS: u64 = 30;
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "pinned by unit tests against admission_claim_sql")]
 fn admission_claim_lease_secs() -> u64 {
     ADMISSION_CLAIM_LEASE_SECS
 }

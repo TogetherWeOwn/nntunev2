@@ -47,13 +47,9 @@ The build context is the repo root. In GitHub Actions,
 the image from a clean checkout and smoke-tests it. The native tests (fake
 `par2` fixtures, real `prlimit` wrapping) run in the workspace `Test` job.
 
-Local runs are only for focused reproduction of one failing test or crate:
-small Rust work goes through the bounded pool
+Small Rust work goes through the bounded pool
 (`python3 scripts/cargo_cache.py run -- test ...`), and heavy focused work goes
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
-export, with cleanup verified. Do not run the full suite, a CI mirror, or an
-image build locally, including under Boat or a fallback; if no compliant path
-is available, defer to Actions. See the
-[focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
+export, with cleanup verified.
 
 (Sources: `.github/workflows/ci.yml:1165` (repo-root context); `containers/repair/tests/repair_server.rs:38-51` (fake `par2`, real `prlimit` invocation); `containers/repair/Cargo.toml:2` (package name).)

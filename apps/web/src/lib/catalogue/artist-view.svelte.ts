@@ -1,6 +1,7 @@
-import { onMount } from 'svelte';
+import { onDestroy, onMount } from 'svelte';
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
+import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { saved } from '../library/saved.svelte.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -10,7 +11,7 @@ export type ArtistView =
 	| { kind: 'loading' }
 	| { kind: 'missing' }
 	| { kind: 'signed-out' }
-	| { kind: 'ready'; detail: ArtistDetail }
+	| { kind: 'ready'; detail: ArtistDetail; session?: AccountSession }
 	| { kind: 'error'; reference?: string };
 
 export const releaseFilters = [
@@ -45,6 +46,9 @@ export function artistView(mbid: () => string) {
 	let attempt = $state(0);
 	let tab = $state('all');
 
+	const account = observeAccountSession(() => attempt++);
+	onDestroy(account.dispose);
+
 	const detail = $derived(view.kind === 'ready' ? view.detail : undefined);
 	const tabs = $derived(releaseFilters.filter((filter) => detail?.albums.some(filter.match)));
 	const current = $derived(tabs.find((filter) => filter.id === tab) ?? tabs[0]);
@@ -57,8 +61,14 @@ export function artistView(mbid: () => string) {
 		if (!isMbid(id)) return void (view = { kind: 'missing' });
 		view = { kind: 'loading' };
 		const abort = new AbortController();
-		catalogueVisibility.playableOnly().then((playableOnly) => readArtist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal, playableOnly)).then(
-			(loaded) => (view = { kind: 'ready', detail: loaded }),
+		const read = async () => {
+			await signInSettled(abort.signal);
+			const session = await account.capture();
+			const playableOnly = await catalogueVisibility.playableOnly();
+			return { detail: await readArtist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal, playableOnly), session };
+		};
+		read().then(
+			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', ...loaded }; },
 			(cause) => {
 				if (abort.signal.aborted) return;
 				const status = cause instanceof ApiError ? cause.status : 0;
@@ -77,6 +87,12 @@ export function artistView(mbid: () => string) {
 		get tabs() { return tabs; },
 		get current() { return current; },
 		pick: (id: string) => (tab = id),
-		retry: () => attempt++
+		retry: () => attempt++,
+		/** Another tab can change the account while this artist stays open. The press then plays nothing and loads the page for the new listener. */
+		act(run: (session?: AccountSession) => unknown) {
+			if (view.kind !== 'ready') return;
+			if (view.session?.isCurrent() === false) attempt++;
+			else void run(view.session);
+		}
 	};
 }

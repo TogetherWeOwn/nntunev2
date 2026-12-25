@@ -382,6 +382,21 @@ mod search_playable {
         let typed_found = get(&member, "/v1/search/suggest?q=zqlow&playable=1").await;
         assert_eq!(typed(&typed_found, "artist").join(","), wide);
 
+        // A native start asks where a track is held by any id a client may send.
+        db.execute(
+            "UPDATE catalogue_s3_sources SET source_job_id = 'zq-job' WHERE track_id = $1::text::uuid",
+            &[&uid(TRACK, 1)],
+        )
+        .await
+        .unwrap();
+        let recording = uid(RECORDING, 10).to_uppercase();
+        for held in ["zq-job", &uid(TRACK, 1), &recording] {
+            assert!(store.has_private_source(held).await.unwrap(), "{held}");
+        }
+        for other in ["zq-other", &uid(TRACK, 99), &uid(RECORDING, 20)] {
+            assert!(!store.has_private_source(other).await.unwrap(), "{other}");
+        }
+
         for (path, took) in &log.0 {
             eprintln!("{:>6.1} ms  {path}", took.as_secs_f64() * 1000.0);
             assert!(*took < Duration::from_secs(2), "{path} took {took:?}");
@@ -619,7 +634,7 @@ mod search_playable {
             }
         }
 
-        // Unrelated copies around the size at which the whole library is no longer read. The unheld demo has a
+        // Unrelated copies around the most that one read returns. The unheld demo has a
         // copy too, in someone else's library, and one more demo is held only on another artist's release.
         const UNRELATED: u32 = 900_000;
         const GUEST: u32 = 506;
@@ -856,10 +871,10 @@ mod search_playable {
         let songs: Vec<_> = (0..21).map(|n| uid(RECORDING, SONG + n)).collect();
         let songs: Vec<_> = songs.iter().map(String::as_str).collect();
         let policy = h.config.private_listening.as_ref().unwrap();
-        let found = store.browser_playable_tracks(MEMBER, policy, Some(&songs), &[]).await.unwrap();
+        let found = store.browser_playable_tracks(MEMBER, policy, &songs, &[]).await.unwrap();
         assert_eq!(found.len(), 40_001);
         // An artist with too many songs to list is asked for by release.
-        let found = store.browser_playable_tracks(MEMBER, policy, Some(&[]), &[&sets[0]]).await.unwrap();
+        let found = store.browser_playable_tracks(MEMBER, policy, &[], &[&sets[0]]).await.unwrap();
         assert_eq!(found.len(), 21);
 
         // As releases of one album, the opened edition's copies come before its siblings'.

@@ -345,17 +345,17 @@ async fn resolves_only_the_committed_scoped_publication() {
         .await
         .unwrap()
         .get(0);
-    let playable_in = async |user, policy: &PrivateListening, recordings: Option<&[&str]>| {
-        let scope = crate::private_playback::browser::BrowserScope {
-            publication: (&original_pins).into(),
-            root_version: root.version,
-        };
+    let scope = || crate::private_playback::browser::BrowserScope {
+        publication: (&original_pins).into(),
+        root_version: root.version,
+    };
+    let playable = async |user, policy: &PrivateListening| {
         let found: crate::catalogue::Playable = crate::private_catalogue_playable::playable_tracks(
             &reader,
             user,
             policy,
-            scope,
-            recordings,
+            scope(),
+            &[recording.as_str()],
             &[],
         )
         .await
@@ -364,8 +364,12 @@ async fn resolves_only_the_committed_scoped_publication() {
         .collect();
         found
     };
-    let playable = async |user, policy: &PrivateListening| {
-        playable_in(user, policy, Some(&[recording.as_str()])).await
+    let every = async |user| {
+        crate::private_catalogue_playable::every_playable(&reader, user, &policy, scope())
+            .await
+            .unwrap()
+            .unwrap()
+            .among(&[recording.as_str()])
     };
     assert_eq!(
         playable(MEMBER, &policy)
@@ -376,15 +380,10 @@ async fn resolves_only_the_committed_scoped_publication() {
     );
     assert!(playable("catalogue-stranger", &policy).await.is_empty());
     assert_eq!(
-        playable_in(MEMBER, &policy, None)
-            .await
-            .track_id(&recording, None)
-            .as_deref(),
+        every(MEMBER).await.track_id(&recording, None).as_deref(),
         Some(track)
     );
-    assert!(playable_in("catalogue-stranger", &policy, None)
-        .await
-        .is_empty());
+    assert!(every("catalogue-stranger").await.is_empty());
     let token = &issued.relay().grant.token;
     let resolve = async |db: &mut Client, admission, token: &str, time| {
         service(admission)

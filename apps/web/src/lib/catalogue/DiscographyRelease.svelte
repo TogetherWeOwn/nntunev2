@@ -14,7 +14,7 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { cardId, saveId, saveIds } from './artist-view.svelte.js';
 	import { readAlbum, type AlbumDetail, type CatalogueAlbum } from './client.js';
-	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks } from './play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
 	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
@@ -28,7 +28,7 @@
 	let detail = $state.raw<AlbumDetail>();
 	let failure = $state<{ reference?: string }>();
 	let retry = $state(0);
-	const tracks = $derived(detail?.tracks.filter(track => preferences.explicit || !track.explicit) ?? []);
+	const tracks = $derived(detail?.tracks.filter(preferences.allows) ?? []);
 	const rows = $derived(albumRows(tracks));
 	const playable = $derived(tracks.filter(track => track.available));
 	const active = $derived(playable.some(track => playId(track) === playingId));
@@ -59,7 +59,7 @@
 			<p>{[album.type, album.year, count === undefined ? null : `${count} ${count === 1 ? 'song' : 'songs'}`].filter(Boolean).join(' · ')}</p>
 			{#if detail}
 				<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${album.title}`}
-					onplay={() => active ? void player.media.playCurrent() : void playTracks(player, tracks, firstPlayIndex(tracks))}
+					onplay={() => active ? void player.media.playCurrent() : void playAll(player, tracks)}
 					onpause={() => player.media.pauseCurrent()}
 					saved={saved.has('album', savedId)} saveLabel={`Save ${album.title}`}
 					onsave={() => saved.toggle({ kind: 'album', ...saveIds(album), title: album.title, subtitle: album.artist ?? '', artPath: cover })}
@@ -78,7 +78,7 @@
 		<div class="loading" role="status">Loading songs…</div>
 	{:else if rows.length}
 		<TrackTable {rows} showArt={false} label={`${album.title} tracks`} {playingId} {playing} onradio={songRadio(player)}
-			onplay={(row) => void playTracks(player, tracks, rows.indexOf(row))}
+			onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])}
 			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
 			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])}>
