@@ -646,6 +646,7 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert_eq!(admitted(1, 600, NOW + 1).await, ["b1"]);
     creek_releases(database, true).await;
     creek_releases("nntune_manual_album_ci", false).await;
+    song_listed_twice("nntune_manual_album_ci").await;
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
     follow_ups_of_every_kind_leave_members_half_of_each_hour(&pg, database).await;
     follow_ups_keep_moving_at_a_limit_of_one(&pg, database).await;
@@ -1950,4 +1951,73 @@ async fn creek_releases(db: &str, automatic: bool) {
     )
     .await;
     assert_eq!(heard, "hours/10/1,boats/20/2");
+}
+
+// Paper Boats lists Lake at 1-1 and 2-1. A choice without a position is the song anywhere on the
+// release, so either copy delivers it, while a choice of 2-1 waits for that one.
+async fn song_listed_twice(db: &str) {
+    use crate::member_playlists::Place;
+    use crate::track_requests::admin_requests_on;
+    const LAKE: &str = "334941db-38b9-5e42-8363-010e7811a3f6";
+    let pg = connect_to(db).await;
+    pg.batch_execute(&format!(
+        "INSERT INTO users (id,email,created_at) VALUES
+          ('anywhere','anywhere@example.test',1),('second','second@example.test',1);
+         INSERT INTO track_requests (id,target_kind,target_mbid,title,created_at)
+          VALUES ('lake','recording','{LAKE}','Lake',1);
+         INSERT INTO track_request_supporters
+          (request_id,user_id,requested_at,release_mbid,medium_no,track_no)
+          VALUES ('lake','anywhere',1,'{PAPER}',NULL,NULL),('lake','second',2,'{PAPER}',2,1);
+         WITH held AS (INSERT INTO tracks (id,mbid,release_id,title,medium_no,track_no,duration_ms)
+           VALUES (gen_random_uuid(),'{LAKE}','{PAPER}','Lake',1,1,180000),
+                  (gen_random_uuid(),'{LAKE}','{PAPER}','Lake',2,1,180000) RETURNING id)
+         INSERT INTO catalogue_s3_sources SELECT id,-1 FROM held;"
+    ))
+    .await
+    .unwrap();
+    let wanted = async || {
+        let queue = admin_requests_on(&pg).await.unwrap();
+        let row = queue.into_iter().find(|row| row.request.id == "lake");
+        (row.unwrap().wanted.into_iter())
+            .map(|choice| (choice.place, choice.published))
+            .collect::<Vec<_>>()
+    };
+    let told = async || {
+        let sql = "SELECT COALESCE(string_agg(user_id, ',' ORDER BY user_id), '-') \
+                   FROM track_request_notices WHERE request_id = 'lake'";
+        text(&pg, sql).await
+    };
+    let second = Some(Place {
+        medium_no: 2,
+        track_no: 1,
+    });
+    assert_eq!(wanted().await, [(None, false), (second, false)]);
+    let store = PgFulfilmentStore::new(connect_to(db).await);
+    let album = [
+        job("album", "release", PAPER, Origin::Human).target,
+        job("song", "recording", LAKE, Origin::Human).target,
+    ];
+    let mut steps = Vec::new();
+    for disc in [1i32, 2] {
+        let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t \
+                       WHERE t.id = src.track_id AND t.mbid = $1::text::uuid AND t.medium_no = $2";
+        assert_eq!(pg.execute(publish, &[&LAKE, &disc]).await.unwrap(), 1);
+        let listed = wanted().await;
+        let at = 30 + i64::from(disc);
+        super::manual_album::settle(&store, &album, at)
+            .await
+            .unwrap();
+        steps.push((listed, wanted().await, told().await));
+    }
+    assert_eq!(
+        steps,
+        [
+            (
+                vec![(None, true), (second, false)],
+                vec![(second, false)],
+                "anywhere".to_string()
+            ),
+            (vec![(second, true)], vec![], "anywhere,second".to_string()),
+        ]
+    );
 }
