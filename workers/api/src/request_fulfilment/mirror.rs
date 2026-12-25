@@ -14,7 +14,13 @@ mod compact;
 
 pub(super) const MAX_RECORDINGS: i64 = 50;
 
-const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+macro_rules! various_artists {
+    () => {
+        "89ad4ac3-39f7-470e-963a-56509c546377"
+    };
+}
+use various_artists;
+const VARIOUS_ARTISTS: &str = various_artists!();
 
 fn isrcs(rec: &str, src: &str) -> String {
     format!(
@@ -67,11 +73,26 @@ pub(super) fn isrc_sql() -> String {
 
 // Rust and Postgres `lower` disagree on these characters (U+0130 lowers to `i` plus
 // U+0307), so they are translated before lowering.
-const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
-     '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
+macro_rules! title_key_sql {
+    ($col:literal) => {
+        concat!(
+            "regexp_replace(lower(translate(",
+            $col,
+            ", '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')"
+        )
+    };
+}
+use title_key_sql;
+const TITLE_KEY: &str = title_key_sql!("{}");
 
-const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
-     \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+macro_rules! whitespace {
+    () => {
+        "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+     \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+    };
+}
+use whitespace;
+const WHITESPACE: &str = whitespace!();
 
 pub(super) fn artist_title_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
@@ -368,7 +389,7 @@ impl<C: PgQuery> PgMirror<C> {
         let rows = self
             .rows(
                 "artist_title",
-                [&artist_title_sql(), &compact::artist_title()],
+                [&artist_title_sql(), compact::ARTIST_TITLE],
                 &params,
             )
             .await?;
@@ -499,7 +520,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "album_at",
-                [&album_at_sql(), &compact::album_at()],
+                [&album_at_sql(), compact::ALBUM_AT],
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
