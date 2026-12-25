@@ -109,3 +109,24 @@ it('requires a choice when different source songs converge after catalogue norma
 		{ track_mbid: 'dawn', release_mbid: 'early' }, rows[1]!.names
 	]);
 });
+
+it('looks up names of up to 300 characters and keeps a longer one in its place without a song', () => {
+	const at = 'x'.repeat(300), emoji = `${'x'.repeat(299)}🎧`, unlinked = { track: { trackName: `${at}b`, artistName: 'Quartet', albumName: 'Night' } };
+	const items = [song(at, 'Night', 'a'), song(emoji, 'Night', 'b'), song(`${at}a`, 'Night', 'c'), unlinked, unlinked, song(`${emoji}🎧`, 'Night', 'd'), song('Tide', `${at}a`, 'e'), song('Tide', 'Night', 'f')];
+	const { rows } = parsePlaylistExport(JSON.stringify({ playlists: [{ name: 'Long', items }] }))![0]!;
+	const asked = lookups(rows);
+	expect(asked.map(({ title }) => title)).toEqual([at, emoji, 'Tide']);
+	// Every name asked about is found, so a cut name would come back as a song.
+	const entries = previewRows(rows, new Map(asked.map((names, n) => [nameKey(names), { match: 'matched', choices: [choice(`song${n}`, 'night')] }])));
+	expect(entries.map(({ match, repeatOf }) => [match, repeatOf])).toEqual([
+		['matched', null], ['matched', null], ['not_found', null], ['not_found', null], ['not_found', 3], ['not_found', null], ['not_found', null], ['matched', null]
+	]);
+	expect(confirmedRows(entries, rowPicks(entries, new Map())).map((row) => ('track_mbid' in row ? row.track_mbid : row))).toEqual([
+		'song0', 'song1', rows[2]!.names, rows[3]!.names, rows[4]!.names, rows[5]!.names, rows[6]!.names, 'song2'
+	]);
+});
+
+it('replaces the half of an emoji that a file cut through', () => {
+	const [list] = parsePlaylistExport(JSON.stringify({ playlists: [{ name: 'Road \ud83c', items: [song('Tide \ud83c', 'Night', 'a')] }] }))!;
+	expect([list!.name, list!.rows[0]!.names.title]).toEqual(['Road \ufffd', 'Tide \ufffd']);
+});

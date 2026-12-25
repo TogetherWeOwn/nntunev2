@@ -192,3 +192,14 @@ it('opens every occurrence together and rejects a page from a concurrent edit', 
 		[MBID(1), null, 2], [MBID(2), 'Episode', undefined], [MBID(3), null, 1]
 	]);
 });
+
+it.each([
+	['keeps an emoji that ends at the limit', `${'a'.repeat(99)}🎧`, `${'a'.repeat(99)}🎧`],
+	['drops one just past it', `${'a'.repeat(100)}🎧`, 'a'.repeat(100)],
+	['counts each emoji once', '🎧'.repeat(101), '🎧'.repeat(100)]
+])('an imported playlist’s name %s', async (_name, name, sent) => {
+	const store = await loaded();
+	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', created: true })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }));
+	await store.importExport('f'.repeat(64), name, [{ title: 'Home demo', artist: '', album: '' }], await store.client(), 'receipt');
+	expect(bodyOf(1).name).toBe(sent);
+});

@@ -15,7 +15,8 @@ export const MAX_PLAYLIST_DESCRIPTION = 300;
 
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 
-const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
+/** Counts characters as the API does, so an emoji at the limit is kept or dropped whole. */
+const cleanName = (name: string) => [...name.trim()].slice(0, MAX_PLAYLIST_NAME).join('');
 const now = () => Math.floor(Date.now() / 1000);
 const song = (mbid: string): PlaylistEntry => ({ id: mbid, track_mbid: mbid, release_mbid: null, title: null, artist: null, album: null });
 /** Each song once, a bare recording as one that names no edition. */

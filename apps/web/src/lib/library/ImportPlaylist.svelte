@@ -10,7 +10,7 @@
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { memberPlaylists } from './member-playlists.svelte.js';
 	import {
-		MAX_IMPORT_ROWS, confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportPlaylist, type Pick, type PreviewEntry
+		MAX_IMPORT_ROWS, canLookUp, confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportPlaylist, type Pick, type PreviewEntry
 	} from './playlist-export.js';
 
 	const CHUNK = 50;
@@ -194,6 +194,7 @@
 								</select>
 							{:else if repeatOf !== null}Repeat of row {repeatOf + 1}{#if choice}: {edition(choice)}{/if}
 							{:else if match === 'matched' && choice}{edition(choice)}
+							{:else if !canLookUp(row.names)}Name too long to look up, kept without a song
 							{:else}Not in the catalogue, kept without a song{/if}
 						</span>
 					</li>
