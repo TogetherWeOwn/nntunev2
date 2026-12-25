@@ -58,6 +58,33 @@ const RETIRE_SQL: &str = "WITH retired AS (
      RETURNING 1)
   UPDATE public.nntune_placement_gate_v1 SET in_flight = in_flight - 1
    WHERE singleton AND EXISTS (SELECT FROM retired)";
+/// No publication counted in or left unsettled, and no writer holding the gate.
+const IDLE_SQL: &str =
+    "SELECT in_flight = 0 AND NOT offline AND writer IS NULL AND operation IS NULL
+    AND NOT EXISTS (SELECT FROM public.nntune_placement_claims_v1 WHERE retired_at IS NULL)
+  FROM public.nntune_placement_gate_v1 WHERE singleton AND installed";
+/// Closes the gate for one reference write, only while it is idle. Every
+/// version of the publisher and the mirror writer waits while `writer` and
+/// `operation` are set. The writer is the reference's import, and the
+/// operation names the app transaction that writes it and that primary's start.
+const HOLD_SQL: &str = "UPDATE public.nntune_placement_gate_v1 SET writer = $1::text::uuid, operation = $2
+  WHERE singleton AND installed AND NOT offline AND writer IS NULL AND operation IS NULL AND in_flight = 0
+    AND NOT EXISTS (SELECT FROM public.nntune_placement_claims_v1 WHERE retired_at IS NULL)";
+/// The reference write the gate is held for, if any.
+const HELD_SQL: &str = "SELECT writer::text, operation FROM public.nntune_placement_gate_v1
+  WHERE singleton AND operation LIKE 'reference:%'";
+/// Whether that write has ended: committed once its row is there, aborted only
+/// under the start and incarnation it was bound to. A commit the statement's
+/// snapshot does not show yet reads as not ended.
+const WRITTEN_SQL: &str =
+    "SELECT (EXISTS (SELECT FROM public.flac_imports WHERE import_id = $1::text::uuid)
+  OR pg_xact_status($2::text::xid8) = 'aborted' AND $4 ~ '^[0-9a-f]{32}$'
+    AND ($3, $4) = ((extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint,
+      current_setting('cluster_name'))) IS TRUE";
+/// Reopens the gate for the hold as it was observed.
+const RELEASE_SQL: &str =
+    "UPDATE public.nntune_placement_gate_v1 SET writer = NULL, operation = NULL
+  WHERE singleton AND writer = $1::text::uuid AND operation = $2";
 const DURABLE_SQL: &str = "SELECT set_config('synchronous_commit', 'on', true),
   set_config('lock_timeout', '5s', true)";
 
@@ -115,6 +142,79 @@ impl Gate {
         }
     }
 
+    /// Whether no publication is in flight and no catalogue change is under
+    /// way. False when that cannot be read.
+    pub(crate) async fn idle(&self) -> bool {
+        let row = self.coordinator.query_typed_opt(IDLE_SQL, &[]).await;
+        matches!(
+            row.map(|r| r.map(|r| r.try_get::<_, bool>(0))),
+            Ok(Some(Ok(true)))
+        )
+    }
+
+    /// Closes the gate to publications and catalogue changes, bound to `tx` and its primary,
+    /// until [`Gate::settle_reference`] proves `tx`'s write of reference `import` ended, even
+    /// if connections drop. On false, do not write: either is in flight, the primary has no
+    /// incarnation to prove an abort by, or the commit is unconfirmed.
+    pub(crate) async fn hold(&mut self, tx: &impl PgQuery, import: &str) -> bool {
+        let Ok(row) = tx.query_typed_one(XACT_SQL, &[]).await else {
+            return false;
+        };
+        let (Ok(xid), Ok(started), Ok(incarnation)) = (
+            row.try_get::<_, String>(0),
+            row.try_get::<_, i64>(1),
+            row.try_get::<_, String>(2),
+        ) else {
+            return false;
+        };
+        if incarnation.len() != 32
+            || !incarnation
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return false;
+        }
+        let operation = format!("reference:{xid}:{started}:{incarnation}");
+        let params: [Param; 2] = [(&import, Type::TEXT), (&operation, Type::TEXT)];
+        durably(&mut self.coordinator, HOLD_SQL, &params).await
+    }
+
+    /// Reopens the gate a reference hold closed, once `app` shows its write
+    /// ended ([`WRITTEN_SQL`]). A hold whose write may still commit, or whose
+    /// outcome cannot be proven, stays and keeps both out.
+    pub(crate) async fn settle_reference(&mut self, app: &mut impl PgConnect) {
+        let Ok(read) = self.coordinator.read_committed().await else {
+            return;
+        };
+        let Ok(Some(row)) = read.query_typed_opt(HELD_SQL, &[]).await else {
+            return;
+        };
+        drop(read);
+        let (Ok(import), Ok(operation)) =
+            (row.try_get::<_, String>(0), row.try_get::<_, String>(1))
+        else {
+            return;
+        };
+        let Some((xid, started, incarnation)) = bound(&operation) else {
+            return;
+        };
+        let Ok(tx) = app.transaction().await else {
+            return;
+        };
+        let params: [Param; 4] = [
+            (&import, Type::TEXT),
+            (&xid, Type::TEXT),
+            (&started, Type::INT8),
+            (&incarnation, Type::TEXT),
+        ];
+        let written = tx.query_typed_one(WRITTEN_SQL, &params).await;
+        drop(tx);
+        if matches!(written.map(|row| row.try_get::<_, bool>(0)), Ok(Ok(true))) {
+            let params: [Param; 2] = [(&import, Type::TEXT), (&operation, Type::TEXT)];
+            durably(&mut self.coordinator, RELEASE_SQL, &params).await;
+        }
+    }
+
     /// The placement as the gate's own primary holds it now.
     pub(crate) async fn mirror(&mut self) -> Result<PgMirror<PgTransaction<'_>>, ()> {
         let read = self.coordinator.read_committed().await.map_err(drop)?;
@@ -125,10 +225,16 @@ impl Gate {
     /// transaction ended by the writer's rule ([`ENDED_SQL`]), or it never
     /// bound one. Any other claim stays counted and the writer waits.
     pub(crate) async fn settle(&mut self, app: &mut Client, claim: &Claim) {
+        self.settle_claims(app, Some(&claim.0)).await;
+    }
+
+    /// Without a current claim, OPEN_SQL selects only this publisher's
+    /// claims older than a minute. Age never proves a transaction ended.
+    pub(crate) async fn settle_claims(&mut self, app: &mut Client, current: Option<&str>) {
         let Ok(read) = self.coordinator.read_committed().await else {
             return;
         };
-        let params: [Param; 2] = [(&self.publisher, Type::TEXT), (&claim.0, Type::TEXT)];
+        let params: [Param; 2] = [(&self.publisher, Type::TEXT), (&current, Type::TEXT)];
         let open = read.query_typed(OPEN_SQL, &params);
         let Ok(rows) = open.await else {
             return;
@@ -161,6 +267,14 @@ impl Gate {
             }
         }
     }
+}
+
+/// The app transaction, start and incarnation a reference hold names.
+fn bound(operation: &str) -> Option<(&str, i64, &str)> {
+    let mut parts = operation.strip_prefix("reference:")?.split(':');
+    let (xid, started, incarnation) = (parts.next()?, parts.next()?, parts.next()?);
+    parts.next().is_none().then_some(())?;
+    Some((xid, started.parse().ok()?, incarnation))
 }
 
 /// Whether the claim's app transaction, bound under `started` and

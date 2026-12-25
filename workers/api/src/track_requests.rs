@@ -2,7 +2,7 @@ use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
-use crate::catalogue::{display_title, display_title_join, track_title};
+use crate::catalogue::{display_title, display_title_join, recording_artist_join, track_title};
 use crate::handlers::StoreError;
 use crate::member_playlists::Place;
 use crate::plan_limits::PlanId;
@@ -388,14 +388,10 @@ pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRo
 
 /// What counts against a member's quota: each request they made or joined in
 /// the window, unless it was declined, which gives the unit back.
-pub(crate) fn usage_sql(user: &str, start: &str, end: &str) -> String {
-    format!(
-        "SELECT count(*) AS used FROM track_request_supporters s \
-         JOIN track_requests r ON r.id = s.request_id \
-         WHERE s.user_id = {user} AND s.requested_at >= {start} AND s.requested_at < {end} \
-           AND r.status <> 'declined'"
-    )
-}
+const USAGE_SQL: &str = "SELECT count(*) AS used FROM track_request_supporters s \
+     JOIN track_requests r ON r.id = s.request_id \
+     WHERE s.user_id = $1 AND s.requested_at >= $2 AND s.requested_at < $3 \
+       AND r.status <> 'declined'";
 
 pub async fn usage_on(
     client: &impl PgQuery,
@@ -404,7 +400,7 @@ pub async fn usage_on(
 ) -> Result<u32, StoreError> {
     let row = client
         .query_typed_one(
-            &usage_sql("$1", "$2", "$3"),
+            USAGE_SQL,
             &[
                 (&user_id, Type::TEXT),
                 (&i64_of(start)?, Type::INT8),
@@ -529,55 +525,71 @@ pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequest
 
 /// The exact target a request names is complete and playable: fulfilment made that target playable.
 /// A release gets there only complete; another edition is another target.
-fn playable_exact(kind: &str, mbid: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM fulfilment_jobs j WHERE j.state = 'playable' \
-           AND j.target_kind = {kind} AND lower(j.target_mbid) = {mbid})"
-    )
+macro_rules! playable_exact {
+    ($kind:literal, $mbid:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM fulfilment_jobs j WHERE j.state = 'playable' \
+               AND j.target_kind = ",
+            $kind,
+            " AND lower(j.target_mbid) = ",
+            $mbid,
+            ")"
+        )
+    };
 }
 
 /// The target's audio is in the shared library.
-fn in_library(kind: &str, mbid: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND \
-           (({kind} = 'release' AND lower(l.release_mbid) = {mbid}) OR \
-            ({kind} = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
-              WHERE lower(m) = {mbid}))))"
-    )
+macro_rules! in_library {
+    ($kind:literal, $mbid:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND ((",
+            $kind,
+            " = 'release' AND lower(l.release_mbid) = ",
+            $mbid,
+            ") OR (",
+            $kind,
+            " = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
+              WHERE lower(m) = ",
+            $mbid,
+            "))))"
+        )
+    };
 }
 
 /// The target's audio is here: in the shared library, or made playable by fulfilment.
-fn delivered(kind: &str, mbid: &str) -> String {
-    format!(
-        "({} OR {})",
-        in_library(kind, mbid),
-        playable_exact(kind, mbid)
-    )
+macro_rules! delivered {
+    ($kind:literal, $mbid:literal) => {
+        concat!(
+            "(",
+            in_library!($kind, $mbid),
+            " OR ",
+            playable_exact!($kind, $mbid),
+            ")"
+        )
+    };
 }
 
 // Only an owner can resolve a reopened delivery (`resolved_by` on an open row).
 // Fulfilment completes playable jobs and notifies each listener once.
 // A read must never complete one silently.
-fn sweep_sql() -> String {
-    format!(
-        "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
-         resolved_by = NULL, revision = r.revision + 1 \
-         WHERE r.status = 'open' AND r.resolved_by IS NULL AND {}
+const SWEEP_SQL: &str = concat!(
+    "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
+     resolved_by = NULL, revision = r.revision + 1 \
+     WHERE r.status = 'open' AND r.resolved_by IS NULL AND ",
+    in_library!("r.target_kind", "r.target_mbid"),
+    "
            AND NOT EXISTS (SELECT FROM track_request_supporters s
-             WHERE s.request_id = r.id AND s.release_mbid IS NOT NULL)",
-        in_library("r.target_kind", "r.target_mbid")
-    )
-}
+             WHERE s.request_id = r.id AND s.release_mbid IS NOT NULL)"
+);
 
-fn reopen_sql() -> String {
-    format!(
-        "UPDATE track_requests r SET status = 'open', resolved_at = NULL, \
-         resolved_by = CASE WHEN {} THEN $4 END, revision = r.revision + 1 \
-         WHERE r.id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
-           WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')",
-        delivered("$2", "$3")
-    )
-}
+const REOPEN_SQL: &str = concat!(
+    "UPDATE track_requests r SET status = 'open', resolved_at = NULL, \
+     resolved_by = CASE WHEN ",
+    delivered!("$2", "$3"),
+    " THEN $4 END, revision = r.revision + 1 \
+     WHERE r.id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
+       WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')"
+);
 
 pub async fn member_sweep_on(
     client: &mut impl PgConnect,
@@ -608,15 +620,14 @@ pub async fn sweep_fulfilled_on(
 ) -> Result<u64, StoreError> {
     match supporter {
         None => client
-            .execute_typed(&sweep_sql(), &[(&i64_of(now)?, Type::INT8)])
+            .execute_typed(SWEEP_SQL, &[(&i64_of(now)?, Type::INT8)])
             .await
             .map_err(|_| StoreError),
         Some(user_id) => client
             .execute_typed(
                 &format!(
-                    "{} AND r.id IN (SELECT s.request_id FROM track_request_supporters s \
-                     WHERE s.user_id = $2)",
-                    sweep_sql()
+                    "{SWEEP_SQL} AND r.id IN (SELECT s.request_id FROM track_request_supporters s \
+                     WHERE s.user_id = $2)"
                 ),
                 &[(&i64_of(now)?, Type::INT8), (&user_id, Type::TEXT)],
             )
@@ -625,16 +636,15 @@ pub async fn sweep_fulfilled_on(
     }
 }
 
-fn available_sql() -> String {
-    format!(
-        "SELECT EXISTS (SELECT 1 FROM library l \
-         WHERE (l.user_id IS NULL OR l.user_id = $1) AND \
-           (($3 = 'release' AND lower(l.release_mbid) = $2) OR ($3 = 'recording' AND \
-             EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2)))) \
-         OR {} AS available",
-        playable_exact("$3", "$2")
-    )
-}
+const AVAILABLE_SQL: &str = concat!(
+    "SELECT EXISTS (SELECT 1 FROM library l \
+     WHERE (l.user_id IS NULL OR l.user_id = $1) AND \
+       (($3 = 'release' AND lower(l.release_mbid) = $2) OR ($3 = 'recording' AND \
+         EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2)))) \
+     OR ",
+    playable_exact!("$3", "$2"),
+    " AS available"
+);
 
 /// Held while a request for this kind and mbid is created, from before `plays` is asked until
 /// the request commits. An owner album waits on it before reading the requests it completes.
@@ -753,7 +763,7 @@ pub async fn create_on(
     if target.place.is_none() {
         let available = tx
             .query_typed_one(
-                &available_sql(),
+                AVAILABLE_SQL,
                 &[
                     (&user_id, Type::TEXT),
                     (&target.mbid, Type::TEXT),
@@ -930,9 +940,8 @@ fn supporter_place(row: &Row) -> Result<Option<Place>, StoreError> {
     }
 }
 
-fn target_states_sql() -> String {
-    format!(
-        "WITH wanted AS (\
+const TARGET_STATES_SQL: &str = concat!(
+    "WITH wanted AS (\
        SELECT * FROM unnest($2::text[], $3::text[]) AS w (mbid, kind)), \
      lib AS MATERIALIZED (\
        SELECT lower(l.release_mbid) AS release_mbid, \
@@ -942,7 +951,9 @@ fn target_states_sql() -> String {
            unnest(l.recording_mbids) AS m WHERE lower(m) = ANY ($2::text[])))) \
      SELECT w.mbid, w.kind, \
        EXISTS (SELECT 1 FROM lib WHERE (w.kind = 'release' AND lib.release_mbid = w.mbid) \
-         OR (w.kind = 'recording' AND w.mbid = ANY (lib.recording_mbids))) OR {} AS available, \
+         OR (w.kind = 'recording' AND w.mbid = ANY (lib.recording_mbids))) OR ",
+    playable_exact!("w.kind", "w.mbid"),
+    " AS available, \
        r.id AS request_id, r.status AS request_status, r.release_mbid, r.medium_no, r.track_no, \
        COALESCE(r.status = 'open', FALSE) AS supporting, \
        EXISTS (SELECT 1 FROM track_requests o JOIN track_request_supporters os \
@@ -957,10 +968,8 @@ fn target_states_sql() -> String {
          AND t.resolved_by IS NULL
        WHERE t.target_kind = w.kind AND t.target_mbid = w.mbid \
        ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id ASC \
-       LIMIT 1) r ON TRUE",
-        playable_exact("w.kind", "w.mbid")
-    )
-}
+       LIMIT 1) r ON TRUE"
+);
 
 pub async fn target_states_on(
     client: &impl PgQuery,
@@ -971,7 +980,7 @@ pub async fn target_states_on(
     let kinds: Vec<&str> = targets.iter().map(|(kind, _)| kind.as_str()).collect();
     let rows = client
         .query_typed(
-            &target_states_sql(),
+            TARGET_STATES_SQL,
             &[
                 (&user_id, Type::TEXT),
                 (&mbids, Type::TEXT_ARRAY),
@@ -1129,7 +1138,7 @@ pub async fn admin_set_status_on(
     let updated = match status {
         RequestStatus::Open => {
             tx.execute_typed(
-                &reopen_sql(),
+                REOPEN_SQL,
                 &[
                     (&request_id, Type::TEXT),
                     (&kind, Type::TEXT),
@@ -1377,17 +1386,14 @@ pub async fn release_on(
 }
 
 fn recording_target_sql() -> &'static str {
-    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    crate::catalogue::with_artist_join(
-        &SQL,
-        concat!(
-            "SELECT ",
-            display_title!(),
-            " AS title, a.name AS artist_name FROM mb_recording rec \
+    concat!(
+        "SELECT ",
+        display_title!(),
+        " AS title, a.name AS artist_name FROM mb_recording rec \
              LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
-            display_title_join!()
-        ),
-        "WHERE rec.mbid = $1::text::uuid",
+        display_title_join!(),
+        recording_artist_join!(),
+        "WHERE rec.mbid = $1::text::uuid"
     )
 }
 

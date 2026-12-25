@@ -5,7 +5,7 @@ use tokio_postgres::{types::Type, Error};
 
 use crate::{
     catalogue::{
-        display_title_join, is_catalogue_mbid, track_title, track_titles, with_artist_join,
+        display_title_join, is_catalogue_mbid, recording_artist_join, track_title, track_titles,
         Edition, TrackTitles, ART_PLACEHOLDER,
     },
     member_playlists::Place,
@@ -93,21 +93,18 @@ const ALBUM_SQL: &str = "SELECT g.name AS title, a.name AS artist, NULL::text AS
 // An old link may omit the release, or a release may list the song twice. Only a
 // single surviving occurrence identifies a song. Never break ties by date or id.
 fn track_sql(titles: TrackTitles) -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
     static RECORDED: OnceLock<String> = OnceLock::new();
-    let sql = with_artist_join(
-        &SQL,
-        concat!(
-            "SELECT ",
-            track_title!(),
-            " AS title, a.name AS artist, r.title AS album, r.year, \
+    let sql = concat!(
+        "SELECT ",
+        track_title!(),
+        " AS title, a.name AS artist, r.title AS album, r.year, \
          r.mbid::text AS art, t.medium_no, t.track_no FROM mb_recording rec \
          JOIN mb_track t ON t.recording_mbid = rec.mbid \
          JOIN mb_release r ON r.mbid = t.release_mbid",
-            display_title_join!()
-        ),
+        display_title_join!(),
+        recording_artist_join!(),
         "WHERE rec.mbid = $1::text::uuid AND ($2::text IS NULL OR r.mbid = $2::text::uuid) \
-         AND ($3::smallint IS NULL OR (t.medium_no = $3 AND t.track_no = $4)) LIMIT 2",
+         AND ($3::smallint IS NULL OR (t.medium_no = $3 AND t.track_no = $4)) LIMIT 2"
     );
     titles.shown(&RECORDED, sql)
 }

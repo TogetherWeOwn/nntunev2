@@ -2,6 +2,7 @@ use serde::Serialize;
 use tokio_postgres::types::Type;
 
 use crate::{
+    catalogue::Playable,
     catalogue_credit::{Credit, Credited},
     catalogue_search::{self, TrackHit},
     handlers::StoreError,
@@ -17,6 +18,34 @@ pub struct LyricsQuery {
     pub words: Vec<String>,
     pub limit: usize,
     pub playable: bool,
+}
+
+/// Every recording the caller can play. Only this search may read it: the lyrics are in the same
+/// database as the list. Sent to the mirror, the list timed out every request that did it (#3103,
+/// #3120, #3170), so other routes find their rows first and ask `browser_playable` about those.
+#[derive(Debug, Default)]
+pub struct EveryPlayable(Playable);
+
+impl EveryPlayable {
+    pub(crate) fn new(playable: Playable) -> Self {
+        Self(playable)
+    }
+
+    fn recordings(&self) -> Vec<&str> {
+        self.0.recordings().map(String::as_str).collect()
+    }
+
+    pub fn among(&self, found: &[&str]) -> Playable {
+        let copies = |mbid: &str| self.0.copies(mbid).to_vec();
+        found
+            .iter()
+            .flat_map(|mbid| {
+                copies(mbid)
+                    .into_iter()
+                    .map(|audio| (mbid.to_string(), audio))
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -89,8 +118,9 @@ ORDER BY i.rank DESC, i.track_id";
 pub(crate) async fn matches(
     db: &impl PgQuery,
     query: &LyricsQuery,
-    only: Option<&[String]>,
+    only: Option<&EveryPlayable>,
 ) -> Result<Vec<(String, String)>, StoreError> {
+    let only = only.map(EveryPlayable::recordings);
     let (every, some) = (query.words.join(" & "), query.words.join(" | "));
     let limit = i64::try_from(query.limit).map_err(|_| StoreError)?;
     let rows = db

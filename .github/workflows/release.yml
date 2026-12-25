@@ -54,6 +54,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           sparse-checkout: .github/scripts
 
       - id: resolve
@@ -119,6 +120,7 @@ jobs:
         with:
           ref: ${{ needs.resolve_commit.outputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - id: release_meta
         name: Resolve release version
@@ -127,13 +129,12 @@ jobs:
           DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
           DISPATCH_VERSION: ${{ github.event.inputs.version }}
           NIGHTLY_VERSION: ${{ needs.resolve_commit.outputs.nightly_version }}
-          NIGHTLY_DATE: ${{ github.run_started_at }}
           NIGHTLY_SHA: ${{ needs.resolve_commit.outputs.ref }}
           NIGHTLY_RUN_NUMBER: ${{ github.run_number }}
         run: |
           # shellcheck disable=SC2129
           if [[ "${GITHUB_EVENT_NAME}" == "schedule" || ( "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "nightly" ) ]]; then
-            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+            nightly_date="$(date -u +%Y%m%d)"
 
             node .github/scripts/resolve-release.cjs version \
               --channel nightly \
@@ -147,7 +148,7 @@ jobs:
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" ]]; then
-            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+            nightly_date="$(date -u +%Y%m%d)"
 
             node .github/scripts/resolve-release.cjs version \
               --channel preview \
@@ -178,10 +179,13 @@ jobs:
 
       - id: previous_tag
         name: Resolve previous release tag
+        env:
+          RELEASE_CHANNEL: ${{ steps.release_meta.outputs.release_channel }}
+          CURRENT_TAG: ${{ steps.release_meta.outputs.tag }}
         run: |
           node .github/scripts/resolve-release.cjs previous \
-            --channel "${{ steps.release_meta.outputs.release_channel }}" \
-            --current-tag "${{ steps.release_meta.outputs.tag }}" \
+            --channel "$RELEASE_CHANNEL" \
+            --current-tag "$CURRENT_TAG" \
             --github-output
 
   quality:
@@ -195,15 +199,13 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.preflight.outputs.ref }}
+          persist-credentials: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
           components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check
         run: |
@@ -221,15 +223,13 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.preflight.outputs.ref }}
+          persist-credentials: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
           components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test
         run: |
@@ -270,10 +270,13 @@ jobs:
           ref: ${{ needs.preflight.outputs.ref }}
           fetch-depth: 0
           filter: blob:none
+          persist-credentials: false
 
       - name: Write preview release notes
         if: needs.preflight.outputs.release_channel == 'preview'
         shell: bash
+        env:
+          RELEASE_REF: ${{ needs.preflight.outputs.ref }}
         run: |
           cat > release-notes.md <<'EOF'
           > [!WARNING]
@@ -281,8 +284,8 @@ jobs:
           >
           > Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are not supported. If you want NNTune v2, use the [latest release](https://github.com/TogetherWeOwn/nntunev2/releases/latest) or a nightly instead.
 
-          Built from `${{ needs.preflight.outputs.ref }}`.
           EOF
+          printf 'Built from `%s`.\n' "$RELEASE_REF" >> release-notes.md
 
       - name: Publish release
         if: needs.preflight.outputs.previous_tag != ''

@@ -432,7 +432,7 @@ echo "before: no import can stage; publishing without a track is refused (23514)
 pin "$(imp 171)" "$rely" 1 "$(rec 331)" pcm-ya
 pin "$(imp 172)" "$rely" 1 "$(rec 332)" pcm-yb
 old_imports=$(run -c 'SELECT string_agg(import_id::text, $$,$$) FROM public.flac_imports')
-before=$(fingerprint) old=$(old_state) acl=$(fn_acl) md5_0109=$(fn_md5)
+before=$(fingerprint) old=$(old_state) acl=$(fn_acl) md5_0110=$(fn_md5)
 
 # ---- Upgrade.
 start=$(date +%s%N)
@@ -441,8 +441,8 @@ echo "upgrade: the staging migration applied in $(ms "$start") ms"
 [[ $(fingerprint) == "$before" ]] || fail 'the upgrade changed a row'
 [[ $(fn_acl) == "$acl" ]] || fail "the upgrade changed a grant: $(fn_acl)"
 [[ $(as "$app" -c "$(play "$prior_track")") == "$prior_play" ]] || fail 'the prior single changed'
-md5_0121=$(fn_md5)
-[[ $md5_0121 != "$md5_0109" ]] || fail 'the upgrade changed no function'
+md5_0122=$(fn_md5)
+[[ $md5_0122 != "$md5_0110" ]] || fail 'the upgrade changed no function'
 echo "upgrade: every row, both functions' grants and the prior single's playback are unchanged"
 refused 23514 "track is not this import's selected position" 'after: B at the position A holds' \
   "$writer" -f - <<<"$(held_publish t-xb "$(imp 164)" "$relx" 2 "$(rec 313)")"
@@ -764,8 +764,8 @@ stage 51 "$(imp 201)"
 pending=$(staged_refs) w_play=$(as "$app" -c "$(play "$track_wb")") state=$(fingerprint)
 start=$(date +%s%N)
 run -f "$rollback" >/dev/null
-echo "rollback: restored the 0109 functions in $(ms "$start") ms"
-[[ $(fn_md5) == "$md5_0109" && $(fn_acl) == "$acl" ]] || fail 'the rollback did not restore the functions and their grants'
+echo "rollback: restored the 0110 functions in $(ms "$start") ms"
+[[ $(fn_md5) == "$md5_0110" && $(fn_acl) == "$acl" ]] || fail 'the rollback did not restore the functions and their grants'
 [[ $(fingerprint) == "$state" && $(staged_refs) == "$pending" ]] || fail 'the rollback changed a row'
 [[ $(deletable 32 "$(imp 182)") == 'f f f ' ]] || fail "after rollback A is not protected: $(deletable 32 "$(imp 182)")"
 [[ $(as "$app" -c "$(play "$track_wb")") == "$w_play" ]] || fail 'B changed'
@@ -776,7 +776,7 @@ echo "rollback: every row and staged reference stays; A's object still refuses d
 start=$(date +%s%N)
 run -1 -f "$staging" >/dev/null
 echo "reapply: the staging migration applied again in $(ms "$start") ms"
-[[ $(fn_md5) == "$md5_0121" && $(staged_refs) == "$pending" ]] || fail 'the reapply did not restore staging'
+[[ $(fn_md5) == "$md5_0122" && $(staged_refs) == "$pending" ]] || fail 'the reapply did not restore staging'
 deliver 52 "$(imp 202)" t-v2 "$relv" 2 "$(rec 351)" pcm-v2
 stage 52 "$(imp 202)"
 out=$(as "$writer" -f - <<<"$(promotion "$relv" "[[1, 1, \"$(rec 350)\"], [1, 2, \"$(rec 351)\"]]" '' '' \

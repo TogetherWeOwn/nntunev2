@@ -220,12 +220,12 @@ struct FakeDns;
 impl vault::DnsResolver for FakeDns {
     fn resolve(&self, host: &str) -> Vec<IpAddr> {
         match host {
-            "news.example.com" => vec!["93.184.216.34".parse().unwrap()],
-            "index.example.com" => vec!["93.184.216.34".parse().unwrap()],
-            "internal.example.com" => vec!["10.0.0.5".parse().unwrap()],
-            "loop.example.com" => vec!["127.0.0.1".parse().unwrap()],
-            "mapped.example.com" => vec!["::ffff:10.0.0.5".parse().unwrap()],
-            "doc.example.com" => vec![FORBIDDEN_VECTORS[2].parse().unwrap()],
+            "news.example.com" => vec!["93.184.216.34".parse().expect("test fixture")],
+            "index.example.com" => vec!["93.184.216.34".parse().expect("test fixture")],
+            "internal.example.com" => vec!["10.0.0.5".parse().expect("test fixture")],
+            "loop.example.com" => vec!["127.0.0.1".parse().expect("test fixture")],
+            "mapped.example.com" => vec!["::ffff:10.0.0.5".parse().expect("test fixture")],
+            "doc.example.com" => vec![FORBIDDEN_VECTORS[2].parse().expect("test fixture")],
             _ => vec![],
         }
     }

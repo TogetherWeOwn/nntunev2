@@ -14,9 +14,13 @@ DECLARE
     retry_id CONSTANT uuid := gen_random_uuid();
     private_library CONSTANT uuid := gen_random_uuid();
     private_id CONSTANT uuid := gen_random_uuid();
+    second_id CONSTANT uuid := gen_random_uuid();
     key CONSTANT text := 'request-key';
+    second_key CONSTANT text := 'request-key-2';
     request_fingerprint CONSTANT bytea := decode(repeat('ab', 32), 'hex');
     expired CONSTANT timestamptz := clock_timestamp() - interval '1 hour';
+    before_reserve timestamptz;
+    after_reserve timestamptz;
     reserved public.ingest_session_reservations;
 BEGIN
     SELECT * INTO STRICT f FROM digest_lookup_fixture WHERE n=1;
@@ -36,13 +40,18 @@ BEGIN
     IF EXISTS (SELECT FROM public.ingest_session_cleanup_intents) THEN
         RAISE EXCEPTION 'refused or rolled-back reservation left cleanup work';
     END IF;
+    before_reserve := clock_timestamp();
     IF (SELECT pg_temp.reserve_session(f.environment_id, f.library_id,
         'session-owner', key, request_fingerprint, first_id)) IS DISTINCT FROM first_id THEN
         RAISE EXCEPTION 'create did not reserve its session identity';
     END IF;
+    after_reserve := clock_timestamp();
     SELECT * INTO STRICT reserved FROM public.ingest_session_reservations WHERE id=first_id;
     IF reserved.absolute_deadline - reserved.idle_deadline <> interval '23 hours' OR
-       reserved.idle_deadline <= clock_timestamp() THEN
+       reserved.idle_deadline NOT BETWEEN before_reserve + interval '60 minutes'
+           AND after_reserve + interval '60 minutes' OR
+       reserved.absolute_deadline NOT BETWEEN before_reserve + interval '24 hours'
+           AND after_reserve + interval '24 hours' THEN
         RAISE EXCEPTION 'wrong reservation deadline';
     END IF;
     IF NOT EXISTS (SELECT FROM public.ingest_session_cleanup_intents WHERE session_id=first_id
@@ -71,6 +80,14 @@ BEGIN
        (SELECT pg_temp.reserve_session(f.environment_id, private_library,
         'session-owner', key, request_fingerprint, private_id)) IS DISTINCT FROM private_id THEN
         RAISE EXCEPTION 'a different principal or library did not get an independent reservation';
+    END IF;
+    IF (SELECT pg_temp.reserve_session(f.environment_id, f.library_id,
+        'session-owner', second_key, request_fingerprint, second_id)) IS DISTINCT FROM second_id OR
+       (SELECT pg_temp.reserve_session(f.environment_id, f.library_id,
+        'session-owner', key, request_fingerprint, gen_random_uuid())) IS DISTINCT FROM first_id OR
+       (SELECT pg_temp.reserve_session(f.environment_id, f.library_id,
+        'session-owner', second_key, request_fingerprint, gen_random_uuid())) IS DISTINCT FROM second_id THEN
+        RAISE EXCEPTION 'two keys in one scope did not each keep and replay their own session';
     END IF;
 END $$;
 \echo 'test (hosted): ingest_session_reserve passed'

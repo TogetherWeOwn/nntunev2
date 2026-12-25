@@ -1,6 +1,6 @@
 //! A Sonari delivery through the real handoff (check, placement, decode,
 //! digest, upload, staging), the fulfilment upload path, the release that
-//! publishes staged imports and the 0109 and 0121 statements, with
+//! publishes staged imports and the 0110 and 0122 statements, with
 //! a synthetic S3 endpoint and a disposable database. Only the fingerprint is
 //! a stand-in: most tones here are too short for the core's, so the caller
 //! supplies a labelled one.
@@ -35,7 +35,7 @@ use crate::{
     ingest_session_key::CreateScope,
     ingest_session_request::Request,
     native_rest::{issue_credential, Pepper, Scope as AuthScope},
-    postgres::PgClient,
+    postgres::{PgClient, PgConnect, PgQuery},
     request_fulfilment::{
         enqueue_request,
         import::Decoded,
@@ -43,7 +43,7 @@ use crate::{
         memory::MemorySource,
         placement::{place, At, Placement, Reference, Slot},
         publication,
-        reference::{self, intake, Recorded, NOT_READY},
+        reference::{self, intake, PlacementGate, Recorded, NOT_READY},
         review, run_tick,
         runtime_ingest::{link_covers, publish, store_import, Tags, Uploader},
         service_admission::release_held,
@@ -61,7 +61,7 @@ const WRITER: &str = "fulfilment_import_fixture_writer";
 /// The disposable database's owner, which runs the job store and mirror
 /// statements the fixture writer has no grant for.
 const APP: (&str, &str) = ("FULFILMENT_FIXTURE_APP", "postgres");
-/// The API login the intake runs on, with only what 0109 grants the API
+/// The API login the intake runs on, with only what 0110 grants the API
 /// runtime on new imports.
 const API: (&str, &str) = ("FULFILMENT_FIXTURE_API", "fulfilment_import_fixture_api");
 const BUCKET: &str = "completion-fixture-staging";
@@ -97,6 +97,9 @@ struct Call {
     /// The private plan of originals, as the secret holds it.
     #[serde(default)]
     plan: String,
+    /// A publication is in flight while the intake runs.
+    #[serde(default)]
+    claimed: bool,
     /// The body each download serves in turn; the last repeats.
     #[serde(default)]
     serve: Vec<usize>,
@@ -181,6 +184,21 @@ impl Download for &Masters<'_> {
 }
 
 /// A labelled stand-in, since most tones here are too short to fingerprint.
+/// The placement gate as a call sets it: claimed, or idle.
+struct Gate(bool);
+
+impl PlacementGate for Gate {
+    async fn idle(&self) -> bool {
+        !self.0
+    }
+
+    async fn hold(&self, _: &impl PgQuery, _: &str) -> bool {
+        !self.0
+    }
+
+    async fn settle(&self, _: &mut impl PgConnect) {}
+}
+
 fn stand_in() -> Fingerprint {
     Fingerprint {
         version: "test-stand-in/1".into(),
@@ -232,7 +250,7 @@ struct Sink<'a, R, S> {
     /// is at `tags`. A release needs it.
     mirror: Option<&'a PgMirror<PgClient>>,
     /// The API login, which drops what a job no longer releases.
-    api: Option<&'a PgClient>,
+    api: Option<&'a Mutex<PgClient>>,
     fingerprint: Option<Fingerprint>,
     stored: RefCell<Option<Value>>,
     /// Each cover the last release linked: by import and picture type.
@@ -386,7 +404,7 @@ where
 
     async fn unstage(&self, tickets: &[String]) -> Result<(), HandoffError> {
         let api = self.api.ok_or(failed("fixture_unstage_needs_the_api"))?;
-        let unstaged = import_store::unstage(api, self.scope(), tickets).await;
+        let unstaged = import_store::unstage(&*api.lock().await, self.scope(), tickets).await;
         unstaged.map(drop).map_err(|_| failed("unstage"))
     }
 
@@ -406,7 +424,7 @@ where
 }
 
 /// Publishes an import held at its position under `ticket`, as new imports
-/// were before they were staged: the 0109 statements, then the hold.
+/// were before they were staged: the 0110 statements, then the hold.
 async fn hold_legacy(
     writer: &mut Client,
     scope: Scope<'_>,
@@ -618,12 +636,13 @@ pub async fn fulfilment_import_test(
             };
             let fingerprinted = sink.fingerprint.is_some();
             let outcome = intake(
-                &app.api,
+                &mut *app.api.lock().await,
                 &app.mirror,
                 sink.scope(),
                 &masters,
                 &&hosted,
                 |_| fingerprinted.then(stand_in),
+                &Gate(call.claimed),
             )
             .await;
             json!({ "references": outcomes(&outcome), "opened": hosted.opened.get() })
@@ -633,7 +652,7 @@ pub async fn fulfilment_import_test(
             let Some(app) = &app else {
                 return Err(JsValue::from_str("ready needs the app"));
             };
-            let intake = match import_store::intake_ready(&app.api).await {
+            let intake = match import_store::intake_ready(&*app.api.lock().await).await {
                 Ok(ready) => json!(ready),
                 Err(_) => json!("unconfirmed"),
             };
@@ -695,7 +714,8 @@ pub async fn fulfilment_import_test(
             let Some(app) = &app else {
                 return Err(JsValue::from_str("unstage needs the app"));
             };
-            let unstaged = import_store::unstage(&app.api, sink.scope(), &call.tickets).await;
+            let unstaged =
+                import_store::unstage(&*app.api.lock().await, sink.scope(), &call.tickets).await;
             json!({ "unstaged": unstaged.map_err(|_| "unconfirmed") })
         }
         "request" => {
@@ -850,7 +870,7 @@ struct App {
     mirror: PgMirror<PgClient>,
     store: PgFulfilmentStore<PgClient>,
     raw: Client,
-    api: PgClient,
+    api: Mutex<PgClient>,
 }
 
 impl App {
@@ -864,7 +884,7 @@ impl App {
             mirror: PgMirror::new(PgClient::new(connect(APP).await?)),
             store: PgFulfilmentStore::new(PgClient::new(connect(APP).await?)),
             raw: connect(APP).await?,
-            api: PgClient::new(connect(API).await?),
+            api: Mutex::new(PgClient::new(connect(API).await?)),
         })
     }
 }
@@ -1134,9 +1154,15 @@ where
             hosted.up.set(step >= run.masters_from);
             let fingerprinted = sink.fingerprint.is_some();
             let scope = sink.scope();
-            let outcome = intake(&app.api, &app.mirror, scope, masters, &&hosted, |_| {
-                fingerprinted.then(stand_in)
-            })
+            let outcome = intake(
+                &mut *app.api.lock().await,
+                &app.mirror,
+                scope,
+                masters,
+                &&hosted,
+                |_| fingerprinted.then(stand_in),
+                &Gate(false),
+            )
             .await;
             let name = format!("intake {}", outcomes(&outcome));
             if trail.last() != Some(&name) {
