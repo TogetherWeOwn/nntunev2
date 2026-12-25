@@ -1465,8 +1465,7 @@ export async function accountClient(account: ObservedAccount): Promise<ApiClient
 }
 
 /**
- * The sign-in that this page belongs to. Every change of its hidden list, account settings and taste profile names it, and the API stores nothing (412)
- * if the cookie is of another one by then. That cookie can come without any other sign of it in the browser.
+ * The sign-in that this page belongs to. A change of its choices names it, and gets 412 if the cookie, which can change without any other sign, is of another one.
  * Any answer can tell, and the question that left first counts. `turn` goes up with every question and every press.
  */
 const names = new WeakMap<AccountSession, { signIn: string; asked: number }>();
