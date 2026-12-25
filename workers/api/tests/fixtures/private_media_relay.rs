@@ -115,6 +115,7 @@ fn browser_issue_selects_only_armed_verified_sessions_and_projects_five_fields()
         let headers = [
             selector.map(|value| ("x-nntune-browser-playback".into(), value.into())),
             binding.map(|value| (SESSION_BINDING_HEADER.into(), value.into())),
+            Some((PAGE_HEADER.into(), "1".into())),
         ]
         .into_iter()
         .flatten()
@@ -384,6 +385,7 @@ fn browser_grants_and_media_refuse_a_removed_cohort_member() {
         let headers = HashMap::from([
             ("x-nntune-browser-playback".into(), "1".into()),
             (SESSION_BINDING_HEADER.into(), session_binding(&claims)),
+            (PAGE_HEADER.into(), "1".into()),
         ]);
         let req = Request {
             method: "POST".into(),
@@ -477,7 +479,7 @@ fn operator_source_stays_closed_without_a_bound_browser_receipt_and_reopens_clea
     let bind = session_binding(&block_on(ctx.authenticate(&media, false)).unwrap().0);
     let issue = |body: Value| {
         let req = Request { method: "POST".into(), path: "/v1/plays".into(), origin: Some(ORIGIN.into()), body: body.to_string().into_bytes(), ..media.clone() };
-        let hdrs = HashMap::from([("x-nntune-browser-playback".into(), "1".into()), (SESSION_BINDING_HEADER.into(), bind.clone())]);
+        let hdrs = HashMap::from([("x-nntune-browser-playback".into(), "1".into()), (SESSION_BINDING_HEADER.into(), bind.clone()), (PAGE_HEADER.into(), "1".into())]);
         block_on(handle_with_transport_headers(&ctx, req, &hdrs))
     };
     let relay_refused = || {
@@ -741,6 +743,7 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
         let headers = HashMap::from([
             ("x-nntune-browser-playback".into(), "1".into()),
             (SESSION_BINDING_HEADER.into(), bind.clone()),
+            (PAGE_HEADER.into(), "1".into()),
         ]);
         block_on(handle_with_transport_headers(&media_relay_context(h), req, &headers))
     };

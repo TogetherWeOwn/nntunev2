@@ -38,7 +38,7 @@ const seed = () => new PlaylistApi({
 async function open(page: Page, origin: string, id: string, api = seed()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
-	await page.goto(`${origin}?id=${id}`);
+	await page.goto(`${origin}/playlist/${id}`);
 	return api;
 }
 const went = (page: Page) => page.evaluate(() => (window as unknown as { __went?: string }).__went);
@@ -69,7 +69,7 @@ test('a song we don’t have still goes into another playlist from its menu', as
 	await installPlaylistMocks(page, api);
 	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: true } }));
 	await page.route(`**/v1/tracks/${missing.mbid}`, (route) => route.fulfill({ json: { ...missing, available: false } }));
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	await list.getByRole('button', { name: `More options for ${missing.title}`, exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
@@ -90,7 +90,7 @@ test('a playable song saves to Liked Songs by itself, and a missing one offers n
 		writes.push(`${method} ${target}`);
 		return route.fulfill({ json: method === 'PUT' ? { target_id: target, liked_at: 1 } : { target_id: target, liked: false } });
 	});
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	const heart = list.getByRole('button', { name: 'Like Northern Drift', exact: true });
 	await expect(heart).toHaveAttribute('aria-pressed', 'false');
@@ -130,7 +130,7 @@ test('hiding unavailable tracks preserves their slots and disables reordering', 
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, seed());
 	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: false } }));
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	await expect(list.getByRole('listitem')).toHaveCount(4);
 	await expect(list.getByRole('button', { name: /^Reorder / })).toHaveCount(0);
@@ -240,20 +240,62 @@ test('Recommended songs add to the playlist and refresh', async ({ page, origin 
 	await expect(block.getByText('Based on what’s in this playlist')).toBeVisible();
 	const [added, next, ...rest] = await offered.allTextContents() as [string, string, ...string[]];
 	await block.getByRole('button', { name: `Add ${added} to this playlist` }).click();
-	// Adding a song reads the playlist and its recommendations back. Wait for that read, or it could pass for Refresh.
-	await expect.poll(() => sent('GET', 'recommendations')).toBe(2);
 	await expect(offered).toHaveText([next, ...rest]);
 	await expect(rows).toHaveCount(7);
 	await expect(rows.last()).toContainText(added);
+	// The songs still on offer stay where they are, so the next press cannot hit another one.
+	await expect.poll(() => api.calls.filter((call) => call === 'GET /v1/me/playlists/mix').length).toBe(2);
+	expect(sent('GET', 'recommendations')).toBe(1);
 	const stored = api.playlists.get('mix')!.track_mbids;
 	expect(stored).toEqual([...mixed, mbidOf(added)]);
 	// The next song joins the playlist on another device, so only a new read takes it off this page.
 	stored.push(mbidOf(next));
 	await block.getByRole('button', { name: 'Refresh recommended songs' }).click();
 	await expect(offered).toHaveText(rest);
-	expect(sent('GET', 'recommendations')).toBe(3);
+	expect(sent('GET', 'recommendations')).toBe(2);
 	expect(sent('POST', 'tracks')).toBe(1);
 });
+
+for (const [answer, ending] of [['a confirmed', 7], ['a failed', 6]] as const)
+	test(`the playlist stays on screen while it is read back after ${answer} add`, async ({ page, origin }) => {
+		await open(page, origin, 'mix');
+		const rows = page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem');
+		const add = page.getByRole('region', { name: 'Recommended' }).getByRole('button', { name: /^Add .* to this playlist$/ });
+		await expect(add.first()).toBeVisible();
+		const offered = await add.count();
+		let release = () => {}, asked = false;
+		const held = new Promise<void>((done) => (release = done));
+		await page.route('**/v1/me/playlists/mix', async (route) => { asked = true; await held; await route.fallback(); });
+		if (ending === 6) await page.route('**/v1/me/playlists/mix/tracks', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Busy', retryable: true } }));
+		await add.first().click();
+		await expect.poll(() => asked).toBe(true);
+		await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
+		await expect(rows).toHaveCount(7);
+		await page.getByRole('button', { name: 'More options', exact: true }).click();
+		release();
+		// A song that was not added goes back on offer.
+		await expect(rows).toHaveCount(ending);
+		await expect(add).toHaveCount(ending === 6 ? offered : offered - 1);
+		await expect(menu(page)).toBeVisible();
+	});
+
+for (const [answer, title] of [['arrives', tracks[1]!.title], ['is lost', 'Unavailable track']] as const)
+	test(`a song from another device is not called unavailable before the answer about it ${answer}`, async ({ page, origin }) => {
+		const api = await open(page, origin, 'mix'), added = tracks[1]!.mbid;
+		const rows = page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem');
+		await expect(rows).toHaveCount(6);
+		api.playlists.get('mix')!.track_mbids.push(added);
+		let release = () => {};
+		const held = new Promise<void>((done) => (release = done));
+		await page.route(`**/v1/tracks/${added}*`, async (route) => { await held; await (answer === 'arrives' ? route.fallback() : route.abort()); });
+		await page.route('**/v1/me/playlists/mix/tracks', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Busy', retryable: true } }));
+		await page.getByRole('region', { name: 'Recommended' }).getByRole('button', { name: /^Add .* to this playlist$/ }).last().click();
+		await expect(rows.last()).toContainText('Loading…');
+		await expect(rows.filter({ hasText: 'Unavailable track' })).toHaveCount(2);
+		release();
+		await expect(rows.last()).toContainText(title);
+		await expect(rows.filter({ hasText: 'Loading…' })).toHaveCount(0);
+	});
 
 test('Add to playlist lists the playlists with a check on those that hold the song, and searches a long list', async ({ page, origin }) => {
 	const api = seed();
@@ -285,16 +327,16 @@ test('another member’s public playlist opens read-only', async ({ page, origin
 	await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
 });
 
-test('a failed change is put back and shows its reference', async ({ page, origin }) => {
+test('a change that may not be saved leaves the visibility unknown and shows its reference', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	await page.route('**/v1/me/playlists/mix', (route) => route.request().method() === 'PATCH'
 		? route.fulfill({ status: 500, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'internal', message: 'Boom', retryable: true } })
 		: route.fallback());
 	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: /Make public/ }).click();
-	await expect(page.getByText('We couldn’t save that change.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that change was saved.')).toBeVisible();
 	await expect(page.getByText('0123456789abcdef').first()).toBeVisible();
-	await expect(page.getByText('Private', { exact: true })).toBeVisible();
+	await expect(page.getByRole('main').getByText('Visibility unknown')).toBeVisible();
 	expect(api.playlists.get('mix')!.is_public).toBe(false);
 });
 

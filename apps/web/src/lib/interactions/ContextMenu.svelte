@@ -1,15 +1,21 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { heldAccountSession } from '../auth-fence.js';
 	import { listen, stopListening } from './listen.js';
 	import { inlineSingleActions, menuPosition, type MenuAction, type MenuRequest } from './context-menu.js';
 	import ContextMenu from './ContextMenu.svelte';
+	import { openedBy } from './opened-by.js';
 
-	let { request, onclose, onactivate, submenu = false }: {
+	let { request, onclose, onactivate, submenu = false, opener }: {
 		request: MenuRequest;
 		onclose: () => void;
 		onactivate?: () => void;
 		submenu?: boolean;
+		/** Of the menu that a submenu belongs to. */
+		opener?: ReturnType<typeof openedBy>;
 	} = $props();
+	// A press is for whoever opened the menu. The page can miss that someone else has signed in since.
+	const asOpener = untrack(() => opener) ?? openedBy();
 	let menu: HTMLDivElement;
 	let opening: MenuRequest;
 	let active = $state(0);
@@ -88,7 +94,11 @@
 		if (action.disabled) return;
 		if (history.length && index === 0) { back(); return; }
 		if (action.children) openSubmenu(index);
-		else { finish(); action.run(); }
+		else {
+			finish();
+			if (action.atOnce) action.run();
+			else void asOpener(action.run);
+		}
 	}
 
 	function close(restore = true) {
@@ -225,6 +235,9 @@
 		}, 0);
 		if (!submenu) {
 			listeners.push(listen(document, 'focusin', focusOutside), listen(window, 'scroll', scroll, true));
+			// Its names and songs belong to the account it was opened for.
+			const session = heldAccountSession();
+			if (session) listeners.push(listen(session.signal, 'abort', () => close()));
 		}
 		if (window.visualViewport) {
 			listeners.push(listen(window.visualViewport, 'resize', resize), listen(window.visualViewport, 'scroll', place));
@@ -281,7 +294,7 @@
 	{/each}
 	{#if child}
 		{#key child}
-			<ContextMenu request={child} submenu onclose={() => (child = null)} onactivate={finish} />
+			<ContextMenu request={child} submenu opener={asOpener} onclose={() => (child = null)} onactivate={finish} />
 		{/key}
 	{/if}
 </div>

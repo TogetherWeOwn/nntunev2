@@ -8,6 +8,8 @@ export type MenuAction = {
 	hint?: string;
 	search?: string;
 	pinned?: boolean;
+	/** For what touches no account. A browser may copy only in the moment of the press, so this does not wait. */
+	atOnce?: boolean;
 } & ({ run: () => void; children?: never } | { children: MenuAction[]; run?: never });
 
 export function inlineSingleActions(actions: readonly MenuAction[]): MenuAction[] {
