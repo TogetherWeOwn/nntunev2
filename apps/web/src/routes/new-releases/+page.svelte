@@ -125,7 +125,7 @@
 		<p>Sign in to see new releases. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error' && !releases.length}
 		<div role="alert" class="notice">
-			<p>New releases aren’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>New releases aren’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if phase === 'loading'}
@@ -135,7 +135,7 @@
 			{#each releases as release (release.mbid)}<NewReleaseCard {release} onplay={play} />{/each}
 		</div>
 		{#if phase === 'error'}
-			<p role="alert" class="notice">Couldn’t load more.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p role="alert" class="notice">Couldn’t load more. {#if reference}<ErrorReference {reference} />{/if}</p>
 		{/if}
 		{#if cursor}{@render showMore()}{/if}
 	{:else if cursor}
