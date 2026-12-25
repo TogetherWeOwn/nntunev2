@@ -4,8 +4,8 @@ import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { creditFields, playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
 
-export const unavailable = (mbid: RecordingId): CatalogueTrack => ({
-	mbid, title: 'Unavailable track', artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
+export const unavailable = (mbid: RecordingId, title = 'Unavailable track'): CatalogueTrack => ({
+	mbid, title, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
 	duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
 });
 

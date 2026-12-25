@@ -2,8 +2,9 @@
 	import '../design/signed-in.css';
 	import { onDestroy, tick } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiError } from '../api/client.js';
-	import type { ImportChoice, ImportPreviewRow, PlaylistClient } from '../api/playlist-client.js';
+	import { PlaylistClient, type ImportChoice, type ImportPreviewRow } from '../api/playlist-client.js';
 	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
@@ -93,7 +94,7 @@
 		busy = true;
 		problem = null;
 		try {
-			const api = await memberPlaylists.client(owner);
+			const api = new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			const source = await sourceOf(playlist);
 			const wanted = lookups(playlist.rows);
 			const answers = new Map<string, ImportPreviewRow>();
