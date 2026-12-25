@@ -1,6 +1,6 @@
 import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
-import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource, type GrantOpenHooks } from './browserPlaybackGrant.js';
 import { protectedPlayerAllowed } from './protected/capability.js';
 import { parseSolo, type SoloDevice, type UnsyncedDevice } from './devicesApi.js';
 
@@ -102,12 +102,15 @@ export function createBrowserPlaybackSession(
 				}
 			});
 		},
-		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void, autoAdvance?: boolean, onMissing?: () => void, beside?: boolean) {
+		open(
+			trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void,
+			{ playId, autoAdvance, beside, onDispatched, onIssued, onDiscarded, onMissing }:
+				{ playId?: string; autoAdvance?: boolean; beside?: boolean } & GrantOpenHooks = {}
+		) {
 			return serialize(() => grant.open({ trackId, playId, autoAdvance, beside }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
-			}, publish, onDiscarded, onMissing));
+			}, publish, { onDispatched, onIssued, onDiscarded, onMissing }));
 		},
 		/**
 		 * Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there.
