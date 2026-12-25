@@ -17,6 +17,7 @@
 	import { LOCALES, isLocale } from '#lib/i18n/messages.js';
 	import { onMount, untrack } from 'svelte';
 	import { shortcutsRequest } from '#lib/shell/shortcuts-request.svelte.js';
+	import { latest } from '#lib/latest.js';
 	import HiddenSettings from '#lib/settings/HiddenSettings.svelte';
 	import PlaybackSettings from '#lib/settings/PlaybackSettings.svelte';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
@@ -37,8 +38,11 @@
 		shortcutsRequest.take();
 		untrack(() => tools?.openShortcuts());
 	});
+	const claimToggle = latest();
 	async function toggle() {
-		saveFailed = !(await catalogueVisibility.set(!catalogueVisibility.showUnavailable));
+		const isLatest = claimToggle();
+		const done = await catalogueVisibility.set(!catalogueVisibility.showUnavailable);
+		if (isLatest()) saveFailed = !done;
 	}
 
 	let audioFailed = $state(false);

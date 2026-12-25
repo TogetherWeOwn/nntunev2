@@ -177,6 +177,41 @@ test('an open recording request cannot confirm a different disc in Liked Songs',
 	expect(sent).toEqual([{ kind: 'recording', mbid, release_mbid: RELEASE, place }]);
 });
 
+test('a request stays on its row when the list is drawn again, and ends with the account', async ({ page }) => {
+	await seedLibrary(page);
+	const mbid = 'abcd0000-0000-4000-8000-000000000008';
+	const place = { medium_no: 2, track_no: 1 };
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([
+		{ ...likedTrack, target_id: mbid, release_mbid: RELEASE, place }
+	]) }));
+	await page.route(`**/v1/tracks/${mbid}?release=${RELEASE}&disc=2&track=1`, (route) => route.fulfill({ json: {
+		mbid, title: 'Reprise', available: false, release_mbid: RELEASE, ...place
+	} }));
+	await page.route('**/v1/me/track-requests', (route) => route.fulfill({ json: {
+		session_binding: BINDING, eligible: true, quota: { limit: 1, used: 0, remaining: 1, resets_at: 1_800_000_000 }, requests: []
+	} }));
+	await page.route('**/v1/track-requests', (route) => route.fulfill({ status: 201, json: {
+		id: '11111111-2222-4333-8444-555555555555', outcome: 'created', kind: 'recording', mbid, release_mbid: RELEASE, place, title: 'Reprise', artist_name: null
+	} }));
+	await page.goto('/library/liked');
+	const row = page.getByRole('main').getByRole('listitem');
+	const ask = row.getByRole('button', { name: 'Request Reprise' }), asked = row.getByText('Requested', { exact: true });
+	await ask.click();
+	await expect(asked).toBeVisible();
+	await page.getByRole('button', { name: 'Search in list' }).click();
+	const search = page.getByRole('searchbox', { name: 'Search in list' });
+	await search.fill('nothing');
+	await expect(row).toHaveCount(0);
+	await search.fill('');
+	await expect(asked).toBeVisible();
+	await page.evaluate(() => {
+		localStorage.setItem('nntune.auth.generation.v1', 'another-account');
+		window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.auth.generation.v1' }));
+	});
+	await page.getByRole('button', { name: 'Try again' }).click();
+	await expect(ask).toBeVisible();
+});
+
 test('hiding music we don’t have hides it from Liked Songs and showing it puts it back in place', async ({ page }) => {
 	await seedLibrary(page);
 	const songs = [

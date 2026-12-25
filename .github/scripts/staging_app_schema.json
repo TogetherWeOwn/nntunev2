@@ -333,47 +333,51 @@
    "sha256": "25e3cf2537e26e1dc19db6e8f83749529ba95f90c53de81c023c4181157ff272"
   },
   {
-   "file": "0106_owner_plans.sql",
+   "file": "0106_catalogue_source_job_index.sql",
+   "sha256": "4cc98f467cb0ee9f6acd5178385e01a41d0074ace445526664bc74559ef4ce02"
+  },
+  {
+   "file": "0107_owner_plans.sql",
    "sha256": "02e5e7f6c96c4bee0bc0766373ac9c61587092457fed59369b954d6f6405d2ff"
   },
   {
-   "file": "0107_track_request_release.sql",
+   "file": "0108_track_request_release.sql",
    "sha256": "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"
   },
   {
-   "file": "0108_ingest_part_receipt.sql",
+   "file": "0109_ingest_part_receipt.sql",
    "sha256": "28c36e9e017e8932061653c0e4690b1ac42580a25e25424313fbff26931d4355"
   },
   {
-   "file": "0109_flac_import_identity.sql",
+   "file": "0110_flac_import_identity.sql",
    "sha256": "c80f2f6d8e068d3ec27d4d432c44a453a2be3af3971666e2d797e61705f713b8"
   },
   {
-   "file": "0110_member_device_queue.sql",
+   "file": "0111_member_device_queue.sql",
    "sha256": "ee0c60276d45d83f6e7f41134517cc435821eccf9b31f2b3636050cc01f03963"
   },
   {
-   "file": "0115_member_playlist_import.sql",
+   "file": "0116_member_playlist_import.sql",
    "sha256": "c335c67de23cc9f00fda1d8b003928564b9cf43264c9da0e98808ba691eaaba1"
   },
   {
-   "file": "0116_member_handoffs.sql",
+   "file": "0117_member_handoffs.sql",
    "sha256": "91e063b0e3d1ab7a13fa77ee6ccdf31ea44b4a7ae6379a71d2c0fc0dd701d081"
   },
   {
-   "file": "0117_liked_song_edition.sql",
+   "file": "0118_liked_song_edition.sql",
    "sha256": "b3240470e1de830ef4dcae71c8fb672811e5764b64c6dbf52ff130fc51084877"
   },
   {
-   "file": "0120_track_request_place.sql",
+   "file": "0121_track_request_place.sql",
    "sha256": "bc8fc92d4257588ae14308359ffd8411dacbd21ca5fcc66d78a1fb7a4494e352"
   },
   {
-   "file": "0121_flac_import_staging.sql",
+   "file": "0122_flac_import_staging.sql",
    "sha256": "99246aef023278a75da39bce93988d90253c39b8410b0c4e4bf70b93bb179c12"
   },
   {
-   "file": "0122_publication_receipts.sql",
+   "file": "0123_publication_receipts.sql",
    "sha256": "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"
   }
  ],
@@ -410,75 +414,75 @@
   ],
   "function public.flac_decoded_object_retire_only()": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "1c70e35159e41eb5f3d6f4f1578f0fba8e4da56928ee5d72167f37afcbced3b2"
    }
   ],
   "function public.flac_import_authorize(p_principal text, p_environment uuid, p_library uuid)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "86a7b59bbf17f4d714e7f83c65e2318426b653e728ba85754ab81bf663ec3d91"
    }
   ],
   "function public.flac_import_link_artwork(p_principal text, p_import uuid, p_picture_type smallint, p_authorized_until timestamp with time zone)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "2642dde009c868e9616d125dabeb47253b45ca461b2c3d6a08749ba949d86df6"
    }
   ],
   "function public.flac_import_publish(p_principal text, p_import uuid, p_track uuid, p_authorized_until timestamp with time zone)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "b6959bd55f3d7a21a332c1cc2298e1e16215a564f34e0c9c4edd4b5e4c558426"
    },
    {
-    "migration": "0121_flac_import_staging.sql",
+    "migration": "0122_flac_import_staging.sql",
     "sha256": "5878e5249bdb792f65a807b8ad4cd10e6de020793287977cb13e9a2808aa0a39"
    }
   ],
   "function public.flac_import_record(p_principal text, p_environment uuid, p_library uuid, p_import uuid, p_job text, p_release uuid, p_medium integer, p_track integer, p_recording uuid, p_received_sha256 bytea, p_received_bytes bigint, p_source jsonb, p_metadata jsonb, p_declared_md5 bytea, p_rejected_reason text, p_stored_sha256 bytea, p_stored_bytes bigint, p_decoded_sha256 bytea, p_sample_rate integer, p_bits_per_sample smallint, p_channel_count smallint, p_channel_mask integer, p_sample_count bigint, p_fingerprint_version text, p_fingerprint bytea)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "d5cc5531ce768361b1f7ec1075ae8f56666ee5de177c95b8a321da11b9b7c6ef"
    }
   ],
   "function public.flac_import_record_picture(p_principal text, p_import uuid, p_picture_type smallint, p_image_sha256 bytea, p_image_bytes bigint)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "16657d3420aed778e082476db44254027e75a2f5d682929a4330ad5f84218ac6"
    }
   ],
   "function public.flac_import_rows_immutable()": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "0dc978e39172e8e6e232514074fa713b5fcaa36dcb28c0b6a941015cae4f50fc"
    }
   ],
   "function public.flac_import_selects(imp public.flac_imports, t public.tracks)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "0cc39cd5c6cdfb3842710ac1510126542b3bafe31347b8b05fe5c424151c0286"
    }
   ],
   "function public.flac_import_unlink(p_principal text, p_environment uuid, p_library uuid, p_reference uuid)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "e9e704fced05200af0c8847a9e827d8d8b9c780602eb2304fd5cd6e4f239f1fc"
    },
    {
-    "migration": "0121_flac_import_staging.sql",
+    "migration": "0122_flac_import_staging.sql",
     "sha256": "8844bc3ea4ee1c4f9b07a217ea39a69de6ebe1b9c6ff6b8328ab69a9664bbfc3"
    }
   ],
   "function public.flac_import_upload_completed()": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "7e246d59b29e938bdd32522e1bae11990d363fb9970a7147766ae5ae87691384"
    }
   ],
   "function public.flac_import_verified(p_principal text, p_import uuid)": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "286fa6a27086990788ce04f75176fdbbd500afad628d61a6f6995390ae28b68f"
    }
   ],
@@ -600,7 +604,7 @@
     "sha256": "c6ae5a7be88c230799b5795c4b43f7ab66e33c9862afe117043fe39c88430c0f"
    },
    {
-    "migration": "0117_liked_song_edition.sql",
+    "migration": "0118_liked_song_edition.sql",
     "sha256": "37fee6eeb3cee211b7877dd388916a09de949ebcc7a89f3664d75acb9ebc2f9e"
    }
   ],
@@ -698,43 +702,43 @@
     "sha256": "bc3bbce1c4b2385665bfed9419fbe2217b347c287133e0e4f048488f2b5dbf0d"
    },
    {
-    "migration": "0110_member_device_queue.sql",
+    "migration": "0111_member_device_queue.sql",
     "sha256": "516eb36bf2f895d0390b79b083c7b4beeb21ff490139c72078e3b916b400eafd"
    }
   ],
   "table public.flac_decoded_objects": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "851eb66751c61f3bac80e63c4643ac4958d0cfd2fc4613619ee218de58d1c78c"
    }
   ],
   "table public.flac_import_pictures": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "65b52263b6e81fc0d5574f3141917600aaf34d8faa07341ca9946195cb9bd06a"
    }
   ],
   "table public.flac_import_tracks": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "a7c888c7dd70fa2a8f7fc5a491af8ab35e75a2a186ea85e0b8b9d3a6109df49f"
    }
   ],
   "table public.flac_import_uploads": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "3477d386eee17e3a18c78f2b2db162e7c45a65427a3468d99ce55628702dc5fa"
    }
   ],
   "table public.flac_imports": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "06975319f944e6ddd796800f69ffd097831c999bbe279936e3b0285c63ef3e6b"
    }
   ],
   "table public.flac_release_artwork": [
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "4fb1b165148430f0927fe7db0e65ad1b5878833593e571c5ada7fb7cd74e5434"
    }
   ],
@@ -806,7 +810,7 @@
     "sha256": "43f3ddedb67e2eab3784ee5bd5712552c5b2af1c46a8a956cb38b64ea05d0a96"
    },
    {
-    "migration": "0109_flac_import_identity.sql",
+    "migration": "0110_flac_import_identity.sql",
     "sha256": "d2c45e541a3969ef81a2d4d8810fb5fdfcc78e8cb3d94dbf0b767ca7c5f5c251"
    }
   ],
@@ -874,17 +878,17 @@
     "sha256": "b5b5a932f7edc2670ab38d750844cf39ae659b04defd3358e7a8d09498b140c7"
    },
    {
-    "migration": "0110_member_device_queue.sql",
+    "migration": "0111_member_device_queue.sql",
     "sha256": "d214a02512625b19ed8ec649e07ba03806fa92b4f2d4f62e4ff8bfef3f061568"
    },
    {
-    "migration": "0116_member_handoffs.sql",
+    "migration": "0117_member_handoffs.sql",
     "sha256": "efd4ed33b8754f39f0a7962c628d5b0d2df6277a546aa69471f1d78e79d8bc08"
    }
   ],
   "table public.member_handoffs": [
    {
-    "migration": "0116_member_handoffs.sql",
+    "migration": "0117_member_handoffs.sql",
     "sha256": "7d533c441b83072067ddedadc1bb707eed771c691c857c8357662a35c14626fe"
    }
   ],
@@ -908,7 +912,7 @@
   ],
   "table public.member_playlist_slots": [
    {
-    "migration": "0115_member_playlist_import.sql",
+    "migration": "0116_member_playlist_import.sql",
     "sha256": "bbc7bd9c7063d0eca6f7db7e0d0bcae1fa0789497b905f196439b51645ea4cc8"
    }
   ],
@@ -918,7 +922,7 @@
     "sha256": "e9c8f980809fe6c6af39da20caab39614bb6997b4081652acbd84a088ab955d4"
    },
    {
-    "migration": "0115_member_playlist_import.sql",
+    "migration": "0116_member_playlist_import.sql",
     "sha256": "08132e40a598df5ccc921e4838dc36d499f2746a325a60c9e54cb1103cbd90da"
    }
   ],
@@ -968,7 +972,7 @@
   ],
   "table public.nntune_publication_receipts_v1": [
    {
-    "migration": "0122_publication_receipts.sql",
+    "migration": "0123_publication_receipts.sql",
     "sha256": "2eed120b50fa4ef8799c965bd31716fa6a481b7b45cff57bc965bb2426af0219"
    }
   ],
@@ -984,7 +988,7 @@
   ],
   "table public.plan_assignments": [
    {
-    "migration": "0106_owner_plans.sql",
+    "migration": "0107_owner_plans.sql",
     "sha256": "f637d8e7533ac915584600db6917ffcf7665bcd48f6d2ae4c54a6d0b7100e307"
    }
   ],
@@ -1014,7 +1018,7 @@
     "sha256": "3573b30eda9097e2b7eadef4225f4fcbddb97e066f3ff7b3ec18cd10cfc63ba9"
    },
    {
-    "migration": "0106_owner_plans.sql",
+    "migration": "0107_owner_plans.sql",
     "sha256": "45fb1db33ad4f2e2aed1b109d13f3be36059746b8904826d2feec9ef1435795c"
    }
   ],
@@ -1288,11 +1292,11 @@
     "sha256": "2c596eaadae82552037de411039cd66920aa9a187617e9ef59e4a3f48e7bbd4b"
    },
    {
-    "migration": "0107_track_request_release.sql",
+    "migration": "0108_track_request_release.sql",
     "sha256": "799f3ca6035bab5efe810f49743205dd8505848a1ab7d757f3b05a165a6fa0c2"
    },
    {
-    "migration": "0120_track_request_place.sql",
+    "migration": "0121_track_request_place.sql",
     "sha256": "9c9c74edb4596cf675211f4c0a0094a9f4bfe85d80aa7edbf2289098f641e5aa"
    }
   ],
@@ -1388,7 +1392,7 @@
   ],
   "view public.member_playlist_entries": [
    {
-    "migration": "0115_member_playlist_import.sql",
+    "migration": "0116_member_playlist_import.sql",
     "sha256": "1295e1576843c4fa392ab6d268c51405deaf1ccab59d017eb4934250ff445a2c"
    }
   ],
@@ -1405,5 +1409,5 @@
    }
   ]
  },
- "digest": "cee33a220fa946fca6afc525c86b04a228770e50f0f1aee7e6ae15873824ae9f"
+ "digest": "190d40161b63b06afd862427dfaad44b8cb0073c954d8cd139cbf9c2de93267b"
 }

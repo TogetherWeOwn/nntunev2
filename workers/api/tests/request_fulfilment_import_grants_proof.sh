@@ -23,6 +23,7 @@ url="${url_base%/*}/$db${DATABASE_URL:${#url_base}}"
 lane_url="${url_base%/*}/$db"
 host=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname)' "$DATABASE_URL")
 work="$(mktemp -d)"
+proof="grants-${work##*/}"
 export PGOPTIONS='-c search_path=public,pg_catalog -c client_min_messages=warning'
 
 admin() { psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -30,8 +31,9 @@ run() { psql "$url" -X -q -At -v ON_ERROR_STOP=1 "$@"; }
 fail() { printf 'request fulfilment import grants proof: %s\n' "$*" >&2; exit 1; }
 cleanup() {
   if [[ -n ${roles:-} ]]; then
-    admin -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "DROP ROLE IF EXISTS $app, $writer, $other" \
-      >/dev/null 2>&1 || true
+    # Let our own clients finish on failure. Never disconnect another waiter.
+    wait
+    admin -c "DROP DATABASE IF EXISTS $db" -c "DROP ROLE IF EXISTS $app, $writer, $other" >/dev/null
   fi
   rm -rf "$work"
 }
@@ -112,7 +114,12 @@ SELECT CASE WHEN count(*) > 0 THEN
              WHERE i.release_id = $1::text::uuid AND (i.medium_no, i.track_no) = ($2, $3)
                AND (i.environment_id, i.library_id) = ($4::text::uuid, $5::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object';
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object'
+               AND NOT EXISTS (SELECT FROM public.flac_imports w
+             WHERE (w.environment_id, w.library_id, w.release_id, w.medium_no, w.track_no)
+                 = (i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no)
+               AND w.rejected_reason IS NULL
+               AND w.metadata -> 'reference' -> 'withdraws' ? i.import_id::text);
 PREPARE approved_today(text, text, text) AS
 SELECT i.medium_no, i.track_no, i.decoded_sha256, i.sample_rate, i.bits_per_sample,
                     i.channel_count, i.channel_mask, i.sample_count, i.recording_id::text
@@ -120,7 +127,12 @@ SELECT i.medium_no, i.track_no, i.decoded_sha256, i.sample_rate, i.bits_per_samp
              WHERE i.release_id = $1::text::uuid
                AND (i.environment_id, i.library_id) = ($2::text::uuid, $3::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object';
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object'
+               AND NOT EXISTS (SELECT FROM public.flac_imports w
+             WHERE (w.environment_id, w.library_id, w.release_id, w.medium_no, w.track_no)
+                 = (i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no)
+               AND w.rejected_reason IS NULL
+               AND w.metadata -> 'reference' -> 'withdraws' ? i.import_id::text);
 SQL
 published='FROM public.ingest_jobs j
      JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
@@ -215,10 +227,12 @@ denied() {
 # set to SETTING. The disposable server has no TLS, so only the step's verify-full is lifted.
 deploy() {
   REQUEST_FULFILMENT_MIGRATOR_URL=$lane_url REQUEST_FULFILMENT_DB_HOST=$host REQUEST_FULFILMENT_DB_OID=${2:-$oid} \
-    REQUEST_FULFILMENT_RUNTIME_LOGIN=$app REQUEST_FULFILMENT_IMPORTS=$1 python3 -I - "$root/.github/scripts" <<'PY'
+    REQUEST_FULFILMENT_RUNTIME_LOGIN=$app REQUEST_FULFILMENT_IMPORTS=$1 python3 -I - "$root/.github/scripts" "$proof" <<'PY'
 import os, sys
 sys.path.insert(0, sys.argv[1])
 import request_fulfilment_database as step
+connection_env = step.connection_env
+step.connection_env = lambda url: {**connection_env(url), "PGAPPNAME": sys.argv[2]}
 checked = step.normalize_url
 step.normalize_url = lambda raw, database: checked(raw, database).replace("sslmode=verify-full", "sslmode=disable")
 sys.exit(step.main(["production"], os.environ))
@@ -244,7 +258,7 @@ refused() {
 wait_for() {
   local got
   for _ in {1..100}; do
-    got=$(run -c "$1")
+    got=$(run -c "$1") || fail "query failed while waiting for: $1"
     if [[ -n $got ]]; then printf '%s\n' "$got"; return; fi
     sleep 0.1
   done
@@ -266,7 +280,7 @@ member_reference=f1ac0000-0000-4000-8000-000000000151
 self_approved=f1ac0000-0000-4000-8000-000000000103
 trespass=f1ac0000-0000-4000-8000-000000000104
 late=f1ac0000-0000-4000-8000-000000000105
-ticket=proof-ticket-1
+ticket='proof-ticket-1'
 job="$ticket-f1ac0000-0000-4000-8000-000000000901"
 until=$(( $(date +%s) + 3600 ))
 # record(principal, library, import, job, release, metadata, stored label, stored bytes): the tone's evidence.
@@ -322,18 +336,18 @@ run -f "$root/workers/api/src/ingest_session_part_schema.sql" -f "$root/workers/
 run -c "GRANT SELECT ON public.tracks, public.storage_validated_digest_winners, public.storage_validated_digest_references,
   public.storage_library_namespaces, public.storage_object_intents, public.storage_digest_map_intents,
   public.storage_digest_inventory_intents TO $app"
-echo "base: every migration before 0109 and the upload session schema in $(ms "$start") ms"
+echo "base: every migration before 0110 and the upload session schema in $(ms "$start") ms"
 
-# Before migration 0109 a deploy grants request fulfilment as before and refuses new imports.
-deployed '' 'before 0109, an ordinary deploy'
+# Before migration 0110 a deploy grants request fulfilment as before and refuses new imports.
+deployed '' 'before 0110, an ordinary deploy'
 privileges >"$work/early.privileges"
-refused true early 'new imports before 0109'
-echo 'before 0109: switching new imports on was refused and changed nothing'
+refused true early 'new imports before 0110'
+echo 'before 0110: switching new imports on was refused and changed nothing'
 
 start=$(date +%s%N)
 run -f "$migration" >/dev/null
 run -f "$fixture" -c 'SELECT pg_temp.seed_scopes()' >/dev/null
-echo "0109: applied in $(ms "$start") ms; Workers ready (simulated: the deploy ships them before its grants step)"
+echo "0110: applied in $(ms "$start") ms; Workers ready (simulated: the deploy ships them before its grants step)"
 
 # Before: an ordinary deploy leaves new imports withdrawn.
 deployed '' 'before, an ordinary deploy'
@@ -362,7 +376,7 @@ request_fulfilment_references|environment_id,library_id,release_id,medium_no,tra
 echo 'grants: the writer reads exactly the decoded identity per object and the reference identity per position'
 echo 'caller: enabled after the grants (simulated by the writer statements below)'
 
-# A pinned original, looked up and recorded on the API login with 0109's grants, never on the writer.
+# A pinned original, looked up and recorded on the API login with 0110's grants, never on the writer.
 # A pattern: the doubled backslash matches the one bytea prints.
 reference_audio="1|1|\\\\x$(printf 'pcm-tone' | sha256sum | cut -c1-64)|44100|16|2|-1|79380"
 pinned="EXECUTE reference_at('$release', 1, 1, '$env', '$shared', encode(sha256('received-$reference_import'), 'hex'), 43918, '$recording')"
@@ -473,7 +487,7 @@ echo 'other changes: the writer was refused (42501) reading import metadata, upl
 
 # The caller is disabled, and the import it had in flight drains before the withdrawal.
 drained=f1ac0000-0000-4000-8000-000000000106
-drain_job=proof-ticket-4-f1ac0000-0000-4000-8000-000000000904
+drain_job='proof-ticket-4-f1ac0000-0000-4000-8000-000000000904'
 as "$writer" -c 'BEGIN' -c "$(record flac-owner "$shared" "$drained" "$drain_job" "$release" "$delivered" stored-4 40004)" \
   -c 'SELECT pg_sleep(2)' -c 'COMMIT' >/dev/null &
 importer=$!
@@ -487,18 +501,28 @@ wait "$importer" || fail 'the import in flight failed'
 echo "drain: the import in flight committed after $(ms "$start") ms; no writer session and no held track remain"
 
 # The first withdrawal deploy loses its connection while a pinned lookup holds the import table.
-as "$app" -c 'BEGIN' -c "$pinned" -c 'SELECT pg_sleep(30)' >/dev/null 2>&1 &
+as "$app" -c 'BEGIN' -c "SET LOCAL application_name = '$proof-reader'" \
+  -c "$pinned" -c 'SELECT pg_sleep(30)' >/dev/null 2>&1 &
 reader=$!
-reading=$(wait_for "SELECT pid FROM pg_stat_activity WHERE usename = '$app' AND wait_event = 'PgSleep'")
+reader_query="SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+  AND usename = '$app' AND application_name = '$proof-reader' AND wait_event = 'PgSleep'"
+reading=$(wait_for "SELECT ($reader_query)")
 deploy '' >"$work/interrupted.out" 2>&1 &
 deploying=$!
-blocked=$(wait_for "SELECT pid FROM pg_stat_activity WHERE datname = '$db' AND wait_event_type = 'Lock'")
-run -c "SELECT pg_terminate_backend($blocked)" >/dev/null
+# A scalar subquery waits on no match and rejects multiple matches before signalling anyone.
+interrupted=$(wait_for "SELECT pg_terminate_backend((
+  SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+  WHERE a.datname = current_database() AND a.usename = current_user AND a.application_name = '$proof'
+    AND a.wait_event_type = 'Lock' AND $reading = ANY(pg_blocking_pids(a.pid))
+    AND NOT l.granted AND l.relation = 'public.flac_imports'::regclass AND l.mode = 'AccessExclusiveLock'
+))")
+[[ $interrupted == t ]] || fail 'could not interrupt the withdrawal'
 if wait "$deploying"; then fail 'the interrupted withdrawal finished'; fi
 grep -q 'Request fulfilment grants refused' "$work/interrupted.out" || fail "interrupted: $(<"$work/interrupted.out")"
-same granted 'the interrupted withdrawal'
-run -c "SELECT pg_cancel_backend($reading)" >/dev/null
+# Release the reader before inspecting views. Another queued lock can block pg_get_viewdef.
+[[ $(run -c "SELECT pg_cancel_backend($reading) WHERE $reading = ($reader_query)") == t ]] || fail 'reader changed'
 wait "$reader" || true
+same granted 'the interrupted withdrawal'
 echo 'interrupted: the withdrawal deploy lost its connection waiting on the import table; every grant stands'
 
 deployed '' 'withdrawal, the retry'
@@ -548,7 +572,7 @@ expect "${reference_audio#1|1|}" 'audio after reapply' "$writer" -f "$work/views
 expect "$cover" 'the link after reapply' "$writer" -c "EXECUTE link('flac-owner', '$delivery', 3, $until)"
 echo 're-enabled: every privilege matches the first grants; the writer reads the reference, the decoded audio and its link again'
 
-# The rollback of 0109 waits for a withdrawal, after which fulfilment deploys as before 0109.
+# The rollback of 0110 waits for a withdrawal, after which fulfilment deploys as before 0110.
 if out=$(run -v discard_flac_import_rows=on -f "$rollback" 2>&1); then fail 'the rollback ran over the grants'; fi
 [[ $out == *'view request_fulfilment_references depends on table flac_imports'* ]] || fail "rollback: $out"
 same granted 'the refused rollback'
@@ -558,12 +582,12 @@ deployed '' 'withdrawal before the rollback'
 same original 'the withdrawal before the rollback'
 start=$(date +%s%N)
 run -v discard_flac_import_rows=on -f "$rollback" >/dev/null
-echo "rollback: 0109 rolled back after the withdrawal in $(ms "$start") ms"
+echo "rollback: 0110 rolled back after the withdrawal in $(ms "$start") ms"
 got=$(PGPASSWORD=$password psql "$url" -X -q -At -v ON_ERROR_STOP=1 -c "\\connect - $app" -f "$work/play.sql" \
   -c "$(play "$track")") || fail 'play after the rollback failed'
 [[ $got == "$track|$object|"* ]] || fail "play after the rollback: $got"
 deployed '' 'after the rollback, an ordinary deploy'
 same early 'the deploy after the rollback'
 refused true early 'new imports after the rollback'
-echo 'after the rollback: the track plays, every privilege matches those before 0109, and switching new imports on was refused'
+echo 'after the rollback: the track plays, every privilege matches those before 0110, and switching new imports on was refused'
 echo 'request fulfilment import grants proof passed'

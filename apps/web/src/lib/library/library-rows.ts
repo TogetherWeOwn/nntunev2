@@ -1,5 +1,6 @@
 import type { CatalogueTrack, SavedSong } from '../catalogue/client.js';
 import { creditFields } from '../catalogue/play.js';
+import { libraryRecording } from '../catalogue/track-rows.js';
 import { rowSelection, unavailable } from './playlist-rows.js';
 import { libraryArt } from './art.js';
 import { libraryItemKey, type LibraryItem } from './cache.js';
@@ -27,16 +28,6 @@ export function goneTrack(target: string, recording?: CatalogueTrack | null): Ca
 	if (!recording) return unavailable(target);
 	const { title, artist, artist_mbid, artists, artist_credit, duration_ms } = recording;
 	return { ...unavailable(target), title, artist, artist_mbid, duration_ms, ...(artists && { artists }), ...(artist_credit && { artist_credit }) };
-}
-
-// A private row plays by copy ID. An ordinary multi-song row already names
-// its recording in id, so never pick an arbitrary entry from the list.
-function libraryRecording(item: LibraryItem): string | undefined {
-	const ids = item.recording_mbids;
-	if (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === 'string' && MBID.test(ids[0])) return ids[0];
-	if (item.occurrence_key === `private:${item.id}`) return;
-	if (ids === undefined) return item.id;
-	if (Array.isArray(ids) && ids.some((id) => typeof id === 'string' && id.toLowerCase() === item.id.toLowerCase())) return item.id;
 }
 
 export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {

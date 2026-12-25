@@ -194,8 +194,14 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
         import yaml
 
-        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())[
-            "jobs"]["deploy"]["steps"]
+        deploy = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]
+        # A default here would make a deleted variable look like a requested shutdown.
+        self.assertEqual(deploy["env"]["REQUEST_FULFILMENT_PRODUCTION_ENABLED"],
+                         "${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}")
+        # Nor may either import setting: unset must reach the renderer and the grants as unset, which imports nothing.
+        for name in ("REQUEST_FULFILMENT_PRODUCTION_IMPORTS", "REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS"):
+            self.assertEqual(deploy["env"][name], f"${{{{ vars.{name} }}}}")
+        steps = deploy["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
             "Hold the API's Hyperdrive pool below its login limit",
@@ -211,6 +217,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(grants["name"], "Apply request-fulfilment database grants")
         self.assertEqual(grants["if"], "env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'")
         self.assertIn("request_fulfilment_database.py production", grants["run"])
+        self.assertEqual(grants["env"]["REQUEST_FULFILMENT_IMPORTS"], "${{ vars.REQUEST_FULFILMENT_PRODUCTION_IMPORTS }}")
         redact = steps[at["Apply and verify production query redaction"]]
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py apply", redact["run"])
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py\n", redact["run"])
@@ -539,13 +546,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotIn("if", install)
         self.assertLess(workflow_steps.index(bootstrap), workflow_steps.index(install))
         self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", install["run"])
-        postgres = worker_job["services"]["postgres"]
-        self.assertEqual(
-            "${{ contains(fromJSON('[\"bundles\",\"s3\",\"boundary\",\"trial\"]'), matrix.leg)",
-            postgres["image"].split(" && ", 1)[0],
-        )
-        self.assertEqual(["5432:5432"], postgres["ports"])
-        self.assertEqual("nntune_ci", postgres["env"]["POSTGRES_DB"])
+        postgres = next(step for step in workflow_steps if step.get("uses") == "./.github/actions/postgres")
+        self.assertEqual("matrix.leg != 'ledger'", postgres["if"])
+        self.assertNotIn("with", postgres)
         for script, leg in (("private_trial_cleanup_runner.cjs", "trial"), ("owned_socket_worker_smoke.py", "boundary")):
             fixture = next(step for step in workflow_steps if script in step.get("run", ""))
             self.assertEqual(f"matrix.leg == '{leg}'", fixture["if"])

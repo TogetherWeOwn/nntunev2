@@ -1581,6 +1581,20 @@ impl DriverErrorCode for tokio_postgres::Error {
 }
 
 impl PgStore {
+    fn browser_settings(&self) -> Option<private_browser_worker::Settings> {
+        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+        let tested = self
+            .test_mirror
+            .as_ref()
+            .and_then(|mirror| mirror.playback.clone());
+        #[cfg(not(all(feature = "postgres-tests", not(target_arch = "wasm32"))))]
+        let tested = None;
+        tested.or_else(|| {
+            let env = self.env.as_ref()?;
+            private_browser_worker::Settings::load(env)
+        })
+    }
+
     /// The mirror checkpoint that cache keys name, read at most once a minute per isolate.
     /// Only the Workers runtime caches, so elsewhere nothing is read.
     async fn mirror_checkpoint(&self) -> Option<String> {
@@ -4881,57 +4895,61 @@ impl Store for PgStore {
         &self,
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
-        recordings: Option<&[&str]>,
+        recordings: &[&str],
     ) -> Result<crate::catalogue::Playable, StoreError> {
-        use private_browser_worker::Settings;
         Self::bounded(
             async {
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                let tested = self
-                    .test_mirror
-                    .as_ref()
-                    .and_then(|mirror| mirror.playback.clone());
-                #[cfg(not(all(feature = "postgres-tests", not(target_arch = "wasm32"))))]
-                let tested = None;
-                let Some(settings) = tested.or_else(|| self.env.as_ref().and_then(Settings::load))
-                else {
+                let Some(settings) = self.browser_settings() else {
+                    return Ok(Default::default());
+                };
+                let db = self.connect().await?;
+                let found = crate::private_catalogue_playable::playable_tracks(
+                    &db,
+                    user_id,
+                    policy,
+                    settings.scope(),
+                    recordings,
+                )
+                .await?;
+                Ok(found.into_iter().collect())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn every_playable(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<crate::lyrics_search::EveryPlayable, StoreError> {
+        Self::bounded(
+            async {
+                let Some(settings) = self.browser_settings() else {
                     return Ok(Default::default());
                 };
                 let mut db = self.connect().await?;
-                if recordings.is_some() {
-                    let found = crate::private_catalogue_playable::playable_tracks(
-                        &db,
-                        user_id,
-                        policy,
-                        settings.scope(),
-                        recordings,
-                    )
-                    .await?;
-                    return Ok(found.into_iter().collect());
-                }
                 let tx = db.read_committed().await.map_err(|_| StoreError)?;
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                let all = crate::private_catalogue_playable::playable_tracks(
+                let all = crate::private_catalogue_playable::every_playable(
                     &tx,
                     user_id,
                     policy,
                     settings.scope(),
-                    None,
                 )
                 .await?;
                 tx.commit().await.map_err(|_| StoreError)?;
-                if all.len() > crate::private_catalogue_playable::CATALOGUE_MAX {
+                if all.is_none() {
                     let _ = emit_record(
                         crate::logging::Level::Error,
                         "api.catalogue.playable_too_large",
                         &self.trace_id,
                         serde_json::json!({"limit": crate::private_catalogue_playable::CATALOGUE_MAX}),
                     );
-                    return Err(StoreError);
                 }
-                Ok(all.into_iter().collect())
+                all.ok_or(StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5539,6 +5557,34 @@ impl Store for PgStore {
     ) -> Result<String, StoreError> {
         let env = self.env.as_ref().ok_or(StoreError)?;
         Self::bounded(private_browser_custody::play_open(env, open), 4_500).await
+    }
+
+    async fn has_private_source(&self, track_id: &str) -> Result<bool, StoreError> {
+        let uuid = crate::meter_sink::is_uuid_shaped(track_id).then_some(track_id);
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        crate::catalogue::private_source_statement(),
+                        &[(&track_id, Type::TEXT), (&uuid, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.private_source"))?;
+                row.try_get("held").map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn native_stream_holds(&self, track_id: &str, grant: &str) -> Result<bool, StoreError> {
+        let env = self.env.as_ref().ok_or(StoreError)?;
+        Self::bounded(
+            private_browser_custody::native_stream_holds(env, track_id, grant),
+            4_500,
+        )
+        .await
     }
 
     #[cfg(not(feature = "browser-playback-worker"))]
@@ -7744,7 +7790,7 @@ impl Store for PgStore {
     async fn search_lyrics(
         &self,
         query: &crate::lyrics_search::LyricsQuery,
-        only: Option<&[String]>,
+        only: Option<&crate::lyrics_search::EveryPlayable>,
     ) -> Result<Vec<crate::lyrics_search::LyricsHit>, StoreError> {
         Self::bounded(
             async {
@@ -8431,6 +8477,7 @@ impl Store for PgStore {
             catalogue::VARIOUS_ARTISTS_MBID,
             lyrics::{Lookup, Signature},
             lyrics_store,
+            private_catalogue_playable::{published_track, PublishedTrack},
         };
         Self::bounded(
             async {
@@ -8439,23 +8486,19 @@ impl Store for PgStore {
                     .env
                     .as_ref()
                     .and_then(private_browser_worker::Settings::load);
-                let private = match policy.zip(settings) {
+                let published: Option<PublishedTrack> = match policy.zip(settings) {
                     Some((policy, settings)) => {
                         let scope = settings.scope().publication;
-                        crate::private_library::shared_entry(&*db, user_id, policy, scope, id)
-                            .await?
+                        published_track(&*db, user_id, policy, scope, id).await?
                     }
                     None => None,
                 };
-                let key_id = private
-                    .as_ref()
-                    .map_or(id, |entry| entry.id.as_str())
-                    .to_owned();
-                let track = if let Some(entry) = private {
-                    let pair = entry
-                        .release_mbid
-                        .zip(entry.recording_mbids.into_iter().next());
-                    match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                let key_id = published.as_ref().map_or(id, PublishedTrack::id).to_owned();
+                let track = if let Some(published) = published {
+                    match published
+                        .pair()
+                        .filter(|_| self.mirror_binding == MirrorBinding::Configured)
+                    {
                         Some(pair) => self
                             .mirror_track_page(&[pair], None, 1)
                             .await?
@@ -8463,7 +8506,7 @@ impl Store for PgStore {
                             .into_iter()
                             .next()
                             .map(|mut row| {
-                                row.duration_ms = entry.duration_ms;
+                                row.duration_ms = published.duration_ms();
                                 row
                             }),
                         None => None,
@@ -10348,10 +10391,12 @@ impl Dialer for SocketDialer {
     }
 }
 
-struct WebhookMailer {
+struct WebhookMailer<'a> {
     env: Env,
     origin: String,
     trace_id: String,
+    /// The request's lifecycle; `None` sends before returning.
+    context: Option<&'a worker::Context>,
 }
 
 fn webhook_header_pairs(
@@ -10398,7 +10443,24 @@ fn production_mail_relay_url(url: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
-impl Mailer for WebhookMailer {
+impl Mailer for WebhookMailer<'_> {
+    async fn deliver_magic_link(&self, email: String, token: String) {
+        let mailer = WebhookMailer {
+            env: self.env.clone(),
+            origin: self.origin.clone(),
+            trace_id: self.trace_id.clone(),
+            context: None,
+        };
+        let send = async move {
+            let _ =
+                handlers::deliver_mail_with_deadline(mailer.send_magic_link(&email, &token)).await;
+        };
+        match self.context {
+            Some(context) => context.wait_until(send),
+            None => send.await,
+        }
+    }
+
     async fn send_magic_link(&self, email: &str, token: &str) -> Result<(), StoreError> {
         let url = env_string(&self.env, "EMAIL_WEBHOOK_URL").ok_or(StoreError)?;
         let production = self.origin == "https://nntune.com";
@@ -11340,7 +11402,7 @@ pub(crate) async fn owner_playable(
         &policy.owner_user_id,
         &policy,
         settings.scope(),
-        Some(recordings),
+        recordings,
     )
     .await?;
     Ok(found.into_iter().collect())
@@ -11384,6 +11446,7 @@ pub(crate) async fn reconcile_paid_invites(env: Env, hour: i64) -> Result<(), St
             env,
             origin: config.origin.clone(),
             trace_id,
+            context: None,
         },
         dialer: &SocketDialer,
         dns: &DohDns,
@@ -11628,7 +11691,11 @@ where
     Ok(response)
 }
 
-pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
+pub async fn dispatch(
+    mut req: Request,
+    env: Env,
+    context: &worker::Context,
+) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
     let path = req.path();
@@ -11765,6 +11832,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             origin: config.origin.clone(),
             env: env.clone(),
             trace_id: trace_id.clone(),
+            context: Some(context),
         },
         dialer: &SocketDialer,
         dns: &DohDns,
@@ -12525,7 +12593,7 @@ mod tests {
 
     fn drive_gate<F: Future>(future: F) -> F::Output {
         use std::task::{Context, Poll};
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         match future.as_mut().poll(&mut cx) {
             Poll::Ready(output) => output,
@@ -13563,7 +13631,7 @@ mod tests {
     #[test]
     fn an_inner_expiry_discards_a_loan_the_outer_call_holds() {
         let (probe, seen) = probe();
-        let mut outer = Box::pin(PgStore::bounded(
+        let mut outer = std::pin::pin!(PgStore::bounded(
             async move {
                 let _held = probe;
                 let inner = PgStore::bounded(std::future::pending::<Result<u8, StoreError>>(), 25);
@@ -13592,7 +13660,8 @@ mod tests {
 
     #[test]
     fn bounded_statement_passes_a_ready_operation_through() {
-        let mut bounded = Box::pin(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
+        let mut bounded =
+            std::pin::pin!(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
         assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
     }
 

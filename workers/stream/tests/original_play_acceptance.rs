@@ -135,11 +135,12 @@ fn fixture() -> (OriginalSource, Articles) {
             })
             .collect(),
     };
-    let source = OriginalSource::from_file(TRACK, "job_generated", &file, 9, None).unwrap();
+    let source = OriginalSource::from_file(TRACK, "job_generated", &file, 9, None)
+        .expect("build generated original source");
     let bodies = (0..3).map(|i| {
         let mut out = format!("=ybegin part={} total=3 line=128 size=9 name=generated\r\n=ypart begin={} end={}\r\n", i+1, i*3+1, i*3+3).into_bytes();
         let data = [i as u8*3, i as u8*3+1, i as u8*3+2];
-        let crc = yenc::encode_body(&mut out, &data).unwrap();
+        let crc = yenc::encode_body(&mut out, &data).expect("encode synthetic yenc body");
         out.extend(format!("\r\n=yend size=3 pcrc32={crc:08x}\r\n").bytes());
         out
     }).collect();

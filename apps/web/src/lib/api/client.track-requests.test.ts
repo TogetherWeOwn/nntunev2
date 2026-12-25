@@ -334,7 +334,10 @@ describe('admin track requests', () => {
 		await expectInvalid(read({ ...usage, user_id: 'u2' }), 200);
 		await expectInvalid(read({ ...usage, used: -1 }), 200);
 		await expectInvalid(read({ ...usage, period_end: usage.period_start }), 200);
-		await expect(api.readAdminTrackRequestUsage('../x', signal())).rejects.toThrow(TypeError);
+		for (const id of ['u'.repeat(65), 'u'.repeat(128)])
+			await expect(client(200, { ...usage, user_id: id }).api.readAdminTrackRequestUsage(id, signal())).resolves.toMatchObject({ user_id: id });
+		for (const id of ['../x', '', 'u'.repeat(129)])
+			await expect(api.readAdminTrackRequestUsage(id, signal())).rejects.toThrow(TypeError);
 		await expect(read({ code: 'validation_failed', message: 'no member has that id' }, 422)).rejects.toMatchObject({ status: 422 });
 	});
 });

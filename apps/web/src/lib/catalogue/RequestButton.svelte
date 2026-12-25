@@ -1,9 +1,17 @@
+<script module lang="ts">
+	import { SvelteSet } from 'svelte/reactivity';
+	/** What this account asked for, by edition and position. It outlives the button, whose row a page can draw again. */
+	const requested = new SvelteSet<string>();
+	type Asked = { kind: string; mbid: string; release?: string; place?: { medium_no: number; track_no: number } };
+	const keyOf = ({ kind, mbid, release, place }: Asked) => [kind, mbid, release, place?.medium_no, place?.track_no].join(':').toLowerCase();
+</script>
+
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import Icon from '../design/Icon.svelte';
 	import { ApiClient, ApiError, type TrackRequestKind } from '../api/client.js';
-	import { observeAccountSession } from '../auth-fence.js';
+	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { menuAt, type MenuRequest } from '../interactions/context-menu.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
@@ -11,67 +19,74 @@
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
 	let { kind, mbid, release, place, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; release?: string; place?: { medium_no: number; track_no: number }; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
-	const selection = $derived({ kind, mbid, release, place: place && { ...place } });
-	let requested = $state.raw<typeof selection>();
+	const key = $derived(keyOf({ kind, mbid, release, place }));
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
-	let failure = $state.raw<{ target: typeof selection; message: string; reference?: string }>();
-	let choice = $state.raw<{ target: typeof selection; menu: MenuRequest }>();
+	let failure = $state.raw<{ key: string; message: string; reference?: string }>();
+	let choice = $state.raw<{ key: string; menu: MenuRequest }>();
 	let button = $state<HTMLButtonElement>();
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => {
 		abort?.abort();
-		requested = undefined;
 		failure = undefined;
 		choice = undefined;
 	});
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
+	function confirm(owner: AccountSession, asked: string) {
+		if (!owner.isCurrent()) return;
+		requested.add(asked);
+		owner.signal.addEventListener('abort', () => requested.clear(), { once: true });
+	}
+
 	async function ask(position = place) {
 		if (busy) return;
-		const target = selection;
+		const target = { key, kind, mbid, release, place: position };
 		busy = true;
 		failure = undefined;
 		const { signal } = (abort = new AbortController());
 		try {
 			const owner = await account.capture();
 			if (signal.aborted) return;
-			if (!owner) return void (failure = { target, message: unavailable });
+			if (!owner) return void (failure = { key: target.key, message: unavailable });
 			const options = { baseUrl: PUBLIC_API_BASE_URL };
 			const binding = await new ApiClient({ ...options, session: { owner } }).readSessionBinding(signal);
 			const client = new ApiClient({ ...options, session: { owner, binding } });
 			const summary = await client.readTrackRequests(signal);
 			if (signal.aborted || !owner.isCurrent()) return;
-			if (!summary.eligible) return void (failure = { target, message: unavailable });
+			if (!summary.eligible) return void (failure = { key: target.key, message: unavailable });
 			// The summary omits release and position. Only the write can confirm an exact
 			// duplicate, which the server still accepts when the monthly quota is spent.
 			const open = summary.requests.some((row) => row.status === 'open' && row.kind === target.kind && row.mbid === target.mbid.toLowerCase());
-			if (open && !target.release) return void (requested = target);
-			if (!open && quotaSpent(summary.quota)) return void (failure = { target, message: spentMessage(summary.quota, nextUtcMonthStart()) });
+			if (open && !target.release) return void confirm(owner, target.key);
+			if (!open && quotaSpent(summary.quota)) return void (failure = { key: target.key, message: spentMessage(summary.quota, nextUtcMonthStart()) });
 			try {
-				await client.createTrackRequest(target.kind, target.mbid, signal, target.release, position);
+				await client.createTrackRequest(target.kind, target.mbid, signal, target.release, target.place);
 			} catch (cause) {
 				// The API also answers 404 when the release lists the song more than once and no position says which.
-				if (!target.release || position || !(cause instanceof ApiError && cause.status === 404)) throw cause;
+				if (!target.release || target.place || !(cause instanceof ApiError && cause.status === 404)) throw cause;
 				const { release, tracks } = await client.readTrackRequestRelease(target.release, signal);
 				const listed = tracks.filter((track) => track.recording_mbid === target.mbid.toLowerCase());
 				if (listed.length < 2) throw cause;
 				if (signal.aborted || !owner.isCurrent()) return;
 				// A member supports one position of a song, so one they already asked for is the answer.
-				if (!listed.some((track) => track.supporting)) {
-					choice = { target, menu: menuAt(button!, `Which ${title}?`, listed.map(({ medium_no, track_no }) => ({
+				const asked = listed.find((track) => track.supporting);
+				if (!asked) {
+					choice = { key: target.key, menu: menuAt(button!, `Which ${title}?`, listed.map(({ medium_no, track_no }) => ({
 						label: `Request disc ${medium_no}, track ${track_no}`, hint: release.title, run: () => void ask({ medium_no, track_no })
 					}))) };
 					return;
 				}
+				target.place = asked;
 			}
-			if (!signal.aborted && owner.isCurrent()) requested = target;
+			confirm(owner, target.key);
+			confirm(owner, keyOf(target));
 		} catch (cause) {
 			if (signal.aborted) return;
 			// The API keeps the member's earlier choice of edition and position until that request closes.
 			if (cause instanceof ApiError && cause.status === 409 && cause.code === 'conflict' && cause.message === 'an earlier shared request is still open')
-				return void (failure = { target, message: 'An earlier shared request is still open.' });
-			failure = { target, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
+				return void (failure = { key: target.key, message: 'An earlier shared request is still open.' });
+			failure = { key: target.key, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			busy = false;
 		}
@@ -79,7 +94,7 @@
 </script>
 
 <span class="request" class:round>
-	{#if requested === selection}
+	{#if requested.has(key)}
 		<span class="state" role="status">
 			{#if round}<Icon name="check" size={20} /><span class="nt-visually-hidden">Requested: {title}</span>{:else}Requested{/if}
 		</span>
@@ -88,10 +103,10 @@
 			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class:compactOnMobile>{label}</span>{/if}
 		</button>
 	{/if}
-	{#if failure?.target === selection}
+	{#if failure?.key === key}
 		<span class="failure" role="alert">{failure.message}{#if failure.reference} <ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
-	{#if choice?.target === selection}<ContextMenu request={choice.menu} onclose={() => (choice = undefined)} />{/if}
+	{#if choice?.key === key}<ContextMenu request={choice.menu} onclose={() => (choice = undefined)} />{/if}
 </span>
 
 <style>

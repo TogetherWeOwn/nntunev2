@@ -4,7 +4,8 @@ import {
 	PlaylistClient, type LocalPlaylist, type NewSong, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import { observeAccountSession } from '../auth-fence.js';
-import { isMbid, parseTracks, type CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
+import type { RecordingId } from '../catalogue/ids.js';
 import { pushToast } from '../shell/toasts.js';
 import { saved } from './saved.svelte.js';
 
@@ -85,8 +86,9 @@ function createMemberPlaylists() {
 		await (loading ??= (async () => {
 			status = 'loading';
 			try {
-				apply(await (await client()).listPlaylists());
+				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
+				apply(library);
 				status = 'ready';
 				void importLegacy();
 			} catch {
@@ -178,14 +180,17 @@ function createMemberPlaylists() {
 		load,
 		client,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
-		holds: (id: string, mbid: string) => tracks.get(id)?.includes(mbid) ?? false,
+		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
+			const at = epoch;
 			const api = await client();
 			try {
 				const playlist = await api.readPlaylist(id, signal);
-				setTracks(id, playlist.track_mbids);
-				if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				if (at === epoch) {
+					setTracks(id, playlist.track_mbids);
+					if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
+				}
 				return { own: true, playlist };
 			} catch (cause) {
 				if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
@@ -198,7 +203,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async recommendations(id: string, signal?: AbortSignal): Promise<CatalogueTrack[]> {
+		async recommendations(id: string, signal?: AbortSignal): Promise<ListedTrack[]> {
 			const body = await (await client()).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
 			return parseTracks(body?.tracks);
 		},
@@ -245,7 +250,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async add(id: string, items: readonly (string | NewSong)[]): Promise<boolean> {
+		async add(id: string, items: readonly (RecordingId | NewSong)[]): Promise<boolean> {
 			const songs = songsOf(items);
 			if (!songs.length) {
 				pushToast('That song can’t go in a playlist.');
@@ -257,6 +262,7 @@ function createMemberPlaylists() {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
 			}
+			const at = epoch;
 			const sent = await change('We couldn’t add that song.', () => {
 				if (have) {
 					setTracks(id, [...have, ...fresh.map((song) => song.track_mbid)]);
@@ -265,14 +271,14 @@ function createMemberPlaylists() {
 			}, (api) => api.addPlaylistTracks(id, fresh), id);
 			if (sent) {
 				// Read back the authoritative edition and position of any new copy.
-				if (have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
+				if (at === epoch && have && fresh.some((song) => song.track_id || song.release_mbid)) dropTracks(id);
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
 			}
 			return sent;
 		},
 
-		removeTrack(id: string, mbid: string) {
+		removeTrack(id: string, mbid: RecordingId) {
 			const have = tracks.get(id);
 			return change('We couldn’t remove that song.', () => {
 				if (have) setTracks(id, have.filter((entry) => entry !== mbid));

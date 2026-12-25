@@ -33,7 +33,7 @@ use crate::{
     ingest_session_request::Request,
     ingest_session_stage_policy::worker::{database_target, secret, StageRuntime},
     ingest_session_upload::load_upload,
-    postgres::{PgClient, PgQuery},
+    postgres::{PgClient, PgConnect, PgQuery},
     private_listening::PrivateListening,
     storage_digest_read::uuid_text,
     worker_entry::{now_millis, with_deadline},
@@ -46,7 +46,7 @@ use super::{
     placement_gate::{Claim, Gate},
     publication, published,
     pull::{hex, refuse, retry},
-    reference::{self, Master, Recorded, NOT_READY},
+    reference::{self, Master, PlacementGate, Recorded, NOT_READY},
     service_admission::{admit_requesters, release_held},
     stored_import::{decoded, stored_flac, Imported},
     transitions::PLACEMENT_CLOSED,
@@ -499,7 +499,7 @@ impl<'a> ProgrammaticSink<'a> {
     /// it is never published, on the API login `app`. No writer takes part.
     pub(super) async fn record_references<M: Mirror, D: Download>(
         &self,
-        app: &impl PgQuery,
+        app: &mut impl PgConnect,
         mirror: &M,
         masters: &[Master],
         download: &D,
@@ -510,7 +510,7 @@ impl<'a> ProgrammaticSink<'a> {
             environment: &environment,
             library: &library,
         };
-        reference::intake(app, mirror, scope, masters, download, fingerprint).await
+        reference::intake(app, mirror, scope, masters, download, fingerprint, self).await
     }
 
     /// Publishes under a claim on the mirror's placement gate, so a catalogue
@@ -618,6 +618,17 @@ impl<'a> ProgrammaticSink<'a> {
         .await
     }
 
+    /// A lost publication reply can leave the album playable and its claim
+    /// counted. Recovery must not depend on another album being published.
+    pub(super) async fn settle_previous(&self, app: &mut impl PgConnect) {
+        let (environment, _) = self.scope();
+        if let Some(mut gate) = self.placement_gate(&environment).await {
+            gate.settle_reference(app).await;
+            let mut writer = self.writer().await;
+            gate.settle_claims(&mut writer, None).await;
+        }
+    }
+
     /// The coordinator's own path to the gate's primary, if one is bound.
     async fn placement_gate(&self, publisher: &str) -> Option<Gate> {
         let target = self.env.hyperdrive(PLACEMENT_BINDING).ok()?;
@@ -633,6 +644,31 @@ impl<'a> ProgrammaticSink<'a> {
             let _ = connection.await;
         });
         Some(Gate::new(PgClient::new(client), publisher.to_owned()))
+    }
+}
+
+impl PlacementGate for ProgrammaticSink<'_> {
+    async fn idle(&self) -> bool {
+        let (environment, _) = self.scope();
+        match self.placement_gate(&environment).await {
+            Some(gate) => gate.idle().await,
+            None => false,
+        }
+    }
+
+    async fn hold(&self, tx: &impl PgQuery, import: &str) -> bool {
+        let (environment, _) = self.scope();
+        match self.placement_gate(&environment).await {
+            Some(mut gate) => gate.hold(tx, import).await,
+            None => false,
+        }
+    }
+
+    async fn settle(&self, app: &mut impl PgConnect) {
+        let (environment, _) = self.scope();
+        if let Some(mut gate) = self.placement_gate(&environment).await {
+            gate.settle_reference(app).await;
+        }
     }
 }
 
@@ -927,6 +963,7 @@ where
         let CreateResult::New(created) = created else {
             return Err(INGEST_UNAVAILABLE);
         };
+        let created = *created;
         let session = created.context.identities[3];
         let parts = PartScope {
             environment: scope.environment,
