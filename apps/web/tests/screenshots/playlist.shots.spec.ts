@@ -119,7 +119,7 @@ test('Request on a playlist song sends the release and position it was saved on'
 		sent.push(body);
 		return route.fulfill({ status: 201, json: { id: 'req1', outcome: 'created', ...body, title: missing.title, artist_name: null } });
 	});
-	await page.goto(`${origin}?id=mix`);
+	await page.goto(`${origin}/playlist/mix`);
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	await list.getByRole('button', { name: `Request ${missing.title}` }).click();
 	await expect(list.getByRole('status').filter({ hasText: 'Requested' })).toBeVisible();
