@@ -768,7 +768,7 @@ MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/c" >/dev/null
 check "credits: newer re-run completes and prunes" "0|$A1" "$(credit_of "$R1")"
 rm -r -- "$CRED"
 
-echo "=== 15. link prunes are forward only and keep recordings the dump does not list ==="
+echo "=== 15. link and credit prunes are forward only and keep recordings the dump does not list ==="
 LINKS="$(mktemp -d)"
 link_tsv() {
   python3 - "$@" <<'EOF'
@@ -781,7 +781,8 @@ with open(path, 'w') as f:
         fields = {'artist_url': (eid(subject), eid(link), 'youtube'),
                   'recording_url': (eid(subject), eid(link), 'free streaming', 'true'),
                   'recording_music_video': (eid(subject), eid(subject * 16 + link)),
-                  'recording_isrc': (eid(subject), f'USABC240000{link}')}[table]
+                  'recording_isrc': (eid(subject), f'USABC240000{link}'),
+                  'recording_artist': (eid(subject), str(link), eid(link))}[table]
         f.write('\t'.join((*fields, f'2025-{month:02d}-01T00:00:00Z')) + '\n')
 EOF
 }
@@ -799,6 +800,8 @@ for table, rows in {
     'recording': [(eid(n), eid(1), f'Track {n}', '1', '180000') for n in recordings],
     'track': [(eid(1), eid(1), '1', '1', '\\N')],
     'url': [(eid(n), f'https://example.test/{n}') for n in (1, 2, 3)],
+    'recording_redirect': [(eid(901), eid(1))],
+    'artist_redirect': [(eid(902), eid(1))],
 }.items():
     with open(f'{d}/mbdump-{table}.tsv', 'w') as f:
         f.writelines('\t'.join((*row, ts)) + '\n' for row in rows)
@@ -835,13 +838,15 @@ written() {
   db -c "SELECT (SELECT count(*) || '/' || sum(lines_done) FROM mb_import_cursor) || ' ' || (SELECT count(*) FROM mb_import_dlq) || ' ' || (SELECT max(updated_at) FROM mb_artist);"
 }
 link_specs=("artist_url artist_mbid url_mbid" "recording_url recording_mbid url_mbid"
-  "recording_music_video recording_a_mbid recording_b_mbid" "recording_isrc recording_mbid isrc")
+  "recording_music_video recording_a_mbid recording_b_mbid" "recording_isrc recording_mbid isrc"
+  "recording_artist recording_mbid position")
 for spec in "${link_specs[@]}"; do
   read -r table _ _ <<<"$spec"
   link_tsv "$LINKS/base/mbdump-$table.tsv" "$table" "1:1@1 1:2@1 2:1@1 2:2@1"
 done
 for spec in "${link_specs[@]}"; do
   read -r table subject link <<<"$spec"
+  if [[ "$table" == recording_artist ]]; then export MB_IMPORT_CREDITS=1; fi
   reset_db
   bash "$SELF_DIR/import.sh" "$LINKS/base" >/dev/null
   db -c "UPDATE mb_$table SET updated_at = '2025-03-01T00:00:00Z' WHERE right($subject::text, 1) = '1' AND right($link::text, 1) = '2';"
@@ -874,6 +879,7 @@ for spec in "${link_specs[@]}"; do
   check "$table: newer link landing mid-import stops the older dump" "refused 1:1@7 2:1@6 3:1@9" \
     "$(interrupted_import "1:1@7 2:1@7" "UPDATE mb_$table SET updated_at = '2025-09-01T00:00:00Z' WHERE right($subject::text, 1) = '3';")"
 done
+unset MB_IMPORT_CREDITS
 reset_db
 bash "$SELF_DIR/import.sh" "$LINKS/base" >/dev/null
 rm -rf "$LINKS/pairs"
