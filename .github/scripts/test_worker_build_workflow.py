@@ -59,6 +59,13 @@ def fill(text, matrix):
     return re.sub(r"\$\{\{ *(.+?) *\}\}", value, str(text))
 
 
+# What a step runs, in order: an install of build tools, a move to a Worker's folder, or a build.
+COMMAND = re.compile(
+    r"""worker_tools\.py\ install\b\ *["']?(?P<profile>[^\s"';&|)]*)
+      | \bcd\ ["']?workers/(?P<folder>[^\s"')]+)
+      | (?P<build>worker-build\ --release|deploy\ --dry-run)""", re.X)
+
+
 def worker_builds(workflow):
     """Yield (job, step name, Worker, tools installed before it) for every Worker build a workflow can run.
 
@@ -86,14 +93,16 @@ def worker_builds(workflow):
                     loop = re.search(rf"\bfor {re.escape(variable)} in (.+?); do", run)
                     return (loop[1] if loop else env.get(variable, "$")).split() if text.startswith("$") else [text]
 
-                for install in re.finditer(r"""worker_tools\.py install\b *["']?([^\s"';&|)]*)""", run):
-                    tools = " ".join(words(install[1])) or "ordinary"
-                if "$" in (tools or "") or "worker-build --release" not in run and "deploy --dry-run" not in run:
-                    continue
-                for folder in re.findall(r"""\bcd ["']?workers/([^\s"')]+)""", f"cd {step.get('working-directory', '')}\n{run}"):
-                    for worker in words(folder):
-                        if (ROOT / "workers" / worker / "Cargo.toml").is_file():
-                            yield name, step.get("name"), worker, tools
+                folder = ""
+                for command in COMMAND.finditer(f"cd {step.get('working-directory', '')}\n{run}"):
+                    if command.lastgroup == "profile":
+                        tools = " ".join(words(command["profile"])) or "ordinary"
+                    elif command.lastgroup == "folder":
+                        folder = command["folder"]
+                    elif "$" not in (tools or ""):
+                        for worker in words(folder):
+                            if (ROOT / "workers" / worker / "Cargo.toml").is_file():
+                                yield name, step.get("name"), worker, tools
 
 
 class WorkerBuildWorkflowTests(unittest.TestCase):
@@ -536,6 +545,20 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     self.assertTrue(tools and fits(tools, worker), "run `worker_tools.py install{}` in an earlier step".format(
                         "" if needs == "ordinary" else f" {needs}"))
         self.assertLessEqual({"api", "mb", "ingest", "stream", "repair", "transcode"}, built)
+
+    def test_a_build_has_only_the_tools_installed_before_it(self):
+        def install(profile):
+            return f"python3 -I .github/scripts/worker_tools.py install {profile}\n"
+
+        def built(*runs):
+            return [found[2:] for found in worker_builds({"jobs": {"build": {"steps": [{"run": run} for run in runs]}}})]
+
+        api = "(cd workers/api && worker-build --release -- --locked)\n"
+        stream = "cd workers/stream\nnpx wrangler deploy --dry-run\n"
+        self.assertEqual(built(install("stream") + stream), [("stream", "stream")])
+        self.assertEqual(built(stream + install("stream")), [("stream", None)])
+        self.assertEqual(built(stream + install("stream"), stream), [("stream", None), ("stream", "stream")])
+        self.assertEqual(built(install("") + api + install("stream") + stream), [("api", "ordinary"), ("stream", "stream")])
 
     def test_test_site_build_installs_canonical_tools_before_the_api_build(self):
         workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
