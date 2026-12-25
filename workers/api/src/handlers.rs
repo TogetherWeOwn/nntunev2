@@ -24705,7 +24705,7 @@ pub(crate) mod tests {
             let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
             match n % 8 {
                 0 => play = body,
-                6 | 7 => assert_eq!(body["lease"], "expired", "call {n}"),
+                6 | 7 => assert_eq!(body["lease"], "superseded", "call {n}"),
                 _ => {}
             }
         }
