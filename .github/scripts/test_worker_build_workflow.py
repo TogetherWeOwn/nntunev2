@@ -1,4 +1,5 @@
 import importlib.util
+import itertools
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,9 @@ CONFIG_SPEC = importlib.util.spec_from_file_location(
 )
 STREAM_CONFIG = importlib.util.module_from_spec(CONFIG_SPEC)
 CONFIG_SPEC.loader.exec_module(STREAM_CONFIG)
+TOOLS_SPEC = importlib.util.spec_from_file_location("worker_tools", Path(__file__).with_name("worker_tools.py"))
+TOOLS = importlib.util.module_from_spec(TOOLS_SPEC)
+TOOLS_SPEC.loader.exec_module(TOOLS)
 WORKFLOW_SPEC = importlib.util.spec_from_file_location(
     "workflow_structure", Path(__file__).with_name("test_ci_pnpm_retry.py"),
 )
@@ -35,6 +39,63 @@ def job(text, name):
 
 def steps(section):
     return re.findall(r"^      - .*?(?=^      - |\Z)", section, re.M | re.S)
+
+
+def expression(text, matrix):
+    """The value of a GitHub expression that reads only the matrix. Any other one raises LookupError."""
+    text = re.sub(r"\bmatrix\.([\w-]+)", lambda name: repr(matrix[name[1]]), re.sub(r"^\s*\$\{\{|\}\}\s*$", "", text))
+    try:
+        return eval(text.replace("&&", " and ").replace("||", " or ").strip(),
+                    {"__builtins__": {}, "true": True, "false": False})
+    except Exception as error:
+        raise LookupError(text) from error
+
+
+def fill(text, matrix):
+    def value(match):
+        try:
+            return str(expression(match[1], matrix))
+        except LookupError:
+            return match[0]
+    return re.sub(r"\$\{\{ *(.+?) *\}\}", value, str(text))
+
+
+def worker_builds(workflow):
+    """Yield (job, step name, Worker, tools installed in an earlier step) for every Worker build a workflow can run.
+
+    A condition or a name that depends on more than the matrix is not known here. A build under such a condition
+    counts, and an install does not. A build of an unknown Worker or with unknown tools is left out.
+    """
+    for name, job in workflow["jobs"].items():
+        matrix = job.get("strategy", {}).get("matrix", {})
+        matrix = matrix if isinstance(matrix, dict) else {}
+        axes = {key: values for key, values in matrix.items() if isinstance(values, list) and key not in ("include", "exclude")}
+        rows = [dict(zip(axes, row)) for row in itertools.product(*axes.values())] if axes else matrix.get("include", [{}])
+        for row in rows:
+            tools = None
+            for step in job.get("steps", ()):
+                try:
+                    runs = expression(str(step.get("if", "True")), row)
+                except LookupError:
+                    runs = None
+                if runs is not None and not runs:
+                    continue
+                run = fill(step.get("run", ""), row)
+                env = {key: fill(value, row) for key, value in {**job.get("env", {}), **step.get("env", {})}.items()}
+
+                def words(text):
+                    variable = text.strip("${}")
+                    loop = re.search(rf"\bfor {re.escape(variable)} in (.+?); do", run)
+                    return (loop[1] if loop else env.get(variable, "$")).split() if text.startswith("$") else [text]
+
+                if "$" not in (tools or "") and ("worker-build --release" in run or "deploy --dry-run" in run):
+                    for folder in re.findall(r"""\bcd ["']?workers/([^\s"')]+)""", f"cd {step.get('working-directory', '')}\n{run}"):
+                        for worker in words(folder):
+                            if (ROOT / "workers" / worker / "Cargo.toml").is_file():
+                                yield name, step.get("name"), worker, tools
+                # worker_tools.py writes GITHUB_PATH, which only later steps read.
+                for install in re.finditer(r"""worker_tools\.py install\b *["']?([^\s"';&|)]*)""", run):
+                    tools = (" ".join(words(install[1])) or "ordinary") if runs else None
 
 
 class WorkerBuildWorkflowTests(unittest.TestCase):
@@ -458,6 +519,52 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         sealed = items["Exercise fresh ledger build through sealed consumer (compatibility only)"]
         self.assertEqual("matrix.leg == 'trial'", sealed["if"])
 
+    def test_every_worker_is_built_with_the_tools_its_lockfile_needs(self):
+        import yaml
+
+        def fits(tools, worker):
+            try:
+                TOOLS.check_locks(TOOLS.select_profile(TOOLS.load_pins(), tools)[0], workers=(worker,))
+            except ValueError:
+                return False
+            return True
+
+        built = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for job_name, step, worker, tools in sorted(set(worker_builds(yaml.safe_load(path.read_text()))), key=str):
+                built.add(worker)
+                with self.subTest(job=f"{path.name}:{job_name}", step=step, worker=worker):
+                    needs, = [other for other in ("ordinary", "stream") if fits(other, worker)]
+                    self.assertTrue(tools and fits(tools, worker), "run `worker_tools.py install{}` in an earlier step, with no `if` or one that reads only the matrix".format(
+                        "" if needs == "ordinary" else f" {needs}"))
+        self.assertLessEqual({"api", "mb", "ingest", "stream", "repair", "transcode"}, built)
+
+    def test_a_build_has_only_the_tools_that_an_earlier_step_installed(self):
+        ordinary, stream_tools = (f"python3 -I .github/scripts/worker_tools.py install{name}\n" for name in ("", " stream"))
+        stream = "cd workers/stream\nnpx wrangler deploy --dry-run\n"
+
+        def tools(*runs):
+            return [found[3] for found in worker_builds({"jobs": {"build": {"steps": [{"run": run} for run in runs]}}})]
+
+        self.assertEqual(tools(stream_tools, stream), ["stream"])
+        self.assertEqual(tools(ordinary, stream_tools, stream), ["stream"])
+        self.assertEqual(tools(ordinary, stream_tools + stream, stream), ["ordinary", "stream"])
+        self.assertEqual(tools(stream + stream_tools), [None])
+
+    def test_an_install_counts_only_when_its_condition_is_known_to_hold(self):
+        def tools(condition):
+            install = {"run": "python3 -I .github/scripts/worker_tools.py install", "if": condition}
+            build = {"run": 'cd "workers/$WORKER"\nworker-build --release', "env": {"WORKER": "${{ matrix.worker }}"}}
+            matrix = {"worker": ["api", "mb"]}
+            return dict(found[2:] for found in worker_builds(
+                {"jobs": {"build": {"strategy": {"matrix": matrix}, "steps": [install, build]}}}))
+
+        for condition in ("matrix.worker == 'api'", "${{ matrix.worker == 'api' }}", "${{matrix.worker == 'api' && true}}"):
+            self.assertEqual(tools(condition), {"api": "ordinary", "mb": None}, condition)
+        for condition in (False, "${{ false }}", "github.ref == 'x'", "${{ steps.cache.outputs.hit != 'true' }}"):
+            self.assertEqual(tools(condition), {"api": None, "mb": None}, condition)
+        self.assertEqual(tools("${{ true }}"), {"api": "ordinary", "mb": "ordinary"})
+
     def test_test_site_build_installs_canonical_tools_before_the_api_build(self):
         workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
         items = steps(job(workflow, "build"))
@@ -598,6 +705,40 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     self.assertIn(f"--var PROTECTED_PLAYER:{expected} ", args.read_text())
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()),
                              ["npx", "web-secrets-seen.json", "web-upload.log"])
+
+    def test_production_web_upload_passes_every_setting_the_site_reads(self):
+        import yaml
+
+        # Empty means the page's own origin, and only a PR preview names a test origin.
+        unset = {"PUBLIC_API_BASE_URL", "TEST_SITE_ORIGIN"}
+        _, *entries = re.split(r"^\t([A-Z][A-Z0-9_]*): \{", (ROOT / "apps/web/src/env.ts").read_text(), flags=re.M)
+        declared = dict(zip(entries[::2], entries[1::2], strict=True))
+        self.assertIn("PUBLIC_BROWSER_PLAYBACK", declared)
+        static = {name for name, options in declared.items() if re.search(r"\bstatic: true\b", options)}
+        job = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]
+        [upload] = [step for step in job["steps"] if "wrangler versions upload" in step.get("run", "")]
+        [build] = [step for step in job["steps"] if step.get("run") == "pnpm build"]
+        with tempfile.TemporaryDirectory() as temp:
+            stub = Path(temp, "npx")
+            stub.write_text('#!/bin/bash\n[[ "$3" == upload ]] || exit 0\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/args"\n'
+                            'while [ "$1" != --secrets-file ]; do shift; done\ncp "$2" "$RUNNER_TEMP/secrets"\n'
+                            'echo "Worker Version ID: 12345678-1234-1234-1234-123456789abc"\n')
+            stub.chmod(0o755)
+            # GitHub gives a step an empty string for each variable and secret that is not set.
+            env = {**dict.fromkeys([*job["env"], *upload["env"]], ""), "PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp,
+                   "DEPLOY_SHA": "e" * 40, "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}
+            result = subprocess.run(["bash", "-c", upload["run"]], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            live = set(re.findall(r"^--var\n([A-Z0-9_]+):", Path(temp, "args").read_text(), re.M))
+            live |= json.loads(Path(temp, "secrets").read_text()).keys()
+        production = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())["env"]["production"]
+        live |= production.get("vars", {}).keys() | {service["binding"] for service in production["services"]}
+        self.assertEqual(
+            sorted((declared.keys() - static - live - unset) | (static - build["env"].keys())), [],
+            "apps/web/src/env.ts declares these, but the production site never gets them. SvelteKit reads them from the "
+            "live Worker, so add `--var NAME:value` to `wrangler versions upload` in deploy-production.yml. The env of "
+            "`pnpm build` reaches only one with `static: true`. If production must leave one unset, add it to `unset` here.")
+
 
 if __name__ == "__main__":
     unittest.main()
