@@ -1,4 +1,5 @@
 use futures_util::lock::Mutex;
+use nntune_music_source::StartId;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
 use super::transitions::RECHECKED;
@@ -726,6 +727,12 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         Ok(rows.iter().filter_map(readable).collect())
     }
 
+    async fn still_wanted(&self, request_id: &str) -> Result<bool, StoreError> {
+        let sql = format!("SELECT {STILL_WANTED} FROM fulfilment_jobs WHERE request_id = $1");
+        let client = self.client.lock().await;
+        one(&*client, &sql, &[(&request_id, Type::TEXT)]).await
+    }
+
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError> {
         let sql = format!("SELECT EXISTS (SELECT 1 FROM fulfilment_jobs WHERE {TARGET})");
         let target = db(serde_json::to_string(target))?;
@@ -751,6 +758,15 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     async fn source_slots_held(&self) -> Result<u32, StoreError> {
         let sql = "SELECT count(*) FROM fulfilment_jobs WHERE holds_slot";
         self.count(sql, &[]).await
+    }
+
+    async fn source_starts(&self) -> Result<Vec<StartId>, StoreError> {
+        let sql = "SELECT job->>'source_start' FROM fulfilment_jobs WHERE job ? 'source_start'";
+        let client = self.client.lock().await;
+        let rows = db(client.query_typed(sql, &[]).await)?;
+        rows.iter()
+            .map(|row| db(StartId::parse(db(row.try_get(0))?)))
+            .collect()
     }
 
     async fn jobs_pulling(&self) -> Result<u32, StoreError> {

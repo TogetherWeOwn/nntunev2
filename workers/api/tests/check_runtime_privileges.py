@@ -139,6 +139,10 @@ UNPLANNED = (
      request_fulfilment/placement_gate.rs:e0b90942 request_fulfilment/placement_gate.rs:434a022a
      request_fulfilment/placement_gate.rs:7b540fad
      """),
+    ('relation "source_requests" does not exist', "The record of starts has a database of its own, behind SOURCE_RECORD.",
+     """
+     request_fulfilment/source_record.rs:483ca2f5 request_fulfilment/source_record.rs:606f6efb
+     """),
     ('relation "public.request_fulfilment_references" does not exist',
      "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
      """

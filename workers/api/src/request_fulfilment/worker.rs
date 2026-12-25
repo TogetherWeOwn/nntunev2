@@ -8,8 +8,8 @@ use super::import::Decoded;
 use super::matching::{match_target, still_matched};
 use super::placement::{codes, place, Delivered, Placement, Reference, Slot};
 use super::transitions::{
-    fail, mismatch, not_on_source, retry, source_failure, transition, wait, IMPORTS_PAUSED,
-    PLACEMENT_CLOSED, POLL_SECS,
+    fail, mismatch, nobody_waits, not_on_source, retry, source_failure, transition, wait,
+    IMPORTS_PAUSED, PLACEMENT_CLOSED, POLL_SECS,
 };
 use super::{
     is_follow_up, Checked, Chosen, Entry, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
@@ -43,6 +43,8 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
         return Ok(report);
     }
     let (mut at, pull_by) = (now, now + PULL_BUDGET_SECS);
+    let held = deps.store().source_starts().await?;
+    deps.source().settle_starts(&held).await;
     while run_round(deps, at, pull_by, &mut report).await? {
         match clock(deps) {
             Some(clock) if clock - now < PULL_WINDOW_SECS => at = clock.max(now),
@@ -140,6 +142,31 @@ fn unconfirmed(s: &FulfilmentSettings, job: Job, now: i64) -> Job {
     retry(&endless, job, "source_unconfirmed", now)
 }
 
+/// What a job that its source no longer has becomes. A restore of the source's ledger ended or
+/// forgot it, so the request is still unmet, and it looks for its audio again. That needs a new
+/// start, and only the final close of the old one makes room for it. `None` is any other answer.
+async fn lost<S: MusicSource>(
+    source: &S,
+    read: &Result<FetchJob, MusicSourceError>,
+    job: &Job,
+    now: i64,
+) -> Option<Job> {
+    let undone = matches!(read, Ok(f) if f.state == JobState::Undone);
+    // Without a start, a 404 can also hide a job that runs.
+    let forgotten = read == &Err(E::NotFound) && job.source_start.is_some();
+    if !undone && !forgotten {
+        return None;
+    }
+    let over = match &job.source_start {
+        Some(start) => source.close_start(start).await,
+        None => true,
+    };
+    match over {
+        true => Some(transition(job.clone(), State::Matching, now, now)),
+        false => undone.then(|| later(job.clone(), now + POLL_SECS)),
+    }
+}
+
 fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
     let (slot_reserved, source_job_id) = (true, id);
     State::Fetching {
@@ -147,6 +174,15 @@ fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
         chosen,
         slot_reserved,
         source_job_id,
+    }
+}
+
+fn unreserved(scope: FetchScope, chosen: Chosen) -> State {
+    State::Fetching {
+        scope,
+        chosen,
+        slot_reserved: false,
+        source_job_id: None,
     }
 }
 
@@ -229,20 +265,52 @@ async fn step<D: FulfilmentDeps>(
             else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
+            let source = deps.source();
             if job.last_error.as_deref() == Some(START_SENT) && !claimed {
+                if let Some(start) = &job.source_start {
+                    source.close_start(start).await;
+                }
                 return Ok(fail(job, "source_start_unconfirmed", now));
             }
             if !claimed {
+                // An earlier start of this job is over, and only someone who waits is worth another.
+                if job.source_start.is_some() && !deps.store().still_wanted(&job.request_id).await?
+                {
+                    return Ok(nobody_waits(job, now));
+                }
+                let start = match source.open_start(settings.max_simultaneous).await {
+                    Ok(start) => start,
+                    Err(e) => {
+                        job.state = unreserved(scope, chosen);
+                        return Ok(match e {
+                            E::NoSlot(why) => wait(job, None, why, now),
+                            e => source_failure(settings, job, e, now),
+                        });
+                    }
+                };
+                job.source_start = start;
                 job.last_error = Some(START_SENT.to_owned());
                 return Ok(job);
             }
-            match deps.source().start_fetch(&request).await {
+            let start = job.source_start.clone();
+            let answer = source.start_as(&request, start.as_ref()).await;
+            // Whatever went wrong, a closed start can no longer make a job.
+            let over = match (&answer, &start) {
+                (Err(_), Some(start)) => source.close_start(start).await,
+                _ => start.is_none(),
+            };
+            match answer {
                 Ok(fetch) => {
                     let state = held(scope, chosen, Some(fetch.job_id.to_string()));
                     transition(job, state, now, now)
                 }
                 Err(E::Timeout | E::Transport | E::Server { .. } | E::BadResponse(_)) => {
                     fail(job, "source_start_unconfirmed", now)
+                }
+                Err(E::NotFound) if !over => fail(job, "source_start_unconfirmed", now),
+                Err(E::NoSlot(why)) => {
+                    job.state = unreserved(scope, chosen);
+                    wait(job, None, why, now)
                 }
                 Err(e) => held_failure(settings, job, e, now),
             }
@@ -256,7 +324,17 @@ async fn step<D: FulfilmentDeps>(
             let Ok(job_id) = JobId::parse(&id) else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
-            match deps.source().job_status(&job_id).await {
+            let read = deps.source().job_status(&job_id).await;
+            if let Some(next) = lost(deps.source(), &read, &job, now).await {
+                return Ok(next);
+            }
+            if let Some(start) = &job.source_start {
+                let ended = matches!(&read, Ok(f) if f.job_id == job_id && !matches!(f.state, JobState::Queued | JobState::Running));
+                if ended {
+                    deps.source().close_start(start).await;
+                }
+            }
+            match read {
                 Ok(f) if f.job_id != job_id => unconfirmed(settings, job, now),
                 Ok(f) if !same_item(scope, &chosen, &job.request_id, &f) => {
                     // A cancellation for another item cannot release this reservation.
@@ -273,7 +351,7 @@ async fn step<D: FulfilmentDeps>(
                         wait(job, Some(3600), "fetch_overdue", now)
                     }
                     JobState::Queued | JobState::Running => later(job, now + POLL_SECS),
-                    JobState::Failed { .. } | JobState::Cancelled => {
+                    JobState::Failed { .. } | JobState::Cancelled | JobState::Undone => {
                         fail(job, "source_job_failed", now)
                     }
                     JobState::Completed { files } if files.len() > MAX_JOB_FILES => {
@@ -484,6 +562,12 @@ async fn step<D: FulfilmentDeps>(
             }
             if let Some(e) = failed {
                 let job = keep(files);
+                if matches!(e, PullError::Source(E::NotFound)) {
+                    let read = deps.source().job_status(&job_id).await;
+                    if let Some(next) = lost(deps.source(), &read, &job, now).await {
+                        return Ok(next);
+                    }
+                }
                 return Ok(match e {
                     PullError::FileId => fail(job, "invalid_source_id", now),
                     PullError::TimedOut => retry(settings, job, "pull_timed_out", now),

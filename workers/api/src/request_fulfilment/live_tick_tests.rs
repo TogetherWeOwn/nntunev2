@@ -2,8 +2,9 @@ use std::cell::RefCell;
 
 use futures_util::stream::{self, LocalBoxStream};
 use futures_util::{Stream, StreamExt};
+use nntune_music_source::record::Line;
 use nntune_music_source::transport::HttpRequest;
-use nntune_music_source::{HttpMusicSource, MatchOutcome, MusicSourceConfig};
+use nntune_music_source::{MatchOutcome, MusicSourceConfig};
 
 use nntune_test_music_source::StubConfig;
 
@@ -163,7 +164,7 @@ impl RunLock for Lease<'_> {
     }
 }
 
-type Source = HttpMusicSource<Wire>;
+type Source = super::live_stub_tests::StubSource;
 type Clock = Box<dyn Fn() -> u64>;
 type Handoff = SourceHandoff<StubDownload, SourceRegrant<Source>, KeepSink, Clock>;
 
@@ -204,7 +205,10 @@ impl FulfilmentDeps for StubDeps {
 }
 
 fn stub_deps() -> StubDeps {
-    let wire = Wire::new(900);
+    stub_deps_on(Wire::new(900))
+}
+
+fn stub_deps_on(wire: Wire) -> StubDeps {
     let mut mirror = MemoryMirror::default();
     let outcome = MatchOutcome::Match {
         release_mbid: REL.into(),
@@ -366,6 +370,133 @@ fn a_held_lease_or_switched_off_fulfilment_reads_nothing() {
     );
     assert!(d.store.calls.borrow().is_empty());
     assert!(d.wire.stub.seen().is_empty());
+}
+
+#[test]
+fn a_job_that_its_source_undid_starts_again_only_for_someone_who_waits() {
+    let starts = |d: &StubDeps| {
+        let sent =
+            |line: &Line| matches!(line, Line::Sent { send, .. } if send == "POST /v1/starts");
+        d.wire
+            .record
+            .lines
+            .borrow()
+            .iter()
+            .filter(|line| sent(line))
+            .count()
+    };
+    for waits in [true, false] {
+        let d = stub_deps();
+        let lease = Lease::new(&d.store);
+        tick(&d, &lease, "t-1");
+        assert_eq!(starts(&d), 1);
+        d.wire.undone.set(true);
+        d.store.unwanted.set(!waits);
+        d.wire.now.set(T0 + POLL_SECS as u64);
+        tick(&d, &lease, "t-2");
+        if !waits {
+            let reason = "nobody_waits".to_owned();
+            assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+            assert_eq!(starts(&d), 1);
+            d.store.unwanted.set(false);
+            d.wire.now.set(T0 + 2 * POLL_SECS as u64);
+            tick(&d, &lease, "t-3");
+        }
+        assert!(d.store.job("r1").unwrap().state.source_job_id().is_some());
+        assert_eq!(starts(&d), 2);
+    }
+}
+
+const BLIND: &str = "another-service-key";
+
+/// One slot. `r1` got it for an hour, and `r2` waits behind it.
+fn one_slot_for_two(lose_reply: bool) -> StubDeps {
+    const REC2: &str = "33333333-3333-4333-8333-333333333333";
+    let mut config = StubConfig::with_default_catalogue(KEY);
+    (config.base_url, config.complete_after_secs) = (BASE.into(), 3_600);
+    config.api_keys.push(BLIND.into());
+    let mut d = stub_deps_on(Wire::over(config));
+    d.wire.lose_reply.set(lose_reply);
+    let mut hints = d.mirror.hints[REC].clone();
+    hints.isrcs = vec!["ZZNNT2600001".into()];
+    d.mirror.hints.insert(REC2.into(), hints);
+    let outcome = MatchOutcome::Match {
+        release_mbid: REL.into(),
+        recording_mbid: REC2.into(),
+        medium_no: 1,
+        track_no: 1,
+    };
+    d.mirror.outcomes.insert("trk-1".into(), outcome);
+    block_on(run_tick(&d, T0 as i64)).unwrap();
+    let second = Target {
+        kind: TargetKind::Recording,
+        mbid: REC2.into(),
+    };
+    let queued = enqueue_request(&d, "r2", second, Requester::SuperAdmin, T0 as i64);
+    assert_eq!(block_on(queued), Ok(EnqueueOutcome::Queued));
+    d
+}
+
+fn jobs_asked_for(d: &StubDeps) -> usize {
+    let seen = d.wire.stub.seen();
+    seen.iter().filter(|s| s.method == "POST").count()
+}
+
+fn next_tick(d: &StubDeps) {
+    let now = d.wire.now.get() + POLL_SECS as u64;
+    d.wire.now.set(now);
+    d.wire.record.now.set(now as i64);
+    block_on(run_tick(d, now as i64)).unwrap();
+}
+
+fn play(d: &mut StubDeps, id: &str, tracks: &[&str]) {
+    references(&mut d.mirror, &d.ingest.sink, tracks);
+    for _ in 0..180 {
+        if d.store.job(id).unwrap().state == State::Playable {
+            return;
+        }
+        next_tick(d);
+        assert!(block_on(d.store.source_slots_held()).unwrap() <= 1);
+    }
+    panic!("{id} never became playable");
+}
+
+#[test]
+fn a_lost_start_reply_keeps_its_slot_while_the_job_runs_and_is_never_sent_again() {
+    let mut d = one_slot_for_two(true);
+    for _ in 0..30 {
+        next_tick(&d);
+        assert_eq!(jobs_asked_for(&d), 1, "the first job still runs");
+    }
+    let reason = "source_start_unconfirmed".to_owned();
+    let unconfirmed = State::Failed { reason };
+    assert_eq!(d.store.job("r1").unwrap().state, unconfirmed);
+
+    play(&mut d, "r2", &["trk-1", "trk-2"]);
+    assert_eq!(jobs_asked_for(&d), 2);
+    assert_eq!(d.store.job("r1").unwrap().state, unconfirmed);
+}
+
+#[test]
+fn a_blind_key_keeps_the_running_jobs_slot_and_recovery_serves_each_request_once() {
+    let mut d = one_slot_for_two(false);
+    d.source = d.wire.source(BLIND);
+    for _ in 0..30 {
+        next_tick(&d);
+        assert_eq!(block_on(d.store.source_slots_held()), Ok(1));
+        assert_eq!(jobs_asked_for(&d), 1);
+    }
+    let held = d.store.job("r1").unwrap();
+    assert_eq!(held.state.as_str(), "fetching");
+    assert_eq!(held.last_error.as_deref(), Some("source_unconfirmed"));
+
+    d.source = d.wire.source(KEY);
+    play(&mut d, "r1", &["trk-3"]);
+    play(&mut d, "r2", &["trk-1", "trk-2"]);
+    assert_eq!(jobs_asked_for(&d), 2);
+    let kept = d.ingest.sink.kept.borrow();
+    let files: std::collections::BTreeSet<_> = kept.iter().map(|(ticket, _)| ticket).collect();
+    assert_eq!((kept.len(), files.len()), (3, 3), "one track, then two");
 }
 
 #[test]

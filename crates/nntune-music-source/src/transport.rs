@@ -2,6 +2,7 @@
 pub enum Method {
     Get,
     Post,
+    Delete,
 }
 
 #[derive(Clone, PartialEq, Eq)]

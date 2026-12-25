@@ -7,6 +7,7 @@ use nntune_music_source::transport::HttpRequest;
 use nntune_music_source::{
     callback::sonari_completion, ApiKey, FetchJob, FetchRequest, FileId, HttpMusicSource, JobId,
     MusicSource, MusicSourceConfig, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
+    StartId,
 };
 use serde::Deserialize;
 use worker::{Env, Method, Request, Response};
@@ -14,8 +15,8 @@ use worker::{Env, Method, Request, Response};
 use crate::{
     ingest_session_stage_policy::worker::secret,
     music_source_runtime::{
-        source_config_from_env, SourceRoute, SourceTransport, SourceUnavailable, FLAG_VAR,
-        SOURCE_BINDING,
+        closing_source, source_config_from_env, SourceRoute, SourceTransport, SourceUnavailable,
+        FLAG_VAR, SOURCE_BINDING,
     },
     postgres::PgClient,
     private_listening::PrivateListening,
@@ -34,6 +35,7 @@ use super::{
     run_tick_scheduled,
     runtime_ingest::{clock, connect_writer, ProgrammaticSink},
     service_admission::admit_recording,
+    source_record::{self, WorkerRecord},
     start_live, Admission, Chosen, Download, Entry, FulfilmentDeps, FulfilmentSettings,
     HandoffError, IngestSink, IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror,
     Released, Requester, ScheduledTick, SinkFile, SourceHandoff, SourceRegrant, Staged, Target,
@@ -131,10 +133,11 @@ pub(crate) async fn receive_callback(mut req: Request, env: &Env) -> worker::Res
     }
 }
 
-/// The live source, or on an armed preview the in-process CC0 tones. Both are unproven for
-/// integration with the real source (see `test_tone_source`).
+/// The live source, or on an armed preview the in-process CC0 tones. The live source starts jobs
+/// only with a record. Both are unproven for integration with the real source (see
+/// `test_tone_source`).
 enum Source {
-    Live(HttpMusicSource<SourceTransport>),
+    Live(HttpMusicSource<SourceTransport, WorkerRecord>),
     TestTones(TestToneSource),
 }
 
@@ -150,6 +153,38 @@ impl MusicSource for Source {
         match self {
             Self::Live(source) => source.start_fetch(request).await,
             Self::TestTones(source) => source.start_fetch(request).await,
+        }
+    }
+
+    async fn open_start(&self, limit: u32) -> Result<Option<StartId>, MusicSourceError> {
+        match self {
+            Self::Live(source) => source.open_start(limit).await,
+            Self::TestTones(source) => source.open_start(limit).await,
+        }
+    }
+
+    async fn start_as(
+        &self,
+        request: &FetchRequest,
+        start: Option<&StartId>,
+    ) -> Result<FetchJob, MusicSourceError> {
+        match self {
+            Self::Live(source) => source.start_as(request, start).await,
+            Self::TestTones(source) => source.start_as(request, start).await,
+        }
+    }
+
+    async fn close_start(&self, start: &StartId) -> bool {
+        match self {
+            Self::Live(source) => source.close_start(start).await,
+            Self::TestTones(source) => source.close_start(start).await,
+        }
+    }
+
+    async fn settle_starts(&self, held: &[StartId]) {
+        match self {
+            Self::Live(source) => source.settle_starts(held).await,
+            Self::TestTones(source) => source.settle_starts(held).await,
         }
     }
 
@@ -293,14 +328,13 @@ impl Wiring {
         })
     }
 
-    fn source(&self) -> Source {
-        match &self.route {
-            None => Source::TestTones(TestToneSource),
-            Some(route) => Source::Live(HttpMusicSource::new(
-                self.config.clone(),
-                SourceTransport(route.clone()),
-            )),
-        }
+    /// A source that starts nothing gets `None`.
+    fn source(&self, record: WorkerRecord) -> Source {
+        let Some(route) = self.route.clone() else {
+            return Source::TestTones(TestToneSource);
+        };
+        let source = HttpMusicSource::new(self.config.clone(), SourceTransport(route));
+        Source::Live(source.recorded_in(record))
     }
 
     fn download(&self, env: &Env) -> Result<Downloads, &'static str> {
@@ -409,7 +443,7 @@ pub(crate) async fn live_match(
             max_attempts: 1,
             ..FulfilmentSettings::default()
         },
-        source: wiring.source(),
+        source: wiring.source(None),
         mirror: PgMirror::new(mirror).traced(trace),
     };
     super::match_live(&deps, mbid, now).await
@@ -425,9 +459,14 @@ pub(crate) async fn live_start(
         return Ok(LiveStart::SourceDown);
     };
     let callback = callback_settings(env).ok().flatten().map(|(url, _)| url);
-    let source = wiring.source();
+    let source = wiring.source(source_record::connect(env).await);
     let store = PgFulfilmentStore::new(app);
-    start_live(&source, &store, callback, request_id, mbid, chosen, now).await
+    let slots = SourceBudget::from_vars(|name| env.var(name).ok().map(|v| v.to_string()));
+    let limit = slots.max_concurrent;
+    start_live(
+        &source, &store, callback, request_id, mbid, chosen, now, limit,
+    )
+    .await
 }
 
 pub(crate) async fn admit_account(
@@ -445,6 +484,12 @@ pub(crate) async fn admit_account(
 }
 
 pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
+    // First of all: whatever ends this run early, also fulfilment that is off, would leave each
+    // start that nobody waits for in its slot. Closing starts nothing.
+    let record = source_record::connect(env).await;
+    if let Ok(source) = closing_source(env, record.clone()) {
+        source.settle_starts(&[]).await;
+    }
     let wiring = match Wiring::from_env(env) {
         Ok(wiring) => wiring,
         Err(SourceUnavailable::Disabled) => return Ok(()),
@@ -496,12 +541,12 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
             max_simultaneous: budget.max_concurrent,
             ..FulfilmentSettings::default()
         },
-        source: wiring.source(),
+        source: wiring.source(record),
         store: fulfilment_store(env, app, &owner),
         callback_url,
         ingest: SourceHandoff {
             download: wiring.download(env)?,
-            regrant: SourceRegrant(wiring.source()),
+            regrant: SourceRegrant(wiring.source(None)),
             config: wiring.config.clone(),
             now_unix: clock,
             sink: MirrorIngest {

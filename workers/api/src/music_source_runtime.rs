@@ -4,6 +4,7 @@ use std::time::Duration;
 use futures_util::future::{select, Either};
 use futures_util::{Stream, StreamExt};
 use nntune_music_source::client::MAX_RESPONSE_BYTES;
+use nntune_music_source::record::Record;
 use nntune_music_source::transport::{HttpRequest, HttpResponse, Method, TransportError};
 use nntune_music_source::{HttpMusicSource, HttpTransport, MusicSourceConfig};
 use worker::wasm_bindgen::JsCast;
@@ -51,9 +52,23 @@ pub fn source_config_from_env(env: &worker::Env) -> Result<MusicSourceConfig, So
     if flag.as_deref() != Some("1") {
         return Err(SourceUnavailable::Disabled);
     }
+    stored_config(env)
+}
+
+fn stored_config(env: &worker::Env) -> Result<MusicSourceConfig, SourceUnavailable> {
     let base_url = env.secret(BASE_URL_SECRET).ok().map(|v| v.to_string());
     let api_key = env.secret(API_KEY_SECRET).ok().map(|v| v.to_string());
-    source_config(flag.as_deref(), base_url.as_deref(), api_key.as_deref())
+    source_config(Some("1"), base_url.as_deref(), api_key.as_deref())
+}
+
+/// The source with `record`, also while fulfilment is off. It is only for closing starts.
+pub fn closing_source<R: Record>(
+    env: &worker::Env,
+    record: R,
+) -> Result<HttpMusicSource<SourceTransport, R>, SourceUnavailable> {
+    let config = stored_config(env)?;
+    let route = SourceRoute::from_env(env, &config)?;
+    Ok(HttpMusicSource::new(config, SourceTransport(route)).recorded_in(record))
 }
 
 /// The app's only way to a private source Worker. Nothing else reaches it: its origin is logical.
@@ -195,6 +210,7 @@ async fn fetch(request: HttpRequest, route: &SourceRoute) -> Result<HttpResponse
     init.with_method(match request.method {
         Method::Get => worker::Method::Get,
         Method::Post => worker::Method::Post,
+        Method::Delete => worker::Method::Delete,
     })
     .with_headers(headers)
     .with_redirect(worker::RequestRedirect::Manual);

@@ -1,15 +1,109 @@
-use crate::client::encode;
+use crate::client::{decode, encode};
 use crate::link::WireFileList;
+use crate::record::{standing, Line, Record, Said, Standing, AFTER_A_LOSS, UNRECORDED};
 use crate::wire::{WireJob, WireMatch};
 use crate::{
-    config, FetchJob, FetchRequest, FileId, HttpMusicSource, HttpTransport, JobId, Method,
-    MusicSource, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
+    config, FetchJob, FetchRequest, FileId, HttpMusicSource, HttpResponse, HttpTransport, JobId,
+    Method, MusicSource, MusicSourceError, SearchQuery, SignedLink, SourceTrack, StartId,
 };
 
 pub const MAX_SEARCH_RESULTS: usize = 50;
 const LISTING_REUSE_S: u64 = 120;
 
-impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
+#[derive(serde::Deserialize)]
+struct WireKey {
+    label: String,
+    max_jobs_in_flight: u32,
+    #[serde(default)]
+    jobs_without_start: Option<u32>,
+}
+
+/// What an answer says, whatever its shape.
+fn said(response: &HttpResponse) -> Said {
+    let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let (start, job) = match response.status {
+        201 => (text(&body["id"]), None),
+        202 => (None, text(&body["id"])),
+        _ => (None, None),
+    };
+    Said {
+        code: text(&body["error"]["code"]),
+        start,
+        job,
+        state: text(&body["state"]),
+    }
+}
+
+impl<T: HttpTransport, R: Record> HttpMusicSource<T, R> {
+    async fn own_key(&self) -> Result<WireKey, MusicSourceError> {
+        let request = self.request(Method::Get, "/v1/keys/self");
+        let own: WireKey = self.call_once(request).await?;
+        self.label.replace(Some(own.label.clone()));
+        Ok(own)
+    }
+
+    async fn own_label(&self) -> Result<String, MusicSourceError> {
+        let label = self.label.borrow().clone();
+        match label {
+            Some(label) => Ok(label),
+            None => Ok(self.own_key().await?.label),
+        }
+    }
+
+    /// Saves the request, sends it once, and saves the answer before anyone acts on it. An
+    /// answer that cannot be saved was not heard.
+    async fn recorded(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        allow: impl FnOnce(&Standing) -> Result<(), MusicSourceError>,
+    ) -> Result<(HttpResponse, Vec<Line>), MusicSourceError> {
+        let label = self.own_label().await?;
+        let verb = match method {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Delete => "DELETE",
+        };
+        let saved = body.as_deref().map(serde_json::from_slice).transpose();
+        let saved = saved.map_err(|_| MusicSourceError::InvalidInput("unencodable job"))?;
+        let at = self.record.now();
+        let mut n = 0;
+        let number = &mut n;
+        self.record
+            .append(|lines| {
+                let standing = standing(lines);
+                allow(&standing)?;
+                *number = standing.next;
+                Ok(Line::Sent {
+                    n: *number,
+                    at,
+                    send: format!("{verb} {path}"),
+                    label,
+                    body: saved,
+                })
+            })
+            .await?;
+        let mut request = self.request(method, path);
+        if body.is_some() {
+            let kind = ("Content-Type".into(), "application/json".into());
+            request.headers.push(kind);
+        }
+        request.body = body;
+        let response = self.send_once(request).await?;
+        let answer = Line::Answered {
+            n,
+            at: self.record.now(),
+            status: response.status,
+            said: said(&response),
+        };
+        let lines = self.record.append(|_| Ok(answer)).await;
+        Ok((response, lines.map_err(|_| MusicSourceError::Transport)?))
+    }
+}
+
+impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
         let query = match query {
             SearchQuery::ArtistTitle { artist, title } => SearchQuery::artist_title(artist, title)?,
@@ -37,7 +131,87 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
             .collect())
     }
 
-    async fn start_fetch(&self, fetch: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
+    /// Never sent: a job without a start can run unseen after a lost reply.
+    async fn start_fetch(&self, _: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
+        Err(MusicSourceError::NoSlot("source_start_required"))
+    }
+
+    async fn open_start(&self, limit: u32) -> Result<Option<StartId>, MusicSourceError> {
+        // Nothing is asked of the source while no answer could give a slot.
+        standing(&self.record.lines().await?).room(limit, Some(0), self.record.now())?;
+        // The source refuses what NNTune cannot see only while its own cap is NNTune's limit.
+        let own = self.own_key().await?;
+        if own.max_jobs_in_flight != limit {
+            return Err(MusicSourceError::NoSlot("source_cap_differs"));
+        }
+        let at = self.record.now();
+        let room = |now: &Standing| now.room(limit, own.jobs_without_start, at);
+        let opened = self
+            .recorded(Method::Post, "/v1/starts", None, room)
+            .await?;
+        let (response, lines) = opened;
+        let start = match decode::<serde_json::Value>(&response) {
+            Err(MusicSourceError::NotFound) => {
+                return Err(MusicSourceError::NoSlot("source_has_no_starts"));
+            }
+            Err(e) => return Err(e),
+            Ok(_) => said(&response)
+                .start
+                .and_then(|id| StartId::parse(&id).ok()),
+        };
+        let start = start.ok_or(MusicSourceError::BadResponse("no start id"))?;
+        if !standing(&lines).holds_slot(&start, limit) {
+            self.close_start(&start).await;
+            return Err(MusicSourceError::NoSlot("waiting_for_slot"));
+        }
+        Ok(Some(start))
+    }
+
+    async fn close_start(&self, start: &StartId) -> bool {
+        let path = format!("/v1/starts/{start}");
+        let any = |_: &Standing| Ok(());
+        let asked = self.recorded(Method::Delete, &path, None, any).await;
+        asked.is_ok_and(|(_, lines)| {
+            let now = standing(&lines);
+            now.knows(start) && now.open.iter().all(|open| &open.id != start)
+        })
+    }
+
+    async fn settle_starts(&self, held: &[StartId]) {
+        let Ok(lines) = self.record.lines().await else {
+            return;
+        };
+        let now = standing(&lines);
+        if now.starts_known && held.iter().any(|start| !now.knows(start)) {
+            let begins = AFTER_A_LOSS.to_owned();
+            let at = self.record.now();
+            let _ = self
+                .record
+                .append(|_| Ok(Line::Begins { at, begins }))
+                .await;
+        }
+        let at = self.record.now();
+        let mut due = now.open.into_iter().filter(|s| s.is_due(at)).peekable();
+        if due.peek().is_none() {
+            return;
+        }
+        let Ok(label) = self.own_label().await else {
+            return;
+        };
+        // A key of another label gets a 404 whatever the start does.
+        for start in due.filter(|start| start.label == label) {
+            self.close_start(&start.id).await;
+        }
+    }
+
+    async fn start_as(
+        &self,
+        fetch: &FetchRequest,
+        start: Option<&StartId>,
+    ) -> Result<FetchJob, MusicSourceError> {
+        let Some(start) = start else {
+            return self.start_fetch(fetch).await;
+        };
         if fetch
             .callback_url
             .as_deref()
@@ -47,12 +221,16 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         }
         let body = serde_json::to_vec(&fetch.to_wire(self.config().quality()))
             .map_err(|_| MusicSourceError::InvalidInput("unencodable job"))?;
-        let mut request = self.request(Method::Post, "/v1/jobs");
-        request
-            .headers
-            .push(("Content-Type".into(), "application/json".into()));
-        request.body = Some(body);
-        let job = FetchJob::try_from(self.call_once::<WireJob>(request).await?)?;
+        let path = format!("/v1/starts/{start}");
+        let known = |now: &Standing| now.knows(start).then_some(()).ok_or(UNRECORDED);
+        let (answer, _) = self
+            .recorded(Method::Post, &path, Some(body), known)
+            .await?;
+        if answer.status == 410 {
+            // This was the only request of the start, and it came after the end of the start.
+            return Err(MusicSourceError::NoSlot("source_start_closed"));
+        }
+        let job = FetchJob::try_from(decode::<WireJob>(&answer)?)?;
         if job.kind != fetch.kind || job.source_id != fetch.source_id {
             return Err(MusicSourceError::BadResponse(
                 "job does not match the request",
@@ -117,7 +295,8 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::tests::{client, reply, run, script};
+    use crate::client::tests::{client, reply, run, script, Script};
+    use crate::record::{MemoryRecord, BEFORE_THE_STARTS, FROM_THE_FIRST};
     use crate::{FetchKind, JobState, SourceId};
 
     const JOB: &str =
@@ -130,6 +309,201 @@ mod tests {
             client_ref: SourceId::parse("req-42").unwrap(),
             callback_url: callback_url.map(str::to_owned),
             live: false,
+        }
+    }
+
+    fn start(s: &Script, fetch: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
+        start_with(client(s), fetch)
+    }
+
+    /// Sends the job request of `s1`, a start that is open.
+    fn start_with(
+        source: HttpMusicSource<&Script>,
+        fetch: &FetchRequest,
+    ) -> Result<FetchJob, MusicSourceError> {
+        let source = source.recorded_in(opened(&["s1"]));
+        source.label.replace(Some("nntune".into()));
+        run(source.start_as(fetch, Some(&StartId::parse("s1").unwrap())))
+    }
+
+    fn opened(ids: &[&str]) -> MemoryRecord {
+        let record = MemoryRecord::from_the_first();
+        for (n, id) in (1..).zip(ids) {
+            let (send, label) = ("POST /v1/starts".into(), "nntune".into());
+            let said = Said {
+                start: Some((*id).into()),
+                ..Said::default()
+            };
+            record.lines.borrow_mut().extend([
+                Line::Sent {
+                    n,
+                    at: 0,
+                    send,
+                    label,
+                    body: None,
+                },
+                Line::Answered {
+                    n,
+                    at: 0,
+                    status: 201,
+                    said,
+                },
+            ]);
+        }
+        record
+    }
+
+    const OWN: &str = r#"{"label":"nntune","max_jobs_in_flight":2,"jobs_without_start":0}"#;
+
+    #[test]
+    fn a_start_needs_a_complete_record_room_and_the_same_cap() {
+        let opened_as = |record: MemoryRecord, limit, replies| {
+            let s = script(replies);
+            let source = client(&s).recorded_in(record);
+            let got = run(source.open_start(limit)).map(|id| id.unwrap().to_string());
+            let lines = source.record.lines.borrow().len();
+            let urls = s
+                .sent
+                .borrow()
+                .iter()
+                .map(|r| r.url.clone())
+                .collect::<Vec<_>>();
+            (got, lines, urls.len())
+        };
+        let blocked = |why| Err(MusicSourceError::NoSlot(why));
+        let new = || reply(201, r#"{"id":"s9"}"#);
+        let own = || reply(200, OWN);
+        assert_eq!(
+            opened_as(opened(&["s1"]), 2, vec![own(), new()]),
+            (Ok("s9".into()), 5, 2)
+        );
+        assert_eq!(
+            opened_as(opened(&["s1", "s2"]), 2, vec![]),
+            (blocked("waiting_for_slot"), 5, 0)
+        );
+        assert_eq!(
+            opened_as(opened(&["s1"]), 3, vec![own()]),
+            (blocked("source_cap_differs"), 3, 1)
+        );
+        let unknown = reply(404, r#"{"error":{"code":"not_found"}}"#);
+        assert_eq!(
+            opened_as(opened(&[]), 2, vec![own(), unknown]),
+            (blocked("source_has_no_starts"), 3, 2)
+        );
+        assert_eq!(
+            opened_as(MemoryRecord::default(), 2, vec![]),
+            (blocked("source_record_incomplete"), 0, 0)
+        );
+        let s = script(vec![]);
+        assert_eq!(
+            run(client(&s).open_start(2)),
+            Err(MusicSourceError::NoSlot("source_record_unavailable"))
+        );
+        let plain = run(client(&s).start_fetch(&fetch(None)));
+        assert_eq!(
+            plain.unwrap_err(),
+            MusicSourceError::NoSlot("source_start_required")
+        );
+        assert!(s.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn unknown_earlier_jobs_need_the_sources_own_word() {
+        let begins = |begins: &str| {
+            let (at, begins) = (0, begins.to_owned());
+            let record = MemoryRecord::default();
+            record.lines.borrow_mut().push(Line::Begins { at, begins });
+            record
+        };
+        let plain = || {
+            let record = begins(FROM_THE_FIRST);
+            let send = "POST /v1/jobs".to_owned();
+            let (n, at, label, body) = (1, 0, "nntune".to_owned(), None);
+            let line = Line::Sent {
+                n,
+                at,
+                send,
+                label,
+                body,
+            };
+            record.lines.borrow_mut().push(line);
+            record
+        };
+        let lost = || {
+            let (at, begins_again) = (0, AFTER_A_LOSS.to_owned());
+            let record = begins(BEFORE_THE_STARTS);
+            let begins = begins_again;
+            record.lines.borrow_mut().push(Line::Begins { at, begins });
+            record
+        };
+        let open = |record: MemoryRecord, unsettled: &str| {
+            let own = format!(r#"{{"label":"nntune","max_jobs_in_flight":2{unsettled}}}"#);
+            let s = script(vec![reply(200, &own), reply(201, r#"{"id":"s9"}"#)]);
+            let source = client(&s).recorded_in(record);
+            run(source.open_start(2)).map(|id| id.unwrap().to_string())
+        };
+        let (none, some) = (r#","jobs_without_start":0"#, r#","jobs_without_start":1"#);
+        let blocked = |why| Err(MusicSourceError::NoSlot(why));
+        let unknown = || begins(BEFORE_THE_STARTS);
+        let first = || begins(FROM_THE_FIRST);
+        for record in [&unknown as &dyn Fn() -> MemoryRecord, &plain, &first] {
+            assert_eq!(open(record(), none), Ok("s9".into()));
+            assert_eq!(open(record(), some), blocked("source_jobs_unsettled"));
+            assert_eq!(open(record(), ""), blocked("source_record_incomplete"));
+        }
+        for (at, answer) in [
+            (0, blocked("source_ledger_restored")),
+            (-1_199, blocked("source_ledger_restored")),
+            (-1_200, Ok("s9".into())),
+        ] {
+            let record = unknown();
+            let (restore, cutoff) = (at, at);
+            let line = Line::Restored {
+                at,
+                restore,
+                cutoff,
+            };
+            record.lines.borrow_mut().push(line);
+            assert_eq!(open(record, none), answer, "restored at {at}");
+        }
+        for record in [lost(), begins("after earlier requests")] {
+            assert_eq!(open(record, none), blocked("source_record_incomplete"));
+        }
+    }
+
+    #[test]
+    fn only_a_closed_that_no_restore_can_undo_frees_a_slot() {
+        let first = StartId::parse("s1").unwrap();
+        for (answer, freed) in [
+            (reply(200, r#"{"state":"closed"}"#), true),
+            (reply(200, r#"{"state":"running"}"#), false),
+            (reply(404, r#"{"error":{"code":"not_found"}}"#), false),
+            (reply(503, ""), false),
+            (Err(crate::TransportError::Timeout), false),
+        ] {
+            let s = script(vec![reply(200, OWN), answer]);
+            let source = client(&s).recorded_in(opened(&["s1"]));
+            source.record.now.set(100);
+            assert_eq!(run(source.close_start(&first)), freed);
+            let held = || standing(&source.record.lines.borrow()).open.len();
+            assert_eq!(held(), usize::from(!freed));
+            let cut = |cutoff| Line::Restored {
+                at: 200,
+                restore: cutoff,
+                cutoff,
+            };
+            source.record.lines.borrow_mut().push(cut(101));
+            assert_eq!(held(), usize::from(!freed), "answered before the cutoff");
+            let late = source.record.lines.borrow().len() - 2;
+            source.record.lines.borrow_mut().push(cut(100));
+            assert_eq!(held(), 1, "a restore can undo the answer");
+            source.record.lines.borrow_mut().pop();
+            source.record.lines.borrow_mut().swap(late, late + 1);
+            assert_eq!(
+                held(),
+                1,
+                "a restore came between the question and its answer"
+            );
         }
     }
 
@@ -187,9 +561,17 @@ mod tests {
     }
 
     #[test]
-    fn start_fetch_sends_type_id_quality_once_and_checks_the_echo() {
+    fn a_start_that_the_source_ended_first_sent_nothing_that_can_run() {
+        let ended = r#"{"error":{"code":"start_closed"}}"#;
+        let s = script(vec![reply(410, ended)]);
+        let answer = start(&s, &fetch(None)).unwrap_err();
+        assert_eq!(answer, MusicSourceError::NoSlot("source_start_closed"));
+    }
+
+    #[test]
+    fn a_start_sends_type_id_quality_once_and_checks_the_echo() {
         let s = script(vec![reply(202, JOB)]);
-        let job = run(client(&s).start_fetch(&fetch(None)));
+        let job = start(&s, &fetch(None));
         assert_eq!(job.unwrap().state, JobState::Queued);
         let sent = &s.sent.borrow()[0];
         assert_eq!(sent.method, Method::Post);
@@ -201,23 +583,23 @@ mod tests {
         );
 
         let s = script(vec![reply(202, &JOB.replace("\"t1\"", "\"t2\""))]);
-        let echo = run(client(&s).start_fetch(&fetch(None)));
+        let echo = start(&s, &fetch(None));
         assert!(matches!(echo, Err(MusicSourceError::BadResponse(_))));
 
         let s = script(vec![Err(crate::TransportError::Timeout)]);
-        let res = run(client(&s).start_fetch(&fetch(None)));
+        let res = start(&s, &fetch(None));
         assert_eq!(
             (res, s.sent.borrow().len()),
             (Err(MusicSourceError::Timeout), 1)
         );
 
         let s = script(vec![]);
-        let res = run(client(&s).start_fetch(&fetch(Some("http://app.example.com/cb"))));
+        let res = start(&s, &fetch(Some("http://app.example.com/cb")));
         assert!(matches!(res, Err(MusicSourceError::InvalidInput(_))));
 
         let s = script(vec![reply(202, JOB)]);
         let callback = "https://app.example.com/cb";
-        run(client(&s).start_fetch(&fetch(Some(callback)))).unwrap();
+        start(&s, &fetch(Some(callback))).unwrap();
         let sent = &s.sent.borrow()[0];
         let body: serde_json::Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
         assert_eq!(body["callback_url"], callback);
@@ -227,14 +609,14 @@ mod tests {
             live: true,
             ..fetch(None)
         };
-        run(client(&s).start_fetch(&live)).unwrap();
+        start(&s, &live).unwrap();
         let body: serde_json::Value =
             serde_json::from_slice(s.sent.borrow()[0].body.as_ref().unwrap()).unwrap();
         assert_eq!(body["priority"], "live");
 
         let s = script(vec![reply(202, JOB)]);
         let config = client(&s).config().clone().with_quality(7);
-        let _ = run(HttpMusicSource::new(config, &s).start_fetch(&fetch(None)));
+        let _ = start_with(HttpMusicSource::new(config, &s), &fetch(None));
         let body: serde_json::Value =
             serde_json::from_slice(s.sent.borrow()[0].body.as_ref().unwrap()).unwrap();
         assert_eq!(body["quality"], 7);

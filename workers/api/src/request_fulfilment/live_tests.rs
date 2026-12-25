@@ -18,7 +18,7 @@ fn confirmed(d: &Deps) -> Chosen {
 fn start(d: &Deps, id: &str, chosen: Chosen, now: i64) -> LiveStart {
     let callback = Some(CALLBACK.to_string());
     block_on(start_live(
-        &d.source, &d.store, callback, id, REC, chosen, now,
+        &d.source, &d.store, callback, id, REC, chosen, now, 4,
     ))
     .unwrap()
 }
