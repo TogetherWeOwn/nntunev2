@@ -1288,6 +1288,10 @@ in one commit on `main`. The deploy always sends out the API and the web app of 
 commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
 write for the next listener, and a web app that does not send the header.
 
+The web app also sends the edition of each song it saves, and an API from before that change
+refuses such a request. So first revert the merge that added saved song editions, which takes
+that part back in the web app and the API together. Saved editions stay in the database.
+
 ## MusicBrainz mirror releases
 
 `deploy-production.yml` never writes the MusicBrainz mirror. Mirror migrations
