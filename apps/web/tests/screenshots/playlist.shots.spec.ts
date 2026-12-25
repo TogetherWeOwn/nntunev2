@@ -217,20 +217,62 @@ test('Recommended songs add to the playlist and refresh', async ({ page, origin 
 	await expect(block.getByText('Based on what’s in this playlist')).toBeVisible();
 	const [added, next, ...rest] = await offered.allTextContents() as [string, string, ...string[]];
 	await block.getByRole('button', { name: `Add ${added} to this playlist` }).click();
-	// Adding a song reads the playlist and its recommendations back. Wait for that read, or it could pass for Refresh.
-	await expect.poll(() => sent('GET', 'recommendations')).toBe(2);
 	await expect(offered).toHaveText([next, ...rest]);
 	await expect(rows).toHaveCount(7);
 	await expect(rows.last()).toContainText(added);
+	// The songs still on offer stay where they are, so the next press cannot hit another one.
+	await expect.poll(() => api.calls.filter((call) => call === 'GET /v1/me/playlists/mix').length).toBe(2);
+	expect(sent('GET', 'recommendations')).toBe(1);
 	const stored = api.playlists.get('mix')!.track_mbids;
 	expect(stored).toEqual([...mixed, mbidOf(added)]);
 	// The next song joins the playlist on another device, so only a new read takes it off this page.
 	stored.push(mbidOf(next));
 	await block.getByRole('button', { name: 'Refresh recommended songs' }).click();
 	await expect(offered).toHaveText(rest);
-	expect(sent('GET', 'recommendations')).toBe(3);
+	expect(sent('GET', 'recommendations')).toBe(2);
 	expect(sent('POST', 'tracks')).toBe(1);
 });
+
+for (const [answer, ending] of [['a confirmed', 7], ['a failed', 6]] as const)
+	test(`the playlist stays on screen while it is read back after ${answer} add`, async ({ page, origin }) => {
+		await open(page, origin, 'mix');
+		const rows = page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem');
+		const add = page.getByRole('region', { name: 'Recommended' }).getByRole('button', { name: /^Add .* to this playlist$/ });
+		await expect(add.first()).toBeVisible();
+		const offered = await add.count();
+		let release = () => {}, asked = false;
+		const held = new Promise<void>((done) => (release = done));
+		await page.route('**/v1/me/playlists/mix', async (route) => { asked = true; await held; await route.fallback(); });
+		if (ending === 6) await page.route('**/v1/me/playlists/mix/tracks', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Busy', retryable: true } }));
+		await add.first().click();
+		await expect.poll(() => asked).toBe(true);
+		await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
+		await expect(rows).toHaveCount(7);
+		await page.getByRole('button', { name: 'More options', exact: true }).click();
+		release();
+		// A song that was not added goes back on offer.
+		await expect(rows).toHaveCount(ending);
+		await expect(add).toHaveCount(ending === 6 ? offered : offered - 1);
+		await expect(menu(page)).toBeVisible();
+	});
+
+for (const [answer, title] of [['arrives', tracks[1]!.title], ['is lost', 'Unavailable track']] as const)
+	test(`a song from another device is not called unavailable before the answer about it ${answer}`, async ({ page, origin }) => {
+		const api = await open(page, origin, 'mix'), added = tracks[1]!.mbid;
+		const rows = page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem');
+		await expect(rows).toHaveCount(6);
+		api.playlists.get('mix')!.track_mbids.push(added);
+		let release = () => {};
+		const held = new Promise<void>((done) => (release = done));
+		await page.route(`**/v1/tracks/${added}*`, async (route) => { await held; await (answer === 'arrives' ? route.fallback() : route.abort()); });
+		await page.route('**/v1/me/playlists/mix/tracks', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Busy', retryable: true } }));
+		await page.getByRole('region', { name: 'Recommended' }).getByRole('button', { name: /^Add .* to this playlist$/ }).last().click();
+		await expect(rows.last()).toContainText('Loading…');
+		await expect(rows.filter({ hasText: 'Unavailable track' })).toHaveCount(2);
+		release();
+		await expect(rows.last()).toContainText(title);
+		await expect(rows.filter({ hasText: 'Loading…' })).toHaveCount(0);
+	});
 
 test('Add to playlist lists the playlists with a check on those that hold the song, and searches a long list', async ({ page, origin }) => {
 	const api = seed();

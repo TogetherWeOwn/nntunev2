@@ -114,6 +114,9 @@ it('adds a song once and says when it is already there', async () => {
 	expect(bodyOf(2)).toEqual({ tracks: [{ track_mbid: MBID(2) }] });
 	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
 	expect(store.holds('a', MBID(2))).toBe(true);
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 3 })] }));
+	await store.add('a', [{ track_mbid: MBID(3), release_mbid: MBID(9) }]);
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2), MBID(3)]);
 });
 
 it('sends writes to one playlist one after another', async () => {
