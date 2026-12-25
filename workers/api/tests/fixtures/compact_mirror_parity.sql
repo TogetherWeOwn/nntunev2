@@ -62,6 +62,8 @@ INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 SELECT '00000000-0000-0000-0000-000000000006', mbid, 1 + track_no / 25, track_no % 25
 FROM mb_recording WHERE release_mbid = '00000000-0000-0000-0000-000000000006';
+-- An edition can print another title. No reader here shows it.
+UPDATE mb_track SET title = 'Track (radio edit)' WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
 
 INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES
     ('10000000-0000-0000-0000-000000000001', 'USABC2400001'),
