@@ -156,6 +156,37 @@ test('rows reorder from the keyboard and by dragging, and the new order is saved
 	await expect.poll(() => api.playlists.get('mix')!.track_mbids[0]).toBe(mixed[4]);
 });
 
+test('a drag ends when an earlier edit fails and the list loads again', async ({ page, origin }) => {
+	await page.setViewportSize({ width: 390, height: 500 });
+	await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	let goOffline = () => {};
+	const offline = new Promise<void>((resolve) => (goOffline = resolve));
+	await page.route('**/v1/me/playlists/mix/tracks/*', async (route) => {
+		await offline;
+		await route.abort('internetdisconnected');
+	});
+	await list.getByRole('button', { name: 'More options for Northern Drift', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(list.getByRole('listitem')).toHaveCount(5);
+	const grip = (await list.getByRole('button', { name: /^Reorder / }).first().boundingBox())!;
+	await page.mouse.move(grip.x + 8, grip.y + 8);
+	await page.mouse.down();
+	await page.mouse.move(grip.x + 8, 495, { steps: 4 });
+	await expect(page.locator('html')).toHaveAttribute('data-row-dragging');
+	goOffline();
+	await expect(page.getByText('We couldn’t remove that song.')).toBeVisible();
+	await expect(list.getByRole('listitem')).toHaveCount(6);
+	await expect(page.locator('html')).not.toHaveAttribute('data-row-dragging');
+	const scrolled = await page.evaluate(async () => {
+		scrollTo({ top: 0, behavior: 'instant' });
+		for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame);
+		return scrollY;
+	});
+	expect(scrolled).toBe(0);
+	await page.mouse.up();
+});
+
 test('Recommended songs add to the playlist and refresh', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	const block = page.getByRole('region', { name: 'Recommended' });

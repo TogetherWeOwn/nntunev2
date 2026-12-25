@@ -151,6 +151,8 @@
 		delete document.documentElement.dataset.rowDragging;
 		if (commit && from !== null && at !== null) move(from, at > from ? at - 1 : at, true);
 	}
+	// A grip that leaves the page gets no event, so a list that goes away mid-drag would keep scrolling the page.
+	$effect(() => () => gripEnd(false));
 
 	function gripKey(event: KeyboardEvent, index: number) {
 		if (event.key === 'Escape' && dragFrom !== null) return gripEnd(false);
