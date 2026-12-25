@@ -42,7 +42,7 @@ fn manifest_with(hints: Vec<serde_json::Value>) -> AcceptedAudioManifest {
         "art_blobs": [],
         "effective_discs": vec![1; entries.len()],
     });
-    AcceptedAudioManifest::parse(&value.to_string()).unwrap()
+    AcceptedAudioManifest::parse(&value.to_string()).expect("test fixture")
 }
 
 fn recording(recording_mbid: &str, medium_no: i32, track_no: i32) -> MirrorRecording {

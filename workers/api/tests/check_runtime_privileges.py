@@ -91,7 +91,7 @@ UNPLANNED = (
      request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:0f77b136
      request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:2811c3d0
      request_fulfilment/postgres.rs:12ba4ce8 request_fulfilment/postgres.rs:23669f63
-     request_fulfilment/postgres.rs:502d85fe session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec
+     request_fulfilment/postgres.rs:5b59c8b0 session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec
      worker_entry.rs:b362e119 worker_entry.rs:0598b604 worker_entry.rs:f81d6b84
      """),
     ('syntax error at or near "%"', "Only the billing deadline test compiles this, as several statements or a pattern.",

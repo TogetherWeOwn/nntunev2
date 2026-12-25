@@ -517,7 +517,7 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
     let mut app = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
     let mut other = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
     let history = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
-    // The receipt table is migration 0122's.
+    // The receipt table is migration 0123's.
     history
         .batch_execute("TRUNCATE public.nntune_publication_receipts_v1")
         .await
@@ -728,6 +728,23 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
     committed(receipt(15, PUBLISHER)).await;
     gate.settle(&mut app, &claim(15)).await;
     assert_eq!(counted().await, (7, 7));
+
+    // A scheduled tick has no claim of its own. It still settles a proven
+    // publication after the grace period, even when no new release arrives.
+    assert!(gate.claim(&claim(25)).await);
+    let tx = app.transaction().await.unwrap();
+    gate.bind(&claim(25), &tx).await.unwrap();
+    tx.commit().await.unwrap();
+    lost.settle_claims(&mut other, None).await;
+    assert_eq!(counted().await, (8, 8));
+    set(backdate).await;
+    lost.settle_claims(&mut other, None).await;
+    lost.settle_claims(&mut other, None).await;
+    assert_eq!(counted().await, (7, 7));
+    assert_eq!(
+        receipts(25).await,
+        [(PUBLISHER.to_owned(), bound(25).await)]
+    );
 
     // A lost publisher's committed claim with its exact receipt is counted out
     // by the next settlement after a minute, and only that one.

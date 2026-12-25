@@ -1,6 +1,6 @@
 //! A Sonari delivery through the real handoff (check, placement, decode,
 //! digest, upload, staging), the fulfilment upload path, the release that
-//! publishes staged imports and the 0109 and 0121 statements, with
+//! publishes staged imports and the 0110 and 0122 statements, with
 //! a synthetic S3 endpoint and a disposable database. Only the fingerprint is
 //! a stand-in: most tones here are too short for the core's, so the caller
 //! supplies a labelled one.
@@ -61,7 +61,7 @@ const WRITER: &str = "fulfilment_import_fixture_writer";
 /// The disposable database's owner, which runs the job store and mirror
 /// statements the fixture writer has no grant for.
 const APP: (&str, &str) = ("FULFILMENT_FIXTURE_APP", "postgres");
-/// The API login the intake runs on, with only what 0109 grants the API
+/// The API login the intake runs on, with only what 0110 grants the API
 /// runtime on new imports.
 const API: (&str, &str) = ("FULFILMENT_FIXTURE_API", "fulfilment_import_fixture_api");
 const BUCKET: &str = "completion-fixture-staging";
@@ -424,7 +424,7 @@ where
 }
 
 /// Publishes an import held at its position under `ticket`, as new imports
-/// were before they were staged: the 0109 statements, then the hold.
+/// were before they were staged: the 0110 statements, then the hold.
 async fn hold_legacy(
     writer: &mut Client,
     scope: Scope<'_>,
