@@ -2,7 +2,7 @@ import { captureAuthFence, currentListener, type AccountSession } from '../auth-
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { currentTrack, insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -98,11 +98,14 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
-	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
-	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
-	if (player.replaceQueue(next)) {
-		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
-	}
+	const before = player.queue.snapshot;
+	const next = insertTracksNext(before, available.map(queuedTrack));
+	if (next !== before && !player.replaceQueue(next)) return;
+	const playing = currentTrack(before)?.id;
+	const moved = available.filter((track) => playId(track) !== playing);
+	if (!moved.length) return void player.announceQueue('Already playing.', true);
+	if (next === before) return void player.announceQueue('Already next in the queue.', true);
+	player.announceQueue(moved.length === 1 ? `${moved[0]!.title} will play next.` : `${moved.length} songs will play next.`, true);
 }
 
 export function creditFields(track: CatalogueTrack) {

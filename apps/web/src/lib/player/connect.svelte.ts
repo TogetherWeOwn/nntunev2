@@ -1,17 +1,26 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError } from '../api/client.js';
-import { isMbid, readAlbum, readTrack, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
+import { isMbid, lookupTrack, readAlbum, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { DeviceQueueId, DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { claimPlay, creditFields, queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand } from './devicesApi.js';
-import { selectTrack, type QueueState, type Track } from './queue.js';
+import { recordingOf, selectTrack, withIdentity, type QueueState, type Track } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
-type PendingQueue = { current: Track; ids: DeviceQueueId[]; onSync?: () => void };
+type Credit = Track | 'absent' | NonNullable<Track['creditStatus']>;
+type PendingQueue = {
+	owner: symbol;
+	onSync?: () => void;
+	missing: Set<RecordingId>;
+	credits: Map<RecordingId, Credit>;
+	creditsReady?: boolean;
+	after: number;
+	delay: number;
+};
 
 const wireId = ({ id, recordingMbid }: { id: PlayId; recordingMbid?: RecordingId }): DeviceTrackId => recordingMbid && recordingMbid !== (id as string) ? `${recordingMbid}_${id}` : (id as string);
 const parseWire = (wire: DeviceTrackId): { recording: RecordingId; edition?: PlayId } => {
@@ -78,21 +87,60 @@ function boundedQueue(wires: readonly DeviceQueueId[], receivedTransfer: number)
 	return { rev: `${prefix}${ids.length}-${hash.toString(36)}`, ids };
 }
 
-// Each move owns its misses. A confirmed absence can be skipped, a rejected read leaves a gap.
-// Wait for its neighbours too, so retrying the gap never repeats successful reads.
+function creditFor(id: RecordingId, row: CatalogueTrack | null | undefined): Credit {
+	if (row === null) return 'absent';
+	if (row?.mbid !== id || row.unreadable_artist_id) return 'unverified';
+	const credit = queuedTrack(row);
+	return credit.artistMbid ? credit : 'absent';
+}
+
+function applyCredit(track: Track, credit: Credit): Track {
+	if (typeof credit !== 'string') return withIdentity(track, credit);
+	if (credit !== 'absent') return track.creditStatus === credit ? track : { ...track, creditStatus: credit };
+	if (!track.creditStatus) return track;
+	const { creditStatus, ...resolved } = track;
+	return resolved;
+}
+
+const retryableCreditError = (error: unknown) => error instanceof ApiError
+	? error.status >= 500 || error.status === 429
+	: error instanceof TypeError;
+
 function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
+	const pending: PendingQueue = {
+		owner: Symbol(), missing: new Set(), credits: new Map(), after: 0, delay: THROTTLED_MS
+	};
+	for (const track of tracks) if (track.artistMbid) pending.credits.set(recordingOf(track), track);
 	const local = new Map(tracks.map((track) => [wireId(track), track]));
-	const found = new Map<string, Promise<CatalogueTrack | null>>();
+	const found = new Map<string, ReturnType<typeof lookupTrack>>();
 	function lookup(song: SavedSong) {
 		const key = songKey(song);
 		const cached = found.get(key);
 		if (cached) return cached;
-		const request = readTrack(client, song, signal).catch((error) => {
+		const request = lookupTrack(client, song, signal).catch((error) => {
 			found.delete(key);
 			throw error;
 		});
 		found.set(key, request);
 		return request;
+	}
+	async function cachedCredit(id: RecordingId): Promise<Credit> {
+		const known = pending.credits.get(id);
+		if (known) return known;
+		if (pending.missing.has(id)) return 'unverified';
+		try {
+			return creditFor(id, await lookup({ mbid: id }));
+		} catch (error) {
+			if (signal.aborted) throw error;
+			if (!retryableCreditError(error)) {
+				if (!(error instanceof ApiError)) throw error;
+				pending.credits.set(id, 'denied');
+				return 'denied';
+			}
+			if (!pending.missing.size) pending.after = Date.now() + THROTTLED_MS;
+			pending.missing.add(id);
+			return 'unverified';
+		}
 	}
 	// A repeated recording has no single result for a release without a disc and track
 	// number. The release page lists each position with its own playable ID.
@@ -114,7 +162,10 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 	async function resolve(id: DeviceQueueId): Promise<Track | null> {
 		const { wire, edition, song } = queueEntry(id);
 		const cached = local.get(wire);
-		if (cached && !(cached.titleIsFallback && song.release_mbid)) return cached;
+		if (cached && !(cached.titleIsFallback && song.release_mbid)) {
+			if (cached.artistMbid) return cached;
+			return applyCredit(cached, await cachedCredit(song.mbid));
+		}
 		let row = await lookup(song);
 		if (song.release_mbid && (!row?.available || row.release_mbid !== song.release_mbid)) {
 			// A stale cover can point off the release. Only an exact match can recover a miss.
@@ -136,10 +187,11 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 			: queuedTrack(row);
 		return wireId(track) === wire ? track : null;
 	}
-	return async (ids: readonly DeviceQueueId[]) => {
+	async function read(ids: readonly DeviceQueueId[]) {
 		const rows = await Promise.allSettled(ids.map(resolve));
 		return rows.map((row) => row.status === 'fulfilled' ? row.value : undefined);
-	};
+	}
+	return { pending, read };
 }
 
 const STOP_STATUSES = new Set([401, 403, 404]);
@@ -235,7 +287,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_PREFIX));
 		if (mineQueue?.of !== of || mineQueue.filling !== filling || mineQueue.hints !== hints) {
 			const ahead = of.currentIndex < 0 ? [] : of.tracks.slice(of.currentIndex).map(hints ? queueId : wireId);
-			let pending = filling && of.tracks.includes(filling.current) ? filling.ids : [];
+			let pending = of.tail && of.transfer === filling?.owner ? of.tail.entries.map(({ wire }) => wire) : [];
 			if (!hints) pending = pending.map((id) => queueEntry(id).wire);
 			mineQueue = { of, filling, hints, queue: boundedQueue([...ahead, ...pending], receivedTransfer) };
 		}
@@ -346,7 +398,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				delivered = { seq: command.handoff, done: commands };
 			}
 		}
-		if (!starting) filling?.onSync?.();
+		if (filling && queue.snapshot.transfer !== filling.owner) filling = undefined;
+		const pending = filling;
+		if (!starting && pending) {
+			if (queue.snapshot.tail) pending.onSync?.();
+			else pending.onSync = undefined;
+			if (pending.creditsReady) publishCredits(pending);
+			if (pending.missing.size && Date.now() >= pending.after) void retryCredits(pending);
+			if (!queue.snapshot.tail && !pending.missing.size && !pending.creditsReady) filling = undefined;
+		}
 	}
 
 	async function sync(): Promise<void> {
@@ -480,8 +540,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		waiting = false;
 		priorSelection = player.selection.track;
 		let base: QueueState;
-		let read: ReturnType<typeof queueReader> | undefined;
-		let later: DeviceQueueId[] = [];
+		let reader: ReturnType<typeof queueReader> | undefined;
 		const named = (track?: Track) => !!track && wireId(track) === trackId;
 		const held = named(queue.snapshot.tracks[queue.snapshot.currentIndex]) ? queue.snapshot.currentIndex : queue.snapshot.tracks.findIndex(named);
 		if (!ids && held >= 0) {
@@ -489,19 +548,25 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		} else {
 			const at = ids?.findIndex((id) => queueEntry(id).wire === trackId) ?? -1;
 			const order = at >= 0 ? ids!.slice(at) : [trackId, ...(ids ?? [])];
-			read = queueReader(client, lifetime.signal, queue.snapshot.tracks);
+			reader = queueReader(client, lifetime.signal, queue.snapshot.tracks);
 			// Pause can arrive before there is a grant for the media controller to cancel.
 			const intent = media.playIntent;
-			const rows = await read(order.slice(0, FIRST_READ));
+			const rows = await reader.read(order.slice(0, FIRST_READ));
 			if (!here() || media.playIntent !== intent) return;
-			// Only upcoming entries can be skipped. A failed selection needs an explicit new move.
-			if (!rows[0]) return void player.announceQueue('Could not start playback.', true);
+			if (!rows[0] || rows[0].creditStatus === 'denied') return void player.announceQueue('Could not start playback.', true);
 			const gap = rows.indexOf(undefined);
 			const end = gap < 0 ? rows.length : gap;
 			const tracks = rows.slice(0, end).filter((track): track is Track => !!track);
-			later = order.slice(end);
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
+			if (end < order.length) {
+				const entries = order.slice(end).map((wire, position) => {
+					const { edition, song } = queueEntry(wire);
+					return { wire, position, id: edition ?? (song.mbid as string) };
+				});
+				base.tail = { entries };
+			}
+			if (base.tail || reader.pending.missing.size) base.transfer = reader.pending.owner;
 		}
 		if (!player.replaceQueue(base)) return;
 		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
@@ -510,59 +575,110 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const source = queue.sourceForQueuedPlay(current.id);
 		if (!source) return;
 		// Resuming our own selection keeps any outstanding reads for that same queue.
-		if (read) filling = later.length ? { current, ids: later } : undefined;
-		const pending = filling;
+		if (reader) filling = base.transfer ? reader.pending : undefined;
 		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
 		// A start that a newer move overtook still owns this queue; `fillQueue` checks that for itself.
-		if (read && pending) void fillQueue(pending, read);
+		if (reader && base.tail) void fillQueue(reader);
 		if (!here()) return;
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
 		waiting = !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
 	}
 
+	const ownsQueue = (pending: PendingQueue) => filling === pending && !stopped && !queue.purging &&
+		queue.snapshot.transfer === pending.owner;
+
+	function recoveredCredit(pending: PendingQueue, track: Track) {
+		const credit = track.creditStatus && pending.credits.get(recordingOf(track));
+		return credit ? applyCredit(track, credit) : track;
+	}
+
+	async function retryCredits(pending: PendingQueue) {
+		const client = api, session = mine;
+		if (!client || !session?.owner.isCurrent() || !ownsQueue(pending) || media.preparing || media.advancing) return;
+		const { missing } = pending;
+		const needed = new Set(queue.snapshot.tracks.filter((track) => track.creditStatus === 'unverified').map(recordingOf));
+		const batch = [...missing].filter((id) => needed.has(id)).slice(0, FIRST_READ);
+		if (!batch.length) {
+			if (!queue.snapshot.tail) missing.clear();
+			return;
+		}
+		pending.after = Infinity;
+		const rows = await Promise.allSettled(batch.map((id) => lookupTrack(client, id, lifetime.signal)));
+		if (!ownsQueue(pending) || !session.owner.isCurrent()) return;
+		const before = missing.size;
+		rows.forEach((result, index) => {
+			const id = batch[index]!;
+			missing.delete(id);
+			if (result.status === 'fulfilled') pending.credits.set(id, creditFor(id, result.value));
+			else if (retryableCreditError(result.reason)) missing.add(id);
+			else pending.credits.set(id, 'denied');
+		});
+		const progress = missing.size < before;
+		pending.delay = progress ? THROTTLED_MS : Math.min(RETRY_MS, pending.delay * 2);
+		pending.after = Date.now() + pending.delay;
+		if (!progress) return;
+		pending.creditsReady = true;
+		publishCredits(pending);
+	}
+
+	function publishCredits(pending: PendingQueue) {
+		if (!ownsQueue(pending) || !mine?.owner.isCurrent() || starting || media.preparing || media.advancing) return;
+		pending.creditsReady = false;
+		const snapshot = queue.snapshot;
+		const tracks = snapshot.tracks.map((track) => recoveredCredit(pending, track));
+		if (tracks.some((track, i) => track !== snapshot.tracks[i])) player.replaceQueue({ ...snapshot, tracks });
+	}
+
 	// Start and advance grants depend on the queue revision. Append between grants, even on a
 	// paused source, but never let a late response write into a replacement move.
-	async function fillQueue(pending: PendingQueue, read: ReturnType<typeof queueReader>, delay = THROTTLED_MS) {
-		const owns = () => filling === pending && !stopped && !queue.purging && queue.snapshot.tracks.includes(pending.current);
-		let more: Track[] = [];
-		let at = 0, reading = true;
-		// A later batch can be slow. Publish the ready prefix on the normal syncs as well as
-		// at the end of the read, leaving everything beyond the first gap in the reported order.
+	async function fillQueue(reader: ReturnType<typeof queueReader>, delay = THROTTLED_MS) {
+		const { pending, read } = reader;
+		const owns = () => ownsQueue(pending) && !!queue.snapshot.tail;
+		const entries = queue.snapshot.tail?.entries;
+		if (!entries || !owns()) return;
+		const ready = new Map<number, Track | null>();
+		let reading = true;
+		// Play Next can take a position while its batch is in flight. Only publish the
+		// contiguous prefix of positions still in the queue, including on intervening syncs.
 		const append = () => {
-			if (!owns() || starting || media.preparing || media.advancing) return;
-			if (at) {
-				pending.ids = pending.ids.slice(at);
-				mineQueue = undefined;
-				at = 0;
+			const { tail, tracks, currentIndex } = queue.snapshot;
+			if (!tail || !owns() || starting || media.preparing || media.advancing) return;
+			const more: Track[] = [];
+			let count = 0;
+			for (const { position, identity } of tail.entries) {
+				const track = ready.get(position);
+				if (track === undefined) break;
+				if (track) more.push(recoveredCredit(pending, identity ? withIdentity(track, identity) : track));
+				count++;
+			}
+			if (count) {
 				delay = THROTTLED_MS;
-				if (more.length) {
-					queue.adoptCatalogueTracks(more.map((track) => track.id));
-					player.replaceQueue({ ...queue.snapshot, tracks: [...queue.snapshot.tracks, ...more] });
-					more = [];
-				}
+				const remaining = tail.entries.slice(count);
+				if (more.length) queue.adoptCatalogueTracks(more.map((track) => track.id));
+				player.replaceQueue({ transfer: pending.owner, currentIndex, tracks: [...tracks, ...more],
+					...(remaining.length && { tail: { ...tail, entries: remaining } }) });
 			}
 			if (reading) return;
-			if (!pending.ids.length) {
-				filling = undefined;
+			if (!owns()) {
+				pending.onSync = undefined;
 				return;
 			}
 			// Retry on a successful device sync. No extra polling while disconnected.
 			const after = Date.now() + delay;
 			pending.onSync = () => {
-				if (Date.now() >= after) void fillQueue(pending, read, Math.min(RETRY_MS, delay * 2));
+				if (Date.now() >= after) void fillQueue(reader, Math.min(RETRY_MS, delay * 2));
 			};
 		};
 		pending.onSync = append;
-		while (owns() && at < pending.ids.length) {
-			const rows = await read(pending.ids.slice(at, at + FIRST_READ));
-			for (const track of rows) {
-				if (track === undefined) break;
-				if (track) more.push(track);
-				at++;
-			}
+		for (let at = 0; owns() && at < entries.length; at += FIRST_READ) {
+			const batch = entries.slice(at, at + FIRST_READ);
+			const rows = await read(batch.map(({ wire }) => wire));
+			rows.forEach((track, i) => {
+				if (track !== undefined) ready.set(batch[i]!.position, track);
+			});
 			if (rows.includes(undefined)) break;
 		}
 		reading = false;
