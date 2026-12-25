@@ -216,7 +216,7 @@ compile_error!("the playback Worker forwards encrypted uploads to the general AP
 pub async fn main(
     req: worker::web_sys::Request,
     env: worker::Env,
-    _ctx: worker::Context,
+    ctx: worker::Context,
 ) -> worker::Result<worker::web_sys::Response> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -233,18 +233,18 @@ pub async fn main(
         if worker_entry::use_general_api(&req, &env) {
             return worker_entry::forward_general_api(&req, &env).await;
         }
-        let response = boxed(worker_entry::dispatch(req, env.clone())).await;
+        let response = boxed(worker_entry::dispatch(req, env.clone(), &ctx)).await;
         #[cfg(not(feature = "browser-playback-worker"))]
         {
             let misses = explicit_flag::take_misses();
             if !misses.is_empty() {
-                _ctx.wait_until(worker_entry::fill_explicit(env, misses));
+                ctx.wait_until(worker_entry::fill_explicit(env, misses));
             }
         }
         response.map(Into::into)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    worker_entry::dispatch(worker::Request::from(req), env)
+    worker_entry::dispatch(worker::Request::from(req), env, &ctx)
         .await
         .map(Into::into)
 }

@@ -2,7 +2,7 @@ use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
-use crate::catalogue::{display_title, display_title_join};
+use crate::catalogue::{display_title, display_title_join, recording_artist_join};
 use crate::handlers::StoreError;
 use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
@@ -1228,17 +1228,14 @@ pub async fn release_on(
 }
 
 fn recording_target_sql() -> &'static str {
-    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    crate::catalogue::with_artist_join(
-        &SQL,
-        concat!(
-            "SELECT ",
-            display_title!(),
-            " AS title, a.name AS artist_name FROM mb_recording rec \
+    concat!(
+        "SELECT ",
+        display_title!(),
+        " AS title, a.name AS artist_name FROM mb_recording rec \
              LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
-            display_title_join!()
-        ),
-        "WHERE rec.mbid = $1::text::uuid",
+        display_title_join!(),
+        recording_artist_join!(),
+        "WHERE rec.mbid = $1::text::uuid"
     )
 }
 

@@ -184,7 +184,8 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
     read
 }
 
-/// The performer of each compilation track, then of two recordings whose own release names none.
+/// The performer of each compilation track, of two recordings whose own release names none,
+/// then the list that library entries take a compilation's performers from.
 async fn performers(store: &PgStore) -> Vec<Option<String>> {
     let tracks = store.catalogue_release_tracks(COMPILATION).await.unwrap();
     let mut names: Vec<_> = tracks.into_iter().map(|track| track.artist_name).collect();
@@ -196,6 +197,11 @@ async fn performers(store: &PgStore) -> Vec<Option<String>> {
         let target = resolve_target_on(&mirror, TargetKind::Recording, id).await;
         names.push(target.unwrap().and_then(|target| target.artist_name));
     }
+    let art = catalogue_art::mirror_releases(store, &[COMPILATION.to_owned()]).await;
+    let [release] = art.as_slice() else {
+        panic!("one compilation: {art:?}")
+    };
+    names.push(release.performers.clone());
     names
 }
 
@@ -236,12 +242,16 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     assert_eq!(read_all(&store).await, rows);
     assert_eq!(performers(&store).await, row_performers);
 
-    // The one accepted difference: see the comment on LIBRARY_ENRICHMENT.
-    let named = |names: [Option<&str>; 4]| names.map(|name| name.map(str::to_owned)).to_vec();
+    // The one accepted difference, #3285: see the comment on LIBRARY_ENRICHMENT.
+    let named = |names: [Option<&str>; 5]| names.map(|name| name.map(str::to_owned)).to_vec();
     let (performer, various) = (Some("Performer"), Some("Various Artists"));
+    let listed = r#"[["10000000-0000-0000-0000-000000000006", "a0000000-0000-0000-0000-000000000001", "Performer"]]"#;
     assert_eq!(
         row_performers,
-        named([performer, various, performer, performer])
+        named([performer, various, performer, performer, Some(listed)])
     );
-    assert_eq!(packed_performers, named([various, various, various, None]));
+    assert_eq!(
+        packed_performers,
+        named([various, various, various, None, None])
+    );
 }
