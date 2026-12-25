@@ -196,6 +196,51 @@ async fn punctuation_matches_its_own_spellings_and_no_other_character() {
     );
 }
 
+/// Request sends a song row's recording, release and position as search and lyrics return them.
+/// Zzrv's first release lists its song at 1-1 and 2-1, and a row without a position is still a
+/// request on that release.
+#[tokio::test]
+async fn a_song_row_is_requested_on_the_release_it_shows() {
+    use crate::member_playlists::Place;
+    use crate::track_requests::{resolve_selection_on, TargetKind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed_group(&tx, "Zzrv", 5).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let first = release(&tx, "Zzrv", 1).await;
+    let found = search(&tx, "zzrv song").await;
+    let [song] = &found.tracks[..] else {
+        panic!("one song row: {:?}", found.tracks);
+    };
+    let lyrics = recordings(&tx, std::slice::from_ref(&song.mbid))
+        .await
+        .unwrap();
+    for row in [song, &lyrics[0]] {
+        assert_eq!(
+            (row.release_mbid.as_deref(), row.position),
+            (Some(first.as_str()), None)
+        );
+        let place = row.position.map(|(medium_no, track_no)| Place {
+            medium_no,
+            track_no,
+        });
+        let asked = resolve_selection_on(
+            &tx,
+            TargetKind::Recording,
+            &row.mbid,
+            row.release_mbid.as_deref(),
+            place,
+        );
+        let target = asked.await.unwrap().expect("the row's song on its release");
+        assert_eq!(
+            (target.release_mbid.as_deref(), target.place),
+            (Some(first.as_str()), place)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_track_row_shows_the_title_its_release_prints() {
     use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
