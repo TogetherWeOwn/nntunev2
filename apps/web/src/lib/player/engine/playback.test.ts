@@ -16,9 +16,8 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 /**
- * A worklet that reports after every message and every 250 ms, and decodes a moment after each piece. `starts` holds
- * where each piece begins. The frame on that border needs both pieces, so decoding that begins at a piece begins one
- * frame later.
+ * A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
+ * that border needs both pieces, so decoding that begins at a piece begins one frame later.
  */
 async function open(starts = EVEN, fetchMs = 100) {
 	const requests: number[] = [];
