@@ -4,7 +4,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { goto } from '$app/navigation';
 	import { ApiClient, ApiError } from '../api/client.js';
-	import { observeAccountSession } from '../auth-fence.js';
+	import { AUTH_LOCK, observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -21,19 +21,18 @@
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
-	import { radioAction } from './radio-actions.js';
 	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
 	import { albumRows, shareTrack } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
-	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
+	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail; session: AccountSession } | { kind: 'error'; reference?: string };
 	let view = $state.raw<View>({ kind: 'loading' });
 	let more = $state.raw<CatalogueAlbum[]>([]);
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
+	const account = observeAccountSession(() => { abort?.abort(); attempt++; });
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();
@@ -64,6 +63,13 @@
 		untrack(() => void load(id));
 	});
 
+	/** Another tab can change the account while this album stays open. The press then plays nothing and loads the album for the new listener. */
+	function act(run: (session: AccountSession) => unknown) {
+		if (view.kind !== 'ready') return;
+		if (view.session.isCurrent()) void run(view.session);
+		else attempt++;
+	}
+
 	async function load(id: string) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
@@ -72,6 +78,8 @@
 		query = '';
 		sort = 'custom';
 		try {
+			// A sign-in in any tab holds this lock, so this waits for the account it leaves.
+			await navigator.locks?.request(AUTH_LOCK, { mode: 'shared', signal }, () => {});
 			const owner = await account.capture();
 			if (signal.aborted) return;
 			if (!owner) return void (view = { kind: 'error' });
@@ -80,7 +88,7 @@
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			const detail = await readAlbum(client, id, signal, playableOnly);
 			if (signal.aborted) return;
-			view = { kind: 'ready', data: detail };
+			view = { kind: 'ready', data: detail, session: owner };
 			const { album } = detail;
 			if (album.artist_mbid) {
 				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
@@ -123,14 +131,14 @@
 		<ActionRow
 			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${album.title}` : 'Nothing to play yet'}
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
-			onplay={() => (inAlbum ? void player.media.playCurrent() : void playAll(player, order))} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playAll(player, shuffled(open))}
+			onplay={() => act((session) => (inAlbum ? player.media.playCurrent() : playAll(player, order, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => act((session) => playAll(player, shuffled(open), undefined, session))}
 			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
 			onsave={() => saved.toggle({ kind: 'album', id: pageId(album), title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
 			menu={[
-				...(open.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, open) }] : []),
+				...(open.length ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, open, undefined, session)) }] : []),
 				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),
-				...(open.length ? [radioAction(player, 'Go to album radio', [{ kind: 'album', mbid: album.mbid }], album.title)] : []),
+				...(open.length ? [{ label: 'Go to album radio', run: () => act((session) => import('./radio.js').then((radio) => radio.startRadio(player, [{ kind: 'album', mbid: album.mbid }], album.title, session))) }] : []),
 				shareMenuAction({ kind: 'album', id: pageId(album), title: album.title, ...(album.artist && { subtitle: album.artist }), ...(album.art_url && { artUrl: album.art_url }) })
 			]}
 			{sorts} bind:query bind:sort bind:view={layout}
@@ -142,11 +150,11 @@
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}
-				<TrackTable onradio={songRadio(player)}
+				<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
-					onplay={(row) => void playTracks(player, order, trackOf.get(row.key), row.id)}
-					onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
-					onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
+					onplay={(row) => act((session) => playTracks(player, order, trackOf.get(row.key), row.id, session))}
+					onplaynext={(row) => act((session) => enqueueNext(player, [trackOf.get(row.key)!], session))}
+					onqueue={(row) => act((session) => enqueueTracks(player, [trackOf.get(row.key)!], undefined, session))}
 					onshare={(row) => shareTrack(trackOf.get(row.key))}
 				/>
 			{:else}

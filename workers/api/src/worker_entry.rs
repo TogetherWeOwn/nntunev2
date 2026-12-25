@@ -5499,6 +5499,34 @@ impl Store for PgStore {
         Self::bounded(private_browser_custody::play_open(env, open), 4_500).await
     }
 
+    async fn has_private_source(&self, track_id: &str) -> Result<bool, StoreError> {
+        let uuid = crate::meter_sink::is_uuid_shaped(track_id).then_some(track_id);
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        crate::catalogue::private_source_statement(),
+                        &[(&track_id, Type::TEXT), (&uuid, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.private_source"))?;
+                row.try_get("held").map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn native_stream_holds(&self, track_id: &str, grant: &str) -> Result<bool, StoreError> {
+        let env = self.env.as_ref().ok_or(StoreError)?;
+        Self::bounded(
+            private_browser_custody::native_stream_holds(env, track_id, grant),
+            4_500,
+        )
+        .await
+    }
+
     #[cfg(not(feature = "browser-playback-worker"))]
     async fn device_sync(
         &self,
@@ -12427,7 +12455,7 @@ mod tests {
 
     fn drive_gate<F: Future>(future: F) -> F::Output {
         use std::task::{Context, Poll};
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         match future.as_mut().poll(&mut cx) {
             Poll::Ready(output) => output,
@@ -13465,7 +13493,7 @@ mod tests {
     #[test]
     fn an_inner_expiry_discards_a_loan_the_outer_call_holds() {
         let (probe, seen) = probe();
-        let mut outer = Box::pin(PgStore::bounded(
+        let mut outer = std::pin::pin!(PgStore::bounded(
             async move {
                 let _held = probe;
                 let inner = PgStore::bounded(std::future::pending::<Result<u8, StoreError>>(), 25);
@@ -13494,7 +13522,8 @@ mod tests {
 
     #[test]
     fn bounded_statement_passes_a_ready_operation_through() {
-        let mut bounded = Box::pin(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
+        let mut bounded =
+            std::pin::pin!(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
         assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
     }
 

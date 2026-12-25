@@ -1,4 +1,4 @@
-import { captureAuthFence, heldAccountSession, type AccountSession } from '../auth-fence.js';
+import { captureAuthFence, currentListener, type AccountSession } from '../auth-fence.js';
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
@@ -13,10 +13,7 @@ export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (trac
 type Player = ReturnType<typeof getAppPlayer>;
 
 /** The listener at this moment. Read it at the press, before anything waits. */
-export function pressedBy(): AccountSession | undefined {
-	const held = heldAccountSession();
-	return held?.isCurrent() ? held : undefined;
-}
+export const pressedBy = currentListener;
 
 /** False if the listener who pressed has gone by the time the session is ready. */
 async function bindBrowserSession(player: Player, asker?: AccountSession): Promise<boolean> {
@@ -24,9 +21,9 @@ async function bindBrowserSession(player: Player, asker?: AccountSession): Promi
 	if (player.needsBrowserSession) {
 		const owner = asker ?? await captureAuthFence();
 		const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
-		if (owner && binding) player.bindBrowserPlayback(owner, binding);
+		if (owner && binding && presser.isCurrent()) player.bindBrowserPlayback(owner, binding);
 	}
-	return presser?.isCurrent() !== false;
+	return presser.isCurrent();
 }
 
 /** `asker` is the session that loaded the songs, when the page knows it. */
@@ -41,13 +38,27 @@ const firstOpen = (tracks: readonly CatalogueTrack[]) =>
 /** Every play takes a turn, so one that waited can tell when the member has chosen something else since. */
 export const claimPlay = latest();
 
+/** A hidden list that is slow or down holds up Play for this long at most. */
+const HIDDEN_WAIT_MS = 2_000;
+
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
-export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> =>
-	startOn(player, tracks, firstOpen(tracks), suggestions, asker);
+export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
+	if (!tracks.some((track) => track.available)) return;
+	const presser = asker ?? pressedBy(), isLatest = claimPlay();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([hidden.load(), new Promise((resolve) => { timer = setTimeout(resolve, HIDDEN_WAIT_MS); })]);
+	clearTimeout(timer);
+	if (!isLatest() || !presser.isCurrent()) return;
+	await startOn(player, tracks, firstOpen(tracks), suggestions, asker);
+}
 
 /** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
 export const playTracks = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, _picked: PickedId, asker?: AccountSession): Promise<void> =>
 	startOn(player, tracks, chosen, undefined, asker);
+
+/** For a button that names one song: starts it at once, even a hidden one. */
+export const playSong = (player: ReturnType<typeof getAppPlayer>, track: CatalogueTrack, asker?: AccountSession): Promise<void> =>
+	startOn(player, [track], track, undefined, asker);
 
 async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
 	const playable = tracks.filter((track) => track.available);

@@ -87,6 +87,8 @@
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
 	$effect(() => { if (!signedOut) void hidden.load(); });
 	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
+	// An account switch clears the settings read at mount. Read the new listener's once they queue songs.
+	$effect(() => { if (!signedOut && !memberSettings.loaded && $queue.tracks.length) void untrack(memberSettings.load); });
 	let autoplayed: string | undefined;
 	$effect(() => {
 		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay

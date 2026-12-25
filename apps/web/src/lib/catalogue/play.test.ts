@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { AccountSession } from '../auth-fence.js';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import type { PickedId } from './ids.js';
 import { hidden } from '../settings/hidden.svelte.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
+import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks } from './play.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
@@ -70,6 +70,14 @@ describe('where a list starts', () => {
 		if (base) expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['a', 'b', 'c']);
 	});
 
+	it('Play on one song starts it at once, without asking for the hidden list', async () => {
+		vi.spyOn(hidden, 'isBlocked').mockReturnValue(true);
+		const load = vi.spyOn(hidden, 'load').mockReturnValue(new Promise(() => {})), playSelected = vi.fn().mockResolvedValue(undefined);
+		await playSong({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, rows[1]!);
+		expect(playSelected.mock.calls[0]?.[0].tracks.map(({ id }: { id: string }) => id)).toEqual(['a']);
+		expect(load).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		['has left the list', row('old', true)],
 		['is in the list but can no longer play there', row('off', true)]
@@ -98,6 +106,7 @@ describe('after another listener signs in', () => {
 	const actions: [string, (player: never, tracks: CatalogueTrack[], asker?: AccountSession) => Promise<void>][] = [
 		['Play', (player, tracks, asker) => playAll(player, tracks, undefined, asker)],
 		['Add to queue', (player, tracks, asker) => enqueueTracks(player, tracks, undefined, asker)],
+		['Play on one song', (player, tracks, asker) => playSong(player, tracks[0]!, asker)],
 		['Play next', enqueueNext]
 	];
 	const open = () => {
@@ -172,6 +181,51 @@ describe('after another listener signs in', () => {
 		expect(player.reconcileLibrary([{ id: 'own' }, ...player.queue.snapshot.tracks], () => true)).toBe(true);
 		await press(player as never, [row('c', true)]);
 		expect(queued()).toContain('c');
+	});
+
+	describe('in a tab that has no session for whoever pressed', () => {
+		const signIn = (who: string) => window.localStorage.setItem(AUTH_GENERATION_KEY, who);
+		beforeEach(() => {
+			const entries = new Map<string, string>();
+			vi.stubGlobal('window', Object.assign(new EventTarget(), {
+				localStorage: { getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => void entries.set(key, value), removeItem: (key: string) => void entries.delete(key) }
+			}));
+			vi.stubGlobal('caches', { keys: async () => [] });
+			session.read = async () => binding;
+			signIn('B');
+		});
+		afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+		it.each(['the hidden list arrives', 'the wait for it runs out'])('Play changes nothing for the next listener when %s, and their own press works', async (ends) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const { player, queued } = open(), list = Promise.withResolvers<void>();
+			const load = vi.spyOn(hidden, 'load').mockReturnValue(list.promise);
+			onTestFinished(() => load.mockRestore());
+			const pressed = playAll(player as never, [row('b', true)]);
+			signIn('A');
+			if (ends === 'the hidden list arrives') list.resolve();
+			else await vi.advanceTimersByTimeAsync(2_000);
+			await pressed;
+			expect(queued()).toEqual([]);
+			list.resolve();
+			await playAll(player as never, [row('a', true)]);
+			expect(queued()).toEqual(['a']);
+		});
+
+		it.each(actions)('%s waiting on the server changes nothing for the next listener', async (_, press) => {
+			const { player, queued } = open(), reply = Promise.withResolvers<string | null>(), asked = Promise.withResolvers<void>();
+			const load = vi.spyOn(hidden, 'load').mockResolvedValue();
+			onTestFinished(() => load.mockRestore());
+			session.read = () => { asked.resolve(); return reply.promise; };
+			const pressed = press(player as never, [row('b', true)]);
+			await asked.promise;
+			signIn('A');
+			reply.resolve(binding);
+			await pressed;
+			expect(queued()).toEqual([]);
+			await press(player as never, [row('a', true)]);
+			expect(queued()).toEqual(['a']);
+		});
 	});
 });
 

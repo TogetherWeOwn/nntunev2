@@ -11,8 +11,7 @@
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
-	import { enqueueTracks, playAll, playTracks } from '#lib/catalogue/play.js';
-	import { radioAction } from '#lib/catalogue/radio-actions.js';
+	import { enqueueTracks, playAll, playSong, playTracks } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
 	import { saved } from '#lib/library/saved.svelte.js';
@@ -42,7 +41,7 @@
 
 	function queue(row: TrackRow) {
 		const track = trackOf(row);
-		if (track) enqueueTracks(player, [track]);
+		if (track) artist.act((session) => enqueueTracks(player, [track], undefined, session));
 	}
 
 	$effect(() => {
@@ -85,16 +84,16 @@
 		{@const artistArt = artistImagePath(mbid, 500)}
 		<CollectionHeader eyebrow="Artist" title={head.name} artUrl={artistArt} round meta={facts.length ? meta : undefined} />
 		<div class="actions">
-			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playAll(player, popular)}
+			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => artist.act((session) => playAll(player, popular, undefined, session))}
 				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
-				menu={[...(firstPlayable >= 0 ? [radioAction(player, 'Go to artist radio', [{ kind: 'artist', mbid }], head.name)] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
+				menu={[...(firstPlayable >= 0 ? [{ label: 'Go to artist radio', run: () => artist.act((session) => import('#lib/catalogue/radio.js').then((radio) => radio.startRadio(player, [{ kind: 'artist', mbid }], head.name, session))) }] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}
 		</div>
 		{#if popular.length}
 			<section class="block">
 				<h2>Popular</h2>
-				<TrackTable onradio={songRadio(player)} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
-					onplay={(row) => playTracks(player, shown, trackOf(row), row.id)}
+				<TrackTable onradio={(row) => artist.act((session) => songRadio(player, session)(row))} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
+					onplay={(row) => artist.act((session) => playTracks(player, shown, trackOf(row), row.id, session))}
 					onqueue={queue}
 					onshare={(row) => shareTrack(trackOf(row))} />
 				{#if popular.length > 5}
@@ -120,7 +119,7 @@
 				{:else}Nothing to play from this artist yet. <a href="/settings">Show songs we don’t have yet</a>{/if}
 			</p>
 		{/if}
-		<ArtistExtras {mbid} />
+		<ArtistExtras {mbid} onplay={(track) => artist.act((session) => playSong(player, track, session))} />
 	{:else if artist.view.kind !== 'ready'}
 		<ArtistStates view={artist.view} onretry={artist.retry} />
 	{/if}

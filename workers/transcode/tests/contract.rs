@@ -17,7 +17,7 @@ fn request_json() -> Vec<u8> {
         "scratch_prefix": PREFIX,
         "staging_id": HEX64,
     }))
-    .unwrap()
+    .expect("request JSON serializes")
 }
 
 fn stored_result(staging_id: &str) -> Vec<u8> {
@@ -28,7 +28,7 @@ fn stored_result(staging_id: &str) -> Vec<u8> {
         "byte_size": 58,
         "staging_id": staging_id,
     }))
-    .unwrap()
+    .expect("stored result JSON serializes")
 }
 
 #[test]

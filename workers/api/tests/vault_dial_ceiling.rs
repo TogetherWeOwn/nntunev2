@@ -19,7 +19,7 @@ fn public_six() -> Vec<IpAddr> {
         "93.184.216.34",
     ]
     .iter()
-    .map(|s| s.parse().unwrap())
+    .map(|s| s.parse().expect("test fixture"))
     .collect()
 }
 
