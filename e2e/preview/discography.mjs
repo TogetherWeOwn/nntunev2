@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { quiet } from './album-versions.ts';
 
 export default async function walk({ page, origin, shot, check }) {
   const quartet = '/artist/e0bd49e1-760f-58d3-920b-73e458d6fc58';
@@ -7,12 +8,24 @@ export default async function walk({ page, origin, shot, check }) {
   const releases = page.getByRole('region', { name: 'Releases', exact: true });
   const cards = releases.getByRole('link');
   const tracks = title => page.getByRole('list', { name: `${title} tracks`, exact: true }).getByRole('listitem');
+  // The preview's few database sessions can refuse a read. Press what a listener would, and
+  // no more than three times, so a read that keeps failing still stops the walk.
+  const shown = async (wanted, name) => {
+    const retry = page.getByRole('main').getByRole('button', { name: 'Try again', exact: true });
+    for (let presses = 0; ; presses++) {
+      await wanted.or(retry).first().waitFor();
+      if (await wanted.isVisible()) return;
+      if (presses === 3) throw new Error(`${name} still did not load after ${presses} tries`);
+      console.log(`${name} did not load, pressing Try again`);
+      await retry.first().click();
+    }
+  };
   const choose = async (menu, name) => {
     await page.getByRole('button', { name: menu }).click();
     await page.getByRole('menuitemcheckbox', { name, exact: true }).click();
   };
   const grid = async (name, titles) => {
-    await cards.first().waitFor();
+    await shown(cards.first(), name);
     check(name, isDeepStrictEqual(await cards.allTextContents(), titles));
     await shot(name);
   };
@@ -22,7 +35,7 @@ export default async function walk({ page, origin, shot, check }) {
     for (const title of titles) {
       const heading = releases.getByRole('heading', { name: title, exact: true });
       await heading.or(more).first().evaluate(node => node.scrollIntoView({ block: 'center' }));
-      await tracks(title).first().waitFor();
+      await shown(tracks(title).first(), title);
     }
     const headings = await releases.getByRole('heading', { level: 2 }).allTextContents();
     const songs = await Promise.all(titles.map(title => tracks(title).count()));
@@ -33,8 +46,11 @@ export default async function walk({ page, origin, shot, check }) {
 
   const newest = ['Harbour Lights', 'Low Tide', 'Second Tide', deluxe, 'First Light'];
   await page.goto(origin + quartet);
-  await page.getByRole('link', { name: 'Show all Discography' }).click();
-  await releases.waitFor();
+  const all = page.getByRole('link', { name: 'Show all Discography' });
+  await shown(all, 'artist');
+  await quiet(page);
+  await all.click();
+  await shown(releases, 'artist discography');
   check('artist-to-discography', new URL(page.url()).pathname === quartet + '/discography');
   await list('quartet-list', newest, [3, 2, 4, 4, 3]);
 
@@ -47,12 +63,13 @@ export default async function walk({ page, origin, shot, check }) {
   await grid('quartet-albums-by-title', ['First Light', deluxe, 'Second Tide']);
 
   await releases.getByRole('link', { name: deluxe, exact: true }).click();
-  await tracks(deluxe).first().waitFor();
+  await shown(tracks(deluxe).first(), deluxe);
   check('deluxe-has-bonus-track', await tracks(deluxe).count() === 4
     && await tracks(deluxe).getByText('Dawn Demo', { exact: true }).isVisible());
   await shot('first-light-deluxe');
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await quiet(page);
   await page.goto(origin + duo + '/discography');
   const duoTitles = ['Small Hours', 'Paper Boats'];
   await grid('duo-remembers-grid', duoTitles);

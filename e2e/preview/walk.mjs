@@ -102,6 +102,9 @@ export default async function walk({ page, origin, shot, check }) {
       if (submitsRequest(request) || new URL(request.url()).origin !== origin) return route.abort();
       return route.fallback();
     });
+    page.on('response', response => {
+      if (response.status() >= 500) console.log(`HTTP ${response.status()} ${new URL(response.url()).pathname}`);
+    });
     const desktop = page.viewportSize();
     await discography({ page, origin, shot, check });
     await page.setViewportSize(desktop);
