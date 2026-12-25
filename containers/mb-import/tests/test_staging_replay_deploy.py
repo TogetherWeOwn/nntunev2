@@ -1580,18 +1580,6 @@ json.dump(state, open({str(db)!r}, "w"))
                 self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
                                  before)
 
-        h.write_store(190900, titled=True)
-        self.assertIsNotNone(deploy.pending_titles(state["row_seq"]))
-        for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
-            with self.subTest(waiting_titles=request):
-                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
-                    deploy.run(request)
-                self.assertFalse((h.code / deploy.GRANT).exists())
-                self.assertEqual(deploy.title_state(), "untitled")
-                self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
-                                 before)
-        h.write_store(190900)
-
         deploy.run(f"compact-activate {ref} {active_plan}")
         self.assertEqual((state["active"], state["timer"]), (True, "disabled"))
         deploy.run(f"compact-resume {ref} {active_plan}")
@@ -1609,7 +1597,18 @@ json.dump(state, open({str(db)!r}, "w"))
                 self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"]), before)
 
         state["compact_seq"] = state["row_seq"]
-        h.write_store(190900)
+        h.write_store(190900, titled=True)
+        pending_report = deploy.pending_titles(state["row_seq"])
+        self.assertIsNotNone(pending_report)
+        before = (state["migrated"], state["installed"], state["env"], state["timer"], state["active"])
+        for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+            with self.subTest(waiting_titles=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+                self.assertFalse((h.code / deploy.GRANT).exists())
+                self.assertEqual(deploy.title_state(), "untitled")
+                self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
+                                 before)
         deploy.run(f"compact-status {ref}")
         deploy.run(f"compact-undo {ref} {last_json()['plan']}")
         undone_plan = last_json()["plan"]
@@ -1618,6 +1617,10 @@ json.dump(state, open({str(db)!r}, "w"))
         deploy.run(f"compact-undo {ref} {undone_plan}")
         self.assertEqual(state["active"], False)
         self.assertNotIn("MB_MIRROR_LAYOUT=compact", state["env"])
+        deploy.run(f"plan {ref}")
+        self.assertEqual(json.loads(h.printed.call_args_list[-2].args[0])["title_digest"],
+                         pending_report["title_digest"])
+        h.write_store(190900)
         deploy.run(f"plan {ref}")
         deploy.run(f"apply {ref} {h.printed.call_args.args[0].split()[-1]}")
         self.assertEqual((state["timer"], state["migrated"]), ("enabled", 2))
@@ -2243,15 +2246,6 @@ class MirrorPostgresTest(unittest.TestCase):
             self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
             self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
 
-            write_store(190900, "d" * 64, titled=True)
-            self.assertIsNotNone(deploy.pending_titles(self.remote))
-            for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
-                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
-                    deploy.run(request)
-            self.assertFalse((code / deploy.GRANT).exists())
-            self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
-            write_store(190900, "d" * 64)
-
             deploy.run(f"rollback {ref}")
             with self.assertRaisesRegex(deploy.Refused, r"stale_compact_plan.*compact-status"):
                 deploy.run(f"compact-resume {ref} {active_plan}")
@@ -2271,25 +2265,29 @@ class MirrorPostgresTest(unittest.TestCase):
             self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
             self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
 
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900, snapshot_sha256 = '{'d' * 64}'")
+            write_store(190900, "d" * 64)
+            deploy.run(f"compact-status {ref}")
+            deploy.run(f"compact-activate {ref} {last_json()['plan']}")
             write_store(190900, "d" * 64, titled=True)
-            self.assertIsNotNone(deploy.pending_titles(self.remote))
+            pending_report = deploy.pending_titles(self.remote)
+            self.assertIsNotNone(pending_report)
             for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
                 with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
                     deploy.run(request)
             self.assertFalse((code / deploy.GRANT).exists())
             self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
-            write_store(190900, "d" * 64)
-
-            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900, snapshot_sha256 = '{'d' * 64}'")
-            write_store(190900, "d" * 64)
             deploy.run(f"compact-status {ref}")
-            deploy.run(f"compact-activate {ref} {last_json()['plan']}")
             deploy.run(f"compact-undo {ref} {last_json()['plan']}")
             undone_plan = last_json()["plan"]
             self.assertEqual(marker(), "f")
             self.assertNotIn("MB_MIRROR_LAYOUT=compact", host["env"])
             deploy.run(f"compact-undo {ref} {undone_plan}")
             self.assertEqual(marker(), "f")
+            deploy.run(f"plan {ref}")
+            self.assertEqual(json.loads(printed.call_args_list[-2].args[0])["title_digest"],
+                             pending_report["title_digest"])
+            write_store(190900, "d" * 64)
             deploy.run(f"plan {ref}")
             deploy.run(f"apply {ref} {printed.call_args.args[0].split()[-1]}")
             self.assertEqual((host["timer"], host["migrated"]), ("enabled", 2))
