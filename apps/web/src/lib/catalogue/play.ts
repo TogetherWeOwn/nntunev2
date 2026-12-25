@@ -2,7 +2,7 @@ import { captureAuthFence, currentListener, type AccountSession } from '../auth-
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type QueueState, type Suggestion, type Track } from '../player/queue.js';
+import { currentTrack, insertTracks, insertTracksNext, type QueueState, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -80,8 +80,8 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 		const left = new Set(now.tracks.map((track) => track.id)), stays = ({ id }: Track) => left.has(id) || !before.has(id);
 		if (!stays(playable[start]!)) return;
 		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
-		const { tracks } = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
-		return { tracks, currentIndex: tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
+		const next = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
+		return { ...next, currentIndex: next.tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
 	};
 	const base = into(from), evidence = queue.sourceForQueuedPlay(startId);
 	// A list that is in the queue already keeps the order that it has there by the time it starts.
@@ -104,11 +104,13 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
-	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
-	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
-	if (player.replaceQueue(next)) {
-		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
-	}
+	const before = player.queue.snapshot, playing = currentTrack(before)?.id;
+	const next = insertTracksNext(before, available.map(queuedTrack));
+	// The song that plays stays where it is, but its later copies can learn its artist from this row.
+	if (next !== before && !player.replaceQueue(next)) return;
+	const moved = available.filter((track) => playId(track) !== playing);
+	if (next === before || !moved.length) return void player.announceQueue('Already next in the queue.', true);
+	player.announceQueue(moved.length === 1 ? `${moved[0]!.title} will play next.` : `${moved.length} songs will play next.`, true);
 }
 
 export function creditFields(track: CatalogueTrack) {

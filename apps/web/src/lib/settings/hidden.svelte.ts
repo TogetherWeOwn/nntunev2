@@ -98,6 +98,9 @@ function createHidden() {
 		get artists(): readonly HiddenArtist[] {
 			return [...artists.values()].reverse();
 		},
+		get hasArtists() {
+			return artists.size > 0;
+		},
 		get loaded() {
 			return loaded;
 		},
@@ -116,6 +119,7 @@ function createHidden() {
 export const hidden = createHidden();
 
 export const isQueueTrackBlocked = (track: Track) =>
+	(!!track.artistUnknown && hidden.hasArtists) ||
 	hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid });
 
 export const queueTrackMenuActions = (track: Track) =>
