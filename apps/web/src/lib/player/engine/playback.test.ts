@@ -148,7 +148,7 @@ test.each([
 ])('a listener who stays after a jump gets the next piece $loadMs ms earlier at speed $rate', async ({ loadMs, rate }) => {
 	const { playback, requests, listen } = await open(EVEN, loadMs);
 	playback.setRate(rate);
-	await listen(3_000);
+	await listen(1_900);
 	expect(requests).toEqual([0]);
 	void playback.seek(31_000);
 	await vi.advanceTimersByTimeAsync(loadMs + 1_000);
@@ -156,6 +156,23 @@ test.each([
 	expect(requests).toEqual([0, 3]);
 	await listen(100);
 	expect(requests).toEqual([0, 3, 4]);
+});
+
+test('a listener who stays after a slow start gets the next piece earlier', async () => {
+	const { requests, listen } = await open(EVEN, 6_000);
+	await listen(1_900);
+	expect(requests).toEqual([0]);
+	await listen(100);
+	expect(requests).toEqual([0, 1]);
+});
+
+test('a fast start asks for one piece until read-ahead reaches the next', async () => {
+	const { requests, listen } = await open(EVEN, 500);
+	expect(requests).toEqual([0]);
+	await listen(4_400);
+	expect(requests).toEqual([0]);
+	await listen(100);
+	expect(requests).toEqual([0, 1]);
 });
 
 test('a jump reads on when its place lies past the end of the first piece', async () => {
