@@ -104,6 +104,7 @@
 	let reference = $state<string>();
 	let attempt = $state(0);
 	let reload = $state(0);
+	let lastGeneration: string | undefined;
 
 	$effect(() => listener.onSwitch((reason) => {
 		shown = browse = undefined;
@@ -121,8 +122,10 @@
 		phase = 'loading';
 		reference = undefined;
 		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
-		const retryLibraryAfterCrossTabSignIn = () => {
-			if (requiresSignIn && !signedOutHere) void refresher.refresh();
+		const retryLibraryAfterCrossTabSignIn = (generation: string) => {
+			const changed = generation !== lastGeneration;
+			lastGeneration = generation;
+			if (changed && requiresSignIn && !signedOutHere) void refresher.refresh();
 		};
 		void (async () => {
 			let owner: ListenerOwner | undefined;
@@ -138,7 +141,7 @@
 					if (!owner.ensureCurrent()) return;
 					shown = { tab: active.id, q, ...hit.found };
 					phase = 'idle';
-					retryLibraryAfterCrossTabSignIn();
+					retryLibraryAfterCrossTabSignIn(owner.session.generation);
 					return;
 				}
 				let complete = true;
@@ -154,7 +157,7 @@
 				if (complete) remember(owner, key, found);
 				shown = { tab: active.id, q, ...found };
 				phase = 'idle';
-				retryLibraryAfterCrossTabSignIn();
+				retryLibraryAfterCrossTabSignIn(owner.session.generation);
 			} catch (cause: unknown) {
 				if (signal.aborted) return;
 				if (owner && !owner.ensureCurrent()) return;

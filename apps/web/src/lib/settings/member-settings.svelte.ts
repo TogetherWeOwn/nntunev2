@@ -78,12 +78,13 @@ const emptySettings = (): MemberSettingsStore => ({
 });
 
 const settingsStore = defineListenerStore(createOwnerMemberSettings, emptySettings);
+const currentCatalogueVersion = $derived(settingsStore.current.catalogueVersion);
 
 export const settingsFor = (owner: ListenerOwner): MemberSettingsStore => settingsStore.forOwner(owner);
 
 export const memberSettings: MemberSettingsStore = {
 	get value() { return settingsStore.current.value; },
-	get catalogueVersion() { return settingsStore.current.catalogueVersion; },
+	get catalogueVersion() { return currentCatalogueVersion; },
 	get loaded() { return settingsStore.current.loaded; },
 	async load() {
 		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
