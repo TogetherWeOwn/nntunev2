@@ -271,6 +271,18 @@ describe('enqueueNext', () => {
 		expect(announceQueue).toHaveBeenCalledWith('T a will play next.', true);
 	});
 
+	it('does not promise another play when only the later copy gains its identity', async () => {
+		const copy = { id: 'a', title: 'A', artist: '', streamUrl: '' };
+		const queue = createQueueController(createQueue([copy, { ...copy, id: 'b' }, copy]));
+		const replaceQueue = vi.fn(() => true);
+		const announceQueue = vi.fn();
+		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('recording', true, 'a')]);
+		expect(replaceQueue).toHaveBeenCalledWith({
+			tracks: [copy, { ...copy, id: 'b' }, { ...copy, recordingMbid: 'recording' }], currentIndex: 0
+		});
+		expect(announceQueue).toHaveBeenCalledWith('Already next in the queue.', true);
+	});
+
 	it('says so, and queues nothing, when the song is already playing or next', async () => {
 		const queue = createQueueController(createQueue([
 			{ id: 'a', title: 'A', artist: '', streamUrl: '' }, { id: 'b', title: 'B', artist: '', streamUrl: '' }

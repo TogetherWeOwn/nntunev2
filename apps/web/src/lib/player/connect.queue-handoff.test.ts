@@ -6,6 +6,8 @@ import { currentTrack, moveTrack, type Track } from './queue.js';
 import { receipt, setup } from './fixtures/browserPlayback.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
 import { enqueueNext, enqueueTracks, playQueue } from '../catalogue/play.js';
+import { rowsFromLibrary } from '../library/library-rows.js';
+import { queuedRow } from '../library/play-rows.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
 
 // Synthetic catalogue: 25 recordings, and recording 05 again later in the queue as its second edition.
@@ -4600,4 +4602,173 @@ test('two undelivered starts do not replace the original play with an older paus
 	await until(computer.playing);
 	expect([phone.playing(), seen.both, seen.unleased, computer.ids()]).toEqual([false, 0, 0, order]);
 	expect([seen.from.get(computer.id), computer.requests().at(-1)?.play_id]).toEqual([27, 'lease-2']);
+});
+
+// A song as a list on the page has it, for a member who queues it on that device.
+const listed = (n: number): CatalogueTrack => ({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}a`, artist: 'Fixture Band', artist_mbid: null,
+	release_mbid: null, release: null, year: null, duration_ms: 200_000, medium_no: null, track_no: null, art_url: null, available: true });
+
+/** A queue that has moved to the phone and plays there, with everything after its fourth song still loading. */
+async function pendingMove(tracks = QUEUE) {
+	const rig = devices();
+	const slow = Promise.withResolvers<void>();
+	await playing(rig.computer, 0, 27, tracks);
+	rig.server.beforeRead = async (path) => { if (path.endsWith(mbid(5))) await slow.promise; };
+	await rig.move(rig.computer, rig.phone);
+	expect(rig.phone.ids()).toEqual(tracks.slice(0, 4).map(({ id }) => id));
+	return { ...rig, finish: async () => { slow.resolve(); await rig.tick(20_000); } };
+}
+
+test('replacing a queue even with the same current object discards its pending entries', async () => {
+	const { phone, finish } = await pendingMove();
+	const [first, , third] = phone.queue.snapshot.tracks;
+	phone.player.replaceQueue({ tracks: [first!, third!], currentIndex: 0 });
+	await finish();
+	expect(phone.ids()).toEqual([edition(1), edition(3)]);
+});
+
+test('a move, removal of the old first song and a new selection keep the unfinished queue', async () => {
+	const { phone, tick, finish } = await pendingMove();
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	phone.player.removeQueuedTrack(0);
+	phone.player.moveQueuedTrack(2, 1);
+	await finish();
+	expect(phone.ids()).toEqual([edition(2), edition(4), edition(3), ...QUEUE.slice(4).map(({ id }) => id)]);
+});
+
+test('removing every song that has loaded keeps those that still load', async () => {
+	const { phone, finish } = await pendingMove();
+	phone.media.pauseCurrent();
+	for (let i = 0; i < 4; i++) phone.player.removeQueuedTrack(0);
+	expect(phone.queue.snapshot.tracks).toEqual([]);
+	await finish();
+	expect(phone.ids()).toEqual(QUEUE.slice(4).map(({ id }) => id));
+	expect(phone.playing()).toBe(false);
+});
+
+test('a song picked from a list keeps the songs that still load', async () => {
+	const { phone, tick, finish } = await pendingMove();
+	void playQueue(phone.player as unknown as Parameters<typeof playQueue>[0], [entry(30)], 0);
+	await tick(2_000);
+	await finish();
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(1), edition(30), ...QUEUE.slice(1).map(({ id }) => id)]);
+	expect(phone.ids()[0]).toBe(edition(30));
+});
+
+test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (_, tracks) => {
+	const { phone, tick, finish } = await pendingMove(tracks);
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	await enqueueNext(phone.player as never, [listed(1)]);
+	await finish();
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(2), edition(1), ...tracks.slice(2).map(({ id }) => id)]);
+});
+
+test.each([1, 2, 3])('Play Next takes only the requested occurrences from the unfinished queue (requested %i)', async (copies) => {
+	const list = [1, 2, 3, 4, 5, 6, 7, 8, 6, 9].map((n) => entry(n));
+	const { phone, finish } = await pendingMove(list);
+	await enqueueNext(phone.player as never, Array.from({ length: copies }, () => listed(6)));
+	const next = Array(copies).fill(edition(6));
+	expect(phone.ids()).toEqual([edition(1), ...next, edition(2), edition(3), edition(4)]);
+	await finish();
+	expect(phone.ids()).toEqual([edition(1), ...next, ...[2, 3, 4, 5, 7, 8, ...(copies === 1 ? [6] : []), 9].map((n) => edition(n))]);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(1)]);
+	expect(phone.media.audio!.currentTime).toBe(27);
+});
+
+test('Play Next can supply missing credits before or after a repeat arrives without restarting playback', async () => {
+	const { phone, tick, finish } = await pendingMove([1, 2, 1, 4, 5, 1, 7].map((n) => entry(n)));
+	const credit = { ...listed(1), artist_mbid: mbid(91) };
+	await enqueueNext(phone.player as never, [credit]);
+	expect(phone.ids()).toEqual([1, 2, 1, 4].map((n) => edition(n)));
+	expect(phone.queue.snapshot.tracks[2]?.artistMbid).toBe(mbid(91));
+	expect(phone.requests()).toHaveLength(1);
+	expect(phone.media.audio!.currentTime).toBe(27);
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	await enqueueNext(phone.player as never, [credit]);
+	await finish();
+	expect(phone.ids()).toEqual([2, 1, 1, 4, 5, 1, 7].map((n) => edition(n)));
+	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91), mbid(91)]);
+});
+
+/** A phone whose own Library has `songs`, without their artists. `artist` answers the phone's lookups. */
+async function libraryMove(songs: number[], order: (library: Track[]) => Track[], artist: (n: number) => Response | object) {
+	const rig = devices();
+	const { server, computer, phone } = rig;
+	const library = rowsFromLibrary(songs.map((n) => ({ id: mbid(n), title: `My song ${n}`, artist: 'Band' }))).map(queuedRow);
+	phone.queue.adoptCatalogueTracks(library.map(({ id }) => id));
+	phone.player.replaceQueue({ tracks: library, currentIndex: 0 });
+	const asked: number[] = [];
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...args) => {
+		const n = Number(/^\/v1\/tracks\/.*?(\d{1,12})$/.exec(path)?.[1]);
+		if (device !== phone.id || !songs.includes(n)) return handle(device, path, ...args);
+		asked.push(n);
+		const answer = artist(n);
+		// The catalogue can prefer another edition of the same recording.
+		return answer instanceof Response ? answer : Response.json({ ...listed(n), track_id: mbid(n + 50), ...answer });
+	};
+	const tracks = order(library);
+	await playing(computer, 0, 27, tracks);
+	return { ...rig, library, tracks, asked };
+}
+
+test('a Library song that arrives without its artist learns it, and stays the edition that the member has', async () => {
+	const { computer, phone, move, library } = await libraryMove([5], (own) => [entry(1), ...own, entry(2)], () => ({ artist_mbid: mbid(90) }));
+	await move(computer, phone);
+	expect(phone.queue.snapshot.tracks[1]).toEqual({ ...library[0], artistMbid: mbid(90) });
+	expect(phone.ids()).toEqual([edition(1), mbid(5), edition(2)]);
+	expect(phone.requests()).toHaveLength(1);
+});
+
+test('playback does not wait for the artists of Library songs', async () => {
+	const { server, computer, phone, move, tracks } = await libraryMove([1, 2, 3, 4, 5, 6], (own) => own, () => ({ artist_mbid: mbid(90) }));
+	server.beforeRead = () => new Promise(() => {});
+	await move(computer, phone);
+	expect([computer.playing(), phone.playing(), phone.media.audio!.currentTime]).toEqual([false, true, 27]);
+	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
+	expect(phone.queue.snapshot.tracks.every((track) => track.artistUnknown)).toBe(true);
+});
+
+test.each([1, 3])('an outage while the artist of song %i is looked up keeps playback and every repeat, and ends in its credit', async (refused) => {
+	let offline = true;
+	const { computer, phone, move, tick, library, tracks } = await libraryMove([1, 2, 3, 4, 5, 6], (own) => [...own, own[refused - 1]!], (n) => n !== refused ? { artist_mbid: mbid(90) }
+		: offline ? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : { artist_mbid: mbid(91) });
+	await move(computer, phone);
+	expect([phone.playing(), phone.media.audio!.currentTime]).toEqual([true, 27]);
+	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
+	for (const at of [refused - 1, tracks.length - 1]) expect(phone.queue.snapshot.tracks[at]).toEqual({ ...library[refused - 1], artistUnknown: true });
+	for (let i = 0; i < 2; i++) {
+		const audio = phone.media.audio!;
+		Object.assign(audio, { currentTime: audio.duration, ended: true, paused: true });
+		for (const type of ['pause', 'ended']) audio.dispatchEvent(new Event(type));
+		await tick(2_000);
+	}
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([1, 2, 3].map(mbid));
+	phone.media.pauseCurrent();
+	offline = false;
+	await tick(40_000);
+	expect(phone.playing()).toBe(false);
+	expect(phone.requests()).toHaveLength(3);
+	expect(phone.queue.snapshot.tracks).toEqual(tracks.map((track) => ({ ...track, artistMbid: track.id === mbid(refused) ? mbid(91) : mbid(90) })));
+});
+
+for (const outage of [false, true]) test.each([
+	['no artist', () => ({}), undefined], ['no such song', () => new Response(null, { status: 404 }), undefined],
+	['a refusal', () => new Response(null, { status: 403 }), true], ['another recording', () => ({ mbid: mbid(9), artist_mbid: mbid(90) }), true]
+] as const)(`the catalogue answers with %s once${outage ? ', after an outage' : ''}, and is not asked again`, async (_, answer, unknown) => {
+	let failing: boolean = outage;
+	const { computer, phone, move, tick, asked, tracks } = await libraryMove([1, 2, 3, 4], (own) => [...own, own[1]!], (n) => {
+		if (n !== 2) return { artist_mbid: mbid(90) };
+		if (failing) { failing = false; return new Response(null, { status: 503 }); }
+		return answer();
+	});
+	await move(computer, phone);
+	await tick(90_000);
+	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
+	expect([1, 4].map((at) => phone.queue.snapshot.tracks[at]!.artistUnknown)).toEqual([unknown, unknown]);
+	expect(asked.filter((n) => n === 2)).toHaveLength(outage ? 2 : 1);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([mbid(1)]);
 });
