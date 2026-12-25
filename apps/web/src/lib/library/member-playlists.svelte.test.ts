@@ -144,6 +144,19 @@ it('does not say that a song is already there when the playlist cannot be read o
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t add that song.', 'We couldn’t add that song.']);
 });
 
+it('adds nothing when another account signs in while the playlist is read again', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	holds(MBID(1));
+	await store.read('a');
+	fetchMock.mockImplementation(async () => {
+		switchAccount();
+		return Response.json({ ...row('a', 'Mix'), track_mbids: [] });
+	});
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	expect(calls().filter((call) => call.startsWith('POST'))).toEqual([]);
+	expect(await toasts()).toEqual([]);
+});
+
 it('sends writes to one playlist one after another', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1), MBID(2)] }));

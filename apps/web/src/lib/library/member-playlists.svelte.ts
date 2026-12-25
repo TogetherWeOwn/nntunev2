@@ -672,6 +672,7 @@ function createMemberPlaylists() {
 			if (mbids.some((mbid) => have?.includes(mbid))) {
 				try {
 					const found = await this.read(id);
+					if (!current(at)) return false;
 					have = found?.own ? found.playlist.track_mbids : undefined;
 				} catch (cause) {
 					if (current(at)) fail(cause, 'We couldn’t add that song.');
