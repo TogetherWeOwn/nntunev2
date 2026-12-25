@@ -10,44 +10,51 @@ fn closed_response(stream: &mut TcpStream) -> (u16, serde_json::Value) {
     stream
         .read_to_end(&mut out)
         .expect("response must end without reset or timeout");
-    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = std::str::from_utf8(&out[..split]).unwrap();
+    let split = out
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP response header terminator");
+    let head = std::str::from_utf8(&out[..split]).expect("UTF-8 response headers");
     let status = head
         .lines()
         .next()
-        .unwrap()
+        .expect("HTTP status line")
         .split_whitespace()
         .nth(1)
-        .unwrap()
+        .expect("HTTP status code")
         .parse()
-        .unwrap();
+        .expect("numeric HTTP status code");
     let headers: Vec<_> = head
         .lines()
         .skip(1)
-        .map(|line| line.split_once(':').unwrap())
+        .map(|line| line.split_once(':').expect("HTTP header separator"))
         .collect();
     let content_length: usize = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .unwrap()
+        .expect("Content-Length header")
         .1
         .trim()
         .parse()
-        .unwrap();
+        .expect("numeric Content-Length");
     assert!(headers
         .iter()
         .any(|(name, value)| name.eq_ignore_ascii_case("connection")
             && value.trim().eq_ignore_ascii_case("close")));
     let body = &out[split + 4..];
     assert_eq!(body.len(), content_length, "response must not be truncated");
-    (status, serde_json::from_slice(body).unwrap())
+    (status, serde_json::from_slice(body).expect("JSON body"))
 }
 
 fn half_closed_request(h: &Harness, head: &str, body: &[u8]) -> (u16, serde_json::Value) {
     let mut stream = h.connect();
-    stream.write_all(head.as_bytes()).unwrap();
-    stream.write_all(body).unwrap();
-    stream.shutdown(Shutdown::Write).unwrap();
+    stream
+        .write_all(head.as_bytes())
+        .expect("write request head");
+    stream.write_all(body).expect("write request body");
+    stream
+        .shutdown(Shutdown::Write)
+        .expect("half-close request");
     closed_response(&mut stream)
 }
 

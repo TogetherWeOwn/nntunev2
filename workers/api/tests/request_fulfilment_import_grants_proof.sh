@@ -336,18 +336,18 @@ run -f "$root/workers/api/src/ingest_session_part_schema.sql" -f "$root/workers/
 run -c "GRANT SELECT ON public.tracks, public.storage_validated_digest_winners, public.storage_validated_digest_references,
   public.storage_library_namespaces, public.storage_object_intents, public.storage_digest_map_intents,
   public.storage_digest_inventory_intents TO $app"
-echo "base: every migration before 0109 and the upload session schema in $(ms "$start") ms"
+echo "base: every migration before 0110 and the upload session schema in $(ms "$start") ms"
 
-# Before migration 0109 a deploy grants request fulfilment as before and refuses new imports.
-deployed '' 'before 0109, an ordinary deploy'
+# Before migration 0110 a deploy grants request fulfilment as before and refuses new imports.
+deployed '' 'before 0110, an ordinary deploy'
 privileges >"$work/early.privileges"
-refused true early 'new imports before 0109'
-echo 'before 0109: switching new imports on was refused and changed nothing'
+refused true early 'new imports before 0110'
+echo 'before 0110: switching new imports on was refused and changed nothing'
 
 start=$(date +%s%N)
 run -f "$migration" >/dev/null
 run -f "$fixture" -c 'SELECT pg_temp.seed_scopes()' >/dev/null
-echo "0109: applied in $(ms "$start") ms; Workers ready (simulated: the deploy ships them before its grants step)"
+echo "0110: applied in $(ms "$start") ms; Workers ready (simulated: the deploy ships them before its grants step)"
 
 # Before: an ordinary deploy leaves new imports withdrawn.
 deployed '' 'before, an ordinary deploy'
@@ -376,7 +376,7 @@ request_fulfilment_references|environment_id,library_id,release_id,medium_no,tra
 echo 'grants: the writer reads exactly the decoded identity per object and the reference identity per position'
 echo 'caller: enabled after the grants (simulated by the writer statements below)'
 
-# A pinned original, looked up and recorded on the API login with 0109's grants, never on the writer.
+# A pinned original, looked up and recorded on the API login with 0110's grants, never on the writer.
 # A pattern: the doubled backslash matches the one bytea prints.
 reference_audio="1|1|\\\\x$(printf 'pcm-tone' | sha256sum | cut -c1-64)|44100|16|2|-1|79380"
 pinned="EXECUTE reference_at('$release', 1, 1, '$env', '$shared', encode(sha256('received-$reference_import'), 'hex'), 43918, '$recording')"
@@ -572,7 +572,7 @@ expect "${reference_audio#1|1|}" 'audio after reapply' "$writer" -f "$work/views
 expect "$cover" 'the link after reapply' "$writer" -c "EXECUTE link('flac-owner', '$delivery', 3, $until)"
 echo 're-enabled: every privilege matches the first grants; the writer reads the reference, the decoded audio and its link again'
 
-# The rollback of 0109 waits for a withdrawal, after which fulfilment deploys as before 0109.
+# The rollback of 0110 waits for a withdrawal, after which fulfilment deploys as before 0110.
 if out=$(run -v discard_flac_import_rows=on -f "$rollback" 2>&1); then fail 'the rollback ran over the grants'; fi
 [[ $out == *'view request_fulfilment_references depends on table flac_imports'* ]] || fail "rollback: $out"
 same granted 'the refused rollback'
@@ -582,12 +582,12 @@ deployed '' 'withdrawal before the rollback'
 same original 'the withdrawal before the rollback'
 start=$(date +%s%N)
 run -v discard_flac_import_rows=on -f "$rollback" >/dev/null
-echo "rollback: 0109 rolled back after the withdrawal in $(ms "$start") ms"
+echo "rollback: 0110 rolled back after the withdrawal in $(ms "$start") ms"
 got=$(PGPASSWORD=$password psql "$url" -X -q -At -v ON_ERROR_STOP=1 -c "\\connect - $app" -f "$work/play.sql" \
   -c "$(play "$track")") || fail 'play after the rollback failed'
 [[ $got == "$track|$object|"* ]] || fail "play after the rollback: $got"
 deployed '' 'after the rollback, an ordinary deploy'
 same early 'the deploy after the rollback'
 refused true early 'new imports after the rollback'
-echo 'after the rollback: the track plays, every privilege matches those before 0109, and switching new imports on was refused'
+echo 'after the rollback: the track plays, every privilege matches those before 0110, and switching new imports on was refused'
 echo 'request fulfilment import grants proof passed'

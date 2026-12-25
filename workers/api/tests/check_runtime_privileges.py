@@ -1,10 +1,15 @@
-"""Plan the API Worker's SQL as the login production runs it with.
+"""Plan the API Worker's SQL as the logins production runs it with.
 
-Production grants nntune_launch_runtime table by table, so a statement that passes every
-test as the table owner can still answer 5xx there. EXPLAIN checks table, column and
-function privileges without running the statement.
+Production grants both of them table by table: nntune_launch_runtime on the app database, and
+the API's own login on the MusicBrainz mirror. So a statement that passes every test as the
+table owner can still answer 5xx there. EXPLAIN checks table, column and function privileges
+without running the statement. It does not open the functions a statement calls, so the packed
+mirror's lookups run too.
 """
 
+import contextlib
+import functools
+import hashlib
 import os
 import re
 import subprocess
@@ -13,7 +18,12 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "containers/mb-import"))
+from staging_replay_deploy import READERS  # noqa: E402
+
 SRC = ROOT / "workers/api/src"
+PRUNE = ROOT / "containers/mb-import/prune-mirror.sql"
+CATALOGUE = ROOT / "workers/api/tests/fixtures/packed_mirror_catalogue.sql"
 ADMIN = os.environ["DATABASE_URL"]
 # The migrations grant to the role only in a database with this name.
 DATABASE = "nntunev2_production"
@@ -32,15 +42,149 @@ WRITER_ONLY = {
     "table private_library_admissions",
     "table storage_s3_locator_intents",
 }
-PLAN = """CREATE FUNCTION pg_temp.plan(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
+# prune-mirror.sql packs only a database with a name like this one.
+MIRROR = "nntune_mb_prune_rehearsal"
+# Stands in for the API's login on the mirror, whose real name the repository does not have.
+MIRROR_ROLE = "nntune_mirror_reader"
+# From this migration on, a mirror migration that adds a table copies mb_search_track's readers,
+# so a table missing here needs a migration.
+FIRST_COPIED_GRANT = "0081"
+# Inferred from the migrations only. Nobody has read which grants the live mirror has, so if it
+# lacks one of these, this check still passes.
+MIRROR_INFERRED = (
+    "mb_artist", "mb_artist_url", "mb_recording", "mb_recording_isrc", "mb_release", "mb_release_group", "mb_track",
+    "mb_search_album", "mb_search_artist", "mb_search_track", "mb_url",
+)
+# prune-mirror.sql makes this schema on the mirror, not a migration, and grants nobody anything in it. So the grants
+# below are synthetic: no file here makes them for the live login, and nobody has read which ones it has.
+PACKED = "mb_pruned"
+PACKED_GRANTS = (f"GRANT USAGE ON SCHEMA {PACKED} TO {MIRROR_ROLE}",
+                 f"GRANT SELECT ON ALL TABLES IN SCHEMA {PACKED} TO {MIRROR_ROLE}")
+ID = "00000000-0000-0000-0000-000000000001"
+# Together these read every table a lookup needs. Planning a statement that calls mb_artist_like passes without SELECT
+# on mb_title_trigrams, for one.
+LOOKUPS = (
+    "mb_artist_like('%Performer%')", "mb_release_like('%Album%')", "mb_artist_search('Performer', 1, 0)",
+    "mb_release_search('Album', 1, 0)", "mb_recording_search('Track', 1, 0)", f"mb_artist_lookup('{{{ID}}}')",
+    f"mb_release_lookup('{{{ID}}}')", f"mb_recording_lookup('{{{ID}}}')", f"mb_release_group_lookup('{ID}')",
+    f"mb_linked_releases('{ID}', 'artist')", f"mb_tracks_for_release('{ID}')", f"mb_recording_isrcs('{ID}')",
+    "mb_isrc_recordings('{USAAA2600001}')", f"mb_url_lookup('{ID}')", f"mb_artist_urls('{ID}')",
+    f"mb_recording_urls('{ID}')", f"mb_music_video_relatives('{ID}')",
+)
+# No such table and no such schema: the app database's answers that send a statement on to the mirror. PostgreSQL names
+# only the first thing it misses, so what else the statement may read there is up to the schemas the login can use.
+MISSING = ("42P01", "3F000")
+MIRROR_SCHEMAS = ("public", PACKED)
+# The API asks has_table_privilege before each of these reads and skips it on a no, so production does not fail here.
+# Each entry is one statement and its exact error, written as in UNPLANNED, and excuses it once. A copy, an edit or
+# another read of the same table fails. Once a migration grants the table, the entry fails too: remove it.
+ASKED_FIRST = {
+    ("catalogue.rs:d375d28e", "permission denied for table mb_recording_redirect"),
+}
+# What this check cannot plan: the exact error, why, and each statement as its file and a digest of its text.
+# Editing the statement or getting another error ends the exception. Nothing listed here is checked.
+UNPLANNED = (
+    ('syntax error at or near "{"', "The Worker fills in part of the text at run time.",
+     """
+     catalogue_charts.rs:60f7770d handlers.rs:c8b98ad2 handlers.rs:086d9c6e magic_redemption.rs:3b01c039
+     private_browser_receipt.rs:12cd8ad7 request_fulfilment/mirror.rs:abd36f24
+     request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:0f77b136
+     request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:2811c3d0
+     request_fulfilment/postgres.rs:12ba4ce8 request_fulfilment/postgres.rs:23669f63
+     request_fulfilment/postgres.rs:5b59c8b0 session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec
+     worker_entry.rs:b362e119 worker_entry.rs:0598b604 worker_entry.rs:f81d6b84
+     """),
+    ('syntax error at or near "%"', "Only the billing deadline test compiles this, as several statements or a pattern.",
+     """
+     billing_deadline_test.rs:34d6e8c0 billing_deadline_test.rs:2955b974
+     """),
+    ("EXECUTE of transaction commands is not implemented",
+     "Only the billing deadline test compiles this, as several statements or a pattern.",
+     """
+     billing_deadline_test.rs:fe739b23 billing_deadline_test.rs:1a98ed88
+     """),
+    ('relation "public.worker_billing_late_insert" does not exist',
+     "Only the billing deadline test compiles this, and makes the table itself.",
+     "billing_deadline_test.rs:5f113e8b"),
+    ('relation "eligible" does not exist', "catalogue_charts.rs adds the query that defines it at run time.",
+     """
+     catalogue_charts.rs:77eec843 catalogue_charts.rs:64a62e0f catalogue_charts.rs:2cf91737
+     """),
+    ('relation "public.schema_migrations" does not exist', "apply_migration.py creates it, not a migration.",
+     "handlers/private_trial/worker.rs:2032800a"),
+    ('column "deleting_at" does not exist', "No migration creates it yet.",
+     "private_playlists.rs:42b01da3"),
+    ('column "deleting_at" of relation "playlists" does not exist', "No migration creates it yet.",
+     "private_playlists.rs:52838ee2"),
+    ("column p.deleting_at does not exist", "No migration creates it yet.",
+     "private_playlists.rs:4897f440"),
+    ('relation "playlist_tracks" does not exist', "No migration creates it yet.",
+     """
+     private_playlists.rs:140940dc private_playlists.rs:51e5bcf8 private_playlists.rs:8c5d6851
+     private_playlists.rs:7f538b1d
+     """),
+    ('relation "mb_release_redirect" does not exist', "No migration creates it yet. The API asks before it reads it.",
+     "catalogue.rs:03055885"),
+    ('relation "mb_release_group_redirect" does not exist',
+     "No migration creates it yet. The API asks before it reads it.",
+     "catalogue.rs:e3edcdc5"),
+    ('relation "public.nntune_placement_gate_v1" does not exist', "The mirror's operators create it, not a migration.",
+     """
+     request_fulfilment/placement_gate.rs:df856325 request_fulfilment/placement_gate.rs:d355c7a0
+     request_fulfilment/placement_gate.rs:2908715d request_fulfilment/placement_gate.rs:be9dde5f
+     request_fulfilment/placement_gate.rs:f579167f
+     """),
+    ('relation "public.nntune_placement_claims_v1" does not exist', "The mirror's operators create it, not a migration.",
+     """
+     request_fulfilment/placement_gate.rs:e0b90942 request_fulfilment/placement_gate.rs:434a022a
+     request_fulfilment/placement_gate.rs:7b540fad
+     """),
+    ('relation "public.request_fulfilment_references" does not exist',
+     "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
+     """
+     request_fulfilment/import_store.rs:cfad23b2 request_fulfilment/publication.rs:0e3e49c8
+     """),
+    ('relation "public.request_fulfilment_decoded" does not exist',
+     "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
+     """
+     request_fulfilment/import_store.rs:d8c20adb request_fulfilment/publication.rs:ee2b53fa
+     """),
+    ('relation "public.ingest_session_completion_claims" does not exist', "No migration creates it yet.",
+     """
+     ingest_session_complete.rs:cdaab26e ingest_session_complete.rs:6696e630 ingest_session_complete.rs:add55f41
+     ingest_session_complete.rs:2af48862 ingest_session_complete.rs:e5a3a36a ingest_session_complete.rs:0320ac89
+     ingest_session_complete.rs:93ee8c1f
+     """),
+    ('relation "public.ingest_session_part_checksums" does not exist', "No migration creates it yet.",
+     """
+     ingest_session_complete.rs:2b6fcee7 ingest_session_part.rs:59768b4f ingest_session_part.rs:875b2688
+     """),
+    ("could not determine data type of parameter $2",
+     "The caller sends the type of a parameter that the text leaves open.",
+     """
+     handlers/private_trial/registration.rs:18856f2e worker_entry.rs:59793ba4
+     """),
+    ("could not determine data type of parameter $4",
+     "The caller sends the type of a parameter that the text leaves open.",
+     "private_catalogue_read.rs:42c55119"),
+    ("could not determine data type of parameter $5",
+     "The caller sends the type of a parameter that the text leaves open.",
+     "request_fulfilment/mirror.rs:13c7d636"),
+    ("operator does not exist: bigint <= text", "The caller sends the type of a parameter that the text leaves open.",
+     "mixes_store.rs:c0197e15"),
+    ("operator does not exist: text = uuid", "The caller sends the type of a parameter that the text leaves open.",
+     "listen_history.rs:9d8515a1"),
+)
+ANSWER = """CREATE FUNCTION pg_temp.answer(statement text) RETURNS text LANGUAGE plpgsql AS $plan$
 BEGIN
-    EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || statement;
+    EXECUTE statement;
     RETURN '00000 ';
 EXCEPTION WHEN OTHERS THEN
     RETURN SQLSTATE || ' ' || split_part(SQLERRM, E'\n', 1);
 END $plan$;"""
 # Fewer than this means the reader below stopped finding the Worker's SQL.
 MIN_PLANNED = 300
+MIN_PLANNED_MIRROR = 60
 
 TOKEN = re.compile(
     r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/)
@@ -50,7 +194,10 @@ TOKEN = re.compile(
       | (?P<code>'?\w+|.)""",
     re.S | re.X,
 )
-STATEMENT = re.compile(r"(?:\s|--[^\n]*\n)*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b", re.I)
+# One verb by itself, such as the HTTP method DELETE, is not a statement.
+STATEMENT = re.compile(
+    r"(?:\s|--[^\n]*\n|/\*.*?\*/)*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b(?!\s*\Z)", re.I | re.S,
+)
 PLACEHOLDER = re.compile(r"(?<!\{)\{([A-Za-z_]\w*)?\}(?!\})")
 TEST_ITEM = re.compile(r"cfg\((?:all\()?test\b|(?:tokio::)?test$|(?:tokio::)?test\(")
 
@@ -89,12 +236,17 @@ def without_tests(items):
     return kept
 
 
+@functools.cache  # The regression tests check the same files many times.
+def code_outside_tests(source):
+    return without_tests(list(tokens(source)))
+
+
 def sources():
     """Every file the Worker compiles outside its tests, from lib.rs down."""
     found, pending = {}, [SRC / "lib.rs"]
     while pending:
         path = pending.pop()
-        items = found[path] = without_tests(list(tokens(path.read_text())))
+        items = found[path] = code_outside_tests(path.read_text())
         home = path.parent if path.name in ("lib.rs", "mod.rs") else path.with_suffix("")
         given = None
         for index, (_, code, _) in enumerate(items[:-2]):
@@ -109,45 +261,84 @@ def sources():
     return found
 
 
-def strings(path, items, index=0):
-    """Each string expression from `index`, with concat! joined and include_str! read."""
-    while index < len(items):
-        line, code, string = items[index]
-        index += 1
-        if code not in ("concat", "include_str") or items[index][1] != "!":
-            if string is not None:
-                yield line, string
-            continue
-        depth, parts, include = 0, [], code == "include_str"
-        while depth or not parts or items[index - 1][1] != ")":
-            _, inner, string = items[index]
+def macros(files):
+    """Each macro that only builds text, `() => { … }` or with literal parameters: its file, parameters and body."""
+    found = {}
+    for path, items in files.items():
+        for index, (_, code, _) in enumerate(items[:-2]):
+            if code == "macro_rules":
+                name, start = items[index + 2][1], index + 4
+                arrow = next(i for i in range(start, len(items)) if items[i][1] == "=")
+                params = "".join(item[1] for item in items[start + 1 : arrow - 1])
+                if re.fullmatch(r"(?:\$\w+:literal,?)*", params):
+                    found[name] = path, re.findall(r"\$(\w+)", params), items[arrow + 3 :]
+    return found
+
+
+def expand(path, items, index, known, given):
+    """The text of the string expression at `index` and where it ends, or None if none starts there.
+    concat! is joined, include_str! read and each macro in `known` filled in."""
+    _, code, string = items[index]
+    if string is not None:
+        return string, index + 1
+    if code == "$" and items[index + 1][1] in given:
+        return given[items[index + 1][1]], index + 2
+    if code not in ("concat", "include_str", *known) or items[index + 1][1] != "!":
+        return None
+    parts, depth, index = [], 1, index + 3
+    while depth:
+        part = expand(path, items, index, known, given)
+        if part:
+            text, index = part
+            parts.append(text)
+        else:
+            depth += (items[index][1] == "(") - (items[index][1] == ")")
             index += 1
-            depth += (inner == "(") - (inner == ")")
-            include |= inner == "include_str"
-            if string is not None:
-                parts.append((path.parent / string).read_text() if include else string)
-                include = False
-        yield line, "".join(parts)
+    if code == "include_str":
+        return (path.parent / parts[0]).read_text(), index
+    if code == "concat":
+        return "".join(parts), index
+    home, params, body = known[code]
+    return expand(home, body, 0, known, dict(zip(params, parts)))[0], index
+
+
+def strings(path, items, known):
+    """(line, text) of each string expression outside macro definitions."""
+    index = 0
+    while index < len(items):
+        line, code, _ = items[index]
+        if code == "macro_rules":
+            depth, index = 1, index + 4
+            while depth:
+                depth += (items[index][1] in ("{", "(")) - (items[index][1] in ("}", ")"))
+                index += 1
+            continue
+        part = expand(path, items, index, known, {})
+        if part:
+            yield line, part[0]
+        index = part[1] if part else index + 1
 
 
 def statements():
     files = sources()
+    text_macros = macros(files)
     constants = {}
     for path, items in files.items():
         constants[path] = {}
         for index, (_, code, _) in enumerate(items[:-4]):
             if code in ("const", "static") and items[index + 2][1] == ":":
                 value = next(i for i in range(index, len(items)) if items[i][1] in ("=", ";")) + 1
-                if items[value][2] is not None or items[value][1] in ("concat", "include_str"):
-                    constants[path][items[index + 1][1]] = next(strings(path, items, value))[1]
+                part = value < len(items) and expand(path, items, value, text_macros, {})
+                if part:
+                    constants[path][items[index + 1][1]] = part[0]
     shared = {name: text for own in constants.values() for name, text in own.items()}
     for path, items in sorted(files.items()):
         known = shared | constants[path]
-        for line, sql in strings(path, items):
+        for line, sql in strings(path, items, text_macros):
             if STATEMENT.match(sql):
                 for _ in range(3):
                     sql = PLACEHOLDER.sub(lambda match: known.get(match[1], match[0]), sql)
-                yield path.relative_to(SRC).as_posix(), line, sql
+                yield path.relative_to(SRC).as_posix(), line, sql.replace("{{}}", "{}")
 
 
 def psql(url, *args, script=None):
@@ -157,56 +348,138 @@ def psql(url, *args, script=None):
     ).stdout
 
 
-def migrate(url):
-    launch = f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {ROLE}"
+def migrate(url, target, first, grant):
+    """Apply the migrations of `target`, with the grants made outside them just before `first`."""
     steps = []
     for entry in tomllib.loads((ROOT / "migrations/manifest.toml").read_text())["migration"]:
-        if entry["target"] == "app":
-            if launch and entry["file"] >= FIRST_RECORDED_GRANT:
-                steps += ["-c", launch]
-                launch = None
+        if entry["target"] == target:
+            if grant and entry["file"] >= first:
+                steps += ["-c", grant]
+                grant = None
             steps += ["-f", str(ROOT / "migrations" / entry["file"])]
     psql(url, *steps)
 
 
-def plan(url, found):
-    """The SQLSTATE and message each statement gets, "00000" when it plans."""
-    script = [f"SET ROLE {ROLE};", PLAN]
-    script += [f"SELECT pg_temp.plan($sql_{n}${sql}$sql_{n}$);" for n, (_, _, sql) in enumerate(found)]
+def answers(url, role, queries):
+    """The SQLSTATE and message each query gets, "00000" when it runs."""
+    script = [f"SET ROLE {role};", ANSWER]
+    script += [f"SELECT pg_temp.answer($sql_{n}${sql}$sql_{n}$);" for n, sql in enumerate(queries)]
     return [line.split(" ", 1) for line in psql(url, script="\n".join(script)).splitlines()]
 
 
-def main():
-    found = list(statements())
-    url = re.sub(r"/[^/?]+(\?|$)", rf"/{DATABASE}\1", ADMIN)
-    psql(ADMIN, "-c", f"CREATE ROLE {ROLE} NOLOGIN", "-c", f"CREATE DATABASE {DATABASE}")
-    try:
-        migrate(url)
-        results = list(zip(found, plan(url, found), strict=True))
-    finally:
-        psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP ROLE {ROLE}")
+def plan(url, role, found):
+    return answers(url, role, ("EXPLAIN (GENERIC_PLAN) " + sql for _, _, sql in found))
 
-    failures, refused = [], set()
-    for (file, line, _), (code, message) in results:
-        if code == "42501":
+
+def lookup_queries():
+    return [f"SELECT count(*) FROM {PACKED}.{call} hit WHERE NOT hit IS NULL" for call in LOOKUPS]
+
+
+def lookups(mirror):
+    """Each packed lookup and the answer it gives the mirror login. It runs, because that opens the functions."""
+    return zip(LOOKUPS, answers(mirror, MIRROR_ROLE, lookup_queries()), strict=True)
+
+
+@contextlib.contextmanager
+def databases():
+    """The app and mirror databases with every migration applied and the grants production is expected to have."""
+    app, mirror = (re.sub(r"/[^/?]+(\?|$)", rf"/{name}\1", ADMIN) for name in (DATABASE, MIRROR))
+    psql(ADMIN, "-c", f"CREATE ROLE {ROLE} NOLOGIN", "-c", f"CREATE ROLE {MIRROR_ROLE} NOLOGIN",
+         "-c", f"CREATE DATABASE {DATABASE}", "-c", f"CREATE DATABASE {MIRROR}")
+    try:
+        migrate(app, "app", FIRST_RECORDED_GRANT,
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {ROLE}")
+        migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_INFERRED)} TO {MIRROR_ROLE}")
+        # Every release of the mirror runs this, which lets its readers see the checkpoint row.
+        psql(mirror, "-v", f"replay_role={ROLE}", script=READERS)
+        psql(mirror, "-f", str(CATALOGUE), "-f", str(PRUNE), "-c", ";".join(PACKED_GRANTS))
+        yield app, mirror
+    finally:
+        psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",
+             "-c", f"DROP ROLE {ROLE}", "-c", f"DROP ROLE {MIRROR_ROLE}")
+
+
+def identity(file, sql):
+    return f"{file}:{hashlib.sha256(sql.encode()).hexdigest()[:8]}"
+
+
+def check(app, mirror):
+    """Every problem found, and a summary."""
+    found = list(statements())
+    results = zip(found, plan(app, ROLE, found), plan(mirror, MIRROR_ROLE, found), strict=True)
+    expected = {(name, error) for error, _, names in UNPLANNED for name in names.split()}
+    failures, refused, asked, planned, on_mirror, writers, listed = [], set(), set(ASKED_FIRST), 0, 0, 0, 0
+    for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
+        denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
+        elsewhere = code in MISSING
+        if elsewhere and (PACKED in message or mirror_code not in MISSING):
+            message = mirror_message
+        if code == "00000":
+            planned += 1
+        elif code == "42501":
             target = message.removeprefix("permission denied for ")
             refused.add(target)
+            writers += target in WRITER_ONLY
             if target not in WRITER_ONLY:
                 failures.append(
-                    f"workers/api/src/{file}:{line}: production answers 5xx here, {ROLE} has no privilege "
-                    f"for {target}. Grant it in a new migration (copy the DO $grant$ block in "
-                    "migrations/0092_member_hidden.sql) or change the SQL. If a migration withholds it "
-                    "on purpose and another login runs this, add it to WRITER_ONLY."
+                    f"{denied}{ROLE} has no privilege for {target}. Grant it in a new migration (copy the "
+                    "DO $grant$ block in migrations/0092_member_hidden.sql) or change the SQL. If a migration "
+                    "withholds it on purpose and another login runs this, add it to WRITER_ONLY."
                 )
+        elif elsewhere and mirror_code == "00000":
+            on_mirror += 1
+        elif elsewhere and (identity(file, sql), message) in asked:
+            asked.remove((identity(file, sql), message))
+        elif elsewhere and mirror_code == "42501":
+            failures.append(
+                f"{denied}the API's mirror login has no privilege for "
+                f"{message.removeprefix('permission denied for ')}. Grant it in a new mirror migration "
+                "(copy the DO $$ block in migrations/0088_mb_recording_display_title.sql) or change the SQL."
+            )
+        elif (identity(file, sql), message) in expected:
+            listed += 1
+        else:
+            failures.append(
+                f"workers/api/src/{file}:{line}: not checked, because PostgreSQL cannot plan it: {message}. Fix the "
+                "SQL. If a parameter's type is unclear, cast it ($5::bigint). If it cannot be planned here at all, put "
+                f"{identity(file, sql)} in UNPLANNED under that error and the reason, in place of any old entry."
+            )
+    usable = ("SELECT nspname FROM pg_namespace WHERE nspname !~ '^(pg_|information_schema$)' "
+              f"AND has_schema_privilege('{MIRROR_ROLE}', oid, 'USAGE') ORDER BY 1")
+    for schema in psql(mirror, "-c", usable).splitlines():
+        if schema not in MIRROR_SCHEMAS:
+            failures.append(
+                f"The API's mirror login can use schema {schema}, so a statement meant for the app database passes when "
+                "it names something there. Withhold it, or add it to MIRROR_SCHEMAS if the API reads it."
+            )
+    for call, (code, message) in lookups(mirror):
+        if code != "00000":
+            failures.append(
+                f"containers/mb-import/prune-mirror.sql: the API's mirror login cannot run {PACKED}.{call}: {message}. "
+                "Grant it what the lookup reads, or fix the lookup."
+            )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
-    planned = sum(code == "00000" for _, (code, _) in results)
-    if planned < MIN_PLANNED:
-        failures.append(f"Planned {planned} statements, expected at least {MIN_PLANNED}.")
+    for name, error in sorted(asked):
+        failures.append(f"{name} no longer gets \"{error}\" as the API's mirror login; remove it from ASKED_FIRST.")
+    for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
+        if count < least:
+            failures.append(f"Planned {count} statements on the {name} database, expected at least {least}.")
+    return failures, (
+        f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, of "
+        f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run (WRITER_ONLY), "
+        f"{len(ASKED_FIRST - asked)} that the API skips when refused (ASKED_FIRST) and {listed} listed in UNPLANNED. "
+        f"{len(MIRROR_INFERRED)} of the mirror login's grants are inferred, and those on {PACKED} are made up here to "
+        f"run its {len(LOOKUPS)} lookups. None was read from the live mirror."
+    )
+
+
+def main():
+    with databases() as (app, mirror):
+        failures, summary = check(app, mirror)
     for failure in failures:
         print(failure, file=sys.stderr)
-    print(f"Planned {planned} of {len(results)} statements in workers/api/src as {ROLE}, "
-          f"{len(failures)} problems. The rest read the mirror or are built at run time.")
+    print(summary)
     return bool(failures)
 
 

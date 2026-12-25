@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 
 const plays = [
 	{ play_id: 'Play_B', track_id: 'Job_A', played_at: 1_700_000_002, stream_seconds: 10 },
@@ -166,4 +167,33 @@ test('Recent clears already-rendered history when the account session retires', 
 	});
 	await expect(history.getByRole('listitem')).toHaveCount(0);
 	await expect(history.getByRole('button', { name: 'Retry' })).toBeVisible();
+});
+
+test('Play and Shuffle on Recent skip a hidden artist and a hidden song listed by its library id', async ({ page }) => {
+	const [byArtist, bySong, open] = [tracks[0]!, tracks[1]!, tracks[4]!];
+	const libraryId = 'library-track-1';
+	expect(open.artist_mbid).not.toBe(byArtist.artist_mbid);
+	const row = ({ mbid, title, artist, artist_mbid }: (typeof tracks)[number]) => ({ id: mbid, occurrence_key: `Job_${mbid}:1`, recording_mbids: [mbid], title, artist, artist_mbid });
+	const rows = [row(byArtist), { ...row(bySong), id: libraryId, occurrence_key: `private:${libraryId}`, artist: null, artist_mbid: null }, row(open)];
+	await installCatalogueMocks(page);
+	await page.route('**/v1/me/taste-exclusions', (route) => route.fulfill({ json: { items: [] } }));
+	await page.route('**/v1/me/hidden', (route) => route.fulfill({ json: {
+		tracks: [{ id: bySong.mbid, title: bySong.title, artist: '' }], artists: [{ id: byArtist.artist_mbid, name: byArtist.artist }]
+	} }));
+	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: rows.map(({ id }, index) => ({ play_id: `Play_${index}`, track_id: id, played_at: 1_700_000_000 - index })) } }));
+	await page.route('**/v1/library', (route) => route.fulfill({ json: rows }));
+
+	const main = page.getByRole('main');
+	const list = page.getByRole('list', { name: 'Recently played' });
+	const nowPlaying = page.getByRole('link', { name: /Now Playing$/ });
+	for (const action of ['Play', 'Shuffle']) {
+		await page.goto('/library/recent');
+		await expect(list.getByRole('button', { name: /^Unhide / })).toHaveCount(2);
+		await main.getByRole('button', { name: action, exact: true }).click();
+		await expect(nowPlaying).toContainText(`${open.title} — `);
+	}
+
+	await list.getByRole('button', { name: `2. Play ${bySong.title}` }).click();
+	await expect(nowPlaying).toContainText(bySong.title);
+	await expect(list.locator('[aria-current="true"]')).toHaveAttribute('data-id', libraryId);
 });

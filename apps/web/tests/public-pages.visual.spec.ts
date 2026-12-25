@@ -30,8 +30,19 @@ for (const { size, colorScheme, viewport } of variants) {
 					await page.setExtraHTTPHeaders({ 'cf-ray': '0123456789abcdef-SJC' });
 				}
 
-				const response = await page.goto(path);
+				// Chromium keeps a select's row aligned to the font of its first layout, so Figtree must always arrive after it.
+				const fallbackLayout = Promise.withResolvers<void>();
+				await page.route('**/fonts/*.woff2', async (route) => {
+					await fallbackLayout.promise;
+					await route.continue();
+				});
+
+				const response = await page.goto(path, { waitUntil: 'domcontentloaded' });
 				expect(response?.status()).toBe(name === 'not-found' ? 404 : 200);
+				await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
+				await page.evaluate(() => document.body.offsetHeight);
+				fallbackLayout.resolve();
+				await page.waitForLoadState();
 				await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
 				const nav = page.getByRole('navigation', { name: 'Public' });
 				if (name === 'landing') await expect(nav).toHaveCount(0);
@@ -47,7 +58,6 @@ for (const { size, colorScheme, viewport } of variants) {
 					await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
 				} else if (name === 'demo') {
 					await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
-					await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 					const audio = page.getByTestId('demo-audio');
 					await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeGreaterThan(0);
 					await audio.dispatchEvent('durationchange');

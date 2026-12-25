@@ -45,7 +45,7 @@ BEGIN
     END IF;
 END $$;
 
--- Owner-assigned terms (migration 0106): an active term admits a member with
+-- Owner-assigned terms (plan_assignments): an active term admits a member with
 -- no invite; an ended term refuses even an invite-listed member, and refuses
 -- only that member.
 INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES

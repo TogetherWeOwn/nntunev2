@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared integration test helpers are used selectively across test binaries"
+)]
 
 use std::fs;
 use std::io::{Read, Write};
@@ -53,13 +56,13 @@ impl Harness {
             seq
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("scratch")).unwrap();
+        fs::create_dir_all(root.join("scratch")).expect("create scratch dir");
         let canned = root.join("canned.ogg");
-        fs::write(&canned, CANNED_PAGE).unwrap();
+        fs::write(&canned, CANNED_PAGE).expect("write canned ogg fixture");
         let mode_file = root.join("mode");
-        fs::write(&mode_file, "ok").unwrap();
+        fs::write(&mode_file, "ok").expect("write stub mode file");
         let count_file = root.join("count");
-        fs::write(&count_file, "").unwrap();
+        fs::write(&count_file, "").expect("write stub count file");
         let stub = root.join("stub-ffmpeg.sh");
         fs::write(
             &stub,
@@ -69,16 +72,21 @@ impl Harness {
                 &count_file.to_string_lossy(),
             ),
         )
-        .unwrap();
+        .expect("write stub ffmpeg script");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&stub).unwrap().permissions();
+            let mut perms = fs::metadata(&stub)
+                .expect("read stub metadata")
+                .permissions();
             perms.set_mode(0o755);
-            fs::set_permissions(&stub, perms).unwrap();
+            fs::set_permissions(&stub, perms).expect("chmod stub ffmpeg script");
         }
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let addr = listener
+            .local_addr()
+            .expect("read loopback addr")
+            .to_string();
         let config = Arc::new(ServerConfig {
             scratch_root: root.join("scratch"),
             ffmpeg_bin: stub,
@@ -95,20 +103,20 @@ impl Harness {
     }
 
     pub fn set_mode(&self, mode: &str) {
-        fs::write(&self.mode_file, mode).unwrap();
+        fs::write(&self.mode_file, mode).expect("write stub mode");
     }
 
     pub fn invocation_count(&self) -> usize {
         fs::read_to_string(&self.count_file)
-            .unwrap()
+            .expect("read invocation count file")
             .lines()
             .count()
     }
 
     pub fn scratch_files(&self) -> Vec<PathBuf> {
         fn visit(dir: &std::path::Path, files: &mut Vec<PathBuf>) {
-            for entry in fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
+            for entry in fs::read_dir(dir).expect("read scratch dir") {
+                let path = entry.expect("read scratch dir entry").path();
                 if path.is_dir() {
                     visit(&path, files);
                 } else {
@@ -123,29 +131,31 @@ impl Harness {
     }
 
     pub fn connect(&self) -> TcpStream {
-        let stream = TcpStream::connect(&self.addr).unwrap();
+        let stream = TcpStream::connect(&self.addr).expect("connect to test server");
         let timeout = Some(std::time::Duration::from_secs(2));
-        stream.set_read_timeout(timeout).unwrap();
-        stream.set_write_timeout(timeout).unwrap();
+        stream.set_read_timeout(timeout).expect("set read timeout");
+        stream
+            .set_write_timeout(timeout)
+            .expect("set write timeout");
         stream
     }
 
     pub fn raw(&self, head: &str, body: &[u8]) -> (u16, Vec<u8>) {
-        let mut stream = TcpStream::connect(&self.addr).unwrap();
-        stream.write_all(head.as_bytes()).unwrap();
-        stream.write_all(body).unwrap();
+        let mut stream = TcpStream::connect(&self.addr).expect("connect to test server");
+        stream.write_all(head.as_bytes()).expect("write HTTP head");
+        stream.write_all(body).expect("write HTTP body");
         let mut out = Vec::new();
-        stream.read_to_end(&mut out).unwrap();
+        stream.read_to_end(&mut out).expect("read HTTP response");
         let text = String::from_utf8_lossy(&out);
         let status: u16 = text
             .lines()
             .next()
-            .unwrap()
+            .expect("HTTP status line")
             .split_whitespace()
             .nth(1)
-            .unwrap()
+            .expect("HTTP status code")
             .parse()
-            .unwrap();
+            .expect("numeric HTTP status code");
         let split = out
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -160,7 +170,7 @@ impl Harness {
             body.len()
         );
         let (status, bytes) = self.raw(&head, body.as_bytes());
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, serde_json::from_slice(&bytes).expect("JSON reply"))
     }
 
     pub fn put(&self, path: &str, body: &[u8]) -> (u16, serde_json::Value) {
@@ -169,7 +179,7 @@ impl Harness {
             body.len()
         );
         let (status, bytes) = self.raw(&head, body);
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, serde_json::from_slice(&bytes).expect("JSON reply"))
     }
 
     pub fn get_bytes(&self, path: &str) -> (u16, Vec<u8>) {

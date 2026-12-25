@@ -1,5 +1,5 @@
 -- Rollback reference for the import staging migration, for a disposable or
--- separately approved database. It restores the 0109 bodies of
+-- separately approved database. It restores the 0110 bodies of
 -- flac_import_publish and flac_import_unlink and changes no row. A staged
 -- import keeps its storage reference, so its object stays protected; the
 -- restored functions can still publish it at its track but cannot unlink a

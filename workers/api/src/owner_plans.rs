@@ -1,4 +1,4 @@
-//! Owner-made plans and per-member terms (migration 0106). A term keeps the
+//! Owner-made plans and per-member terms (`plan_assignments`). A term keeps the
 //! price it was assigned at; ending it sets `ends_at` and keeps the row.
 
 use serde::Serialize;

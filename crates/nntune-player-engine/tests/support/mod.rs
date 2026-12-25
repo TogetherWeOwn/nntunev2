@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared integration test helpers are used selectively across test binaries"
+)]
 
 use nntune_piece::{
     seal_piece, Agreement, Epoch, Header, PieceIndex, PieceKey, PieceSlot, PlayId, PublicKey,
@@ -173,10 +176,13 @@ pub fn flac(spec: &Spec) -> Vec<u8> {
 }
 
 pub fn reference(bytes: &[u8]) -> Vec<[f32; 2]> {
-    let mut reader = claxon::FlacReader::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut reader = claxon::FlacReader::new(std::io::Cursor::new(bytes))
+        .expect("decode synthetic FLAC reference");
     let info = reader.streaminfo();
     let scale = 1.0 / (1u64 << (info.bits_per_sample - 1)) as f32;
-    let mut samples = reader.samples().map(|s| s.unwrap() as f32 * scale);
+    let mut samples = reader
+        .samples()
+        .map(|s| s.expect("decode synthetic FLAC sample") as f32 * scale);
     let mut out = Vec::new();
     if info.channels == 1 {
         for l in samples {
@@ -199,7 +205,9 @@ pub struct Server {
 }
 
 pub fn identity_pending(seed: u8) -> Pending {
-    Identity::default().begin(&[seed; 32]).unwrap()
+    Identity::default()
+        .begin(&[seed; 32])
+        .expect("begin fixture identity")
 }
 
 impl Server {
@@ -210,19 +218,20 @@ impl Server {
     pub fn with(play: &str, epoch: u64) -> Self {
         let client = identity_pending(9);
         let secret = [0x11u8; 32];
-        let server_pub = PublicKey::from_secret(&secret).unwrap();
-        let shared = SharedSecret::agree(&secret, client.public()).unwrap();
+        let server_pub = PublicKey::from_secret(&secret).expect("derive server public key");
+        let shared =
+            SharedSecret::agree(&secret, client.public()).expect("agree shared fixture secret");
         let transport = TransportKey::derive(
             &shared,
             &Agreement {
-                play_id: PlayId::new(play.as_bytes()).unwrap(),
+                play_id: PlayId::new(play.as_bytes()).expect("valid fixture play_id"),
                 epoch: Epoch(epoch),
-                track_id: TrackId::new(TRACK.as_bytes()).unwrap(),
+                track_id: TrackId::new(TRACK.as_bytes()).expect("valid fixture track_id"),
                 client_pub: client.public(),
                 server_pub: &server_pub,
             },
         )
-        .unwrap();
+        .expect("derive fixture transport key");
         Self {
             client,
             server_pub,
@@ -241,7 +250,7 @@ impl Server {
             duration_ms,
             out_rate,
         )
-        .unwrap()
+        .expect("open fixture session")
     }
 
     pub fn seal(&self, n: u32, plain: &[u8]) -> Vec<u8> {
@@ -250,12 +259,12 @@ impl Server {
 
     pub fn seal_at(&self, n: u32, plain: &[u8], expires_at: u64) -> Vec<u8> {
         let slot = PieceSlot {
-            play_id: PlayId::new(self.play.as_bytes()).unwrap(),
+            play_id: PlayId::new(self.play.as_bytes()).expect("valid fixture play_id"),
             epoch: Epoch(self.epoch),
             piece: PieceIndex(n),
         };
         let salt = [n as u8 ^ 0x5a; 16];
-        let key = PieceKey::derive(&self.transport, &slot, &salt).unwrap();
+        let key = PieceKey::derive(&self.transport, &slot, &salt).expect("derive piece key");
         seal_piece(
             &Header {
                 slot,
@@ -265,7 +274,7 @@ impl Server {
             &key,
             plain,
         )
-        .unwrap()
+        .expect("seal fixture piece")
     }
 
     pub fn pieces(&self, flac: &[u8], piece_bytes: usize) -> Vec<Vec<u8>> {
@@ -298,7 +307,7 @@ pub fn play(session: &mut Session, pieces: &[Vec<u8>], first: usize, max_quanta:
             if next < pieces.len() {
                 session
                     .push_piece(next as u32, pieces[next].clone(), NOW)
-                    .unwrap();
+                    .expect("push fixture piece");
                 next += 1;
             } else {
                 session.finish_input();
