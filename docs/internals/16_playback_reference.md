@@ -34,8 +34,7 @@ is about to play, so selecting a song while paused opens nothing and counts no p
 | Speed | | 0.5 to 2 times. Applies at once and stays for the next songs | The same |
 | Sleep at end of track | | Stops at the end of this song, then turns itself off | The same |
 
-Restart, jump and the seek bar do nothing until the current song has been opened. On the web `K` and Space
-also wait for that, a gap that other clients need not copy: the Play button works. Next on the last song
+Restart, jump and the seek bar do nothing until the current song has been opened. Next on the last song
 and Previous on the first do nothing, also with repeat on. Lock screen and headset controls follow Play,
 Pause, Next, Previous and seek above.
 

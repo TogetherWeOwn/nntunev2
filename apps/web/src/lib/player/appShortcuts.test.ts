@@ -1,21 +1,21 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { describe, expect, it, vi } from 'vitest';
 import type { AppPlayer } from './appPlayerContext.js';
 import { handleAppShortcut, type ShortcutHelpHost } from './appShortcuts.js';
+import { setup } from './fixtures/browserPlayback.js';
 
 const goto = vi.hoisted(() => vi.fn());
 vi.mock('$app/navigation', () => ({ goto }));
 
 function fixture(status = 'paused') {
 	const media = {
-		playbackStatus: writable(status),
 		playCurrent: vi.fn(),
 		pauseCurrent: vi.fn(),
 		repeat: writable('off'),
 		setRepeat: vi.fn(),
 		sound: { state: writable({ volume: 0.5, muted: false, restricted: false, ready: true }), setVolume: vi.fn(), toggleMute: vi.fn() }
 	};
-	const player = { media, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
+	const player = { media, transportStatus: status, selection: { canPlay: true }, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
 	const help: ShortcutHelpHost = { isOpen: () => false, open: vi.fn() };
 	return { media, player, help };
 }
@@ -40,6 +40,21 @@ describe('app shortcuts', () => {
 	it('leaves Space alone when nothing can play', () => {
 		const { player, help } = fixture('unavailable');
 		expect(press(' ', player, help).preventDefault).not.toHaveBeenCalled();
+	});
+
+	it.each(['k', ' '])('opens a restored song that has not been opened yet with "%s"', async (key) => {
+		const { player, media, requests } = setup();
+		expect([get(media.playbackStatus), media.audio]).toEqual(['unavailable', undefined]);
+		expect(press(key, player as AppPlayer, fixture().help).preventDefault).toHaveBeenCalled();
+		await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
+		expect(requests().map(({ track_id }) => track_id)).toEqual(['first']);
+	});
+
+	it('leaves Space alone when the queue is empty', () => {
+		const { player, requests } = setup();
+		player.clearQueuedTracks();
+		expect(press(' ', player as AppPlayer, fixture().help).preventDefault).not.toHaveBeenCalled();
+		expect(requests()).toEqual([]);
 	});
 
 	it('steps the volume by five percent with Shift and an arrow', () => {
