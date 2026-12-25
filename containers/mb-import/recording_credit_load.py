@@ -12,6 +12,7 @@ import tarfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
 from chunk_layout import for_layout
 
 FIELD_COUNTS = {"artist": 19, "artist_credit_name": 5, "recording": 9}
