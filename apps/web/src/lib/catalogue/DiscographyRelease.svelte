@@ -12,14 +12,14 @@
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { cardId, saveId, saveIds } from './artist-view.svelte.js';
+	import { cardId, saveId, saveIds, type artistView } from './artist-view.svelte.js';
 	import { readAlbum, type AlbumDetail, type CatalogueAlbum } from './client.js';
 	import { enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
 	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
 
-	let { album }: { album: CatalogueAlbum } = $props();
+	let { album, act }: { album: CatalogueAlbum; act: ReturnType<typeof artistView>['act'] } = $props();
 	const id = $derived(cardId(album));
 	const savedId = $derived(saveId(album));
 	const player = getAppPlayer();
@@ -59,12 +59,12 @@
 			<p>{[album.type, album.year, count === undefined ? null : `${count} ${count === 1 ? 'song' : 'songs'}`].filter(Boolean).join(' · ')}</p>
 			{#if detail}
 				<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${album.title}`}
-					onplay={() => active ? void player.media.playCurrent() : void playAll(player, tracks)}
+					onplay={() => act((session) => (active ? player.media.playCurrent() : playAll(player, tracks, undefined, session)))}
 					onpause={() => player.media.pauseCurrent()}
 					saved={saved.has('album', savedId)} saveLabel={`Save ${album.title}`}
 					onsave={() => saved.toggle({ kind: 'album', ...saveIds(album), title: album.title, subtitle: album.artist ?? '', artPath: cover })}
 					menu={[
-						...(playable.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, playable) }] : []),
+						...(playable.length ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, playable, undefined, session)) }] : []),
 						shareMenuAction({ kind: 'album', id, title: album.title })
 					]} />
 			{/if}
@@ -77,10 +77,10 @@
 	{:else if !detail}
 		<div class="loading" role="status">Loading songs…</div>
 	{:else if rows.length}
-		<TrackTable {rows} showArt={false} label={`${album.title} tracks`} {playingId} {playing} onradio={songRadio(player)}
-			onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])}
-			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
-			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
+		<TrackTable {rows} showArt={false} label={`${album.title} tracks`} {playingId} {playing} onradio={(row) => act((session) => songRadio(player, session)(row))}
+			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))}
+			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
+			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])}>
 			{#snippet request(row)}
 				{@const track = tracks[rows.indexOf(row)]}
