@@ -24,7 +24,7 @@
 	import { ApiError } from '#lib/api/client.js';
 	import { PlaylistClient } from '#lib/api/playlist-client.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
+	import { generation, observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
@@ -38,6 +38,7 @@
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
+	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/storage-keys.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { focusSearchBox, searchBox, typed } from '#lib/search/live.svelte.js';
@@ -85,6 +86,18 @@
 	});
 	onMount(() => mountLibraryRefresher(refresher));
 	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
+	onMount(() => {
+		const mounted = new AbortController();
+		let known = generation();
+		// The word that the account changed elsewhere can come after this page has already asked for the new listener. It takes that answer away, so the page asks once more.
+		addEventListener('storage', ({ key }) => {
+			if (key !== LIBRARY_AUTH_TRANSITION_KEY || known === generation()) return;
+			known = generation();
+			signedOutHere = false;
+			read(mounted.signal, async () => switched()).catch(() => {});
+		}, { signal: mounted.signal });
+		return () => mounted.abort();
+	});
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
