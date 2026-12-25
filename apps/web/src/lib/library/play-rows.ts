@@ -1,7 +1,7 @@
 import { playQueue } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
-import { addTrack, currentTrack, type Track } from '../player/queue.js';
+import { appendTracks, currentTrack, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { artAt } from './art.js';
@@ -33,10 +33,10 @@ export async function playRows(player: Player, rows: readonly TrackRow[], startI
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {
 	const playable = unique(rows);
 	player.queue.adoptCatalogueTracks(playable.map((row) => row.id));
-	const before = player.queue.snapshot.tracks.length;
-	const next = playable.reduce((queue, row) => addTrack(queue, playableRow(player, row)), player.queue.snapshot);
-	if (next.tracks.length === before || !player.replaceQueue(next)) return void pushToast('Already in your queue.');
-	const added = next.tracks.length - before;
+	const before = player.queue.snapshot;
+	const next = appendTracks(before, playable.map((row) => playableRow(player, row)));
+	const added = next.tracks.length - before.tracks.length;
+	if ((next !== before && !player.replaceQueue(next)) || added === 0) return void pushToast('Already in your queue.');
 	pushToast(added === 1 ? 'Added to queue.' : `Added ${added} songs to queue.`);
 }
 

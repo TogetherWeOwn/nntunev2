@@ -2,7 +2,7 @@ import { captureAuthFence, currentListener, type AccountSession } from '../auth-
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { appendTracks, insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -77,13 +77,17 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 
 export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
 	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
-	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
-	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
-	if (!added.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
-	player.queue.adoptCatalogueTracks(added.map(playId));
-	if (player.replaceQueue(insertTracks(player.queue.snapshot, added.map((track) => suggested(track, suggestion)))) && !suggestion) {
-		player.announceQueue(added.length === 1 ? `Added ${added[0]!.title} to the queue.` : `Added ${added.length} songs to the queue.`, true);
-	}
+	const available = tracks.filter((track) => track.available);
+	if (!available.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
+	const before = player.queue.snapshot;
+	const next = appendTracks(before, available.map((track) => suggested(track, suggestion)));
+	const added = next.tracks.length - before.tracks.length;
+	if (added > 0) player.queue.adoptCatalogueTracks(next.tracks.slice(before.tracks.length).map((track) => track.id));
+	if (next !== before && !player.replaceQueue(next)) return;
+	if (suggestion) return;
+	if (added === 0) return void player.announceQueue('Already in the queue.', true);
+	const firstAdded = next.tracks[before.tracks.length]!;
+	player.announceQueue(added === 1 ? `Added ${firstAdded.title} to the queue.` : `Added ${added} songs to the queue.`, true);
 }
 
 export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], asker?: AccountSession): Promise<void> {
@@ -91,10 +95,16 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
-	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
-	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
+	const before = player.queue.snapshot;
+	const next = insertTracksNext(before, available.map(queuedTrack));
+	if (next === before) return void player.announceQueue('Already next in the queue.', true);
+	const reordered = next.tracks.length !== before.tracks.length || next.tracks.some((track, index) => track.id !== before.tracks[index]?.id);
 	if (player.replaceQueue(next)) {
-		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
+		player.announceQueue(
+			!reordered ? 'Already next in the queue.'
+				: available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`,
+			true
+		);
 	}
 }
 

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+	addTrack,
+	appendTracks,
 	createQueue,
 	currentTrack,
 	insertTracks,
 	insertTracksNext,
 	naturalEndPolicy,
+	previousTrack,
 	recordingOf,
 	selectTrack,
 	type QueueState,
@@ -201,5 +204,57 @@ describe('playing next a song already queued without its recording or artist', (
 	it('still lets the listener choose the hidden song', () => {
 		const result = selectTrack(insertTracksNext(queued, [again]), 1);
 		expect(currentTrack(result)?.id).toBe('library');
+	});
+
+	it('fills the identity of a stale currently playing entry so repeat wrap and previous skip it', () => {
+		const playingStale: QueueState = { tracks: [older, track('visible')], currentIndex: 0 };
+		const result = insertTracksNext(playingStale, [again]);
+		expect(ids(result)).toEqual(['library', 'visible']);
+		expect(result.currentIndex).toBe(0);
+		expect(result.tracks[0]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(insertTracksNext(result, [again])).toBe(result);
+
+		const atVisible = selectTrack(result, 1);
+		const skip = (t: Track) => recordingOf(t) === known.recordingMbid || t.artistMbid === known.artistMbid;
+		const wrapped = naturalEndPolicy(atVisible, {
+			repeat: 'queue', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false, skip
+		});
+		expect([wrapped.action, currentTrack(wrapped.queue)?.id]).toEqual(['play', 'visible']);
+		expect(currentTrack(previousTrack(atVisible, skip))?.id).toBe('visible');
+	});
+
+	it('merges identity across repeated incoming entries for the same track', () => {
+		const result = insertTracksNext(queue(['current', 'visible']), [older, again]);
+		expect(ids(result)).toEqual(['current', 'library', 'visible']);
+		expect(afterEnd(result, known.recordingMbid)).toEqual(['play', 'visible']);
+		expect(afterEnd(result, known.artistMbid)).toEqual(['play', 'visible']);
+	});
+
+	it('treats blank recording and artist ids as missing and never overwrites real ids with blanks', () => {
+		const blank: QueueState = {
+			tracks: [track('current'), track('visible'), track('library', { recordingMbid: '', artistMbid: '   ', artist: '' })],
+			currentIndex: 0
+		};
+		const solo = track('library', { ...known, artist: 'Solo Band' });
+		const filled = insertTracksNext(blank, [solo]);
+		expect(filled.tracks[1]).toMatchObject({ ...known, artistName: 'Solo Band' });
+		expect(afterEnd(filled, known.recordingMbid)).toEqual(['play', 'visible']);
+		expect(afterEnd(filled, known.artistMbid)).toEqual(['play', 'visible']);
+
+		const blankIncoming = track('library', { recordingMbid: '', artistMbid: '  ' });
+		expect(insertTracksNext(filled, [blankIncoming])).toBe(filled);
+	});
+
+	it('enriches a stale duplicate in place through addTrack and appendTracks without moving it', () => {
+		const viaAdd = addTrack(queued, again);
+		expect(ids(viaAdd)).toEqual(['current', 'visible', 'library']);
+		expect(viaAdd.currentIndex).toBe(0);
+		expect(viaAdd.tracks[2]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(addTrack(viaAdd, again)).toBe(viaAdd);
+
+		const viaAppend = appendTracks(queued, [again, track('added')]);
+		expect(ids(viaAppend)).toEqual(['current', 'visible', 'library', 'added']);
+		expect(viaAppend.tracks[2]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(appendTracks(viaAppend, [again])).toBe(viaAppend);
 	});
 });

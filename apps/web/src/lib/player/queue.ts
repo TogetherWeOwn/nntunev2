@@ -17,7 +17,8 @@ export interface Track {
 }
 
 /** A Library song, or a queue saved by an older version, has only `id`, which can be either. */
-export const recordingOf = (track: Track): RecordingId => track.recordingMbid ?? (track.id as string);
+export const recordingOf = (track: Track): RecordingId =>
+	track.recordingMbid?.trim() ? track.recordingMbid : (track.id as string);
 
 export type Suggestion = 'smart-shuffle' | 'autoplay';
 
@@ -113,25 +114,57 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 	return { ...state, currentIndex: index };
 }
 
-export function addTrack(state: QueueState, track: Track): QueueState {
-	if (state.tracks.some((t) => t.id === track.id)) return state;
+export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
+	const existingRecording = recordingOf(queued);
+	const incomingRecording = recordingOf(incoming);
+	const recording = existingRecording === (queued.id as string) && incomingRecording !== existingRecording;
+	const artist = !queued.artistMbid?.trim() && incoming.artistMbid?.trim() ? incoming.artistMbid : undefined;
+	if (!recording && !artist) return queued;
+	const artistName = queued.artistName?.trim()
+		? queued.artistName
+		: incoming.artistName?.trim() || (!queued.artist.trim() ? incoming.artist.trim() : '');
 	return {
-		tracks: [...state.tracks, track],
+		...queued,
+		...(recording && { recordingMbid: incomingRecording }),
+		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
+	};
+}
+
+export function appendTracks(state: QueueState, incoming: readonly Track[]): QueueState {
+	const tracks = [...state.tracks];
+	const indicesById = new Map<PlayId, number[]>();
+	for (const [index, track] of tracks.entries()) {
+		const slots = indicesById.get(track.id);
+		if (slots) slots.push(index);
+		else indicesById.set(track.id, [index]);
+	}
+	let changed = false;
+	for (const track of incoming) {
+		if (!track.id) continue;
+		const slots = indicesById.get(track.id);
+		if (slots) {
+			for (const slot of slots) {
+				const merged = mergeTrackIdentity(tracks[slot]!, track);
+				if (merged !== tracks[slot]) {
+					tracks[slot] = merged;
+					changed = true;
+				}
+			}
+			continue;
+		}
+		indicesById.set(track.id, [tracks.length]);
+		tracks.push(track);
+		changed = true;
+	}
+	if (!changed) return state;
+	return {
+		tracks,
 		currentIndex: state.currentIndex < 0 ? 0 : state.currentIndex
 	};
 }
 
-/** `queued`, plus the recording and artist it lacks, so a hidden song that is queued again is still skipped. A recording equal to `id` may only be a play id. */
-function withIdentity(queued: Track, again: Track): Track {
-	const recording = recordingOf(queued) === (queued.id as string) && recordingOf(again) !== recordingOf(queued);
-	const artist = !queued.artistMbid && again.artistMbid;
-	if (!recording && !artist) return queued;
-	const artistName = queued.artistName ?? again.artistName;
-	return {
-		...queued,
-		...(recording && { recordingMbid: recordingOf(again) }),
-		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
-	};
+export function addTrack(state: QueueState, track: Track): QueueState {
+	return appendTracks(state, [track]);
 }
 
 export function insertTracks(
@@ -143,9 +176,9 @@ export function insertTracks(
 	if (beforeId !== null && !existing.has(beforeId)) return state;
 	const moving = new Map<string, Track>();
 	for (const track of incoming) {
-		if (!track.id || moving.has(track.id)) continue;
-		const queued = existing.get(track.id);
-		moving.set(track.id, queued ? withIdentity(queued, track) : track);
+		if (!track.id) continue;
+		const prior = moving.get(track.id) ?? existing.get(track.id);
+		moving.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
 	}
 	if (moving.size === 0 || (beforeId !== null && moving.has(beforeId))) return state;
 	const remaining = state.tracks.filter((track) => !moving.has(track.id));
@@ -162,11 +195,24 @@ export function insertTracks(
 }
 
 export function insertTracksNext(state: QueueState, incoming: readonly Track[]): QueueState {
-	const currentId = currentTrack(state)?.id;
+	const current = currentTrack(state);
+	const currentId = current?.id;
+	let base = state;
+	if (current) {
+		let updated = current;
+		for (const track of incoming) {
+			if (track.id === currentId) updated = mergeTrackIdentity(updated, track);
+		}
+		if (updated !== current) {
+			const tracks = [...state.tracks];
+			tracks[state.currentIndex] = updated;
+			base = { ...state, tracks };
+		}
+	}
 	const tracks = incoming.filter((track) => track.id !== currentId);
 	const moving = new Set(tracks.map((track) => track.id));
-	const next = state.tracks.slice(state.currentIndex + 1).find((track) => !moving.has(track.id));
-	return insertTracks(state, tracks, next?.id ?? null);
+	const next = base.tracks.slice(base.currentIndex + 1).find((track) => !moving.has(track.id));
+	return insertTracks(base, tracks, next?.id ?? null);
 }
 
 export function clearQueue(state: QueueState): QueueState {
