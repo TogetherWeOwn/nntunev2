@@ -179,3 +179,63 @@ test('failed Discord delivery does not issue a receipt or retry during cooldown'
   assert.equal(h.requests.length, 1);
   assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
 });
+
+test('tail waitUntil catches Durable Object observe failures without rejecting or leaking secrets', async (t) => {
+  const cases = [
+    {
+      name: 'TypeError',
+      reason: new TypeError('rpc failed for synthetic-webhook-secret-token'),
+      expectedError: 'TypeError',
+      forbidden: ['synthetic-webhook-secret-token', 'rpc failed'],
+    },
+    {
+      name: 'synthetic string',
+      reason: 'synthetic-raw-rejection-secret',
+      expectedError: 'unknown',
+      forbidden: ['synthetic-raw-rejection-secret'],
+    },
+    {
+      name: 'custom Error name',
+      reason: Object.assign(new Error('synthetic-custom-detail'), { name: 'SyntheticCustomErrorName' }),
+      expectedError: 'unknown',
+      forbidden: ['SyntheticCustomErrorName', 'synthetic-custom-detail'],
+    },
+    {
+      name: 'plain object with throwing toString',
+      reason: { name: 'TypeError', toString() { throw new Error('coerced'); } },
+      expectedError: 'unknown',
+      forbidden: ['coerced'],
+    },
+  ];
+  for (const { name, reason, expectedError, forbidden } of cases) {
+    const errors = [];
+    const mock = t.mock.method(console, 'error', (line) => errors.push(String(line)));
+    try {
+      const env = {
+        ALERT_MODE: 'production',
+        BURSTS: {
+          getByName() {
+            return {
+              observe: () => Promise.reject(reason),
+            };
+          },
+        },
+      };
+      const waits = [];
+      worker.tail([invocation(API, 500)], env, { waitUntil: (promise) => waits.push(promise) });
+      assert.equal(waits.length, 1, name);
+      await Promise.all(waits);
+      assert.equal(errors.length, 1, name);
+      assert.deepEqual(JSON.parse(errors[0]), {
+        event: 'worker_5xx_observe_failed',
+        script: API,
+        error: expectedError,
+      }, name);
+      for (const secret of forbidden) {
+        assert.ok(!errors[0].includes(secret), `${name} leaked ${secret}`);
+      }
+    } finally {
+      mock.mock.restore();
+    }
+  }
+});

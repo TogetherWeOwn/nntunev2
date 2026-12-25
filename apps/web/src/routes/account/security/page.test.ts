@@ -157,6 +157,79 @@ describe('account security page', () => {
 			vi.unstubAllGlobals();
 		}
 	});
+	it('awaits favorites cache purge before redirecting to login on 401', async () => {
+		const favoritesKey = 'nntune.library.favorites.v1.ctx-1';
+		const session = memoryStorage({
+			'nntune:signed-in-email': 'stale@example.com',
+			[LIBRARY_AUTH_CONTEXT_KEY]: 'ctx-1'
+		});
+		const local = memoryStorage({
+			[LIBRARY_AUTH_CONTEXT_KEY]: 'ctx-1',
+			[favoritesKey]: JSON.stringify(['track-1'])
+		});
+		let lockRequestedResolve: (() => void) | undefined;
+		const lockRequested = new Promise<void>((resolve) => {
+			lockRequestedResolve = resolve;
+		});
+		let releaseLock: (() => void) | undefined;
+		const lockHeld = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		const locks = {
+			request: async (name: string, _options: LockOptions, run: LockGrantedCallback<unknown>) => {
+				if (name === favoritesKey) {
+					lockRequestedResolve?.();
+					await lockHeld;
+				}
+				return run({ name, mode: 'exclusive' } as Lock);
+			}
+		};
+		const controller = new AbortController();
+		let ownerRunInFlight = 0;
+		const capture = vi.spyOn(authFence, 'captureAuthFence').mockResolvedValue({
+			generation: 'test-session',
+			signal: controller.signal,
+			isCurrent: () => !controller.signal.aborted,
+			run: async (work) => {
+				ownerRunInFlight += 1;
+				try {
+					return await work();
+				} finally {
+					ownerRunInFlight -= 1;
+				}
+			}
+		});
+		vi.stubGlobal('sessionStorage', session);
+		vi.stubGlobal('window', { sessionStorage: session, localStorage: local });
+		vi.stubGlobal('navigator', { locks });
+		try {
+			let settled = false;
+			const pending = load({ fetch: sessionFetch(401) } as never).then(
+				() => {
+					settled = true;
+				},
+				(error: unknown) => {
+					settled = true;
+					throw error;
+				}
+			);
+			await lockRequested;
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(settled).toBe(false);
+			expect(ownerRunInFlight).toBe(1);
+			expect(local.getItem(favoritesKey)).not.toBeNull();
+			releaseLock?.();
+			await expect(pending).rejects.toMatchObject({ status: 307, location: '/login' });
+			expect(ownerRunInFlight).toBe(0);
+			expect(local.getItem(favoritesKey)).toBeNull();
+			expect(session.map.has('nntune:signed-in-email')).toBe(false);
+		} finally {
+			releaseLock?.();
+			capture.mockRestore();
+			vi.unstubAllGlobals();
+		}
+	});
 	it('never redirects on a 401 from a retired scoped probe', async () => {
 		const controller = new AbortController();
 		const { signal } = controller;

@@ -820,6 +820,10 @@ export function createMediaController(
 		}
 	}
 
+	const reportCallbackError = (error: unknown): void => {
+		console.error('media controller callback failed', error instanceof Error ? error.name : 'unknown');
+	};
+
 	return {
 		repeat: { subscribe: repeat.subscribe },
 		sound: { state: sound.state, setVolume: sound.setVolume, toggleMute: sound.toggleMute },
@@ -830,7 +834,9 @@ export function createMediaController(
 		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
-			const guard = (run: () => void) => () => { if (!lifetime.signal.aborted && !queue.purging) run(); };
+			const guard = (run: () => void | Promise<void>) => () => {
+				if (!lifetime.signal.aborted && !queue.purging) void Promise.resolve(run()).catch(reportCallbackError);
+			};
 			if (applyMediaSession({ ...track, artworkUrl: null }, { onPlay: guard(playCurrent),
 				onNext: guard(queueTransport.onNext), onPrevious: guard(queueTransport.onPrevious) })) {
 				lifetime.signal.addEventListener('abort', () => clearMediaSession(), { once: true });
@@ -968,19 +974,17 @@ export function createMediaController(
 					readPlayback(audio, matches, get(playbackStatus));
 				};
 				audio.addEventListener('ratechange', (event) => {
-					const settlement = observe(event);
+					void Promise.resolve(observe(event)).catch(reportCallbackError);
 					transition.observe('ratechange');
-					return settlement;
 				}, { signal: receipt.listeners.signal });
 				for (const type of ['play', 'playing', 'pause', 'error', 'ended', 'emptied', 'seeking',
 					'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
 					...(audio.selfRendered ? ['waiting'] : [])]) {
 					audio.addEventListener(type, (event) => {
-						const settlement = observe(event);
+						void Promise.resolve(observe(event)).catch(reportCallbackError);
 						if (event.currentTarget === audio && type !== 'play' && type !== 'playing' && type !== 'pause') observePosition(type);
 						if (type === 'play' && current === receipt && !receipt.channel) void graph.wake().then(capture);
 						transition.observe(type);
-						return settlement;
 					}, { signal: receipt.listeners.signal });
 				}
 			}
