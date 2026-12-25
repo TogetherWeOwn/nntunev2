@@ -9,7 +9,6 @@ use nntune_music_source::{
     MusicSource, MusicSourceConfig, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
 };
 use serde::Deserialize;
-use tokio_postgres::types::Type;
 use worker::{Env, Method, Request, Response};
 
 use crate::{
@@ -18,7 +17,7 @@ use crate::{
         source_config_from_env, SourceRoute, SourceTransport, SourceUnavailable, FLAG_VAR,
         SOURCE_BINDING,
     },
-    postgres::{PgClient, PgQuery},
+    postgres::PgClient,
     private_listening::PrivateListening,
     worker_entry::{
         collect_worker_body, connect_fulfilment, connect_fulfilment_app, CollectedBody,
@@ -38,7 +37,7 @@ use super::{
     start_live, Admission, Chosen, Download, Entry, FulfilmentDeps, FulfilmentSettings,
     HandoffError, IngestSink, IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror,
     Released, Requester, ScheduledTick, SinkFile, SourceHandoff, SourceRegrant, Staged, Target,
-    TargetKind, WorkerDownload, LIVE_DOWNLOAD,
+    WorkerDownload, LIVE_DOWNLOAD,
 };
 use super::{
     import::Decoded,
@@ -466,14 +465,15 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
     if !sink.ready().await.map_err(|e| e.code)? {
         return Err(reference::NOT_READY);
     }
-    let (app, mirror) = connect_fulfilment(env)
+    let (mut app, mirror) = connect_fulfilment(env)
         .await
         .map_err(|_| "fulfilment_database_unavailable")?;
+    sink.settle_previous(&mut app).await;
     let mirror = PgMirror::new(mirror);
     let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
     let start_imports = var(START_IMPORTS).as_deref() == Some("1");
     if start_imports {
-        record_references(env, &wiring.masters(env)?, &sink, &app, &mirror).await;
+        record_references(env, &wiring.masters(env)?, &sink, &mut app, &mirror).await;
     }
     let now = i64::try_from(clock()).map_err(|_| "fulfilment_clock_unavailable")?;
     let paid_members = paid_members(env);
@@ -483,22 +483,11 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         false => Ok(Vec::new()),
     };
     let members = members.map_err(|_| "fulfilment_queue_unavailable")?;
-    let requests = app
-        .query_typed(
-            "SELECT coalesce(r.id || '.' || s.release_mbid, r.id),
-                CASE WHEN s.release_mbid IS NULL THEN r.target_kind ELSE 'release' END,
-                coalesce(s.release_mbid, r.target_mbid) FROM public.track_requests r
-         JOIN public.track_request_supporters s ON s.request_id = r.id AND s.user_id = $1
-         JOIN public.users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL
-         WHERE r.status = 'open' AND r.resolved_by IS NULL AND NOT $2 AND NOT EXISTS
-             (SELECT FROM public.fulfilment_job_requests m WHERE m.request_id = coalesce(r.id || '.' || s.release_mbid, r.id))
-           AND NOT EXISTS (SELECT FROM public.track_request_supporters other
-                           WHERE other.request_id = r.id AND other.user_id <> $1)
-         ORDER BY r.created_at, r.id LIMIT 16",
-            &[(&owner.as_str(), Type::TEXT), (&paid_members, Type::BOOL)],
-        )
-        .await
-        .map_err(|_| "fulfilment_queue_unavailable")?;
+    let requests = match paid_members {
+        true => Ok(Vec::new()),
+        false => super::postgres::owner_admissions(&app, &owner).await,
+    };
+    let requests = requests.map_err(|_| "fulfilment_queue_unavailable")?;
     let deps = Dependencies {
         settings: FulfilmentSettings {
             enabled: true,
@@ -522,18 +511,8 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
             },
         },
     };
-    for row in requests {
-        let id: &str = row.get(0);
-        let kind = match row.get::<_, &str>(1) {
-            "recording" => TargetKind::Recording,
-            "release" => TargetKind::Release,
-            _ => return Err("fulfilment_queue_invalid"),
-        };
-        let target = Target {
-            kind,
-            mbid: row.get(2),
-        };
-        enqueue_request(&deps, id, target, Requester::SuperAdmin, now)
+    for (id, target) in requests {
+        enqueue_request(&deps, &id, target, Requester::SuperAdmin, now)
             .await
             .map_err(|_| "fulfilment_queue_unavailable")?;
     }
@@ -569,7 +548,7 @@ async fn record_references(
     env: &Env,
     download: &Masters,
     sink: &ProgrammaticSink<'_>,
-    app: &PgClient,
+    app: &mut PgClient,
     mirror: &PgMirror<PgClient>,
 ) {
     let Some(raw) = secret(env, reference::PLAN) else {

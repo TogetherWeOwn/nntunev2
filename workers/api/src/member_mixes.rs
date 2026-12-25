@@ -98,7 +98,7 @@ where
     if recordings.is_empty() {
         return Ok(Default::default());
     }
-    let Some(found) = browser_playable(ctx.store, ctx.cfg, user, Some(&recordings)).await? else {
+    let Some(found) = browser_playable(ctx.store, ctx.cfg, user, &recordings).await? else {
         return Ok(Default::default());
     };
     let wanted = candidates.editions(&found);

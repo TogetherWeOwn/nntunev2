@@ -90,9 +90,9 @@
 
 		// Home can remount while the shared saved list still contains the last listener.
 		// Derive both filters and Quick access from one current account read.
-		void openMixLibrary(owner, client.getMemberLibrary(signal).catch(() => [])).then((library) => {
+		void openMixLibrary(owner, client.getMemberLibrary(signal).catch(() => ({ items: [] }))).then((library) => {
 			if (active()) selection = library;
-		});
+		}, () => {});
 
 		const [plays, albums, artists] = await Promise.all([
 			loadRecentPlays(client).catch(() => []),

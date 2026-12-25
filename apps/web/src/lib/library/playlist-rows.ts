@@ -1,14 +1,15 @@
 import type { NewSong, Place } from '../api/playlist-client.js';
 import { isMbid, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
+import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { creditFields, playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
 
-export const unavailable = (mbid: string): CatalogueTrack => ({
-	mbid, title: 'Unavailable track', artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
+export const unavailable = (mbid: RecordingId, title = 'Unavailable track'): CatalogueTrack => ({
+	mbid, title, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
 	duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
 });
 
-type Shown = { mbid?: string; recordingMbid?: string; id?: string; track_id?: string; releaseMbid?: string; release_mbid?: string | null; place?: Place; medium_no?: number | null; track_no?: number | null };
+type Shown = { mbid?: RecordingId; recordingMbid?: RecordingId; id?: PlayId; track_id?: PlayId; releaseMbid?: string; release_mbid?: string | null; place?: Place; medium_no?: number | null; track_no?: number | null };
 /** Each song once, as the page has it: the copy it plays and the edition it shows, so a save keeps that edition. */
 export function savedSongs(songs: readonly (Shown | undefined)[]): NewSong[] {
 	const saved = new Map<string, NewSong>();
@@ -25,7 +26,7 @@ export function savedSongs(songs: readonly (Shown | undefined)[]): NewSong[] {
 	return [...saved.values()];
 }
 
-export const recordingIds = (songs: readonly ({ mbid?: string; recordingMbid?: string } | undefined)[]): string[] => [
+export const recordingIds = (songs: readonly ({ mbid?: RecordingId; recordingMbid?: RecordingId } | undefined)[]): RecordingId[] => [
 	...new Set(songs.flatMap((song) => { const id = song?.mbid ?? song?.recordingMbid; return id && isMbid(id) ? [id] : []; }))
 ];
 
@@ -37,7 +38,7 @@ export function rowSelection(track: CatalogueTrack, saved?: SavedSong) {
 	const place = missing ? missing.place : track.medium_no != null && track.track_no != null
 		? { medium_no: track.medium_no, track_no: track.track_no } : undefined;
 	return {
-		mbid, id: missing ? mbid : playId(track),
+		mbid, id: missing ? (mbid as string) : playId(track),
 		...(release && { releaseMbid: release, ...(place && { place }) })
 	};
 }

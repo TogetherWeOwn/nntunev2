@@ -364,9 +364,11 @@ nothing is retried once a migration has started.
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
 `.github/scripts/request_fulfilment_database.py`. It only adds grants: removing one
-from the script does not revoke it in production. It runs after the Workers ship, so
-a refusal (writer role, database or object ownership not matching) fails the deploy
-run without holding back the code.
+from the script does not revoke it in production. The rights for
+[new imports](track-requests.md#pausing-new-imports) are the exception: each run
+withdraws them unless `REQUEST_FULFILMENT_PRODUCTION_IMPORTS` is `true`. It runs
+after the Workers ship, so a refusal (writer role, database or object ownership not
+matching) fails the deploy run without holding back the code.
 
 `production_migrate.py` applies through `.github/scripts/apply_migration.py`,
 which verifies the file bytes against `migrations/manifest.toml` and writes a
@@ -992,7 +994,6 @@ On the shared host, run Wrangler from the Worker directory so the
 For a lane without that shim, prepare the exact manifest pin under a
 lane-local Cargo `--root` and prepend its `bin` directory to that lane's
 `PATH`. Keep tool installs out of Wrangler commands and shared Cargo roots.
-Run full builds in GitHub Actions, never a local CI mirror (AGENTS.md "Verifying").
 
 `deploy-production.yml`'s `build` job prepares tools and builds before any
 Cloudflare credential step runs (that happens only in the separate `deploy`
@@ -1198,6 +1199,9 @@ deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
+[One release](#releases-that-old-pages-cannot-write-to) must not be reverted that way.
+Before reverting past one fulfilment job per edition,
+[switch fulfilment off and verify it stopped](track-requests.md#going-back-to-an-older-build).
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1234,7 +1238,7 @@ protection is a main-only branch policy. By purpose — read
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
 | MusicBrainz mirror | secrets `MB_MIRROR_SSH_KEY` and `MB_MIRROR_SSH_KNOWN_HOSTS`, var `MB_MIRROR_SSH_HOST`, read only by `mb-mirror-release.yml` ([mirror releases](#musicbrainz-mirror-releases)) |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); live request fulfilment goes off only when its var is set to `false` in this Environment, not deleted ([going back](track-requests.md#going-back-to-an-older-build)); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
@@ -1247,6 +1251,46 @@ Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
 phase, not by the production deploy itself.
+
+### Releases that old pages cannot write to
+
+The API refuses writes from web pages that do not send `x-nntune-page`
+([why](track-requests.md)). The deploy sends the API live first and the web app after it.
+In between, every page is an old page: it can read and sign in, but it cannot save or start
+a song. The order must stay, and the gap must be short.
+
+**Before the merge**, check the web app on the merge result. A merge deploys at once, and the
+job builds the web app only after the API is live. This needs no credentials and uploads
+nothing:
+
+```sh
+cd apps/web && pnpm install --frozen-lockfile && pnpm build
+npx wrangler versions upload --env production --var PUBLIC_BROWSER_PLAYBACK:1 \
+  --var PROTECTED_PLAYER:off --dry-run
+```
+
+Also wait until no other deploy is running, and have the next steps at hand.
+
+**If the API is live and the web app is not**, `https://nntune.com/api/build` still names the
+old commit. No press is stored for the wrong listener, but nobody can start a song or save.
+Finish the web app:
+
+1. If the log shows a `Worker Version ID`, the version is uploaded. Send it live from
+   `apps/web` with `npx wrangler versions deploy "<id>@100%" --env production --yes`.
+2. Otherwise run the failed job again (`gh run rerun <run> --failed`, within a day, while its
+   build artifacts exist) or dispatch `deploy-production.yml` on `main`. Migrations that are
+   already recorded are skipped.
+3. If the web app does not build, fix it on `main`. An older web version does not help: it
+   can only read too.
+
+**To go back**, keep the web app and the page check, and take back only the rest of the API,
+in one commit on `main`. The deploy always sends out the API and the web app of the same
+commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
+write for the next listener, and a web app that does not send the header.
+
+The web app also sends the edition of each song it saves, and an API from before that change
+refuses such a request. So first revert the merge that added saved song editions, which takes
+that part back in the web app and the API together. Saved editions stay in the database.
 
 ## MusicBrainz mirror releases
 
@@ -1292,8 +1336,8 @@ titles** describes.
 `plan` and `apply` refuse while the mirror lacks a migration on `main`
 (`mirror_migration_pending`), so a migration always lands before the code that
 needs it. Approvals live in
-[`mirror-approvals.json`](../containers/mb-import/mirror-approvals.json); only the
-Release Reviewer merges them, one per mode, and a refused write consumes its plan.
+[`mirror-approvals.json`](../containers/mb-import/mirror-approvals.json), one per
+mode, and a refused write consumes its plan.
 
 After a merge that changes the command, a mirror migration or the job code:
 
@@ -1429,7 +1473,7 @@ With the volume pinned, release titles:
    archiver is failing, but a stall that starts mid-publish can still fill the
    volume. In the rehearsals the server then stopped with a PANIC and crash
    recovery undid the publish. Watch archiver lag during the publish.
-4. The Release Reviewer merges, in one commit, a `titles` approval for that
+4. Merge, in one commit, a `titles` approval for that
    digest whose `ref` is the planned commit and the passing report as
    `containers/mb-import/title-capacity.json`. Dispatch `plan` again on the new
    head, then `apply`.

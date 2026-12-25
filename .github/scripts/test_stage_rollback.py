@@ -60,7 +60,7 @@ class StageRollbackTest(unittest.TestCase):
         self.deployed = self.file("build.json", json.dumps({"sha": sha}))
         shipped = tomllib.loads(git(self.root, "show", f"{sha}:migrations/manifest.toml"))["migration"]
         rows = lambda target: "".join(f"{e['file']} {e['sha256']}\n" for e in shipped
-                                      if e["target"] == target and (target == "app" or int(e["file"][:4]) <= 119
+                                      if e["target"] == target and (target == "app" or int(e["file"][:4]) <= 120
                                                                     or e["file"] in applied))
         self.app = self.file("app.txt", rows("app"))
         self.mirror = self.file("mirror.txt", rows("mirror"))
@@ -127,8 +127,8 @@ class StageRollbackTest(unittest.TestCase):
             with self.subTest(reason=reason, args=sorted(kw)):
                 self.refused("hold_hidden_plans", reason, **kw)
 
-        release = next(row for row in app if row.startswith("0107_track_request_release.sql "))
-        unverified = release.replace("0107_", "0105_")
+        release = next(row for row in app if row.startswith("0108_track_request_release.sql "))
+        unverified = release.replace("0108_", "0105_")
         for history in (lines(app).replace(release, unverified), lines(app + [unverified])):
             self.refused("hold_hidden_plans", "ledger_unknown", app_ledger=self.file("unknown-name.txt", history))
 
@@ -154,7 +154,7 @@ class StageRollbackTest(unittest.TestCase):
     def test_the_undone_migration_must_be_applied_and_the_tree_must_extend_the_deployed_build(self):
         manifest = self.root / "migrations/manifest.toml"
         text = manifest.read_text()
-        manifest.write_text(text[:text.index('[[migration]]\nfile = "0106_owner_plans.sql"')])
+        manifest.write_text(text[:text.index('[[migration]]\nfile = "0107_owner_plans.sql"')])
         before_plans = self.commit("before owner-managed plans")
         manifest.write_text(text)
         self.commit("candidate again")
@@ -219,7 +219,7 @@ class StageRollbackTest(unittest.TestCase):
         self.refused("drop_mb_search_album_pair", "deployed_reads_view")
         searched = self.commit("revert album search alone")
         self.deploy(searched)
-        before_search = self.mirror.read_text().split("0119_mb_search_edition.sql")[0]
+        before_search = self.mirror.read_text().split("0120_mb_search_edition.sql")[0]
         self.refused("drop_mb_search_album_pair", "subject_not_applied",
                      mirror_ledger=self.file("before-search.txt", before_search))
         drop, _ = self.stage("drop_mb_search_album_pair")
@@ -232,12 +232,12 @@ class StageRollbackTest(unittest.TestCase):
         self.refused("drop_mb_search_album_pair", "out_of_turn")
         restore, _ = self.stage("restore_mb_search_album_pair")
         self.assertEqual(restore, f"{tip + 2:04d}_restore_mb_search_album_pair.sql")
-        self.assertEqual(self.pins(restore), self.pins("0119_mb_search_edition.sql"))
+        self.assertEqual(self.pins(restore), self.pins("0120_mb_search_edition.sql"))
         cases = (self.root / stage_rollback.CASES).read_text()
         for e in self.entries()[-2:]:
             self.assertIn(f'("{e["file"]}", "{e["sha256"]}"),', cases)
 
-    def test_the_mirror_must_not_have_moved_since_0119(self):
+    def test_the_mirror_must_not_have_moved_since_0120(self):
         self.revert_search()
         manifest = self.root / "migrations/manifest.toml"
         later = f"{self.tip() + 1:04d}_mb_later.sql"

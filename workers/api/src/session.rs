@@ -41,7 +41,7 @@ pub struct SessionClaims {
     pub dbsc: bool,
 }
 
-fn new_session_id() -> Result<String, SessionError> {
+pub(crate) fn new_session_id() -> Result<String, SessionError> {
     let bytes = crate::random::secure_random_bytes::<16>()?;
     Ok(crate::b64::encode(&bytes))
 }
@@ -144,7 +144,10 @@ fn sign(secret: &[u8], payload_b64: &str) -> Result<Vec<u8>, SessionError> {
     Ok(mac.finalize().into_bytes().to_vec())
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used by listen-context tests and wasm worker bindings"
+)]
 pub(crate) fn listen_context(
     secret: &[u8],
     claims: &SessionClaims,
@@ -156,7 +159,10 @@ pub(crate) fn listen_context(
     Ok(crate::b64::encode(&tag))
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used by listen-context tests and wasm worker bindings"
+)]
 pub(crate) fn verify_listen_context(
     keys: &SessionKeys<'_>,
     claims: &SessionClaims,

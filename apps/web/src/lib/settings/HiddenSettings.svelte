@@ -1,13 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { latest } from '../latest.js';
 	import { hidden } from './hidden.svelte.js';
 
 	let failed = $state(false);
 	let settled = $state(false);
 	onMount(() => void hidden.load().then(() => (settled = true)));
 
-	async function unhide(run: Promise<boolean>) {
-		failed = !(await run);
+	const claim = latest();
+	async function unhide(run: Promise<boolean | undefined>) {
+		const isLatest = claim();
+		const done = await run;
+		if (isLatest()) failed = done === false;
 	}
 </script>
 

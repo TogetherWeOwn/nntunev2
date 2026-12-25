@@ -287,7 +287,7 @@ liveSuite('live member', () => {
           await expect(page.locator('main article').filter({ has: page.locator(`a.title[href="${artistHref}"]`) }).getByRole('button', { name: /Follow/ }).first()).toHaveAttribute('aria-pressed', 'true');
         });
       } finally {
-        await page.request.put(`/v1/me/library/album/${albumId}/pin`, { data: { pinned: false } }).catch(() => undefined);
+        await page.request.put(`/v1/me/library/album/${albumId}/pin`, { headers: { 'x-nntune-page': '1' }, data: { pinned: false } }).catch(() => undefined);
         await page.goto(artistHref!);
         if (!hadArtist && (await follow.getAttribute('aria-pressed')) === 'true') await follow.click();
         await page.goto(LOVER);

@@ -617,6 +617,42 @@ pub(crate) async fn record_reference(
     .await
 }
 
+/// Holds the reference writes at a position, its scope's release, medium and
+/// track, to `tx` until it ends. Waits at most five seconds for another.
+pub(crate) async fn lock_position(
+    tx: &impl PgQuery,
+    scope: Scope<'_>,
+    at: &Position<'_>,
+) -> Result<(), UploadError> {
+    tx.query_typed(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+             concat_ws(':', 'nntune.reference', $1::text, $2::text, $3::text, $4::int4, $5::int4), 0))
+         FROM (SELECT set_config('lock_timeout', '5s', true)) AS bounded",
+        &[
+            (&scope.environment, Type::TEXT),
+            (&scope.library, Type::TEXT),
+            (&at.release, Type::TEXT),
+            (&at.medium, Type::INT4),
+            (&at.track, Type::INT4),
+        ],
+    )
+    .await
+    .map(drop)
+    .map_err(|_| Unconfirmed)
+}
+
+/// A reference `i` that no reference recorded later at its position withdraws.
+/// A withdrawn reference stays recorded and stops counting.
+macro_rules! live {
+    () => {
+        "NOT EXISTS (SELECT FROM public.flac_imports w
+             WHERE (w.environment_id, w.library_id, w.release_id, w.medium_no, w.track_no)
+                 = (i.environment_id, i.library_id, i.release_id, i.medium_no, i.track_no)
+               AND w.rejected_reason IS NULL
+               AND w.metadata -> 'reference' -> 'withdraws' ? i.import_id::text)"
+    };
+}
+
 /// Whether a reference is recorded at a release's (disc, track), read on the
 /// API login. A replay requires the same pin and unanimous recording and audio.
 pub(crate) async fn reference_at(
@@ -630,7 +666,8 @@ pub(crate) async fn reference_at(
     let bytes = i64::try_from(received.bytes).map_err(|_| Refused)?;
     let row = app
         .query_typed_one(
-            "SELECT CASE WHEN count(*) > 0 THEN
+            concat!(
+                "SELECT CASE WHEN count(*) > 0 THEN
                     bool_and(i.recording_id IS NOT DISTINCT FROM $8::text::uuid)
                     AND count(DISTINCT (i.decoded_sha256, i.sample_rate, i.bits_per_sample,
                             i.channel_count, i.channel_mask, i.sample_count)) = 1
@@ -640,7 +677,9 @@ pub(crate) async fn reference_at(
              WHERE i.release_id = $1::text::uuid AND (i.medium_no, i.track_no) = ($2, $3)
                AND (i.environment_id, i.library_id) = ($4::text::uuid, $5::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object'",
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object' AND ",
+                live!()
+            ),
             &[
                 (&release, Type::TEXT),
                 (&disc, Type::INT8),
@@ -655,6 +694,48 @@ pub(crate) async fn reference_at(
         .await
         .map_err(|_| Unconfirmed)?;
     row.try_get(0).map_err(|_| Unconfirmed)
+}
+
+/// Each reference that counts at a release's (disc, track), read on the API
+/// login: its import, recording and the SHA-256 of the original it was pinned to.
+pub(crate) async fn references_at(
+    app: &impl PgQuery,
+    scope: Scope<'_>,
+    (release, disc, track): (&str, u32, u32),
+) -> Result<Vec<(String, Option<String>, String)>, UploadError> {
+    let (disc, track) = (i64::from(disc), i64::from(track));
+    let rows = app
+        .query_typed(
+            concat!(
+                "SELECT i.import_id::text, i.recording_id::text, encode(i.received_sha256, 'hex')
+             FROM public.flac_imports i
+             WHERE i.release_id = $1::text::uuid AND (i.medium_no, i.track_no) = ($2, $3)
+               AND (i.environment_id, i.library_id) = ($4::text::uuid, $5::text::uuid)
+               AND i.rejected_reason IS NULL
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object' AND ",
+                live!()
+            ),
+            &[
+                (&release, Type::TEXT),
+                (&disc, Type::INT8),
+                (&track, Type::INT8),
+                (&scope.environment, Type::TEXT),
+                (&scope.library, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?;
+    let held = |row: &Row| {
+        Some((
+            row.try_get(0).ok()?,
+            row.try_get(1).ok()?,
+            row.try_get(2).ok()?,
+        ))
+    };
+    rows.iter()
+        .map(held)
+        .collect::<Option<_>>()
+        .ok_or(Unconfirmed)
 }
 
 /// The reference audio at each position of a release, as the writer reads it
@@ -693,13 +774,16 @@ pub(crate) async fn references(
 ) -> Result<Vec<Reference>, UploadError> {
     let rows = app
         .query_typed(
-            "SELECT i.medium_no, i.track_no, i.decoded_sha256, i.sample_rate, i.bits_per_sample,
+            concat!(
+                "SELECT i.medium_no, i.track_no, i.decoded_sha256, i.sample_rate, i.bits_per_sample,
                     i.channel_count, i.channel_mask, i.sample_count, i.recording_id::text
              FROM public.flac_imports i
              WHERE i.release_id = $1::text::uuid
                AND (i.environment_id, i.library_id) = ($2::text::uuid, $3::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object'",
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object' AND ",
+                live!()
+            ),
             &[
                 (&release, Type::TEXT),
                 (&scope.environment, Type::TEXT),
@@ -721,7 +805,8 @@ pub(crate) async fn nominated(
 ) -> Result<Vec<(usize, String, At)>, UploadError> {
     let rows = app
         .query_typed(
-            "SELECT DISTINCT f.n - 1, i.release_id::text, i.medium_no, i.track_no
+            concat!(
+                "SELECT DISTINCT f.n - 1, i.release_id::text, i.medium_no, i.track_no
              FROM jsonb_array_elements($3::text::jsonb) WITH ORDINALITY AS f(v, n)
              JOIN public.flac_imports i ON i.decoded_sha256 = decode(f.v ->> 'sha256', 'hex')
               AND i.sample_rate = (f.v ->> 'sample_rate')::integer
@@ -730,8 +815,11 @@ pub(crate) async fn nominated(
               AND i.sample_count = (f.v ->> 'samples')::bigint
              WHERE (i.environment_id, i.library_id) = ($1::text::uuid, $2::text::uuid)
                AND i.rejected_reason IS NULL
-               AND jsonb_typeof(i.metadata -> 'reference') = 'object'
-             ORDER BY 1, 2, 3, 4 LIMIT 2000",
+               AND jsonb_typeof(i.metadata -> 'reference') = 'object' AND ",
+                live!(),
+                "
+             ORDER BY 1, 2, 3, 4 LIMIT 2000"
+            ),
             &[
                 (&scope.environment, Type::TEXT),
                 (&scope.library, Type::TEXT),

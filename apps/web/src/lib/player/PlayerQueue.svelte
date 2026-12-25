@@ -533,7 +533,7 @@
 			actions.push(...(rowActions?.(queue.tracks[index]!) ?? []));
 			const songs = savedSongs([queue.tracks[index]]);
 			if (songs.length) actions.push(addToPlaylistAction(songs));
-			if (oncopylink) actions.push({ label: 'Copy link', run: () => { if (at() >= 0) oncopylink?.(id); } });
+			if (oncopylink) actions.push({ label: 'Copy link', atOnce: true, run: () => { if (at() >= 0) oncopylink?.(id); } });
 			if (onremove) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const i = at();
 				if (i < 0) return;

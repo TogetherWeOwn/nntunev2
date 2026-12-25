@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
-import { observeAccountSession, type AccountSession } from '../auth-fence.js';
+import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 import { saved, type SavedItem } from '../library/saved.svelte.js';
 import { getMixes, type Mixes } from './mixes-client.js';
 
@@ -60,6 +60,7 @@ function createMixesStore() {
 		state = { kind: 'loading' };
 		const { signal } = (abort = new AbortController());
 		try {
+			await signInSettled(signal);
 			const owner = await account.capture();
 			if (signal.aborted) return;
 			if (!owner) {
@@ -94,6 +95,12 @@ function createMixesStore() {
 		/** The listener's follows changed after this mix was asked for. */
 		get outdated() {
 			return state.kind === 'ready' && !same(state.following, state.library.following);
+		},
+		/** Another tab can change the account while these mixes stay open. Their songs then play for nobody, and the new listener's mixes load. */
+		act(run: (session: AccountSession) => unknown): void {
+			if (state.kind !== 'ready') return;
+			const { owner } = state.library;
+			void (owner.isCurrent() ? run(owner) : load());
 		},
 		clear,
 		load

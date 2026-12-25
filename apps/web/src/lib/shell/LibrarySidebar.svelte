@@ -14,6 +14,7 @@
 	import { saved, type SavedKind } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { matchesBoundary } from './public-routes.js';
+	import { pushToast } from './toasts.js';
 	import {
 		FILTER_LABELS,
 		groupLibrary,
@@ -47,11 +48,14 @@
 	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
 
+	/** Not `latest()`, because importing that here puts `/login` over its first-load limit. */
+	let turn = 0;
 	function refresh(external = false) {
+		const mine = ++turn;
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		void memberPlaylists.load();
+		void memberPlaylists.load().then(() => { if (mine === turn) opened = readOpened(); });
 	}
 
 	function noteVisit(pathname: string) {
@@ -96,12 +100,18 @@
 	});
 	// The rail is display:none below 800px and a modal inside it never shows, so the dialogs live on the body.
 	const asking = $derived(playlistDialogs.request !== null);
+	let dismissFailure = () => {};
 	$effect(() => {
 		if (!asking) return;
+		dismissFailure();
 		let host: ReturnType<typeof mount> | undefined;
 		let stale = false;
 		void import('../library/PlaylistDialogs.svelte').then(({ default: PlaylistDialogs }) => {
 			if (!stale) host = mount(PlaylistDialogs, { target: document.body });
+		}, () => {
+			if (stale) return;
+			playlistDialogs.close();
+			dismissFailure = pushToast('We couldn’t open that. Try again, or reload the page.');
 		});
 		return () => {
 			stale = true;
@@ -241,6 +251,7 @@
 					{#if item.artPath || item.kind !== 'playlist'}<Artwork src={item.artPath} alt="" />{:else}<Icon name="list-music" size={compact ? 16 : 22} />{/if}
 				</span>
 				<span class="text"><span class="name">{item.title}</span><span class="sub">{savedSubtitle(item)}</span></span>
+				{#if grid && item.kind === 'playlist' && item.pending}<span class="status" aria-hidden="true">{item.pending}</span>{/if}
 			</a>
 			{#if item.kind !== 'playlist'}
 				<button type="button" class="pin" class:on={item.pinnedAt} aria-pressed={!!item.pinnedAt} title={item.pinnedAt ? 'Unpin' : 'Pin to top'}
@@ -322,6 +333,8 @@
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr)); gap: var(--nt-space-px-4); }
 	.grid .row { justify-content: center; min-block-size: 0; padding: var(--nt-space-px-4); }
 	.grid .text { display: none; }
+	.grid .row:has(.status) { flex-direction: column; gap: var(--nt-space-px-4); }
+	.status { color: var(--nt-fg-muted); font-size: var(--nt-text-xs); text-align: center; }
 	.grid .art { inline-size: 100%; block-size: auto; aspect-ratio: 1; }
 	.compact .row { min-block-size: 2.5rem; padding-block: var(--nt-space-px-4); }
 	.compact .art { inline-size: 2rem; block-size: 2rem; }

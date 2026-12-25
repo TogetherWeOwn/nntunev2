@@ -6,7 +6,7 @@ impl vault::DnsResolver for FakeDns {
     fn resolve(&self, host: &str) -> Vec<IpAddr> {
         match host {
             "news.example.com" | "other.example.com" => {
-                vec!["93.184.216.34".parse().unwrap()]
+                vec!["93.184.216.34".parse().expect("test fixture")]
             }
             _ => vec![],
         }
@@ -44,7 +44,7 @@ fn full_row_plaintext(password: &str) -> Vec<u8> {
             "api_key": "indexer-s3cret-key",
         },
     }))
-    .unwrap()
+    .expect("test fixture")
 }
 
 fn seal(plaintext: &[u8]) -> vault::VaultBlob {
