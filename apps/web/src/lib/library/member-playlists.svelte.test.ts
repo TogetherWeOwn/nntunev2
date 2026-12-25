@@ -132,6 +132,63 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
+/** Whether the browser would ask before it leaves the page now. */
+const asksToStay = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+/** Edits get their answers only from the test, in the order in which they were sent. */
+const holdEdits = () => {
+	const waiting: ((reply: Response) => void)[] = [];
+	fetchMock.mockImplementation((_, { method }) => method === 'GET' ? Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] })) : new Promise((resolve) => waiting.push(resolve)));
+	return waiting;
+};
+
+it('asks before the page is left only while an edit has no answer', async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting = holdEdits();
+	expect(asksToStay()).toBe(false);
+	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2)), store.create()];
+	expect(asksToStay()).toBe(true);
+	await vi.waitFor(() => expect(waiting).toHaveLength(2));
+	waiting[0]!(new Response(null, { status: 204 }));
+	waiting[1]!(Response.json(row('b', 'New'), { status: 201 }));
+	// The second song waits for the first one, so only this page has it.
+	await vi.waitFor(() => expect(waiting).toHaveLength(3));
+	expect(asksToStay()).toBe(true);
+	waiting[2]!(Response.json({ code: 'internal', message: 'no' }, { status: 500 }));
+	await Promise.all(edits);
+	expect(asksToStay()).toBe(false);
+});
+
+it('does not ask for the edits of an account that has gone', async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting = holdEdits();
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(waiting).toHaveLength(1));
+	switchAccount();
+	expect(asksToStay()).toBe(false);
+	await store.load();
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(waiting).toHaveLength(2));
+	waiting[0]!(new Response(null, { status: 204 }));
+	await turn();
+	expect(asksToStay()).toBe(true);
+	waiting[1]!(new Response(null, { status: 204 }));
+	await vi.waitFor(() => expect(asksToStay()).toBe(false));
+	// This edit is what tells the store that its account has gone.
+	switchAccount(false);
+	await store.removeTrack('a', MBID(3));
+	expect(asksToStay()).toBe(false);
+	expect(waiting).toHaveLength(2);
+});
+
+it('does not ask while it sends old playlists, which the browser keeps until the account has them', async () => {
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	const waiting = holdEdits();
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	await vi.waitFor(() => expect(waiting).toHaveLength(1));
+	expect(asksToStay()).toBe(false);
+	waiting[0]!(new Response(null, { status: 204 }));
+	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-1']]));
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};
