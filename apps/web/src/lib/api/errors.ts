@@ -8,6 +8,8 @@ export class ApiError extends Error {
 	retryAfterSeconds?: number;
 	requestId?: string;
 	siteKey?: string;
+	/** The page named no sign-in, so the same request fails until the page is loaded again. */
+	needsReload?: boolean;
 
 	constructor(
 		status: number,

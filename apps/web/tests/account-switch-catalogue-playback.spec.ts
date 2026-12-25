@@ -1126,18 +1126,20 @@ for (const heard of [true, false]) test(`the account settings work again by them
 });
 
 /** The API with what it stores of each listener's own choices. An answer names its sign-in, and a change that names another one is refused. */
-async function storeChoices(context: BrowserContext, origin: string) {
+async function storeChoices(context: BrowserContext, origin: string, answers: { read?: (path: string) => Promise<'down' | 'unnamed' | void> } = {}) {
 	const own = { A: { hidden: [] as string[], taste: [] as string[], mono: false }, B: { hidden: [] as string[], taste: [] as string[], mono: false } };
 	let refused = 0;
 	await context.route((url) => url.origin === origin && /^\/v1\/me\/(hidden|taste-exclusions|settings)/.test(url.pathname), async (route) => {
 		const request = route.request(), { pathname } = new URL(request.url()), method = request.method();
 		const who = /sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
 		if (!who) return route.fallback();
-		const mine = own[who], settings = () => ({ show_unavailable: true, mono_audio: mine.mono, session_binding: binding(who) });
+		const how = method === 'GET' ? await answers.read?.(pathname) : undefined, name = how !== 'unnamed' && { session_binding: binding(who) };
+		if (how === 'down') return route.fulfill({ status: 503, json: { code: 'unavailable', message: 'x', retryable: true } });
+		const mine = own[who], settings = () => ({ show_unavailable: true, mono_audio: mine.mono, ...name });
 		if (method === 'GET') {
 			if (pathname === '/v1/me/settings') return route.fulfill({ json: settings() });
-			if (pathname === '/v1/me/taste-exclusions') return route.fulfill({ json: { items: mine.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), session_binding: binding(who) } });
-			return route.fulfill({ json: { tracks: mine.hidden.map((id) => ({ id, title: 'Song', artist: 'Band' })), artists: [], session_binding: binding(who) } });
+			if (pathname === '/v1/me/taste-exclusions') return route.fulfill({ json: { items: mine.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), ...name } });
+			return route.fulfill({ json: { tracks: mine.hidden.map((id) => ({ id, title: 'Song', artist: 'Band' })), artists: [], ...name } });
 		}
 		if (await request.headerValue('x-nntune-session-binding') !== binding(who)) {
 			refused++;
@@ -1192,4 +1194,62 @@ test('an account setting: after the cookie alone changed, the earlier listener�
 	await mono.click();
 	await expect.poll(() => own.B.mono).toBe(false);
 	expect(refused()).toBe(1);
+});
+
+/** Opens Search with a song's menu on Hide, while the three choices are answered as `read` says. */
+async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>) {
+	await serve(context, origin);
+	const answers: Parameters<typeof storeChoices>[2] = {}, choices = await storeChoices(context, origin, answers);
+	await signIn(page, origin, 'A');
+	answers.read = read;
+	const named = page.waitForResponse((response) => response.url().endsWith('/v1/me/likes/session') && response.ok()).catch(() => undefined);
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	return { ...choices, answers, named };
+}
+
+test(`${HIDE}: a page that loaded none of its choices stores nothing for the next listener after the cookie alone changed`, async ({ context, page, origin }) => {
+	const { own, answers, named } = await openHide(context, page, origin, async () => 'down');
+	await named;
+	await rows(page).first().click({ button: 'right' });
+	await expect(menuItem(page, HIDE)).toBeVisible();
+	await onlyTheCookie(context, origin);
+	answers.read = undefined;
+	await menuItem(page, HIDE).click();
+	await expect(page.getByText('We couldn’t do that. Try again.')).toBeVisible();
+	await expect(rows(page).first()).toContainText('B Search Song 1');
+	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(() => own.B.hidden).toEqual([twoSongs('B', 'Search')[0]!.mbid]);
+	expect(own.A.hidden).toEqual([]);
+});
+
+for (const how of ['is slow', 'failed once'] as const) test(`${HIDE}: stored once for the listener who pressed when the hidden list ${how}`, async ({ context, page, origin }) => {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	let lists = 0;
+	const { own, refused } = await openHide(context, page, origin, async (path) => {
+		if (path !== '/v1/me/hidden' || lists++) return;
+		if (how === 'failed once') return 'down';
+		await promise;
+	});
+	await expect.poll(() => lists).toBe(1);
+	await pressMenu(page, 0, HIDE);
+	resolve();
+	await expect.poll(() => own.A.hidden).toEqual([twoSongs('A', 'Search')[0]!.mbid]);
+	await expect(page.getByText(/again\./)).toHaveCount(0);
+	expect([own.A.hidden.length, own.B.hidden, refused()]).toEqual([1, [], 0]);
+});
+
+test(`${HIDE}: a page whose answers named no sign-in tells the listener to reload it, and works after that`, async ({ context, page, origin }) => {
+	const { own, refused, answers } = await openHide(context, page, origin, async () => 'unnamed');
+	await context.route('**/v1/me/likes/session', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'x', retryable: true } }));
+	await page.reload();
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	await pressMenu(page, 0, HIDE);
+	await expect(page.getByText('We couldn’t do that. Reload this page and try again.')).toBeVisible();
+	expect([own.A.hidden, own.B.hidden, refused()]).toEqual([[], [], 1]);
+	answers.read = undefined;
+	await page.reload();
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(() => own.A.hidden).toEqual([twoSongs('A', 'Search')[0]!.mbid]);
 });

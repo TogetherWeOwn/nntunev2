@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { ApiError, GENDERS, type Gender } from '#lib/api/client.js';
+	import { ApiError, GENDERS, needsReload, type Gender } from '#lib/api/client.js';
 	import { countryOptions } from '#lib/settings/countries.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -16,7 +16,7 @@
 	let saving = $state(false);
 	let saved = $state(false);
 	let edited = false;
-	let failure = $state<{ reference?: string } | null>(null);
+	let failure = $state<{ reference?: string; reload: boolean } | null>(null);
 	const today = new Date().toISOString().slice(0, 10);
 
 	onMount(() => {
@@ -50,7 +50,7 @@
 			saved = true;
 			edited = false;
 		} catch (cause) {
-			failure = { reference: cause instanceof ApiError ? cause.requestId : undefined };
+			failure = { reload: needsReload(cause), reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			saving = false;
 		}
@@ -85,7 +85,7 @@
 			<span role="status">{saved ? 'Saved.' : ''}</span>
 		</div>
 		{#if failure}
-			<p role="alert">We couldn’t save your profile. Check the details and try again.
+			<p role="alert">We couldn’t save your profile. {failure.reload ? 'Reload this page' : 'Check the details'} and try again.
 				{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</p>
 		{/if}
 	</form>

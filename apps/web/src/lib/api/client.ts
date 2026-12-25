@@ -1298,6 +1298,7 @@ export class ApiClient {
 			const aborted = new Promise<never>((_, reject) => {
 				signal.addEventListener('abort', () => reject(signal.reason), { once: true });
 			});
+			const asked = turn++;
 			const dispatch = async () => this.fetchFn(url, {
 				...init,
 				...(session && { cache: 'no-store' } as const),
@@ -1354,6 +1355,7 @@ export class ApiClient {
 			try {
 				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
+				if (session) noteName(session.owner, data, asked);
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {
 				if (session) assertCurrent();
@@ -1418,22 +1420,30 @@ type ObservedAccount = ReturnType<typeof observeAccountSession>;
  * A press made during a sign-in, or on what the page still showed of an earlier listener, is nobody's. The next press works.
  */
 export function bindPress(account: ObservedAccount, asker?: AccountSession) {
-	const known = asker ?? actingListener();
+	const known = asker ?? actingListener(), made = ++turn;
 	const leftBehind = account.prepare() && !known;
 	const presser: Listener = known ?? currentListener();
 	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
 	// The store then also hears when this session ends.
 	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
+	const owned = async () => 'run' in presser ? presser as AccountSession : captured;
 	return {
+		/** Whose the page was at the press. False if only a question from after it was answered: the cookie can have changed by then. */
+		async name() {
+			const owner = await owned(), known = () => owner && names.get(owner);
+			if (!(known()?.asked! < made)) await naming;
+			const name = known();
+			return !name || (name.asked < made && name.signIn);
+		},
 		isCurrent: () => !leftBehind && presser.isCurrent(),
 		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
 		async tells(kept = true) {
 			// A page that finds out about a switch takes back what it has said, so it finds out first.
-			await captured;
-			return leftBehind || (kept && presser.isCurrent()) || await nobodys || !!await marks;
+			const owner = await owned();
+			return leftBehind || (!!owner && missed.has(owner)) || (kept && presser.isCurrent()) || await nobodys || !!await marks;
 		},
 		async send<T>(request: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
-			const owner = 'run' in presser ? presser as AccountSession : await captured;
+			const owner = await owned();
 			if (leftBehind || !owner || await nobodys || !presser.isCurrent()) throw new Error('Account changed');
 			return asOwner(owner, request);
 		}
@@ -1455,15 +1465,24 @@ export async function accountClient(account: ObservedAccount): Promise<ApiClient
 }
 
 /**
- * The sign-in that this page's hidden list, account settings and taste profile were loaded for. Every change of them names it, and the API stores nothing (412)
+ * The sign-in that this page belongs to. Every change of its hidden list, account settings and taste profile names it, and the API stores nothing (412)
  * if the cookie is of another one by then. That cookie can come without any other sign of it in the browser.
+ * Any answer can tell, and the question that left first counts. `turn` goes up with every question and every press.
  */
-const choicesOf = new WeakMap<AccountSession, string>();
+const names = new WeakMap<AccountSession, { signIn: string; asked: number }>();
+let turn = 0, naming: Promise<unknown> | undefined;
+/** Sessions that ended because this page had missed a sign-in. Whoever pressed is still here, and is told. */
+const missed = new WeakSet<AccountSession>();
+function noteName(owner: AccountSession, answer: unknown, asked: number) {
+	const signIn = (answer as OfSignIn | null | undefined)?.session_binding;
+	if (validSessionBinding(signIn) && !(names.get(owner)?.asked! <= asked)) names.set(owner, { signIn, asked });
+}
 
 export const isOtherSignIn = (cause: unknown) => cause instanceof ApiError && cause.status === 412;
 
 /** The page missed a sign-in. A new generation ends every session from before it, in every tab, and they load for the listener of now. */
 const missedSignIn = (owner: AccountSession) => owner.run(() => {
+	missed.add(owner);
 	try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
 	endSessions();
 });
@@ -1471,28 +1490,35 @@ const missedSignIn = (owner: AccountSession) => owner.run(() => {
 /** Reads one of the three. An answer for another sign-in than the page's is dropped. */
 export async function readChoices<T extends OfSignIn>(account: ObservedAccount, read: (api: ApiClient) => Promise<T>) {
 	const api = await accountClient(account), owner = heldAccountSession();
-	const { session_binding: signIn, ...choices } = await read(api);
-	if (owner && validSessionBinding(signIn)) {
-		if ((choicesOf.get(owner) ?? signIn) !== signIn) {
-			await missedSignIn(owner);
-			throw new Error('Account changed');
-		}
-		choicesOf.set(owner, signIn);
+	const answer = read(api);
+	// After a failure the page asks at once whose it is. The next press is too late for that.
+	naming = Promise.all([naming, answer.catch((cause) => owner && !names.has(owner) && cause?.status !== 401 && api.get('/v1/me/likes/session'))]).catch(() => {});
+	const { session_binding: signIn, ...choices } = await answer;
+	if (owner && validSessionBinding(signIn) && (names.get(owner)?.signIn ?? signIn) !== signIn) {
+		await missedSignIn(owner);
+		throw new Error('Account changed');
 	}
 	return choices;
 }
 
 /** Sends one change of them. It names nobody if no answer has said whose the page is, and only an API from before the names takes that. */
-export const sendChoice = (presser: ReturnType<typeof bindPress>, change: (api: ApiClient, named?: Named) => Promise<unknown>) =>
-	presser.send(async (api, owner) => {
-		const signIn = choicesOf.get(owner);
+export async function sendChoice(presser: ReturnType<typeof bindPress>, change: (api: ApiClient, named?: Named) => Promise<unknown>) {
+	const name = await presser.name();
+	if (!name) throw new Error('Nobody knows whose press it was');
+	return presser.send(async (api, owner) => {
 		try {
-			await change(api, of(signIn ?? null));
+			await change(api, name === true ? undefined : of(name));
 		} catch (cause) {
-			if (signIn && isOtherSignIn(cause)) await missedSignIn(owner);
+			if (isOtherSignIn(cause)) {
+				if (name === true) (cause as ApiError).needsReload = true;
+				else await missedSignIn(owner);
+			}
 			throw cause;
 		}
 	});
+}
+
+export const needsReload = (cause: unknown) => cause instanceof ApiError && !!cause.needsReload;
 
 /** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
 export function reloadAfterSwitch(load: () => unknown) {

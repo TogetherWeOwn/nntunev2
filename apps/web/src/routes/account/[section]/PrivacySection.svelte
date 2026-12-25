@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { ApiClient, ApiError, needsReload } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	let settled = $state(false);
-	let saveFailure = $state<{ reference?: string } | null>(null);
+	let saveFailure = $state<{ reference?: string; reload: boolean } | null>(null);
 	let exporting = $state(false);
 	let exported = $state(false);
 	let exportFailure = $state<{ message: string; reference?: string } | null>(null);
@@ -20,7 +20,7 @@
 	async function toggleTailored() {
 		saveFailure = null;
 		await memberSettings.update({ tailored_recommendations: !memberSettings.value.tailored_recommendations }).catch((cause: unknown) => {
-			saveFailure = { reference: cause instanceof ApiError ? cause.requestId : undefined };
+			saveFailure = { reload: needsReload(cause), reference: cause instanceof ApiError ? cause.requestId : undefined };
 		});
 	}
 
@@ -70,7 +70,7 @@
 	{#if settled && !memberSettings.loaded}
 		<p role="alert">We couldn’t load this setting. Reload the page to try again, or <a href="/login">sign in</a>.</p>
 	{:else if saveFailure}
-		<p role="alert">We couldn’t save this setting. Try again.
+		<p role="alert">We couldn’t save this setting. {saveFailure.reload ? 'Reload this page and try' : 'Try'} again.
 			{#if saveFailure.reference}<ErrorReference reference={saveFailure.reference} />{/if}</p>
 	{/if}
 </section>

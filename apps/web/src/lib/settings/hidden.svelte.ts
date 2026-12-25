@@ -1,9 +1,11 @@
-import { ApiError, bindPress, isOtherSignIn, readChoices, reloadAfterSwitch, sendChoice, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiError, bindPress, isOtherSignIn, needsReload, readChoices, reloadAfterSwitch, sendChoice, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
 import { pushToast } from '../shell/toasts.js';
 
+/** False if it failed, `reload` if only a new load of the page helps, and undefined if the listener who pressed has gone while it waited. */
+export type Saved = boolean | 'reload' | undefined;
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
@@ -48,8 +50,7 @@ function createHidden() {
 		})());
 	}
 
-	/** False if it failed, and undefined if the listener who pressed has gone while it waited. */
-	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
+	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<Saved> {
 		const key = id.toLowerCase();
 		const presser = bindPress(account, asker);
 		const run = epoch;
@@ -79,6 +80,7 @@ function createHidden() {
 			return true;
 		} catch (cause) {
 			if (run === epoch && map().get(key) === (next ?? undefined)) write(before);
+			if (needsReload(cause)) return 'reload';
 			return isOtherSignIn(cause) || await presser.tells(run === epoch) ? false : undefined;
 		}
 	}
@@ -115,7 +117,9 @@ export const isQueueTrackBlocked = (track: Track) =>
 export const queueTrackMenuActions = (track: Track) =>
 	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
 
-const say = (saved: Promise<boolean | undefined>) => void saved.then((done) => { if (done === false) pushToast('We couldn’t do that. Try again.'); });
+const say = (saved: Promise<Saved>) => void saved.then((done) => {
+	if (done === false || done === 'reload') pushToast(`We couldn’t do that. ${done ? 'Reload this page and try' : 'Try'} again.`);
+});
 
 /** For a button that shows a hidden song again, or a song of a hidden artist. */
 export const showAgain = (target: HideTarget) =>
