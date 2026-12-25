@@ -378,6 +378,8 @@ async fn evidence(mirror: &Mirrored) {
         ),
         (song(999, (1, 1), 1), review(ReviewReason::NoCandidate)),
         (named("fixture band", "OUTRO", 90_000), is(4, by_text)),
+        // Two artists have this name, and only one of them plays the song.
+        (named("Bare Duo", "Solo", 175_000), is(23, by_text)),
         (named("Fixture Band", "Song", 200_000), ambiguous()),
         (named("Fixture Band", "Guest Song", 140_000), ambiguous()),
         (
