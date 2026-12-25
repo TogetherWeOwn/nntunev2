@@ -143,6 +143,7 @@ describe('saved items', () => {
 	});
 
 	it('does not carry unsaved changes into a context made under another auth generation', async () => {
+		accountServer([]);
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 		saved.reload();
 		local.setItem(AUTH_GENERATION_KEY, 'generation-a');
@@ -424,6 +425,7 @@ describe('saved items on the account', () => {
 		});
 
 		it.each([{ next: 'A', shown: 1 }, { next: 'B', shown: 0 }])('a save A made before the tab knew its library is there $shown times when $next is signed in', async ({ next, shown }) => {
+			accountServer([]);
 			session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 			signIn('A');
 			saved.reload();
@@ -623,6 +625,7 @@ describe('choices a page has not sent when it is left or another tab chooses', (
 
 	it('the first save of a new tab is kept when the page is left before the tab knows its library', async () => {
 		const account = memberAccount(), tab = newTab();
+		vi.mocked(ensureLibraryScope).mockReturnValueOnce(new Promise(() => {}));
 		pressHeart(await load(tab));
 		await settle();
 		expect(account.sent).toEqual([]);
@@ -632,6 +635,26 @@ describe('choices a page has not sent when it is left or another tab chooses', (
 		await quiet(next);
 		expect([...account.rows.keys()]).toEqual([one.id]);
 		expect(next.has('album', one.id)).toBe(true);
+	});
+
+	it.each([
+		{ name: 'is sent all the same', status: 200 },
+		{ name: 'is taken back with a notice when the account refuses it', status: 503 }
+	])('a save of a page that was left $name when the next page never learns its library', async ({ status }) => {
+		const account = memberAccount(), tab = newTab();
+		vi.mocked(ensureLibraryScope).mockReturnValueOnce(new Promise(() => {}));
+		pressHeart(await load(tab));
+		await settle();
+		if (status !== 200) account.meet = () => Promise.resolve(refusal(status));
+		const next = await load(tab);
+		await quiet(next);
+		const kept = status === 200;
+		expect([...account.rows.keys()]).toEqual(kept ? [one.id] : []);
+		expect(next.has('album', one.id)).toBe(kept);
+		expect(messages(next)).toHaveLength(kept ? 0 : 1);
+		next.sync();
+		await quiet(next);
+		expect(account.sent).toEqual(kept ? ['PUT'] : []);
 	});
 
 	describe.each([
@@ -909,6 +932,31 @@ describe('choices a page has not sent when it is left or another tab chooses', (
 			expect([...account.rows.keys()]).toEqual([one.id]);
 			expect(page.has('album', one.id)).toBe(true);
 		});
+	});
+
+	it('a removal is kept when the account refuses the pin before it and the page is then left', async () => {
+		const account = memberAccount(1), tab = newTab('tab');
+		await quiet(await load(tab));
+		const read = Promise.withResolvers<void>();
+		account.meet = ({ method }, answer) => (method === 'GET' ? read.promise.then(answer) : undefined);
+		const page = await load(tab);
+		page.pin('album', one.id, true);
+		pressHeart(page);
+		account.meet = ({ method, body }) => (body.pinned ? Promise.resolve(refusal(503)) : method === 'DELETE' ? never() : undefined);
+		read.resolve();
+		await vi.waitFor(() => expect(messages(page)).toHaveLength(1));
+		await settle();
+		account.meet = undefined;
+		tab.events.dispatchEvent(new Event('pagehide'));
+		const next = await load(tab);
+		await quiet(next);
+		expect(next.has('album', one.id)).toBe(false);
+		expect([...account.rows.keys()]).toEqual([]);
+	});
+
+	it('loads on an http address, where browsers have no crypto.randomUUID', async () => {
+		vi.stubGlobal('crypto', { subtle: crypto.subtle });
+		await expect(load(newTab('tab'))).resolves.toBeTruthy();
 	});
 
 	it.each([true, false])('a refusal that arrives while the page is being left is told once, on the page the member sees (left: %s)', async (goes) => {

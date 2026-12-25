@@ -173,7 +173,7 @@ function createSavedStore() {
 	/** Changes taken back because no answer came, newest first. If the page turns out to have been on its way out, the next page sends them after all. */
 	let unanswered: { at: number; restore: () => void }[] = [];
 	let chosen = 0;
-	const page = typeof window === 'undefined' ? '' : crypto.randomUUID();
+	const page = typeof window === 'undefined' ? '' : `${Date.now()}-${Math.random()}`;
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
 	let touched = false;
@@ -354,8 +354,8 @@ function createSavedStore() {
 
 	/** Takes over what the tab still owes, from its last page or from a time without a network. Runs before the account is read. */
 	function resend() {
-		if (loadedKey && loadedKey === resentKey) return;
-		resentKey = loadedKey;
+		if (resentKey === (loadedKey ?? '')) return;
+		resentKey = loadedKey ?? '';
 		const choices = readChoices(signIn);
 		for (const [name, sent] of Object.entries(readOwed(signIn))) {
 			const [kind, id = ''] = name.split(':') as [SavedKind, string?];
@@ -365,7 +365,7 @@ function createSavedStore() {
 				continue;
 			}
 			show(kind, id, choice.item);
-			if (loadedKey) push(kind, id, choice, (api) => sendChoice(api, kind, id, choice));
+			push(kind, id, choice, (api) => sendChoice(api, kind, id, choice));
 		}
 	}
 
@@ -413,9 +413,9 @@ function createSavedStore() {
 		const latest = () => readChoices(by)[name] ?? own;
 		const elsewhere = (choice: Choice) => choice.id !== own.id && !choice.id.startsWith(page);
 		owe(by, name, !!readOwed(by)[name]);
-		if (!key) return;
 		touched = true;
-		const gate = ready;
+		// Without a key the tab first asks for one. If it gets one, `resend` takes over. If not, the change is sent without it.
+		const gate = key ? ready : ensureScope().then(sync, () => {});
 		writes = writes.then(() => gate).then(async () => {
 			let settled = '';
 			let refused = false;
@@ -424,17 +424,18 @@ function createSavedStore() {
 				const choice = latest();
 				const other = elsewhere(choice);
 				if (other ? choice.id === settled || (choice.done && !readOwed(by)[name]) : settled) break;
+				const sending = other ? choice : own;
 				owe(by, name, true);
 				try {
 					await deliver(by, visit, other ? (api) => sendChoice(api, kind, id, choice) : send);
-					settled = other ? choice.id : own.id;
+					settled = sending.id;
 				} catch (cause) {
 					const here = await stays(visit);
 					if (loadedKey !== key || by !== knownSignIn()) return sync();
 					if (!here) return;
 					// This one may have arrived all the same, and last. So a newer choice goes again.
 					const now = latest();
-					if (now.id !== choice.id && (other || elsewhere(now))) continue;
+					if (now.id !== sending.id && (other || elsewhere(now))) continue;
 					if (now.done && cause instanceof TypeError) {
 						show(kind, id, now.item);
 						hydratedKey = resentKey = null;
@@ -446,10 +447,10 @@ function createSavedStore() {
 						commit(before ? [before, ...rest] : rest);
 					}
 					const previous = other ? undefined : last;
-					if (now.id === choice.id) keepChoice(by, name, previous);
-					if (now.id === choice.id && cause instanceof TypeError) unanswered.unshift({ at: Date.now(), restore: () => {
+					if (now.id === sending.id) keepChoice(by, name, previous);
+					if (now.id === sending.id && cause instanceof TypeError) unanswered.unshift({ at: Date.now(), restore: () => {
 						if (by !== knownSignIn() || readChoices(by)[name]?.id !== previous?.id) return;
-						keepChoice(by, name, choice);
+						keepChoice(by, name, sending);
 						owe(by, name, true);
 					} });
 					pushToast(failure(cause));

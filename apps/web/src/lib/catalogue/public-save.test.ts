@@ -116,4 +116,31 @@ describe('togglePublicSave across missed switches', () => {
 		expect(ok).toBe(false);
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
+
+	const down = (status: number) => () => Response.json({ code: 'unavailable', message: 'refused', retryable: false }, { status });
+	it.each([
+		{ name: 'the network is gone', fail: () => { throw new TypeError('Failed to fetch'); }, only: false },
+		{ name: 'the server is down', fail: down(503), only: false },
+		{ name: 'the session has ended', fail: down(401), only: false },
+		{ name: 'only the session read fails', fail: down(503), only: true }
+	])('a first save in a new tab is on the account or taken back with a notice when $name', async ({ fail, only }) => {
+		setupBrowser().writeGen('gen-A');
+		const account: string[] = [];
+		vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+			const path = new URL(url, 'https://api.example.test').pathname;
+			if (!only || path === '/v1/me/likes/session') return fail();
+			if (init.method === 'PUT') account.push(path.split('/').at(-1)!);
+			return Response.json({ kind: 'album', id: ALBUM_ID, title: 'Fresh', subtitle: '', art_path: null, saved_at: 10, pinned_at: null });
+		});
+		const { listener } = await import('../listener/index.svelte.js');
+		const { saved } = await import('../library/saved.svelte.js');
+		const { readToasts } = await import('../shell/toasts.js');
+		const { togglePublicSave } = await import('./public-save.js');
+
+		const owner = await listener.acquire();
+		expect(await togglePublicSave({ owner, wasSaved: false, target: freshTarget, revalidate: async () => freshTarget })).toBe(only);
+		expect(account).toEqual(only ? [ALBUM_ID] : []);
+		expect(saved.has('album', ALBUM_ID)).toBe(only);
+		expect(readToasts().map((toast) => toast.message)).toEqual(only ? [] : ['Could not update your library. Try again.']);
+	});
 });
