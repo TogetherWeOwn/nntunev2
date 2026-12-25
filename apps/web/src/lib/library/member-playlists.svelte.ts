@@ -135,7 +135,7 @@ function createOwnerMemberPlaylists(owner: ListenerOwner): MemberPlaylistsStore 
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
 	async function change(message: string, show: () => void, send: (client: PlaylistClient) => Promise<unknown>, lane?: string): Promise<boolean> {
-		if (!owner.isCurrent()) return false;
+		if (!owner.ensureCurrent()) return false;
 		show();
 		try {
 			const client = api();
@@ -202,7 +202,7 @@ function createOwnerMemberPlaylists(owner: ListenerOwner): MemberPlaylistsStore 
 		},
 
 		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
-			if (!owner.isCurrent()) return;
+			if (!owner.ensureCurrent()) return;
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
 				const row = await api().createPlaylist({
@@ -232,7 +232,7 @@ function createOwnerMemberPlaylists(owner: ListenerOwner): MemberPlaylistsStore 
 		},
 
 		async duplicate(id: string): Promise<PlaylistSummary | undefined> {
-			if (!owner.isCurrent()) return;
+			if (!owner.ensureCurrent()) return;
 			try {
 				const row = await api().duplicatePlaylist(id);
 				if (!owner.isCurrent()) return;
@@ -288,7 +288,7 @@ function createOwnerMemberPlaylists(owner: ListenerOwner): MemberPlaylistsStore 
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {
 			const clean = cleanName(name);
-			if (!clean || !owner.isCurrent()) return;
+			if (!clean || !owner.ensureCurrent()) return;
 			try {
 				const row = await api().createPlaylistFolder(clean);
 				if (!owner.isCurrent()) return;
@@ -356,6 +356,12 @@ function runOnPlaylists<T>(run: (store: MemberPlaylistsStore) => Promise<T>, fal
 	return activePlaylists().then((store) => (store ? run(store) : fallback));
 }
 
+function mutatePlaylists<T>(run: (store: MemberPlaylistsStore) => Promise<T>, fallback: T): Promise<T> {
+	const owner = listener.current;
+	if (!owner || !owner.ensureCurrent()) return Promise.resolve(fallback);
+	return run(playlistsStore.forOwner(owner));
+}
+
 export const memberPlaylists: MemberPlaylistsStore = {
 	get playlists() { return playlistsStore.current.playlists; },
 	get folders() { return playlistsStore.current.folders; },
@@ -367,15 +373,29 @@ export const memberPlaylists: MemberPlaylistsStore = {
 	holds: (id, mbid) => playlistsStore.current.holds(id, mbid),
 	read: (id, signal) => runOnPlaylists((store) => store.read(id, signal), null),
 	recommendations: (id, signal) => runOnPlaylists((store) => store.recommendations(id, signal), []),
-	create: (options) => runOnPlaylists((store) => store.create(options), undefined),
-	update: (id, patch) => runOnPlaylists((store) => store.update(id, patch), false),
-	remove: (id) => runOnPlaylists((store) => store.remove(id), false),
-	duplicate: (id) => runOnPlaylists((store) => store.duplicate(id), undefined),
-	add: (id, ids) => runOnPlaylists((store) => store.add(id, ids), false),
-	removeTrack: (id, mbid) => runOnPlaylists((store) => store.removeTrack(id, mbid), false),
-	reorderTracks: (id, order) => runOnPlaylists((store) => store.reorderTracks(id, order), false),
-	setCover: (id, cover) => runOnPlaylists((store) => store.setCover(id, cover), false),
-	createFolder: (name) => runOnPlaylists((store) => store.createFolder(name), undefined),
-	renameFolder: (id, name) => runOnPlaylists((store) => store.renameFolder(id, name), false),
-	deleteFolder: (id) => runOnPlaylists((store) => store.deleteFolder(id), false)
+	create: (options) => {
+		const owner = listener.current;
+		if (owner) {
+			if (!owner.ensureCurrent()) return Promise.resolve(undefined);
+			return playlistsStore.forOwner(owner).create(options);
+		}
+		return activePlaylists().then((store) => (store ? store.create(options) : undefined));
+	},
+	update: (id, patch) => mutatePlaylists((store) => store.update(id, patch), false),
+	remove: (id) => mutatePlaylists((store) => store.remove(id), false),
+	duplicate: (id) => mutatePlaylists((store) => store.duplicate(id), undefined),
+	add: (id, ids) => mutatePlaylists((store) => store.add(id, ids), false),
+	removeTrack: (id, mbid) => mutatePlaylists((store) => store.removeTrack(id, mbid), false),
+	reorderTracks: (id, order) => mutatePlaylists((store) => store.reorderTracks(id, order), false),
+	setCover: (id, cover) => mutatePlaylists((store) => store.setCover(id, cover), false),
+	createFolder: (name) => {
+		const owner = listener.current;
+		if (owner) {
+			if (!owner.ensureCurrent()) return Promise.resolve(undefined);
+			return playlistsStore.forOwner(owner).createFolder(name);
+		}
+		return activePlaylists().then((store) => (store ? store.createFolder(name) : undefined));
+	},
+	renameFolder: (id, name) => mutatePlaylists((store) => store.renameFolder(id, name), false),
+	deleteFolder: (id) => mutatePlaylists((store) => store.deleteFolder(id), false)
 };

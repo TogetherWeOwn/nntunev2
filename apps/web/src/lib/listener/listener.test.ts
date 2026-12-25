@@ -132,9 +132,14 @@ describe('listener host whole-owner replacement', () => {
 		expect(listener.current).toBe(ownerD);
 		expect(switches).toEqual(['stale', 'transition', 'fence']);
 
+		browser.writeGen('gen-E');
+		browser.dispatchStorage(LIBRARY_AUTH_TRANSITION_KEY, { oldValue: null, newValue: 'signin:tx-2' });
+		expect(listener.current).toBeNull();
+		expect(switches).toEqual(['stale', 'transition', 'fence', 'signin']);
+
 		notifyLocalAuthTransition();
 		expect(listener.current).toBeNull();
-		expect(switches).toEqual(['stale', 'transition', 'fence', 'local']);
+		expect(switches).toEqual(['stale', 'transition', 'fence', 'signin', 'local']);
 		off();
 	});
 

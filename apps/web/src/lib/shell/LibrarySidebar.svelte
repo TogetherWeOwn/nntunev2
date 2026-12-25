@@ -64,12 +64,15 @@
 	}
 
 	function openRowMenu(invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) {
-		rowMenu = { ...menuAt(invoker, label, actions), ...point };
+		const owner = untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
+		rowMenu = { ...menuAt(invoker, label, actions), owner, ...point };
 	}
 
 	function itemActions(item: LibraryItem) {
+		const owner = untrack(() => listener.current);
 		const playlist = item.kind === 'playlist' ? memberPlaylists.get(item.id) : undefined;
-		return playlist ? playlistActions(playlist) : undefined;
+		return playlist ? playlistActions(playlist, undefined, owner) : undefined;
 	}
 
 	function openSearch() {
@@ -91,6 +94,13 @@
 		setPrefs({ ...prefs, view });
 		menu = null;
 	}
+
+	$effect(() => listener.onSwitch((reason) => {
+		if (reason !== 'expired') {
+			menu = null;
+			rowMenu = null;
+		}
+	}));
 
 	$effect(() => {
 		if (!listener.current) return;

@@ -7,7 +7,8 @@ import {
 	browserStorage,
 	clearSnapshot,
 	invalidateLibraryCache,
-	LIBRARY_AUTH_TRANSITION_KEY,
+	isAuthTransitionEvent,
+	isSignInTransition,
 	type LibraryItem,
 	type SnapshotStorage
 } from './cache.js';
@@ -52,6 +53,16 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 		clearRecentFindsAtAuthBoundary(browserStorage('session'), browserStorage('local'));
 	}
 
+	function recoverStaleOwner() {
+		if (!alive) return;
+		account = undefined;
+		accountOwner = undefined;
+		boundary();
+		refresher.handleLocalAuthTransition();
+		if (!listener.current) player.purgeAtAuthBoundary();
+		void refresher.refresh();
+	}
+
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		onAccessRefused: () => { options.onBoundary?.(); player.purgeAtAuthBoundary(); },
@@ -72,7 +83,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			}
 			if (sessionBinding && runIfCurrent) {
 				const publish = () => {
-					trackLikes ??= likesModule?.createLibraryTrackLikes();
+					trackLikes ??= likesModule?.createLibraryTrackLikes(undefined, recoverStaleOwner);
 					void trackLikes?.publish(receipt, state.items);
 				};
 				if (likesModule) publish();
@@ -128,16 +139,15 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 		handleLocalAuthTransition() { boundary(); refresher.handleLocalAuthTransition(); },
 		start(): () => void {
 			const onStorage = (event: StorageEvent) => {
-				if (event.key === LIBRARY_AUTH_TRANSITION_KEY && !(event.oldValue != null && event.newValue === null)) boundary();
+				if (isAuthTransitionEvent(event)) boundary();
 				refresher.handleAuthTransition(event);
+				if (isSignInTransition(event) && alive) void refresher.refresh();
 			};
 			window.addEventListener('storage', onStorage);
 			const unsubscribe = subscribeLocalAuthTransition(this.handleLocalAuthTransition);
 			const offStale = listener.onStalePress((stale) => {
 				if (stale !== accountOwner) return;
-				accountOwner = undefined;
-				if (!listener.current) player.purgeAtAuthBoundary();
-				void refresher.refresh();
+				recoverStaleOwner();
 			});
 			const lifetime = new AbortController();
 			subscribeAuthFenceInvalidation(() => trackLikes?.invalidate(), lifetime.signal);

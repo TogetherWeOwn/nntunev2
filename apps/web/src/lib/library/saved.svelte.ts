@@ -1,9 +1,11 @@
-import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
+import { untrack } from 'svelte';
+import { ApiError, type ApiClient, type MemberLibraryItem, type MemberLibraryWrite } from '../api/client.js';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
-import { listener } from '../listener/index.svelte.js';
+import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
+	clearSnapshot,
 	LIBRARY_SAVED_KEY,
 	libraryContextKey
 } from './cache.js';
@@ -150,18 +152,35 @@ function createSavedStore() {
 		hydrate();
 	}
 
+	function clearAtBoundary(purgeStorage: boolean) {
+		const previousKey = loadedKey ?? currentKey();
+		hydratedKey = null;
+		loadedKey = null;
+		attempted = false;
+		unsavedGeneration = undefined;
+		items = [];
+		legacy = [];
+		if (purgeStorage) {
+			if (previousKey) {
+				try { browserStorage('local')?.removeItem(previousKey); } catch {}
+			}
+			clearSnapshot(browserStorage('session'));
+		}
+	}
+
 	function watch() {
 		if (watching || typeof window === 'undefined') return;
 		watching = true;
-		listener.onSwitch(() => {
-			hydratedKey = null;
-			reload();
+		listener.onSwitch((reason) => {
+			clearAtBoundary(reason !== 'fence');
 		});
 	}
 
 	let scoping: Promise<string | undefined> | undefined;
 	const ensureScope = () =>
 		(scoping ??= import('./scope.js').then((scope) => scope.ensureLibraryScope()).finally(() => (scoping = undefined)));
+	const ensureScopeFor = (owner: ListenerOwner) =>
+		import('./scope.js').then((scope) => scope.ensureLibraryScopeFor(owner));
 
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
@@ -247,7 +266,11 @@ function createSavedStore() {
 					legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
 					commit(list.items);
 				}
-			} catch {
+			} catch (cause) {
+				if (cause instanceof ApiError && cause.status === 401 && loadedKey === key) {
+					clearAtBoundary(true);
+					return;
+				}
 				if (hydratedKey === key) hydratedKey = null;
 			}
 		})();
@@ -296,7 +319,9 @@ function createSavedStore() {
 		if (existing) push(kind, id, existing, (api) => api.deleteMemberLibraryItem(kind, id));
 	}
 
-	function pin(kind: SavedKind, rawId: string, pinned: boolean) {
+	function pin(kind: SavedKind, rawId: string, pinned: boolean, explicitOwner?: ListenerOwner | null) {
+		const owner = explicitOwner ?? untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
 		sync();
 		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
@@ -304,6 +329,86 @@ function createSavedStore() {
 		const { pinnedAt: _, ...rest } = existing;
 		commit(items.map((entry) => (entry === existing ? { ...rest, ...(pinned && { pinnedAt: Date.now() }) } : entry)));
 		push(kind, id, existing, (api) => api.pinMemberLibraryItem(kind, id, pinned));
+	}
+
+	async function prepareOwner(owner: ListenerOwner): Promise<boolean> {
+		if (!owner.isCurrent()) return false;
+		if (!currentKey()) await ensureScopeFor(owner).catch(() => undefined);
+		if (!owner.isCurrent()) return false;
+		if (currentKey()) {
+			sync();
+			await ready;
+		}
+		return owner.isCurrent();
+	}
+
+	async function saveFor(owner: ListenerOwner, target: SavedTarget): Promise<boolean> {
+		const prepared = await prepareOwner(owner);
+		if (!prepared || !owner.isCurrent()) return false;
+		const id = norm(target.id);
+		if (items.some(sameItem(target.kind, id))) return true;
+		if (items.length >= MAX_SAVED_ITEMS) {
+			pushToast(LIBRARY_FULL);
+			return false;
+		}
+		const item: SavedItem = {
+			kind: target.kind, id, title: target.title, subtitle: target.subtitle, artPath: target.artPath, savedAt: Date.now()
+		};
+		touched = true;
+		items = [item, ...items].slice(0, MAX_SAVED_ITEMS);
+		store();
+		const gate = ready;
+		let ok = false;
+		const run = writes.then(() => gate).then(async () => {
+			if (!owner.isCurrent()) return;
+			try {
+				await owner.api.putMemberLibraryItem(item.kind, id, toWire(item));
+				ok = true;
+			} catch (cause) {
+				if (!owner.isCurrent()) return;
+				hydratedKey = null;
+				if (items.find(sameItem(item.kind, id)) === item) {
+					items = items.filter((entry) => !sameItem(item.kind, id)(entry));
+					store();
+				}
+				pushToast(failure(cause));
+			}
+		});
+		writes = run;
+		await run;
+		return ok;
+	}
+
+	async function removeFor(owner: ListenerOwner, kind: SavedKind, rawId: string): Promise<boolean> {
+		if (!owner.ensureCurrent()) return false;
+		const prepared = await prepareOwner(owner);
+		if (!prepared || !owner.isCurrent()) return false;
+		const id = norm(rawId);
+		const existing = items.find(sameItem(kind, id));
+		if (!existing) return true;
+		touched = true;
+		items = items.filter((entry) => !sameItem(kind, id)(entry));
+		store();
+		const gate = ready;
+		let ok = false;
+		const run = writes.then(() => gate).then(async () => {
+			if (!owner.isCurrent()) return;
+			try {
+				await owner.api.deleteMemberLibraryItem(kind, id);
+				ok = true;
+			} catch (cause) {
+				if (!owner.isCurrent()) return;
+				hydratedKey = null;
+				if (!items.some(sameItem(kind, id))) {
+					items = [existing, ...items].slice(0, MAX_SAVED_ITEMS);
+					store();
+				}
+				pushToast(failure(cause));
+			}
+		});
+		writes = run;
+		await run;
+		return ok;
 	}
 
 	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(id)));
@@ -330,6 +435,8 @@ function createSavedStore() {
 			upsert(item);
 			return true;
 		},
+		saveFor,
+		removeFor,
 		remove,
 		upsert,
 		pin,

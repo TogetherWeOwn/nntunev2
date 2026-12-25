@@ -112,7 +112,7 @@
 				onshuffle={() => void playRows(player, shuffled(shown))}
 				menu={[
 					{ label: 'Add all to queue', run: () => void addRowsToQueue(player, shown) },
-					{ label: 'Make this a playlist', run: () => void playlistFromLiked(recordingIds(shown)) }
+					{ label: 'Make this a playlist', run: () => void playlistFromLiked(recordingIds(shown), listing.owner) }
 				]}
 				bind:query bind:sort bind:view sorts={sortChoices(rows)} />
 			{#if shown.length === 0}

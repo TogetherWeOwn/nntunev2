@@ -66,14 +66,12 @@
 			}
 			const verified = await owner.session.run(() => !signal.aborted);
 			if (signal.aborted) return;
-			view = verified && owner.isCurrent() ? { kind: 'ready', owner, plays, items } : { kind: 'error' };
+			if (!owner.ensureCurrent()) return;
+			view = verified ? { kind: 'ready', owner, plays, items } : { kind: 'error' };
 		} catch (error) {
 			if (signal.aborted) return;
 			const signedOut = error instanceof ApiError && error.status === 401;
-			if (owner && !owner.isCurrent()) {
-				view = { kind: 'error' };
-				return;
-			}
+			if (owner && !owner.ensureCurrent()) return;
 			view = { kind: signedOut ? 'signin' : 'error' };
 		}
 	}

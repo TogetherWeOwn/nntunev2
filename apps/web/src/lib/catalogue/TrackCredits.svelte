@@ -93,12 +93,21 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import Icon from '../design/Icon.svelte';
-	import { useListenerLoad } from '../listener/index.svelte.js';
+	import { listener, useListenerLoad } from '../listener/index.svelte.js';
 	import { readReleaseInfo, readTrack, readTrackCredits, type CatalogueTrack } from './client.js';
 
 	let { mbid, onclose, footer = false }: { mbid: RecordingId; onclose?: () => void; footer?: boolean } = $props();
 	let dialog = $state<HTMLDialogElement>();
-	onMount(() => dialog?.showModal());
+	onMount(() => {
+		dialog?.showModal();
+		const off = onclose ? listener.onSwitch((reason) => {
+			if (reason !== 'expired' && dialog?.open) dialog.close();
+		}) : undefined;
+		return () => {
+			off?.();
+			if (dialog?.open) dialog.close();
+		};
+	});
 	type LoadedCredits = { track: CatalogueTrack | null; credits: CreditsData | null; info: ReleaseInfo | null };
 	const creditsLoad = useListenerLoad<{ id: RecordingId; footer: boolean }, LoadedCredits>(
 		() => ({ id: mbid, footer }),

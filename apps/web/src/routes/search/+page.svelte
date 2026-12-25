@@ -109,6 +109,10 @@
 		if (reason === 'local') {
 			signedOutHere = true;
 			crossTabFence = false;
+		} else if (reason === 'signin') {
+			signedOutHere = false;
+			crossTabFence = true;
+			reload += 1;
 		} else if (reason === 'transition') {
 			if (crossTabFence && !signedOutHere) reload += 1;
 		} else {

@@ -120,3 +120,18 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
+
+it('closes open playlist dialogs and refuses update/remove when no current listener owns the playlist', async () => {
+	const store = await loaded([row('a', 'Private A')]);
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	const { listener } = await import('../listener/index.svelte.js');
+
+	playlistDialogs.edit('a');
+	expect(playlistDialogs.request?.kind).toBe('edit');
+	listener.reset();
+	expect(playlistDialogs.request).toBeNull();
+
+	expect(await store.update('a', { name: 'Renamed by B' })).toBe(false);
+	expect(await store.remove('a')).toBe(false);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+});

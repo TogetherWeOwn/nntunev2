@@ -151,19 +151,23 @@
 	}
 
 	function addRecommended(track: OwnedTrack) {
-		if (loadedOwner) {
-			const cache = cacheOf(loadedOwner);
-			cache.set(track.mbid, track);
-			resolved = new Map(cache);
-		}
+		const scope = loadedOwner;
+		if (!scope || !scope.ensureCurrent()) return;
+		const cache = cacheOf(scope);
+		cache.set(track.mbid, track);
+		resolved = new Map(cache);
 		recommended = recommended.filter(({ mbid }) => mbid !== track.mbid);
-		void memberPlaylists.add(id, [track.mbid]);
+		void playlistsFor(scope).add(id, [track.mbid]);
 	}
 
-	const removeFromPlaylist = (mbid: string) => memberPlaylists.removeTrack(id, mbid);
+	function removeFromPlaylist(mbid: string) {
+		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
+		return playlistsFor(loadedOwner).removeTrack(id, mbid);
+	}
 
 	function move(from: number, to: number) {
-		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
+		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
+		void playlistsFor(loadedOwner).reorderTracks(id, moved(trackIds, from, to));
 	}
 
 	function playFrom(index: number) {
@@ -185,7 +189,7 @@
 	const radio = $derived<MenuAction[]>(playlist && status.kind === 'ready' && playable.length
 		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable, playlist.name)] : []);
 	const menu = $derived<MenuAction[]>(playlist && own
-		? [...radio, ...playlistActions(playlist, () => void goto('/library'))]
+		? [...radio, ...playlistActions(playlist, () => void goto('/library'), loadedOwner)]
 		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));
@@ -215,7 +219,7 @@
 			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
-			artUrl={headArt} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
+			artUrl={headArt} onedit={own && loadedOwner ? () => playlistDialogs.edit(id, loadedOwner) : undefined}>
 			{#snippet cover()}
 				{#if playlist.cover_url}
 					<Artwork src={playlist.cover_url} alt="" eager class="image" />

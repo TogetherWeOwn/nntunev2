@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
-	import { listener, useListenerLoad } from '../listener/index.svelte.js';
+	import { listener, ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
@@ -18,6 +18,7 @@
 	import { artistImagePath, isMbid, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import { enqueueNext, enqueueTracks, playAll, playCollection, playId, playTracks, shuffled } from './play.js';
+	import { togglePublicSave } from './public-save.js';
 	import { albumSeed, radioAction, songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
@@ -81,6 +82,21 @@
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
 	const laterVersion = ({ album, versions }: AlbumDetail) => versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
+	async function toggleSaveAlbum(album: AlbumDetail['album']) {
+		const id = pageId(album);
+		await togglePublicSave({
+			owner: data ? ownerOfItem(data) : null,
+			wasSaved: saved.has('album', id),
+			target: { kind: 'album', id, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url },
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				const fresh = await readAlbum(nextOwner, mbid, nextOwner.signal, playableOnly);
+				if (!nextOwner.isCurrent()) return null;
+				return { kind: 'album', id: pageId(fresh.album), title: fresh.album.title, subtitle: fresh.album.artist ?? '', artPath: fresh.album.art_url };
+			}
+		});
+	}
 </script>
 
 <svelte:head>
@@ -111,7 +127,7 @@
 			onplay={() => void playCollection(player, order.length ? order : open, inAlbum)} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => void playAll(player, shuffled(open))}
 			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
-			onsave={() => saved.toggle({ kind: 'album', id: pageId(album), title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
+			onsave={() => void toggleSaveAlbum(album)}
 			menu={[
 				...(open.length ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, open) }] : []),
 				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),

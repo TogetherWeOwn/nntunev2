@@ -1,0 +1,553 @@
+import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { serveFlac, test } from './helpers/private-music-fixture.js';
+
+type Who = 'A' | 'B';
+const id = (who: Who, kind: number, n: number) => `${who.toLowerCase().repeat(8)}-000${kind}-4000-8000-00000000000${n}`;
+const binding = (who: Who) => `${who.repeat(42)}A`;
+
+const SHARED_ALBUM = 'cccccccc-0000-4000-8000-000000000001';
+const SHARED_ARTIST = 'dddddddd-0000-4000-8000-000000000001';
+const SAVED_ALBUM_A = 'eeeeeeee-0000-4000-8000-000000000001';
+const PRIVATE_PLAYLIST_A = {
+	id: 'private-a',
+	name: 'A Secret Mix',
+	description: 'Only for listener A',
+	is_public: false,
+	folder_id: null,
+	cover_url: null,
+	track_count: 2,
+	updated_at: 1_700_000_000
+};
+
+const song = (who: Who, kind: number, label: string, n: number) => {
+	const mbid = id(who, kind, n);
+	return {
+		mbid,
+		track_id: mbid,
+		title: `${who} ${label} Song ${n}`,
+		artist: `${who} Band`,
+		artist_mbid: SHARED_ARTIST,
+		release_mbid: SHARED_ALBUM,
+		release: 'Shared Album',
+		year: 2025,
+		duration_ms: 14_000,
+		art_url: null,
+		available: true
+	};
+};
+
+const albumSongs = (who: Who) => [1, 2].map((n) => song(who, 1, 'Album', n));
+const mixSongs = (who: Who) => [1, 2].map((n) => song(who, 2, 'Mix', n));
+const playlistSongsA = () => [1, 2].map((n) => song('A', 3, 'Playlist', n));
+const librarySongs = (who: Who) => [1, 2].map((n) => song(who, 4, 'Library', n));
+const recentSongs = (who: Who) => [1, 2].map((n) => song(who, 5, 'Recent', n));
+
+interface ServeOptions {
+	savedBy?: Partial<Record<Who, Array<{ kind: 'album' | 'artist'; id: string; title: string; subtitle: string; art_path: string | null; saved_at: number; pinned_at: null }>>>;
+	album404ForB?: boolean;
+	mixFirstErrorForA?: boolean;
+}
+
+async function serve(context: BrowserContext, origin: string, options: ServeOptions = {}) {
+	const [{ body: audio }] = privateStagingAudio();
+	const plays: string[] = [];
+	const playlistWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
+	const hiddenWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
+	const tasteWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
+	const savedWrites: { who: Who; method: string; path: string; body: unknown }[] = [];
+	const catalogueReads: { who: Who; path: string }[] = [];
+	const holds: { path: string; who: Who; gate: Promise<void> }[] = [];
+	const savedLibrary: Record<Who, Array<{ kind: 'album' | 'artist'; id: string; title: string; subtitle: string; art_path: string | null; saved_at: number; pinned_at: null }>> = {
+		A: [...(options.savedBy?.A ?? [])],
+		B: [...(options.savedBy?.B ?? [])]
+	};
+
+	const waitForHold = async (path: string, who: Who) => {
+		for (const hold of holds) {
+			if (hold.path === path && hold.who === who) await hold.gate;
+		}
+	};
+
+	await context.route('**/*', (route) => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
+	await context.route((url) => url.origin === origin && (url.pathname.startsWith('/v1/') || url.pathname === '/api/library'), async (route) => {
+		const request = route.request();
+		const { pathname } = new URL(request.url());
+		const method = request.method();
+
+		if (pathname === '/v1/auth/magic/finish') {
+			const { token } = request.postDataJSON();
+			return route.fulfill({ headers: { 'set-cookie': `sid=${token}; Path=/; HttpOnly; SameSite=Lax` }, json: { ok: true, email: `${token}@example.test` } });
+		}
+		if (pathname === '/v1/session/logout') {
+			return route.fulfill({ headers: { 'set-cookie': 'sid=; Path=/; Max-Age=0' }, json: { ok: true } });
+		}
+
+		const who = /(?:^|; )sid=([AB])/.exec((await request.headerValue('cookie')) ?? '')?.[1] as Who | undefined;
+		if (!who) return route.fulfill({ status: 401, json: { code: 'unauthorized', message: 'signed out', retryable: false } });
+		await waitForHold(pathname, who);
+
+		const headers = { 'x-nntune-session-binding': binding(who) };
+		if (pathname.startsWith('/v1/plays/media/')) return serveFlac(route, audio);
+		if (pathname === '/v1/plays') {
+			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
+			plays.push(`${who} plays ${trackId}`);
+			return route.fulfill({ headers, json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: `play_${plays.length}`, durationMs: 14_000 } });
+		}
+		if (pathname === '/v1/me/playlists') {
+			if (method === 'GET') {
+				return route.fulfill({ headers, json: { folders: [], playlists: who === 'A' ? [PRIVATE_PLAYLIST_A] : [] } });
+			}
+			playlistWrites.push({ who, method, path: pathname, body: request.postDataJSON() });
+			return route.fulfill({ status: 201, headers, json: { ...PRIVATE_PLAYLIST_A, id: 'created-playlist', name: 'Created' } });
+		}
+		if (pathname === `/v1/me/playlists/${PRIVATE_PLAYLIST_A.id}`) {
+			if (method === 'GET') {
+				if (who !== 'A') return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
+				return route.fulfill({ headers, json: { ...PRIVATE_PLAYLIST_A, track_mbids: playlistSongsA().map(({ mbid }) => mbid) } });
+			}
+			playlistWrites.push({ who, method, path: pathname, body: request.postData() ? request.postDataJSON() : null });
+			return route.fulfill({ status: method === 'DELETE' ? 204 : 200, headers, json: method === 'DELETE' ? undefined : PRIVATE_PLAYLIST_A });
+		}
+		if (pathname.startsWith('/v1/playlists/')) {
+			return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'not found', retryable: false } });
+		}
+		if (pathname.startsWith('/v1/tracks/')) {
+			const mbid = pathname.slice('/v1/tracks/'.length);
+			const found = [...playlistSongsA(), ...albumSongs('A'), ...albumSongs('B'), ...librarySongs('A'), ...librarySongs('B'), ...recentSongs('A'), ...recentSongs('B')]
+				.find((track) => track.mbid === mbid);
+			if (found) return route.fulfill({ headers, json: found });
+		}
+		if (pathname === `/v1/release-groups/${SHARED_ALBUM}`) {
+			catalogueReads.push({ who, path: pathname });
+			if (who === 'B' && options.album404ForB) {
+				return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: 'missing', retryable: false } });
+			}
+			return route.fulfill({
+				headers,
+				json: {
+					album: { mbid: SHARED_ALBUM, title: 'Shared Album', type: 'Album', year: 2025, artist: 'Shared Band', artist_mbid: SHARED_ARTIST, release_mbid: null, art_url: null },
+					tracks: albumSongs(who),
+					versions: []
+				}
+			});
+		}
+		if (pathname === `/v1/artists/${SHARED_ARTIST}`) {
+			catalogueReads.push({ who, path: pathname });
+			return route.fulfill({
+				headers,
+				json: {
+					artist: { mbid: SHARED_ARTIST, name: 'Shared Band', type: 'Group', country: 'US' },
+					albums: [],
+					top_tracks: albumSongs(who)
+				}
+			});
+		}
+		if (pathname === '/v1/me/mixes') {
+			if (who === 'A' && options.mixFirstErrorForA) {
+				return route.fulfill({ status: 500, headers, json: { code: 'internal_error', message: 'boom', retryable: true } });
+			}
+			return route.fulfill({
+				headers,
+				json: {
+					generated_for: '2026-01-01',
+					week: '2026-W01',
+					reason: null,
+					mixes: [{ id: 'daily-1', kind: 'daily', title: 'Daily Mix 1', subtitle: `For ${who}`, tracks: mixSongs(who), missing: [] }]
+				}
+			});
+		}
+		if (pathname === '/v1/me/library') {
+			return route.fulfill({ headers, json: { items: savedLibrary[who] } });
+		}
+		if (pathname.startsWith('/v1/me/library/')) {
+			const [, , , , kind, targetId] = pathname.split('/');
+			const body = request.postData() ? request.postDataJSON() : null;
+			savedWrites.push({ who, method, path: pathname, body });
+			if (method === 'PUT' && (kind === 'album' || kind === 'artist') && targetId) {
+				savedLibrary[who] = [
+					{ kind, id: targetId, title: body?.title ?? 'Saved', subtitle: body?.subtitle ?? '', art_path: body?.art_path ?? null, saved_at: 10, pinned_at: null },
+					...savedLibrary[who].filter((entry) => !(entry.kind === kind && entry.id === targetId))
+				];
+				return route.fulfill({ headers, json: savedLibrary[who][0] });
+			}
+			if (method === 'DELETE' && (kind === 'album' || kind === 'artist') && targetId) {
+				savedLibrary[who] = savedLibrary[who].filter((entry) => !(entry.kind === kind && entry.id === targetId));
+				return route.fulfill({ headers, json: {} });
+			}
+		}
+		if (pathname === '/v1/me/hidden') {
+			return route.fulfill({ headers, json: { tracks: [], artists: [] } });
+		}
+		if (pathname.startsWith('/v1/me/hidden/')) {
+			hiddenWrites.push({ who, method, path: pathname, body: request.postData() ? request.postDataJSON() : null });
+			return route.fulfill({ headers, json: { hidden: method === 'PUT' } });
+		}
+		if (pathname === '/v1/me/taste-exclusions') {
+			return route.fulfill({ headers, json: { items: [] } });
+		}
+		if (pathname === '/v1/me/settings') {
+			return route.fulfill({ headers, json: { show_unavailable: true, autoplay: false } });
+		}
+		if (pathname === '/api/library') {
+			return route.fulfill({
+				headers,
+				json: librarySongs(who).map(({ mbid, title, artist, duration_ms }) => ({
+					id: mbid,
+					like_target_id: mbid,
+					recording_mbids: [mbid],
+					title,
+					artist,
+					duration_ms
+				}))
+			});
+		}
+		if (pathname === '/v1/me/likes/session') {
+			return route.fulfill({ headers, json: { session_binding: binding(who), items: [] } });
+		}
+		if (pathname === '/v1/me/likes') {
+			const liked = librarySongs(who)[0]!;
+			return route.fulfill({
+				headers,
+				json: {
+					session_binding: binding(who),
+					items: [{ kind: 'track', target_id: liked.mbid, created_at: 1_700_000_000 }]
+				}
+			});
+		}
+		if (pathname === '/v1/me/taste/session') {
+			if (method === 'GET') return route.fulfill({ headers, json: { session_binding: binding(who), items: [] } });
+			tasteWrites.push({ who, method, path: pathname, body: request.postData() ? request.postDataJSON() : null });
+			return route.fulfill({ headers, json: { ...(request.postDataJSON() ?? {}), until: null, session_binding: binding(who) } });
+		}
+		if (pathname === '/v1/me/history') {
+			return route.fulfill({
+				headers,
+				json: {
+					items: recentSongs(who).map(({ mbid }, index) => ({
+						play_id: `${who}_play_${index}`,
+						track_id: mbid,
+						played_at: 1_700_000_000 - index
+					}))
+				}
+			});
+		}
+		if (pathname === '/v1/library') {
+			return route.fulfill({
+				headers,
+				json: recentSongs(who).map(({ mbid, title, artist, duration_ms }) => ({
+					id: mbid,
+					occurrence_key: `job_${mbid}:1`,
+					recording_mbids: [mbid],
+					title,
+					artist,
+					duration_ms
+				}))
+			});
+		}
+		return route.fulfill({ status: 404, headers, json: { code: 'not_found', message: pathname, retryable: false } });
+	});
+
+	const hold = (path: string, who: Who) => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		holds.push({ path, who, gate: promise });
+		return resolve;
+	};
+
+	return { plays, playlistWrites, hiddenWrites, tasteWrites, savedWrites, catalogueReads, hold };
+}
+
+async function signIn(page: Page, origin: string, who: Who) {
+	await page.goto(`${origin}/auth/magic?token=${who}`);
+	await page.getByRole('button', { name: /sign in with this link/i }).click();
+	await page.waitForURL('**/library');
+}
+
+async function switchToB(context: BrowserContext, origin: string) {
+	const other = await context.newPage();
+	await signIn(other, origin, 'B');
+	await other.close();
+}
+
+async function signOutElsewhere(context: BrowserContext, origin: string) {
+	const other = await context.newPage();
+	await other.goto(`${origin}/account/security`);
+	const done = other.waitForResponse('**/v1/session/logout');
+	await other.getByRole('main').getByRole('button', { name: 'Sign out', exact: true }).click();
+	await done;
+	await other.close();
+}
+
+const missSwitches = (page: Page) => page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+const main = (page: Page) => page.getByRole('main');
+const nowPlaying = (page: Page) => page.getByTestId('library-now-playing').first();
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+for (const heard of [true, false]) {
+	test(`pre-opened Edit details dialog closes on heard switch and never emits B PATCH for A's private playlist (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { playlistWrites } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(`${origin}/playlist/${PRIVATE_PLAYLIST_A.id}`);
+		await expect(main(page).getByRole('heading', { name: PRIVATE_PLAYLIST_A.name })).toBeVisible();
+
+		await main(page).getByRole('button', { name: 'More options', exact: true }).first().click();
+		await page.getByRole('menuitem', { name: 'Edit details', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog.getByLabel('Name')).toHaveValue(PRIVATE_PLAYLIST_A.name);
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(dialog).toHaveCount(0);
+			await expect(page.locator('body')).not.toContainText(PRIVATE_PLAYLIST_A.name);
+		} else {
+			await dialog.getByLabel('Name').fill('Renamed by B');
+			await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+		}
+		await expect(main(page)).toContainText('We couldn’t find that playlist');
+		expect(playlistWrites).toEqual([]);
+	});
+
+	test(`pre-opened Delete dialog closes on heard switch and never emits B DELETE for A's private playlist (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { playlistWrites } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(`${origin}/playlist/${PRIVATE_PLAYLIST_A.id}`);
+		await expect(main(page).getByRole('heading', { name: PRIVATE_PLAYLIST_A.name })).toBeVisible();
+
+		await main(page).getByRole('button', { name: 'More options', exact: true }).first().click();
+		await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog).toContainText(PRIVATE_PLAYLIST_A.name);
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(dialog).toHaveCount(0);
+			await expect(page.locator('body')).not.toContainText(PRIVATE_PLAYLIST_A.name);
+		} else {
+			await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+		}
+		await expect(main(page)).toContainText('We couldn’t find that playlist');
+		expect(playlistWrites).toEqual([]);
+	});
+
+	test(`pre-opened Hide this song menu never writes A's song into B's hidden list (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { hiddenWrites } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(`${origin}/album/${SHARED_ALBUM}`);
+		const firstRow = main(page).getByRole('listitem').filter({ hasText: 'A Album Song 1' });
+		await expect(firstRow).toBeVisible();
+
+		await firstRow.getByTestId('track-more').click();
+		const hideItem = page.getByRole('menuitem', { name: 'Hide this song', exact: true });
+		await expect(hideItem).toBeVisible();
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
+		} else {
+			await hideItem.click();
+			await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
+		}
+		await expect(main(page)).toContainText('B Album Song 1');
+		expect(hiddenWrites).toEqual([]);
+	});
+
+	test(`pre-opened Dislike preference menu on New on NNTune never writes A's song as B (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+		const { tasteWrites } = await serve(context, origin);
+		if (!heard) await missSwitches(page);
+		await signIn(page, origin, 'A');
+		await page.goto(`${origin}/library/tracks`);
+		const firstRow = page.getByTestId('library-item').filter({ hasText: 'A Library Song 1' });
+		await expect(firstRow).toBeVisible();
+		await expect(firstRow.getByRole('button', { name: 'Like A Library Song 1', exact: true })).toBeVisible();
+
+		await firstRow.getByTestId('track-more').click();
+		await page.getByRole('menuitem', { name: 'Track preferences', exact: true }).press('Enter');
+		const dislikeItem = page.getByRole('menuitemcheckbox', { name: 'Dislike', exact: true });
+		await expect(dislikeItem).toBeVisible();
+
+		await switchToB(context, origin);
+
+		if (heard) {
+			await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
+		} else {
+			await dislikeItem.click();
+			await expect(page.getByTestId('track-context-menu')).toHaveCount(0);
+		}
+		await expect(page.getByTestId('library-item').filter({ hasText: 'B Library Song 1' })).toBeVisible();
+		await expect(main(page).getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0);
+		expect(tasteWrites).toEqual([]);
+	});
+}
+
+test('cross-tab sign-out clears A’s saved albums on /library before any new listener signs in', async ({ context, page, origin }) => {
+	await serve(context, origin, {
+		savedBy: {
+			A: [{ kind: 'album', id: SAVED_ALBUM_A, title: 'A Saved Album', subtitle: 'A Artist', art_path: null, saved_at: 10, pinned_at: null }]
+		}
+	});
+	await signIn(page, origin, 'A');
+	await expect(main(page).getByRole('link', { name: 'A Saved Album' })).toBeVisible();
+
+	await signOutElsewhere(context, origin);
+
+	await expect(main(page).getByText('A Saved Album')).toHaveCount(0);
+	await expect(page.getByTestId('library-sidebar').getByText('A Saved Album')).toHaveCount(0);
+	await expect(main(page).getByText('Save something to start your library')).toBeVisible();
+});
+
+for (const firstFailed of [false, true]) {
+	test(`Made For You recovers from a missed switch mid-load (${firstFailed ? 'delayed 500 error' : 'delayed 200 reply'})`, async ({ context, page, origin }) => {
+		const { plays, hold } = await serve(context, origin, { mixFirstErrorForA: firstFailed });
+		await missSwitches(page);
+		await signIn(page, origin, 'A');
+
+		const releaseA = hold('/v1/me/mixes', 'A');
+		const askedA = page.waitForRequest((req) => new URL(req.url()).pathname === '/v1/me/mixes');
+		await page.goto(`${origin}/made-for-you/daily-1`);
+		await askedA;
+		await expect(main(page)).toContainText('Loading mix');
+
+		await switchToB(context, origin);
+		releaseA();
+
+		await expect(main(page).getByRole('listitem').filter({ hasText: 'B Mix Song 1' })).toBeVisible();
+		await expect(main(page)).not.toContainText('Loading mix');
+		await main(page).getByRole('button', { name: 'Play Daily Mix 1', exact: true }).click();
+		await expect(nowPlaying(page)).toContainText('B Mix Song 1');
+		expect(plays).toEqual([`B plays ${mixSongs('B')[0]!.mbid}`]);
+	});
+}
+
+for (const kind of ['album', 'artist'] as const) {
+	test(`B's first ${kind === 'album' ? 'Save' : 'Follow'} after a missed switch revalidates the public ${kind} and saves on first press`, async ({ context, page, origin }) => {
+		const { savedWrites, catalogueReads } = await serve(context, origin);
+		await missSwitches(page);
+		await signIn(page, origin, 'A');
+		const path = kind === 'album' ? `/album/${SHARED_ALBUM}` : `/artist/${SHARED_ARTIST}`;
+		const readPath = kind === 'album' ? `/v1/release-groups/${SHARED_ALBUM}` : `/v1/artists/${SHARED_ARTIST}`;
+		const buttonName = kind === 'album' ? 'Save to Your Library' : 'Follow';
+
+		await page.goto(origin + path);
+		await expect(main(page)).toContainText('A Album Song 1');
+		const button = main(page).getByRole('button', { name: buttonName, exact: true });
+		await expect(button).toHaveAttribute('aria-pressed', 'false');
+
+		await switchToB(context, origin);
+		catalogueReads.length = 0;
+
+		await button.click();
+
+		await expect.poll(() => savedWrites).toHaveLength(1);
+		expect(catalogueReads.some((entry) => entry.who === 'B' && entry.path === readPath)).toBe(true);
+		expect(savedWrites[0]).toMatchObject({
+			who: 'B',
+			method: 'PUT',
+			path: `/v1/me/library/${kind}/${kind === 'album' ? SHARED_ALBUM : SHARED_ARTIST}`
+		});
+		await expect(main(page).getByRole('button', { name: kind === 'album' ? 'Save to Your Library' : 'Following', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	});
+}
+
+test('missed-switch Save never replays A’s stale unsave or private mix save', async ({ context, page, origin }) => {
+	const { savedWrites, playlistWrites } = await serve(context, origin, {
+		savedBy: {
+			A: [{ kind: 'album', id: SHARED_ALBUM, title: 'Shared Album', subtitle: 'Shared Band', art_path: null, saved_at: 10, pinned_at: null }],
+			B: [{ kind: 'album', id: SHARED_ALBUM, title: 'Shared Album', subtitle: 'Shared Band', art_path: null, saved_at: 10, pinned_at: null }]
+		}
+	});
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await expect(main(page).getByRole('link', { name: 'Shared Album' })).toBeVisible();
+	await page.goto(`${origin}/album/${SHARED_ALBUM}`);
+	const saveBtn = main(page).getByRole('button', { name: 'Save to Your Library', exact: true });
+	await expect(saveBtn).toHaveAttribute('aria-pressed', 'true');
+
+	await switchToB(context, origin);
+	await saveBtn.click();
+	await expect(main(page)).toContainText('B Album Song 1');
+	expect(savedWrites).toEqual([]);
+
+	const page2 = await context.newPage();
+	await missSwitches(page2);
+	await signIn(page2, origin, 'A');
+	await page2.goto(`${origin}/made-for-you/daily-1`);
+	await expect(main(page2)).toContainText('A Mix Song 1');
+	await switchToB(context, origin);
+	await main(page2).getByRole('button', { name: 'Save to Your Library', exact: true }).click();
+	await expect(main(page2)).toContainText('B Mix Song 1');
+	expect(playlistWrites).toEqual([]);
+	await page2.close();
+});
+
+test('missed-switch Save emits no PUT when public revalidation returns 404 for the new listener', async ({ context, page, origin }) => {
+	const { savedWrites } = await serve(context, origin, { album404ForB: true });
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/album/${SHARED_ALBUM}`);
+	const saveBtn = main(page).getByRole('button', { name: 'Save to Your Library', exact: true });
+	await expect(saveBtn).toHaveAttribute('aria-pressed', 'false');
+
+	await switchToB(context, origin);
+	await saveBtn.click();
+	await expect(main(page)).toContainText('We couldn’t find that album');
+	expect(savedWrites).toEqual([]);
+});
+
+for (const heard of [true, false]) {
+	for (const surface of [
+		{ name: 'New on NNTune', path: '/library/tracks', playLabel: 'Play New on NNTune', aSong: 'A Library Song 1', bSong: 'B Library Song 1', bId: librarySongs('B')[0]!.mbid },
+		{ name: 'Liked Songs', path: '/library/liked', playLabel: 'Play Liked Songs', aSong: 'A Library Song 1', bSong: 'B Library Song 1', bId: librarySongs('B')[0]!.mbid },
+		{ name: 'Recently played', path: '/library/recent', playLabel: 'Play', aSong: 'A Recent Song 1', bSong: 'B Recent Song 1', bId: recentSongs('B')[0]!.mbid }
+	] as const) {
+		test(`already-signed-in ${surface.name} loads B's songs without prompting reauth (switch ${heard ? 'heard' : 'missed'})`, async ({ context, page, origin }) => {
+			const { plays } = await serve(context, origin);
+			if (!heard) await missSwitches(page);
+			await signIn(page, origin, 'A');
+			await page.goto(origin + surface.path);
+			await expect(main(page)).toContainText(surface.aSong);
+
+			await switchToB(context, origin);
+
+			if (!heard) {
+				await main(page).getByRole('button', { name: surface.playLabel, exact: true }).click();
+			}
+			await expect(main(page)).toContainText(surface.bSong);
+			await expect(main(page)).not.toContainText(surface.aSong);
+			await expect(main(page).getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0);
+			expect(plays).toEqual([]);
+
+			await main(page).getByRole('button', { name: surface.playLabel, exact: true }).click();
+			await expect(nowPlaying(page)).toContainText(surface.bSong);
+			await expect.poll(() => plays).toEqual([`B plays ${surface.bId}`]);
+		});
+	}
+}
+
+for (const surface of [
+	{ name: 'New on NNTune', path: '/library/tracks', aSong: 'A Library Song 1' },
+	{ name: 'Liked Songs', path: '/library/liked', aSong: 'A Library Song 1' },
+	{ name: 'Recently played', path: '/library/recent', aSong: 'A Recent Song 1' }
+] as const) {
+	test(`cross-tab sign-out still clears ${surface.name} and prompts to sign in`, async ({ context, page, origin }) => {
+		await serve(context, origin);
+		await signIn(page, origin, 'A');
+		await page.goto(origin + surface.path);
+		await expect(main(page)).toContainText(surface.aSong);
+
+		await signOutElsewhere(context, origin);
+
+		await expect(main(page)).not.toContainText(surface.aSong);
+		await expect(main(page).getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+	});
+}

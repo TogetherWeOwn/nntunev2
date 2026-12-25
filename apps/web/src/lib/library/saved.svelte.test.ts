@@ -169,6 +169,16 @@ describe('saved items', () => {
 		expect(saved.items).toEqual([]);
 	});
 
+	it('clears saved albums and purges tab storage on cross-tab sign-out even when sessionStorage held an older context', () => {
+		saved.upsert(album('1'));
+		expect(saved.items).toHaveLength(1);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).toContain('"1"');
+		notifyLocalAuthTransition();
+		expect(saved.items).toEqual([]);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).toBeNull();
+		expect(session.getItem(LIBRARY_AUTH_CONTEXT_KEY)).toBeNull();
+	});
+
 	it('reads corrupt, oversized and malformed storage as empty without throwing', () => {
 		const key = `${LIBRARY_SAVED_KEY}.account-a`;
 		for (const raw of ['{nope', '{"a":1}', JSON.stringify(Array.from({ length: MAX_SAVED_ITEMS + 1 }, (_, i) => ({ ...album(`${i}`), savedAt: 1 }))), 'x'.repeat(3 * 1024 * 1024)]) {

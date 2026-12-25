@@ -279,6 +279,7 @@
 	let rightSnippet: Snippet | null = $state(null);
 
 	function clearShellAtAuthBoundary(): void {
+		closeMenus();
 		clearToasts();
 		closePaywall();
 	}

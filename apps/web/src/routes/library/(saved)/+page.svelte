@@ -53,10 +53,15 @@
 	const showLiked = $derived(filter === 'all' || filter === 'playlist');
 	const rootEntries = $derived([...(showLiked ? [likedSongs] : []), ...groups.items.map(entry)]);
 
-	const show = (invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) => (menu = { ...menuAt(invoker, label, actions), ...point });
+	const show = (invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) => {
+		const owner = untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
+		menu = { ...menuAt(invoker, label, actions), owner, ...point };
+	};
 	const actionsOf = (kind: LibraryKind | null, id: string) => {
+		const owner = untrack(() => listener.current);
 		const playlist = kind === 'playlist' ? memberPlaylists.get(id) : undefined;
-		return playlist && playlistActions(playlist);
+		return playlist && playlistActions(playlist, undefined, owner);
 	};
 </script>
 

@@ -1,6 +1,7 @@
+import { untrack } from 'svelte';
 import { ApiError, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
-import { defineListenerStore, listener, type ListenerOwner } from '../listener/index.svelte.js';
+import { defineListenerStore, listener, ownerOfItem, type ListenerOwner } from '../listener/index.svelte.js';
 import { recordingOf, type Track } from '../player/queue.js';
 
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
@@ -47,7 +48,7 @@ function createOwnerHidden(owner: ListenerOwner): HiddenStore {
 	}
 
 	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null): Promise<boolean> {
-		if (!owner.isCurrent()) return false;
+		if (!owner.ensureCurrent()) return false;
 		const key = id.toLowerCase();
 		const map = () => (kind === 'track' ? tracks : artists) as ReadonlyMap<string, HiddenTrack | HiddenArtist>;
 		const write = (value: HiddenTrack | HiddenArtist | undefined) => {
@@ -113,6 +114,12 @@ async function activeHidden(): Promise<HiddenStore | undefined> {
 	return owner ? hiddenStore.forOwner(owner) : undefined;
 }
 
+async function mutateHidden(run: (store: HiddenStore) => Promise<boolean>): Promise<boolean> {
+	const owner = untrack(() => listener.current);
+	if (!owner || !owner.ensureCurrent()) return false;
+	return run(hiddenStore.forOwner(owner));
+}
+
 export const hidden: HiddenStore = {
 	get tracks() { return hiddenStore.current.tracks; },
 	get artists() { return hiddenStore.current.artists; },
@@ -121,32 +128,41 @@ export const hidden: HiddenStore = {
 	isTrackHidden: (target) => hiddenStore.current.isTrackHidden(target),
 	isArtistHidden: (target) => hiddenStore.current.isArtistHidden(target),
 	isBlocked: (target) => hiddenStore.current.isBlocked(target),
-	hideTrack: async (id, title, artist) => (await activeHidden())?.hideTrack(id, title, artist) ?? false,
-	unhideTrack: async (id) => (await activeHidden())?.unhideTrack(id) ?? false,
-	hideArtist: async (id, name) => (await activeHidden())?.hideArtist(id, name) ?? false,
-	unhideArtist: async (id) => (await activeHidden())?.unhideArtist(id) ?? false
+	hideTrack: (id, title, artist) => mutateHidden((store) => store.hideTrack(id, title, artist)),
+	unhideTrack: (id) => mutateHidden((store) => store.unhideTrack(id)),
+	hideArtist: (id, name) => mutateHidden((store) => store.hideArtist(id, name)),
+	unhideArtist: (id) => mutateHidden((store) => store.unhideArtist(id))
 };
 
 export const isQueueTrackBlocked = (track: Track) =>
 	hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid });
 
 export const queueTrackMenuActions = (track: Track) =>
-	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
+	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid }, ownerOfItem(track) ?? untrack(() => listener.current));
 
-export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
+export function hiddenMenuActions(
+	song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null },
+	explicitOwner?: ListenerOwner | null
+): { label: string; run: () => void }[] {
+	const owner = explicitOwner ?? ownerOfItem(song) ?? untrack(() => listener.current);
+	const store = owner ? hiddenFor(owner) : hidden;
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
 	const artistMbid = MBID.test(song.artistMbid ?? '') ? song.artistMbid : null;
 	const artist = song.artist?.trim() ?? '';
+	const runWithOwner = (fn: (active: HiddenStore) => Promise<boolean>) => () => {
+		if (!owner || !owner.ensureCurrent()) return;
+		void fn(hiddenFor(owner));
+	};
 	return [
 		...(recordingMbid
-			? [hidden.isTrackHidden({ recordingMbid })
-				? { label: 'Show this song', run: () => void hidden.unhideTrack(recordingMbid) }
-				: { label: 'Hide this song', run: () => void hidden.hideTrack(recordingMbid, song.title, artist) }]
+			? [store.isTrackHidden({ recordingMbid })
+				? { label: 'Show this song', run: runWithOwner((active) => active.unhideTrack(recordingMbid)) }
+				: { label: 'Hide this song', run: runWithOwner((active) => active.hideTrack(recordingMbid, song.title, artist)) }]
 			: []),
 		...(artistMbid && artist
-			? [hidden.isArtistHidden({ artistMbid })
-				? { label: 'Play this artist again', run: () => void hidden.unhideArtist(artistMbid) }
-				: { label: 'Don’t play this artist', run: () => void hidden.hideArtist(artistMbid, artist) }]
+			? [store.isArtistHidden({ artistMbid })
+				? { label: 'Play this artist again', run: runWithOwner((active) => active.unhideArtist(artistMbid)) }
+				: { label: 'Don’t play this artist', run: runWithOwner((active) => active.hideArtist(artistMbid, artist)) }]
 			: [])
 	];
 }

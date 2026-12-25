@@ -32,12 +32,14 @@ function createOwnerMixes(owner: ListenerOwner): OwnerMixesStore {
 		const { signal } = (abort = new AbortController());
 		try {
 			const data = await getMixes(owner, ids, signal);
-			if (signal.aborted || !owner.isCurrent()) return;
+			if (signal.aborted) return;
+			if (!owner.ensureCurrent()) return;
 			readKey = key;
 			readAt = Date.now();
 			state = { kind: 'ready', data };
 		} catch (cause) {
-			if (signal.aborted || !owner.isCurrent()) return;
+			if (signal.aborted) return;
+			if (!owner.ensureCurrent()) return;
 			state = cause instanceof ApiError && cause.status === 401
 				? { kind: 'signin' }
 				: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
@@ -49,7 +51,7 @@ function createOwnerMixes(owner: ListenerOwner): OwnerMixesStore {
 	return {
 		get state() { return state; },
 		load(retry = false): Promise<void> {
-			if (!owner.isCurrent()) return Promise.resolve();
+			if (!owner.ensureCurrent()) return Promise.resolve();
 			saved.sync();
 			const ids = follow();
 			const key = ids.join(',');
@@ -85,7 +87,7 @@ function createMixesFacade() {
 			return listener.current ? mixesStore.forOwner(listener.current).state : noOwnerState;
 		},
 		async load(retry = false): Promise<void> {
-			const existing = listener.current;
+			const existing = untrack(() => listener.current);
 			if (existing?.isCurrent()) return mixesStore.forOwner(existing).load(retry);
 			acquireAbort?.abort();
 			const { signal } = (acquireAbort = new AbortController());

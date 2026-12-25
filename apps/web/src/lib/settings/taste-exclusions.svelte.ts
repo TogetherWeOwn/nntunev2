@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { ApiError, type TasteKind } from '../api/client.js';
 import { defineListenerStore, listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { pushToast } from '../shell/toasts.js';
@@ -44,7 +45,7 @@ function createOwnerTasteExclusions(owner: ListenerOwner): TasteExclusionsStore 
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
 		async set(kind: TasteKind, id: string, on: boolean) {
-			if (!owner.isCurrent()) return false;
+			if (!owner.ensureCurrent()) return false;
 			const key = keyOf(kind, id);
 			write(key, on);
 			const save = saves.then(async () => {
@@ -84,7 +85,8 @@ export const tasteExclusions: TasteExclusionsStore = {
 	},
 	has: (kind, id) => tasteStore.current.has(kind, id),
 	async set(kind, id, on) {
-		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
-		return owner ? tasteStore.forOwner(owner).set(kind, id, on) : false;
+		const owner = untrack(() => listener.current);
+		if (!owner || !owner.ensureCurrent()) return false;
+		return tasteStore.forOwner(owner).set(kind, id, on);
 	}
 };

@@ -20,7 +20,7 @@ export { deriveOwned, ownerOf, ownerOfItem, preserveOwner, type ListenerOwner, t
 
 const SIGN_IN_TURNS = 3;
 
-export type SwitchReason = 'local' | 'transition' | 'fence' | 'stale' | 'expired';
+export type SwitchReason = 'local' | 'transition' | 'signin' | 'fence' | 'stale' | 'expired';
 
 function createListenerHost() {
 	let current = $state.raw<ManagedListenerOwner | null>(null);
@@ -46,7 +46,7 @@ function createListenerHost() {
 			'storage',
 			({ key, oldValue, newValue }) => {
 				if (key === LIBRARY_AUTH_TRANSITION_KEY && !(oldValue != null && newValue === null)) {
-					retire(undefined, 'transition');
+					retire(undefined, typeof newValue === 'string' && newValue.startsWith('signin:') ? 'signin' : 'transition');
 				}
 			},
 			{ signal: watcher.signal }

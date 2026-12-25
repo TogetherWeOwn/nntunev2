@@ -8,9 +8,9 @@
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
-	import { listener } from '../listener/index.svelte.js';
+	import { listener, ownerOfItem } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
-	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { hidden, hiddenFor, hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
@@ -60,11 +60,17 @@
 	});
 
 	const target = (row: TrackRow) => ({ recordingMbid: row.recordingMbid, artistMbid: row.artistMbid });
-	const unhide = (row: TrackRow) => void (hidden.isTrackHidden(target(row)) ? hidden.unhideTrack(row.recordingMbid!) : hidden.unhideArtist(row.artistMbid!));
+	function unhide(row: TrackRow) {
+		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
+		if (!owner || !owner.ensureCurrent()) return;
+		const store = hiddenFor(owner);
+		void (store.isTrackHidden(target(row)) ? store.unhideTrack(row.recordingMbid!) : store.unhideArtist(row.artistMbid!));
+	}
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 	function actionsFor(row: Row): MenuAction[] {
+		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
 		return [
@@ -74,11 +80,11 @@
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!) }] : []),
-			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
+			...(row.playable && songs.length ? [addToPlaylistAction(songs, owner)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
-			...tasteExclusionActions('track', row.id),
+			...tasteExclusionActions('track', row.id, owner),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
-			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }),
+			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
@@ -164,9 +170,11 @@
 	}
 
 	function openMenu(row: Row, invoker: HTMLElement, point?: { x: number; y: number }) {
+		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
 		menuHeartRow = likes?.(row) ? row : undefined;
-		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
+		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), owner, ...point };
 	}
 
 	function rowClick(event: MouseEvent, row: Row) {

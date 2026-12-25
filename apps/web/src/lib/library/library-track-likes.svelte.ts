@@ -17,7 +17,7 @@ function readPreferences(client: ApiClient, binding: string) {
 	};
 }
 
-export function createLibraryTrackLikes(onInvalidated?: () => void) {
+export function createLibraryTrackLikes(onInvalidated?: () => void, onStale?: () => void) {
 	const retry = 'Account likes are unavailable. Refresh the library to try again.';
 	let active: AbortController | undefined;
 	type LibraryLikeOwner = TrackLikeOwner & { accountSession: AccountSession; targets: Map<string, string | undefined>; likes: readonly LibraryLike[] };
@@ -113,6 +113,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 				};
 				const next: LibraryLikeOwner = {
 					accountSession, binding, client: new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session }), targets, likes: list.items, readiness: () => likeReceipt,
+					onStale,
 					liked: (id) => preferences.has(id) ? preferences.get(id)?.signal === 'love' : liked.has(id) || unlisted,
 					confirm: (id, confirmedId, value) => {
 						if (id !== confirmedId) return invalidate();

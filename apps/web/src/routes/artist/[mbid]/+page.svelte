@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { artistImagePath } from '#lib/catalogue/client.js';
+	import { artistImagePath, readArtist } from '#lib/catalogue/client.js';
+	import { togglePublicSave } from '#lib/catalogue/public-save.js';
 	import { artistView, cardId, cardLines, saveId } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import LatestRelease from '#lib/catalogue/LatestRelease.svelte';
@@ -16,6 +17,7 @@
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
 	import { saved } from '#lib/library/saved.svelte.js';
+	import { ownerOfItem } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { preferences } from '#lib/settings/preferences.svelte.js';
@@ -60,9 +62,22 @@
 		listeners === undefined ? null : `${formatCount(listeners)} monthly listeners`
 	].filter((part): part is string => !!part));
 
-	const toggleFollow = () => detail && saved.toggle({
-		kind: 'artist', id: mbid, title: detail.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250)
-	});
+	const toggleFollow = () => {
+		const current = detail;
+		if (!current) return;
+		void togglePublicSave({
+			owner: ownerOfItem(current),
+			wasSaved: following,
+			target: { kind: 'artist', id: mbid, title: current.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250) },
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				const fresh = await readArtist(nextOwner, mbid, nextOwner.signal, playableOnly);
+				if (!nextOwner.isCurrent()) return null;
+				return { kind: 'artist', id: mbid, title: fresh.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250) };
+			}
+		});
+	};
 </script>
 
 <svelte:head>
