@@ -25,7 +25,7 @@ let localEpoch = 0, pending = 0;
 function withStorage<T>(read: (storage: Storage) => T, fallback: T): T {
 	try { return read(window.localStorage); } catch { return fallback; }
 }
-const generation = () => withStorage((storage) => storage.getItem(AUTH_GENERATION_KEY), null);
+export const generation = () => withStorage((storage) => storage.getItem(AUTH_GENERATION_KEY), null);
 const pendingMarker = (key: string) => key.startsWith(PENDING_PREFIX);
 /** Names the browser's sign-in. Every sign-in and sign-out, in any tab, gives it a new name. */
 export function currentSignIn(): string | null {

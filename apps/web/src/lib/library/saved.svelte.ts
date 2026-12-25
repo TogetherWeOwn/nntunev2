@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import { ApiError, type ApiClient, type MemberLibraryItem, type MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, currentSignIn } from '../auth-fence.js';
+import { currentSignIn, generation as knownSignIn } from '../auth-fence.js';
 import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import {
@@ -80,7 +80,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const norm = (id: string) => id.toLowerCase();
 const sameItem = (kind: SavedKind, id: string) => (entry: SavedItem) => entry.kind === kind && entry.id === id;
 const IMPORTED_KEY = 'nntune.library.saved-imported.v1';
-/** The sign-in that made the list this tab stored. */
+/** The sign-in that made the list this tab stored. A list from before this was kept has none. */
 const SIGN_IN_KEY = 'nntune.library.saved-sign-in.v1';
 
 /** What a tab still owes the account, by `kind:id`. True once a request has gone out, because its answer may never be heard. A page left too soon hands this to the tab's next page. */
@@ -158,7 +158,6 @@ function importBatches<T>(rows: readonly T[]): T[][] {
 }
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
-const knownSignIn = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? null;
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
@@ -186,14 +185,11 @@ function createSavedStore() {
 		items = [];
 		legacy = [];
 		try {
-			const session = browserStorage('session'), local = browserStorage('local');
-			const own = (session?.getItem(SIGN_IN_KEY) ?? null) === knownSignIn();
-			if (signedInAgain()) hydratedKey = null;
-			signIn = currentSignIn();
-			if (signIn) session?.setItem(SIGN_IN_KEY, signIn);
-			if (loadedKey && own) ({ items, legacy } = parseStored(local?.getItem(loadedKey) ?? null));
-			else if (loadedKey) local?.removeItem(loadedKey);
+			const madeBy = browserStorage('session')?.getItem(SIGN_IN_KEY) ?? knownSignIn();
+			if (loadedKey && madeBy === knownSignIn()) ({ items, legacy } = parseStored(browserStorage('local')?.getItem(loadedKey) ?? null));
 		} catch {}
+		if (signedInAgain()) hydratedKey = null;
+		signIn = currentSignIn();
 		if (unsaved.length && loadedKey) {
 			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
@@ -259,6 +255,7 @@ function createSavedStore() {
 		try {
 			const stored = [...items, ...legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds }))];
 			browserStorage('local')?.setItem(loadedKey, JSON.stringify(stored));
+			if (signIn) browserStorage('session')?.setItem(SIGN_IN_KEY, signIn);
 		} catch {}
 	}
 
