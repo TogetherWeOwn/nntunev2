@@ -328,7 +328,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.unreported = false;
 		this.inputFinished = false;
 		this.refresh();
-		if (job.dragged && !this.cache.has(job.piece)) {
+		if (job.dragged && !this.cache.has(job.piece) && this.flight?.n !== job.piece) {
 			await new Promise((resolve) => setTimeout(resolve, DRAG_REST_MS));
 			if (this.seekJob !== job) return;
 		}
@@ -410,8 +410,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 		}
 		const { reply } = this.flight;
 		return new Promise((resolve, reject) => {
-			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-			reply.then(resolve, reject);
+			const cancel = () => reject(signal.reason);
+			signal.addEventListener('abort', cancel, { once: true });
+			// The signal outlives the request until the next jump, and a listener left on it would hold the piece as long.
+			reply.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
 		});
 	}
 
