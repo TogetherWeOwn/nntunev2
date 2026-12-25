@@ -1,6 +1,8 @@
+from collections.abc import Callable
 import json
 import os
 import sys
+from typing import Any
 import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -13,8 +15,8 @@ BEFORE = "11111111-1111-4111-8111-111111111111"
 AFTER = "22222222-2222-4222-8222-222222222222"
 
 
-def live(build=OLD, version=BEFORE, deployment="d1", **changes):
-    state = {
+def live(build: str = OLD, version: str = BEFORE, deployment: str = "d1", **changes: object) -> dict[str, Any]:
+    state: dict[str, Any] = {
         "compatibility_date": "2026-10-01", "compatibility_flags": [],
         "observability": json.loads(json.dumps(relay.OBSERVABILITY)),
         "extras": {"placement": {}, "tail_consumers": [], "logpush": False, "limits": None},
@@ -32,8 +34,8 @@ def live(build=OLD, version=BEFORE, deployment="d1", **changes):
     return state
 
 
-def api(state):
-    def fetch(path, method="GET", body=None):
+def api(state: dict[str, Any], percentage: object = 100) -> Callable[..., dict[str, Any]]:
+    def fetch(path: str, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
         if method == "POST" and body is not None:
             state["version_id"] = body["versions"][0]["version_id"]
             state["bindings"][0] = {"name": "BUILD_SHA", "type": "plain_text", "text": OLD}
@@ -43,7 +45,7 @@ def api(state):
                                "observability": state["observability"], **state["extras"], "bindings": state["bindings"]}}
         if path.endswith("/deployments"):
             return {"result": {"deployments": [{"id": state["deployment_id"],
-                                                "versions": [{"version_id": state["version_id"], "percentage": 100}]}]}}
+                                                "versions": [{"version_id": state["version_id"], "percentage": percentage}]}]}}
         if path.endswith("/subdomain") and "/scripts/" in path:
             return {"result": state["subdomain"]}
         if "/workers/domains" in path:
@@ -90,7 +92,7 @@ class RenderAndPlanTests(unittest.TestCase):
 
 
 class DeployedStateTests(unittest.TestCase):
-    def deployed(self, **changes):
+    def deployed(self, **changes: object) -> dict[str, Any]:
         return live(build=NEW, version=AFTER, deployment="d2", **changes)
 
     def test_the_new_version_keeps_everything_but_the_build(self):
@@ -107,6 +109,25 @@ class DeployedStateTests(unittest.TestCase):
 
     def test_reading_the_live_worker_matches_the_double(self):
         self.assertEqual(relay.read_live(api(live()), "a" * 32), live())
+
+    def test_whole_numbers_sent_as_floats_are_the_same_setting(self):
+        self.assertEqual(relay.read_live(api(live(), 100.0), "a" * 32), live())
+        floats: dict[str, object] = {
+            "enabled": True, "head_sampling_rate": 1.0, "redact_query_string": True,
+            "logs": {"enabled": True, "head_sampling_rate": 1.0, "invocation_logs": True, "persist": True},
+            "traces": {"enabled": True, "head_sampling_rate": 1.0, "persist": True},
+        }
+        config = relay.render(live(observability=floats), NEW, "/work/worker.mjs")
+        relay.plan(live(), config)
+        relay.check_after(live(), self.deployed(observability=floats), NEW)
+
+    def test_a_partial_rollout_or_a_lower_sampling_rate_is_refused(self):
+        for percentage in (99.5, True, "100", None):
+            with self.subTest(percentage=percentage), self.assertRaises(relay.Refused):
+                relay.read_live(api(live(), percentage), "a" * 32)
+        for rate in (0.5, "1", None):
+            with self.subTest(rate=rate), self.assertRaises(relay.Refused):
+                relay.check_live(live(observability={**relay.OBSERVABILITY, "head_sampling_rate": rate}))
 
 
 def response(status, request_id=None, body=b"", **headers):

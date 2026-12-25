@@ -128,6 +128,14 @@ class JsonBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(CustomBoundaryError, "missing required field 'missing'"):
             require_str(obj, "missing", label="payload", error=CustomBoundaryError)
 
+    def test_number_helpers_accept_huge_integers_and_reject_non_finite_floats(self) -> None:
+        huge = 10**400
+        for read in (require_number, require_nullable_number):
+            self.assertEqual(read(JsonObject({"n": huge}), "n"), huge)
+            for bad in (float("nan"), float("inf")):
+                with self.assertRaisesRegex(ValueError, "must be a finite number"):
+                    read(JsonObject({"n": bad}), "n")
+
     def test_optional_helpers_accept_omitted_or_null_and_reject_wrong_types(self) -> None:
         obj = expect_object(decode_json('{"s": "x", "b": false, "n": 3, "a": [1], "o": {"k": 1}, "null": null}'))
         self.assertEqual(optional_str(obj, "s"), "x")

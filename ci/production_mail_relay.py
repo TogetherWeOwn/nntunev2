@@ -29,8 +29,8 @@ from json_boundary import (
     optional_value,
     require_bool,
     require_field,
-    require_int,
     require_list,
+    require_number,
     require_object,
     require_str,
 )
@@ -164,7 +164,7 @@ def read_live(fetch: Callable[..., object] = cloudflare, account: str | None = N
     versions = require_list(serving, "versions", label="serving deployment", error=Refused)
     require(len(versions) == 1, "The relay is not on one version at 100%")
     serving_version = expect_object(versions[0], label="serving version", error=Refused)
-    percentage = require_int(serving_version, "percentage", label="serving version", error=Refused)
+    percentage = require_number(serving_version, "percentage", label="serving version", error=Refused)
     require(percentage == 100, "The relay is not on one version at 100%")
     edge = _cf_result_object(fetch(script + "/subdomain"), label="script subdomain response")
     domains_raw = _cf_result_list(
@@ -232,7 +232,7 @@ def check_live(state: object) -> None:
         "A live relay binding has an unexpected type",
     )
     require(
-        dump_json(optional_value(obj, "observability"), sort_keys=True) == dump_json(OBSERVABILITY, sort_keys=True),
+        optional_value(obj, "observability") == expect_object(OBSERVABILITY, label="reviewed telemetry", error=Refused),
         "The live relay telemetry is not the reviewed full-rate setting",
     )
     extras = require_object(obj, "extras", label="relay state", error=Refused)
@@ -300,8 +300,7 @@ def plan(state: object, config: object) -> list[str]:
         optional_value(config_obj, "name") == NAME
         and optional_value(config_obj, "compatibility_date") == optional_value(state_obj, "compatibility_date")
         and optional_value(config_obj, "compatibility_flags") == optional_value(state_obj, "compatibility_flags")
-        and dump_json(optional_value(config_obj, "observability"), sort_keys=True)
-        == dump_json(optional_value(state_obj, "observability"), sort_keys=True)
+        and optional_value(config_obj, "observability") == optional_value(state_obj, "observability")
         and optional_value(config_obj, "workers_dev") is True
         and optional_value(config_obj, "preview_urls") is False
         and not has_field(config_obj, "routes")

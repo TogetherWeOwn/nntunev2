@@ -241,7 +241,11 @@ def require_number(
     error: type[Exception] = ValueError,
 ) -> int | float:
     value = require_field(obj, key, label=label, error=error)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+    ):
         raise error(f"{label}.{key} must be a finite number")
     return value
 
@@ -256,7 +260,11 @@ def require_nullable_number(
     value = require_field(obj, key, label=label, error=error)
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+    ):
         raise error(f"{label}.{key} must be a finite number or null")
     return value
 
