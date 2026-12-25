@@ -15,7 +15,12 @@ fn record(
 }
 
 fn assert_rejected(fields: Value) {
-    let direct = fields.as_object().unwrap().clone().into_iter().collect();
+    let direct = fields
+        .as_object()
+        .expect("fixture fields must be a JSON object")
+        .clone()
+        .into_iter()
+        .collect();
     assert!(fields_from_json(fields).is_err(), "JSON accepted fields");
     assert!(record(EVENT, direct, 0).is_err(), "record accepted fields");
 }

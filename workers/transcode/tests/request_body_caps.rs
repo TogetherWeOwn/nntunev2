@@ -14,7 +14,7 @@ fn body_with_user(user_id: &str) -> Vec<u8> {
         "scratch_prefix": PREFIX,
         "staging_id": HEX64,
     }))
-    .unwrap()
+    .expect("request JSON serializes")
 }
 
 #[test]

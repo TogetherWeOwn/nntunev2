@@ -12,11 +12,11 @@ fn config(key: [u8; 32], version: u32) -> Config {
         false,
         None,
     )
-    .unwrap()
+    .expect("test fixture")
 }
 
 fn random_key() -> [u8; 32] {
-    nntune_api::random::secure_random_bytes().unwrap()
+    nntune_api::random::secure_random_bytes().expect("test fixture")
 }
 
 #[test]
