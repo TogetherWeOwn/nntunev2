@@ -246,4 +246,72 @@ mod postgres_tests {
         assert_eq!(mbids, [artist(1), artist(2), artist(3)]);
         assert!(Credits::read(&tx, &[]).await.unwrap().get(FEAT).is_none());
     }
+
+    /// Two performers one release apart, so leaving out any credit can name the wrong one.
+    #[tokio::test]
+    async fn a_compilation_performer_counts_every_credit_in_any_row_order() {
+        const COMPILATION: &str = "c0c0c0c0-0000-4000-8000-000000000005";
+        let mut client = crate::listen_history::postgres_tests::connect().await;
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{FEAT}', 'Fewer'), ('{AMP}', 'More'), \
+               ('{various}', 'Various Artists') ON CONFLICT (mbid) DO NOTHING;
+             INSERT INTO mb_release (mbid, title, artist_mbid) \
+               VALUES ('{COMPILATION}', 'Compilation', '{various}');",
+            various = crate::catalogue::VARIOUS_ARTISTS_MBID,
+        ))
+        .await
+        .unwrap();
+        let mut expected = Vec::new();
+        for credits in [199, 200, 201, 1000] {
+            for order in ["n", "-n", "md5(n::text)"] {
+                let track = expected.len();
+                let title = format!("{credits} by {order}");
+                // 'Fewer' has the earlier releases, so it also wins a tie.
+                tx.batch_execute(&format!(
+                    "INSERT INTO mb_recording (mbid, title) VALUES (md5('{title}')::uuid, '{title}');
+                     INSERT INTO mb_release (mbid, title, artist_mbid, year) \
+                       SELECT md5('{title}' || n)::uuid, 'Release', \
+                              CASE WHEN n < {credits} / 2.0 THEN '{FEAT}' ELSE '{AMP}' END::uuid, 1000 + n \
+                       FROM generate_series(1, {credits}) n ORDER BY {order};
+                     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) \
+                       SELECT md5('{title}' || n)::uuid, md5('{title}')::uuid, 1, 1 \
+                       FROM generate_series(1, {credits}) n ORDER BY {order};
+                     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) \
+                       VALUES ('{COMPILATION}', md5('{title}')::uuid, 1, {track});"
+                ))
+                .await
+                .unwrap();
+                expected.push((title, "More".to_owned()));
+            }
+        }
+        let shown = || async {
+            let rows = tx
+                .query(
+                    crate::catalogue::release_tracks_statement(),
+                    &[&COMPILATION, &100_i64],
+                )
+                .await
+                .unwrap();
+            rows.iter()
+                .map(|row| (row.get("title"), row.get("artist_name")))
+                .collect::<Vec<(String, String)>>()
+        };
+        assert_eq!(shown().await, expected);
+
+        tx.batch_execute(&format!(
+            "SAVEPOINT credited;
+             UPDATE mb_release SET artist_mbid = '{FEAT}' WHERE mbid IN \
+               (SELECT md5(title || split_part(title, ' ', 1))::uuid FROM mb_recording WHERE title LIKE '% by %')"
+        ))
+        .await
+        .unwrap();
+        let updated: Vec<_> = expected
+            .iter()
+            .map(|(title, _)| (title.clone(), "Fewer".to_owned()))
+            .collect();
+        assert_eq!(shown().await, updated);
+        tx.batch_execute("ROLLBACK TO credited").await.unwrap();
+        assert_eq!(shown().await, expected);
+    }
 }
