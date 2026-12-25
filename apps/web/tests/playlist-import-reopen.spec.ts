@@ -108,7 +108,7 @@ test('an imported playlist reopens with every repeat and unresolved row in the f
 		await expect(rows.nth(1)).toContainText('Tide Room');
 		await expect(rows.nth(4)).toContainText('Tide Radio');
 	};
-	await page.goto(`${playlist}/?id=imported`);
+	await page.goto(`${playlist}/playlist/imported`);
 	await reads();
 	await page.reload();
 	await reads();
@@ -116,6 +116,6 @@ test('an imported playlist reopens with every repeat and unresolved row in the f
 	// The same file finds the playlist it made, and that playlist is still whole.
 	await preview();
 	await expect(page.getByRole('link', { name: 'Open it now' })).toHaveAttribute('href', '/playlist/imported');
-	await page.goto(`${playlist}/?id=imported`);
+	await page.goto(`${playlist}/playlist/imported`);
 	await reads();
 });
