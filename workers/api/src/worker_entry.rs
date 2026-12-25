@@ -5499,6 +5499,34 @@ impl Store for PgStore {
         Self::bounded(private_browser_custody::play_open(env, open), 4_500).await
     }
 
+    async fn has_private_source(&self, track_id: &str) -> Result<bool, StoreError> {
+        let uuid = crate::meter_sink::is_uuid_shaped(track_id).then_some(track_id);
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        crate::catalogue::private_source_statement(),
+                        &[(&track_id, Type::TEXT), (&uuid, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.private_source"))?;
+                row.try_get("held").map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn native_stream_holds(&self, track_id: &str, grant: &str) -> Result<bool, StoreError> {
+        let env = self.env.as_ref().ok_or(StoreError)?;
+        Self::bounded(
+            private_browser_custody::native_stream_holds(env, track_id, grant),
+            4_500,
+        )
+        .await
+    }
+
     #[cfg(not(feature = "browser-playback-worker"))]
     async fn device_sync(
         &self,
@@ -10259,10 +10287,12 @@ impl Dialer for SocketDialer {
     }
 }
 
-struct WebhookMailer {
+struct WebhookMailer<'a> {
     env: Env,
     origin: String,
     trace_id: String,
+    /// The request's lifecycle; `None` sends before returning.
+    context: Option<&'a worker::Context>,
 }
 
 fn webhook_header_pairs(
@@ -10309,7 +10339,24 @@ fn production_mail_relay_url(url: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
-impl Mailer for WebhookMailer {
+impl Mailer for WebhookMailer<'_> {
+    async fn deliver_magic_link(&self, email: String, token: String) {
+        let mailer = WebhookMailer {
+            env: self.env.clone(),
+            origin: self.origin.clone(),
+            trace_id: self.trace_id.clone(),
+            context: None,
+        };
+        let send = async move {
+            let _ =
+                handlers::deliver_mail_with_deadline(mailer.send_magic_link(&email, &token)).await;
+        };
+        match self.context {
+            Some(context) => context.wait_until(send),
+            None => send.await,
+        }
+    }
+
     async fn send_magic_link(&self, email: &str, token: &str) -> Result<(), StoreError> {
         let url = env_string(&self.env, "EMAIL_WEBHOOK_URL").ok_or(StoreError)?;
         let production = self.origin == "https://nntune.com";
@@ -11302,6 +11349,7 @@ pub(crate) async fn reconcile_paid_invites(env: Env, hour: i64) -> Result<(), St
             env,
             origin: config.origin.clone(),
             trace_id,
+            context: None,
         },
         dialer: &SocketDialer,
         dns: &DohDns,
@@ -11546,7 +11594,11 @@ where
     Ok(response)
 }
 
-pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
+pub async fn dispatch(
+    mut req: Request,
+    env: Env,
+    context: &worker::Context,
+) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
     let path = req.path();
@@ -11684,6 +11736,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             origin: config.origin.clone(),
             env: env.clone(),
             trace_id: trace_id.clone(),
+            context: Some(context),
         },
         dialer: &SocketDialer,
         dns: &DohDns,
@@ -12410,7 +12463,7 @@ mod tests {
 
     fn drive_gate<F: Future>(future: F) -> F::Output {
         use std::task::{Context, Poll};
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         match future.as_mut().poll(&mut cx) {
             Poll::Ready(output) => output,
@@ -13448,7 +13501,7 @@ mod tests {
     #[test]
     fn an_inner_expiry_discards_a_loan_the_outer_call_holds() {
         let (probe, seen) = probe();
-        let mut outer = Box::pin(PgStore::bounded(
+        let mut outer = std::pin::pin!(PgStore::bounded(
             async move {
                 let _held = probe;
                 let inner = PgStore::bounded(std::future::pending::<Result<u8, StoreError>>(), 25);
@@ -13477,7 +13530,8 @@ mod tests {
 
     #[test]
     fn bounded_statement_passes_a_ready_operation_through() {
-        let mut bounded = Box::pin(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
+        let mut bounded =
+            std::pin::pin!(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
         assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
     }
 

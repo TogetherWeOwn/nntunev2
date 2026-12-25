@@ -45,7 +45,7 @@
 				{@const shown = items.filter((item): item is ChartTrack => preferences.allows(item.track)).slice(0, SONGS_SHOWN)}
 				{@const tracks = shown.map(({ track }) => track)}
 				{@const rows = songRows(shown)}
-				<TrackTable onradio={songRadio(player)} {rows} label="Top songs" {playingId} onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])} />
+				<TrackTable onradio={(row) => songs.act((session) => songRadio(player, session)(row))} {rows} label="Top songs" {playingId} onplay={(row) => songs.act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))} />
 			{/snippet}
 		</ChartState>
 	</div>
