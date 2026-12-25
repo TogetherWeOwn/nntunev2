@@ -16,12 +16,10 @@ const ALBUMS_SHOWN: usize = 3;
 const PLAYABLE_WIDEN: usize = 3;
 pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 
-// The prefix index also finds single-release albums omitted by the search view.
-// When the mirror confirms edition titles, `mb_search_edition` can add one
-// edition per otherwise missing recording, preferring its own release.
-// `o` finds the titles that open with one of the marks in $8 and then the text, as
-// `marks` does in catalogue_search/albums.sql. Each mark is read in a subquery with its own
-// limit: joined directly, the planner sorts every song first.
+// The prefix index also finds single-release albums omitted by the search view, `mb_search_edition` (once the
+// mirror confirms edition titles) one edition per otherwise missing recording, preferring its own release, and
+// `o` the titles that open with a mark in $8, as `marks` in catalogue_search/albums.sql. Each mark is read in a
+// subquery with its own limit: joined directly, the planner sorts every song first.
 const PREFIX_SQL: &str = "\
 WITH o AS MATERIALIZED (SELECT mark || split_part(rtrim($2, '%'), '_', 1) AS low, \
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
