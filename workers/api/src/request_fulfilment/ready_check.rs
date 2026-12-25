@@ -293,11 +293,12 @@ mod run {
     use worker::Env;
 
     use super::super::fair_share::SourceBudget;
-    use super::super::postgres::follow_up_room;
+    use super::super::runtime::fulfilment_store;
     use super::super::PgFulfilmentStore;
     use super::{Deps, Reasons, Release, Request, Totals, Track};
     use crate::catalogue::{release_tracks_statement, Playable, CATALOGUE_RELEASE_TRACKS_MAX};
     use crate::catalogue_detail::{self, Kind};
+    use crate::ingest_session_stage_policy::worker::secret;
     use crate::logging::{Level, LogRecord, Worker};
     use crate::postgres::{PgClient, PgConnect, PgQuery};
     use crate::worker_entry::{connect_fulfilment, connect_fulfilment_app, owner_playable};
@@ -395,13 +396,19 @@ mod run {
         Some(SourceBudget::from_vars(var))
     }
 
+    fn store(env: &Env, app: PgClient) -> PgFulfilmentStore<PgClient> {
+        let owner = secret(env, "REQUEST_FULFILMENT_OWNER_ID").unwrap_or_default();
+        fulfilment_store(env, app, &owner)
+    }
+
     async fn recheck(env: &Env) -> Result<u32, &'static str> {
         let Some(budget) = budget(env) else {
             return Ok(0);
         };
         let app = connect_fulfilment_app(env).await.map_err(|_| "database")?;
-        let store = PgFulfilmentStore::new(app);
-        let queued = store.recheck_follow_ups(budget, unix_now()?).await;
+        let queued = store(env, app)
+            .recheck_follow_ups(budget, unix_now()?)
+            .await;
         queued.map_err(|_| "jobs")
     }
 
@@ -465,7 +472,8 @@ mod run {
 
     async fn check(env: &Env, trace: &str, totals: &mut Totals) -> Result<usize, &'static str> {
         let (app, mirror) = connect_fulfilment(env).await.map_err(|_| "database")?;
-        let store = connect_fulfilment_app(env).await.map_err(|_| "database")?;
+        let jobs = connect_fulfilment_app(env).await.map_err(|_| "database")?;
+        let store = store(env, jobs);
         let rows = app.query_typed(READY_SQL, &[]).await;
         let requests: Vec<Request> = rows
             .map_err(|_| "requests")?
@@ -479,7 +487,7 @@ mod run {
             .collect();
         let now = unix_now()?;
         let room = match budget(env) {
-            Some(budget) => follow_up_room(&app, budget, now).await,
+            Some(budget) => store.follow_up_room(budget, now).await,
             None => Ok(0),
         };
         let live = Live {
@@ -488,7 +496,7 @@ mod run {
             now,
             app,
             mirror: Mutex::new(mirror),
-            store: PgFulfilmentStore::new(store),
+            store,
         };
         super::check(&live, &requests, room.map_err(|_| "jobs")?, totals).await;
         Ok(requests.len())

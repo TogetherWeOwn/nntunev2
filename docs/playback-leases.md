@@ -49,9 +49,11 @@ Grants from `POST /v1/plays` stream through the stream Worker's
 to that URL, never to an origin you configured yourself. A `null`
 `stream_url` means this environment has no approved stream origin, so
 playback is unavailable. Tracks that are only in opt-in private
-music storage play only in the web player today. If a start succeeds but
-the stream request cannot serve the track, end the play to free its
-lease.
+music storage play only in the web player today, so while private playback
+is on, a new start for one answers `404` and takes no lease. Such a start
+answers `503` when the stream Worker cannot say whether it holds the track;
+retry it. Renewals are not checked. If a start succeeds but the stream
+request cannot serve the track, end the play to free its lease.
 
 ## Lifecycle
 
