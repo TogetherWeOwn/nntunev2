@@ -13,6 +13,7 @@ NAMESPACE = uuid.UUID('6a1b0b1e-5e7a-4c1d-8b1a-0f1e7e5a0001')
 ARTISTS = {
     'quartet': ('Preview Quartet', 'Group'),
     'duo': ('Sample Duo', 'Group'),
+    'tones': ('Preview Tones', 'Group'),
 }
 # (artist, group key, title, type, [(release key, year, [recording keys], title suffix)]). Releases that
 # share a recording list and year are one pressing; any other difference is a separate edition.
@@ -46,7 +47,12 @@ GROUPS = [
     ('duo', 'small-hours', 'Small Hours', 'EP', [
         ('small-hours-1', 2021, ['creek', 'night-shift'], ''),
     ]),
+    # The only songs that play (site_playback.py). Five pressings, so that track search finds them too.
+    ('tones', 'test-tones', 'Test Tones', 'EP', [
+        (f'test-tones-{n}', 2024, ['tone-a', 'tone-b'], '') for n in range(1, 6)
+    ]),
 ]
+DURATIONS_MS = {'tone-a': 14000, 'tone-b': 14000}
 
 
 def mbid(*parts):
@@ -55,6 +61,16 @@ def mbid(*parts):
 
 def artist_mbid(key):
     return mbid('artist', key)
+
+
+def edition_ids(group):
+    """The release ids of a group. Pages settle a tie on the first."""
+    [editions] = [editions for _, key, _, _, editions in GROUPS if key == group]
+    return sorted(mbid('release', edition) for edition, *_ in editions)
+
+
+def duration_ms(recording):
+    return DURATIONS_MS.get(recording, 180000)
 
 
 def title(key):
@@ -79,7 +95,7 @@ def catalogue_sql():
                 recordings.setdefault(recording, mbid('release', edition))
     for recording, release in recordings.items():
         out.append(f"INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES "
-                   f"('{mbid('recording', recording)}', '{release}', '{title(recording)}', 180000) ON CONFLICT DO NOTHING;")
+                   f"('{mbid('recording', recording)}', '{release}', '{title(recording)}', {duration_ms(recording)}) ON CONFLICT DO NOTHING;")
     for _, _, _, _, editions in GROUPS:
         for edition, _, tracks, _ in editions:
             for position, recording in enumerate(tracks, start=1):

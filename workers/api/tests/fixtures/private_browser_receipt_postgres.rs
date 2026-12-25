@@ -58,6 +58,11 @@ pub(super) async fn receipt_retries(
         challenge: None,
         client_pub: None,
         protocol: None,
+        check: false,
+        beside: false,
+        stop_others: false,
+        visit: 0,
+        device: None,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -454,11 +459,37 @@ async fn newest_play_wins(
         challenge: None,
         client_pub: None,
         protocol: None,
+        check: false,
+        beside: false,
+        stop_others: false,
+        visit: 0,
+        device: None,
     };
-    // Takeover never skips the access checks.
+    // Takeover never skips the access checks, and a check answers like the start it stands for and takes nothing over.
+    let check = BrowserStart {
+        track_id: new_page.track_id.clone(),
+        session_id: new_page.session_id.clone(),
+        play_id: None,
+        request_id: None,
+        auto_advance: false,
+        challenge: None,
+        client_pub: None,
+        protocol: None,
+        check: true,
+        beside: false,
+        stop_others: false,
+        visit: 0,
+        device: None,
+    };
     set_state("invite").await;
     assert!(open(reader, &new_page).await.is_none());
+    assert!(open(reader, &check).await.is_none());
     set_state("valid").await;
+    assert!(open(reader, &check).await.is_some());
+    assert_eq!(
+        query_playback_lease_row(writer, MEMBER).await.unwrap(),
+        Some(old.lease.clone())
+    );
     assert!(streams(reader).await);
     let taken = open(reader, &new_page)
         .await
@@ -487,9 +518,56 @@ async fn newest_play_wins(
             challenge: None,
             client_pub: None,
             protocol: None,
+            check: false,
+            beside: false,
+            stop_others: false,
+            visit: 0,
+            device: None,
         };
         assert!(open(reader, &again).await.is_none());
     }
+    // An older page would play over a newer one without knowing, so it gets no new start while that one has a song and plays.
+    let (older, newer) = (&check.session_id, "newer-tab");
+    for (song, paused) in [(Some("song"), false), (None, false), (Some("song"), true)] {
+        writer.execute(
+            "INSERT INTO public.member_devices (user_id, device_id, label, kind, track_id, paused, volume, seen_at, queue_rev)
+             VALUES ($1, $2, 'Older', 'desktop', NULL, TRUE, 70, now(), NULL), ($1, $3, 'Newer', 'desktop', $4, $5, 70, now(), 'q5-0-a')
+             ON CONFLICT (user_id, device_id) DO UPDATE SET track_id = EXCLUDED.track_id, paused = EXCLUDED.paused",
+            &[&MEMBER, older, &newer, &song, &paused],
+        ).await.unwrap();
+        assert_eq!(
+            open(reader, &check).await.is_some(),
+            song.is_none() || paused
+        );
+    }
+    // Nor does any page while a start for another one is on its way. The page may ask, because its next request is the newer one.
+    writer
+        .execute(
+            "UPDATE public.member_devices SET queue_rev = 'q5-0-a' WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
+    writer.execute(
+        "INSERT INTO public.member_handoffs (user_id, seq, destination, source, waits, delivered, created_at) VALUES ($1, 1, $2, $2, '{}', FALSE, now())",
+        &[&MEMBER, &newer],
+    ).await.unwrap();
+    assert!(open(reader, &check).await.is_some());
+    assert!(open(reader, &new_page).await.is_none());
+    writer
+        .execute(
+            "DELETE FROM public.member_handoffs WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
+    writer
+        .execute(
+            "DELETE FROM public.member_devices WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         query_playback_lease_row(writer, MEMBER).await.unwrap(),
         Some(taken.relay().lease.clone())

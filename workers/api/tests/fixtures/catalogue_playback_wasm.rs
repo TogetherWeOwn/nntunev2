@@ -100,6 +100,11 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
         challenge: None,
         client_pub: None,
         protocol: None,
+        check: false,
+        beside: false,
+        stop_others: false,
+        visit: 0,
+        device: None,
     };
     let service = PrivatePlayback {
         policy: Some(&policy),

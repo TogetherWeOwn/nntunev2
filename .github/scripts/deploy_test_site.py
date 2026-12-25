@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib import error, request
 
+import site_playback as playback
 import staging_api_schema_gate as schema
 from apply_migration import (
     ApplyError, connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, sql_statements, transaction_body,
@@ -23,7 +25,7 @@ from nntune_test_site_sweep import (
 )
 from nntune_test_site_sweep import main as remove_test_site
 from preview_sessions import make_room
-from site_catalogue import artist_mbid, catalogue_sql
+from site_catalogue import artist_mbid, catalogue_sql, mbid
 from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
@@ -52,10 +54,13 @@ def site_settings(key, sha, subdomain):
                  # The one origin where the web Worker serves member pages; production and staging never set it.
                  'TEST_SITE_ORIGIN': f'https://{host}',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
-                 'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
+                 'TURNSTILE_SITE_KEY': '1x00000000000000000000AA',
+                 # The two test tones play here, for the synthetic accounts in site_playback.py only.
+                 **playback.app_vars()},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
         # Member pages verify the session through the API, as production's binding does.
-        'services': [{'binding': 'SESSION_API', 'service': f'{name}-app', 'entrypoint': 'SiteApi'}],
+        'services': [{'binding': 'SESSION_API', 'service': f'{name}-app', 'entrypoint': 'SiteApi'},
+                     {'binding': 'STREAM', 'service': f'{name}-app', 'entrypoint': 'SiteStream'}],
     }
 
 
@@ -114,6 +119,10 @@ def migration_body(entry):
     return transaction_body(data.decode())
 
 
+def seed_sql(runtime):
+    return catalogue_sql() + playback.playback_sql(runtime)
+
+
 def seed_database(site):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
@@ -164,7 +173,7 @@ def seed_database(site):
             psql(application, migration_body(entry), single_transaction=True)
             psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
     with Stage('PlanetScale catalogue'):
-        psql(application, catalogue_sql(), single_transaction=True)
+        psql(application, seed_sql(runtime), single_transaction=True)
         psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     print(f'Preview database created at {created.isoformat()}')
     return origin, password
@@ -178,6 +187,7 @@ class Stage:
     def __init__(self, name):
         self.name = name
         self.status = None
+        self.detail = ''
 
     def __enter__(self):
         return self
@@ -189,7 +199,7 @@ class Stage:
         suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
         # Without an HTTP status, name the class instead. It is a label, never provider text, which can hold hosts and values.
         suffix = suffix or f' [{exc.reason if isinstance(exc, ApplyError) and exc.reason else type(exc).__name__}]'
-        raise StageError(f'{self.name} failed{suffix}') from None
+        raise StageError(f'{self.name} failed{self.detail}{suffix}') from None
 
     def api(self, cloud, method, path, body=None, content_type='application/json'):
         self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
@@ -365,11 +375,13 @@ def deploy(key, sha, subdomain, artifact):
         if reuse and (drive['name'] != f'{site}-hyperdrive'
                       or any(drive['origin'][field] != value for field, value in origin.items())):
             raise RuntimeError('Hyperdrive origin mismatch')
-    prepare_preview_database(site, reuse, seed_reused=catalogue_sql)
+    prepare_preview_database(site, reuse, seed_reused=lambda: seed_sql(f'{site}-runtime'))
     # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}, {'binding': 'MB_DB', 'id': id_}]
     # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
     api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32)}
+    # A push replaces this too, so what plays stops there and a bot needs a new key.
+    api_secrets['TEST_PLAYBACK'] = json.dumps(playback.playback_settings())
     if not reuse:
         with Stage('R2 bucket create') as stage:
             stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
@@ -391,6 +403,7 @@ def deploy(key, sha, subdomain, artifact):
                  'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
                  'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
+    playback_smoke('https://' + config['vars']['RP_ID'], key)
 
 
 def publish(config, secrets_):
@@ -422,13 +435,19 @@ def open_keyed_probe(opener, probe, label):
     return opener.open(probe, timeout=20)
 
 
-def smoke(url, key, sha):
-    class NoRedirect(request.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
+
+def smoke_opener():
     opener = request.build_opener(NoRedirect())
     opener.addheaders = [('User-Agent', 'NNTunePreviewSmoke/1.0')]
+    return opener
+
+
+def smoke(url, key, sha):
+    opener = smoke_opener()
     for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
         with Stage(label) as stage:
             probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
@@ -482,6 +501,89 @@ def smoke(url, key, sha):
             print(f'SMOKE PASS {url} {sha}')
             return
         raise ValueError('test-site key gate is missing')
+
+
+def refusal(method, path, data):
+    """Which request failed, without ids, and the code of the API's error or of Cloudflare's. Nothing else of the reply."""
+    code = re.search(rb'"code"\s*:\s*"([a-z_]{1,40})"|error code: ([0-9]{4})', data)
+    named = (code[1] or code[2]).decode() if code else 'no error code'
+    return f" at {method} {re.sub(r'/[^/]{20,}', '/...', path)}, {named}"
+
+
+def playback_smoke(url, key):
+    """The owner edits a plan, two tabs of a listener play, and so does a bot in two guilds, each its own song."""
+    opener = smoke_opener()
+
+    def call(stage, method, path, body=None, status=200, **headers):
+        probe = request.Request(url + path, method=method, data=None if body is None else json.dumps(body).encode(), headers={
+            'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json', 'Origin': url,
+            **{name.replace('_', '-'): value for name, value in headers.items()}})
+        try:
+            # A 404 that is expected is no sign of a late gateway.
+            with (opener.open(probe, timeout=20) if status == 404 else open_keyed_probe(opener, probe, stage.name)) as response:
+                stage.status, reply, data = response.status, response.headers, response.read(1024 * 1024)
+        except error.HTTPError as exc:
+            data = exc.read(1024 * 1024)
+            if exc.code != status:
+                stage.detail = refusal(method, path, data)
+                raise
+            stage.status, reply, data = exc.code, exc.headers, data
+        if stage.status != status:
+            raise ValueError('unexpected status')
+        return reply, data
+
+    def reads(stage, path, sha256, status, **headers):
+        if hashlib.sha256(call(stage, 'GET', path, status=status, **headers)[1]).hexdigest() != sha256:
+            raise ValueError('the audio differs from the fixture')
+
+    def sign_in(stage, user):
+        address = {'email': playback.email(user)}
+        call(stage, 'POST', '/v1/auth/magic/start', address)
+        token = json.loads(call(stage, 'POST', '/api/test-codes', address)[1])['magic_token']
+        reply, _ = call(stage, 'POST', '/v1/auth/magic/finish', {'token': token})
+        return reply['Set-Cookie'].partition(';')[0]
+
+    songs = [(playback.track_id(name), mbid('recording', name), entry['sha256']) for name, entry in playback.songs()]
+    with Stage('Owner smoke') as stage:
+        owner = sign_in(stage, playback.OWNER)
+        plans = json.loads(call(stage, 'GET', '/v1/admin/plan-streams', Cookie=owner)[1])['plans']
+        [before] = [plan['max_concurrent_streams'] for plan in plans if plan['plan_id'] == playback.PLAN]
+
+        def allow(streams, expected):
+            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
+                 {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
+        allow(2, before)
+        print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
+    with Stage('Listener smoke') as stage:
+        cookie = sign_in(stage, playback.SMOKE)
+        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
+             status=404, Cookie=cookie)
+        binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
+        listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}
+        media = []
+        for track, _, sha256 in songs:
+            tab = str(uuid.uuid4())
+            start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
+            play = json.loads(call(stage, 'POST', '/v1/plays', start, **listener)[1])['playId']
+            media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
+        for path, sha256 in media:
+            reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
+        print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
+    with Stage('Owner smoke') as stage:
+        allow(before, 2)
+    with Stage('Bot smoke') as stage:
+        cookie = sign_in(stage, playback.SMOKE_BOT)
+        made = json.loads(call(stage, 'POST', '/v1/credentials', {
+            'label': 'Preview smoke', 'scopes': ['stream:read'], 'ttl_secs': 600}, status=201, Cookie=cookie)[1])
+        bot = {'Authorization': f"Bearer {made['secret']}"}
+        grants = []
+        for guild, (_, recording, sha256) in enumerate(songs):
+            start = {'track_id': recording, 'session_id': f'guild-{guild}'}
+            grants.append((recording, json.loads(call(stage, 'POST', '/v1/plays', start, **bot)[1])['grant'], sha256))
+        for recording, grant, sha256 in grants:
+            reads(stage, f'/play/{recording}', sha256, 200, Authorization=f'Bearer {grant}')
+        call(stage, 'DELETE', f"/v1/credentials/{made['id']}", Cookie=cookie)
+        print('Bot smoke passed: one key plays different songs in two guilds, byte for byte (HTTP 200)')
 
 
 if __name__ == '__main__':

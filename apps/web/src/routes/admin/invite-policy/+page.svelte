@@ -3,8 +3,8 @@
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
-		ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue,
-		type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey, type RippingOverview
+		ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue, isPlanStreams, PLAN_STREAMS_MAX,
+		type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey, type PlanStreams, type RippingOverview
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -16,6 +16,7 @@
 		{ key: 'invite_default_expiry_days', label: 'Default invite expiry', unit: 'days', help: 'Member invites stop working when their window ends, even if they have time left.' }
 	] as const;
 	type Row = (typeof fields)[number] & { confirmed: number; draft: string; error: string; saved: boolean };
+	type Plan = { id: string; confirmed: number; draft: string; error: string; saved: boolean };
 	const account = observeAccountSession(clear);
 	const unavailable = 'Invite policy is unavailable. Reload this page to check access again.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
@@ -28,6 +29,9 @@
 	let error = $state('');
 	let overview = $state.raw<ApiPlaybackOverview | null>(null);
 	let ripping = $state.raw<RippingOverview | null>(null);
+	let plans = $state<Plan[]>([]);
+	let savingPlan = $state('');
+	let plansError = $state('');
 	let notice = $state('');
 	let playbackError = $state('');
 	let rippingNotice = $state('');
@@ -40,6 +44,8 @@
 		request = saving = undefined;
 		owner = undefined;
 		rows = [];
+		plans = [];
+		savingPlan = plansError = '';
 		overview = ripping = null;
 		notice = playbackError = rippingNotice = rippingError = '';
 		error = message;
@@ -59,6 +65,7 @@
 				owner = fence;
 				rows = fields.map((field) => ({ ...field, confirmed: policy[field.key], draft: String(policy[field.key]), error: '', saved: false }));
 			}, () => clear());
+			if (owner) await readPlans(owner);
 			if (owner) await readPlayback(owner);
 			if (owner) await readRipping(owner);
 		})();
@@ -116,6 +123,50 @@
 			}
 			clear('The server didn’t confirm the change. Reload and check the current value before trying again.');
 		});
+	}
+
+	/** A limit typed but not saved stays, unless that plan's own limit changed. */
+	function showPlans(read: PlanStreams[]) {
+		plans = read.map(({ plan_id: id, max_concurrent_streams: confirmed }) => {
+			const old = plans.find((plan) => plan.id === id && plan.confirmed === confirmed);
+			return old ?? { id, confirmed, draft: String(confirmed), error: '', saved: false };
+		});
+	}
+
+	const readPlans = (fence: Fence) => run(fence, (client, signal) => client.readPlanStreams(signal), showPlans,
+		(cause) => { if (!denied(cause)) plansError = 'Couldn’t read the plans. Reload to see their current limits.'; });
+
+	async function savePlan(event: SubmitEvent, plan: Plan) {
+		event.preventDefault();
+		if (savingPlan || request || !owner) return;
+		const value = parseDraft(plan.draft);
+		if (!isPlanStreams(value)) {
+			plan.error = `Enter a whole number from 1 to ${PLAN_STREAMS_MAX}.`;
+			return;
+		}
+		if (value === plan.confirmed) return;
+		const fence = owner;
+		let unsettled = false;
+		plan.error = plansError = '';
+		plan.saved = false;
+		savingPlan = plan.id;
+		await run(fence, (client, signal) => client.writePlanStreams(plan.id, value, plan.confirmed, signal), (confirmed) => {
+			plan.confirmed = confirmed;
+			plan.draft = String(confirmed);
+			plan.saved = true;
+		}, (cause) => {
+			if (denied(cause)) return;
+			if (cause instanceof ApiError && cause.status === 422) {
+				plan.error = 'The server rejected this value. Check the allowed range before saving again.';
+				return;
+			}
+			unsettled = true;
+			plansError = cause instanceof ApiError && cause.status === 409
+				? `The ${plan.id} plan wasn’t saved: its limit changed elsewhere. Check it before saving again.`
+				: 'The server didn’t confirm the change. Check the current limits before trying again.';
+		});
+		savingPlan = '';
+		if (unsettled && owner === fence) await readPlans(fence);
 	}
 
 	const readPlayback = (fence: Fence) => run(fence, (client, signal) => client.readApiPlayback(signal), (read) => { overview = read; },
@@ -181,6 +232,31 @@
 					{#if row.error}<div id={`${row.key}-error`} role="alert">{row.error}</div>{/if}
 					<div role="status">{saving === row.key ? 'Saving…' : row.saved ? `Saved ${row.confirmed} ${row.unit}.` : ''}</div>
 				</form>
+			{/each}
+		</section>
+
+		<section aria-labelledby="devices-heading">
+			<h2 class="nt-workbench-heading" id="devices-heading">Devices per plan</h2>
+			<p>
+				How many of a member’s devices may play at once. A new limit counts from the next song that starts. If you lower it,
+				songs that already play go on to their end. A music bot’s own limit is separate and doesn’t change here.
+			</p>
+			{#if plansError}<p role="alert">{plansError}</p>{/if}
+			{#each plans as plan (plan.id)}
+				<form class="nt-panel" aria-labelledby={`devices-${plan.id}-label`} onsubmit={(event) => savePlan(event, plan)}>
+					<label class="nt-field plan" id={`devices-${plan.id}-label`} for={`devices-${plan.id}`}>{plan.id} (devices)</label>
+					<div class="controls">
+						<input id={`devices-${plan.id}`} inputmode="numeric" bind:value={plan.draft} readonly={savingPlan === plan.id}
+							aria-describedby={plan.error ? `devices-${plan.id}-error` : undefined}
+							aria-invalid={!!plan.error} oninput={() => { plan.error = ''; plan.saved = false; }} />
+						<button class="nt-button" aria-label={`Save devices for ${plan.id}`}
+							aria-disabled={!!request || !!savingPlan || parseDraft(plan.draft) === plan.confirmed}>Save</button>
+					</div>
+					{#if plan.error}<div id={`devices-${plan.id}-error`} role="alert">{plan.error}</div>{/if}
+					<div role="status">{savingPlan === plan.id ? 'Saving…' : plan.saved ? `Saved ${plan.confirmed} ${plan.confirmed === 1 ? 'device' : 'devices'}.` : ''}</div>
+				</form>
+			{:else}
+				{#if !plansError}<p role="status">Checking plans…</p>{/if}
 			{/each}
 		</section>
 
@@ -298,6 +374,7 @@
 
 <style>
 	form { max-inline-size: 32rem; }
+	.plan { text-transform: capitalize; }
 	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
 	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }

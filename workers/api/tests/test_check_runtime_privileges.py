@@ -98,7 +98,7 @@ class LoginCheck(unittest.TestCase):
         self.addCleanup(login.psql, self.app, "-c", f"GRANT INSERT ON {LEASES} TO {login.ROLE}")
         failures, _ = login.check(self.app, self.mirror)
         writes = [line for file, line, sql in login.statements() if file == "playback.rs" and sql.startswith("INSERT")]
-        self.assertEqual(len(writes), 3)
+        self.assertEqual(len(writes), 4)
         self.assertEqual([failure.split(": ")[0] for failure in failures],
                          [f"workers/api/src/playback.rs:{line}" for line in writes])
         for failure in failures:

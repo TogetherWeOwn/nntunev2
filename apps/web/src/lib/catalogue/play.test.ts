@@ -38,6 +38,16 @@ describe('playTracks', () => {
 		expect(queue.hasLibraryTrack('track-a')).toBe(true);
 	});
 
+	it('plays a song listed twice in both places, from the copy chosen', async () => {
+		const queue = createQueueController(createQueue([]));
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		const again = row('n', true);
+		await playTracks({ queue, media: { playSelected } } as never, [row('c', true), row('n', true), again, row('c', true)], again);
+		const [base, index] = playSelected.mock.calls[0];
+		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['c', 'n', 'n', 'c']);
+		expect(index).toBe(2);
+	});
+
 	it('ignores an unavailable start row', async () => {
 		const playSelected = vi.fn();
 		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], row('a', false));

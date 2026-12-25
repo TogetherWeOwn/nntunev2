@@ -23,7 +23,11 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual(cfg['r2_buckets'][0]['bucket_name'], 'ts-nntunev2-pr8-audio')
         # Member pages open on this site's own origin only, and verify the session through its own API.
         self.assertEqual(cfg['vars']['TEST_SITE_ORIGIN'], 'https://ts-nntunev2-pr8-web.nntune.workers.dev')
-        self.assertEqual(cfg['services'], [{'binding': 'SESSION_API', 'service': cfg['name'], 'entrypoint': 'SiteApi'}])
+        # Its audio comes from its own stand-in, never from the Stream Worker.
+        self.assertEqual(cfg['services'], [{'binding': 'SESSION_API', 'service': cfg['name'], 'entrypoint': 'SiteApi'},
+                                           {'binding': 'STREAM', 'service': cfg['name'], 'entrypoint': 'SiteStream'}])
+        # A cohort would turn every minted member away from the catalogue, so the site's own API has none.
+        self.assertNotIn('PRIVATE_LISTENING_COHORT', cfg['vars'])
         for key, host in [('staging-main', 'nntune'), ('pr8', 'nntune.com'), ('../pr8', 'nntune')]:
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
@@ -138,6 +142,51 @@ class Catalogue(unittest.TestCase):
                 self.assertGreater(site_catalogue.mbid('release', key), latest, key)
 
 
+class Playback(unittest.TestCase):
+    def test_one_admin_and_five_members_play_and_only_the_two_tones_do(self):
+        sql = site.seed_sql('ts-nntunev2-pr8-runtime')
+        self.assertEqual(sql.count("@example.test', 1, 'admin'"), 1)
+        self.assertEqual(sql.count("@example.test', 1, 'member'"), 5)
+        self.assertEqual(sql.count('INSERT INTO public.service_accounts'), 2)
+        self.assertEqual(sql.count('INSERT INTO public.catalogue_s3_sources'), 2)
+        for _, entry in site.playback.songs():
+            self.assertIn(entry['sha256'], sql)
+
+    def test_a_refused_request_is_named_without_ids_or_provider_text(self):
+        play = 'private_browser_eHG7ViLLDRE4MW-pXAs-qg'
+        for data, code in ((b'{"code":"internal_error","message":"secret"}', 'internal_error'), (b'error code: 1101', '1101'),
+                           (b'<html>secret</html>', 'no error code'), (b'{"code":"Not A Code"}', 'no error code')):
+            self.assertEqual(site.refusal('GET', f'/v1/plays/{play}/end', data), f' at GET /v1/plays/.../end, {code}')
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_a_failed_request_of_the_playback_smoke_says_which_one(self, send):
+        send.side_effect = HTTPError('https://example.invalid', 500, 'private reason', {}, BytesIO(b'error code: 1101'))
+        with self.assertRaises(site.StageError) as caught:
+            site.playback_smoke('https://example.invalid', 'private key')
+        self.assertEqual(str(caught.exception), 'Owner smoke failed at POST /v1/auth/magic/start, 1101 (HTTP 500)')
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
+        def reply(probe):
+            path = probe.full_url.removeprefix('https://example.invalid')
+            if path.endswith('/plus') and b'9' in probe.data:
+                raise HTTPError(probe.full_url, 404, 'test', {}, None)
+            if path.startswith('/v1/plays/media/'):
+                status, body = 206, b'not the tone'
+            else:
+                status, body = 200, json.dumps({'magic_token': 't', 'session_binding': 'b', 'playId': 'p', 'plans': [
+                    {'plan_id': 'plus', 'max_concurrent_streams': 1}]}).encode()
+            response = addinfourl(BytesIO(body), {'Set-Cookie': 'session=s; Path=/'}, probe.full_url, status)
+            response.msg = 'OK'
+            return response
+        send.side_effect = reply
+        with patch('builtins.print') as report, self.assertRaises(site.StageError) as caught:
+            site.playback_smoke('https://example.invalid', 'private key')
+        self.assertEqual(str(caught.exception), 'Listener smoke failed (HTTP 206)')
+        self.assertEqual(report.call_count, 1)
+        self.assertTrue(all(call.args[0].get_header('X-nntune-test-site-key') for call in send.call_args_list))
+
+
 class BlankCredential(unittest.TestCase):
     ENV = {'CLOUDFLARE_API_TOKEN': 'x', 'CLOUDFLARE_ACCOUNT_ID': 'y', 'TEST_SITE_KEY_SEED': 'A' * 43}
 
@@ -200,6 +249,7 @@ class PreviewRerun(unittest.TestCase):
         self.psql.return_value = json.dumps(self.app + self.mirror)
         self.publish = self.enterContext(patch.object(site, 'publish'))
         self.smoke = self.enterContext(patch.object(site, 'smoke'))
+        self.enterContext(patch.object(site, 'playback_smoke'))
         self.cloud = self.enterContext(patch.object(site, 'NNTuneCloudflare')).return_value
         self.cloud.a = 'acct'
         self.drive = {'id': 'a' * 32, 'name': 'ts-nntunev2-pr8-hyperdrive', 'caching': {'disabled': True},
@@ -443,6 +493,11 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotIn('QA_AUTH_TOKEN', app.args[0]['vars'])
         self.assertRegex(app.args[1]['QA_AUTH_TOKEN'], r'[A-Za-z0-9_-]{43}')
         self.assertNotIn('QA_AUTH_TOKEN', web.args[1])
+        self.assertNotIn('TEST_PLAYBACK', app.args[0]['vars'])
+        settings = json.loads(app.args[1]['TEST_PLAYBACK'])
+        self.assertNotEqual(settings['PLAY_GRANT_SECRET'], site.playback.playback_settings()['PLAY_GRANT_SECRET'])
+        self.assertLessEqual(len(settings['PRIVATE_LISTENING_COHORT']), 1024)  # the API refuses to start on more
+        self.assertNotIn('TEST_PLAYBACK', web.args[1])
 
     def test_new_database_gets_the_seed_after_its_migrations_and_before_create_is_revoked(self):
         self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
@@ -460,7 +515,7 @@ class PreviewRerun(unittest.TestCase):
         self.deploy()
         *_, seed = self.psql.call_args_list
         self.assertEqual(self.seeds(), [seed])
-        self.assertEqual(seed.args[1].count('INSERT INTO mb_artist'), 2)
+        self.assertEqual(seed.args[1].count('INSERT INTO mb_artist'), 3)
         self.assertIn(site_catalogue.FAKE_BARCODE, seed.args[1])
         self.assertTrue(seed.kwargs['single_transaction'])
         self.assertEqual(self.psql.call_args_list.index(seed), 3)  # after the verified ledger
