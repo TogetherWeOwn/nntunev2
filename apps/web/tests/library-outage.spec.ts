@@ -1,5 +1,5 @@
-import { expect as playwrightExpect, test, type Page, type Route } from '@playwright/test';
-import { artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
+import { expect as playwrightExpect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 
 // Home reads again after 2, 4 and 8 seconds.
 const expect = playwrightExpect.configure({ timeout: 15_000 });
@@ -321,3 +321,82 @@ for (const late of ['library answer', 'library failure', 'session answer'] as co
 		await forgotten(page, server);
 	});
 }
+
+/** Home with a shelf of every kind for the first sign-in. The returned check looks for all of them. */
+async function filled(page: Page, server: Awaited<ReturnType<typeof api>>) {
+	const playlist = { id: 'synthetic', name: 'Synthetic playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 1, updated_at: 1_700_000_000 };
+	await page.route('**/v1/me/playlists', (route) => route.fulfill({ json: { playlists: [playlist], folders: [] } }));
+	await page.route('**/v1/new-releases*', (route) => route.fulfill({ json: { items: [{ ...albums[0], available: true }], next_cursor: null } }));
+	await follow(page, server);
+	await visit(page, '/home');
+	const shelves = [
+		main(page).getByRole('list', { name: 'Quick access' }).getByRole('link', { name: playlist.name }),
+		...['New releases', 'Artists in your library'].map((name) => main(page).getByRole('heading', { name, exact: true }))
+	];
+	const all = async () => {
+		await shows(page, server, [artist]);
+		for (const shelf of shelves) await expect(shelf).toBeVisible();
+	};
+	await all();
+	return { all, async none() {
+		for (const shelf of [quick(page, artist), radar(page), ...shelves]) await expect(shelf).toHaveCount(0);
+	} };
+}
+
+/** Uses a sign-in link in a second tab, which gets its answer only once `answer` is called. */
+async function signInElsewhere(context: BrowserContext, reply: Parameters<Route['fulfill']>[0]) {
+	const tab = await context.newPage(), held = Promise.withResolvers<void>();
+	await installCatalogueMocks(tab);
+	await tab.route('**/v1/auth/magic/finish', async (route) => {
+		await held.promise;
+		await route.fulfill(reply);
+	});
+	await tab.goto('/auth/magic?token=synthetic');
+	await tab.getByRole('button', { name: /sign in with this link/i }).click();
+	return { answer: held.resolve };
+}
+
+for (const [status, code] of [[401, 'unauthorized'], [503, 'unavailable']] as const) {
+	test(`Home brings its shelves back after a sign-in in another tab fails with ${status}`, async ({ page, context }) => {
+		const server = await api(page);
+		const home = await filled(page, server);
+		const attempt = await signInElsewhere(context, { status, json: { code, message: 'Synthetic', retryable: false } });
+		await home.none();
+		attempt.answer();
+		await home.all();
+		await expect(main(page).getByRole('alert')).toHaveCount(0);
+	});
+}
+
+for (const [answer, reply] of [
+	['answered', { json: { ok: true, email: 'listener@example.test' } }],
+	['answer lost', { status: 503, json: { code: 'unavailable', message: 'Synthetic', retryable: true } }]
+] as const) {
+	test(`Home shows nothing of the first listener after another signs in from a second tab (${answer})`, async ({ page, context }) => {
+		const server = await api(page);
+		const home = await filled(page, server);
+		const attempt = await signInElsewhere(context, reply);
+		await home.none();
+		server.asked.length = 0;
+		server.signIn = THEIRS;
+		attempt.answer();
+		await expect(main(page).getByText('Sign in to see your library.')).toBeVisible();
+		await forgotten(page, server);
+		await home.none();
+	});
+}
+
+test('Home brings its shelves back after a sign-out in this tab fails', async ({ page }) => {
+	const server = await api(page);
+	const home = await filled(page, server);
+	const held = Promise.withResolvers<void>();
+	await page.route('**/v1/session/logout', async (route) => {
+		await held.promise;
+		await route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Synthetic', retryable: true } });
+	});
+	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+	await home.none();
+	held.resolve();
+	await home.all();
+});

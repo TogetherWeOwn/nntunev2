@@ -59,7 +59,8 @@ export interface LibraryRefresherDeps {
 
 export interface LibraryRefresher {
 	readonly state: LibraryRefreshState;
-	refresh: (fetchFn?: typeof fetch) => Promise<void>;
+	/** `automatic` leaves what is shown as it is until there is an answer. */
+	refresh: (fetchFn?: typeof fetch, automatic?: boolean) => Promise<void>;
 	handleAuthTransition: (event: Pick<StorageEvent, 'key'>) => void;
 	handleLocalAuthTransition: () => void;
 	suspendVerification: () => void;
@@ -91,7 +92,6 @@ export function createLibraryRefresher(deps: LibraryRefresherDeps): LibraryRefre
 		return () => !disposed && generation === requestGeneration;
 	}
 
-	/** `automatic` leaves what is shown as it is until there is an answer. */
 	async function refresh(fetchFn: typeof fetch = fetch, automatic = false): Promise<void> {
 		if (disposed || activeRequest) return;
 		if (!automatic) retryWait = VERIFY_RETRY_MS;

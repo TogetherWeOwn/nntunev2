@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browserStorage, invalidateLibraryCache, libraryItemKey, type LibraryItem } from '#lib/library/cache.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
@@ -15,7 +15,7 @@
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
-	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { observeAccountSession, signingIn } from '#lib/auth-fence.js';
 	import { mixes, openMixLibrary, type MixLibrary } from '#lib/catalogue/mixes.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
@@ -35,7 +35,10 @@
 	let collections = $state<Collection[]>([]);
 	let selection = $state.raw<MixLibrary | null>(null);
 	let pending: AbortController | undefined;
-	const account = observeAccountSession(clearShelves);
+	const account = observeAccountSession(() => {
+		clearShelves();
+		void reloadAfterAttempt();
+	});
 
 	// Runs again when the listener's follows change, and when a refused save puts one back.
 	$effect.pre(() => {
@@ -49,6 +52,16 @@
 		recentIds = [];
 		collections = [];
 		mixes.clear();
+	}
+
+	/** Every sign-in or sign-out ends the session, also one that fails. Only a success tells the refresher, so after a failure the server is asked whose library this is. */
+	async function reloadAfterAttempt() {
+		// A sign-out in this tab takes the lock just after it ends the session.
+		await tick();
+		await signingIn();
+		if (requiresSignIn) return;
+		void memberPlaylists.load();
+		void refresher.refresh(fetch, true);
 	}
 
 	onDestroy(() => {
