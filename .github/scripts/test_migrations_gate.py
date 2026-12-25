@@ -884,5 +884,146 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.assertNotEqual(ci_gate(base_del).returncode, 0)
 
 
+LIBRARY = "workers/api/src/private_library_schema.sql"
+SESSIONS = "workers/api/src/ingest_session_schema.sql"
+ADMISSIONS = "ALTER TABLE public.private_library_admissions"
+RESERVATIONS = "ALTER TABLE public.ingest_session_reservations"
+SEQ_CHECK = "private_library_admissions_accepted_seq_check"
+SEQ_EDIT = (LIBRARY, "CHECK (accepted_seq > 0)", "CHECK (accepted_seq > 10)")
+DROP_SEQ = f"{ADMISSIONS} DROP CONSTRAINT {SEQ_CHECK};\n"
+ADD_SEQ = f"{ADMISSIONS} ADD CONSTRAINT {SEQ_CHECK} CHECK (accepted_seq > 10) NOT VALID;\n"
+ADD_SEQ_BESIDE = f"{ADMISSIONS} ADD CONSTRAINT seq_above_ten CHECK (accepted_seq > 10) NOT VALID;\n"
+IDLE_EDIT = (SESSIONS, "CHECK (idle_deadline <= absolute_deadline)", "CHECK (idle_deadline < absolute_deadline)")
+ADD_IDLE = f"{RESERVATIONS} ADD CONSTRAINT idle_first CHECK (idle_deadline < absolute_deadline) NOT VALID;\n"
+TERMINAL_EDIT = (
+    SESSIONS, "CHECK ((terminal_reason IS NULL) = (terminal_at IS NULL))",
+    "CHECK (terminal_reason IS NULL OR terminal_at IS NOT NULL)",
+)
+ADD_TERMINAL = (
+    f"{RESERVATIONS} ADD CONSTRAINT terminal_dated CHECK (terminal_reason IS NULL OR terminal_at IS NOT NULL) NOT VALID;\n"
+)
+UNIQUE_KEY = "UNIQUE (library_id, principal_id, idempotency_key)"
+UNIQUE_EDIT = (SESSIONS, UNIQUE_KEY, UNIQUE_KEY.replace("UNIQUE", "UNIQUE NULLS NOT DISTINCT"))
+ADD_UNIQUE = f"{RESERVATIONS} ADD CONSTRAINT one_key {UNIQUE_EDIT[2]};\n"
+UNIQUE_NAME = "ingest_session_reservations_library_id_principal_id_idempot_key"
+TRACK_FK = "REFERENCES public.tracks (id) ON DELETE RESTRICT"
+DEFER_EDIT = (LIBRARY, TRACK_FK, f"{TRACK_FK} DEFERRABLE")
+TRACK_FK_NAME = "private_library_admissions_track_id_fkey"
+PRODUCTION_ONLY = "IF current_database() <> 'nntunev2_production' THEN RETURN; END IF;\n"
+
+
+def do_block(body):
+    return f"DO $change$\nBEGIN\n{body}END\n$change$;\n"
+
+
+# Each verdict below was read back from PostgreSQL 18 after applying the same SQL.
+CONSTRAINT_LEFT_WRONG = {
+    "unrelated column": (SEQ_EDIT, f"{ADMISSIONS} ADD COLUMN reviewer_x TEXT;\n"),
+    "new rule beside the old one": (SEQ_EDIT, ADD_SEQ_BESIDE),
+    "misspelled name": (
+        SEQ_EDIT, f"{ADMISSIONS} DROP CONSTRAINT IF EXISTS private_library_admissions_seq_check;\n" + ADD_SEQ_BESIDE),
+    "CHECK on two columns named after the one it is written on": (
+        IDLE_EDIT, f"{RESERVATIONS} DROP CONSTRAINT IF EXISTS ingest_session_reservations_idle_deadline_check;\n" + ADD_IDLE),
+    "numbered CHECK off by one": (
+        TERMINAL_EDIT, f"{RESERVATIONS} DROP CONSTRAINT ingest_session_reservations_check;\n" + ADD_TERMINAL),
+    "unshortened UNIQUE name": (
+        UNIQUE_EDIT,
+        f"{RESERVATIONS} DROP CONSTRAINT IF EXISTS ingest_session_reservations_library_id_principal_id_idempotency_key_key;\n"
+        + ADD_UNIQUE),
+    "drop inside a string": (
+        SEQ_EDIT, f"COMMENT ON TABLE public.private_library_admissions IS '{DROP_SEQ.strip()}';\n" + ADD_SEQ_BESIDE),
+    "drop under a condition": (SEQ_EDIT, do_block(f"IF false THEN\n{DROP_SEQ}END IF;\n") + ADD_SEQ_BESIDE),
+    "drop skipped in production": (
+        SEQ_EDIT, do_block(PRODUCTION_ONLY.replace("<>", "=") + DROP_SEQ + ADD_SEQ)),
+    "drop rolled back by a handler": (
+        SEQ_EDIT,
+        do_block(f"BEGIN\n{DROP_SEQ}PERFORM 1/0;\nEXCEPTION WHEN others THEN\nNULL;\nEND;\n") + ADD_SEQ_BESIDE),
+    "rule renamed, then its old name dropped": (
+        SEQ_EDIT,
+        f"{ADMISSIONS} RENAME CONSTRAINT {SEQ_CHECK} TO kept;\n"
+        f"{ADMISSIONS} DROP CONSTRAINT IF EXISTS {SEQ_CHECK};\n" + ADD_SEQ_BESIDE),
+    "old rule added back": (
+        SEQ_EDIT, DROP_SEQ + ADD_SEQ + f"{ADMISSIONS} ADD CONSTRAINT again CHECK (accepted_seq > 0) NOT VALID;\n"),
+    "new rule not enforced": (SEQ_EDIT, DROP_SEQ + ADD_SEQ.replace("NOT VALID", "NOT ENFORCED")),
+    "another rule dropped as well": (
+        TERMINAL_EDIT,
+        f"{RESERVATIONS} DROP CONSTRAINT ingest_session_reservations_check1, "
+        "DROP CONSTRAINT ingest_session_reservations_check;\n" + ADD_TERMINAL),
+    "foreign key option, unrelated column": (DEFER_EDIT, f"{ADMISSIONS} ADD COLUMN reviewer_x TEXT;\n"),
+    "foreign key replaced without its option": (
+        DEFER_EDIT,
+        f"{ADMISSIONS} DROP CONSTRAINT {TRACK_FK_NAME};\n"
+        f"{ADMISSIONS} ADD CONSTRAINT {TRACK_FK_NAME} FOREIGN KEY (track_id) {TRACK_FK} NOT VALID;\n"),
+    "name in the file, unrelated column": (
+        (LIBRARY, "CHECK (accepted_seq > 0)", "CONSTRAINT seq_positive CHECK (accepted_seq > 0)"),
+        f"{ADMISSIONS} ADD COLUMN reviewer_x TEXT;\n"),
+}
+CONSTRAINT_REPLACED = {
+    "drop and add": (SEQ_EDIT, DROP_SEQ + ADD_SEQ),
+    "production-only block": (SEQ_EDIT, do_block(PRODUCTION_ONLY + DROP_SEQ + ADD_SEQ)),
+    "CHECK on two columns": (
+        IDLE_EDIT, f"{RESERVATIONS} DROP CONSTRAINT ingest_session_reservations_check;\n" + ADD_IDLE),
+    "numbered CHECK": (
+        TERMINAL_EDIT, f"{RESERVATIONS} DROP CONSTRAINT ingest_session_reservations_check1;\n" + ADD_TERMINAL),
+    "shortened UNIQUE name": (UNIQUE_EDIT, f"{RESERVATIONS} DROP CONSTRAINT {UNIQUE_NAME};\n" + ADD_UNIQUE),
+    "foreign key altered in place": (DEFER_EDIT, f"{ADMISSIONS} ALTER CONSTRAINT {TRACK_FK_NAME} DEFERRABLE;\n"),
+    "constraint renamed": (
+        (LIBRARY, "CHECK (accepted_seq > 0)", "CONSTRAINT seq_positive CHECK (accepted_seq > 0)"),
+        f"{ADMISSIONS} RENAME CONSTRAINT {SEQ_CHECK} TO seq_positive;\n"),
+}
+
+
+class TestConstraintEffects(MigrationsGateTestCase):
+    """Edits to the real schema files, judged as the commit hook and as CI judge them."""
+
+    def setUp(self):
+        super().setUp()
+        import sys
+        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
+        import migration_sql_lint
+        self.sql_lint = migration_sql_lint
+        (self.root / ".squawk.toml").write_bytes((REPO_ROOT / ".squawk.toml").read_bytes())
+        for name in (LIBRARY, SESSIONS):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes((REPO_ROOT / name).read_bytes())
+        self.write_migration("0001_base.sql")
+        self.init_git_base()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "schema files")
+
+    def findings(self, edit, migration):
+        name, old, new = edit
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        (self.root / name).write_text(text.replace(old, new, 1), encoding="utf-8")
+        self.write_migration("0002_change.sql", "SET search_path = public, pg_catalog;\n" + migration)
+        ci = self.sql_lint.check_working_tree(self.root, "HEAD")
+        self.git("add", "-A")
+        hook = self.sql_lint.check_staged(self.root)
+        self.git("reset", "-q", "--hard")
+        return [
+            [message for code, path, message in problems if (code, path) == ("unapplied-sql-file", name)]
+            for problems in (hook, ci)
+        ]
+
+    def test_migration_that_leaves_the_wrong_constraint_is_refused(self):
+        for case, (edit, migration) in CONSTRAINT_LEFT_WRONG.items():
+            with self.subTest(case=case):
+                hook, ci = self.findings(edit, migration)
+                self.assertTrue(hook, "the commit hook accepted it")
+                self.assertTrue(ci, "CI accepted it")
+
+    def test_migration_that_replaces_the_constraint_passes(self):
+        for case, (edit, migration) in CONSTRAINT_REPLACED.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.findings(edit, migration), [[], []])
+
+    def test_refusal_names_the_constraint_to_drop(self):
+        edit, migration = CONSTRAINT_LEFT_WRONG["unshortened UNIQUE name"]
+        for messages in self.findings(edit, migration):
+            self.assertIn(f"was not dropped (named {UNIQUE_NAME})", messages[0])
+            self.assertIn("drops nothing", messages[0])
+
+
 if __name__ == "__main__":
     unittest.main()
