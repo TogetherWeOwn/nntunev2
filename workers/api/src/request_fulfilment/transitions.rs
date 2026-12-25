@@ -33,11 +33,14 @@ pub(super) fn fail(job: Job, reason: &str, now: i64) -> Job {
     transition(job, State::Failed { reason }, due, now)
 }
 
+/// The job ended without audio, and no open request may be left that waits on it.
+const NOBODY_WAITS: &str = "nobody_waits";
 pub(super) const NOT_ON_SOURCE: &str = "not_on_source";
 pub(super) const ALBUM_TRACKLIST_MISMATCH: &str = "album_tracklist_mismatch";
 /// Retry temporary misses and mismatches weekly. Only the cron can retry a member request.
 /// Never repeat an uncertain start or a permanent refusal automatically.
-pub(crate) const RECHECKED: [&str; 5] = [
+pub(crate) const RECHECKED: [&str; 6] = [
+    NOBODY_WAITS,
     NOT_ON_SOURCE,
     ALBUM_TRACKLIST_MISMATCH,
     // Its codes name no position of the edition the mirror lists.
@@ -51,6 +54,13 @@ pub(super) const RECHECK_SECS: i64 = 7 * 86_400;
 
 pub(super) fn not_on_source(job: Job, now: i64) -> Job {
     fail(job, NOT_ON_SOURCE, now)
+}
+
+/// A due recheck runs only while someone waits, so a reopened request goes on in the next run.
+pub(super) fn nobody_waits(job: Job, now: i64) -> Job {
+    let mut held = fail(job, NOBODY_WAITS, now);
+    held.due_at = now + POLL_SECS;
+    held
 }
 
 /// The delivery is not the edition. Its files are judged again only when the

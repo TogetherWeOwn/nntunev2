@@ -198,8 +198,15 @@ the queue. The source takes album jobs only at normal priority, and the
 recording plays once its complete release is published, like any request. The
 request is charged like any other (a repeat or a join costs what ADR 0018 says),
 and the normal callback, pull and ingest finish it, so the next play comes from
-the library. A source that is down gives 503 and the request it made is declined
-and refunded.
+the library.
+
+It also answers `live` when all source slots are taken. No fetch runs yet then: the
+request keeps its charge and waits first in the queue, and the cron starts it when a
+slot is free. When no fetch can start at all, it answers 503, and the request it
+made is declined and refunded. That covers a source that is down, a missing
+[record of source starts](ops.md#source-start-record-binding) and every other
+reason why no start can open. A request that others made stays open. Joining one
+costs a unit and is not refunded, and answers `live` also while that request waits.
 
 ## Fulfilment
 
@@ -844,8 +851,11 @@ Only a set `false` switches it off again. That deploy removes the cron, the
 catalogue writer and placement coordinator bindings and the vars
 `REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
 `REQUEST_FULFILMENT_START_IMPORTS`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. It leaves the writer's database rights as
-they are. The music-P1 fixture shares the writer and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. While
+`PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID` is set the cron stays, because only a
+run closes the source's starts. It then starts nothing and changes no job. It
+leaves the writer's database rights as they are. The music-P1 fixture shares
+the writer and
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
 fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
 fulfilment stays on, when the switch arrives empty, when the config is only
@@ -865,8 +875,15 @@ over a repository copy, and a repository copy over an organization one:
 
 To pause, follow steps 1 and 2 of [going back](#going-back-to-an-older-build)
 and keep the key and both secrets. To remove fulfilment for good, follow the
-same two steps, leave the variable at `false`, then revoke the key at the
-source and delete both Worker secrets, which survive deploys.
+same two steps, leave the variable at `false`, and wait until the record of
+source starts shows none open. Then revoke the key at the source and delete
+both Worker secrets, which survive deploys.
+
+Fulfilment starts nothing without the
+[record of source starts](ops.md#source-start-record-binding). A start whose
+reply is lost is never sent again. The request fails as
+`source_start_unconfirmed`, and its slot stays taken until the source itself
+says `closed`. A 404, an empty count or time that has passed frees nothing.
 
 The source shows a job only to the key that started it. Let fetches in
 flight finish before you revoke or replace the key. Otherwise each one

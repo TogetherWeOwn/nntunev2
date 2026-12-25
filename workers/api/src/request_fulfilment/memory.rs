@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nntune_music_source::{
     FetchJob, FetchRequest, FileId, JobId, JobState, MatchOutcome, MusicSource, MusicSourceError,
-    ReviewReason, SearchQuery, SignedLink, SourceTrack,
+    ReviewReason, SearchQuery, SignedLink, SourceTrack, StartId,
 };
 
 use super::{
@@ -122,6 +122,8 @@ pub struct MemoryStore {
     joined: RefCell<BTreeMap<String, Vec<String>>>,
     fulfilled: RefCell<Vec<String>>,
     pub race_after_get: std::cell::Cell<bool>,
+    /// Nobody waits on any job any more.
+    pub unwanted: std::cell::Cell<bool>,
     pub calls: RefCell<Vec<&'static str>>,
     #[cfg(test)]
     pub(super) fail_due: std::cell::Cell<bool>,
@@ -214,6 +216,10 @@ impl FulfilmentStore for MemoryStore {
         Ok(due)
     }
 
+    async fn still_wanted(&self, _: &str) -> Result<bool, StoreError> {
+        Ok(!self.unwanted.get())
+    }
+
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError> {
         Ok(self.jobs.borrow().values().any(|j| {
             j.target.kind == target.kind && j.target.mbid.eq_ignore_ascii_case(&target.mbid)
@@ -247,6 +253,11 @@ impl FulfilmentStore for MemoryStore {
     async fn source_slots_held(&self) -> Result<u32, StoreError> {
         let js = self.jobs.borrow();
         Ok(js.values().filter(|j| j.state.holds_source_slot()).count() as u32)
+    }
+
+    async fn source_starts(&self) -> Result<Vec<StartId>, StoreError> {
+        let js = self.jobs.borrow();
+        Ok(js.values().filter_map(|j| j.source_start.clone()).collect())
     }
 
     async fn jobs_pulling(&self) -> Result<u32, StoreError> {

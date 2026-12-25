@@ -862,6 +862,80 @@ then delete the config and the login. The revert refuses while a publication cla
 or a reference hold is open. The bound API settles its own, so set the variable
 again, let a tick finish and repeat. Requests that were waiting stay open.
 
+### Source start record binding
+
+`SOURCE_RECORD` holds every request that opens, uses or closes a start at the
+music source. It is how the API still knows which slots are taken after a lost
+reply or a restore of the app database. So it needs a database of its own that no
+restore of the app's data touches. Keep its backup apart too.
+
+It is off by default: with `PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID` unset, the
+deploy renders no such binding and fulfilment starts nothing at the source.
+
+The source must also offer `/v1/starts` and refuse this key a job without a start.
+The API reads these fields of it, and a missing field never counts as 0:
+
+| Where | Field | What the API does |
+| --- | --- | --- |
+| `GET /v1/keys/self` | `label` | Saves it with every request. Only a key of the same label can close a start |
+| `GET /v1/keys/self` | `max_jobs_in_flight` | Starts nothing unless it equals `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` (`source_cap_differs`) |
+| `GET /v1/keys/self` | `jobs_without_start` | Starts nothing unless it is there (`source_record_incomplete`) and 0 (`source_jobs_unsettled`). The source may send it only while it refuses jobs without a start |
+| `GET /v1/jobs/{id}` | `failure_reason` | With `status` `cancelled`, `ledger_restored` means that a restore of the source ended the job. The API closes its start and fetches again if someone still waits |
+
+To set it up:
+
+1. As the database's owner, run
+   [`source_record.sql`](../workers/api/source_record.sql).
+2. Insert the first line. It says that jobs from before this record are unknown,
+   so the API relies on the source's own count of them:
+
+   ```sql
+   INSERT INTO source_requests VALUES (1, jsonb_build_object(
+     'at', extract(epoch FROM now())::bigint, 'begins', 'before the first start'));
+   ```
+3. Create a login that may only `SELECT` and `INSERT` on `source_requests`.
+4. Create a Hyperdrive config for that login with `--caching-disabled`, and check
+   it with `workers/api/check_hyperdrive_cache.sh --config-id <id>`. A cached read
+   can miss a start that is still open.
+5. Set the variable in the `production` Environment and dispatch a deploy.
+
+While the variable is set, the cron also runs with fulfilment off, because only a
+run closes starts. Never edit or delete a line: a gap stops every new start.
+
+Keep this first database for good. A second one never works: the app still names
+starts of the first one, so the next run marks the new record as incomplete, and
+nothing takes that back.
+
+When the source's own storage is restored, add that to the record. A restore can
+undo a `closed`, and without this line the API would count that slot as free. Turn
+fulfilment off before the restore and run this before you turn it on again. Put in
+the point in time that the source went back to:
+
+```sql
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtext('source_requests'));
+INSERT INTO source_requests
+SELECT max(seq) + 1, jsonb_build_object(
+  'at', extract(epoch FROM now())::bigint,
+  'restore', extract(epoch FROM timestamptz '2026-12-22T12:00:00Z')::bigint,
+  'cutoff', extract(epoch FROM timestamptz '2026-12-22T12:00:00Z')::bigint - 3600)
+FROM source_requests;
+COMMIT;
+```
+
+The line then reads
+`{"at": 1797944400, "restore": 1797940800, "cutoff": 1797937200}`. All three are
+whole seconds since 1970. Never write them as text such as `2026-12-22T12:00:00Z`,
+also when a guide of the source shows that: the API could no longer read the record,
+and the table lets nobody take a line out. `cutoff` is one hour before the restore point,
+because the two clocks can differ. Answers from then on no longer count, so the API
+closes those starts again. It opens no new one until 20 minutes after `at`.
+
+To roll back, [switch fulfilment off](track-requests.md#going-back-to-an-older-build)
+and keep the variable until no start is open. Then unset it and dispatch a deploy.
+An older build does not know the record, so never run one with fulfilment on while
+a start is open.
+
 ## Cost basis
 
 Public list prices and cost-as-function-of-usage formulas for Workers,

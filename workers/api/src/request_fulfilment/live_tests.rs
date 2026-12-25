@@ -1,7 +1,10 @@
+use nntune_music_source::record::Line;
 use nntune_music_source::{FetchKind, MatchBasis, MatchOutcome, MusicSourceError, ReviewReason};
+use nntune_music_source::{HttpMusicSource, MusicSource, MusicSourceConfig};
 
 use super::fixtures::{block_on, confirmed_match, deps, enqueue, recording, REC};
 use super::live;
+use super::live_stub_tests::{Wire, BASE, KEY, T0};
 use super::worker_tests::{complete, file};
 use super::*;
 
@@ -18,7 +21,7 @@ fn confirmed(d: &Deps) -> Chosen {
 fn start(d: &Deps, id: &str, chosen: Chosen, now: i64) -> LiveStart {
     let callback = Some(CALLBACK.to_string());
     block_on(start_live(
-        &d.source, &d.store, callback, id, REC, chosen, now,
+        &d.source, &d.store, callback, id, REC, chosen, now, 4,
     ))
     .unwrap()
 }
@@ -172,4 +175,59 @@ fn a_refused_start_fails_the_job_instead_of_leaving_it_to_run_unlive() {
         panic!("not failed")
     };
     assert_eq!(reason, "source_not_found");
+}
+
+/// Play now at a source with starts, and whether its request then waits for a slot.
+fn play_at(source: &impl MusicSource, limit: u32) -> (LiveStart, bool) {
+    let d = deps(confirmed_match());
+    let (chosen, now) = (confirmed(&d), T0 as i64);
+    let play = start_live(source, &d.store, None, "r1", REC, chosen, now, limit);
+    let outcome = block_on(play).unwrap();
+    let waits = !matches!(d.store.job("r1").unwrap().state, State::Failed { .. });
+    (outcome, waits)
+}
+
+#[test]
+fn play_now_is_refused_when_no_start_can_open_and_waits_only_for_a_taken_slot() {
+    let refused = (LiveStart::SourceDown, false);
+    let unrecorded = Wire::new(900);
+    let config = MusicSourceConfig::from_settings(BASE, KEY).unwrap();
+    let source = HttpMusicSource::new(config, unrecorded.clone());
+    assert_eq!(play_at(&source, 1), refused, "no record is bound");
+    let other_cap = Wire::new(900);
+    assert_eq!(play_at(&other_cap.source(KEY), 2), refused, "another cap");
+    let down = Wire::new(900);
+    down.starts_down.set(true);
+    assert_eq!(play_at(&down.source(KEY), 1), refused, "no start route");
+    let restored = Wire::new(900);
+    let (at, restore, cutoff) = (T0 as i64, T0 as i64, T0 as i64);
+    let line = Line::Restored {
+        at,
+        restore,
+        cutoff,
+    };
+    restored.record.lines.borrow_mut().push(line);
+    assert_eq!(play_at(&restored.source(KEY), 1), refused, "a restore");
+
+    let full = Wire::new(900);
+    let source = full.source(KEY);
+    assert!(block_on(source.open_start(1)).unwrap().is_some());
+    assert_eq!(play_at(&source, 1), (LiveStart::Started, true));
+    for wire in [unrecorded, other_cap, down, restored, full] {
+        assert!(wire.stub.seen().is_empty(), "no job was asked for");
+    }
+}
+
+#[test]
+fn a_refused_play_now_leaves_a_shared_request_to_the_cron() {
+    let d = deps(confirmed_match());
+    let wire = Wire::new(900);
+    wire.starts_down.set(true);
+    let (chosen, now) = (confirmed(&d), T0 as i64);
+    let source = wire.source(KEY);
+    let play = start_live(&source, &d.store, None, "r1", REC, chosen, now, 1);
+    assert_eq!(block_on(play), Ok(LiveStart::SourceDown));
+    // Another member still waits for the same request, and the source works again.
+    block_on(run_tick(&d, now + POLL_SECS)).unwrap();
+    assert!(d.store.job("r1").unwrap().state.source_job_id().is_some());
 }

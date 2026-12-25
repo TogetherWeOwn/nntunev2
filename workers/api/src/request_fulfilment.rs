@@ -96,6 +96,7 @@ pub(crate) mod service_admission;
 mod settle;
 #[cfg(test)]
 mod settle_tests;
+pub mod source_record;
 pub(crate) mod stored_import;
 #[cfg(test)]
 mod stored_import_tests;
@@ -144,7 +145,7 @@ pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
 const OWNERLESS_CATALOGUE_SQL: &str = "SELECT 1 FROM public.storage_library_namespaces
     WHERE (environment_id, id) = ($1::text::uuid, $2::text::uuid) AND owner_id IS NULL";
 
-use nntune_music_source::SourceTrack;
+use nntune_music_source::{SourceTrack, StartId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,6 +400,9 @@ pub struct FulfilmentJob {
     pub settle: Option<Settle>,
     #[serde(default)]
     pub requeues: u32,
+    /// The start this job sent last. The record of starts says whether its slot is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<StartId>,
 }
 
 /// How far the automatic check has walked a held job's releases, so that no
@@ -487,6 +491,7 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         releasing: None,
         settle: None,
         requeues: 0,
+        source_start: None,
     }
 }
 
@@ -503,11 +508,15 @@ pub trait FulfilmentStore {
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
+    /// Whether an open request still waits on this job, or it never had a request of its own.
+    async fn still_wanted(&self, request_id: &str) -> Result<bool, StoreError>;
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
     /// Jobs for any of these targets that are not playable yet.
     async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError>;
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
+    /// The start of every job that sent one, in any state.
+    async fn source_starts(&self) -> Result<Vec<StartId>, StoreError>;
     async fn jobs_pulling(&self) -> Result<u32, StoreError>;
     async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError>;
     async fn find_by_source_job(

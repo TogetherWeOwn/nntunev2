@@ -54,9 +54,12 @@ def fulfilment_shutdown_vars(snapshot, worker, config, switch):
     stays = {"REQUEST_FULFILMENT_SOURCE_AUDIO"} if fixture else set()
     bound = {b["binding"] for b in config.get("hyperdrive", [])}
     writer = "REQUEST_FULFILMENT_INGEST_DB" in bound
-    # Wrangler keeps the live cron when a config names none, so only an empty list stops it.
+    # Wrangler keeps the live cron when a config names none, so only an empty list stops it. With the
+    # record of source starts it must go on instead: only a run closes the starts still open.
+    crons = config.get("triggers", {}).get("crons")
+    cron = bool(crons) if "SOURCE_RECORD" in bound else crons == []
     off = (FULFILMENT_VARS & set(rendered) == stays and writer == fixture and "MB_PLACEMENT_DB" not in bound
-           and config.get("triggers", {}).get("crons") == [])
+           and cron)
     requested = (worker == "nntune-api" and switch == "false"
                  and snapshot[worker]["vars"].get("REQUEST_FULFILMENT_ENABLED") == "1")
     return FULFILMENT_VARS if requested and off else set()

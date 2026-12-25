@@ -467,6 +467,7 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
             FIXTURE_REC,
             *chosen.clone(),
             NOW,
+            4,
         );
         assert_eq!(started.await.unwrap(), LiveStart::Started);
     }

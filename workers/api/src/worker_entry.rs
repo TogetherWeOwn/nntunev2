@@ -2254,26 +2254,39 @@ impl PgStore {
             }
             return mirror.client.borrow_mut().take().ok_or(StoreError)?;
         }
+        let codes = [
+            "api.db.connect_failed.mirror_binding",
+            "api.db.connect_failed.mirror_socket",
+            "api.db.connect_failed.mirror_dial",
+            "api.db.connect_failed.mirror_handshake",
+        ];
+        self.connect_binding(MIRROR_HYPERDRIVE_BINDING, codes).await
+    }
+
+    /// `codes` name the step that failed: binding, socket, dial or handshake.
+    async fn connect_binding(
+        &self,
+        binding: &str,
+        codes: [&'static str; 4],
+    ) -> Result<PgClient, StoreError> {
         let env = self.env.as_ref().ok_or(StoreError)?;
-        let reached = std::cell::Cell::new("api.db.connect_failed.mirror_binding");
+        let reached = std::cell::Cell::new(codes[0]);
         let connected = with_deadline(
             async {
-                let hyperdrive = env
-                    .hyperdrive(MIRROR_HYPERDRIVE_BINDING)
-                    .map_err(|_| StoreError)?;
-                reached.set("api.db.connect_failed.mirror_socket");
+                let hyperdrive = env.hyperdrive(binding).map_err(|_| StoreError)?;
+                reached.set(codes[1]);
                 let socket = worker::Socket::builder()
                     .secure_transport(worker::SecureTransport::StartTls)
                     .connect(hyperdrive.host(), hyperdrive.port())
                     .map_err(|_| StoreError)?;
-                reached.set("api.db.connect_failed.mirror_dial");
+                reached.set(codes[2]);
                 with_deadline(
                     async { socket.opened().await.map(|_| ()).map_err(|_| StoreError) },
                     DIAL_TIMEOUT_MS,
                     StoreError,
                 )
                 .await?;
-                reached.set("api.db.connect_failed.mirror_handshake");
+                reached.set(codes[3]);
                 let config: tokio_postgres::Config = hyperdrive
                     .connection_string()
                     .parse()
@@ -11357,6 +11370,22 @@ pub(crate) async fn connect_fulfilment_app(env: &Env) -> Result<PgClient, StoreE
     fulfilment_store(env)?.connect_owned().await
 }
 
+/// The record of source starts, in a database that a restore of the app's data leaves alone.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) const SOURCE_RECORD_BINDING: &str = "SOURCE_RECORD";
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn connect_source_record(env: &Env) -> Result<PgClient, StoreError> {
+    let codes = [
+        "api.db.connect_failed.source_record_binding",
+        "api.db.connect_failed.source_record_socket",
+        "api.db.connect_failed.source_record_dial",
+        "api.db.connect_failed.source_record_handshake",
+    ];
+    let store = fulfilment_store(env)?;
+    store.connect_binding(SOURCE_RECORD_BINDING, codes).await
+}
+
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) async fn owner_playable(
     env: &Env,
@@ -12168,7 +12197,7 @@ mod tests {
         }
     }
 
-    const DB_FAILURE_EVENTS: [&str; 22] = [
+    const DB_FAILURE_EVENTS: [&str; 26] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -12178,6 +12207,10 @@ mod tests {
         "api.db.connect_failed.mirror_socket",
         "api.db.connect_failed.mirror_dial",
         "api.db.connect_failed.mirror_handshake",
+        "api.db.connect_failed.source_record_binding",
+        "api.db.connect_failed.source_record_socket",
+        "api.db.connect_failed.source_record_dial",
+        "api.db.connect_failed.source_record_handshake",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
         "api.db.statement_failed.reap_unverified_users",
@@ -12344,7 +12377,21 @@ mod tests {
             .split_once("\n    }\n")
             .expect("a closing brace must bound connect_mirror")
             .0;
-        for body in [connect_body, mirror_body] {
+        let binding_body = production
+            .split_once("async fn connect_binding(")
+            .expect("PgStore::connect_binding must exist")
+            .1
+            .split_once("\n    }\n")
+            .expect("a closing brace must bound connect_binding")
+            .0;
+        let record_body = production
+            .split_once("async fn connect_source_record(")
+            .expect("connect_source_record must exist")
+            .1
+            .split_once("\n}\n")
+            .expect("a closing brace must bound connect_source_record")
+            .0;
+        for body in [connect_body, binding_body] {
             assert!(
                 body.contains("Self::db_failure(") && body.contains("reached.get()"),
                 "a failed connect must emit the phase it reached"
@@ -12366,6 +12413,8 @@ mod tests {
                 let literal = format!("\"api.db.connect_failed.{phase}\"");
                 let body = if phase.starts_with("mirror_") {
                     mirror_body
+                } else if phase.starts_with("source_record_") {
+                    record_body
                 } else {
                     connect_body
                 };
