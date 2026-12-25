@@ -19,22 +19,44 @@ pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 // The prefix index also finds single-release albums omitted by the search view.
 // When the mirror confirms edition titles, `mb_search_edition` can add one
 // edition per otherwise missing recording, preferring its own release.
+// `o` finds the titles that open with one of the marks in $8 and then the text, as
+// `marks` does in catalogue_search/albums.sql. Each mark is read in a subquery with its own
+// limit: joined directly, the planner sorts every song first.
 const PREFIX_SQL: &str = "\
+WITH o AS MATERIALIZED (SELECT mark || split_part(rtrim($2, '%'), '_', 1) AS low, \
+   repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
+ FROM unnest($8::text[]) mark) \
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
    NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
- FROM mb_search_artist WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
+ FROM (SELECT mbid, name, releases FROM mb_search_artist \
+       WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
+  UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, releases FROM mb_search_artist \
+    WHERE lower(name) ~>=~ o.low AND lower(name) ~<~ (o.low || chr(1114111)) \
+      AND lower(name) LIKE o.pattern AND (o.exact IS NULL OR name ~* o.exact) \
+    ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) a) s \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
 UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
  FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
+       WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
+  UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
+    WHERE $3 >= 4 AND lower(name) ~>=~ o.low AND lower(name) ~<~ (o.low || chr(1114111)) \
+      AND lower(name) LIKE o.pattern AND (o.exact IS NULL OR name ~* o.exact) \
+    ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) a \
   UNION ALL SELECT g.mbid, g.name, a.name, g.type, r.releases \
-  FROM (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
+  FROM (SELECT * FROM (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
         WHERE $3 >= 4 AND lower(left(name, 200)) COLLATE \"C\" LIKE $2 \
-        ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 300) g \
+        ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 300) p \
+        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
+        UNION ALL SELECT x.* FROM o \
+        CROSS JOIN LATERAL (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
+          WHERE $3 >= 4 AND lower(left(name, 200)) COLLATE \"C\" >= o.low \
+            AND lower(left(name, 200)) COLLATE \"C\" < o.low || chr(1114111) \
+          ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 100) x \
+        WHERE lower(x.name) LIKE o.pattern AND (o.exact IS NULL OR x.name ~* o.exact)) g \
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
- WHERE $3 >= 4 AND lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
- ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
+ WHERE $3 >= 4 ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
 UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
    t.artist_name, NULL, \
    t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
@@ -43,6 +65,15 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
   ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
+ UNION ALL \
+ (SELECT s.mbid, coalesce(d.title, s.title), s.artist_name, s.release_mbid, s.release_group_mbid, \
+    s.artist_mbid, s.score, NULL \
+  FROM o CROSS JOIN LATERAL (SELECT *, similarity(title, $1) + 0.3 * ln(1 + pop) AS score FROM mb_search_track \
+    WHERE $3 >= 5 AND lower(title) ~>=~ o.low AND lower(title) ~<~ (o.low || chr(1114111)) \
+      AND lower(title) LIKE o.pattern AND (o.exact IS NULL OR title ~* o.exact) \
+    ORDER BY score DESC, title, mbid LIMIT $7) s \
+  LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+  ORDER BY s.score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL \
@@ -59,6 +90,8 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
         WHERE $3 >= 5 AND lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4)) \
           AND NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
           AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false) \
+          AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(s.title), o.low) \
+            AND lower(s.title) LIKE o.pattern AND (o.exact IS NULL OR s.title ~* o.exact)) \
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
   ORDER BY e.mbid, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
@@ -77,6 +110,8 @@ SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestQuery {
     pub q: String,
+    /// The marks typed before `q`; empty when marks are all of `q`.
+    pub marks: String,
     pub playable: bool,
 }
 
@@ -90,15 +125,26 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
         }
     }
     let q = q.filter(|q| (2..=50).contains(&q.chars().count()) && !q.contains(char::is_control))?;
-    let q = q
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase();
-    Some(SuggestQuery { q, playable })
+    let typed = match crate::catalogue_search::only_marks(&q) {
+        true => "",
+        false => q.trim_start_matches(|c: char| !c.is_alphanumeric()),
+    };
+    let (marks, q) = match typed {
+        "" => (String::new(), q.to_lowercase()),
+        _ => (q[..q.len() - typed.len()].to_owned(), typed.to_lowercase()),
+    };
+    Some(SuggestQuery { q, marks, playable })
 }
 
 impl SuggestQuery {
     fn like_pattern(&self) -> String {
-        format!("{}%", crate::catalogue_search::like_pattern(&self.q))
+        use crate::catalogue_search::{like_pattern, literal_pattern, only_marks};
+        let pattern = if only_marks(&self.q) {
+            literal_pattern(&self.q)
+        } else {
+            like_pattern(&self.q)
+        };
+        format!("{pattern}%")
     }
 
     /// Artists, albums and tracks to read: the usual few, or wider for `playable=1`.
@@ -109,6 +155,10 @@ impl SuggestQuery {
     }
 
     fn literal_prefix_len(&self) -> i32 {
+        // Marks alone are read as typed, and few titles start with two of them.
+        if crate::catalogue_search::only_marks(&self.q) {
+            return i32::MAX;
+        }
         let literal = self
             .q
             .chars()
@@ -231,6 +281,11 @@ pub(crate) async fn suggest_mirror(
     let pattern = query.like_pattern();
     let [artists, albums, tracks] = query.rows();
     let exact = crate::catalogue_search::exact_pattern(q);
+    let marks = crate::catalogue_search::only_marks(q);
+    let openings = match marks {
+        true => Vec::new(),
+        false => crate::catalogue_search::openings(&query.marks),
+    };
     static PREFIX: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
     let editions = crate::catalogue_search::Editions::read(db).await?;
     let statement = editions.statement(&PREFIX, PREFIX_SQL);
@@ -245,6 +300,7 @@ pub(crate) async fn suggest_mirror(
                 (&artists, Type::INT8),
                 (&albums, Type::INT8),
                 (&tracks, Type::INT8),
+                (&openings, Type::TEXT_ARRAY),
             ],
         )
         .await
@@ -254,7 +310,8 @@ pub(crate) async fn suggest_mirror(
         .map(suggestion)
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
-    if q.contains(' ')
+    if !marks
+        && q.contains(' ')
         && q.chars().count() >= 4
         && count(&found, Kind::Album) + count(&found, Kind::Track) == 0
     {
@@ -308,6 +365,7 @@ mod tests {
         let rows = |playable| {
             SuggestQuery {
                 q: "ab".into(),
+                marks: String::new(),
                 playable,
             }
             .rows()
@@ -364,6 +422,15 @@ mod tests {
         assert_eq!(literal("q=a...."), 1);
         assert_eq!(literal("q=the%20b%27s"), 5);
         assert_eq!(literal("q=Anti-H"), 4);
+        // Marks alone are kept, and read as typed.
+        assert_eq!(pattern("q=!!!"), "!!!%");
+        assert_eq!(pattern("q=%25_"), "\\%\\_%");
+        let openings = |q: &str| {
+            let query = parse_suggest_query(q).unwrap();
+            crate::catalogue_search::openings(&query.marks)
+        };
+        assert_eq!(openings("q=%23selfie"), ["#", "＃"]);
+        assert!(openings("q=selfie").contains(&"“".to_owned()));
         for bad in ["q=ab&limit=3", "q=ab&q=cd", "q=a%00b", ""] {
             assert_eq!(q(bad), None, "{bad}");
         }

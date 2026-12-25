@@ -17,7 +17,15 @@
 -- none, so it still searches). Score is the best of the title,
 -- whole-text and in-text similarities, bonuses for a prefix and an exact title, and the log of
 -- the release count. The tag filters appear twice, once before the 300 cut.
-WITH labelled AS MATERIALIZED (
+-- $18 holds the marks a title may open with before the text, empty when a tag narrows the search; a text of
+-- marks alone comes as an empty $1 and its escaped marks in $3.
+WITH marks AS MATERIALIZED (
+    -- Where the titles start that open with a mark and then the query: `low`, up to the query's first `_`, is
+    -- read from the prefix index, and `pattern` and `exact` check the rest.
+    SELECT mark || split_part($3, '_', 1) AS low, repeat('_', length(mark)) || $3 AS pattern,
+           '^' || repeat('.', length(mark)) || $13 AS exact
+    FROM unnest($18::text[]) mark),
+labelled AS MATERIALIZED (
     -- Read through `= ANY(ARRAY(..))`, not `IN (SELECT ..)`: under the parameter OR the planner cannot pull
     -- an `IN` up into a join, so it scanned all of mb_search_album (17,000 pages) for a label of 600 albums.
     -- `label:` reads at most the label's first 2000 releases (by id): a big label has tens of thousands, and
@@ -83,13 +91,21 @@ single AS MATERIALIZED (
     SELECT g.mbid, g.name, g."type" AS type, g.artist_mbid, a.name AS artist_name, r.year, r.releases,
            g.name || ' ' || coalesce(a.name, '') AS search_text
     FROM ((SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
-           WHERE $1 <> '' AND lower(left(name, 200)) COLLATE "C" LIKE $3 || '%'
+           WHERE $3 <> '' AND lower(left(name, 200)) COLLATE "C" LIKE $3 || '%'
              AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
            ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
           UNION
           (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
            WHERE $6::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($6, 2, length($6) - 2) || '%'
            ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
+          UNION
+          (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM marks m
+           CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+                               WHERE lower(left(name, 200)) COLLATE "C" >= m.low
+                                 AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
+                                 AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+                               ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 100) x
+           ORDER BY length(x.name), x.mbid LIMIT 300)
           UNION
           (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM (SELECT DISTINCT mbid, title FROM named) n
            CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
@@ -123,6 +139,18 @@ album AS NOT MATERIALIZED (
     SELECT mbid, name, type, artist_mbid, artist_name, year, releases, search_text FROM public.mb_search_album
     UNION ALL
     SELECT mbid, name, type, artist_mbid, artist_name, year, releases, search_text FROM single),
+opened AS MATERIALIZED (
+    -- Titles that open with a mark the query lacks, or that the query lost ("#SELFIE", "“Heroes”"): the 300 most
+    -- released behind each mark, those with the query's words and no others first. They score as if the mark
+    -- were not there. No tag is checked, as there are no marks when one is set.
+    SELECT s.* FROM marks m
+    CROSS JOIN LATERAL (
+        SELECT mbid, name, artist_name, releases, name || ' ' || coalesce(artist_name, '') AS search_text, similarity(name, $1) = 1 AS whole
+        FROM album
+        WHERE lower(name) ~>=~ m.low AND lower(name) ~<~ (m.low || chr(1114111))
+          AND lower(name) LIKE m.pattern || '%' AND (m.exact IS NULL OR name ~* m.exact)
+          AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+        ORDER BY whole DESC, releases DESC, mbid LIMIT 300) s),
 starts AS MATERIALIZED (
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
     FROM (SELECT mbid, name, artist_mbid, artist_name, releases, year,
@@ -155,6 +183,8 @@ bar AS MATERIALIZED (
 cand AS (
     SELECT mbid, name, artist_name, releases, search_text FROM starts
     UNION
+    SELECT mbid, name, artist_name, releases, search_text FROM opened
+    UNION
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
     FROM album s
     WHERE s.releases >= coalesce((SELECT prefixed FROM bar), 0)
@@ -176,8 +206,10 @@ cand AS (
            OR (s.search_text ILIKE $10 AND ($13::text IS NULL OR s.search_text ~* $13)))),
 kept AS MATERIALIZED (
     SELECT c.mbid, c.name, c.artist_name, c.search_text,
-           CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END AS starting,
-           CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END AS whole,
+           CASE WHEN (lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)))
+                     OR c.mbid IN (SELECT mbid FROM opened) THEN 0.35 ELSE 0 END AS starting,
+           CASE WHEN (lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')))
+                     OR c.mbid IN (SELECT mbid FROM opened WHERE whole) THEN 0.5 ELSE 0 END AS whole,
            0.3 * ln(1 + c.releases) AS weight
     FROM cand c)
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,

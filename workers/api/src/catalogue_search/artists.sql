@@ -13,7 +13,27 @@
 -- heap reads stay in the tens.
 -- Score is similarity, bonuses for a prefix and an exact name, and the log of the artist's
 -- release count.
-WITH starts AS MATERIALIZED (
+-- $11 holds the marks a title may open with before the text, empty when a tag narrows the search; a text of
+-- marks alone comes as an empty $1 and its escaped marks in $3.
+WITH marks AS MATERIALIZED (
+    -- Where the titles start that open with a mark and then the query: `low`, up to the query's first `_`, is
+    -- read from the prefix index, and `pattern` and `exact` check the rest.
+    SELECT mark || split_part($3, '_', 1) AS low, repeat('_', length(mark)) || $3 AS pattern,
+           '^' || repeat('.', length(mark)) || $8 AS exact
+    FROM unnest($11::text[]) mark),
+opened AS MATERIALIZED (
+    -- Titles that open with a mark the query lacks, or that the query lost ("#SELFIE", "“Heroes”"): the 300 most
+    -- released behind each mark, those with the query's words and no others first. They score as if the mark
+    -- were not there. No tag is checked, as there are no marks when one is set.
+    SELECT s.* FROM marks m
+    CROSS JOIN LATERAL (
+        SELECT mbid, name, releases, similarity(name, $1) = 1 AS whole
+        FROM public.mb_search_artist
+        WHERE lower(name) ~>=~ m.low AND lower(name) ~<~ (m.low || chr(1114111))
+          AND lower(name) LIKE m.pattern || '%' AND (m.exact IS NULL OR name ~* m.exact)
+          AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+        ORDER BY whole DESC, releases DESC, mbid LIMIT 300) s),
+starts AS MATERIALIZED (
     (SELECT s.mbid, s.name, s.releases
      FROM public.mb_search_artist s
      WHERE lower(s.name) LIKE $3 || '%'
@@ -42,10 +62,12 @@ WITH starts AS MATERIALIZED (
 cand AS (
     SELECT mbid, name, releases FROM starts
     UNION
+    SELECT mbid, name, releases FROM opened
+    UNION
     -- One arm each, so a closed gate skips its scan: inside an OR it would not.
     SELECT s.mbid, s.name, s.releases
     FROM public.mb_search_artist s
-    WHERE char_length($3) >= 4 AND ($3 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
+    WHERE $1 <> '' AND char_length($3) >= 4 AND ($3 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
       AND s.name % $1
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR s.name ILIKE $5)
@@ -53,7 +75,7 @@ cand AS (
     UNION
     SELECT s.mbid, s.name, s.releases
     FROM public.mb_search_artist s
-    WHERE $3 !~ '[^ ]{4}' AND (SELECT count(*) FROM starts) < 50
+    WHERE $1 <> '' AND $3 !~ '[^ ]{4}' AND (SELECT count(*) FROM starts) < 50
       AND s.name ILIKE '% ' || $3 || '%'
       AND ($8::text IS NULL OR s.name ~* (' ' || $8))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
@@ -70,8 +92,10 @@ cand AS (
 SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country
 FROM (SELECT c.mbid, c.name,
              similarity(c.name, $1)
-             + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($8::text IS NULL OR c.name ~* ('^' || $8)) THEN 0.35 ELSE 0 END
-             + CASE WHEN lower(c.name) LIKE $3 AND ($8::text IS NULL OR c.name ~* ('^' || $8 || '$')) THEN 0.5 ELSE 0 END
+             + CASE WHEN (lower(c.name) LIKE $3 || '%' AND ($8::text IS NULL OR c.name ~* ('^' || $8)))
+                         OR c.mbid IN (SELECT mbid FROM opened) THEN 0.35 ELSE 0 END
+             + CASE WHEN (lower(c.name) LIKE $3 AND ($8::text IS NULL OR c.name ~* ('^' || $8 || '$')))
+                         OR c.mbid IN (SELECT mbid FROM opened WHERE whole) THEN 0.5 ELSE 0 END
              + 0.3 * ln(1 + c.releases) AS score
       FROM cand c
       -- `genre:` is applied to every arm here, and to the two prefix arms before their 300 cut.
