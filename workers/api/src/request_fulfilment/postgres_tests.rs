@@ -55,6 +55,10 @@ fn fetching(source_job_id: Option<&str>) -> State {
 async fn await_blocked(blocker: &Client) {
     let sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
                WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))";
+    await_queued(blocker, sql).await;
+}
+
+async fn await_queued(blocker: &Client, sql: &str) {
     for _ in 0..400 {
         if blocker.query_one(sql, &[]).await.unwrap().get(0) {
             return;
@@ -157,6 +161,57 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     assert_eq!(got, format!("req-a:rf-a:{0},req-a:rf-c:{0}", NOW + 5));
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);
+}
+
+#[tokio::test]
+async fn the_postgres_store_keeps_the_contract() {
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    super::contract_tests::joins_and_saves(&store).await;
+}
+
+#[tokio::test]
+async fn a_playable_save_fulfils_the_join_it_waited_for() {
+    const MBID: &str = "c0c00000-0000-4000-8000-000000000004";
+    let (pg, rival) = (connect().await, connect().await);
+    let (joiner, saver) = (connect().await, connect().await);
+    let (joiner, saver) = (
+        PgFulfilmentStore::new(joiner),
+        PgFulfilmentStore::new(saver),
+    );
+    let seed = format!(
+        "INSERT INTO users (id, email, created_at) VALUES ('sj-a', 'sj-a@example.test', 1); \
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+           VALUES ('sj-request', 'recording', '{MBID}', 'Song', 1); \
+         INSERT INTO track_request_supporters VALUES ('sj-request', 'sj-a', 1);"
+    );
+    pg.batch_execute(&seed).await.unwrap();
+    assert!(admit(&saver, "sj-feed", MBID, Origin::AutoPopular).await);
+    let mut done = saver.get("sj-feed").await.unwrap().unwrap();
+    done.state = State::Playable;
+
+    // The rival stops the join after it changed the job and before it commits.
+    let hold = "BEGIN; INSERT INTO fulfilment_job_requests VALUES ('sj-request', 'sj-feed')";
+    rival.batch_execute(hold).await.unwrap();
+    let save = async {
+        await_blocked(&rival).await;
+        saver.save(&done, 0).await.unwrap()
+    };
+    let release = async {
+        let queued = "SELECT EXISTS (SELECT FROM pg_stat_activity save JOIN pg_stat_activity held \
+                        ON held.pid = ANY (pg_blocking_pids(save.pid)) \
+                      WHERE pg_backend_pid() = ANY (pg_blocking_pids(held.pid)))";
+        await_queued(&rival, queued).await;
+        rival.batch_execute("ROLLBACK").await.unwrap();
+    };
+    let join = admit(&joiner, "sj-request", MBID, Origin::Human);
+    let (joined, saved, ()) = tokio::join!(join, save, release);
+    assert!(joined && saved);
+    let job = saver.job_for_request("sj-request").await.unwrap().unwrap();
+    let seen = (job.request_id.as_str(), job.origin, job.state);
+    assert_eq!(seen, ("sj-feed", Origin::Human, State::Playable));
+    let told = "SELECT r.status || ':' || n.user_id FROM track_requests r \
+                JOIN track_request_notices n ON n.request_id = r.id WHERE r.id = 'sj-request'";
+    assert_eq!(text(&pg, told).await, "fulfilled:sj-a");
 }
 
 #[tokio::test]
