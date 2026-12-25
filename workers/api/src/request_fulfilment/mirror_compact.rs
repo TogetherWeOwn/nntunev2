@@ -64,6 +64,8 @@ pub(super) const ISRC: &str = "
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
     ORDER BY rec.mbid";
 
+/// The recording IDs are a column, not a sub-query, so that the planner can open the lookup and
+/// compare titles before it reads the other columns of every song.
 pub(super) const ARTIST_TITLE: &str = concat!(
     "WITH artists AS MATERIALIZED (
             SELECT mbid, name FROM mb_pruned.mb_artist_like('%' || $1 || '%')
@@ -84,9 +86,9 @@ pub(super) const ARTIST_TITLE: &str = concat!(
         ), hits AS MATERIALIZED (
             SELECT DISTINCT rec.mbid, rec.title, rec.duration_ms, t.artist_name,
                    home.artist_mbid IS DISTINCT FROM t.artist_mbid AS foreign_home
-            FROM appearances t
-            JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM appearances)) rec
-              ON rec.mbid = t.recording_mbid
+            FROM (SELECT array_agg(DISTINCT recording_mbid) AS mbids FROM appearances) wanted
+            CROSS JOIN LATERAL mb_pruned.mb_recording_lookup(wanted.mbids) rec
+            JOIN appearances t ON t.recording_mbid = rec.mbid
             LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) home ON true
             WHERE ",
     title_key_sql!("rec.title"),
