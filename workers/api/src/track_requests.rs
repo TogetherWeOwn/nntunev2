@@ -1241,14 +1241,21 @@ fn recording_target_sql() -> &'static str {
 
 const COMPACT_RECORDING_TARGET_SQL: &str = concat!(
     "
+    WITH ",
+    crate::catalogue_compact::performers!(
+        "t.mbid",
+        "mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) t
+              LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[t.release_mbid]) r ON true"
+    ),
+    "
     SELECT ",
     display_title!(),
     " AS title, a.name AS artist_name
     FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec",
     display_title_join!(),
     "
-    LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true
-    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true"
+    LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true",
+    crate::catalogue_compact::performer_join!("rec.mbid"),
 );
 
 pub async fn resolve_target_on(
