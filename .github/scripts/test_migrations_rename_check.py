@@ -19,7 +19,6 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import migration_history as history
-import migrations_base
 import migrations_gate
 import migrations_rename_check
 import staging_api_schema_gate as staging

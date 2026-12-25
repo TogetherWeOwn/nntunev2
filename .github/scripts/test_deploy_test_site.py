@@ -1,8 +1,10 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
-import tempfile
-from io import BytesIO
 from pathlib import Path
+import tempfile
+import threading
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
@@ -482,3 +484,211 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotEqual(seen[0][1], seen[1][1])
         inserts = [line for line in seen[0][0].splitlines() if line.startswith('INSERT')]
         self.assertTrue(inserts and all(line.endswith('ON CONFLICT DO NOTHING;') for line in inserts))
+
+
+class RealHttpCloudflareTests(unittest.TestCase):
+    SITE = 'ts-nntunev2-pr8'
+    DRIVE_ID = 'a' * 32
+
+    def _start_fake_cf(
+        self,
+        responder: site.sweep.Callable[[str, str], tuple[int, bytes]],
+    ) -> tuple[str, list[tuple[str, str]]]:
+        seen: list[tuple[str, str]] = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args: object) -> None:
+                return None
+
+            def _handle(self) -> None:
+                length = int(self.headers.get('Content-Length') or 0)
+                if length:
+                    self.rfile.read(length)
+                path = self.path.split('?', 1)[0]
+                seen.append((self.command, path))
+                code, raw = responder(self.command, path)
+                self.send_response(code)
+                if raw:
+                    self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                if raw:
+                    self.wfile.write(raw)
+
+            do_GET = _handle
+            do_POST = _handle
+            do_PUT = _handle
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f'http://127.0.0.1:{server.server_port}', seen
+
+    def _prepare_deploy_env(
+        self,
+    ) -> tuple[
+        str,
+        dict[str, object],
+        list[tuple[dict[str, object], dict[str, str]]],
+        list[tuple[str, str, str]],
+        list[tuple[str, bool]],
+    ]:
+        artifact = self.enterContext(tempfile.TemporaryDirectory())
+        (Path(artifact) / 'bundle').mkdir()
+        (Path(artifact) / 'bundle/app.js').touch()
+        (Path(artifact) / 'assets').mkdir()
+        self.enterContext(patch.dict(os.environ, {**BlankCredential.ENV, 'TEST_SITE_DATABASE_ADMIN_URL': 'mock'}))
+        origin: dict[str, object] = {
+            'host': 'db.invalid', 'port': 5432, 'scheme': 'postgres',
+            'database': f'{self.SITE}-db', 'user': f'{self.SITE}-runtime.branch',
+        }
+        published: list[tuple[dict[str, object], dict[str, str]]] = []
+        smoked: list[tuple[str, str, str]] = []
+        prepared: list[tuple[str, bool]] = []
+
+        def fake_publish(config: dict[str, object], secrets_: dict[str, str]) -> None:
+            published.append((config, secrets_))
+
+        def fake_smoke(url: str, key: str, sha: str) -> None:
+            smoked.append((url, key, sha))
+
+        def fake_prepare(site_name: str, reuse: bool, *, seed_reused: object = None) -> None:
+            _ = seed_reused
+            prepared.append((site_name, reuse))
+
+        self.enterContext(patch.object(site, 'publish', side_effect=fake_publish))
+        self.enterContext(patch.object(site, 'smoke', side_effect=fake_smoke))
+        self.enterContext(patch.object(site, 'prepare_preview_database', side_effect=fake_prepare))
+        return artifact, origin, published, smoked, prepared
+
+    def _hyperdrive_ids(self, config: dict[str, object]) -> set[str]:
+        bindings = site.expect_list(config.get('hyperdrive'), label='hyperdrive config')
+        return {
+            site.require_str(site.expect_object(entry, label='hyperdrive binding'), 'id', label='hyperdrive binding')
+            for entry in bindings
+        }
+
+    def test_new_preview_deploy_decodes_real_http_json_objects_and_preserves_204_and_empty_200(self) -> None:
+        artifact, origin, published, smoked, prepared = self._prepare_deploy_env()
+        drive: dict[str, object] = {
+            'id': self.DRIVE_ID, 'name': f'{self.SITE}-hyperdrive',
+            'caching': {'disabled': True}, 'origin': origin,
+        }
+
+        def respond(method: str, path: str) -> tuple[int, bytes]:
+            if method == 'GET' and path.endswith('/hyperdrive/configs'):
+                return 200, json.dumps({'success': True, 'result': []}).encode()
+            if method == 'POST' and path.endswith('/hyperdrive/configs'):
+                return 200, json.dumps({'success': True, 'result': {'id': self.DRIVE_ID}}).encode()
+            if method == 'GET' and path.endswith(f'/hyperdrive/configs/{self.DRIVE_ID}'):
+                return 200, json.dumps({'success': True, 'result': drive}).encode()
+            if method == 'POST' and path.endswith('/r2/buckets'):
+                return 200, json.dumps({'success': True, 'result': {}}).encode()
+            if method == 'PUT' and path.endswith('/objects/tone-a.flac'):
+                return 204, b''
+            if method == 'PUT' and path.endswith('/objects/tone-b.flac'):
+                return 200, b''
+            if method == 'POST' and path.endswith('/queues'):
+                return 201, json.dumps({'success': True, 'result': {}}).encode()
+            if method == 'POST' and path.endswith('/storage/kv/namespaces'):
+                return 200, json.dumps({'success': True}).encode()
+            return 404, json.dumps({'success': False}).encode()
+
+        base, seen = self._start_fake_cf(respond)
+        with patch.object(site.sweep, 'CF', base), \
+                patch.object(site, 'seed_database', return_value=(origin, 'pw')), \
+                patch.object(site, 'fixture_objects', return_value=[('tone-a.flac', b'a'), ('tone-b.flac', b'b')]):
+            site.deploy('pr8', 'b' * 40, 'nntune', artifact)
+
+        self.assertEqual(len(published), 2)
+        self.assertEqual(self._hyperdrive_ids(published[0][0]), {self.DRIVE_ID})
+        self.assertEqual(prepared, [(self.SITE, False)])
+        self.assertEqual(len(smoked), 1)
+        self.assertIn(('PUT', f'/accounts/y/r2/buckets/{self.SITE}-audio/objects/tone-a.flac'), seen)
+        self.assertIn(('PUT', f'/accounts/y/r2/buckets/{self.SITE}-audio/objects/tone-b.flac'), seen)
+
+    def test_existing_preview_deploy_decodes_real_http_and_get_all_json_objects(self) -> None:
+        artifact, origin, published, smoked, prepared = self._prepare_deploy_env()
+        drive: dict[str, object] = {
+            'id': self.DRIVE_ID, 'name': f'{self.SITE}-hyperdrive',
+            'caching': {'disabled': True}, 'origin': origin,
+        }
+        bindings = [
+            {'name': 'HYPERDRIVE', 'type': 'hyperdrive', 'id': self.DRIVE_ID},
+            {'name': 'TEST_AUDIO', 'type': 'r2_bucket', 'bucket_name': f'{self.SITE}-audio'},
+            {'name': 'SESSION_SECRET_BASE64', 'type': 'secret_text'},
+            {'name': 'VAULT_KEK_BASE64', 'type': 'secret_text'},
+        ]
+
+        def respond(method: str, path: str) -> tuple[int, bytes]:
+            if method != 'GET':
+                return 500, json.dumps({'success': False}).encode()
+            if path.endswith('/hyperdrive/configs'):
+                return 200, json.dumps({'success': True, 'result': [drive]}).encode()
+            if path.endswith(f'/workers/scripts/{self.SITE}-app/settings'):
+                return 200, json.dumps({'success': True, 'result': {'bindings': bindings}}).encode()
+            if path.endswith('/r2/buckets'):
+                return 200, json.dumps({'success': True, 'result': {'buckets': [{'name': f'{self.SITE}-audio'}]}}).encode()
+            if path.endswith('/queues'):
+                return 200, json.dumps({'success': True, 'result': [{'queue_name': f'{self.SITE}-jobs'}]}).encode()
+            if path.endswith('/storage/kv/namespaces'):
+                return 200, json.dumps({'success': True, 'result': [{'title': f'{self.SITE}-state'}]}).encode()
+            if path.endswith(f'/hyperdrive/configs/{self.DRIVE_ID}'):
+                return 200, json.dumps({'success': True, 'result': drive}).encode()
+            return 404, json.dumps({'success': False}).encode()
+
+        base, seen = self._start_fake_cf(respond)
+        with patch.object(site.sweep, 'CF', base), \
+                patch.object(site, 'seed_database', return_value=(origin, None)), \
+                patch.object(site, 'fixture_objects', return_value=[]):
+            site.deploy('pr8', 'b' * 40, 'nntune', artifact)
+
+        self.assertTrue(seen and all(method == 'GET' for method, _ in seen))
+        self.assertEqual(len(published), 2)
+        self.assertEqual(self._hyperdrive_ids(published[0][0]), {self.DRIVE_ID})
+        self.assertEqual(prepared, [(self.SITE, True)])
+        self.assertEqual(len(smoked), 1)
+
+    def test_real_http_rejects_malformed_cloudflare_responses_without_leaking_body(self) -> None:
+        cases: list[tuple[str, int, bytes]] = [
+            ('non-json 200', 200, b'<html>secret-edge-host</html>'),
+            ('array 200', 200, b'[]'),
+            ('null 200', 200, b'null'),
+            ('success false', 200, b'{"success": false, "errors": [{"message": "secret-edge-host"}]}'),
+            ('non-bool success', 200, b'{"success": "true", "result": []}'),
+            ('missing success', 200, b'{"result": []}'),
+            ('non-json 201', 201, b'secret-edge-host'),
+        ]
+        for label, status, payload in cases:
+            with self.subTest(case=label):
+                base, _ = self._start_fake_cf(lambda _m, _p, s=status, b=payload: (s, b))
+                with patch.object(site.sweep, 'CF', base):
+                    cloud = site.NNTuneCloudflare('tok', 'acct')
+                    with self.assertRaises(site.StageError) as caught:
+                        with site.Stage('Cloudflare preflight') as stage:
+                            stage.api(cloud, 'GET', 'hyperdrive/configs')
+                self.assertEqual(str(caught.exception), f'Cloudflare preflight failed (HTTP {status})')
+                self.assertNotIn('secret-edge-host', str(caught.exception))
+
+        # Preflight rejects empty 204 or non-list result; readback rejects wrong port type.
+        base_empty, _ = self._start_fake_cf(lambda _m, _p: (204, b''))
+        with patch.object(site.sweep, 'CF', base_empty):
+            cloud = site.NNTuneCloudflare('tok', 'acct')
+            with site.Stage('R2 fixture upload') as stage:
+                self.assertIsNone(stage.api(cloud, 'PUT', f'r2/buckets/{self.SITE}-audio/objects/tone-a.flac', b'a'))
+            with self.assertRaises(site.StageError) as caught:
+                with site.Stage('Cloudflare preflight') as stage:
+                    site.expect_list(stage.api(cloud, 'GET', 'hyperdrive/configs'), label='Cloudflare preflight result')
+            self.assertEqual(str(caught.exception), 'Cloudflare preflight failed (HTTP 204)')
+
+        bad_origin: dict[str, object] = {
+            'host': 'db.invalid', 'port': True, 'scheme': 'postgres',
+            'database': f'{self.SITE}-db', 'user': f'{self.SITE}-runtime.branch',
+        }
+        self.assertFalse(site._origin_matches(
+            site.expect_object(bad_origin),
+            {'host': 'db.invalid', 'port': 1, 'scheme': 'postgres',
+             'database': f'{self.SITE}-db', 'user': f'{self.SITE}-runtime.branch'},
+        ))
