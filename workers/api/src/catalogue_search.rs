@@ -4,6 +4,7 @@ use tokio_postgres::{
     types::{ToSql, Type},
     Error, Row,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     catalogue::release_art_path,
@@ -78,11 +79,18 @@ impl SearchQuery {
     }
 }
 
+/// What was typed, with single spaces and in the form MusicBrainz stores (NFC): text copied from
+/// a file name or a PDF can spell "é" as "e" and a combining accent, which PostgreSQL tells apart.
+pub(crate) fn typed(value: &str) -> String {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    words.join(" ").nfc().collect()
+}
+
 pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
     let (mut q, mut limit, mut types, mut playable) = (None, None, Vec::new(), false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.split_whitespace().collect::<Vec<_>>().join(" ")),
+            "q" if q.is_none() => q = Some(typed(&value)),
             "limit" if limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 limit = Some(value.parse().unwrap_or(0))
             }

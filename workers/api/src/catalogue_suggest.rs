@@ -56,7 +56,7 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
     let (mut q, mut playable) = (None, false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.split_whitespace().collect::<Vec<_>>().join(" ")),
+            "q" if q.is_none() => q = Some(crate::catalogue_search::typed(&value)),
             "playable" if !playable && value == "1" => playable = true,
             _ => return None,
         }
@@ -315,6 +315,7 @@ mod tests {
             parse_suggest_query(raw).map(|p| p.q)
         }
         assert_eq!(q("q=%20Tayl%20%20Swift"), Some("tayl swift".into()));
+        assert_eq!(q("q=De%CC%81ja%CC%80"), Some("déjà".into()));
         assert_eq!(q("q=t"), None);
         assert_eq!(q(&format!("q={}", "a".repeat(51))), None);
         assert_eq!(

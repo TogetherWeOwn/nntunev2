@@ -29,6 +29,7 @@ nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", default-fe
 nntune-ingest = { version = "0.1.0", path = "../ingest", default-features = false, features = ["upload-caller"], optional = true }
 zeroize = { version = "1", features = ["derive"] }
 url = "2"
+unicode-normalization = "0.1"
 subtle = "2"
 p256 = { version = "0.14", default-features = false, features = ["alloc", "arithmetic", "ecdsa"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
