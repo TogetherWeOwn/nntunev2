@@ -350,6 +350,24 @@ reason = "fixture: value fix owned elsewhere"
             self.assertIn("::error::binding-parity:", output.getvalue())
             self.assertNotIn("Traceback", output.getvalue())
 
+    def test_production_web_requires_version_metadata_for_playback_probe(self):
+        effective, _, _ = parse_config(SCRIPTS.parents[1] / "apps/web/wrangler.toml")
+        self.assertIn(("version_metadata", "WEB_VERSION"), effective["prod"])
+
+    def test_version_metadata_must_match_the_manifest_and_environment(self):
+        manifest = MANIFEST + (
+            '\n[[worker.binding]]\nbinding = "WEB_VERSION"\ntype = "version_metadata"\nabsent_in = ["staging"]\n'
+        )
+        metadata = '\n[env.production.version_metadata]\nbinding = "WEB_VERSION"\n'
+        for extra in (metadata, "", metadata.replace("WEB_VERSION", "OTHER"),
+                      metadata + metadata.replace("production", "staging")):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                drifts, _, _ = run_check(make_repo(tmp, MATCHING_WRANGLER + extra, manifest))
+                self.assertEqual(bool(drifts), extra != metadata, drifts)
+        for value in ([], {}, {"binding": ""}, {"binding": "WEB_VERSION", "extra": True}):
+            with self.subTest(value=value), self.assertRaises(ParityError):
+                extract_bindings({"version_metadata": value})
+
     def test_bindingless_assets_and_unknown_table_remain_ignored(self):
         wrangler = MATCHING_WRANGLER + (
             '\n[assets]\ndirectory = "./public"\n'

@@ -176,6 +176,11 @@ binding = "ASSETS"
 type = "assets"
 
 [[worker.binding]]
+binding = "WEB_VERSION"
+type = "version_metadata"
+absent_in = ["staging"]
+
+[[worker.binding]]
 binding = "SESSION_API"
 type = "service"
 prod = "nntune-api"
