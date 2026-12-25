@@ -393,12 +393,118 @@ async fn an_edition_is_found_by_its_own_words_only_where_the_mirror_indexes_them
         [format!("Zzqe Song (Maida Vale Session) {peel} 1-1")]
     );
 
+    every_matching_edition_is_ranked(&tx).await;
+
     // Dropping the index takes edition words back out of search; nothing else changes.
     tx.batch_execute("DROP VIEW public.mb_search_edition")
         .await
         .unwrap();
     ordinary().await;
     unfound().await;
+}
+
+/// `songs` songs of one album with `releases` releases, so each song's popularity is `releases`. Track `n`,
+/// on release `n % releases`, prints song `n % songs` as `printed`, an SQL text of `n`. No other name shares
+/// a word with it.
+async fn seed_printed(
+    tx: &Transaction<'_>,
+    album: &str,
+    (releases, songs): (i32, i32),
+    printed: &str,
+) {
+    let tracks = releases.max(songs);
+    tx.batch_execute(&format!(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('{album}')::uuid, 'Vqx');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('{album} group')::uuid, 'Vqx', md5('{album}')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('{album} release' || n)::uuid, md5('{album}')::uuid, 'Vqx', 2001, md5('{album} group')::uuid
+           FROM generate_series(0, {releases} - 1) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('{album} song' || n)::uuid, md5('{album} release' || n % {releases})::uuid, 'Vqx'
+           FROM generate_series(0, {songs} - 1) n;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           SELECT md5('{album} release' || n % {releases})::uuid, md5('{album} song' || n % {songs})::uuid,
+                  1, n / {releases} + 1, {printed}
+           FROM generate_series(0, {tracks} - 1) n;"
+    ))
+    .await
+    .unwrap();
+}
+
+/// Hundreds of editions match before the ones that belong on the page (#3306), then over 10000, where the
+/// search reads the most released songs first. The page is the same whatever the order PostgreSQL reads them in.
+async fn every_matching_edition_is_ranked(tx: &Transaction<'_>) {
+    seed_printed(tx, "crowd", (900, 900), "'Zzmo qv ' || n").await;
+    seed_printed(tx, "tagged", (5, 1), "'Zzmo qv zzpl'").await;
+    seed_printed(tx, "equal", (900, 900), "'Zzor Quen'").await;
+    let once = "CASE n WHEN 0 THEN 'Zzor Quen' END";
+    seed_printed(tx, "popular", (1200, 1), once).await;
+    seed_printed(tx, "often", (900, 1), "'Zzhi Tarn'").await;
+    seed_printed(tx, "seldom", (5, 1), "'Zzhi Tarn'").await;
+    // The songs read first are enough: no other has the releases to reach the page.
+    seed_printed(tx, "loud", (50, 1300), "'Live Zzba Kelm'").await;
+    seed_printed(tx, "quiet", (5, 10000), "'Live Zzba Kelm'").await;
+    seed_printed(tx, "loudest", (120, 12), "'Live Zzba Kelm'").await;
+    // They are not: a closer title needs fewer releases, and the words may be on none of them.
+    seed_printed(tx, "known", (50, 1300), "'Live Zzfu Dorn'").await;
+    seed_printed(tx, "unknown", (5, 10000), "'Live Zzfu Dorn'").await;
+    seed_printed(tx, "closer", (30, 3), "'(Zzfu Dorn)'").await;
+    seed_printed(tx, "worded", (5, 2), "'Live Zzfu Dorn Olm'").await;
+    // Ten songs that start with the search fill the page. An edition titled exactly that takes the last one's
+    // place with as few as 5 releases: 1 + 0.85 + 0.3 * ln(1 + 5) = 2.387 beats 0.8 + 0.35 + 0.3 * ln(1 + 60) = 2.383.
+    seed_printed(tx, "ahead", (120, 9), "NULL").await;
+    seed_printed(tx, "displaced", (60, 1), "NULL").await;
+    seed_printed(tx, "borderline", (5, 1), "'Zzvu'").await;
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = 'Zzvu Kelm Dorn'
+         WHERE mbid IN (SELECT md5('ahead song' || n)::uuid FROM generate_series(0, 8) n
+                        UNION ALL SELECT md5('displaced song0')::uuid)",
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("ANALYZE public.mb_track; SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let mut wrong = Vec::new();
+    // Each page: the first songs, by id, of so many of one album with equal scores, then of the next.
+    for (q, page) in [
+        ("qv track:zzpl", &[("tagged", 1, 1)][..]),
+        ("track:zzpl", &[("tagged", 1, 1)]),
+        ("zzor quen", &[("popular", 1, 1), ("equal", 900, 9)]),
+        ("zzhi tarn", &[("often", 1, 1), ("seldom", 1, 1)]),
+        ("zzba kelm", &[("loudest", 12, 10)]),
+        ("zzfu dorn", &[("closer", 3, 3), ("known", 1300, 7)]),
+        ("zzfu dorn olm", &[("worded", 2, 2)]),
+        ("zzvu", &[("ahead", 9, 9), ("borderline", 1, 1)]),
+    ] {
+        let found: Vec<_> = (search(tx, q).await.tracks.into_iter())
+            .map(|t| t.mbid)
+            .collect();
+        let mut want = Vec::new();
+        for (album, songs, shown) in page {
+            let ids: Vec<String> = tx
+                .query_one(
+                    "SELECT ARRAY(SELECT id::text FROM (SELECT md5($1 || ' song' || n)::uuid AS id
+                                                        FROM generate_series(0, $2 - 1) n) s
+                                  ORDER BY id LIMIT $3)",
+                    &[album, songs, &i64::from(*shown)],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            want.extend(ids);
+        }
+        if found != want {
+            let kept = want.iter().filter(|id| found.contains(id)).count();
+            wrong.push(format!(
+                "{q}: {} rows, {kept} of the right {}",
+                found.len(),
+                want.len()
+            ));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[tokio::test]
