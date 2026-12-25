@@ -36,7 +36,7 @@ const RECORDING = '40000000-0000-4000-8000-000000000001';
 const ARTIST = '10000000-0000-4000-8000-000000000001';
 const GUEST = '10000000-0000-4000-8000-000000000002';
 const RELEASE = '30000000-0000-4000-8000-000000000001';
-const PLAY_ID = 'lib-job-42';
+const PLAY_ID = '50000000-0000-4000-8000-000000000001';
 
 const catalogueSong: CatalogueTrack = {
 	mbid: RECORDING,
@@ -71,6 +71,7 @@ type HiddenFixture = {
 };
 
 const HIDE_RECORDING: HiddenFixture = { tracks: [{ id: RECORDING, title: 'Album Title', artist: 'Lead & Guest' }], artists: [] };
+const HIDE_PLAY_ID: HiddenFixture = { tracks: [{ id: PLAY_ID, title: 'Library Copy', artist: 'Lead & Guest' }], artists: [] };
 const HIDE_ARTIST: HiddenFixture = { tracks: [], artists: [{ id: ARTIST, name: 'Lead' }] };
 const HIDE_NONE: HiddenFixture = { tracks: [], artists: [] };
 
@@ -233,6 +234,28 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 				skip: isQueueTrackBlocked
 			});
 			expect(currentTrack(ended.queue)?.id).toBe('vis-1');
+		} finally {
+			player.destroy();
+		}
+	});
+
+	it.each([
+		['Play Next', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(player as never, [catalogueSong])],
+		['Add to queue', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(player as never, [catalogueSong])]
+	])('keeps a stale Library row hidden when it was hidden under its UUID play ID before %s', async (_, act) => {
+		const player = await loadRealPlayer(HIDE_PLAY_ID, [libraryItems[0]!, libraryItems[2]!, libraryItems[1]!]);
+		try {
+			await act(player);
+			const enriched = player.queue.snapshot.tracks[1]!;
+			expect(enriched.recordingMbid).toBe(RECORDING);
+			expect(isQueueTrackBlocked(enriched)).toBe(true);
+			const ended = naturalEndPolicy(player.queue.snapshot, {
+				repeat: 'off', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false,
+				skip: isQueueTrackBlocked
+			});
+			expect(currentTrack(ended.queue)?.id).toBe('vis-1');
+			const menuLabels = queueTrackMenuActions(enriched).map((action) => action.label);
+			expect(menuLabels).toEqual(['Show this song', 'Don’t play this artist']);
 		} finally {
 			player.destroy();
 		}
