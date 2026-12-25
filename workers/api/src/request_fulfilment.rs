@@ -97,6 +97,8 @@ mod settle;
 #[cfg(test)]
 mod settle_tests;
 pub mod source_record;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod source_record_postgres_tests;
 pub(crate) mod stored_import;
 #[cfg(test)]
 mod stored_import_tests;
