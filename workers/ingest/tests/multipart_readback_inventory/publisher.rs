@@ -34,14 +34,14 @@ async fn connect() -> Client {
             && std::env::var("NNTUNE_TEST_DATABASE_URL").as_deref() == Ok(SCRATCH),
         "disposable GitHub-hosted migration database required"
     );
-    let mut config: tokio_postgres::Config = SCRATCH.parse().unwrap();
+    let mut config: tokio_postgres::Config = SCRATCH.parse().expect("test fixture");
     config.hostaddr(std::net::Ipv4Addr::LOCALHOST.into());
-    let (client, connection) = config.connect(NoTls).await.unwrap();
-    tokio::spawn(async move { connection.await.unwrap() });
+    let (client, connection) = config.connect(NoTls).await.expect("test fixture");
+    tokio::spawn(async move { connection.await.expect("test fixture") });
     client
         .batch_execute("SET statement_timeout = '10s'; SET lock_timeout = '5s'")
         .await
-        .unwrap();
+        .expect("test fixture");
     client
 }
 
@@ -76,9 +76,9 @@ async fn publisher_fixture(with_outcome: bool) {
             Ok(fixture.response_with_keys(pin, &key, &page_key))
         })
         .await
-        .unwrap();
+        .expect("test fixture");
     let intent = CandidateIntent {
-        identities: identities[1..].try_into().unwrap(),
+        identities: identities[1..].try_into().expect("test fixture"),
         plaintext_len: fixture.context.plaintext_len,
         map_id,
         header: fixture.context.header,
@@ -91,7 +91,7 @@ async fn publisher_fixture(with_outcome: bool) {
     let hashes: Vec<_> = fixture
         .origin
         .candidate_page_hashes(&intent.identities, length, &map_id, &intent.header)
-        .unwrap()
+        .expect("test fixture")
         .iter()
         .map(|hash| hash.to_vec())
         .collect();
@@ -103,7 +103,7 @@ async fn publisher_fixture(with_outcome: bool) {
          INSERT INTO public.storage_plaintext_digest_claim_intents VALUES ('{object}', '{environment}',
              '{library}', {length}, decode('{digest}', 'hex'));
          SELECT public.reserve_storage_digest('{object}', 3600);"
-    )).await.unwrap();
+    )).await.expect("test fixture");
     observer
         .query_one(
             "SELECT public.store_storage_digest_candidate($1::text::uuid, $2::text::uuid,
@@ -111,20 +111,24 @@ async fn publisher_fixture(with_outcome: bool) {
             &[&environment, &library, &object, &map, &hashes],
         )
         .await
-        .unwrap();
+        .expect("test fixture");
 
     let stage = async |tx: &mut tokio_postgres::Transaction<'_>| {
         stage_completed_candidate(tx, &intent, SCOPE, &verified, RETAIN_UNTIL).await
     };
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     assert_eq!(stage(&mut tx).await, Err(MissingOrFenced));
-    assert!(tx.query_opt(INVENTORY, &[&map]).await.unwrap().is_none());
-    tx.commit().await.unwrap();
+    assert!(tx
+        .query_opt(INVENTORY, &[&map])
+        .await
+        .expect("test fixture")
+        .is_none());
+    tx.commit().await.expect("test fixture");
 
     observer.execute(
         "INSERT INTO public.storage_object_envelope_intents VALUES ($1::text::uuid, $2::text::uuid, $3)",
         &[&object, &root, &fixture.record.as_slice()],
-    ).await.unwrap();
+    ).await.expect("test fixture");
     if with_outcome {
         outcome::prove(&observer, &mut writer, &intent, &verified).await;
         return;
@@ -133,7 +137,7 @@ async fn publisher_fixture(with_outcome: bool) {
         bucket: "foreign-bucket",
         configuration: CONFIGURATION,
     };
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     assert_eq!(
         stage_completed_candidate(&mut tx, &intent, scope, &verified, RETAIN_UNTIL).await,
         Err(Identity)
@@ -144,12 +148,16 @@ async fn publisher_fixture(with_outcome: bool) {
         &[&object],
     )
     .await
-    .unwrap();
+    .expect("test fixture");
     assert_eq!(stage(&mut tx).await, Err(MissingOrFenced));
-    assert!(tx.query_opt(INVENTORY, &[&map]).await.unwrap().is_none());
-    tx.rollback().await.unwrap();
+    assert!(tx
+        .query_opt(INVENTORY, &[&map])
+        .await
+        .expect("test fixture")
+        .is_none());
+    tx.rollback().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.batch_execute(
         "CREATE TEMP SEQUENCE retention_insert_attempt;
          CREATE FUNCTION pg_temp.wait_for_retention_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -161,7 +169,7 @@ async fn publisher_fixture(with_outcome: bool) {
          END $$;
          CREATE TRIGGER wait_for_retention_expiry AFTER INSERT ON public.storage_validated_digest_winners
          FOR EACH ROW EXECUTE FUNCTION pg_temp.wait_for_retention_expiry();",
-    ).await.unwrap();
+    ).await.expect("test fixture");
     for attempted_insert in [false, true] {
         let deadline: i64 = tx
             .query_one(
@@ -169,7 +177,7 @@ async fn publisher_fixture(with_outcome: bool) {
                 &[&attempted_insert],
             )
             .await
-            .unwrap()
+            .expect("test fixture")
             .get(0);
         assert_eq!(
             stage_completed_candidate(&mut tx, &intent, SCOPE, &verified, deadline).await,
@@ -181,62 +189,73 @@ async fn publisher_fixture(with_outcome: bool) {
                 &[],
             )
             .await
-            .unwrap();
+            .expect("test fixture");
         assert_eq!(row.get::<_, bool>(0), attempted_insert);
     }
-    assert!(tx.query_opt(INVENTORY, &[&map]).await.unwrap().is_none());
+    assert!(tx
+        .query_opt(INVENTORY, &[&map])
+        .await
+        .expect("test fixture")
+        .is_none());
     assert!(tx
         .query_opt(WINNERS, &[&environment, &library])
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_none());
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.execute(
         "INSERT INTO public.storage_digest_inventory_intents VALUES ($1::text::uuid, 'other', $2)",
         &[&map, &&[FINAL_VERSION][..]],
     )
     .await
-    .unwrap();
+    .expect("test fixture");
     assert_eq!(stage(&mut tx).await, Err(MissingOrFenced));
-    let row = tx.query_one(INVENTORY, &[&map]).await.unwrap();
+    let row = tx
+        .query_one(INVENTORY, &[&map])
+        .await
+        .expect("test fixture");
     assert_eq!(row.get::<_, &str>(0), "other");
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.execute(
         "INSERT INTO public.storage_digest_inventory_intents VALUES ($1::text::uuid, $2, $3)",
         &[&map, &SHARED_VERSION, &&[FINAL_VERSION][..]],
     )
     .await
-    .unwrap();
-    stage(&mut tx).await.unwrap();
-    assert!(tx.query_opt(INVENTORY, &[&map]).await.unwrap().is_some());
+    .expect("test fixture");
+    stage(&mut tx).await.expect("test fixture");
+    assert!(tx
+        .query_opt(INVENTORY, &[&map])
+        .await
+        .expect("test fixture")
+        .is_some());
     assert!(tx
         .query_opt(WINNERS, &[&environment, &library])
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_some());
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
     assert!(observer
         .query_opt(INVENTORY, &[&map])
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_none());
     assert!(observer
         .query_opt(WINNERS, &[&environment, &library])
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_none());
 
-    let mut tx = writer.transaction().await.unwrap();
-    stage(&mut tx).await.unwrap();
-    let mut competing = contender.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
+    stage(&mut tx).await.expect("test fixture");
+    let mut competing = contender.transaction().await.expect("test fixture");
     let pid: i32 = competing
         .query_one("SELECT pg_backend_pid()", &[])
         .await
-        .unwrap()
+        .expect("test fixture")
         .get(0);
     let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
         tokio::join!(stage(&mut competing), async {
@@ -247,7 +266,7 @@ async fn publisher_fixture(with_outcome: bool) {
                         &[&pid],
                     )
                     .await
-                    .unwrap()
+                    .expect("test fixture")
                     .get(0);
                 if blocked {
                     break;
@@ -257,28 +276,31 @@ async fn publisher_fixture(with_outcome: bool) {
             assert!(observer
                 .query_opt(INVENTORY, &[&map])
                 .await
-                .unwrap()
+                .expect("test fixture")
                 .is_none());
             assert!(observer
                 .query_opt(WINNERS, &[&environment, &library])
                 .await
-                .unwrap()
+                .expect("test fixture")
                 .is_none());
-            tx.commit().await.unwrap();
+            tx.commit().await.expect("test fixture");
         })
     })
     .await
     .expect("competing caller must wait for the digest lock");
     assert_eq!(result, Err(MissingOrFenced));
-    competing.rollback().await.unwrap();
+    competing.rollback().await.expect("test fixture");
 
-    let row = observer.query_one(INVENTORY, &[&map]).await.unwrap();
+    let row = observer
+        .query_one(INVENTORY, &[&map])
+        .await
+        .expect("test fixture");
     assert_eq!(row.get::<_, &str>(0), SHARED_VERSION);
     assert_eq!(row.get::<_, Vec<String>>(1), [FINAL_VERSION]);
     let row = observer
         .query_one(WINNERS, &[&environment, &library])
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(row.get::<_, String>(0).replace('-', ""), object);
     assert!(observer
         .query_one(
@@ -287,13 +309,13 @@ async fn publisher_fixture(with_outcome: bool) {
             &[&object, &(RETAIN_UNTIL as f64)],
         )
         .await
-        .unwrap()
+        .expect("test fixture")
         .get::<_, bool>(0));
     let admitted: bool = observer.query_one(
         "SELECT public.admit_storage_digest_delete($1::text::uuid, $2::text::uuid, decode($3, 'hex'),
             $4, $5::text::uuid, $6::text::uuid, $7::text::uuid)",
         &[&environment, &library, &digest, &(length as i64), &object, &generation, &root],
-    ).await.unwrap().get(0);
+    ).await.expect("test fixture").get(0);
     assert!(!admitted);
     catalogue::exercise(&observer, &mut writer, &mut contender, &fixture, &intent).await;
 
@@ -334,9 +356,9 @@ async fn publisher_fixture(with_outcome: bool) {
     assert!(observer
         .query_opt(INVENTORY, &[&map])
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_none());
-    let second = complete(None).unwrap();
+    let second = complete(None).expect("test fixture");
     let receipts = [second.sidecar_at(0, &page_key, FINAL_VERSION)];
     let inventory = second.inventory(&receipts);
     let corrupt = inventory
@@ -352,25 +374,25 @@ async fn publisher_fixture(with_outcome: bool) {
     assert!(observer
         .query_opt(INVENTORY, &[&map])
         .await
-        .unwrap()
+        .expect("test fixture")
         .is_none());
     let second_verified = inventory
         .verify_with_flac_seek(SCOPE, second.envelope(), async |_, pin| {
             Ok(second.response_with_keys(pin, &key, &page_key))
         })
         .await
-        .unwrap();
+        .expect("test fixture");
     let second_intent = CandidateIntent {
-        identities: identities[1..].try_into().unwrap(),
+        identities: identities[1..].try_into().expect("test fixture"),
         plaintext_len: second.context.plaintext_len,
         map_id,
         header: second.context.header,
         reservation_generation: 1,
     };
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.batch_execute(include_str!("../fixtures/auto_publish_candidate.sql"))
         .await
-        .unwrap();
+        .expect("test fixture");
     let length = second_intent.plaintext_len;
     let hashes = second
         .origin
@@ -380,7 +402,7 @@ async fn publisher_fixture(with_outcome: bool) {
             &map_id,
             &second_intent.header,
         )
-        .unwrap();
+        .expect("test fixture");
     let sealed = inventory.geometry().sealed_len() as i64;
     tx.query_one(
         "SELECT pg_temp.prepare_catalogue_candidate($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -396,7 +418,7 @@ async fn publisher_fixture(with_outcome: bool) {
         ],
     )
     .await
-    .unwrap();
+    .expect("test fixture");
     let staged = stage_completed_candidate(
         &mut tx,
         &second_intent,
@@ -404,12 +426,12 @@ async fn publisher_fixture(with_outcome: bool) {
         &second_verified,
         RETAIN_UNTIL,
     );
-    staged.await.unwrap();
+    staged.await.expect("test fixture");
     tx.execute(
         "INSERT INTO public.storage_s3_locator_intents VALUES ($1::text::uuid, $2::text::uuid, $3, $4, $5, NULL)",
         &[object, root, &BUCKET, &key, &SECOND_MEDIA_VERSION],
-    ).await.unwrap();
-    tx.commit().await.unwrap();
+    ).await.expect("test fixture");
+    tx.commit().await.expect("test fixture");
 
     let objects = [&fixture, &second].map(|file| ObjectRef {
         media: file.media.metadata().clone(),
@@ -428,7 +450,7 @@ async fn publisher_fixture(with_outcome: bool) {
     });
     auto_publish::exercise(&observer, &mut writer, &mut contender, &objects, committed).await;
 
-    let readback = observer.transaction().await.unwrap();
+    let readback = observer.transaction().await.expect("test fixture");
     let track: String = readback
         .query_one(
             "SELECT id::text FROM public.tracks
@@ -436,7 +458,7 @@ async fn publisher_fixture(with_outcome: bool) {
             &[],
         )
         .await
-        .unwrap()
+        .expect("test fixture")
         .get(0);
     let deadline = SystemTime::now() + Duration::from_secs(60);
     let attached: bool = readback
@@ -445,7 +467,7 @@ async fn publisher_fixture(with_outcome: bool) {
             &[&track, &deadline],
         )
         .await
-        .unwrap()
+        .expect("test fixture")
         .get(0);
     assert!(
         attached,
@@ -469,5 +491,5 @@ async fn publisher_fixture(with_outcome: bool) {
         .await
         .expect("catalogue must resolve the committed review publication");
     assert_eq!(row.get::<_, &str>("s3_version_id"), SHARED_VERSION);
-    readback.rollback().await.unwrap();
+    readback.rollback().await.expect("test fixture");
 }

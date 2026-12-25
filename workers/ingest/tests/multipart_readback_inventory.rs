@@ -102,7 +102,8 @@ impl ReadbackFixture {
     }
 
     fn in_scope(plaintext: &[u8], identities: [[u8; 16]; 6], map_id: [u8; 16], key: &str) -> Self {
-        Self::complete(plaintext, identities, map_id, key, SHARED_VERSION, None).unwrap()
+        Self::complete(plaintext, identities, map_id, key, SHARED_VERSION, None)
+            .expect("test fixture")
     }
 
     fn complete(
@@ -114,15 +115,19 @@ impl ReadbackFixture {
         fault: Option<CompletionFault>,
     ) -> Result<Self, FixtureCompletionError> {
         let plaintext_len = plaintext.len() as u64;
-        let mut enrollment =
-            DigestEnrollment::new(plaintext_len, identities[1..].try_into().unwrap(), map_id)
-                .unwrap();
+        let mut enrollment = DigestEnrollment::new(
+            plaintext_len,
+            identities[1..].try_into().expect("test fixture"),
+            map_id,
+        )
+        .expect("test fixture");
         let context = EnvelopeContext {
             identities,
             plaintext_len,
             header: enrollment.header().to_bytes(),
         };
-        let record = wrap_scheme2(&ROOT, &context, enrollment.key().expose_secret()).unwrap();
+        let record =
+            wrap_scheme2(&ROOT, &context, enrollment.key().expose_secret()).expect("test fixture");
         let plan = Plan::new(
             UploadTarget {
                 bucket: BUCKET,
@@ -132,14 +137,14 @@ impl ReadbackFixture {
             enrollment.header(),
             plaintext_len,
         )
-        .unwrap();
+        .expect("test fixture");
         let mut partition = plan.partition();
         let mut parts = Vec::new();
         let mut page_bytes = Vec::new();
         let chunks = plaintext.chunks(PLAIN_CHUNK_SIZE as usize);
         let chunk_count = chunks.len();
         for (index, chunk) in chunks.enumerate() {
-            let sealed = enrollment.seal_chunk(chunk).unwrap();
+            let sealed = enrollment.seal_chunk(chunk).expect("test fixture");
             page_bytes.extend(sealed.page);
             parts.extend(
                 partition
@@ -148,11 +153,11 @@ impl ReadbackFixture {
                         bytes: sealed.bytes,
                         final_chunk: index + 1 == chunk_count,
                     })
-                    .unwrap(),
+                    .expect("test fixture"),
             );
         }
-        parts.extend(partition.finish().unwrap());
-        let reported_length = ciphertext_size(plaintext_len).unwrap();
+        parts.extend(partition.finish().expect("test fixture"));
+        let reported_length = ciphertext_size(plaintext_len).expect("test fixture");
         let mut media_bytes = Vec::new();
         let mut composite = Sha256::new();
         let mut checkpoint_parts = Vec::new();
@@ -171,7 +176,10 @@ impl ReadbackFixture {
                 etag: "synthetic",
                 digest,
             });
-            uploads.push(part.verify_reply("synthetic".into(), checksum).unwrap());
+            uploads.push(
+                part.verify_reply("synthetic".into(), checksum)
+                    .expect("test fixture"),
+            );
         }
         if matches!(fault, Some(CompletionFault::MissingMiddlePart)) {
             assert_eq!(parts.len(), 3);
@@ -216,7 +224,7 @@ impl ReadbackFixture {
             key.into(),
             S3Binding::VersionId(media_version.into()),
         )
-        .unwrap();
+        .expect("test fixture");
         let head = HeadReceipt {
             configuration: Some(CONFIGURATION),
             locator: Some(&observed),
@@ -227,10 +235,12 @@ impl ReadbackFixture {
         let media = completion
             .verify_completion(reply)
             .map_err(FixtureCompletionError::Receipt)?;
-        media.verify_head(&context, Some(head)).unwrap();
+        media
+            .verify_head(&context, Some(head))
+            .expect("test fixture");
         Ok(Self {
             map_id,
-            origin: enrollment.finish().unwrap(),
+            origin: enrollment.finish().expect("test fixture"),
             context,
             record,
             media,
@@ -263,8 +273,8 @@ impl ReadbackFixture {
             index,
             page,
         )
-        .unwrap();
-        put.verify_reply(reply).unwrap()
+        .expect("test fixture");
+        put.verify_reply(reply).expect("test fixture")
     }
 
     fn inventory<'a>(
@@ -280,7 +290,7 @@ impl ReadbackFixture {
             &self.media,
             sidecars,
         )
-        .unwrap()
+        .expect("test fixture")
     }
 
     fn envelope(&self) -> EnrolledEnvelope<'_> {

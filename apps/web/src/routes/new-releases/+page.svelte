@@ -5,10 +5,10 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
-	import { readAlbum } from '#lib/catalogue/client.js';
+	import { readAlbum, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import NewReleaseCard from '#lib/catalogue/NewReleaseCard.svelte';
 	import { readNewReleases, type CatalogueRelease, type NewReleasesQuery } from '#lib/catalogue/new-releases.js';
-	import { playTracks } from '#lib/catalogue/play.js';
+	import { playAll } from '#lib/catalogue/play.js';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -94,7 +94,8 @@
 			const { tracks } = await readAlbum(api, release.mbid, signal, true);
 			if (latest !== playing) return;
 			if (!tracks.length) throw new Error('Nothing to play');
-			await playTracks(player, tracks, 0);
+			// Play here does not follow Allow explicit content.
+			await playAll(player, tracks as CatalogueTrack[]);
 		} catch {
 			if (latest === playing && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
 		}

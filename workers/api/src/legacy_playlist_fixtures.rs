@@ -208,16 +208,18 @@ fn validate_case_inner(case: &Value) -> Result<()> {
         "playlist",
     )?;
     let internal_id = match &playlist["internal_id"] {
-        Value::Number(n) if n.as_i64().is_some_and(|v| v > 0) => n.as_i64().unwrap(),
-        Value::Number(n) if n.as_u64().is_some_and(|v| v > 0 && v <= i64::MAX as u64) => {
-            n.as_u64().unwrap() as i64
-        }
-        _ => {
-            return Err(err(
-                FixtureErrorKind::IdentityConfusion,
-                "playlist `internal_id` must be an integer > 0",
-            ))
-        }
+        Value::Number(n) => n.as_i64().filter(|&v| v > 0).or_else(|| {
+            n.as_u64()
+                .filter(|&v| v > 0)
+                .and_then(|v| i64::try_from(v).ok())
+        }),
+        _ => None,
+    };
+    let Some(internal_id) = internal_id else {
+        return Err(err(
+            FixtureErrorKind::IdentityConfusion,
+            "playlist `internal_id` must be an integer > 0",
+        ));
     };
     let internal_text = internal_id.to_string();
     let public_id = match playlist["public_id"].as_str() {
@@ -442,11 +444,12 @@ fn validate_case_inner(case: &Value) -> Result<()> {
             .iter()
             .zip(&resolved_entries)
             .all(|(got, want)| {
-                let (track, locality) = want.resolved.as_ref().unwrap();
-                got["position"].as_u64() == Some(want.position)
-                    && got["legacy_ref"].as_str() == Some(want.legacy_ref.as_str())
-                    && got["track_public_id"].as_str() == Some(track.as_str())
-                    && got["locality"].as_str() == Some(locality.as_str())
+                want.resolved.as_ref().is_some_and(|(track, locality)| {
+                    got["position"].as_u64() == Some(want.position)
+                        && got["legacy_ref"].as_str() == Some(want.legacy_ref.as_str())
+                        && got["track_public_id"].as_str() == Some(track.as_str())
+                        && got["locality"].as_str() == Some(locality.as_str())
+                })
             });
     if !owner_matches {
         return Err(err(

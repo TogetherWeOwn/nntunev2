@@ -12,6 +12,7 @@ declare global {
 		detailFixture(jobId: string): ReturnType<IngestRequests['detail']>;
 		retryFixture(jobId: string, body: { revision: number }): ReturnType<IngestRequests['retry']>;
 		detailAbortedAtReply?: boolean;
+		navigationStarted(type: string): void;
 	}
 }
 

@@ -83,7 +83,7 @@ BEGIN
         EXECUTE $programmatic_bundle${body}$programmatic_bundle$;
     ELSIF pg_catalog.obj_description(pg_catalog.to_regclass('{TABLE}'), 'pg_class')
               IN ({", ".join(f"'programmatic-ingest {receipt}'" for receipt in PRE_ETAG)}) THEN
-        -- App migration 0108 adds the same column where it runs first.
+        -- App migration 0109 adds the same column where it runs first.
         IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
                        WHERE attrelid = 'public.ingest_session_part_checksums'::regclass
                          AND attname = 'etag' AND NOT attisdropped) THEN

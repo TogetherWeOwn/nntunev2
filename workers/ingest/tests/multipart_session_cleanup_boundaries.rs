@@ -23,19 +23,22 @@ fn id(byte: u8) -> [u8; 16] {
 }
 
 fn one_part(upload_id: &str) -> (ResumeBinding<'_>, EnvelopeContext, UploadPart<'_>) {
-    let mut sealer = OriginSealer::new(1).unwrap();
+    let mut sealer = OriginSealer::new(1).expect("test fixture");
     let target = UploadTarget {
         bucket: BUCKET,
         key: KEY,
         upload_id,
     };
-    let plan = Plan::new(target, sealer.header(), 1).unwrap();
+    let plan = Plan::new(target, sealer.header(), 1).expect("test fixture");
     let mut partition = plan.partition();
     assert!(partition
-        .push(&sealer.seal_chunk(&[42]).unwrap())
-        .unwrap()
+        .push(&sealer.seal_chunk(&[42]).expect("test fixture"))
+        .expect("test fixture")
         .is_none());
-    let part = partition.finish().unwrap().unwrap();
+    let part = partition
+        .finish()
+        .expect("test fixture")
+        .expect("test fixture");
     let context = EnvelopeContext {
         identities: [0, 1, 2, 3, 4, 5].map(id),
         plaintext_len: 1,

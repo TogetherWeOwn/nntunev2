@@ -2,7 +2,7 @@
 #[ignore = "run by prepare_migrated_stores.sh against its disposable clone"]
 async fn repeated_entries_read() {
     let mut db = connect().await;
-    let owner = "fixture-user-owner";
+    let owner = "fixture-repeated-owner";
     let handle = "plRepeatedRead00000000";
     let playlist_id = 9010_i64;
     let first = "00000000-0000-0000-0000-000000000010";
@@ -20,6 +20,15 @@ async fn repeated_entries_read() {
         .unwrap();
 
     db.batch_execute("BEGIN").await.unwrap();
+    db.execute(
+        "WITH account AS (INSERT INTO users (id, email, created_at) VALUES ($1, $1 || '@example.com', 1) RETURNING id),
+              library AS (INSERT INTO libraries (user_id, name) SELECT id, 'Repeated Read' FROM account RETURNING id)
+         INSERT INTO library_tracks (library_id, track_id)
+         SELECT id, t FROM library CROSS JOIN unnest(ARRAY[$2::text::uuid, $3::text::uuid]) AS t",
+        &[&owner, &repeated, &different],
+    )
+    .await
+    .unwrap();
     db.execute(
         "INSERT INTO playlists (id, owner_user_id, public_id, name, items, is_public, created_at)
              VALUES ($1, $2, $3, 'Fixture Repeated Read', $4::text::jsonb, false, 1)",

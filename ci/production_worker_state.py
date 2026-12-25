@@ -40,6 +40,28 @@ def dropped_vars(snapshot, worker, rendered_vars):
     return sorted(set(snapshot[worker]["vars"]) - set(rendered_vars) - OMIT_TO_DISABLE_VARS)
 
 
+FULFILMENT_VARS = {
+    "REQUEST_FULFILMENT_ENABLED", "REQUEST_FULFILMENT_SOURCE_AUDIO",
+    "MUSIC_SOURCE_MAX_CONCURRENT_JOBS", "SERVICE_ACCOUNT_MONTHLY_REQUESTS", "REQUEST_FULFILMENT_START_IMPORTS",
+}
+
+
+def fulfilment_shutdown_vars(snapshot, worker, config, switch):
+    """The vars a requested fulfilment shutdown may remove: none unless the API goes from on to wholly off."""
+    rendered = config["vars"]
+    # The music-P1 fixture shares fulfilment's catalogue writer, so its var and database stay while it is on.
+    fixture = rendered.get("MUSIC_P1_FIXTURE_ENABLED") == "1"
+    stays = {"REQUEST_FULFILMENT_SOURCE_AUDIO"} if fixture else set()
+    bound = {b["binding"] for b in config.get("hyperdrive", [])}
+    writer = "REQUEST_FULFILMENT_INGEST_DB" in bound
+    # Wrangler keeps the live cron when a config names none, so only an empty list stops it.
+    off = (FULFILMENT_VARS & set(rendered) == stays and writer == fixture and "MB_PLACEMENT_DB" not in bound
+           and config.get("triggers", {}).get("crons") == [])
+    requested = (worker == "nntune-api" and switch == "false"
+                 and snapshot[worker]["vars"].get("REQUEST_FULFILMENT_ENABLED") == "1")
+    return FULFILMENT_VARS if requested and off else set()
+
+
 def lost_secrets(snapshot, live):
     return {w: sorted(set(snapshot[w]["secrets"]) - set(live[w]["secrets"])) for w in WORKERS
             if set(snapshot[w]["secrets"]) - set(live[w]["secrets"])}
@@ -64,10 +86,25 @@ def main(argv, fetch=None):
             json.dump(live_state(fetch), output)
     elif command == "check":
         snapshot = json.load(open(argv[1], encoding="utf-8"))
-        rendered = json.load(open(argv[3], encoding="utf-8"))["vars"]
-        missing = dropped_vars(snapshot, argv[2], rendered)
+        config = json.load(open(argv[3], encoding="utf-8"))
+        shutdown = fulfilment_shutdown_vars(
+            snapshot, argv[2], config, os.environ.get("REQUEST_FULFILMENT_PRODUCTION_ENABLED"))
+        dropped = dropped_vars(snapshot, argv[2], config["vars"])
+        allowed = set(shutdown)
+        if (argv[2] == "nntune-api" and os.environ.get("REQUEST_FULFILMENT_PRODUCTION_ENABLED") == "true"
+                and config["vars"].get("REQUEST_FULFILMENT_ENABLED") == "1"
+                and os.environ.get("REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS", "") in ("", "false")):
+            allowed.add("REQUEST_FULFILMENT_START_IMPORTS")
+        missing = [name for name in dropped if name not in allowed]
         if missing:
             sys.exit(f"The {argv[2]} config would drop live vars: {', '.join(missing)}")
+        if config.get("name") != argv[2]:
+            sys.exit(f"Rendered Worker name does not match {argv[2]}")
+        sha = os.environ.get("DEPLOY_SHA")
+        if not sha or config["vars"].get("BUILD_SHA") != sha:
+            sys.exit(f"Rendered build does not match the deployment for {argv[2]}")
+        if shutdown:
+            print(f"Request fulfilment goes off with this deploy, which removes {', '.join(dropped)}")
     elif command == "verify":
         snapshot = json.load(open(argv[1], encoding="utf-8"))
         live, reads = read_until_secrets_present(snapshot, fetch)

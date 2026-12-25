@@ -77,6 +77,10 @@ pub async fn complete_active(
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker completion entrypoint accepts explicit DB, auth, receipt, storage and publish callbacks"
+)]
 pub(crate) async fn complete_and_publish(
     writer: &mut Client,
     auth: Authorization<'_>,

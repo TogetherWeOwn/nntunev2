@@ -5,11 +5,12 @@ import { hidden } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
 import { playTracks } from './play.js';
-import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
+import { enhancePlaylist, readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
+const list = vi.hoisted(() => ({ add: vi.fn(async (..._: unknown[]) => true), reorderTracks: vi.fn(async (..._: unknown[]) => true), tracksOf: (): string[] => [] }));
 vi.mock('../library/member-playlists.svelte.js', () => ({
-	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }) }
+	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }), add: list.add, reorderTracks: list.reorderTracks, tracksOf: () => list.tracksOf() }
 }));
 
 const song = (mbid: string): CatalogueTrack => ({
@@ -55,6 +56,18 @@ describe('readRadio', () => {
 	});
 });
 
+it('Enhance adds each song as the edition and copy the radio offered', async () => {
+	const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+	list.tracksOf = () => [id(1), id(2)];
+	const offered = { ...song(id(3)), track_id: id(30), release_mbid: id(300), medium_no: 2, track_no: 4 };
+	radioReply.next = () => Promise.resolve({ items: [offered, song(id(1)), song(id(4))] });
+	await enhancePlaylist('p');
+	expect(list.add.mock.calls).toEqual([['p', [
+		{ track_mbid: id(3), track_id: id(30), release_mbid: id(300), place: { medium_no: 2, track_no: 4 } }, { track_mbid: id(4) }
+	]]]);
+	expect(list.reorderTracks.mock.calls).toEqual([['p', [id(1), id(2), id(3), id(4)]]]);
+});
+
 describe('a radio that answers after the member chose another song', () => {
 	const MBID = '10000000-0000-4000-8000-000000000001';
 	const player = () => {
@@ -74,7 +87,7 @@ describe('a radio that answers after the member chose another song', () => {
 		const { player: fake, playSelected } = player();
 		const reply = late();
 		const started = start(fake);
-		await playTracks(fake, [song('chosen')], 0);
+		await playTracks(fake, [song('chosen')], song('chosen'));
 		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
 		await started;
 		expect(playSelected).toHaveBeenCalledOnce();

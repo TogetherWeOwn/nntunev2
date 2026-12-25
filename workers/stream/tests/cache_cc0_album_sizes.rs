@@ -11,8 +11,8 @@ fn sizes() -> Vec<usize> {
         .iter()
         .map(|t| {
             (
-                t["position"].as_u64().unwrap(),
-                t["bytes"].as_u64().unwrap() as usize,
+                t["position"].as_u64().expect("track position"),
+                t["bytes"].as_u64().expect("track byte length") as usize,
             )
         })
         .collect();

@@ -621,8 +621,16 @@ pub trait Store {
         &self,
         _user_id: &str,
         _policy: &crate::private_listening::PrivateListening,
-        _recordings: Option<&[&str]>,
+        _recordings: &[&str],
     ) -> impl Future<Output = Result<crate::catalogue::Playable, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+
+    fn every_playable(
+        &self,
+        _user_id: &str,
+        _policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<crate::lyrics_search::EveryPlayable, StoreError>> {
         async { Ok(Default::default()) }
     }
 
@@ -640,6 +648,22 @@ pub trait Store {
         &self,
         _open: &crate::protected_player::PlayOpen<'_>,
     ) -> impl Future<Output = Result<String, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    fn has_private_source(
+        &self,
+        _track_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Whether the stream Worker's native route holds the track. Delivers and meters nothing.
+    fn native_stream_holds(
+        &self,
+        _track_id: &str,
+        _grant: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -2058,7 +2082,7 @@ pub trait Store {
     fn search_lyrics(
         &self,
         _query: &crate::lyrics_search::LyricsQuery,
-        _only: Option<&[String]>,
+        _only: Option<&crate::lyrics_search::EveryPlayable>,
     ) -> impl Future<Output = Result<Vec<crate::lyrics_search::LyricsHit>, StoreError>> {
         async { Ok(Vec::new()) }
     }
@@ -2282,6 +2306,14 @@ pub trait Mailer {
         email: &str,
         token: &str,
     ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// Sends within the deadline and ignores the outcome. The Worker's mailer
+    /// only queues the send, so a reply takes no longer when mail goes out.
+    fn deliver_magic_link(&self, email: String, token: String) -> impl Future<Output = ()> {
+        async move {
+            let _ = deliver_mail_with_deadline(self.send_magic_link(&email, &token)).await;
+        }
+    }
 }
 
 pub(crate) async fn deliver_mail_with_deadline(
@@ -3705,7 +3737,9 @@ where
                     .record_qa_issued_code(email, &token, self.now)
                     .await;
             }
-            let _ = deliver_mail_with_deadline(self.mailer.send_magic_link(email, &token)).await;
+            self.mailer
+                .deliver_magic_link(email.to_string(), token)
+                .await;
         }
     }
 }
@@ -5563,7 +5597,7 @@ where
     let playable = async {
         match serviced {
             true => Ok(None),
-            false => browser_playable(ctx.store, ctx.cfg, &user_id, Some(ids)).await,
+            false => browser_playable(ctx.store, ctx.cfg, &user_id, ids).await,
         }
     };
     let (playable, credit) =
@@ -5698,7 +5732,7 @@ where
     let groups: Vec<&str> = found.albums.iter().map(|a| a.mbid.as_str()).collect();
     let tracks = async {
         match wanted {
-            true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
+            true => browser_playable(ctx.store, ctx.cfg, &user_id, &mbids).await,
             false => Ok(None),
         }
     };
@@ -5793,25 +5827,26 @@ where
     let Some(parsed) = crate::lyrics_search::parse_lyrics_query(query) else {
         return validation_failed("lyrics search needs 3 or more words");
     };
-    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
-        Ok(only) => only,
-        Err(_) => return unavailable(),
+    let only = match browser_playback_policy(ctx.store, ctx.cfg)
+        .filter(|_| parsed.playable && bearer.is_none())
+    {
+        Some(policy) => match ctx.store.every_playable(&user_id, policy).await {
+            Ok(every) => Some(every),
+            Err(_) => return unavailable(),
+        },
+        None => None,
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let Ok(mut found) = ctx.store.search_lyrics(&parsed, scope.as_deref()).await else {
+    let Ok(mut found) = ctx.store.search_lyrics(&parsed, only.as_ref()).await else {
         return unavailable();
     };
-    let available = match only {
-        Some(available) => available,
-        None => {
-            let mbids: Vec<&str> = found.iter().map(|hit| hit.track.mbid.as_str()).collect();
-            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-                Ok(available) => available,
-                Err(_) => return unavailable(),
-            }
-        }
-    };
     let mbids: Vec<&str> = found.iter().map(|hit| hit.track.mbid.as_str()).collect();
+    let available = match only {
+        Some(every) => every.among(&mbids),
+        None => match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+            Ok(available) => available,
+            Err(_) => return unavailable(),
+        },
+    };
     let flags = explicit_flags(ctx.store, &mbids).await;
     found.iter_mut().for_each(|hit| {
         hit.track.explicit = crate::explicit_flag::mark(&flags, &hit.track.mbid);
@@ -5861,7 +5896,7 @@ where
         .iter()
         .map(|c| c.track.recording_mbid.as_str())
         .collect();
-    let playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+    let playable = match browser_playable(ctx.store, ctx.cfg, &user_id, &asked).await {
         Ok(Some(playable)) => playable,
         Ok(None) => return catalogue_response(&serde_json::json!({"seeds": [], "items": []})),
         Err(_) => return unavailable(),
@@ -5954,8 +5989,7 @@ where
     let tracks = async {
         match filtering {
             true => {
-                let read =
-                    async { Ok(browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await) };
+                let read = async { Ok(browser_playable(ctx.store, ctx.cfg, &user_id, &ids).await) };
                 with_deadline(read, checks_ms, ()).await
             }
             false => Ok(Ok(None)),
@@ -6155,7 +6189,7 @@ where
             return unavailable();
         };
         let asked: Vec<&str> = recordings.iter().map(String::as_str).collect();
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+        only = match browser_playable(ctx.store, ctx.cfg, &user_id, &asked).await {
             Ok(only) => only,
             Err(_) => return unavailable(),
         };
@@ -6166,8 +6200,7 @@ where
         Err(_) => return unavailable(),
     };
     if wanted && kind == Kind::ReleaseGroup {
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&page.recordings())).await
-        {
+        only = match browser_playable(ctx.store, ctx.cfg, &user_id, &page.recordings()).await {
             Ok(only) => only,
             Err(_) => return unavailable(),
         };
@@ -6281,7 +6314,7 @@ async fn artist_pick(
     found: &crate::catalogue_artist_extras::PickCandidates,
 ) -> Result<Option<crate::catalogue_search::TrackHit>, StoreError> {
     let mbids: Vec<&str> = found.recordings.iter().map(|r| r.mbid.as_str()).collect();
-    let Some(playable) = browser_playable(store, cfg, user_id, Some(&mbids)).await? else {
+    let Some(playable) = browser_playable(store, cfg, user_id, &mbids).await? else {
         return Ok(None);
     };
     let by_track = found.by_track_id(&playable);
@@ -6341,19 +6374,6 @@ pub(crate) async fn explicit_flags(
     store.explicit_flags(mbids).await.unwrap_or_default()
 }
 
-async fn playable_only(
-    store: &impl Store,
-    cfg: &Config,
-    user_id: &str,
-    bearer: Option<(&str, &str)>,
-    wanted: bool,
-) -> Result<Option<crate::catalogue::Playable>, StoreError> {
-    if !wanted || bearer.is_some() {
-        return Ok(None);
-    }
-    browser_playable(store, cfg, user_id, None).await
-}
-
 pub(crate) async fn available_recordings(
     store: &impl Store,
     cfg: &Config,
@@ -6386,7 +6406,7 @@ pub(crate) async fn available_recordings(
             })
             .collect());
     }
-    if let Some(playable) = browser_playable(store, cfg, user_id, Some(mbids)).await? {
+    if let Some(playable) = browser_playable(store, cfg, user_id, mbids).await? {
         return Ok(playable);
     }
     use crate::track_requests::TargetKind::Recording;
@@ -6565,7 +6585,7 @@ async fn held_albums(
     let mut asked: Vec<&str> = pages.iter().flat_map(|p| p.recordings()).collect();
     asked.sort_unstable();
     asked.dedup();
-    let Ok(Some(available)) = browser_playable(store, cfg, user_id, Some(&asked)).await else {
+    let Ok(Some(available)) = browser_playable(store, cfg, user_id, &asked).await else {
         return Default::default();
     };
     let mut held = std::collections::HashSet::new();
@@ -6607,8 +6627,7 @@ async fn held_artists(
         every.dedup();
         if !every.is_empty() {
             let every: Vec<&str> = every.iter().map(String::as_str).collect();
-            let Ok(Some(available)) = browser_playable(store, cfg, user_id, Some(&every)).await
-            else {
+            let Ok(Some(available)) = browser_playable(store, cfg, user_id, &every).await else {
                 break;
             };
             let plays = |list: &Vec<String>| {
@@ -6641,20 +6660,18 @@ async fn browser_playable(
     store: &impl Store,
     cfg: &Config,
     user_id: &str,
-    mbids: Option<&[&str]>,
+    mbids: &[&str],
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let Some(policy) = browser_playback_policy(store, cfg) else {
         return Ok(None);
     };
-    let valid: Option<Vec<&str>> = mbids.map(|mbids| {
-        mbids
-            .iter()
-            .copied()
-            .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
-            .collect()
-    });
+    let valid: Vec<&str> = mbids
+        .iter()
+        .copied()
+        .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
+        .collect();
     let found = store
-        .browser_playable_tracks(user_id, policy, valid.as_deref())
+        .browser_playable_tracks(user_id, policy, &valid)
         .await?;
     Ok(Some(found))
 }
@@ -8636,36 +8653,16 @@ where
             }
         }
     }
-    let issued = if binding_verified {
-        issue_play(ctx, user_id, body, true, bearer).await
-    } else {
-        issue_play_for_user(ctx, user_id, body).await
-    };
-    match issued {
+    match issue_play(ctx, user_id, body, bearer).await {
         Ok(issued) => issued.into_response(ctx.cfg, challenge),
         Err(response) => response,
     }
-}
-
-pub(crate) async fn issue_play_for_user<S, M, D, N>(
-    ctx: &Ctx<'_, S, M, D, N>,
-    user_id: &str,
-    body: Option<PlayIssueBody>,
-) -> Result<IssuedPlay, Response>
-where
-    S: Store + SingleUseStore,
-    M: Mailer,
-    D: Dialer,
-    N: AsyncDns,
-{
-    issue_play(ctx, user_id, body, false, false).await
 }
 
 async fn issue_play<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
     body: Option<PlayIssueBody>,
-    strict_continuation: bool,
     third_party: bool,
 ) -> Result<IssuedPlay, Response>
 where
@@ -8776,7 +8773,7 @@ where
             }
         }
     }
-    if (strict_continuation || ctx.cfg.headless_playback) && body.play_id.is_some() {
+    if body.play_id.is_some() {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
         }
@@ -8841,6 +8838,52 @@ where
     heap_future(|| acquire_new_play(ctx, user_id, body, secret, caps, None)).await
 }
 
+const NATIVE_PROBE_GRANT_SECS: u64 = 30;
+
+/// Refuses a track held only in private S3 storage, which the native stream route cannot read.
+/// Only that route knows whether R2 also holds the track, so it is asked before any lease moves.
+async fn require_native_source<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    track_id: &str,
+    play_id: &str,
+    secret: &[u8],
+) -> Result<(), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    if !ctx.store.browser_playback_enabled()
+        || !ctx
+            .store
+            .has_private_source(track_id)
+            .await
+            .map_err(|_| internal())?
+    {
+        return Ok(());
+    }
+    let probe = mint_play(
+        secret,
+        user_id,
+        track_id,
+        play_id,
+        1,
+        ctx.now,
+        ctx.now.saturating_add(NATIVE_PROBE_GRANT_SECS),
+    )?;
+    match ctx
+        .store
+        .native_stream_holds(track_id, &probe.grant.token)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(not_found()),
+        Err(_) => Err(unavailable()),
+    }
+}
+
 async fn acquire_new_play<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
@@ -8862,6 +8905,7 @@ where
     if private_deadline.is_some() {
         play_id.insert_str(0, PRIVATE_PLAY_PREFIX);
     }
+    heap_future(|| require_native_source(ctx, user_id, &body.track_id, &play_id, secret)).await?;
     let meta = ctx
         .store
         .track_meta(user_id, &body.track_id, true)
@@ -10524,7 +10568,7 @@ fn dispatch_playback<'a, S, M, D, N>(
     req: &'a Request,
     route: crate::native_rest::BrowserSessionRoute<'a>,
     user_id: &'a str,
-    strict_continuation: bool,
+    binding_verified: bool,
     bearer: bool,
 ) -> std::pin::Pin<Box<dyn Future<Output = Response> + 'a>>
 where
@@ -10535,7 +10579,7 @@ where
 {
     use crate::native_rest::BrowserSessionRoute::{PlayEnd, PlayHeartbeat, PlayIssue};
     match route {
-        PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation, bearer)),
+        PlayIssue => Box::pin(play_issue(ctx, req, user_id, binding_verified, bearer)),
         PlayHeartbeat => Box::pin(play_heartbeat(ctx, req, user_id)),
         PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id, bearer)),
         _ => unreachable!("playback routes only"),
@@ -10988,7 +11032,7 @@ pub(crate) mod tests {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::noop();
         let mut cx = TaskContext::from_waker(waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         for _ in 0..1_000 {
             if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
                 return value;
@@ -11211,13 +11255,13 @@ pub(crate) mod tests {
         /// A playable lookup that asks about one of these recordings pauses by `delays["playable"]`.
         slow_playable: RefCell<HashSet<String>>,
         search_limits: RefCell<Vec<usize>>,
-        playable_reads: RefCell<Vec<Option<Vec<String>>>>,
+        playable_reads: RefCell<Vec<Vec<String>>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         member_settings: RefCell<HashMap<String, crate::preference_rows::MemberSettings>>,
         taste_exclusions: RefCell<Vec<(String, crate::preference_rows::ExclusionRow)>>,
         mix_candidates: RefCell<Option<crate::mixes::Candidates>>,
-        playable_asked: RefCell<Vec<Option<usize>>>,
+        playable_asked: RefCell<Vec<usize>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         new_releases: RefCell<crate::catalogue_new_releases::Feed>,
         new_releases_queries: RefCell<Vec<crate::catalogue_new_releases::NewReleasesQuery>>,
@@ -11265,6 +11309,9 @@ pub(crate) mod tests {
         browser_receipt_loads: std::cell::Cell<usize>,
         protected_opens: RefCell<Vec<String>>,
         protected_open_reply: RefCell<Option<String>>,
+        private_sources: RefCell<HashSet<String>>,
+        native_stream_replies: RefCell<HashMap<String, bool>>,
+        native_stream_asks: RefCell<Vec<String>>,
         service_opens: RefCell<
             Vec<
                 crate::private_playback::browser::ServiceOpen<
@@ -11872,25 +11919,31 @@ pub(crate) mod tests {
             &self,
             _: &str,
             _: &crate::private_listening::PrivateListening,
-            recordings: Option<&[&str]>,
+            recordings: &[&str],
         ) -> Result<crate::catalogue::Playable, StoreError> {
             let slow = self.slow_playable.borrow().clone();
-            if recordings.is_some_and(|r| r.iter().any(|mbid| slow.contains(*mbid))) {
+            if recordings.iter().any(|mbid| slow.contains(*mbid)) {
                 self.pause("playable").await;
             }
             self.playable_reads
                 .borrow_mut()
-                .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
+                .push(recordings.iter().map(ToString::to_string).collect());
             let playable = self.browser_playable.borrow();
-            self.playable_asked
-                .borrow_mut()
-                .push(recordings.map(|recordings| recordings.len()));
-            let wanted = |mbid: &str| recordings.is_none_or(|r| r.contains(&mbid));
+            self.playable_asked.borrow_mut().push(recordings.len());
             Ok(playable
                 .iter()
-                .filter(|(mbid, _)| wanted(mbid))
+                .filter(|(mbid, _)| recordings.contains(&mbid.as_str()))
                 .cloned()
                 .collect())
+        }
+
+        async fn every_playable(
+            &self,
+            _: &str,
+            _: &crate::private_listening::PrivateListening,
+        ) -> Result<crate::lyrics_search::EveryPlayable, StoreError> {
+            let all = self.browser_playable.borrow().iter().cloned().collect();
+            Ok(crate::lyrics_search::EveryPlayable::new(all))
         }
 
         async fn open_browser_playback(
@@ -11912,6 +11965,21 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(serde_json::to_string(open).unwrap());
             self.protected_open_reply.borrow().clone().ok_or(StoreError)
+        }
+
+        async fn has_private_source(&self, track_id: &str) -> Result<bool, StoreError> {
+            Ok(self.private_sources.borrow().contains(track_id))
+        }
+
+        async fn native_stream_holds(
+            &self,
+            track_id: &str,
+            grant: &str,
+        ) -> Result<bool, StoreError> {
+            assert!(grant.starts_with("v2."));
+            self.native_stream_asks.borrow_mut().push(track_id.into());
+            let replies = self.native_stream_replies.borrow();
+            replies.get(track_id).copied().ok_or(StoreError)
         }
 
         async fn browser_playback_receipt(
@@ -13829,12 +13897,11 @@ pub(crate) mod tests {
         async fn search_lyrics(
             &self,
             _: &crate::lyrics_search::LyricsQuery,
-            only: Option<&[String]>,
+            only: Option<&crate::lyrics_search::EveryPlayable>,
         ) -> Result<Vec<crate::lyrics_search::LyricsHit>, StoreError> {
-            self.catalogue_only
-                .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
-            Ok(self.lyrics_hits.borrow().clone())
+            let mut hits = self.lyrics_hits.borrow().clone();
+            hits.retain(|hit| only.is_none_or(|all| !all.among(&[&hit.track.mbid]).is_empty()));
+            Ok(hits)
         }
         async fn chart_tracks(
             &self,
@@ -14177,7 +14244,25 @@ pub(crate) mod tests {
         async fn track_request_plan_features(
             &self,
         ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
-            Ok(self.track_plan_features.borrow().clone())
+            let features = self.track_plan_features.borrow();
+            let mut plans = self.plans.borrow().clone();
+            plans.sort_by(|a, b| (a.price_cents, &a.id).cmp(&(b.price_cents, &b.id)));
+            Ok(plans
+                .into_iter()
+                .map(|plan| {
+                    features
+                        .iter()
+                        .find(|row| row.plan_id == plan.id)
+                        .cloned()
+                        .unwrap_or(crate::track_requests::PlanFeatureRow {
+                            plan_id: plan.id,
+                            enabled: false,
+                            monthly_quota: None,
+                            updated_at: 0,
+                            revision: 0,
+                        })
+                })
+                .collect())
         }
         async fn admin_set_track_request_plan_feature(
             &self,
@@ -14195,22 +14280,31 @@ pub(crate) mod tests {
                     .borrow()
                     .get(actor_user_id)
                     .map(String::as_str),
-            ) {
+            ) || self.deleting_users.borrow().contains(actor_user_id)
+            {
                 return Ok(PlanFeatureOutcome::ActorNotAdmin);
             }
-            let mut rows = self.track_plan_features.borrow_mut();
-            let Some(row) = rows.iter_mut().find(|row| row.plan_id == plan_id) else {
+            if !self.plans.borrow().iter().any(|plan| plan.id == plan_id) {
                 return Ok(PlanFeatureOutcome::PlanMissing);
-            };
-            if row.revision != expected_revision {
+            }
+            let mut rows = self.track_plan_features.borrow_mut();
+            let stored = rows.iter().position(|row| row.plan_id == plan_id);
+            let revision = stored.map_or(0, |at| rows[at].revision);
+            if revision != expected_revision {
                 return Ok(PlanFeatureOutcome::Stale);
             }
-            let previous = (row.updated_at != 0 || row.enabled || row.monthly_quota.is_some())
-                .then_some((row.enabled, row.monthly_quota));
-            row.enabled = enabled;
-            row.monthly_quota = monthly_quota;
-            row.updated_at = now;
-            row.revision += 1;
+            let previous = stored.map(|at| (rows[at].enabled, rows[at].monthly_quota));
+            let written = crate::track_requests::PlanFeatureRow {
+                plan_id: plan_id.to_string(),
+                enabled,
+                monthly_quota,
+                updated_at: now,
+                revision: revision + 1,
+            };
+            match stored {
+                Some(at) => rows[at] = written,
+                None => rows.push(written),
+            }
             self.track_audit
                 .borrow_mut()
                 .push(crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION.to_string());
@@ -14254,6 +14348,7 @@ pub(crate) mod tests {
                     supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
                     ..row.clone()
                 })
+                .take(crate::track_requests::MEMBER_LIST_MAX as usize)
                 .collect())
         }
         async fn member_request_job_states(
@@ -14286,6 +14381,14 @@ pub(crate) mod tests {
             if self.deleting_users.borrow().contains(user_id) {
                 return Ok(CreateOutcome::AccountDeleting);
             }
+            if !matches!(allowance, Allowance::Monthly { .. })
+                && !crate::admin::is_admin_role(
+                    self.user_roles.borrow().get(user_id).map(String::as_str),
+                )
+                && !self.service_accounts.borrow().contains(user_id)
+            {
+                return Ok(CreateOutcome::NotEligible);
+            }
             let open = self
                 .track_requests
                 .borrow()
@@ -14296,6 +14399,15 @@ pub(crate) mod tests {
                         && row.status == "open"
                 })
                 .map(|row| row.id.clone());
+            if self.track_shared_audio.borrow().contains(&target.mbid)
+                || self
+                    .track_own_audio
+                    .borrow()
+                    .contains(&(user_id.to_string(), target.mbid.clone()))
+                || plays().await?
+            {
+                return Ok(CreateOutcome::AlreadyAvailable);
+            }
             if let Some(id) = &open {
                 let supporters = self.track_supporters.borrow();
                 let mine = supporters
@@ -14313,15 +14425,6 @@ pub(crate) mod tests {
                 if matches!(state.as_deref(), Some("failed" | "needs_review")) {
                     return Ok(CreateOutcome::NotFindable);
                 }
-            }
-            if self.track_shared_audio.borrow().contains(&target.mbid)
-                || self
-                    .track_own_audio
-                    .borrow()
-                    .contains(&(user_id.to_string(), target.mbid.clone()))
-                || plays().await?
-            {
-                return Ok(CreateOutcome::AlreadyAvailable);
             }
             if let Allowance::Monthly { plan_id, .. } = &allowance {
                 let limit = match self
@@ -14407,6 +14510,7 @@ pub(crate) mod tests {
                     .then(b.created_at.cmp(&a.created_at))
                     .then(a.id.cmp(&b.id))
             });
+            rows.truncate(crate::track_requests::ADMIN_LIST_MAX as usize);
             Ok(Some(rows))
         }
         async fn admin_track_request_plan_features(
@@ -14419,7 +14523,10 @@ pub(crate) mod tests {
                     .get(actor_user_id)
                     .map(String::as_str),
             ) && !self.deleting_users.borrow().contains(actor_user_id);
-            Ok(admin.then(|| self.track_plan_features.borrow().clone()))
+            if !admin {
+                return Ok(None);
+            }
+            self.track_request_plan_features().await.map(Some)
         }
         async fn reserve_member_rate_limit(
             &self,
@@ -14474,7 +14581,8 @@ pub(crate) mod tests {
                     .borrow()
                     .get(actor_user_id)
                     .map(String::as_str),
-            ) {
+            ) || self.deleting_users.borrow().contains(actor_user_id)
+            {
                 return Ok(StatusOutcome::ActorNotAdmin);
             }
             let mut rows = self.track_requests.borrow_mut();
@@ -14529,7 +14637,11 @@ pub(crate) mod tests {
                     let request = matching()
                         .filter(|row| supported(row, Some(user_id)))
                         .min_by_key(|row| {
-                            (row.status != "open", std::cmp::Reverse(row.created_at))
+                            (
+                                row.status != "open",
+                                std::cmp::Reverse(row.created_at),
+                                row.id.as_str(),
+                            )
                         });
                     let open_request =
                         matching().any(|row| row.status == "open" && supported(row, None));
@@ -17701,7 +17813,11 @@ pub(crate) mod tests {
         assert_eq!(resumed["play_id"], play_id);
         assert_eq!(resumed["expires_at"], deadline);
         assert_eq!(
-            decode(play_at(deadline, &cookie, &continuation), 402)["code"],
+            decode(play_at(deadline, &cookie, &continuation), 409)["code"],
+            "conflict"
+        );
+        assert_eq!(
+            decode(play_at(deadline, &cookie, &play), 402)["code"],
             "plan_limit_exceeded"
         );
 
@@ -23269,6 +23385,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_late_renewal_never_replaces_the_song_that_just_started() {
+        use serde_json::{json, Value};
+        let user = "user-plays-1";
+        for h in [play_harness(), headless_play_harness()] {
+            let cookie = play_user(&h);
+            seed_entitled(&h, user, "plus", 100);
+            let play = |body| {
+                let response = play_call(&h, &cookie, body);
+                let reply: Value = serde_json::from_str(&response.body).unwrap();
+                (response.status, reply)
+            };
+            let lease = || h.store.playback_leases.borrow()[user].clone();
+            let (status, old) = play(json!({"track_id": "old", "session_id": "tab-a"}));
+            assert_eq!(status, 200, "{old}");
+            let renewal =
+                json!({"track_id": "old", "session_id": "tab-a", "play_id": old["play_id"]});
+            let (status, renewed) = play(renewal.clone());
+            assert_eq!((status, &renewed["play_id"]), (200, &old["play_id"]));
+
+            let mut racing = lease();
+            racing.track_id = "next".into();
+            racing.play_id = "next-play".into();
+            racing.epoch += 1;
+            *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(racing.clone());
+            let (status, refused) = play(renewal.clone());
+            assert_eq!((status, &refused["code"]), (409, &json!("conflict")));
+            assert_eq!(lease(), racing, "the next song started during the renewal");
+
+            let (status, next) = play(json!({"track_id": "later", "session_id": "tab-a"}));
+            assert_eq!(status, 200, "{next}");
+            let started = lease();
+            let (status, refused) = play(renewal);
+            assert_eq!((status, &refused["code"]), (409, &json!("conflict")));
+            assert_eq!(lease(), started, "the next song started before the renewal");
+            assert_eq!(next["play_id"], started.play_id.as_str());
+        }
+    }
+
+    #[test]
     fn play_issue_privacy_failure_does_not_restore_a_stale_holder() {
         use serde_json::json;
         let h = play_harness();
@@ -23307,7 +23462,7 @@ pub(crate) mod tests {
         track_id: &str,
         play_id: Option<String>,
     ) -> Result<IssuedPlay, Response> {
-        block_on(issue_play_for_user(
+        block_on(issue_play(
             &h.ctx(),
             user_id,
             Some(PlayIssueBody {
@@ -23317,6 +23472,7 @@ pub(crate) mod tests {
                 takeover: false,
                 challenge: None,
             }),
+            false,
         ))
     }
 
@@ -23351,7 +23507,7 @@ pub(crate) mod tests {
         )
         .map(|_| ())
         .expect_err("old compatibility play cannot renew after native takeover");
-        assert_eq!(refused.status, 429);
+        assert_eq!(refused.status, 409);
         let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
         assert_eq!(current.session_id, "native-tab");
         assert_eq!(current.epoch, first.lease_epoch + 1);
@@ -23572,7 +23728,10 @@ pub(crate) mod tests {
                 "expired"
             );
             assert_eq!(h.store.duration_lookups.get(), 1);
-            let next = call(deadline, "/v1/plays", &body);
+            let lapsed = call(deadline, "/v1/plays", &body);
+            assert_eq!(lapsed.status, 409);
+            let start = serde_json::json!({"track_id":"track-9", "session_id":"tab-a"});
+            let next = call(deadline, "/v1/plays", &start);
             let result: serde_json::Value = serde_json::from_str(&next.body).unwrap();
             if let Some(code) = denial {
                 assert_eq!(next.status, 402);
@@ -24199,6 +24358,69 @@ pub(crate) mod tests {
             assert_eq!(call(NOW + 94, "/v1/plays", outside).0, 404);
             assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], holder);
         }
+    }
+
+    /// `track-9` is only in private S3 storage, `track-10` is there and in R2, and `track-11`
+    /// is only in R2.
+    fn private_source_harness() -> (Harness, String, String) {
+        let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
+        h.store.browser_playback_armed.set(true);
+        *h.store.private_sources.borrow_mut() = ["track-9", "track-10"].map(String::from).into();
+        *h.store.native_stream_replies.borrow_mut() =
+            [("track-9".into(), false), ("track-10".into(), true)].into();
+        (h, cookie, secret)
+    }
+
+    #[test]
+    fn a_native_start_the_stream_route_cannot_serve_takes_no_lease() {
+        let (h, cookie, secret) = private_source_harness();
+        let start = |track: &str, takeover: bool| {
+            serde_json::json!({
+                "track_id": track, "session_id": "player-1", "takeover": takeover,
+            })
+        };
+        let bearer = |body| bearer_play_at(&h, NOW, &secret, "/v1/plays", body, None, None);
+        let session = |body: serde_json::Value| {
+            let origin = Some(ORIGIN);
+            let (body, cookie) = (Some(body.to_string()), Some(cookie.clone()));
+            let resp = h.call_full("POST", "/v1/plays", body, cookie, origin);
+            (resp.status, resp.body)
+        };
+
+        assert_eq!(bearer(start("track-9", false)).0, 404);
+        assert_eq!(session(start("track-9", false)).0, 404);
+        assert!(h.store.playback_leases.borrow().is_empty());
+
+        assert_eq!(bearer(start("track-11", false)).0, 200);
+        let playing = h.store.playback_leases.borrow().clone();
+        assert_eq!(bearer(start("track-9", true)).0, 404);
+        assert_eq!(session(start("track-9", true)).0, 404);
+        assert_eq!(*h.store.playback_leases.borrow(), playing);
+    }
+
+    #[test]
+    fn a_native_start_keeps_every_track_the_stream_route_holds() {
+        let (h, _, secret) = private_source_harness();
+        let call = |body| bearer_play_at(&h, NOW, &secret, "/v1/plays", body, None, None);
+        let start = |track: &str| serde_json::json!({"track_id": track, "session_id": "player-1"});
+
+        assert_eq!(call(start("track-11")).0, 200);
+        assert!(h.store.native_stream_asks.borrow().is_empty());
+
+        let (status, issued) = call(start("track-10"));
+        assert_eq!(status, 200, "{issued}");
+        assert_eq!(*h.store.native_stream_asks.borrow(), ["track-10"]);
+
+        h.store.native_stream_replies.borrow_mut().clear();
+        let mut renewal = start("track-10");
+        renewal["play_id"] = issued["play_id"].clone();
+        assert_eq!(call(renewal).0, 200, "a renewal never asks");
+        let playing = h.store.playback_leases.borrow().clone();
+        assert_eq!(call(start("track-10")).0, 503);
+        assert_eq!(*h.store.playback_leases.borrow(), playing);
+
+        h.store.browser_playback_armed.set(false);
+        assert_eq!(call(start("track-9")).0, 200, "private playback is off");
     }
 
     #[test]
@@ -28494,10 +28716,10 @@ pub(crate) mod tests {
             .insert((friend_key, 1), lease("other-tab", "ordinary-1"));
         assert_eq!(play_call(&h, &friend, play.clone()).status, 429);
         let slot0 = json!({"track_id": CAT_REC_A, "session_id": "tab", "play_id": "ordinary-0"});
-        assert_eq!(play_call(&h, &friend, slot0).status, 429);
+        assert_eq!(play_call(&h, &friend, slot0).status, 409);
         let extra =
             json!({"track_id": CAT_REC_A, "session_id": "other-tab", "play_id": "ordinary-1"});
-        assert_eq!(play_call(&h, &friend, extra).status, 429);
+        assert_eq!(play_call(&h, &friend, extra).status, 409);
         let beat = h.call_full(
             "POST",
             "/v1/plays/heartbeat",
