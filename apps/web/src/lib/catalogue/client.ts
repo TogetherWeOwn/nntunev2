@@ -1,5 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { albumArt, artColor, artUrl, catalogueArt, type ArtSize } from '../library/art.js';
+import type { ListenerOwner, Owned } from '../listener/ownership.js';
 import type { PlayId, RecordingId } from './ids.js';
 
 export type CatalogueArtist = {
@@ -32,11 +33,17 @@ export type CatalogueTrack = {
  */
 export type ListedTrack = Omit<CatalogueTrack, 'explicit'> & { explicit?: true | 'use filter(preferences.allows)' };
 export type SearchResults<T = CatalogueTrack> = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: T[] };
-export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: ListedTrack[] };
+export type ArtistDetail<T extends ListedTrack = ListedTrack, A extends CatalogueArtist = CatalogueArtist, B extends CatalogueAlbum = CatalogueAlbum> = {
+	artist: A; albums: B[]; top_tracks: T[];
+};
+export type OwnedArtistDetail = ArtistDetail<Owned<ListedTrack>, Owned<CatalogueArtist>, Owned<CatalogueAlbum>>;
 export type AlbumVersion = {
 	release_mbid: string; title: string; year: number | null; countries: string[]; track_count: number; playable_count: number;
 };
-export type AlbumDetail = { album: CatalogueAlbum; tracks: ListedTrack[]; versions: AlbumVersion[] };
+export type AlbumDetail<T extends ListedTrack = ListedTrack, A extends CatalogueAlbum = CatalogueAlbum> = {
+	album: A; tracks: T[]; versions: AlbumVersion[];
+};
+export type OwnedAlbumDetail = AlbumDetail<Owned<ListedTrack>, Owned<CatalogueAlbum>>;
 export type ChartPeriod = 'day' | 'week';
 export type ChartTrack<T = CatalogueTrack> = { rank: number; plays: number; track: T };
 export type ChartAlbum = { rank: number; plays: number; album: CatalogueAlbum };
@@ -146,14 +153,12 @@ export const parseAlbumChart = (value: unknown): ChartAlbum[] => chartRows(value
 	return rank && plays !== null && item ? { rank, plays, album: item } : null;
 });
 
-export type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
-
 const playable = (tracks: ListedTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
 
-export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number, playableOnly = false) {
+export async function searchCatalogue(owner: ListenerOwner, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number, playableOnly = false): Promise<SearchResults<Owned<ListedTrack>>> {
 	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
-	const found = parseSearch(await client.get(`/v1/search?${query}`, undefined, signal));
-	return { ...found, tracks: playable(found.tracks, playableOnly) };
+	const found = parseSearch(await owner.api.get(`/v1/search?${query}`, undefined, signal));
+	return { ...found, tracks: owner.ownAll(playable(found.tracks, playableOnly)) };
 }
 
 const TAG = /(?:^|\s)(?:(?:artist|album|track|genre|label):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
@@ -161,46 +166,59 @@ const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
 export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
 
-export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<ListedTrack[]> {
+export async function searchLyrics(owner: ListenerOwner, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<Owned<ListedTrack>[]> {
 	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
-	const body = obj(await client.get(`/v1/search/lyrics?${query}`, undefined, signal));
-	return playable(rows(body?.items, (row) => {
+	const body = obj(await owner.api.get(`/v1/search/lyrics?${query}`, undefined, signal));
+	return owner.ownAll(playable(rows(body?.items, (row) => {
 		const parsed = track(row), snippet = text(row.snippet);
 		return parsed && snippet ? { ...parsed, snippet } : null;
-	}), playableOnly);
+	}), playableOnly));
 }
 
-export async function readArtist(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
+export async function readArtist(owner: ListenerOwner, mbid: string, signal: AbortSignal, playableOnly = false): Promise<OwnedArtistDetail> {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
-	const detail = parseArtist(await client.get(`/v1/artists/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
-	return { ...detail, top_tracks: playable(detail.top_tracks, playableOnly) };
+	const detail = parseArtist(await owner.api.get(`/v1/artists/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	return {
+		artist: owner.own(detail.artist),
+		albums: owner.ownAll(detail.albums),
+		top_tracks: owner.ownAll(playable(detail.top_tracks, playableOnly))
+	};
 }
 
-export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
+export async function readAlbum(owner: ListenerOwner, mbid: string, signal: AbortSignal, playableOnly = false): Promise<OwnedAlbumDetail> {
 	if (!id(mbid)) throw new TypeError('Invalid album MBID');
-	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	const detail = parseAlbum(await owner.api.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
 	const versions = playableOnly
 		? detail.versions.filter((v) => v.playable_count > 0 || v.release_mbid === detail.album.release_mbid)
 		: detail.versions;
-	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
+	return {
+		album: owner.own(detail.album),
+		tracks: owner.ownAll(playable(detail.tracks, playableOnly)),
+		versions
+	};
 }
 
-export async function readTrack(client: Reader, mbid: RecordingId, signal: AbortSignal): Promise<CatalogueTrack | null> {
+export function parseTrack(value: unknown): CatalogueTrack | null {
+	const row = obj(value);
+	return row ? track({ available: true, ...row }) : null;
+}
+
+export async function readTrack(owner: ListenerOwner, mbid: RecordingId, signal: AbortSignal): Promise<Owned<CatalogueTrack> | null> {
 	if (!id(mbid)) return null;
 	try {
-		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
-		return row && track({ available: true, ...row });
+		const parsed = parseTrack(await owner.api.get(`/v1/tracks/${mbid}`, undefined, signal));
+		return parsed ? owner.own(parsed) : null;
 	} catch (cause) {
 		if (cause instanceof ApiError && cause.status === 404) return null;
 		throw cause;
 	}
 }
 
-export async function readTracks(client: Reader, ids: readonly RecordingId[], signal: AbortSignal, cache = new Map<RecordingId, CatalogueTrack | null>()) {
+export async function readTracks(owner: ListenerOwner, ids: readonly RecordingId[], signal: AbortSignal, cache = new Map<RecordingId, Owned<CatalogueTrack> | null>()) {
 	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
 	let next = 0;
 	const lane = async () => {
-		for (let mbid = todo[next++]; mbid; mbid = todo[next++]) cache.set(mbid, await readTrack(client, mbid, signal));
+		for (let mbid = todo[next++]; mbid; mbid = todo[next++]) cache.set(mbid, await readTrack(owner, mbid, signal));
 	};
 	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
 	return cache;
@@ -358,24 +376,24 @@ const checked = (mbid: string, what: string) => {
 	return found;
 };
 
-export const readArtistAbout = async (client: Reader, mbid: string, signal: AbortSignal) =>
-	orNull(client.get(`/v1/artists/${checked(mbid, 'artist')}/about`, undefined, signal).then(parseArtistAbout));
+export const readArtistAbout = async (owner: ListenerOwner, mbid: string, signal: AbortSignal) =>
+	orNull(owner.api.get(`/v1/artists/${checked(mbid, 'artist')}/about`, undefined, signal).then(parseArtistAbout));
 
-export const readRelatedArtists = async (client: Reader, mbid: string, signal: AbortSignal, limit?: number) =>
-	orNull(client.get(`/v1/artists/${checked(mbid, 'artist')}/related${limit ? `?limit=${limit}` : ''}`, undefined, signal).then(parseRelated));
+export const readRelatedArtists = async (owner: ListenerOwner, mbid: string, signal: AbortSignal, limit?: number) =>
+	orNull(owner.api.get(`/v1/artists/${checked(mbid, 'artist')}/related${limit ? `?limit=${limit}` : ''}`, undefined, signal).then(parseRelated));
 
-export const readGenres = (client: Reader, signal: AbortSignal) => client.get('/v1/genres', undefined, signal).then(parseGenres);
+export const readGenres = (owner: ListenerOwner, signal: AbortSignal) => owner.api.get('/v1/genres', undefined, signal).then(parseGenres);
 
-export async function readGenreArtists(client: Reader, mbid: string, signal: AbortSignal, page: { limit?: number; cursor?: string } = {}) {
+export async function readGenreArtists(owner: ListenerOwner, mbid: string, signal: AbortSignal, page: { limit?: number; cursor?: string } = {}) {
 	const query = new URLSearchParams({ ...(page.limit && { limit: String(page.limit) }), ...(page.cursor && { cursor: page.cursor }) });
-	return orNull(client.get(`/v1/genres/${checked(mbid, 'genre')}/artists${query.size ? `?${query}` : ''}`, undefined, signal).then(parseGenreArtists));
+	return orNull(owner.api.get(`/v1/genres/${checked(mbid, 'genre')}/artists${query.size ? `?${query}` : ''}`, undefined, signal).then(parseGenreArtists));
 }
 
-export const readReleaseInfo = async (client: Reader, mbid: string, signal: AbortSignal) =>
-	orNull(client.get(`/v1/release-groups/${checked(mbid, 'album')}/info`, undefined, signal).then(parseReleaseInfo));
+export const readReleaseInfo = async (owner: ListenerOwner, mbid: string, signal: AbortSignal) =>
+	orNull(owner.api.get(`/v1/release-groups/${checked(mbid, 'album')}/info`, undefined, signal).then(parseReleaseInfo));
 
-export const readTrackCredits = async (client: Reader, mbid: RecordingId, signal: AbortSignal) =>
-	orNull(client.get(`/v1/tracks/${checked(mbid, 'track')}/credits`, undefined, signal).then(parseCredits));
+export const readTrackCredits = async (owner: ListenerOwner, mbid: RecordingId, signal: AbortSignal) =>
+	orNull(owner.api.get(`/v1/tracks/${checked(mbid, 'track')}/credits`, undefined, signal).then(parseCredits));
 
 export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('artist', mbid, size);
 
@@ -419,29 +437,32 @@ export function parseArtistSection(value: unknown): ArtistSection {
 	throw new Error('Invalid artist section');
 }
 
-export async function readArtistExtras(client: Reader, mbid: string, signal: AbortSignal) {
+export async function readArtistExtras(owner: ListenerOwner, mbid: string, signal: AbortSignal) {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
-	return parseArtistExtras(await client.get(`/v1/artists/${mbid}/extras`, undefined, signal));
+	return parseArtistExtras(await owner.api.get(`/v1/artists/${mbid}/extras`, undefined, signal));
 }
 
-export async function readArtistPick(client: Reader, mbid: string, signal: AbortSignal) {
+export async function readArtistPick(owner: ListenerOwner, mbid: string, signal: AbortSignal): Promise<Owned<CatalogueTrack> | null> {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
-	return parseArtistPick(await client.get(`/v1/artists/${mbid}/pick`, undefined, signal));
+	const pick = parseArtistPick(await owner.api.get(`/v1/artists/${mbid}/pick`, undefined, signal));
+	return pick ? owner.own(pick) : null;
 }
 
-export async function readArtistSection(client: Reader, mbid: string, section: ArtistSection['section'], signal: AbortSignal) {
+export async function readArtistSection(owner: ListenerOwner, mbid: string, section: ArtistSection['section'], signal: AbortSignal) {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
-	return parseArtistSection(await client.get(`/v1/artists/${mbid}/sections/${section}`, undefined, signal));
+	return parseArtistSection(await owner.api.get(`/v1/artists/${mbid}/sections/${section}`, undefined, signal));
 }
 
-export async function readTrackChart(client: Reader, period: ChartPeriod, signal: AbortSignal) {
-	return parseTrackChart(await client.get(`/v1/charts/tracks/${period}`, undefined, signal));
+export async function readTrackChart(owner: ListenerOwner, period: ChartPeriod, signal: AbortSignal): Promise<ChartTrack<Owned<ListedTrack>>[]> {
+	return parseTrackChart(await owner.api.get(`/v1/charts/tracks/${period}`, undefined, signal))
+		.map((entry) => ({ ...entry, track: owner.own(entry.track) }));
 }
 
-export async function readAlbumChart(client: Reader, period: ChartPeriod, signal: AbortSignal) {
-	return parseAlbumChart(await client.get(`/v1/charts/albums/${period}`, undefined, signal));
+export async function readAlbumChart(owner: ListenerOwner, period: ChartPeriod, signal: AbortSignal) {
+	return parseAlbumChart(await owner.api.get(`/v1/charts/albums/${period}`, undefined, signal));
 }
 
-export async function readTrending(client: Reader, signal: AbortSignal) {
-	return parseTrackChart(await client.get('/v1/charts/trending', undefined, signal));
+export async function readTrending(owner: ListenerOwner, signal: AbortSignal): Promise<ChartTrack<Owned<ListedTrack>>[]> {
+	return parseTrackChart(await owner.api.get('/v1/charts/trending', undefined, signal))
+		.map((entry) => ({ ...entry, track: owner.own(entry.track) }));
 }

@@ -1,10 +1,9 @@
 import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, observeAccountSession } from '../auth-fence.js';
-import { subscribeLocalAuthTransition } from '../auth-transition.js';
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { listener } from '../listener/index.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
-	LIBRARY_AUTH_TRANSITION_KEY,
 	LIBRARY_SAVED_KEY,
 	libraryContextKey
 } from './cache.js';
@@ -130,7 +129,6 @@ function createSavedStore() {
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
 	let touched = false;
-	const account = observeAccountSession(() => (hydratedKey = null));
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
@@ -155,9 +153,9 @@ function createSavedStore() {
 	function watch() {
 		if (watching || typeof window === 'undefined') return;
 		watching = true;
-		subscribeLocalAuthTransition(() => reload());
-		window.addEventListener?.('storage', (event) => {
-			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reload();
+		listener.onSwitch(() => {
+			hydratedKey = null;
+			reload();
 		});
 	}
 
@@ -214,11 +212,10 @@ function createSavedStore() {
 		void ensureScope().then(() => (currentKey() ? sync() : retry()), retry);
 	}
 
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
+	async function client(): Promise<ApiClient> {
+		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
 		if (!owner) throw new Error('No account session');
-		return (await import('./saved-account.js')).accountApi(owner);
+		return owner.api;
 	}
 
 	function hydrate() {

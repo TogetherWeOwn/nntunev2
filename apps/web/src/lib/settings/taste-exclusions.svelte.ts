@@ -1,30 +1,21 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, type TasteKind } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { ApiError, type TasteKind } from '../api/client.js';
+import { defineListenerStore, listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
 
-function createTasteExclusions() {
+interface TasteExclusionsStore {
+	readonly loaded: boolean;
+	load(): Promise<void>;
+	has(kind: TasteKind, id: string): boolean;
+	set(kind: TasteKind, id: string, on: boolean): Promise<boolean>;
+}
+
+function createOwnerTasteExclusions(owner: ListenerOwner): TasteExclusionsStore {
 	let excluded = $state.raw<ReadonlySet<string>>(new Set());
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
-	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
-
-	const account = observeAccountSession(() => {
-		epoch++;
-		pending = undefined;
-		loaded = false;
-		excluded = new Set();
-	});
-
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
 
 	const write = (key: string, on: boolean) => {
 		const next = new Set(excluded);
@@ -34,34 +25,31 @@ function createTasteExclusions() {
 	};
 
 	function load() {
-		account.prepare();
+		if (!owner.isCurrent()) return Promise.resolve();
 		return (pending ??= (async () => {
-			const run = epoch;
 			try {
-				const items = await (await client()).getTasteExclusions();
-				if (run === epoch) {
+				const items = await owner.api.getTasteExclusions(owner.signal);
+				if (owner.isCurrent()) {
 					excluded = new Set(items.map(({ kind, target_id }) => keyOf(kind, target_id)));
 					loaded = true;
 				}
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (owner.isCurrent() && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
 			}
 		})());
 	}
 
 	return {
-		get loaded() {
-			return loaded;
-		},
+		get loaded() { return loaded; },
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
 		async set(kind: TasteKind, id: string, on: boolean) {
-			const run = epoch;
+			if (!owner.isCurrent()) return false;
 			const key = keyOf(kind, id);
 			write(key, on);
 			const save = saves.then(async () => {
-				if (run !== epoch) throw new Error('Account changed');
-				await (await client()).setTasteExclusion(kind, id, on);
+				if (!owner.isCurrent()) throw new Error('Account changed');
+				await owner.api.setTasteExclusion(kind, id, on);
 			});
 			saves = save.catch(() => {});
 			try {
@@ -69,7 +57,7 @@ function createTasteExclusions() {
 				pushToast(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
 				return true;
 			} catch {
-				if (run === epoch && excluded.has(key) === on) write(key, !on);
+				if (owner.isCurrent() && excluded.has(key) === on) write(key, !on);
 				pushToast('We couldn’t update your taste profile. Try again.');
 				return false;
 			}
@@ -77,4 +65,26 @@ function createTasteExclusions() {
 	};
 }
 
-export const tasteExclusions = createTasteExclusions();
+const emptyTasteExclusions = (): TasteExclusionsStore => ({
+	loaded: false,
+	load: async () => {},
+	has: () => false,
+	set: async () => false
+});
+
+const tasteStore = defineListenerStore(createOwnerTasteExclusions, emptyTasteExclusions);
+
+export const tasteExclusionsFor = (owner: ListenerOwner): TasteExclusionsStore => tasteStore.forOwner(owner);
+
+export const tasteExclusions: TasteExclusionsStore = {
+	get loaded() { return tasteStore.current.loaded; },
+	async load() {
+		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
+		if (owner) await tasteStore.forOwner(owner).load();
+	},
+	has: (kind, id) => tasteStore.current.has(kind, id),
+	async set(kind, id, on) {
+		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
+		return owner ? tasteStore.forOwner(owner).set(kind, id, on) : false;
+	}
+};

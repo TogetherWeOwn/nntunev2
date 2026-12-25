@@ -1,4 +1,4 @@
-import { captureAuthFence } from '../auth-fence.js';
+import { listener } from '../listener/index.svelte.js';
 import { browserStorage, establishVerifiedLibraryScope, libraryContextKey, LIBRARY_SAVED_KEY } from './cache.js';
 
 let pending: Promise<string | undefined> | undefined;
@@ -8,14 +8,14 @@ export function ensureLibraryScope(): Promise<string | undefined> {
 	if (!session || libraryContextKey(session, LIBRARY_SAVED_KEY)) return Promise.resolve(undefined);
 	return (pending ??= (async () => {
 		try {
-			const fence = await captureAuthFence();
-			if (!fence) return;
+			const owner = await listener.acquire();
+			if (!owner) return;
 			try {
 				const { readSessionBinding } = await import('./session-verification.js');
-				const binding = await readSessionBinding(fence.signal, fence);
-				if (binding) await fence.run(() => establishVerifiedLibraryScope(session, binding));
+				const binding = await readSessionBinding(owner.signal, owner.session);
+				if (binding) await owner.session.run(() => establishVerifiedLibraryScope(session, binding));
 			} catch {}
-			return fence.generation;
+			return owner.session.generation;
 		} finally {
 			pending = undefined;
 		}

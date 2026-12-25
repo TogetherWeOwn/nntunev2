@@ -12,7 +12,8 @@
 	import { createFolder, createPlaylistAndOpen, folderActions, playlistActions } from '#lib/library/playlist-menu.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
-	import { onMount } from 'svelte';
+	import { listener } from '#lib/listener/index.svelte.js';
+	import { untrack } from 'svelte';
 
 	const filters: { id: LibraryKind | 'all'; label: string }[] = [{ id: 'all', label: 'All' }, ...Object.entries(FILTER_LABELS).map(([id, label]) => ({ id: id as LibraryKind, label }))];
 	const hrefs: Record<LibraryKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
@@ -25,10 +26,13 @@
 	let menu = $state.raw<MenuRequest | null>(null);
 	const openFolders = new SvelteSet<string>();
 
-	onMount(() => {
-		saved.acquire();
-		void likedCount.refresh();
-		void memberPlaylists.load();
+	$effect(() => {
+		void listener.revision;
+		untrack(() => {
+			saved.acquire();
+			void likedCount.refresh();
+			void memberPlaylists.load();
+		});
 	});
 
 	const likedSongs = $derived({ key: 'liked', kind: null, id: '', pin: undefined, pinned: false, title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });

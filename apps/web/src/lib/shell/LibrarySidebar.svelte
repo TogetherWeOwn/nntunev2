@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { mount, onMount, unmount } from 'svelte';
+	import { mount, onMount, unmount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { listener } from '../listener/index.svelte.js';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
@@ -90,6 +91,11 @@
 		setPrefs({ ...prefs, view });
 		menu = null;
 	}
+
+	$effect(() => {
+		void listener.revision;
+		untrack(() => refresh());
+	});
 
 	afterNavigate(({ to }) => {
 		refresh();

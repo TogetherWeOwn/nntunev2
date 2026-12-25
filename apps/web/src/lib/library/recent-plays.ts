@@ -15,9 +15,9 @@ function isId(value: unknown): value is string {
 }
 
 export async function loadRecentPlays(client: {
-	get(path: string): Promise<unknown>;
-}): Promise<RecentPlay[]> {
-	const payload = await client.get('/v1/me/history');
+	get(path: string, query?: undefined, signal?: AbortSignal): Promise<unknown>;
+}, signal?: AbortSignal): Promise<RecentPlay[]> {
+	const payload = await (signal ? client.get('/v1/me/history', undefined, signal) : client.get('/v1/me/history'));
 	const items = (payload as { items?: unknown } | null)?.items;
 	if (!Array.isArray(items) || items.length > MAX_PLAYS) throw new Error('Invalid listening history');
 	const keys = new Set<string>();

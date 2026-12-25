@@ -3,7 +3,7 @@
 	import MixCard from '#lib/catalogue/MixCard.svelte';
 	import { playAll } from '#lib/catalogue/play.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
-	import type { Mix } from '#lib/catalogue/mixes-client.js';
+	import type { OwnedMix } from '#lib/catalogue/mixes-client.js';
 	import { mixGroups } from '#lib/catalogue/mixes.js';
 	import { loadMixesWhileMounted, mixes } from '#lib/catalogue/mixes.svelte.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
@@ -14,7 +14,7 @@
 	loadMixesWhileMounted();
 	const view = $derived(mixes.state);
 	const groups = $derived(view.kind === 'ready' ? mixGroups(view.data.mixes) : { daily: [], more: [] });
-	const play = (mix: Mix) => mixes.act((session) => playAll(player, mix.tracks, undefined, session));
+	const play = (mix: OwnedMix) => void playAll(player, mix.tracks);
 </script>
 
 <svelte:head><title>Made For You — NNTune</title></svelte:head>

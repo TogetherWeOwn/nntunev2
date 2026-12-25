@@ -2,16 +2,14 @@
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import {
-		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
-		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus, type TrackRequestUsage
+		ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
+		type ApiClient, type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus, type TrackRequestUsage
 	} from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
 
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
-	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
@@ -40,7 +38,7 @@
 		request = undefined;
 		busy = notice = queueError = plansError = usageError = memberId = '';
 		usage = null;
-		owner = binding = undefined;
+		owner = activeOwner = binding = undefined;
 		queue = null;
 		unsettled = [];
 		plans = [];
@@ -72,10 +70,14 @@
 		});
 	}
 
+	let activeOwner: Fence | undefined;
+
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		void load();
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		return () => { offSwitch(); clear(); };
 	});
 
 	async function load() {
@@ -93,18 +95,18 @@
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
-		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const guard = fence ?? await account.capture();
-			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
+			const guard = fence ?? await listener.acquire(attempt.signal);
+			if (guard && !attempt.signal.aborted) activeOwner = guard;
+			const sent = guard && await guard.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(guard.boundApi(binding, ''), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await guard?.run(() => {
+			const applied = publish && await guard?.session.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});

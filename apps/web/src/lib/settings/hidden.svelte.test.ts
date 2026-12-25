@@ -1,13 +1,26 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-const account = vi.hoisted(() => ({ clear: () => {} }));
+const account = vi.hoisted(() => ({
+	controller: new AbortController(),
+	generation: 'g1',
+	switchAccount() {
+		this.controller.abort();
+		this.controller = new AbortController();
+		this.generation = `${this.generation}+`;
+	}
+}));
 vi.mock('../auth-fence.js', () => ({
 	signInSettled: async () => {},
-	observeAccountSession: (clear: () => void) => {
-		account.clear = clear;
-		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-		return { prepare() {}, capture: async () => owner, dispose() {} };
+	subscribeAuthFenceInvalidation: () => {},
+	captureAuthFence: async () => {
+		const controller = account.controller;
+		return {
+			generation: account.generation,
+			signal: controller.signal,
+			isCurrent: () => !controller.signal.aborted,
+			run: async (work: () => unknown) => (controller.signal.aborted ? undefined : work())
+		};
 	}
 }));
 
@@ -56,7 +69,7 @@ it('forgets the list when the account changes', async () => {
 	const hidden = await store();
 	fetchMock.mockResolvedValueOnce(list());
 	await hidden.load();
-	account.clear();
+	account.switchAccount();
 	expect(hidden.tracks).toEqual([]);
 	expect(hidden.loaded).toBe(false);
 });

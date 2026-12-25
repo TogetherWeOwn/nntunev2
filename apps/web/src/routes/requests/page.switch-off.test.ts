@@ -74,12 +74,17 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 				};
 		}
 	}
+	const owner = {
+		session: fence,
+		isCurrent: fence.isCurrent,
+		api: new ApiClient({ session: {} }),
+		boundApi: (binding?: string) => new ApiClient({ session: { binding } })
+	};
 	const bindings = {
-		...presentation, ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
-		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test', withdrawPaywall,
+		...presentation, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
+		LIBRARY_AUTH_TRANSITION_KEY, withdrawPaywall,
 		TRACK_REQUESTS_DIMENSION: 'track_requests_month',
-		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
-		subscribeLocalAuthTransition: () => () => {},
+		listener: { onSwitch: () => () => {}, acquire: async () => owner },
 		onMount: (work: () => void) => { mounted = work; },
 		tick: () => Promise.resolve(), untrack: <T>(work: () => T) => work(),
 		document: { activeElement: null, getElementById: () => null, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },

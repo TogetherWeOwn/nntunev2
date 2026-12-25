@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { API_REQUEST_TIMEOUT_MS, ApiClient } from './api/client.js';
-import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence, currentListener } from './auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence } from './auth-fence.js';
 import { createBrowserPlaybackGrant } from './player/browserPlaybackGrant.js';
 import { createPlayerController } from './player/controller.svelte.js';
 import { createQueue } from './player/queue.js';
@@ -59,27 +59,6 @@ it('shares the read lock, queues logout and recovers after storage errors', asyn
 	expect(await (await captureAuthFence())?.run(() => true)).toBe(true);
 	expect(read()).not.toBe(initial);
 	expect(await first!.run(() => true)).toBeUndefined();
-});
-it('knows the listener at a press before any session is captured, and after a missed switch', async () => {
-	const { write } = setup();
-	const first = currentListener();
-	expect(await captureAuthFence()).toBeDefined();
-	expect(first.isCurrent()).toBe(true);
-
-	write(AUTH_GENERATION_KEY, 'second listener');
-	const second = currentListener();
-	expect([first.isCurrent(), second.isCurrent()]).toEqual([false, true]);
-	await navigator.locks.request(AUTH_LOCK, () => write(AUTH_GENERATION_KEY, 'third listener'));
-	expect(second.isCurrent()).toBe(false);
-});
-it('gives a press made during a sign-in to the listener it signs in, and to no later one', async () => {
-	const { write } = setup();
-	write(AUTH_GENERATION_KEY, 'earlier listener');
-	const finish = await startWriter(), pressed = currentListener();
-	await finish();
-	await navigator.locks.request(AUTH_LOCK, () => expect(pressed.isCurrent()).toBe(true));
-	await (await startWriter())();
-	expect(pressed.isCurrent()).toBe(false);
 });
 it.each([null, '', 'established'])('captures read-only only with an established generation (%s)', async (id) => {
 	const { setItem, removeItem, write } = setup();

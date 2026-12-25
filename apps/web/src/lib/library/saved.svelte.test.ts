@@ -13,14 +13,14 @@ import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
 import { ensureLibraryScope } from './scope.js';
 
 vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined) }));
-vi.mock('../auth-fence.js', async (original) => ({
-	...(await original<typeof import('../auth-fence.js')>()),
-	observeAccountSession: () => ({
-		prepare() {},
-		capture: async () => ({ generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() }),
-		dispose() {}
-	})
-}));
+vi.mock('../auth-fence.js', async (original) => {
+	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() };
+	return {
+		...(await original<typeof import('../auth-fence.js')>()),
+		signInSettled: async () => {},
+		captureAuthFence: async () => owner
+	};
+});
 
 function memoryStorage(): SnapshotStorage & { map: Map<string, string> } {
 	const map = new Map<string, string>();

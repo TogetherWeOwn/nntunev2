@@ -385,27 +385,26 @@ async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origi
 
 	const clickPlay = () => main(page).getByRole('button', { name: label, exact: true }).click();
 	const pickSecond = () => rows(page).nth(1).dblclick();
-	/** A press on A's album plays nothing and loads the album for B, whose own press then counts. The other pages have no such step. */
-	const refreshStaleAlbum = async (press: () => Promise<void>) => {
-		if (name !== 'album') return;
-		const loaded = answered(page, `/v1/release-groups/${album}`, 'B');
+	const refreshStalePage = async (press: () => Promise<void>) => {
+		const reads = { album: `/v1/release-groups/${album}`, playlist: '/v1/me/playlists/synthetic', 'Recently played': '/v1/me/history' } as const;
+		const loaded = answered(page, reads[name], 'B');
 		await press();
 		await loaded;
 		await expect(main(page)).toHaveAttribute('aria-busy', 'false');
-		await expect(rows(page).first()).toContainText('B Album Song 1');
+		await expect(rows(page).first()).toContainText(listed(name, 'B')[0]!.title);
 		await page.waitForTimeout(500);
 		expect(await waitingPlays()).toBe(0);
 		await expectNothingStarted(page);
 		expect(plays).toEqual([]);
 	};
 	const pressPlay = async () => {
-		await refreshStaleAlbum(clickPlay);
+		await refreshStalePage(clickPlay);
 		expect(await waitingPlays()).toBe(0);
 		await clickPlay();
 		await expect.poll(waitingPlays).toBe(1);
 	};
 	const pickAndWait = async () => {
-		await refreshStaleAlbum(pickSecond);
+		await refreshStalePage(pickSecond);
 		const before = sessionReads;
 		await pickSecond();
 		await expect.poll(() => sessionReads).toBe(before + 1);

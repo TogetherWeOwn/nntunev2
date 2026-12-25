@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
-vi.mock('../auth-fence.js', () => ({
-	observeAccountSession: () => {
-		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-		return { prepare() {}, capture: async () => owner, dispose() {} };
-	}
-}));
+vi.mock('../auth-fence.js', () => {
+	const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
+	return {
+		signInSettled: async () => {},
+		captureAuthFence: async () => owner,
+		subscribeAuthFenceInvalidation: () => {}
+	};
+});
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][] }));
 vi.mock('./saved.svelte.js', () => ({
 	saved: { sync() {}, settled: async () => {}, get legacyPlaylists() { return legacy.list; }, dropLegacy: (ids: string[]) => void legacy.dropped.push(ids) }
