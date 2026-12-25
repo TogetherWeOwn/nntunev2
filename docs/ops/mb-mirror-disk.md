@@ -221,6 +221,14 @@ the configured role, not the API's connection. Before activation, run
 `SELECT current_user` over the API's own mirror connection and compare it with
 `api_reader`. If the marker is on and the API cannot read, run `compact-undo`.
 
+**Keep Hyperdrive query caching off on every MB mirror config before activation.**
+The readers detect `compact-activate` and `compact-undo` through a plain `SELECT`
+on the layout marker; with Hyperdrive query caching enabled, connections can hold
+the old layout for up to about 75 seconds after a switch or rollback. Verify
+`caching.disabled=true` on the mirror Hyperdrive config before switching
+(`checkMusicBrainzHyperdrive` in `ci/production-feature-arm.mjs` enforces this
+for production mirror configs; see [`docs/ops.md`](../ops.md)).
+
 Before a workflow offers these modes, move the search views and every other
 reader of the row tables to the packed layout and give the packed tracks their
 edition titles. Retirement also has to deal with `mb_recording_credit`,
