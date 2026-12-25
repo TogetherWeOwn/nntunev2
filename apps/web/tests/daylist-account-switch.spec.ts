@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { expect, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { serveFlac, test } from './helpers/private-music-fixture.js';
 
@@ -213,5 +213,48 @@ for (const autoplay of [true, false]) for (const change of ['none', 'heard', 'mi
 		await page.getByRole('button', { name: 'Next track', exact: true }).click();
 		await expect(playing).toContainText(`${who} Radio 1`);
 		await expect.poll(() => plays.at(-1)).toEqual({ who, song: radio[0]!.mbid });
+	});
+}
+
+for (const heard of [true, false]) {
+	test(`the earlier listener's settings cannot turn autoplay on when they arrive on the last Daylist song (${heard ? 'switch heard' : 'switch missed'})`, async ({ context, page, origin }) => {
+		const { plays, hold } = await serve(context, origin, { A: true, B: false });
+		if (!heard) await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+		await signIn(page, origin, 'A');
+		const release = hold('/v1/me/settings', 'A', Infinity);
+		const asked = page.waitForRequest('**/v1/me/settings');
+		await page.goto(`${origin}/daylist`);
+		const oldRead = await asked;
+		await expect(list(page).first()).toContainText('A Song 1');
+
+		const path = (request: Request) => new URL(request.url()).pathname;
+		const reads: Request[] = [], radio: Request[] = [];
+		page.on('requestfinished', (request) => { if (request !== oldRead && path(request) === '/v1/me/settings') reads.push(request); });
+		page.on('request', (request) => { if (path(request) === '/v1/radio') radio.push(request); });
+		const other = await context.newPage();
+		await signIn(other, origin, 'B');
+		await other.close();
+		await follow(page, '/queue');
+		await page.goBack();
+		await expect(list(page).first()).toContainText('B Song 1');
+		await play(page);
+		const playing = page.getByTestId('library-now-playing').first();
+		await expect(playing).toContainText('B Song 1');
+		for (const n of [2, 3]) {
+			await page.getByRole('button', { name: 'Next track', exact: true }).click();
+			await expect(playing).toContainText(`B Song ${n}`);
+		}
+		const last = songs('B')[2]!;
+		await expect.poll(() => plays.at(-1)).toEqual({ who: 'B', song: last.mbid });
+		expect(reads).toHaveLength(1);
+		expect(await (await reads[0]!.response())!.json()).toMatchObject({ autoplay: false });
+
+		release();
+		await oldRead.response();
+		await page.waitForTimeout(1_000);
+		expect(reads).toHaveLength(1);
+		expect(radio).toEqual([]);
+		expect(await queued(page)).toEqual([last.title]);
+		await expect(playing).toContainText(last.title);
 	});
 }
