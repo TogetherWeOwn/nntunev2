@@ -1,4 +1,5 @@
 import type { CatalogueTrack, SavedSong } from '../catalogue/client.js';
+import { libraryRecording } from '../catalogue/track-rows.js';
 import { rowSelection } from './playlist-rows.js';
 import { libraryArt } from './art.js';
 import { libraryItemKey, type LibraryItem } from './cache.js';
@@ -33,7 +34,7 @@ export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 		return {
 			key: libraryItemKey(item),
 			id: item.id,
-			recordingMbid: item.id,
+			recordingMbid: libraryRecording(item),
 			...(typeof item.artist_mbid === 'string' && { artistMbid: item.artist_mbid }),
 			title: displayTitle(item),
 			artist: displayArtist(item),

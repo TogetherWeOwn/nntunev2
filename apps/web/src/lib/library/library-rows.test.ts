@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { savedSongs } from './playlist-rows.js';
 import { rowsFromLibrary } from './library-rows.js';
 
 describe('rowsFromLibrary', () => {
 	const mbid = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
+	it('saves the recording with its playable copy and never guesses a recording from a private ID', () => {
+		const id = '11111111-2222-4333-8444-555555555555';
+		const copy = { id, occurrence_key: `private:${id}`, like_target_id: null };
+		expect(savedSongs(rowsFromLibrary([{ ...copy, recording_mbids: [mbid] }]))).toEqual([
+			{ track_mbid: mbid, track_id: id }
+		]);
+		const other = '11111111-2222-4333-8444-555555555556';
+		expect(savedSongs(rowsFromLibrary([copy, { ...copy, recording_mbids: [] },
+			{ ...copy, recording_mbids: [mbid, other] }]))).toEqual([]);
+		expect(savedSongs(rowsFromLibrary([{ id: other, recording_mbids: [mbid, other] }]))).toEqual([{ track_mbid: other }]);
+	});
+
 	it('links artist and album only for real MBIDs and keeps the like target', () => {
 		const [first, second] = rowsFromLibrary([
 			{ id: 't1', title: 'One', artist: 'Ann', artist_mbid: mbid, release: 'Rel', release_mbid: mbid, duration_ms: 1000, like_target_id: 't1', occurrence_key: 'k1' },
