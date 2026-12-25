@@ -212,6 +212,37 @@ test('a request stays on its row when the list is drawn again, and ends with the
 	await expect(ask).toBeVisible();
 });
 
+test('a refusal still shows when another song leaves Liked Songs before it arrives', async ({ page }) => {
+	await seedLibrary(page);
+	const [asked, other] = ['abcd0000-0000-4000-8000-000000000021', 'abcd0000-0000-4000-8000-000000000022'];
+	const place = { medium_no: 2, track_no: 1 };
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([other, asked].map((target_id) => (
+		{ ...likedTrack, target_id, release_mbid: RELEASE, place }
+	))) }));
+	await page.route(`**/v1/me/likes/track/${other}`, (route) => route.fulfill({ json: { target_id: other, liked: false } }));
+	for (const [mbid, title] of [[asked, 'Reprise'], [other, 'First Light']]) {
+		await page.route(`**/v1/tracks/${mbid}?*`, (route) => route.fulfill({ json: { mbid, title, available: mbid === other, release_mbid: RELEASE, ...place } }));
+	}
+	await page.route('**/v1/me/track-requests', (route) => route.fulfill({ json: {
+		session_binding: BINDING, eligible: true, quota: { limit: 5, used: 0, remaining: 5, resets_at: 1_800_000_000 }, requests: []
+	} }));
+	const answer = Promise.withResolvers<void>();
+	await page.route('**/v1/track-requests', async (route) => {
+		await answer.promise;
+		await route.fulfill({ status: 409, json: { code: 'conflict', message: 'an earlier shared request is still open', retryable: false } });
+	});
+	await page.goto('/library/liked');
+	const rows = page.getByRole('main').getByRole('listitem');
+	await expect(rows).toHaveCount(2);
+	const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/v1/track-requests'));
+	await rows.getByRole('button', { name: 'Request Reprise' }).click();
+	await sent;
+	await rows.getByRole('button', { name: 'Like First Light', exact: true }).click();
+	await expect(rows).toHaveCount(1);
+	answer.resolve();
+	await expect(rows.getByRole('alert')).toHaveText('An earlier shared request is still open.');
+});
+
 test('hiding music we don’t have hides it from Liked Songs and showing it puts it back in place', async ({ page }) => {
 	await seedLibrary(page);
 	const songs = [
