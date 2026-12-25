@@ -226,6 +226,8 @@ for (const cause of ['shelf overlap', 'retirement overlap', 'shelf mismatch', 'r
 		const checking = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
 		const importing = cause.startsWith('retirement'), overlap = cause.endsWith('overlap');
 		let verifies = 0;
+		// A page that cannot load these asks the route below whose it is, and only the library's own questions are counted there.
+		await page.route(/\/v1\/me\/(hidden|settings|taste-exclusions)$/, (route) => route.fulfill({ json: { ...likes(), tracks: [], artists: [], show_unavailable: true } }));
 		await page.route('**/v1/me/likes/session', async (route) => {
 			const held = ++verifies === (importing ? 3 : 2);
 			if (held) { checking.resolve(); await finish.promise; }
