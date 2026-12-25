@@ -109,21 +109,14 @@ WATCHED_SCHEMA_SQL = frozenset({
     "workers/api/src/private_library_schema.sql",
 })
 
-# Scripts applied by deploy-production.yml, mb-import, or staging bootstrap.
-EXEMPT_SQL_FILES = frozenset({
-    "containers/mb-import/mirror-size.sql",
-    "containers/mb-import/prune-mirror.sql",
-    "ops/staging-trial-pg/bootstrap.sql",
-    "scripts/private_trial_publication_locks.sql",
-    "scripts/programmatic_ingest_grants.sql",
-    "scripts/request_fulfilment_grants.sql",
-})
-
+# SQL that a deploy step, an operator or a test runs itself. Product schema lives under workers/.
 EXEMPT_SQL_PREFIXES = (
     "migrations/",
     ".github/",
+    "containers/",
     "docs/",
     "ops/",
+    "scripts/",
     "tests/",
     "workers/mb/seed/",
 )
@@ -1691,8 +1684,6 @@ def is_watched_non_migration_sql(rel_path):
         return False
     if rel_path in WATCHED_SCHEMA_SQL:
         return True
-    if rel_path in EXEMPT_SQL_FILES:
-        return False
     if rel_path.startswith(EXEMPT_SQL_PREFIXES):
         return False
     parts = PurePosixPath(rel_path).parts
