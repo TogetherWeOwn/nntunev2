@@ -12,8 +12,8 @@
 	import Icon from '../design/Icon.svelte';
 	import { ApiClient, ApiError, type TrackRequestKind } from '../api/client.js';
 	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
-	import ContextMenu from '../interactions/ContextMenu.svelte';
-	import { menuAt, type MenuRequest } from '../interactions/context-menu.js';
+	import type ContextMenu from '../interactions/ContextMenu.svelte';
+	import type { MenuRequest } from '../interactions/context-menu.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
@@ -23,7 +23,7 @@
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
 	let failure = $state.raw<{ key: string; message: string; reference?: string }>();
-	let choice = $state.raw<{ key: string; menu: MenuRequest }>();
+	let choice = $state.raw<{ key: string; Menu: typeof ContextMenu; menu: MenuRequest }>();
 	let button = $state<HTMLButtonElement>();
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => {
@@ -68,13 +68,16 @@
 				const { release, tracks } = await client.readTrackRequestRelease(target.release, signal);
 				const listed = tracks.filter((track) => track.recording_mbid === target.mbid.toLowerCase());
 				if (listed.length < 2) throw cause;
+				// Few songs need the menu, so only they load it.
+				const { default: Menu } = await import('../interactions/ContextMenu.svelte');
 				if (signal.aborted || !owner.isCurrent()) return;
 				// A member supports one position of a song, so one they already asked for is the answer.
 				const asked = listed.find((track) => track.supporting);
 				if (!asked) {
-					choice = { key: target.key, menu: menuAt(button!, `Which ${title}?`, listed.map(({ medium_no, track_no }) => ({
+					const { left: x, bottom: y } = button!.getBoundingClientRect();
+					choice = { key: target.key, Menu, menu: { invoker: button!, label: `Which ${title}?`, x, y, actions: listed.map(({ medium_no, track_no }) => ({
 						label: `Request disc ${medium_no}, track ${track_no}`, hint: release.title, run: () => void ask({ medium_no, track_no })
-					}))) };
+					})) } };
 					return;
 				}
 				target.place = asked;
@@ -106,7 +109,7 @@
 	{#if failure?.key === key}
 		<span class="failure" role="alert">{failure.message}{#if failure.reference} <ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
-	{#if choice?.key === key}<ContextMenu request={choice.menu} onclose={() => (choice = undefined)} />{/if}
+	{#if choice?.key === key}<choice.Menu request={choice.menu} onclose={() => (choice = undefined)} />{/if}
 </span>
 
 <style>
