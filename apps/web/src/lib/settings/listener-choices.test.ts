@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, PENDING_PREFIX, SESSION_BINDING_HEADER } from '../auth-fence.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -9,7 +9,7 @@ const signInOf = (who: Who) => `${who.repeat(42)}A`;
 const SONG = 'aaaaaaaa-0000-4000-8000-000000000001', ARTIST = 'bbbbbbbb-0000-4000-8000-000000000001';
 
 /** The server: whose cookie the browser has, and what is stored for each listener. `api` is `before` for one that knows no names. */
-let cookie: Who, rows: Record<Who, Rows>, api: 'now' | 'before', down: boolean | ((path: string) => boolean), said: string[];
+let cookie: Who, rows: Record<Who, Rows>, api: 'now' | 'before', down: boolean | ((path: string) => boolean), said: string[], cached: Set<string>;
 /** Holds back the answer to a read. */
 let read: ((path: string) => Promise<void> | void) | undefined;
 
@@ -39,13 +39,13 @@ async function server(url: string, { method = 'GET', headers, body }: RequestIni
 const generation = () => window.localStorage.getItem(AUTH_GENERATION_KEY);
 beforeEach(async () => {
 	vi.resetModules();
-	cookie = 'A', api = 'now', down = false, read = undefined, said = [];
+	cookie = 'A', api = 'now', down = false, read = undefined, said = [], cached = new Set();
 	rows = { A: { hidden: [], taste: [], mono: false }, B: { hidden: [], taste: [], mono: false } };
 	const kept: Record<string, string> = {};
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: Object.assign(Object.create({
 		getItem: (key: string) => kept[key] ?? null, setItem: (key: string, value: string) => void (kept[key] = value), removeItem: (key: string) => void delete kept[key]
 	})) }));
-	vi.stubGlobal('caches', { keys: async () => [] });
+	vi.stubGlobal('caches', { keys: async () => [...cached], open: async (name: string) => void cached.add(name), delete: async (name: string) => cached.delete(name) });
 	vi.stubGlobal('fetch', vi.fn(server));
 	(await import('../shell/toasts.js')).onToasts((toasts) => { said = toasts.map(({ message }) => message); });
 });
@@ -267,5 +267,20 @@ describe('a page loaded from an API from before the names, once the newer one is
 		api = 'now';
 		expect(await press(true)).toBe(true);
 		expect(rows).toEqual({ A: { ...none(), hidden: [`tracks/${SONG}`] }, B: none() });
+	});
+});
+
+describe('the next listener’s own menu on a page the earlier one left open', () => {
+	it.each(['refused by storage', 'missed'] as const)('stores a Hide on the first press (switch %s)', async (how) => {
+		const { store, press } = await choices['a hidden song']();
+		await store.load();
+		if (how === 'refused by storage') cached.add(`${PENDING_PREFIX}switch-to-b`);
+		else window.localStorage.setItem(AUTH_GENERATION_KEY, 'next-generation');
+		cookie = 'B';
+		const run = (await import('../interactions/opened-by.js')).openedBy();
+		let done: Promise<unknown> | undefined;
+		expect(await run(() => { done = press(true); })).toBe(true);
+		expect(await done).toBe(true);
+		expect(rows).toEqual({ A: none(), B: { ...none(), hidden: [`tracks/${SONG}`] } });
 	});
 });

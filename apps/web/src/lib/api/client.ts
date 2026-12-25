@@ -1420,15 +1420,15 @@ type ObservedAccount = ReturnType<typeof observeAccountSession>;
  * A press made during a sign-in, or on what the page still showed of an earlier listener, is nobody's. The next press works.
  */
 export function bindPress(account: ObservedAccount, asker?: AccountSession) {
-	const known = asker ?? actingListener(), made = ++turn;
+	const known = asker ?? actingListener();
 	const leftBehind = account.prepare() && !known;
-	const presser: Listener = known ?? currentListener();
+	const presser: Listener = known ?? currentListener(), fresh = !('run' in presser), made = fresh ? Infinity : ++turn;
 	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
 	// The store then also hears when this session ends.
 	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
-	const owned = async () => 'run' in presser ? presser as AccountSession : captured;
+	const owned = async () => fresh ? captured : presser as AccountSession;
 	return {
-		/** Whose the page was at the press. False if only a question from after it was answered: the cookie can have changed by then. */
+		/** Whose the page was at the press. False if only a question from after it was answered on a session from before it. */
 		async name() {
 			const owner = await owned(), known = () => owner && names.get(owner);
 			if (!(known()?.asked! < made)) await naming;
