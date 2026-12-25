@@ -44,7 +44,7 @@ fn manifest_with(hints: Vec<serde_json::Value>) -> AcceptedAudioManifest {
         "art_blobs": [],
         "effective_discs": vec![1; entries.len()],
     });
-    AcceptedAudioManifest::parse(&value.to_string()).unwrap()
+    AcceptedAudioManifest::parse(&value.to_string()).expect("test fixture")
 }
 
 fn manifest(titles: &[&str]) -> AcceptedAudioManifest {
@@ -70,7 +70,7 @@ fn checkpoint(
     manifest: &AcceptedAudioManifest,
     evidence: &[Option<MirrorEvidence>],
 ) -> ClassificationCheckpoint {
-    classify_entries(manifest, evidence).unwrap()
+    classify_entries(manifest, evidence).expect("test fixture")
 }
 
 fn mutated(
@@ -78,9 +78,9 @@ fn mutated(
     evidence: &[Option<MirrorEvidence>],
     mutate: impl FnOnce(&mut serde_json::Value),
 ) -> ClassificationCheckpoint {
-    let mut value = serde_json::to_value(checkpoint(manifest, evidence)).unwrap();
+    let mut value = serde_json::to_value(checkpoint(manifest, evidence)).expect("test fixture");
     mutate(&mut value);
-    ClassificationCheckpoint::parse(&value.to_string()).unwrap()
+    ClassificationCheckpoint::parse(&value.to_string()).expect("test fixture")
 }
 
 #[test]

@@ -59,7 +59,7 @@ fn single() -> Fixture {
 
 impl Fixture {
     fn plan(&self) -> AudioSelectionPlan {
-        AudioSelectionPlan::from_original(&self.xml, &self.hash).unwrap()
+        AudioSelectionPlan::from_original(&self.xml, &self.hash).expect("test fixture")
     }
 
     fn progress_for(&self, job: &str, round: u32) -> VerifyProgress {
