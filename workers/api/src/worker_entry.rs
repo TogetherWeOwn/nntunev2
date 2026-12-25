@@ -9499,10 +9499,12 @@ impl Store for PgStore {
         month: (u64, u64),
         now: u64,
         new_id: &str,
-        plays: impl AsyncFnOnce() -> Result<bool, StoreError>,
+        playing: Option<&crate::track_requests::Playing<'_>>,
     ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
         Self::bounded(
             async {
+                let settings = self.browser_settings();
+                let scope = settings.as_ref().map(|settings| settings.scope());
                 let mut client = self.connect().await?;
                 crate::track_requests::create_on(
                     &mut client,
@@ -9512,7 +9514,7 @@ impl Store for PgStore {
                     month,
                     now,
                     new_id,
-                    plays,
+                    playing.zip(scope),
                 )
                 .await
             },

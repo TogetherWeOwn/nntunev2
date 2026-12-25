@@ -1581,7 +1581,7 @@ pub trait Store {
         _month: (u64, u64),
         _now: u64,
         _new_id: &str,
-        _plays: impl AsyncFnOnce() -> Result<bool, StoreError>,
+        _playing: Option<&crate::track_requests::Playing<'_>>,
     ) -> impl Future<Output = Result<crate::track_requests::CreateOutcome, StoreError>> {
         async { Err(StoreError) }
     }
@@ -6784,7 +6784,7 @@ async fn held_artists(
     }
 }
 
-fn browser_playback_policy<'c>(
+pub(crate) fn browser_playback_policy<'c>(
     store: &impl Store,
     cfg: &'c Config,
 ) -> Option<&'c crate::private_listening::PrivateListening> {
@@ -14576,7 +14576,7 @@ pub(crate) mod tests {
             month: (u64, u64),
             now: u64,
             new_id: &str,
-            plays: impl AsyncFnOnce() -> Result<bool, StoreError>,
+            playing: Option<&crate::track_requests::Playing<'_>>,
         ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
             use crate::track_requests::{Allowance, CreateOutcome, TrackRequestRow};
             if !self.users.borrow().contains_key(user_id) {
@@ -14608,9 +14608,15 @@ pub(crate) mod tests {
                     .track_own_audio
                     .borrow()
                     .contains(&(user_id.to_string(), target.mbid.clone()))
-                || plays().await?
             {
                 return Ok(CreateOutcome::AlreadyAvailable);
+            }
+            if let Some(playing) = playing {
+                let asked = playing.recordings();
+                let found = self.browser_playable_tracks(user_id, playing.policy, &asked);
+                if playing.plays(target, &found.await?) {
+                    return Ok(CreateOutcome::AlreadyAvailable);
+                }
             }
             if let Some(id) = &open {
                 let supporters = self.track_supporters.borrow();

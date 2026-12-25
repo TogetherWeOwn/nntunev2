@@ -13,13 +13,19 @@
 
 SET search_path = public, pg_catalog;
 
+-- A new check would read every row while the table is locked. NOT VALID covers
+-- new rows at once; a later migration checks the old ones without that lock.
 ALTER TABLE public.member_devices
-    ADD COLUMN IF NOT EXISTS queue TEXT[] NULL
-        CHECK (queue IS NULL OR cardinality(queue) <= 2000),
-    ADD COLUMN IF NOT EXISTS queue_rev TEXT NULL
-        CHECK (queue_rev IS NULL OR octet_length(queue_rev) BETWEEN 1 AND 64);
+    ADD COLUMN IF NOT EXISTS queue TEXT[] NULL,
+    ADD COLUMN IF NOT EXISTS queue_rev TEXT NULL,
+    DROP CONSTRAINT IF EXISTS member_devices_queue_check,
+    ADD CONSTRAINT member_devices_queue_check
+        CHECK (queue IS NULL OR cardinality(queue) <= 2000) NOT VALID,
+    DROP CONSTRAINT IF EXISTS member_devices_queue_rev_check,
+    ADD CONSTRAINT member_devices_queue_rev_check
+        CHECK (queue_rev IS NULL OR octet_length(queue_rev) BETWEEN 1 AND 64) NOT VALID;
 
 ALTER TABLE public.device_commands
     DROP CONSTRAINT IF EXISTS device_commands_args_check,
     ADD CONSTRAINT device_commands_args_check
-        CHECK (jsonb_typeof(args) = 'object' AND octet_length(args::text) <= 327680);
+        CHECK (jsonb_typeof(args) = 'object' AND octet_length(args::text) <= 327680) NOT VALID;

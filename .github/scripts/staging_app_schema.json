@@ -342,7 +342,7 @@
   },
   {
    "file": "0108_track_request_release.sql",
-   "sha256": "d3ebca0dec12c089236a3217155f24c892a3712d31f63b96ac227ba0a0bdb48c"
+   "sha256": "70d5d4a3eaef8ea5580baff61a4cfee89af3a1d516404cd7a29a6b9b7a089783"
   },
   {
    "file": "0109_ingest_part_receipt.sql",
@@ -354,11 +354,11 @@
   },
   {
    "file": "0111_member_device_queue.sql",
-   "sha256": "ee0c60276d45d83f6e7f41134517cc435821eccf9b31f2b3636050cc01f03963"
+   "sha256": "e8b30b9eb44f62214f9ab9b762776dc98354ff8078d51b36e82951e82946760b"
   },
   {
    "file": "0116_member_playlist_import.sql",
-   "sha256": "c335c67de23cc9f00fda1d8b003928564b9cf43264c9da0e98808ba691eaaba1"
+   "sha256": "09f1f2a4d15190821ec7d1d43f9e3e9593c5ebf32c815ecb6e1f082907c5af95"
   },
   {
    "file": "0117_member_handoffs.sql",
@@ -366,11 +366,11 @@
   },
   {
    "file": "0118_liked_song_edition.sql",
-   "sha256": "b3240470e1de830ef4dcae71c8fb672811e5764b64c6dbf52ff130fc51084877"
+   "sha256": "2d885b30c3ba6fbf26431026e053460b34bb85cb0a32995d92655eef203eed77"
   },
   {
    "file": "0121_track_request_place.sql",
-   "sha256": "bc8fc92d4257588ae14308359ffd8411dacbd21ca5fcc66d78a1fb7a4494e352"
+   "sha256": "5ae5ac8de0f7522c9fa25663abdcccd6c30988b11d9956a09634ad986e6d724d"
   },
   {
    "file": "0122_flac_import_staging.sql",
@@ -379,6 +379,10 @@
   {
    "file": "0123_publication_receipts.sql",
    "sha256": "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"
+  },
+  {
+   "file": "0124_validate_edition_checks.sql",
+   "sha256": "5c46565d1c01d958d5edd7ae9b2729cfc8fae6f482bc89d4b63296618b6f17d7"
   }
  ],
  "objects": {
@@ -605,6 +609,10 @@
    },
    {
     "migration": "0118_liked_song_edition.sql",
+    "sha256": "d7e3091dda376274589730740fadd80beca914c89f17b27cddddb05e8e74d3b2"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
     "sha256": "37fee6eeb3cee211b7877dd388916a09de949ebcc7a89f3664d75acb9ebc2f9e"
    }
   ],
@@ -703,6 +711,10 @@
    },
    {
     "migration": "0111_member_device_queue.sql",
+    "sha256": "b056b207ada796e4ed83218939f851b33c4cde9e864bb6ba9e63228ad890c310"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
     "sha256": "516eb36bf2f895d0390b79b083c7b4beeb21ff490139c72078e3b916b400eafd"
    }
   ],
@@ -879,10 +891,14 @@
    },
    {
     "migration": "0111_member_device_queue.sql",
-    "sha256": "d214a02512625b19ed8ec649e07ba03806fa92b4f2d4f62e4ff8bfef3f061568"
+    "sha256": "feea4829980ba6323a9acd03e6d55cf08d7e6ac0d599a6466fc594834094dd09"
    },
    {
     "migration": "0117_member_handoffs.sql",
+    "sha256": "462260a5175c8be8d9228e9d02ef2ec84695ff90c56f5ecd0dec71710a58020f"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
     "sha256": "efd4ed33b8754f39f0a7962c628d5b0d2df6277a546aa69471f1d78e79d8bc08"
    }
   ],
@@ -923,6 +939,10 @@
    },
    {
     "migration": "0116_member_playlist_import.sql",
+    "sha256": "4d16edcd2970b9979fd6302aba5cffde7c3ea918a0e01d4bf4a2789e8c6a9936"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
     "sha256": "08132e40a598df5ccc921e4838dc36d499f2746a325a60c9e54cb1103cbd90da"
    }
   ],
@@ -1293,10 +1313,14 @@
    },
    {
     "migration": "0108_track_request_release.sql",
-    "sha256": "799f3ca6035bab5efe810f49743205dd8505848a1ab7d757f3b05a165a6fa0c2"
+    "sha256": "b67cf3f40d6eb80051f38aedc47c410b948c83cbf4a1e28a75d0a67d9c71eee1"
    },
    {
     "migration": "0121_track_request_place.sql",
+    "sha256": "57bebf246dd877168095fec383311974eb599737ee6579c2703fb1ade50bbb7e"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
     "sha256": "9c9c74edb4596cf675211f4c0a0094a9f4bfe85d80aa7edbf2289098f641e5aa"
    }
   ],
@@ -1409,5 +1433,5 @@
    }
   ]
  },
- "digest": "190d40161b63b06afd862427dfaad44b8cb0073c954d8cd139cbf9c2de93267b"
+ "digest": "70d61d02af8b7837ca3acca9f8b38620a39b5402a535adb8b3744d61bf7597b6"
 }

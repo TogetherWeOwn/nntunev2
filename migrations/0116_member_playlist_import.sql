@@ -21,14 +21,23 @@
 
 SET search_path = public, pg_catalog;
 
+-- A new check would read every row while the table is locked. NOT VALID covers
+-- new rows at once; a later migration checks the old ones without that lock.
 ALTER TABLE public.member_playlist_tracks
-    ADD COLUMN IF NOT EXISTS release_mbid TEXT
-        CHECK (release_mbid IS NULL OR char_length(release_mbid) = 36),
-    ADD COLUMN IF NOT EXISTS medium_no SMALLINT CHECK (medium_no >= 0),
-    ADD COLUMN IF NOT EXISTS track_no SMALLINT CHECK (track_no >= 0),
+    ADD COLUMN IF NOT EXISTS release_mbid TEXT,
+    ADD COLUMN IF NOT EXISTS medium_no SMALLINT,
+    ADD COLUMN IF NOT EXISTS track_no SMALLINT,
+    DROP CONSTRAINT IF EXISTS member_playlist_tracks_release_mbid_check,
+    ADD CONSTRAINT member_playlist_tracks_release_mbid_check
+        CHECK (release_mbid IS NULL OR char_length(release_mbid) = 36) NOT VALID,
+    DROP CONSTRAINT IF EXISTS member_playlist_tracks_medium_no_check,
+    ADD CONSTRAINT member_playlist_tracks_medium_no_check CHECK (medium_no >= 0) NOT VALID,
+    DROP CONSTRAINT IF EXISTS member_playlist_tracks_track_no_check,
+    ADD CONSTRAINT member_playlist_tracks_track_no_check CHECK (track_no >= 0) NOT VALID,
     DROP CONSTRAINT IF EXISTS member_playlist_tracks_place_whole,
     ADD CONSTRAINT member_playlist_tracks_place_whole
-        CHECK ((medium_no IS NULL) = (track_no IS NULL) AND (medium_no IS NULL OR release_mbid IS NOT NULL));
+        CHECK ((medium_no IS NULL) = (track_no IS NULL) AND (medium_no IS NULL OR release_mbid IS NOT NULL))
+        NOT VALID;
 
 CREATE TABLE IF NOT EXISTS public.member_playlist_slots (
     id           TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text CHECK (char_length(id) = 36),
