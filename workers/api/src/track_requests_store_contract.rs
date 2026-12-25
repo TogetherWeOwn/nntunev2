@@ -308,9 +308,9 @@ fn plan(id: &str, price_cents: u64) -> PlanRow {
 fn default_plans() -> Vec<PlanRow> {
     vec![
         plan("free", 0),
-        plan("plus", 500),
-        plan("pro", 1000),
-        plan("max", 2000),
+        plan("plus", 800),
+        plan("pro", 1500),
+        plan("max", 2500),
     ]
 }
 
@@ -935,7 +935,9 @@ fn plan_features_order_ties_and_missing_rows() -> ContractScenario {
             plan("tier-A", 500),
             plan("tier-_1", 500),
             plan("tier--1", 500),
-            plan("max", 2000),
+            plan("max", 2500),
+            plan("pro", 1500),
+            plan("plus", 800),
             plan("free", 0),
         ],
         plan_features: vec![
@@ -978,7 +980,10 @@ fn plan_features_order_ties_and_missing_rows() -> ContractScenario {
                 .collect();
             assert_eq!(
                 ids,
-                ["free", "tier--1", "tier-A", "tier-B", "tier-_1", "tier-a", "max"]
+                [
+                    "free", "tier--1", "tier-A", "tier-B", "tier-_1", "tier-a", "plus", "pro",
+                    "max"
+                ]
             );
             assert_eq!(
                 (

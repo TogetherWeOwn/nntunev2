@@ -1276,12 +1276,9 @@ async fn seed_contract_db(
              DELETE FROM fulfilment_jobs; \
              DELETE FROM track_request_supporters; \
              DELETE FROM track_requests; \
-             DELETE FROM library; \
+             DELETE FROM library WHERE idempotency_key LIKE 'contract-%'; \
              DELETE FROM plan_features; \
-             DELETE FROM plan_prices; \
-             DELETE FROM subscriptions; \
-             DELETE FROM users; \
-             DELETE FROM plans;",
+             DELETE FROM plans WHERE id LIKE 'tier-%';",
         )
         .await
         .unwrap();
@@ -1289,7 +1286,11 @@ async fn seed_contract_db(
     for plan in &seed.plans {
         sql.push_str(&format!(
             "INSERT INTO plans (id, price_cents, stream_hours_month, max_concurrent_streams) \
-             VALUES ('{}', {}, {}, {});\n",
+             VALUES ('{}', {}, {}, {}) \
+             ON CONFLICT (id) DO UPDATE SET \
+               price_cents = EXCLUDED.price_cents, \
+               stream_hours_month = EXCLUDED.stream_hours_month, \
+               max_concurrent_streams = EXCLUDED.max_concurrent_streams;\n",
             plan.id, plan.price_cents, plan.stream_hours_month, plan.max_concurrent_streams
         ));
     }
@@ -1307,7 +1308,11 @@ async fn seed_contract_db(
         let deleting = if user.deleting { "now()" } else { "NULL" };
         sql.push_str(&format!(
             "INSERT INTO users (id, email, created_at, role, deleting_at) \
-             VALUES ('{}', '{}@example.test', 1, '{}', {deleting});\n",
+             VALUES ('{}', '{}@example.test', 1, '{}', {deleting}) \
+             ON CONFLICT (id) DO UPDATE SET \
+               email = EXCLUDED.email, \
+               role = EXCLUDED.role, \
+               deleting_at = EXCLUDED.deleting_at;\n",
             user.id, user.id, user.role
         ));
     }
