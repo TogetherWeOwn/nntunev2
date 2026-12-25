@@ -456,10 +456,18 @@ async fn every_matching_edition_is_ranked(tx: &Transaction<'_>) {
     seed_printed(tx, "ahead", (120, 9), "NULL").await;
     seed_printed(tx, "displaced", (60, 1), "NULL").await;
     seed_printed(tx, "borderline", (5, 1), "'Zzvu'").await;
+    // With a tag alone only the releases count. An edition takes the last song's place when its song has more.
+    seed_printed(tx, "heard", (1100, 9), "NULL").await;
+    seed_printed(tx, "printed", (1050, 1), "'Olm Zzta'").await;
+    seed_printed(tx, "passed", (1000, 1), "NULL").await;
+    seed_printed(tx, "beyond", (70, 1), "'Olm Zzvu'").await;
     tx.batch_execute(
         "UPDATE public.mb_recording SET title = 'Zzvu Kelm Dorn'
          WHERE mbid IN (SELECT md5('ahead song' || n)::uuid FROM generate_series(0, 8) n
-                        UNION ALL SELECT md5('displaced song0')::uuid)",
+                        UNION ALL SELECT md5('displaced song0')::uuid);
+         UPDATE public.mb_recording SET title = 'Kelm Zzta'
+         WHERE mbid IN (SELECT md5('heard song' || n)::uuid FROM generate_series(0, 8) n
+                        UNION ALL SELECT md5('passed song0')::uuid)",
     )
     .await
     .unwrap();
@@ -477,6 +485,9 @@ async fn every_matching_edition_is_ranked(tx: &Transaction<'_>) {
         ("zzfu dorn", &[("closer", 3, 3), ("known", 1300, 7)]),
         ("zzfu dorn olm", &[("worded", 2, 2)]),
         ("zzvu", &[("ahead", 9, 9), ("borderline", 1, 1)]),
+        // Few songs have the 1000 releases to reach this page, and over 1000 songs have the 60 for the next.
+        ("track:zzta", &[("heard", 9, 9), ("printed", 1, 1)]),
+        ("track:zzvu", &[("ahead", 9, 9), ("beyond", 1, 1)]),
     ] {
         let found: Vec<_> = (search(tx, q).await.tracks.into_iter())
             .map(|t| t.mbid)
