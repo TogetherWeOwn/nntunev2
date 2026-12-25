@@ -241,7 +241,7 @@
 		<p>Sign in to search the catalogue. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error'}
 		<div role="alert" class="notice">
-			<p>Search isn’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>Search isn’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if view && query.length >= QUERY_MIN}
