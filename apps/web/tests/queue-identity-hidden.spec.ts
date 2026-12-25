@@ -1,9 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
+import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { nextButton, openQueue, pageAction, queueSong } from './helpers/library-page.js';
-import { test as armed } from './helpers/private-music-fixture.js';
+import { serveFlac, test as armed } from './helpers/private-music-fixture.js';
 
 const armedTest = armed.extend({ baseURL: async ({ origin }, use) => use(origin) });
+const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!;
 test.use({ viewport: { width: 1280, height: 800 } });
 armedTest.use({ viewport: { width: 1280, height: 800 } });
 
@@ -152,3 +154,114 @@ for (const action of ['Play next', 'Add to queue'] as const) {
 		});
 	}
 }
+
+test('Now Playing one Show click clears both play-UUID and recording-UUID hides and lets Previous return', async ({ page }) => {
+	const bothHidden: HiddenFixture = {
+		tracks: [
+			{ id: RECORDING, title: song.title, artist: song.artist },
+			{ id: PLAY_ID, title: 'Library Copy', artist: 'Lead & Guest' }
+		],
+		artists: []
+	};
+	const writes = await openLibrary(page, [lib.stale, lib.vis], bothHidden);
+	await queueIds(page, [PLAY_ID, 'vis-1']);
+
+	await page.locator('#nt-player-now').click();
+	await openAlbumAndAct(page, 'Add to queue');
+	const showButton = page.getByRole('button', { name: 'Show this song', exact: true });
+	await expect(showButton).toBeVisible();
+	await showButton.click();
+
+	await expect.poll(() => writes).toEqual([
+		`DELETE /v1/me/hidden/tracks/${RECORDING}`,
+		`DELETE /v1/me/hidden/tracks/${PLAY_ID}`
+	]);
+	await expect(page.getByRole('button', { name: 'Hide this song', exact: true })).toBeVisible();
+
+	await openQueue(page);
+	await nextButton(page).click();
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
+	await previousButton(page).click();
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', PLAY_ID);
+});
+
+armedTest('album song queued first keeps blocked artist across reload against an artist-less Library row', async ({ page }) => {
+	await page.route((url) => url.pathname.startsWith('/v1/plays/'), (route) => route.abort());
+	await openLibrary(page, [lib.cur, { id: RECORDING, title: 'Library Copy', artist: 'Lead & Guest' }, lib.vis], byArtist());
+	await page.route((url) => url.pathname === `/v1/release-groups/${album.mbid}`, (route) => route.fulfill({
+		json: {
+			album: { ...album, image: undefined },
+			tracks: tracks.filter((track) => track.release_mbid === album.release_mbid)
+		}
+	}));
+	await queueSong(libraryRow(page, 'cur-1'));
+	await openAlbumAndAct(page, 'Add to queue');
+	await page.goBack();
+	await queueSong(libraryRow(page, 'vis-1'));
+
+	const hiddenReloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/me/hidden');
+	await page.goto('/library/tracks');
+	await hiddenReloaded;
+	await expect(page.getByTestId('library-item')).toHaveCount(3);
+	await openQueue(page);
+	await expect(page.getByTestId('queue-item')).toHaveCount(3);
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'cur-1');
+
+	await nextButton(page).click();
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
+});
+
+armedTest('duplicate-only album enrichment during a pending play grant preserves playback and merged identity', async ({ page }) => {
+	const grantRequested = Promise.withResolvers<string>();
+	const releaseGrant = Promise.withResolvers<void>();
+	const grantedTracks: string[] = [];
+	let grantCount = 0;
+	await page.route('**/v1/plays', async (route) => {
+		const body = route.request().postDataJSON() as { track_id: string; session_id: string };
+		grantedTracks.push(body.track_id);
+		const playId = `pending-grant-${++grantCount}`;
+		if (grantCount === 1) {
+			grantRequested.resolve(body.session_id);
+			await releaseGrant.promise;
+		}
+		await route.fulfill({
+			json: {
+				trackId: body.track_id,
+				playbackSessionId: body.session_id,
+				sessionBinding: SESSION_BINDING,
+				playId,
+				durationMs: 14_000
+			}
+		});
+	});
+	await page.route('**/v1/plays/media/**', (route) => serveFlac(route, tone.body));
+
+	await openLibrary(page, [lib.cur, lib.stale, lib.vis], byRecording());
+	await queueIds(page, ['cur-1', PLAY_ID, 'vis-1']);
+	await page.getByRole('main').evaluate((main, href) => {
+		const link = Object.assign(document.createElement('a'), { href, textContent: 'Open fixture album' });
+		main.append(link);
+	}, `/album/${album.mbid}`);
+	await page.getByRole('link', { name: 'Open fixture album', exact: true }).click();
+	const list = page.getByRole('list', { name: `${album.title} tracks` });
+	await expect(list).toBeVisible();
+
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	const sessionId = await grantRequested.promise;
+
+	try {
+		await list.getByRole('button', { name: `More options for ${song.title}`, exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+		await expect(page.getByTestId('queue-announcement')).toHaveText('Already in the queue.');
+	} finally {
+		releaseGrant.resolve();
+	}
+
+	const audio = page.getByTestId('audio-player');
+	await expect(audio).toHaveAttribute('src', `/v1/plays/media/cur-1/${sessionId}/pending-grant-1`);
+	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused)).toBe(true);
+	await openQueue(page);
+	await nextButton(page).click();
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
+	expect(grantedTracks).toEqual(['cur-1', 'vis-1']);
+});

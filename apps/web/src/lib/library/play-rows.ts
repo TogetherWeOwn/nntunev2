@@ -37,7 +37,8 @@ export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void 
 	const before = player.queue.snapshot;
 	const next = appendTracks(before, playable);
 	const added = next.tracks.length - before.tracks.length;
-	if ((next !== before && !player.replaceQueue(next)) || added === 0) return void pushToast('Already in your queue.');
+	const committed = next === before || (added === 0 && typeof player.enrichQueue === 'function' ? player.enrichQueue(next) : player.replaceQueue(next));
+	if (!committed || added === 0) return void pushToast('Already in your queue.');
 	pushToast(added === 1 ? 'Added to queue.' : `Added ${added} songs to queue.`);
 }
 

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_QUEUE_KEY, type SnapshotStorage } from '../library/cache.js';
+import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
 import {
 	addTrack,
 	appendTracks,
@@ -316,6 +318,46 @@ describe('queue persistence preserves enriched recording and artist identity', (
 		const restored = decodeQueue(raw, [stale]);
 		expect(restored?.tracks[0]).toMatchObject({ id: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
 		expect(JSON.parse(serializeQueue(restored!))).toEqual(JSON.parse(raw));
+	});
+
+	it('fits realistic enriched Library sizes (50 API page max and 200 snapshot cap) and fails closed on overflow without stripping blocks', () => {
+		for (const count of [50, 200]) {
+			const enrichedTracks = Array.from({ length: count }, (_, i) => {
+				const id = `50000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+				const rec = `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+				return track(id, { recordingMbid: rec, artistMbid: ARTIST, artistName: 'Lead Artist Name' });
+			});
+			const staleCatalogue = enrichedTracks.map((t) => track(t.id, { recordingMbid: t.id as string }));
+			const raw = serializeQueue(createQueue(enrichedTracks));
+			expect(raw.length).toBeLessThanOrEqual(65_536);
+			const restored = decodeQueue(raw, staleCatalogue);
+			expect(restored?.tracks).toHaveLength(count);
+			expect(restored?.tracks[count - 1]).toMatchObject({
+				recordingMbid: enrichedTracks[count - 1]!.recordingMbid,
+				artistMbid: ARTIST
+			});
+		}
+
+		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'ctx-overflow']]);
+		const storage: SnapshotStorage = {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => { store.set(key, value); },
+			removeItem: (key) => { store.delete(key); }
+		};
+		const huge = Array.from({ length: 1_500 }, (_, i) => {
+			const id = `50000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+			return i < 50
+				? track(id, { recordingMbid: `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`, artistMbid: ARTIST, artistName: 'Lead' })
+				: track(id, { recordingMbid: id });
+		});
+		const staleHuge = huge.map((t) => track(t.id, { recordingMbid: t.id as string }));
+		expect(serializeQueue(createQueue(huge)).length).toBeGreaterThan(65_536);
+		const persistence = createLibraryQueuePersistence();
+		persistence.restore(storage, createQueue(staleHuge), () => staleHuge);
+		expect(store.has(`${LIBRARY_QUEUE_KEY}.ctx-overflow`)).toBe(true);
+		persistence.save(createQueue(huge));
+		expect(store.has(`${LIBRARY_QUEUE_KEY}.ctx-overflow`)).toBe(false);
+		expect(createLibraryQueuePersistence().restore(storage, createQueue([]), () => staleHuge)).toBeNull();
 	});
 
 	it('round-trips enriched MBIDs over a stale catalogue without overriding fresher catalogue identity', () => {

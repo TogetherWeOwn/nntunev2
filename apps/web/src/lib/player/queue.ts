@@ -5,6 +5,28 @@ const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const enrichedTracks = new WeakSet<Track>();
 
+export function markTrackIdentity(track: Track): Track {
+	enrichedTracks.add(track);
+	return track;
+}
+
+export function withTrackStream(track: Track, streamUrl: string): Track {
+	if (track.streamUrl === streamUrl) return track;
+	const copy: Track = { ...track, streamUrl };
+	if (enrichedTracks.has(track)) enrichedTracks.add(copy);
+	return copy;
+}
+
+export function isIdentityEnrichment(before: QueueState, after: QueueState): boolean {
+	return before !== after &&
+		before.currentIndex === after.currentIndex &&
+		before.tracks.length === after.tracks.length &&
+		before.tracks.every((track, index) => {
+			const next = after.tracks[index]!;
+			return track.id === next.id && track.streamUrl === next.streamUrl;
+		});
+}
+
 export interface Track {
 	id: PlayId;
 	title: string;
