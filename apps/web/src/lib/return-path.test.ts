@@ -14,7 +14,7 @@ function stubStorage() {
 beforeEach(() => void stubStorage());
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it.each(['/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7', '/album/a1?track=2', '/search?q=blue%20train&type=album', '/browse/charts/songs?period=day', '/pricing'])(
+it.each(['/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7', '/album/a1?track=2', '/search?q=blue%20train&type=album', '/browse/charts/songs?period=day', '/pricing', '/authors'])(
 	'brings %s through the sign-in address unchanged',
 	(path) => {
 		const signIn = new URL(signInHref(new URL(path, 'https://nntune.com')), 'https://nntune.com');

@@ -1,6 +1,6 @@
-import { isGuestRoute } from './shell/public-routes.js';
-
 const SITE = 'https://nntune.com';
+// Not `isGuestRoute`: its list would be added to the code that every page loads.
+const NO_MEMBER_PAGE = /^\/($|(login|signup|auth|api|v1)(\/|$))/;
 const KEY = 'nntune:return-path';
 // Longer than an email link lives, so asking for a second link still ends on the same page.
 const KEPT_FOR_MS = 60 * 60 * 1000;
@@ -15,8 +15,7 @@ export function returnPath(next: string | null): string | null {
 	if (!next?.startsWith('/') || !URL.canParse(next, SITE)) return null;
 	const { origin, pathname, search } = new URL(next, SITE);
 	// `/.//host` is on this site, but the pathname it leaves, `//host`, is not.
-	if (origin !== SITE || pathname.startsWith('//')) return null;
-	if (isGuestRoute(pathname) || /^\/(api|v1)\//.test(pathname)) return null;
+	if (origin !== SITE || pathname.startsWith('//') || NO_MEMBER_PAGE.test(pathname)) return null;
 	return pathname + search;
 }
 

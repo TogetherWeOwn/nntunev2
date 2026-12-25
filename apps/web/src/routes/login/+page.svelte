@@ -1,7 +1,6 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { ApiError } from '#lib/api/errors.js';
 
 	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
@@ -31,15 +30,11 @@
 		status = 'sending';
 		const attemptedEmail = email.trim();
 		try {
-			const [{ ApiClient }, { askedPath, keepReturnPath }] = await Promise.all([
-				import('#lib/api/client.js'),
-				import('#lib/return-path.js')
-			]);
+			const { emailSignInLink } = await import('#lib/email-login.js');
 			if (attempt.signal.aborted) return;
-			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
-			await client.requestMagicLink(attemptedEmail, attempt.signal);
+			const kept = await emailSignInLink(attemptedEmail, attempt.signal);
 			if (attempt.signal.aborted) return;
-			returns = keepReturnPath(askedPath());
+			returns = kept;
 			status = 'sent';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
