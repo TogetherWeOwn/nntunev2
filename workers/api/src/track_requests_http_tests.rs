@@ -902,8 +902,7 @@ fn an_admin_allowance_needs_the_role_or_a_service_account_when_the_request_is_wr
     };
     let create = |mbid: &str, allowance: Allowance, id: &str| {
         let month = crate::track_requests::month_window(NOW);
-        let plays = async || Ok(false);
-        block_on(h.store.create_track_request("admin1", &target(mbid), allowance, month, NOW, id, plays)).unwrap()
+        block_on(h.store.create_track_request("admin1", &target(mbid), allowance, month, NOW, id, None)).unwrap()
     };
     assert_eq!(create(SONG_A, Allowance::Unlimited, "req-a"), CreateOutcome::Created("req-a".into()));
     h.store.user_roles.borrow_mut().insert("admin1".into(), "member".into());

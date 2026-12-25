@@ -11,6 +11,10 @@
 
 SET search_path = public, pg_catalog;
 
+-- A new check would read every row while the table is locked. NOT VALID covers
+-- new rows at once; a later migration checks the old ones without that lock.
 ALTER TABLE public.track_request_supporters
-    ADD COLUMN IF NOT EXISTS release_mbid TEXT NULL
-        CHECK (release_mbid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+    ADD COLUMN IF NOT EXISTS release_mbid TEXT NULL,
+    DROP CONSTRAINT IF EXISTS track_request_supporters_release_mbid_check,
+    ADD CONSTRAINT track_request_supporters_release_mbid_check
+        CHECK (release_mbid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') NOT VALID;

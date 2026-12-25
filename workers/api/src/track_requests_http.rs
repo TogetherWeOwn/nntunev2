@@ -426,12 +426,13 @@ where
                     TargetKind::Recording => playable.contains(mbid),
                     TargetKind::Release => state.available || all_playable,
                 };
-                // The queue groups recordings. Only mark the member's own occurrence.
+                // The queue groups recordings. Only mark the member's own occurrence: a choice
+                // without a position is every occurrence on its release.
                 let matches = track.is_none_or(|t| {
                     state.requested_release.as_deref() == Some(release.mbid.as_str())
-                        && state.requested_place.map_or(t.unique_on_release, |p| {
-                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
-                        })
+                        && state
+                            .requested_place
+                            .is_none_or(|p| (p.medium_no, p.track_no) == (t.medium_no, t.track_no))
                 });
                 serde_json::json!({
                     "available": available,
@@ -548,10 +549,16 @@ where
         return internal();
     };
     let month = tr::month_window(ctx.now);
-    let plays = async || plays_exactly(ctx, user_id, &target).await;
+    let playing = match playing(ctx, &target).await {
+        Ok(playing) => playing,
+        Err(_) => return internal(),
+    };
+    let playing = playing.as_ref();
     let outcome = match ctx
         .store
-        .create_track_request(user_id, &target, allowance, month, ctx.now, &new_id, plays)
+        .create_track_request(
+            user_id, &target, allowance, month, ctx.now, &new_id, playing,
+        )
         .await
     {
         Ok(outcome) => outcome,
@@ -587,48 +594,29 @@ where
     )
 }
 
-/// What the listener can play right now: a recording from any copy unless the member picked it on
-/// a release, a release only when each of its positions has a copy published under that release.
-/// Another edition, or part of this one, is not this release.
-async fn plays_exactly<S, M, D, N>(
-    ctx: &Ctx<'_, S, M, D, N>,
-    user_id: &str,
+/// What `target` needs to play, when browser playback is on. Without it no catalogue copy plays,
+/// and the request itself checks the library.
+async fn playing<'a, S, M, D, N>(
+    ctx: &Ctx<'a, S, M, D, N>,
     target: &tr::RequestTarget,
-) -> Result<bool, StoreError>
+) -> Result<Option<tr::Playing<'a>>, StoreError>
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
+    let Some(policy) = browser_playback_policy(ctx.store, ctx.cfg) else {
+        return Ok(None);
+    };
     let positions = match target.kind {
         TargetKind::Recording => vec![target.mbid.clone()],
         TargetKind::Release => match ctx.store.track_request_release(&target.mbid).await? {
             Some((_, tracks)) => tracks.into_iter().map(|t| t.recording_mbid).collect(),
-            None => return Ok(false),
+            None => return Ok(None),
         },
     };
-    let mut asked: Vec<&str> = positions.iter().map(String::as_str).collect();
-    asked.sort_unstable();
-    asked.dedup();
-    let playable = available_recordings(ctx.store, ctx.cfg, user_id, None, &asked).await?;
-    let release = match target.kind {
-        TargetKind::Release => Some(target.mbid.as_str()),
-        TargetKind::Recording => target.release_mbid.as_deref(),
-    };
-    if let Some(place) = target.place {
-        return Ok(playable.copies(&target.mbid).iter().any(|copy| {
-            copy.release.as_deref() == release
-                && copy.position == Some((place.medium_no, place.track_no))
-        }));
-    }
-    // A recording a release holds twice needs a copy at each position.
-    let filled = |recording: &&str| {
-        let copies = playable.copies(recording).iter();
-        let on_release = copies.filter(|a| release.is_none() || a.release.as_deref() == release);
-        on_release.count() >= positions.iter().filter(|p| p == recording).count()
-    };
-    Ok(!asked.is_empty() && asked.iter().all(filled))
+    Ok(Some(tr::Playing { policy, positions }))
 }
 
 pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) -> bool {

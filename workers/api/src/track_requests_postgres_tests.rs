@@ -198,7 +198,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         month,
         NOW,
         "req-a",
-        async || Ok(false),
+        None,
     )
     .await
     .unwrap();
@@ -222,7 +222,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         month,
         NOW,
         "req-x",
-        async || Ok(false),
+        None,
     )
     .await;
     assert_eq!(refused.unwrap(), CreateOutcome::NotFindable);
@@ -243,7 +243,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-x",
-            async || Ok(false),
+            None,
         );
         joined.await.unwrap()
     };
@@ -309,7 +309,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         month,
         NOW,
         "req-y",
-        async || Ok(false),
+        None,
     )
     .await
     .unwrap();
@@ -327,7 +327,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-b",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -342,7 +342,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-r",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -360,7 +360,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-r",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -381,7 +381,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-r",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -400,7 +400,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-z",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -415,7 +415,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-d",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -556,7 +556,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-b2",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -614,7 +614,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-o",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -641,7 +641,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-again",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -758,7 +758,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             (NOW + 1, month.1),
             NOW,
             "req-off",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -785,7 +785,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-w",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -808,7 +808,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-w2",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -833,7 +833,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-u",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -855,7 +855,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-svc",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -991,7 +991,7 @@ fn spawn_create(
             month_window(NOW),
             NOW,
             new_id,
-            async || Ok(false),
+            None,
         )
         .await
         .unwrap()
@@ -1147,7 +1147,7 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         month_window(NOW),
         NOW,
         "race-v5",
-        async || Ok(false),
+        None,
     )
     .await
     .unwrap();
@@ -1328,17 +1328,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         (Y, "rq-y", spent),
     ] {
         let wanted = target(TargetKind::Recording, mbid);
-        let made = create_on(
-            &mut client,
-            Q,
-            &wanted,
-            pro.clone(),
-            STALE,
-            NOW,
-            id,
-            async || Ok(false),
-        )
-        .await;
+        let made = create_on(&mut client, Q, &wanted, pro.clone(), STALE, NOW, id, None).await;
         assert_eq!(made.unwrap(), outcome);
     }
     let created = "rq-x";
@@ -1358,7 +1348,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         STALE,
         NOW,
         "rq-w",
-        async || Ok(false),
+        None,
     )
     .await;
     assert_eq!(retry.unwrap(), CreateOutcome::Created("rq-w".into()));
@@ -1380,7 +1370,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         STALE,
         NOW,
         "rq-x2",
-        async || Ok(false),
+        None,
     )
     .await;
     assert_eq!(open.unwrap(), CreateOutcome::Created("rq-x2".into()));
@@ -1405,11 +1395,9 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         async move {
             let wanted = target(TargetKind::Recording, mbid);
             let mut db = connect_to("nntune_request_quota_ci").await;
-            create_on(&mut db, user, &wanted, cap, month, NOW, id, async || {
-                Ok(false)
-            })
-            .await
-            .unwrap()
+            create_on(&mut db, user, &wanted, cap, month, NOW, id, None)
+                .await
+                .unwrap()
         }
     };
     assert_eq!(ask("rq-plain", Y, "rq-p").await, CreateOutcome::NotEligible);
@@ -1513,12 +1501,18 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     client.batch_execute(&format!(
         "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{OTHER_RELEASE}', '{SONG_A}', 2, 1)"
     )).await.unwrap();
-    assert!(
-        resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
-            .await
-            .unwrap()
-            .is_none(),
-        "a repeated recording needs a disc and track before it can enter the queue"
+    // Without a position, a recording the release lists twice is asked for anywhere on it.
+    let anywhere = resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            anywhere.release_mbid.as_deref(),
+            anywhere.place,
+            anywhere.unique_place
+        ),
+        (Some(OTHER_RELEASE), None, None)
     );
     let single = resolve_selection_on(
         &client,
@@ -1555,18 +1549,9 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
             .batch_execute("UPDATE plan_features SET enabled = TRUE WHERE plan_id = 'plus'")
             .await
             .unwrap();
-        create_on(
-            &mut client,
-            user,
-            target,
-            allowance,
-            month,
-            NOW,
-            id,
-            async || Ok(false),
-        )
-        .await
-        .unwrap();
+        create_on(&mut client, user, target, allowance, month, NOW, id, None)
+            .await
+            .unwrap();
     }
     let saved = target_states_on(&client, ADMIN, &[(TargetKind::Recording, SONG_A.into())])
         .await
@@ -1575,21 +1560,24 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     assert_eq!(saved[0].requested_place, second);
     let mut other_position = single.clone();
     other_position.place = first;
-    assert_eq!(
-        create_on(
-            &mut client,
-            ADMIN,
-            &other_position,
-            Allowance::Unlimited,
-            month,
-            NOW,
-            "unused",
-            async || Ok(false)
-        )
-        .await
-        .unwrap(),
-        CreateOutcome::SharedRequest
-    );
+    // Neither another position nor the release without one is the placed choice.
+    for target in [&other_position, &anywhere] {
+        assert_eq!(
+            create_on(
+                &mut client,
+                ADMIN,
+                target,
+                Allowance::Unlimited,
+                month,
+                NOW,
+                "unused",
+                None
+            )
+            .await
+            .unwrap(),
+            CreateOutcome::SharedRequest
+        );
+    }
     let rows = client
         .query(
             "SELECT user_id, release_mbid, medium_no, track_no FROM track_request_supporters \
@@ -1643,7 +1631,7 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
                 month,
                 NOW,
                 "unused",
-                async || Ok(false)
+                None
             )
             .await
             .unwrap(),
