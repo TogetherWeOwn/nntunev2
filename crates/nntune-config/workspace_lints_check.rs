@@ -11,7 +11,6 @@ use toml_parser::{parse_toml, TomlValue};
 /// Any newly added package fails the build unless it obeys the table.
 pub const DEFERRED_FOR_OPEN_PRS: &[&str] = &[
     "crates/nntune-core",
-    "crates/nntune-music-source",
     "crates/nntune-piece",
     "crates/nntune-player-engine",
     "workers/api",
