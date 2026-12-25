@@ -67,6 +67,8 @@
 			requiresSignIn = state.requiresSignIn;
 			accessRefused = update.authBoundary && !state.verificationSuspended && !state.requiresSignIn;
 			if (update.authBoundary) clearShelves();
+			// The listing below can fail while the rest of the account answers.
+			if (state.loadError && !update.authBoundary) void loadShelves(update.isCurrent);
 			void update.runIfCurrent?.(() => void loadShelves(update.isCurrent));
 		}
 	});
@@ -90,9 +92,13 @@
 
 		// Home can remount while the shared saved list still contains the last listener.
 		// Derive both filters and Quick access from one current account read.
-		void openMixLibrary(owner, client.getMemberLibrary(signal).catch(() => ({ items: [] }))).then((library) => {
+		void openMixLibrary(owner, client, signal).then((library) => {
 			if (active()) selection = library;
-		}, () => {});
+		}, () => {
+			if (!active()) return;
+			selection = null;
+			mixes.clear();
+		});
 
 		const [plays, albums, artists] = await Promise.all([
 			loadRecentPlays(client).catch(() => []),

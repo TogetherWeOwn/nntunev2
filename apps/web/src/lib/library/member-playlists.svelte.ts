@@ -618,7 +618,7 @@ function createMemberPlaylists() {
 					async sending(api) {
 						// What it leaves without an answer is told by what became of its sign-in, so without that it is not sent.
 						const { confirmSignIn, signInMark } = await import('./scope.js');
-						signIn = await confirmSignIn();
+						signIn = (await confirmSignIn()) ?? undefined;
 						if (!signIn) throw new Error('No account session');
 						const by = await signInMark(signIn);
 						// This one is to be the last word, so an earlier sign-in that could still change it ends now. What it has changed by then is read first.

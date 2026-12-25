@@ -98,7 +98,7 @@ const own = (answer: MemberLibrary, mine: string | null) => {
 	if (mine && answer.signIn && answer.signIn !== mine) throw Object.assign(new Error('The library of another sign-in'), { status: 412 });
 	return answer;
 };
-const otherSignIn = (cause: unknown) => (cause as { status?: unknown } | null)?.status === 412;
+export const otherSignIn = (cause: unknown) => (cause as { status?: unknown } | null)?.status === 412;
 const failure = (cause: unknown) =>
 	(cause as { code?: unknown } | null)?.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
 
@@ -232,6 +232,12 @@ function createSavedStore() {
 		return () => [...items.filter(missed), ...rows.filter((row) => !missed(row))].sort((a, b) => b.savedAt - a.savedAt);
 	}
 
+	/** This list, for while the account cannot be read. Empty unless the server names the sign-in it belongs to, undefined if the server did not say. */
+	async function keptItems(): Promise<(() => SavedItem[]) | undefined> {
+		const named = await recheck(), key = named && named === signIn ? loadedKey : null;
+		if (named !== undefined) return () => (key && loadedKey === key ? items : []);
+	}
+
 	function dropLegacy(ids: readonly string[]) {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
@@ -267,8 +273,9 @@ function createSavedStore() {
 
 	/** The server refused or answered for someone else, whose cookie can have come without any other sign of it. */
 	async function recheck() {
-		await (await import('./scope.js')).confirmSignIn();
+		const named = await (await import('./scope.js')).confirmSignIn();
 		if (currentKey() !== loadedKey) reload(true);
+		return named;
 	}
 
 	async function client() {
@@ -405,6 +412,7 @@ function createSavedStore() {
 		},
 		dropLegacy,
 		accountItems,
+		keptItems,
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,

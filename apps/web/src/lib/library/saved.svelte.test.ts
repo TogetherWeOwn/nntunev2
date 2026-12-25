@@ -12,10 +12,10 @@ import {
 	type SnapshotStorage
 } from './cache.js';
 import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
-import { ensureLibraryScope } from './scope.js';
+import { confirmSignIn, ensureLibraryScope } from './scope.js';
 
 const owner = vi.hoisted(() => ({ generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() }));
-vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined) }));
+vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined), confirmSignIn: vi.fn<() => Promise<string | null | undefined>>(async () => undefined) }));
 vi.mock('../auth-fence.js', async (original) => ({
 	...(await original<typeof import('../auth-fence.js')>()),
 	observeAccountSession: () => ({
@@ -420,6 +420,30 @@ describe('saved items on the account', () => {
 		const items = [wire(1, 'Theirs', 10)];
 		await expect(saved.accountItems(owner, Promise.resolve({ items, signIn: `${'b'.repeat(42)}A` }))).rejects.toThrow('another sign-in');
 		expect((await saved.accountItems(owner, Promise.resolve({ items, signIn: MINE })))()).toHaveLength(1);
+	});
+	it('gives its own list for a failed account read only to the sign-in that the server names', async () => {
+		const stored = (context: string) => local.setItem(`${LIBRARY_SAVED_KEY}.${context}`, JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }]));
+		prove('outage');
+		stored('outage');
+		accountServer([]).down();
+		saved.reload();
+		expect(await saved.keptItems()).toBeUndefined();
+		for (const named of [null, `${'b'.repeat(42)}A`]) {
+			vi.mocked(confirmSignIn).mockResolvedValueOnce(named);
+			expect((await saved.keptItems())!()).toEqual([]);
+		}
+		vi.mocked(confirmSignIn).mockResolvedValueOnce(MINE);
+		const kept = (await saved.keptItems())!;
+		expect(kept()).toHaveLength(1);
+		saved.toggle(album(uuid(1)));
+		expect(kept()).toEqual([]);
+		saved.toggle(album(uuid(1)));
+		expect(kept()).toHaveLength(1);
+		prove('next');
+		stored('next');
+		saved.reload();
+		expect(saved.items).toHaveLength(1);
+		expect(kept()).toEqual([]);
 	});
 	it('sends a save only after the account copy has been read', async () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'queued');

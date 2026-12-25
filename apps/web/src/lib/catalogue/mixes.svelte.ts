@@ -2,7 +2,7 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { untrack } from 'svelte';
 import { ApiClient, ApiError } from '../api/client.js';
 import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
-import { saved, type SavedItem } from '../library/saved.svelte.js';
+import { otherSignIn, saved, type SavedItem } from '../library/saved.svelte.js';
 import { getMixes, type Mixes } from './mixes-client.js';
 
 export type MixSelection = { owner: AccountSession; following: string[] };
@@ -14,11 +14,46 @@ type MixesState =
 	| { kind: 'error'; reference?: string };
 
 const FRESH_MS = 60_000;
+const RETRY_MS = 2_000;
+const RETRY_MAX_MS = 60_000;
 const same = (a: string[], b: string[]) => a.join() === b.join();
+const refused = (cause: unknown) => cause instanceof ApiError && (cause.status === 401 || cause.status === 403);
 
-/** One account read of the library. It stays right while the listener's saves finish or fail. */
-export async function openMixLibrary(owner: AccountSession, read: ReturnType<ApiClient['getMemberLibrary']>): Promise<MixLibrary> {
-	const current = await saved.accountItems(owner, read);
+/**
+ * One account read of the library. It stays right while the listener's saves finish or fail.
+ * While the account cannot be read, it has what this browser kept for the current sign-in, if anything, and reads again until `signal` ends.
+ */
+export async function openMixLibrary(owner: AccountSession, client: ApiClient, signal: AbortSignal): Promise<MixLibrary> {
+	const none = (): SavedItem[] => [];
+	let current = $state.raw(none);
+	const active = () => !signal.aborted && owner.isCurrent();
+
+	async function read(): Promise<boolean> {
+		try {
+			const account = await saved.accountItems(owner, client.getMemberLibrary(signal));
+			if (active()) current = account;
+			return true;
+		} catch (cause) {
+			if (!active() || refused(cause)) throw cause;
+			if (otherSignIn(cause)) current = none;
+			const kept = await saved.keptItems();
+			if (active() && kept) current = kept;
+			return false;
+		}
+	}
+
+	async function retry() {
+		for (let wait = RETRY_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
+			await new Promise((resolve) => setTimeout(resolve, wait));
+			if (!active() || (await read())) return;
+		}
+	}
+
+	if (!(await read())) {
+		void retry().catch(() => {
+			if (active()) current = none;
+		});
+	}
 	const items = $derived(current());
 	const ids = $derived(items.filter((item) => item.kind === 'artist').map((item) => item.id).join());
 	const following = $derived(ids ? ids.split(',') : []);
@@ -70,7 +105,7 @@ function createMixesStore() {
 			}
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			// A direct mix URL has no Home snapshot. Never reuse a previous listener's follows.
-			const library = selection?.owner === owner ? selection : await openMixLibrary(owner, client.getMemberLibrary(signal));
+			const library = selection?.owner === owner ? selection : await openMixLibrary(owner, client, signal);
 			if (signal.aborted || !owner.isCurrent()) return;
 			// A return from an artist page can change the mix even within its freshness window.
 			const { following } = library;
