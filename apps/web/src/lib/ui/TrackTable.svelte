@@ -340,8 +340,11 @@
 		.reorder .row { padding-inline-start: 2rem; }
 		.index, .heart-cell, .plays-cell, .duration:not(.ask) { display: none; }
 		.inline-plays { display: inline; }
-		.duration.ask { grid-column: 2; }
-		.more-cell { grid-column: 3; }
+		.duration.ask, .duration.ask :global(.request) { display: contents; }
+		.duration.ask :global(.request > :is(.ask, .state)) { grid-column: 2; }
+		/* A failed request gets its own line, because its message is wider than the phone. */
+		.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block-end: var(--nt-space-px-8); white-space: normal; }
+		.more-cell { grid-area: 1 / 3; }
 		.row button.more { opacity: 1; }
 	}
 	.reorder .head, .reorder .row { padding-inline-start: 2rem; }
