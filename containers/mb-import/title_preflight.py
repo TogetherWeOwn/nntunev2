@@ -46,7 +46,7 @@ def read_mirror():
            "PGCONNECT_TIMEOUT": "8", "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=15s"}
     try:
         result = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", MIRROR_METRICS],
-                                capture_output=True, text=True, env=env, timeout=60)
+                                capture_output=True, text=True, env=env, timeout=60, check=False)
         mirror = json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None

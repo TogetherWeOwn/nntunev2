@@ -1,0 +1,31 @@
+{
+	"pythonVersion": "3.11",
+	"pythonPlatform": "Linux",
+	"typeCheckingMode": "basic",
+	"extraPaths": [
+		".",
+		"vendor/test_site_sweep",
+		"../../scripts",
+		"../../ci"
+	],
+	"exclude": [
+		"**/__pycache__",
+		"**/node_modules"
+	],
+	"reportAny": "error",
+	"reportUnknownVariableType": "error",
+	"reportUnknownArgumentType": "error",
+	"reportUnknownMemberType": "error",
+	"reportUnnecessaryComparison": "error",
+	"reportUnreachable": "error",
+	"baselineFile": "../../.basedpyright/github-scripts-baseline.json",
+	"executionEnvironments": [
+		{
+			"root": "json_boundary.py",
+			"reportAny": "none",
+			"reportUnknownVariableType": "none",
+			"reportUnknownArgumentType": "none",
+			"reportUnknownMemberType": "none"
+		}
+	]
+}

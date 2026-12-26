@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from binding_parity import main, parse_config
+from binding_parity import main
 from test_binding_parity import MATCHING_WRANGLER, make_repo, run_check
 
 PREVIEW_WITH_BINDINGS = MATCHING_WRANGLER + (
