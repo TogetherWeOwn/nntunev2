@@ -19,6 +19,8 @@ export class PlaylistApi {
 	/** `METHOD /path` for every request, in order. */
 	calls: string[] = [];
 	imported: unknown[] = [];
+	private enhanceBatches = new Map<string, string[]>();
+	private enhanceTrackKeys = new Map<string, Map<string, string>>();
 	private next = 1;
 	private clock = 1_700_000_000;
 
@@ -110,11 +112,37 @@ export class PlaylistApi {
 			return none();
 		}
 		if (rest[0] === 'tracks' && method === 'POST') {
-			row.track_mbids.push(...(body.track_mbids as string[]).filter((mbid) => !row.track_mbids.includes(mbid)));
+			const incoming = [...new Set<string>(body.track_mbids as string[])];
+			if (typeof body.request_key === 'string') {
+				const batchId = `${row.id}:${body.request_key.toLowerCase()}`;
+				const prior = this.enhanceBatches.get(batchId);
+				if (prior) return json({ ...this.detail(row), added_mbids: prior });
+				const added = incoming.filter((mbid) => !row.track_mbids.includes(mbid));
+				row.track_mbids.push(...added);
+				this.enhanceBatches.set(batchId, added);
+				let keys = this.enhanceTrackKeys.get(row.id);
+				if (!keys) {
+					keys = new Map();
+					this.enhanceTrackKeys.set(row.id, keys);
+				}
+				for (const mbid of added) keys.set(mbid, body.request_key.toLowerCase());
+				return json({ ...this.detail(row), added_mbids: added });
+			}
+			row.track_mbids.push(...incoming.filter((mbid) => !row.track_mbids.includes(mbid)));
 			return json(this.detail(row));
+		}
+		if (rest[0] === 'tracks' && method === 'DELETE' && !rest[1] && typeof body.request_key === 'string') {
+			const key = body.request_key.toLowerCase();
+			const keys = this.enhanceTrackKeys.get(row.id);
+			if (keys) {
+				row.track_mbids = row.track_mbids.filter((mbid) => keys.get(mbid) !== key);
+				for (const [mbid, k] of [...keys.entries()]) if (k === key) keys.delete(mbid);
+			}
+			return none();
 		}
 		if (rest[0] === 'tracks') {
 			row.track_mbids = row.track_mbids.filter((mbid) => mbid !== rest[1]);
+			if (rest[1]) this.enhanceTrackKeys.get(row.id)?.delete(rest[1]);
 			return none();
 		}
 		if (rest[0] === 'cover') {

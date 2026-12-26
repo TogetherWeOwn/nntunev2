@@ -540,4 +540,4 @@ sha256 = "4cc98f467cb0ee9f6acd5178385e01a41d0074ace445526664bc74559ef4ce02"
 [[migration]]
 file = "0107_playlist_enhance_batches.sql"
 target = "app"
-sha256 = "4ac31f8b2c4be8350eced8aac415a804104480c22844ff49a5bf029b9ea6e319"
+sha256 = "57670aa62d541b29011630411080ee2c4ac7fc3e551062d03fd20578e4c48cf1"

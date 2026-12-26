@@ -17,6 +17,11 @@ export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
 
+// Only a client-error response is a definite refusal; transport and server errors
+// can arrive after the write committed. Successful but unreadable replies are ambiguous too.
+const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500;
+const unconfirmed = 'We couldn’t confirm whether that change was saved. Check the playlist before trying again.';
+
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
@@ -78,10 +83,18 @@ function createMemberPlaylists() {
 		const at = epoch;
 		await (loading ??= (async () => {
 			status = 'loading';
+			const priorPlaylists = playlists;
+			const priorFolders = folders;
 			try {
 				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
-				apply(library);
+				// The response may predate items saved while this request was in flight.
+				const added = <T extends { id: string }>(current: T[], before: T[], incoming: T[]) =>
+					current.filter((row) => !before.some(({ id }) => id === row.id) && !incoming.some(({ id }) => id === row.id));
+				apply({
+					playlists: [...added(playlists, priorPlaylists, library.playlists), ...library.playlists],
+					folders: [...library.folders, ...added(folders, priorFolders, library.folders)]
+				});
 				status = 'ready';
 				void importLegacy();
 			} catch {
@@ -132,7 +145,7 @@ function createMemberPlaylists() {
 	const patchRow = (id: string, change: Partial<PlaylistSummary>) =>
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
-	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, lane?: string): Promise<boolean> {
+	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, lane?: string, confirm?: (api: PlaylistClient) => Promise<boolean>, uncertain?: string): Promise<boolean> {
 		const at = epoch;
 		show();
 		try {
@@ -141,7 +154,22 @@ function createMemberPlaylists() {
 			return true;
 		} catch (cause) {
 			if (at !== epoch) return false;
-			fail(cause, message);
+			if ((confirm || uncertain) && !refused(cause)) {
+				if (cause instanceof DOMException && cause.name === 'AbortError') return false;
+				let confirmedNotSaved = false;
+				if (confirm) {
+					try {
+						if (await confirm(await client())) {
+							if (at !== epoch) return false;
+							await refresh();
+							return true;
+						}
+						confirmedNotSaved = true;
+					} catch {}
+				}
+				if (at !== epoch) return false;
+				fail(cause, confirmedNotSaved ? message : (uncertain ?? unconfirmed));
+			} else fail(cause, message);
 			if (lane) dropTracks(lane);
 			await refresh();
 			return false;
@@ -221,7 +249,10 @@ function createMemberPlaylists() {
 			const name = patch.name === undefined ? undefined : cleanName(patch.name);
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
-			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next));
+			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next), undefined, async (api) => {
+				const stored = await api.readPlaylist(id);
+				return Object.entries(next).every(([key, value]) => stored[key as keyof PlaylistPatch] === value);
+			});
 		},
 
 		remove(id: string) {
@@ -239,7 +270,10 @@ function createMemberPlaylists() {
 				playlists = [row, ...playlists];
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t duplicate that playlist.');
+				if (at !== epoch) return;
+				fail(cause, refused(cause) ? 'We couldn’t duplicate that playlist.'
+					: 'We couldn’t confirm whether the playlist was duplicated. Check your playlists before trying again.');
+				await refresh();
 			}
 		},
 
@@ -320,11 +354,16 @@ function createMemberPlaylists() {
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {
+			const at = epoch;
 			const have = tracks.get(id);
 			return change('We couldn’t remove that song.', () => {
 				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
-			}, (api) => api.removePlaylistTrack(id, mbid), id);
+			}, (api) => api.removePlaylistTrack(id, mbid), id, async (api) => {
+				const stored = await api.readPlaylist(id);
+				if (at === epoch) setTracks(id, stored.track_mbids);
+				return !stored.track_mbids.includes(mbid);
+			});
 		},
 
 		reorderTracks(id: string, order: readonly string[]) {
@@ -332,7 +371,7 @@ function createMemberPlaylists() {
 		},
 
 		async setCover(id: string, cover: Blob | null) {
-			const done = await change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id);
+			const done = await change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, undefined, unconfirmed);
 			if (done) await refresh();
 			return done;
 		},
