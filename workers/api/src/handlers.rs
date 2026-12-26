@@ -11140,6 +11140,8 @@ pub(crate) mod tests {
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
+        /// Artist name by release MBID; a release with no entry has "Fixture Artist".
+        track_release_artists: RefCell<HashMap<String, Option<String>>>,
         live_match: RefCell<Option<crate::request_fulfilment::LiveMatch>>,
         live_start: RefCell<Option<crate::request_fulfilment::LiveStart>>,
         live_started: RefCell<Vec<String>>,
@@ -14200,6 +14202,12 @@ pub(crate) mod tests {
                         && row.status == "open"
                 })
                 .map(|row| row.id.clone());
+            let (open, empty) = match open {
+                Some(id) if !self.track_supporters.borrow().iter().any(|s| s.0 == id) => {
+                    (None, Some(id))
+                }
+                open => (open, None),
+            };
             if self.track_shared_audio.borrow().contains(&target.mbid)
                 || self
                     .track_own_audio
@@ -14226,12 +14234,20 @@ pub(crate) mod tests {
                     return Ok(CreateOutcome::NotFindable);
                 }
             }
-            if let Allowance::Monthly { plan_id, .. } = allowance {
+            if let Allowance::Monthly { .. } = allowance {
+                let live = self.live_subscription(user_id).await?;
+                let effective = crate::billing::resolve_effective_plan(
+                    live.as_ref().map(|row| row.as_view()),
+                    i64::try_from(now).unwrap_or(i64::MAX),
+                );
+                if !effective.entitled || effective.plan == crate::plan_limits::PlanId::Free {
+                    return Ok(CreateOutcome::NotEligible);
+                }
                 let limit = match self
                     .track_plan_features
                     .borrow()
                     .iter()
-                    .find(|row| row.plan_id == plan_id)
+                    .find(|row| row.plan_id == effective.plan.as_str())
                 {
                     Some(row) if row.enabled => crate::track_requests::limit_of(row.monthly_quota),
                     _ => return Ok(CreateOutcome::NotEligible),
@@ -14250,7 +14266,9 @@ pub(crate) mod tests {
             let (id, outcome) = match open {
                 Some(id) => (id.clone(), CreateOutcome::Joined(id)),
                 None => {
-                    self.track_requests.borrow_mut().push(TrackRequestRow {
+                    let mut requests = self.track_requests.borrow_mut();
+                    requests.retain(|row| empty.as_ref() != Some(&row.id));
+                    requests.push(TrackRequestRow {
                         id: new_id.to_string(),
                         kind: target.kind.as_str().to_string(),
                         mbid: target.mbid.clone(),
@@ -14460,23 +14478,43 @@ pub(crate) mod tests {
             &self,
             query: &str,
         ) -> Result<Vec<crate::track_requests::ReleaseHit>, StoreError> {
-            let needle = query.to_lowercase();
+            // ILIKE lowercases one character at a time, so a final sigma stays σ and İ becomes i.
+            let fold = |text: &str| -> String {
+                text.chars()
+                    .filter_map(|ch| ch.to_lowercase().next())
+                    .collect()
+            };
+            let needle = fold(query);
+            let artists = self.track_release_artists.borrow();
             let mut hits: Vec<_> = self
                 .track_mirror
                 .borrow()
                 .iter()
-                .filter(|(_, (kind, title))| {
-                    *kind == crate::track_requests::TargetKind::Release
-                        && title.to_lowercase().contains(&needle)
-                })
+                .filter(|(_, (kind, _))| *kind == crate::track_requests::TargetKind::Release)
                 .map(|(mbid, (_, title))| crate::track_requests::ReleaseHit {
                     mbid: mbid.clone(),
                     title: title.clone(),
-                    artist_name: Some("Fixture Artist".to_string()),
+                    artist_name: artists
+                        .get(mbid)
+                        .cloned()
+                        .unwrap_or_else(|| Some("Fixture Artist".to_string())),
                     year: None,
                 })
+                .filter(|hit| {
+                    fold(&hit.title).contains(&needle)
+                        || hit
+                            .artist_name
+                            .as_deref()
+                            .is_some_and(|name| fold(name).contains(&needle))
+                })
                 .collect();
-            hits.sort_by(|a, b| a.title.cmp(&b.title).then(a.mbid.cmp(&b.mbid)));
+            hits.sort_by(|a, b| {
+                (a.title.chars().count(), &a.title, &a.mbid).cmp(&(
+                    b.title.chars().count(),
+                    &b.title,
+                    &b.mbid,
+                ))
+            });
             Ok(hits)
         }
         async fn track_request_release(
