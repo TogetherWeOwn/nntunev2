@@ -27,9 +27,9 @@ class SetupRecovery(unittest.TestCase):
             root = Path(directory)
             certs = root / "identity"
             create_tls(certs, fixture=True)
-            disposable = Disposable(root / "pg", certs, certs / "ca/ca.crt", "never", True)
+            disposable = Disposable(root / "pg", certs, certs / "ca/ca.crt", "missing", True, ecr_public=True)
             with disposable.running() as cluster:
-                project = cluster.command[-1]
+                project = cluster.command[cluster.command.index("-p") + 1]
                 readbacks = []
                 for resource, options in (("container", ["--all"]), ("network", [])):
                     listing = ["docker", resource, "ls", "-q", "--no-trunc", *options,

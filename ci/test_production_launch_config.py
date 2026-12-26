@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -510,6 +511,54 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(ValueError, key):
                     launch.kofra_storage(KOFRA | {key: bad})
+
+    def test_a_setting_nobody_set_is_refused_or_means_off(self):
+        # Without this, the deploy succeeds and the Worker runs on its own default (#2949).
+        meant = {"PROTECTED_PLAYER_PRODUCTION_ALLOW"}  # an empty list lets nobody in
+        workflow = (Path(__file__).parents[1] / ".github/workflows/deploy-production.yml").read_text()
+        deploy = workflow.split("\n  deploy:\n")[1]
+        passed = re.findall(r"^ +(\w+): \$\{\{ vars\.\w+( \|\| .*)? \}\}$", deploy, re.M)
+        ids = {name: f"{index:032x}" for index, name in enumerate(
+            (name for name, _ in passed if re.fullmatch(r"PRODUCTION_\w+_(HYPERDRIVE|DB)_ID", name)), 1)}
+        # Every switch on, so the settings behind it are read. The fixture and fulfilment exclude each other.
+        switches = {name: "true" for name, _ in passed if name.endswith("_ENABLED")}
+        env = BASE | KOFRA | PLAYBACK | ids | switches | {
+            "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "false", "ART_PRODUCTION_ENABLED": "true",
+            "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true", "PROTECTED_PLAYER_PRODUCTION": "admin",
+            "PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": "ab" * 32}
+        read = set()
+
+        class Settings(dict):
+            def get(self, name, default=None):
+                read.add(name)
+                return super().get(name, default)
+
+        def configs(**changed):
+            given = Settings(env | changed)
+            try:
+                return (launch.api_config(given, verified_hyperdrive_ids=[given[name] for name in ids]),
+                        launch.stream_config(given),
+                        launch.mb_config(given, verified_hyperdrive_ids=[given["PRODUCTION_MB_HYPERDRIVE_ID"]]))
+            except ValueError:
+                return None
+
+        def never_passed(job):
+            return sorted(name for name in read if not re.search(rf"^ +{name}: |\b{name}=", job, re.M))
+
+        self.assertIsNotNone(configs(), "Give the new setting a valid value in `env` above")
+        self.assertEqual(never_passed(deploy), [],
+                         "production-launch-config.py reads these, but deploy-production.yml never passes them")
+        # A command that reads the setting does not pass it.
+        dropped = re.sub(r"^ +PROTECTED_PLAYER_PRODUCTION: .*\n", "", deploy, flags=re.M)
+        self.assertIn("$PROTECTED_PLAYER_PRODUCTION", dropped.replace("{", ""))
+        self.assertEqual(never_passed(dropped), ["PROTECTED_PLAYER_PRODUCTION"])
+        silent = [name for name, fallback in passed if name in read and not fallback
+                  and configs(**{name: ""}) not in (None, configs(**{name: "false"}))]
+        self.assertEqual(
+            sorted(set(silent) - meant), [],
+            "When one of these repository variables is not set, the deploy succeeds and the Worker uses its own default. "
+            "Write the value into deploy-production.yml, as `${{ vars.NAME || '-1' }}`, or `|| ''` when the Worker's "
+            "default is what you want. Or read it with checked(), which refuses an empty one.")
 
     def test_first_release_switches_are_explicit(self):
         env = {key: value for key, value in BASE.items() if key != "PRODUCTION_INVITES_REQUIRED"}
