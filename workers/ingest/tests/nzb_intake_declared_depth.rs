@@ -81,13 +81,16 @@ fn nesting_1025_deep_is_malformed_while_4_deep_passes() {
         let doc = nesting_doc(depth);
         assert!(doc.len() < MAX_NZB_BYTES);
         if ok {
-            assert!(
-                estimate_nzb(&doc).is_ok(),
-                "depth {depth} (1_022 intermediates) should pass",
-            );
-            assert!(
-                estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS).is_ok(),
-                "depth {depth} through DEFAULT_LIMITS should pass",
+            let expected = Ok(nntune_ingest::nzb_intake::IntakeEstimate {
+                file_count: 0,
+                segment_count: 1,
+                declared_bytes: 0,
+            });
+            assert_eq!(estimate_nzb(&doc), expected, "depth {depth}");
+            assert_eq!(
+                estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS),
+                expected,
+                "depth {depth} through DEFAULT_LIMITS",
             );
         } else {
             assert_eq!(
