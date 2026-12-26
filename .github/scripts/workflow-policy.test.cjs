@@ -191,3 +191,370 @@ test("every job that checks out code does not keep the token unless it pushes", 
     }
   }
 });
+
+const { spawnSync } = require("node:child_process");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+
+const REPO_ROOT = join(__dirname, "..", "..");
+const PINNED_RUST = /^\d+\.\d+\.\d+(?:-[a-z0-9_]+-[a-z0-9_-]+)?$/;
+const RUST_TOOLCHAIN_ACTION =
+  /^(?:dtolnay\/rust-toolchain|actions-rs\/toolchain|actions-rust-lang\/setup-rust-toolchain|moonrepo\/setup-rust)(?:@|$)/i;
+const SETUP_RUST_CHANNEL = "${{ steps.toolchain.outputs.channel }}";
+const RUST_PIN_GUIDANCE =
+  "pin Rust in rust-toolchain.toml and install via ./.github/actions/setup-rust, or pass an exact X.Y.Z version";
+
+const actionsDir = join(__dirname, "..", "actions");
+function findActions(current, prefix = "") {
+  const found = [];
+  for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = join(current, entry.name);
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) found.push(...findActions(full, rel));
+    else if (entry.name === "action.yml" || entry.name === "action.yaml") {
+      found.push({ file: rel, text: readFileSync(full, "utf8") });
+    }
+  }
+  return found;
+}
+const actions = findActions(actionsDir);
+
+function shellCommands(script) {
+  const normalized = script.replace(/\\\r?\n/g, " ");
+  const commands = [];
+  let current = [];
+  let token = "";
+  let inToken = false;
+  let quote = null;
+  const flushToken = () => {
+    if (!inToken) return;
+    current.push(token);
+    token = "";
+    inToken = false;
+  };
+  const flushCommand = () => {
+    flushToken();
+    if (current.length) {
+      commands.push(current);
+      current = [];
+    }
+  };
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else token += ch;
+    } else if (quote === '"') {
+      if (ch === "\\" && i + 1 < normalized.length && '"\\$`'.includes(normalized[i + 1])) token += normalized[++i];
+      else if (ch === '"') quote = null;
+      else token += ch;
+    } else if (ch === "#" && !inToken) {
+      while (i < normalized.length && normalized[i] !== "\n") i += 1;
+      flushCommand();
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+    } else if (ch === "\\" && i + 1 < normalized.length) {
+      token += normalized[++i];
+      inToken = true;
+    } else if (/\s/.test(ch)) {
+      if (ch === "\n") flushCommand();
+      else flushToken();
+    } else if (ch === ">" && normalized[i + 1] === "&") {
+      token += ">&";
+      inToken = true;
+      i += 1;
+    } else if (";|&()".includes(ch)) {
+      if ((ch === "&" || ch === "|") && normalized[i + 1] === ch) i += 1;
+      flushCommand();
+    } else {
+      token += ch;
+      inToken = true;
+    }
+  }
+  flushCommand();
+  return commands;
+}
+
+function stripRedirections(args) {
+  const cleaned = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (/^\d*(?:>>?|<>|<)&?(?:\d+|-)?$/.test(args[i])) {
+      if (!/[&]\S+$/.test(args[i]) && !args[i].endsWith(">&-")) i += 1;
+      continue;
+    }
+    if (/^\d*(?:>>?|<)\S+$/.test(args[i])) continue;
+    cleaned.push(args[i]);
+  }
+  return cleaned;
+}
+
+function positionalArgs(args, valueFlags) {
+  const positionals = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("-")) {
+      if (valueFlags.has(arg) && !arg.includes("=")) i += 1;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  return positionals;
+}
+
+const SHELL_PREFIXES = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "exec", "time", "command"]);
+const INSTALL_FLAGS = new Set(["--profile", "-c", "--component", "-t", "--target"]);
+const RUSTUP_SUBCOMMANDS = [
+  { match: ["toolchain", "install"], flags: INSTALL_FLAGS, requireArg: true },
+  { match: ["toolchain", "add"], flags: INSTALL_FLAGS, requireArg: true },
+  { match: ["install"], flags: INSTALL_FLAGS, requireArg: true },
+  { match: ["default"], flags: new Set(), allowNone: true },
+  { match: ["update"], flags: new Set(), requireArg: true },
+  { match: ["override", "set"], flags: new Set(["--path"]), requireArg: true },
+  { match: ["run"], flags: new Set(), firstOnly: true },
+];
+
+function unpinnedRustInRun(script) {
+  const found = [];
+  for (const raw of shellCommands(script)) {
+    let i = 0;
+    while (i < raw.length) {
+      if (SHELL_PREFIXES.has(raw[i])) {
+        i += 1;
+        continue;
+      }
+      if (raw[i] === "env") {
+        i += 1;
+        while (i < raw.length && raw[i].startsWith("-")) i += raw[i] === "-u" || raw[i] === "--unset" ? 2 : 1;
+        continue;
+      }
+      const assign = /^([A-Za-z_]\w*)=(.*)$/.exec(raw[i]);
+      if (!assign) break;
+      if (assign[1] === "RUSTUP_TOOLCHAIN" && !PINNED_RUST.test(assign[2])) found.push(`RUSTUP_TOOLCHAIN=${assign[2]}`);
+      i += 1;
+    }
+    const tokens = stripRedirections(raw.slice(i));
+    if (!tokens.length) continue;
+
+    for (let j = 0; j < tokens.length; j += 1) {
+      const arg = tokens[j];
+      if (arg === "--default-toolchain" || arg.startsWith("--default-toolchain=")) {
+        const val = arg.includes("=") ? arg.slice("--default-toolchain=".length) : (tokens[j + 1] ?? "");
+        if (val !== "none" && !PINNED_RUST.test(val)) found.push(`--default-toolchain ${val}`);
+      }
+    }
+
+    const cmd = tokens[0].split("/").pop();
+    if ((cmd === "cargo" || cmd === "rustc") && tokens[1]?.startsWith("+")) {
+      const tc = tokens[1].slice(1);
+      if (!PINNED_RUST.test(tc)) found.push(`${cmd} +${tc}`);
+      continue;
+    }
+    if (cmd !== "rustup") continue;
+
+    for (let j = 1; j < tokens.length; j += 1) {
+      const arg = tokens[j];
+      if (arg === "--toolchain" || arg.startsWith("--toolchain=")) {
+        const val = arg.includes("=") ? arg.slice("--toolchain=".length) : (tokens[j + 1] ?? "");
+        if (!PINNED_RUST.test(val)) found.push(`rustup --toolchain ${val}`);
+      }
+    }
+
+    let k = 1;
+    while (k < tokens.length && (tokens[k].startsWith("-") || tokens[k].startsWith("+"))) {
+      if (tokens[k].startsWith("+") && !PINNED_RUST.test(tokens[k].slice(1))) found.push(`rustup ${tokens[k]}`);
+      k += 1;
+    }
+    const rule = RUSTUP_SUBCOMMANDS.find(({ match }) => match.every((word, idx) => tokens[k + idx] === word));
+    if (!rule) continue;
+    const label = `rustup ${rule.match.join(" ")}`;
+    const tcs = positionalArgs(tokens.slice(k + rule.match.length), rule.flags);
+    if (rule.requireArg && !tcs.length) found.push(`${label} (missing toolchain)`);
+    for (const tc of rule.firstOnly ? tcs.slice(0, 1) : tcs) {
+      if (!(rule.allowNone && tc === "none") && !PINNED_RUST.test(tc)) found.push(`${label} ${tc}`);
+    }
+  }
+  return found;
+}
+
+function unpinnedRustToolchains(text, { isAction = false, allowSetupRustChannel = false } = {}) {
+  const doc = parse(text);
+  const found = [];
+  const checkEnv = (scope, env) => {
+    if (env && typeof env === "object" && Object.hasOwn(env, "RUSTUP_TOOLCHAIN")) {
+      const val = String(env.RUSTUP_TOOLCHAIN ?? "").trim();
+      if (!PINNED_RUST.test(val)) found.push(`${scope}: RUSTUP_TOOLCHAIN=${val}`);
+    }
+  };
+  checkEnv("workflow", doc.env);
+  const scopes = isAction
+    ? [["action", { steps: Array.isArray(doc.runs?.steps) ? doc.runs.steps : [] }]]
+    : Object.entries(doc.jobs ?? {});
+  for (const [scope, item] of scopes) {
+    checkEnv(scope, item?.env);
+    for (const step of item?.steps ?? []) {
+      checkEnv(scope, step?.env);
+      const uses = typeof step?.uses === "string" ? step.uses.trim() : "";
+      const hasToolchainInput = Boolean(step?.with && Object.hasOwn(step.with, "toolchain"));
+      if (RUST_TOOLCHAIN_ACTION.test(uses) || hasToolchainInput) {
+        const tc = step?.with?.toolchain;
+        const val = typeof tc === "string" ? tc.trim() : "";
+        const ok = (allowSetupRustChannel && val === SETUP_RUST_CHANNEL) || PINNED_RUST.test(val);
+        if (!ok) found.push(`${scope}: toolchain=${val || "<missing>"}`);
+      }
+      if (typeof step?.run === "string") {
+        for (const hit of unpinnedRustInRun(step.run)) found.push(`${scope}: ${hit}`);
+      }
+    }
+  }
+  return found;
+}
+
+function readRustToolchainChannel(rootDir) {
+  return execFileSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["toolchain"]["channel"])',
+      join(rootDir, "rust-toolchain.toml"),
+    ],
+    { encoding: "utf8" },
+  ).trim();
+}
+
+test("rust-toolchain.toml pins an exact Rust release and setup-rust reads and enforces it", () => {
+  const channel = readRustToolchainChannel(REPO_ROOT);
+  assert.match(channel, /^\d+\.\d+\.\d+$/, `rust-toolchain.toml channel must be X.Y.Z, got ${channel}`);
+
+  const setupAction = actions.find(({ file }) => file === "setup-rust/action.yml");
+  assert.ok(setupAction, "missing .github/actions/setup-rust/action.yml");
+  const parsed = parse(setupAction.text);
+  const readStep = parsed.runs.steps.find((step) => step.id === "toolchain");
+  const installStep = parsed.runs.steps.find((step) => RUST_TOOLCHAIN_ACTION.test(step.uses ?? ""));
+  assert.ok(readStep?.run, "setup-rust must define a toolchain reader step");
+  assert.ok(installStep, "setup-rust must invoke dtolnay/rust-toolchain");
+  assert.match(installStep.uses, /@[0-9a-f]{40}$/, "setup-rust toolchain action must be SHA-pinned");
+  assert.equal(installStep.with?.toolchain, SETUP_RUST_CHANNEL);
+
+  const runReader = (cwd, workspace = cwd) => {
+    const outDir = mkdtempSync(join(tmpdir(), "setup-rust-out-"));
+    const outFile = join(outDir, "github-output");
+    writeFileSync(outFile, "", "utf8");
+    try {
+      const res = spawnSync("bash", ["-c", readStep.run], {
+        cwd,
+        env: { ...process.env, GITHUB_OUTPUT: outFile, GITHUB_WORKSPACE: workspace },
+        encoding: "utf8",
+      });
+      return { status: res.status, output: readFileSync(outFile, "utf8").trim(), stderr: res.stderr };
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  };
+
+  const repoRes = runReader(REPO_ROOT);
+  assert.equal(repoRes.status, 0, repoRes.stderr);
+  assert.equal(repoRes.output, `channel=${channel}`);
+  const subdirRes = runReader(join(REPO_ROOT, ".github"), REPO_ROOT);
+  assert.equal(subdirRes.status, 0, subdirRes.stderr);
+  assert.equal(subdirRes.output, `channel=${channel}`);
+
+  const syntheticDir = mkdtempSync(join(tmpdir(), "setup-rust-toml-"));
+  try {
+    writeFileSync(join(syntheticDir, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.89.0"\n', "utf8");
+    const msrvRes = runReader(syntheticDir);
+    assert.equal(msrvRes.status, 0, msrvRes.stderr);
+    assert.equal(msrvRes.output, "channel=1.89.0");
+
+    for (const bad of ['[toolchain]\nchannel = "stable"\n', '[toolchain]\nchannel = "1.101"\n']) {
+      writeFileSync(join(syntheticDir, "rust-toolchain.toml"), bad, "utf8");
+      const badRes = runReader(syntheticDir);
+      assert.notEqual(badRes.status, 0, `expected setup-rust reader to reject ${bad}`);
+    }
+  } finally {
+    rmSync(syntheticDir, { recursive: true, force: true });
+  }
+});
+
+test("unpinned Rust installs in workflows and actions are reported across every written form", () => {
+  const probeWorkflow = (step) =>
+    unpinnedRustToolchains(ci.replace("\njobs:\n", `\njobs:\n  probe:\n    steps:\n      - ${step}\n`)).filter((line) =>
+      line.startsWith("probe:"),
+    );
+  const probeAction = (step) =>
+    unpinnedRustToolchains(`name: Probe\nruns:\n  using: composite\n  steps:\n    - ${step}\n`, { isAction: true });
+
+  const sha = "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8";
+  const rejected = [
+    "run: rustup toolchain install stable --profile minimal --no-self-update --component clippy",
+    "run: rustup toolchain install --profile minimal --component rustfmt,clippy stable",
+    "run: rustup toolchain install --profile=minimal --target=wasm32-unknown-unknown beta",
+    "run: rustup toolchain install nightly --profile minimal",
+    "run: rustup toolchain install 1.101 --profile minimal",
+    'run: rustup toolchain install "$TOOLCHAIN" --profile minimal',
+    "run: |\n          rustup toolchain install \\\n            stable --profile minimal",
+    "run: /usr/local/cargo/bin/rustup toolchain install stable",
+    "run: rustup default stable",
+    "run: rustup default --force-non-host stable",
+    "run: rustup default nightly",
+    "run: rustup default 1.101",
+    "run: rustup update",
+    "run: rustup update stable",
+    "run: rustup override set stable",
+    "run: rustup component add --toolchain stable clippy",
+    "run: rustup run stable cargo test",
+    "run: if ! rustup toolchain install stable; then exit 1; fi",
+    "run: cargo +stable clippy",
+    "run: RUSTUP_TOOLCHAIN=stable cargo test",
+    "run: curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable",
+    `uses: ${sha}\n        with:\n          toolchain: stable\n          components: rustfmt, clippy`,
+    `uses: ${sha}\n        with:\n          toolchain: 1.101`,
+    `uses: ${sha}\n        with:\n          toolchain: stable minus 1 release`,
+    `uses: ${sha}\n        with:\n          toolchain: \${{ env.RUST_CHANNEL }}`,
+    `uses: ${sha}`,
+    `uses: actions-rust-lang/setup-rust-toolchain@${"0".repeat(40)}`,
+    "run: cargo test\n        env:\n          RUSTUP_TOOLCHAIN: stable",
+  ];
+  for (const step of rejected) {
+    assert.ok(probeWorkflow(step).length >= 1, `workflow should reject: ${step}`);
+    assert.ok(probeAction(step.replace(/\n {8}/g, "\n      ")).length >= 1, `action should reject: ${step}`);
+  }
+
+  const accepted = [
+    "uses: ./.github/actions/setup-rust",
+    "uses: ./.github/actions/setup-rust\n        with:\n          components: rustfmt, clippy\n          targets: wasm32-unknown-unknown",
+    `uses: ${sha}\n        with:\n          toolchain: 1.89.0`,
+    "run: |\n          rustup toolchain install 1.89.0 --profile minimal --no-self-update 2>&1 >/dev/null\n          rustup default 1.89.0",
+    "run: rustup default",
+    "run: python3 -I .github/scripts/worker_rust_provenance.py rust",
+    'run: echo "rustup default stable"',
+    "run: |\n          # rustup toolchain install stable\n          cargo --version",
+    'run: cargo test\n        env:\n          RUSTUP_TOOLCHAIN: "1.98.1"',
+  ];
+  for (const step of accepted) {
+    assert.deepEqual(probeWorkflow(step), [], `workflow should accept: ${step}`);
+    assert.deepEqual(probeAction(step.replace(/\n {8}/g, "\n      ")), [], `action should accept: ${step}`);
+  }
+});
+
+for (const { file, text } of workflows) {
+  test(`${file}: Rust toolchains are pinned`, () => {
+    assert.deepEqual(unpinnedRustToolchains(text), [], RUST_PIN_GUIDANCE);
+  });
+}
+
+for (const { file, text } of actions) {
+  test(`.github/actions/${file}: Rust toolchains are pinned`, () => {
+    assert.deepEqual(
+      unpinnedRustToolchains(text, { isAction: true, allowSetupRustChannel: file === "setup-rust/action.yml" }),
+      [],
+      RUST_PIN_GUIDANCE,
+    );
+  });
+}
