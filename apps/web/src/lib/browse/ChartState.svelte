@@ -1,6 +1,8 @@
 <script lang="ts" generics="T">
 	import type { Snippet } from 'svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
+	import { page } from '$app/state';
+	import { signInHref } from '../return-path.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import type { ChartView } from './chart-view.svelte.js';
 
@@ -21,7 +23,7 @@
 {:else if view.kind === 'loading'}
 	<p class="status" role="status">Loading chart…</p>
 {:else if view.kind === 'signin'}
-	<p class="status">Charts are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
+	<p class="status">Charts are for members. <a href={signInHref(page.url)}>Sign in</a> and we will bring you back.</p>
 {:else if view.kind === 'error'}
 	<div class="error" role="alert">
 		<p>This chart didn’t load.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>

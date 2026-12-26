@@ -7,6 +7,8 @@
 	import { mixGroups } from '#lib/catalogue/mixes.js';
 	import { loadMixesWhileMounted, mixes } from '#lib/catalogue/mixes.svelte.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
+	import { page } from '$app/state';
+	import { signInHref } from '#lib/return-path.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 
@@ -35,7 +37,7 @@
 			<EmptyState icon="list-music" title="Your mixes will show up here" hint="Play a few songs and we’ll start building them." action={{ label: 'Find songs', href: '/search' }} />
 		{/if}
 	{:else if view.kind === 'signin'}
-		<p class="notice">Sign in to see your mixes. <a href="/login">Sign in</a> and we will bring you back.</p>
+		<p class="notice">Sign in to see your mixes. <a href={signInHref(page.url)}>Sign in</a> and we will bring you back.</p>
 	{:else if view.kind === 'error'}
 		<section class="notice" role="alert">
 			<p>Your mixes didn’t load. Something went wrong on our side.</p>

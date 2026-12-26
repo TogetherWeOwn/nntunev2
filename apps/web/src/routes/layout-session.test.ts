@@ -42,10 +42,16 @@ describe('deployed member page sessions', () => {
 			const { event, fetch } = request(path, path);
 			const response = await memberPageDenial(event);
 			expect(response?.status).toBe(303);
-			expect(response?.headers.get('location')).toBe('/login');
+			expect(response?.headers.get('location')).toBe('/login?next=' + encodeURIComponent(path));
 			expect(fetch).not.toHaveBeenCalled();
 		}
 	);
+
+	it('keeps the query of the page that was asked for', async () => {
+		const { event } = request('/search?q=blue%20train&type=album', '/search');
+		expect((await memberPageDenial(event))?.headers.get('location'))
+			.toBe('/login?next=%2Fsearch%3Fq%3Dblue%2520train%26type%3Dalbum');
+	});
 
 	it('checks the matched route even when the request path is encoded', async () => {
 		const { event } = request('/%6cibrary', '/library');

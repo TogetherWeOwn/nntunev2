@@ -1,5 +1,6 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient } from '#lib/api/client.js';
+import { askedPath } from '#lib/return-path.js';
 import { stashSignedInEmail } from '#lib/signed-in-email.js';
 import { serializePublicKeyCredential, toRequestOptions } from '#lib/webauthn.js';
 
@@ -48,5 +49,5 @@ export async function signInWithPasskey(email: string, signal: AbortSignal): Pro
 	if (signal.aborted) return;
 	stashSignedInEmail(email);
 	await invalidateLibraryCache('signin');
-	if (!signal.aborted) window.location.href = '/library';
+	if (!signal.aborted) window.location.href = askedPath() ?? '/library';
 }

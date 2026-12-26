@@ -3599,7 +3599,13 @@ where
         }
     }
 
-    async fn send_magic_link_if_allowed(&self, req: &Request, user_id: &str, email: &str) {
+    async fn send_magic_link_if_allowed(
+        &self,
+        req: &Request,
+        user_id: &str,
+        email: &str,
+        return_path: Option<&str>,
+    ) {
         let mail_ip_ok = qa_rate_limit_exempt(self.cfg, req, email)
             || self
                 .store
@@ -3654,7 +3660,9 @@ where
         if !admitted {
             return;
         }
-        let Ok((token, record)) = auth::issue_magic_link(user_id, email, self.now) else {
+        let Ok((token, record)) =
+            auth::issue_magic_link_with_return(user_id, email, return_path, self.now)
+        else {
             return;
         };
         if self.store.insert_magic(&record).await.is_ok() {
@@ -3676,6 +3684,15 @@ where
 struct EmailBody {
     email: String,
     turnstile_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MagicStartBody {
+    email: String,
+    turnstile_token: Option<String>,
+    #[serde(default)]
+    return_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4015,7 +4032,8 @@ where
             Err(_) => return internal(),
         }
     }
-    ctx.send_magic_link_if_allowed(req, &user.id, &email).await;
+    ctx.send_magic_link_if_allowed(req, &user.id, &email, None)
+        .await;
     shape()
 }
 
@@ -4626,7 +4644,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let Some(body) = parse_body::<EmailBody>(req) else {
+    let Some(body) = parse_body::<MagicStartBody>(req) else {
         return generic_auth();
     };
     let Some(email) = normalize_email(&body.email) else {
@@ -4642,7 +4660,8 @@ where
         return response;
     }
     if let Ok(Some(user)) = ctx.store.user_by_email(&email).await {
-        ctx.send_magic_link_if_allowed(req, &user.id, &email).await;
+        ctx.send_magic_link_if_allowed(req, &user.id, &email, body.return_path.as_deref())
+            .await;
     }
     json_response(200, serde_json::json!({"ok": true}))
 }
@@ -4733,10 +4752,19 @@ where
         Ok(false) => return generic_auth(),
         Err(_) => return internal(),
     }
-    let mut resp = json_response(
-        200,
-        serde_json::json!({"ok": true, "email": prepared.used_record.email}),
-    );
+    let mut payload = serde_json::json!({
+        "ok": true,
+        "email": prepared.used_record.email,
+    });
+    if let Some(return_path) = prepared
+        .used_record
+        .return_path
+        .as_deref()
+        .and_then(auth::normalize_magic_return_path)
+    {
+        payload["return_path"] = serde_json::Value::String(return_path);
+    }
+    let mut resp = json_response(200, payload);
     resp.set_cookie = Some(session::set_cookie_header(
         &token,
         session.expires_at.saturating_sub(ctx.now),
@@ -25807,6 +25835,137 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn magic_links_preserve_return_path_per_token() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let song = "/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7";
+        let chart = "/browse/charts/songs?period=day";
+        for body in [
+            serde_json::json!({"email": "a@example.com", "return_path": song}),
+            serde_json::json!({"email": "a@example.com", "return_path": chart}),
+            serde_json::json!({"email": "a@example.com"}),
+        ] {
+            let resp = h.call("POST", "/v1/auth/magic/start", body);
+            assert_eq!(resp.status, 200);
+        }
+        let tokens: Vec<String> = h
+            .mailer
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, token)| token.clone())
+            .collect();
+        assert_eq!(tokens.len(), 3);
+
+        let first = h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": tokens[0]}),
+        );
+        assert_eq!(first.status, 200);
+        let first_body: serde_json::Value = serde_json::from_str(&first.body).unwrap();
+        assert_eq!(first_body["return_path"], song);
+
+        let second = h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": tokens[1]}),
+        );
+        assert_eq!(second.status, 200);
+        let second_body: serde_json::Value = serde_json::from_str(&second.body).unwrap();
+        assert_eq!(second_body["return_path"], chart);
+
+        let third = h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": tokens[2]}),
+        );
+        assert_eq!(third.status, 200);
+        let third_body: serde_json::Value = serde_json::from_str(&third.body).unwrap();
+        assert!(third_body.get("return_path").is_none());
+
+        let replay = h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": tokens[0]}),
+        );
+        assert_eq!(replay.status, 401);
+        assert_eq!(replay.body, r#"{"error":"check your email and try again"}"#);
+    }
+
+    #[test]
+    fn magic_start_drops_invalid_return_path_without_failing_signin() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        for bad in ["//evil.example", "/login"] {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/start",
+                serde_json::json!({"email": "a@example.com", "return_path": bad}),
+            );
+            assert_eq!(resp.status, 200);
+        }
+        let tokens: Vec<String> = h
+            .mailer
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, token)| token.clone())
+            .collect();
+        assert_eq!(tokens.len(), 2);
+        for token in tokens {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/finish",
+                serde_json::json!({"token": token}),
+            );
+            assert_eq!(resp.status, 200);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            assert!(body.get("return_path").is_none());
+        }
+    }
+
+    #[test]
+    fn magic_link_preserves_long_multibyte_search_return_path() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cjk60 = format!("/search?q={}", "%E9%9F%B3".repeat(60));
+        let cjk100 = format!("/search?q={}&type=albums", "%E9%9F%B3".repeat(100));
+        let too_long = format!("/search?q={}", "a".repeat(2039));
+        for path in [&cjk60, &cjk100, &too_long] {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/start",
+                serde_json::json!({"email": "a@example.com", "return_path": path}),
+            );
+            assert_eq!(resp.status, 200);
+        }
+        let tokens: Vec<String> = h
+            .mailer
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, token)| token.clone())
+            .collect();
+        assert_eq!(tokens.len(), 3);
+
+        for (token, expected) in
+            tokens
+                .iter()
+                .zip([Some(cjk60.as_str()), Some(cjk100.as_str()), None])
+        {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/finish",
+                serde_json::json!({"token": token}),
+            );
+            assert_eq!(resp.status, 200);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            assert_eq!(body.get("return_path").and_then(|v| v.as_str()), expected);
+        }
+    }
+
+    #[test]
     fn magic_finish_lost_claim_never_authenticates() {
         let h = harness();
         seed_user(&h, "u1", "a@example.com");
@@ -33790,8 +33949,11 @@ pub(crate) mod tests {
             };
             let id = route["id"].as_str().expect("route id");
             let parsed: Result<(), String> = (match id {
-                "register-start" | "login-start" | "magic-start" => {
+                "register-start" | "login-start" => {
                     serde_json::from_value::<EmailBody>(wire.clone()).map(|_| ())
+                }
+                "magic-start" | "magic-start-return" => {
+                    serde_json::from_value::<MagicStartBody>(wire.clone()).map(|_| ())
                 }
                 "register-finish" | "register-finish-invite" => {
                     serde_json::from_value::<RegisterFinishBody>(wire.clone()).map(|_| ())
@@ -33816,7 +33978,7 @@ pub(crate) mod tests {
             pinned += 1;
         }
         assert_eq!(
-            pinned, 9,
+            pinned, 10,
             "every body-bearing route (incl. the invite variant and the credentials mint) is pinned"
         );
     }

@@ -68,7 +68,7 @@ describe('handle RUM beacon', () => {
 		for (const [path, route] of [['/%6cibrary', '/library'], ['/admin', null]] as const) {
 			const response = await renderRequest('https://nntune.com' + path, route);
 			expect(response.status).toBe(303);
-			expect(response.headers.get('location')).toBe('/login');
+			expect(response.headers.get('location')).toBe('/login?next=' + encodeURIComponent(path));
 			expect(response.headers.get('cache-control')).toBe('private, no-store');
 		}
 	});
@@ -190,7 +190,7 @@ describe('signed-out visitors', () => {
 				expect(await response.json(), routeId).toMatchObject({ code: 'unauthorized' });
 			} else {
 				expect(response.status, routeId).toBe(303);
-				expect(response.headers.get('location'), routeId).toBe('/login');
+				expect(response.headers.get('location'), routeId).toBe('/login?next=' + encodeURIComponent(routeId));
 			}
 		}
 	});

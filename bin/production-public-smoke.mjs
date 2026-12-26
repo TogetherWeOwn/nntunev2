@@ -29,7 +29,9 @@ export async function verifyMemberBoundary({ request = fetch, headers = {} } = {
     const response = await probe(APEX + path, request, { headers: { ...headers, ...extraHeaders } });
     await response.body?.cancel().catch(() => {});
     const location = response.headers.get('location');
-    if (response.status !== 303 || !['/login', APEX + '/login'].includes(location)) {
+    // A release from before the sign-in page knew where to return redirects to a bare `/login`.
+    const signIn = ['/login', '/login?next=' + encodeURIComponent(path)];
+    if (response.status !== 303 || !signIn.some((href) => [href, APEX + href].includes(location))) {
       throw new Error(`${path}: expected an app sign-in redirect, got ${response.status}`);
     }
   };
