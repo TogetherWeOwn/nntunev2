@@ -14,7 +14,7 @@
 
 	let { data }: { data: PageData } = $props();
 	let retired = $state.raw<AccountSession>();
-	let warningThreshold = $state<number | null>(null);
+	let warning = $state<{ period: string; planId: string; threshold: number } | null>(null);
 	let actionError = $state<string | null>(null);
 	let busy = $state<'checkout' | 'portal' | null>(null);
 	const accountEnded = $derived(!!data.owner && (retired === data.owner || !data.owner.isCurrent()));
@@ -24,7 +24,7 @@
 		if (!owner) return;
 		const clear = () => {
 			retired = owner;
-			warningThreshold = null;
+			warning = null;
 			actionError = null;
 			busy = null;
 		};
@@ -73,12 +73,25 @@
 		const scored = evaluateUsage(livePlan, data.usage);
 		return data.canUpgrade ? scored : { ...scored, upgradeTo: null };
 	});
+	const warningThreshold = $derived(
+		warning !== null &&
+			data.usage?.period === warning.period &&
+			plan.id === warning.planId &&
+			status !== null &&
+			status.streamFraction >= warning.threshold / 100
+			? warning.threshold
+			: null
+	);
 
 	$effect(() => {
 		if (!data.owner?.isCurrent() || !planHydrationDone || !data.usage || !status) return;
 		const pending = pendingUsageWarnings(data.usage.period, status.streamFraction);
 		if (pending.length === 0) return;
-		warningThreshold = pending[pending.length - 1];
+		warning = {
+			period: data.usage.period,
+			planId: plan.id,
+			threshold: pending[pending.length - 1]
+		};
 		markUsageWarningsShown(data.usage.period, pending);
 	});
 
@@ -115,6 +128,9 @@
 		}
 	}
 </script>
+
+<!-- Back from Stripe restores this page as it was left, so the button, warning and plan are out of date. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) { busy = null; warning = null; void invalidateAll(); } }} />
 
 <svelte:head>
 	<title>Billing — NNTune v2</title>

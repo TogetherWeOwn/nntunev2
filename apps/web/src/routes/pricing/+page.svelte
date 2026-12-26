@@ -62,6 +62,9 @@
 	}
 </script>
 
+<!-- Back from Stripe restores this page as it was left, with a checkout still starting. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) pendingPlan = null; }} />
+
 <svelte:head>
 	<title>Plans and pricing — NNTune v2</title>
 	<meta
