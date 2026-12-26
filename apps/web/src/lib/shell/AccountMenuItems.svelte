@@ -5,6 +5,7 @@
 	import { shortcutsRequest } from './shortcuts-request.svelte.js';
 	import { t } from '../settings/preferences.svelte.js';
 	import { signOut } from './sign-out.js';
+	import { signingOut } from './signing-out.svelte.js';
 
 	type Appearance = 'system' | 'light' | 'dark';
 	const APPEARANCE_CHOICES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
@@ -53,7 +54,9 @@
 		</button>
 	{/each}
 </div>
-<button type="button" role="menuitem" onclick={() => { close(); void signOut(); }}>{t('menu.signOut')}</button>
+<button type="button" role="menuitem" aria-disabled={signingOut.now} onclick={() => { if (!signingOut.now) void signOut().then(close); }}>
+	{t(signingOut.now ? 'menu.signingOut' : 'menu.signOut')}
+</button>
 
 <style>
 	[role^='menuitem'] {
@@ -71,7 +74,8 @@
 		text-decoration: none;
 		font: inherit;
 	}
-	[role^='menuitem']:not(:disabled):hover { background: var(--nt-shell-hover); }
+	[role^='menuitem']:not(:disabled, [aria-disabled='true']):hover { background: var(--nt-shell-hover); }
+	[aria-disabled='true'] { color: var(--nt-fg-muted); cursor: default; }
 	.group {
 		display: flex;
 		flex-direction: column;

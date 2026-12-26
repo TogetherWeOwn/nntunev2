@@ -1,0 +1,566 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, expect, firefox, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { tracks } from './fixtures/catalogue-mocks.js';
+import { PlaylistApi } from './fixtures/playlist-mocks.js';
+
+/**
+ * A real server for the site and a made-up API, so that a request counts only once it has left the browser.
+ * Playwright's own routes would hold a request that a page sends as it closes.
+ */
+class Site {
+	api = new PlaylistApi({ playlists: [{ id: 'road', name: 'Road trip', track_mbids: tracks.slice(0, 5).map(({ mbid }) => mbid) }] });
+	/** Who is still signed in, and every sign-out with who it was for. */
+	signedIn = new Set(['A', 'B']);
+	outs: string[] = [];
+	/** How long an edit waits for its answer. */
+	slow = 0;
+	/** How long a sign-out response is held back (still sending Set-Cookie clear when it returns). */
+	logoutSlow = 0;
+	origin = '';
+	elsewhere = '';
+	private upstreamHost = '127.0.0.1';
+	private upstreamPort = 4173;
+	private timers = new Set<ReturnType<typeof setTimeout>>();
+	private server = http.createServer((req, res) => void this.answer(req, res).catch(() => res.destroy()));
+
+	private async findUpstream(port: number) {
+		for (const host of ['127.0.0.1', '::1']) {
+			const ok = await new Promise<boolean>((resolve) => {
+				const req = http.request({ host, port, method: 'HEAD', path: '/login', timeout: 2000 }, (res) => {
+					res.resume();
+					resolve(true);
+				});
+				req.on('timeout', () => { req.destroy(); resolve(false); });
+				req.on('error', () => resolve(false));
+				req.end();
+			});
+			if (ok) return host;
+		}
+		throw new Error(`Preview server did not answer on 127.0.0.1 or ::1 port ${port}`);
+	}
+
+	async open(baseURL?: string) {
+		this.upstreamPort = Number(new URL(baseURL ?? 'http://localhost:4173').port) || 4173;
+		this.upstreamHost = await this.findUpstream(this.upstreamPort);
+		await new Promise<void>((ready) => this.server.listen(0, ready));
+		const { port } = this.server.address() as { port: number };
+		this.origin = `http://localhost:${port}`;
+		this.elsewhere = `http://127.0.0.1:${port}/elsewhere`;
+		return this;
+	}
+	close() {
+		for (const timer of this.timers) clearTimeout(timer);
+		this.timers.clear();
+		this.server.closeAllConnections();
+		this.server.close();
+	}
+	songs = () => this.api.playlists.get('road')!.track_mbids.length;
+
+	private async answer(req: http.IncomingMessage, res: http.ServerResponse) {
+		const { pathname } = new URL(req.url!, this.origin), method = req.method!, parts: Buffer[] = [];
+		for await (const part of req) parts.push(part as Buffer);
+		const body = Buffer.concat(parts);
+		const json = (value: unknown, status = 200, headers = {}) => void res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(status === 204 ? undefined : JSON.stringify(value));
+		if (pathname === '/elsewhere') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Elsewhere</title>');
+		if (!pathname.startsWith('/v1/') && pathname !== '/api/library') {
+			return void http.request({
+				host: this.upstreamHost,
+				port: this.upstreamPort,
+				method,
+				path: req.url,
+				agent: false,
+				headers: { ...req.headers, host: `localhost:${this.upstreamPort}` }
+			}, (page) => {
+				res.writeHead(page.statusCode!, page.headers);
+				page.pipe(res);
+			}).on('error', (error) => {
+				console.error('sign-out-leave upstream error:', error);
+				res.destroy();
+			}).end(body);
+		}
+		if (pathname === '/v1/auth/magic/finish') return json({ ok: true, email: 'b@example.test' }, 200, { 'set-cookie': 'sid=B; Path=/; HttpOnly' });
+		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
+		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
+			this.outs.push(`${who} ${pathname.split('/').at(-1)}`);
+			this.signedIn.delete(who);
+			if (this.logoutSlow > 0) await new Promise<void>((done) => {
+				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutSlow);
+				timer.unref?.();
+				this.timers.add(timer);
+			});
+			return json({ ok: true }, 200, { 'set-cookie': 'sid=; Path=/; Max-Age=0' });
+		}
+		const session = { 'x-nntune-session-binding': `${who.repeat(42)}A` };
+		if (pathname.startsWith('/v1/me/playlist')) {
+			if (method !== 'GET') await new Promise<void>((done) => {
+				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.slow);
+				timer.unref?.();
+				this.timers.add(timer);
+			});
+			if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
+			return this.api.handle({
+				request: () => ({ url: () => this.origin + req.url, method: () => method, headers: () => req.headers, postData: () => body.toString(), postDataJSON: () => JSON.parse(body.toString()) }),
+				fulfill: async ({ status, json: value }: { status?: number; json?: unknown }) => json(value, status)
+			} as unknown as Route);
+		}
+		const song = tracks.find(({ mbid }) => pathname === `/v1/tracks/${mbid}`);
+		if (song) return json(song);
+		if (pathname === '/api/library') return json([], 200, session);
+		if (pathname === '/v1/me/likes/session') return json({ session_binding: session['x-nntune-session-binding'], same_member: true, items: [] });
+		if (pathname === '/v1/me/settings') return json({ show_unavailable: true });
+		if (pathname === '/v1/me/subscription') return json({ state: 'no_subscription', planId: null, status: null, currentPeriodEnd: null, graceUntil: null, cancelAtPeriodEnd: false });
+		return json({ code: 'not_found', message: 'x', retryable: false }, 404);
+	}
+}
+
+const test = base.extend<{ site: Site }>({
+	site: async ({ baseURL }, use) => {
+		const site = await new Site().open(baseURL);
+		await use(site);
+		site.close();
+	}
+});
+test.use({ viewport: { width: 1440, height: 900 } });
+
+const rows = (page: Page) => page.getByRole('list', { name: 'Road trip tracks' }).getByRole('listitem');
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** Opens a link of the app, so the page and its waiting edits stay. */
+async function follow(page: Page, path: string) {
+	await page.evaluate((href) => {
+		const link = Object.assign(document.createElement('a'), { href });
+		document.body.append(link);
+		link.click();
+		link.remove();
+	}, path);
+	await page.waitForURL(`**${path}`);
+}
+
+const BUTTONS = {
+	'the account menu': { sent: 'A logout', press: async (page: Page) => {
+		await page.getByRole('button', { name: 'Account menu' }).click();
+		await page.getByRole('menuitem', { name: 'Sign out' }).click();
+	} },
+	'Sign out on Account security': { sent: 'A logout', press: (page: Page) => page.getByRole('button', { name: 'Sign out', exact: true }).click() },
+	'Sign out everywhere': { sent: 'A revoke-all', press: (page: Page) => page.getByRole('button', { name: 'Sign out everywhere' }).click() }
+};
+type Button = keyof typeof BUTTONS;
+const buttons = Object.keys(BUTTONS) as Button[];
+
+/** A removes `songs` songs one right after another and stands before `button`. */
+async function edit(context: BrowserContext, site: Site, button: Button, songs: number, slow: number) {
+	await context.addCookies([{
+		name: 'sid',
+		value: 'A',
+		url: site.origin,
+		expires: Math.floor(Date.now() / 1000) + 3600
+	}]);
+	const page = await context.newPage();
+	await page.goto(`${site.origin}/playlist/road`);
+	await expect(rows(page)).toHaveCount(5);
+	site.slow = slow;
+	for (let left = 4; left >= 5 - songs; left--) {
+		await rows(page).first().getByTestId('track-more').click();
+		await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+		await expect(rows(page)).toHaveCount(left);
+	}
+	if (button !== 'the account menu') {
+		await follow(page, '/account/security');
+		await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+	}
+	return page;
+}
+
+const LEAVES: Record<string, (page: Page, site: Site) => Promise<unknown>> = {
+	'closes the tab': (page) => Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]),
+	reloads: (page) => page.reload(),
+	'opens another site': (page, site) => page.goto(site.elsewhere)
+};
+
+async function expectSignedOutPage(page: Page, origin: string) {
+	await page.goto(`${origin}/playlist/road`);
+	await expect(page.getByText(/Sign in to see this playlist\.|^Sign in$/).first()).toBeVisible({ timeout: 10_000 });
+	await expect(rows(page)).toHaveCount(0);
+	const status = await page.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+	expect(status).toBe(401);
+}
+
+for (const button of buttons) {
+	const { press, sent } = BUTTONS[button];
+
+	for (const [how, leave] of Object.entries(LEAVES)) test(`${button}: a member who ${how} while edits wait is signed out, once`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 2, 1500);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(300);
+		expect(site.outs, 'the sign-out still waits').toEqual([]);
+		await leave(page, site);
+		await expect.poll(() => site.outs).toEqual([sent]);
+		await sleep(2000);
+		expect(site.outs).toEqual([sent]);
+		const again = await context.newPage();
+		await expectSignedOutPage(again, site.origin);
+	});
+
+	for (const slow of [400, 1500]) test(`${button}: all of three edits are stored when each answer takes ${slow} ms`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 3, slow);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await page.waitForURL('**/login');
+		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+	});
+
+	test(`${button}: an edit without an answer holds the sign-out up for about five seconds, and the button says so`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 1, 20_000);
+		page.on('dialog', (dialog) => void dialog.accept());
+		const from = Date.now();
+		await press(page);
+		await expect(page.getByRole(button === 'the account menu' ? 'menuitem' : 'button', { name: /^Signing out/ })).toBeVisible();
+		await page.waitForURL('**/login');
+		expect(Date.now() - from).toBeGreaterThan(4500);
+		expect(Date.now() - from).toBeLessThan(8000);
+		expect(site.outs).toEqual([sent]);
+	});
+
+	for (const leaves of [true, false]) test(`${button}: someone else who signs in during the wait stays signed in when the page ${leaves ? 'is left' : 'stays'}`, async ({ context, site }) => {
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 1, 4000);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		await other.waitForURL('**/library');
+		if (leaves) await LEAVES['closes the tab']!(page, site);
+		await sleep(4000);
+		expect([site.outs, site.signedIn.has('B')]).toEqual([[], true]);
+	});
+}
+
+test('Sign out everywhere asks before the wait, and Cancel sends nothing', async ({ context, site }) => {
+	const page = await edit(context, site, 'Sign out everywhere', 1, 4000);
+	const question = page.waitForEvent('dialog');
+	const press = BUTTONS['Sign out everywhere'].press(page);
+	const dialog = await question;
+	expect(site.songs(), 'the edit still waits').toBe(5);
+	await dialog.dismiss();
+	await press;
+	await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+	await LEAVES['closes the tab']!(page, site);
+	await sleep(2500);
+	expect(site.outs).toEqual([]);
+});
+
+for (const button of ['Sign out on Account security', 'Sign out everywhere'] as const) test(`${button}: still goes out after the member has gone to another page of the app`, async ({ context, site }) => {
+	const page = await edit(context, site, button, 2, 1000);
+	page.on('dialog', (dialog) => void dialog.accept());
+	await BUTTONS[button].press(page);
+	await follow(page, '/library');
+	await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([BUTTONS[button].sent]);
+	expect(site.songs()).toBe(3);
+});
+
+for (const button of buttons) test(`${button}: Back after leaving sends no second sign-out`, async ({ site }, info) => {
+	// Playwright turns the back/forward cache off.
+	const browser = await chromium.launch({ ignoreDefaultArgs: ['--disable-back-forward-cache'] });
+	try {
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+		const page = await edit(context, site, button, 2, 1500);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await page.evaluate(() => addEventListener('pageshow', ({ persisted }) => sessionStorage.setItem('restored', String(persisted))));
+		await BUTTONS[button].press(page);
+		await sleep(300);
+		await page.goto(site.elsewhere);
+		await expect.poll(() => site.outs).toEqual([BUTTONS[button].sent]);
+		await page.goBack();
+		await sleep(6000);
+		info.annotations.push({ type: 'restored from the cache', description: String(await page.evaluate(() => sessionStorage.getItem('restored'))) });
+		console.log(`${button}: restored from the back/forward cache: ${await page.evaluate(() => sessionStorage.getItem('restored'))}, now at ${new URL(page.url()).pathname}`);
+		expect(site.outs).toEqual([BUTTONS[button].sent]);
+		await expect(rows(page)).toHaveCount(0);
+	} finally {
+		await browser.close();
+	}
+});
+
+for (const button of buttons) {
+	const { press, sent } = BUTTONS[button];
+
+	for (const how of ['only-tab close', 'whole-browser quit'] as const) {
+		test(`persistent Chromium ${button}: ${how} during wait signs out on reopen`, async ({ site }) => {
+			test.setTimeout(90_000);
+			const dir = mkdtempSync(join(tmpdir(), 'nntune-ch-profile-'));
+			let context: BrowserContext | undefined;
+			try {
+				context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+				const page = await edit(context, site, button, 1, 20_000);
+				for (const extra of context.pages()) if (extra !== page) await extra.close();
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await sleep(300);
+				expect(site.outs, 'the sign-out still waits').toEqual([]);
+				const closed = new Promise<void>((resolve) => context!.once('close', () => resolve()));
+				if (how === 'whole-browser quit') {
+					const cdp = await context.newCDPSession(page);
+					await cdp.send('Browser.close').catch(() => {});
+				} else {
+					await page.close({ runBeforeUnload: true }).catch(() => {});
+				}
+				await Promise.race([closed, sleep(2000)]);
+				await context.close().catch(() => {});
+				if (how === 'only-tab close') {
+					await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+				} else {
+					expect(site.outs, 'whole-browser quit skips pagehide').toEqual([]);
+				}
+				context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+				const reopened = await context.newPage();
+				await reopened.goto(`${site.origin}/library`);
+				await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+				if (how === 'whole-browser quit') {
+					await expect(reopened).toHaveURL(/\/login/, { timeout: 10_000 });
+				}
+				const status = await reopened.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+				expect(status).toBe(401);
+				await sleep(500);
+				expect(site.outs).toEqual([sent]);
+			} finally {
+				await context?.close().catch(() => {});
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test(`Chromium ${button}: slow logout after tab close never clears replacement sign-in`, async ({ context, site }) => {
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 1, 20_000);
+		site.logoutSlow = 1200;
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(400);
+		await Promise.all([page.waitForEvent('close'), page.close()]);
+		await sleep(25);
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		await other.waitForURL('**/library', { timeout: 15_000 });
+		await sleep(2000);
+		const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+		console.log(`Chromium race ${button}: outs=${JSON.stringify(site.outs)} bStatus=${status}`);
+		expect(site.signedIn.has('B')).toBe(true);
+		expect(status).toBe(200);
+		expect([[], [sent]]).toContainEqual(site.outs);
+	});
+}
+
+test.describe('Firefox', () => {
+	const CLOSE_RUNS = 10;
+
+	async function launchFirefox() {
+		const home = mkdtempSync(join(tmpdir(), 'nntune-ff-home-'));
+		try {
+			const browser = await firefox.launch({
+				env: {
+					...process.env,
+					HOME: home,
+					XDG_CONFIG_HOME: join(home, '.config'),
+					XDG_CACHE_HOME: join(home, '.cache')
+				}
+			});
+			return {
+				browser,
+				close: async () => {
+					try {
+						await browser.close();
+					} finally {
+						rmSync(home, { recursive: true, force: true });
+					}
+				}
+			};
+		} catch (error) {
+			rmSync(home, { recursive: true, force: true });
+			throw error;
+		}
+	}
+
+	for (const button of buttons) {
+		const { press, sent } = BUTTONS[button];
+
+		test(`${button}: closing the only tab while edits wait signs out without reopening (${CLOSE_RUNS} runs)`, async ({ baseURL }) => {
+			test.setTimeout(180_000);
+			const ff = await launchFirefox();
+			const { browser } = ff;
+			const failures: string[] = [];
+			try {
+				for (let run = 0; run < CLOSE_RUNS; run++) {
+					const runSite = await new Site().open(baseURL);
+					const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+					try {
+						const page = await edit(context, runSite, button, 2, 1500);
+						page.on('dialog', (dialog) => void dialog.accept());
+						if (run === 0) {
+							const swInfo = await page.evaluate(async () => {
+								try {
+									const reg = await navigator.serviceWorker?.getRegistration('/');
+									return `${reg?.active?.state ?? reg?.installing?.state ?? 'none'} (${reg?.active?.scriptURL ?? 'no-active'})`;
+								} catch (error) {
+									return `error:${error instanceof Error ? error.name : String(error)}`;
+								}
+							});
+							console.log(`Firefox ${button} run 0 sw: ${swInfo}`);
+						}
+						await press(page);
+						await sleep(run % 2 === 0 ? 250 : 300);
+						if (runSite.outs.length !== 0) {
+							failures.push(`run ${run}: sign-out left early (${JSON.stringify(runSite.outs)})`);
+							continue;
+						}
+						const closeOptions = run % 2 === 0 ? { runBeforeUnload: true } : undefined;
+						await Promise.all([page.waitForEvent('close'), page.close(closeOptions)]);
+						let signedOut = false;
+						try {
+							await expect.poll(() => runSite.outs, { timeout: 10_000 }).toEqual([sent]);
+							signedOut = true;
+						} catch {
+							failures.push(`run ${run}: no sign-out after close (got ${JSON.stringify(runSite.outs)})`);
+						}
+						if (signedOut) {
+							await sleep(500);
+							if (runSite.outs.length !== 1 || runSite.outs[0] !== sent) {
+								failures.push(`run ${run}: unexpected sign-out count (${JSON.stringify(runSite.outs)})`);
+							}
+							if (run === 0) {
+								const again = await context.newPage();
+								await expectSignedOutPage(again, runSite.origin);
+							}
+						}
+					} catch (error) {
+						failures.push(`run ${run}: ${error instanceof Error ? error.message : String(error)}`);
+					} finally {
+						await context.close().catch(() => {});
+						runSite.close();
+					}
+				}
+				console.log(`Firefox ${button}: ${CLOSE_RUNS - failures.length}/${CLOSE_RUNS} signed out without reopen${failures.length ? ` — ${failures.join('; ')}` : ''}`);
+				expect(failures).toEqual([]);
+			} finally {
+				await ff.close();
+			}
+		});
+
+		for (const how of ['reloads', 'opens another site'] as const) {
+			test(`${button}: a member who ${how} in the only tab while edits wait is signed out, once (3 runs)`, async ({ baseURL }) => {
+				test.setTimeout(120_000);
+				const ff = await launchFirefox();
+				const { browser } = ff;
+				const failures: string[] = [];
+				try {
+					for (let run = 0; run < 3; run++) {
+						const runSite = await new Site().open(baseURL);
+						const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+						try {
+							const page = await edit(context, runSite, button, 2, 1500);
+							page.on('dialog', (dialog) => void dialog.accept());
+							await press(page);
+							await sleep(300);
+							if (runSite.outs.length !== 0) {
+								failures.push(`run ${run}: sign-out left early (${JSON.stringify(runSite.outs)})`);
+								continue;
+							}
+							await LEAVES[how]!(page, runSite);
+							try {
+								await expect.poll(() => runSite.outs, { timeout: 10_000 }).toEqual([sent]);
+								await sleep(1000);
+								if (runSite.outs.length !== 1 || runSite.outs[0] !== sent) {
+									failures.push(`run ${run}: unexpected sign-out count (${JSON.stringify(runSite.outs)})`);
+								}
+							} catch {
+								failures.push(`run ${run}: no sign-out after ${how} (got ${JSON.stringify(runSite.outs)})`);
+							}
+						} catch (error) {
+							failures.push(`run ${run}: ${error instanceof Error ? error.message : String(error)}`);
+						} finally {
+							await context.close().catch(() => {});
+							runSite.close();
+						}
+					}
+					console.log(`Firefox ${button} ${how}: ${3 - failures.length}/3 signed out${failures.length ? ` — ${failures.join('; ')}` : ''}`);
+					expect(failures).toEqual([]);
+				} finally {
+					await ff.close();
+				}
+			});
+		}
+
+		test(`${button}: slow logout after tab close never clears replacement sign-in`, async ({ site }) => {
+			test.setTimeout(60_000);
+			const ff = await launchFirefox();
+			const { browser } = ff;
+			try {
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				const other = await context.newPage();
+				await other.goto(`${site.origin}/auth/magic?token=b`);
+				await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+				const page = await edit(context, site, button, 1, 20_000);
+				site.logoutSlow = 1200;
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await sleep(400);
+				await Promise.all([page.waitForEvent('close'), page.close()]);
+				await sleep(25);
+				await other.getByRole('button', { name: /sign in with this link/i }).click();
+				await other.waitForURL('**/library', { timeout: 15_000 });
+				await sleep(2000);
+				const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+				console.log(`Firefox race ${button}: outs=${JSON.stringify(site.outs)} bStatus=${status}`);
+				expect(site.signedIn.has('B')).toBe(true);
+				expect(status).toBe(200);
+				expect([[], [sent]]).toContainEqual(site.outs);
+			} finally {
+				await ff.close();
+			}
+		});
+
+		test(`${button}: someone else who signs in during the wait stays signed in when the tab closes`, async ({ site }) => {
+			test.setTimeout(60_000);
+			const ff = await launchFirefox();
+			const { browser } = ff;
+			try {
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				const other = await context.newPage();
+				await other.goto(`${site.origin}/auth/magic?token=b`);
+				await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+				const page = await edit(context, site, button, 1, 4000);
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await other.getByRole('button', { name: /sign in with this link/i }).click();
+				await other.waitForURL('**/library');
+				await Promise.all([page.waitForEvent('close'), page.close()]);
+				await sleep(3000);
+				expect([site.outs, site.signedIn.has('B')]).toEqual([[], true]);
+			} finally {
+				await ff.close();
+			}
+		});
+
+		test(`${button}: all of three edits are stored when each answer takes 400 ms`, async ({ site }) => {
+			test.setTimeout(60_000);
+			const ff = await launchFirefox();
+			const { browser } = ff;
+			try {
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				const page = await edit(context, site, button, 3, 400);
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await page.waitForURL('**/login');
+				expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+			} finally {
+				await ff.close();
+			}
+		});
+	}
+});

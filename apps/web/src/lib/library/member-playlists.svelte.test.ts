@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, PENDING_PREFIX, PENDING_SIGN_OUT_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
@@ -59,7 +59,7 @@ const newBrowser = () => {
 	// The keys of a browser's storage are its own properties.
 	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
-		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
+		setItem: (key: string, value: string) => void (key === AUTH_GENERATION_KEY ? (generation = value) : kept.set(key, value)), removeItem: (key: string) => void kept.delete(key)
 	}, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }), sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
@@ -130,6 +130,328 @@ it('sends writes to one playlist one after another', async () => {
 	release();
 	await Promise.all([removed, order]);
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
+});
+
+/** Two songs removed one right after another, then Sign out. An edit gets its answer only from `answer`. */
+const signOutAfterEdits = async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting: ((reply: Response) => void)[] = [], { signOut } = await import('../shell/sign-out.js');
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json({ folders: [], playlists: [row('a', 'Mix')] });
+		return url.endsWith('/logout') ? new Response(null, { status: 204 }) : new Promise<Response>((resolve) => waiting.push(resolve));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	const out = signOut(), sent = (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count));
+	await sent(1);
+	const answer = (at: number, reply = new Response(null, { status: 204 })) => waiting[at]!(reply);
+	return { store, out, sent, answer, writes: () => calls().filter((call) => !call.startsWith('GET')) };
+};
+const REMOVED = [1, 2].map((n) => `DELETE /v1/me/playlists/a/tracks/${MBID(n)}`), LOGOUT = 'POST /v1/session/logout';
+
+it('signs out only once every edit has its answer, also one made meanwhile', async () => {
+	const { store, out, sent, answer, writes } = await signOutAfterEdits();
+	answer(0);
+	await sent(2);
+	void store.create({ name: 'Late' });
+	await sent(3);
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists']);
+	answer(1);
+	await turn();
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists']);
+	answer(2, Response.json(row('b', 'Late'), { status: 201 }));
+	await out;
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists', LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('signs out after five seconds when an edit gets no answer', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, writes } = await signOutAfterEdits();
+		await vi.advanceTimersByTimeAsync(4500);
+		expect(writes()).toEqual(REMOVED.slice(0, 1));
+		await vi.advanceTimersByTimeAsync(1000);
+		await out;
+		expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+		expect(window.location.href).toBe('/login');
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each([true, false])('does not end the session of someone who signed in while it waited (heard of it: %s)', async (heard) => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	switchAccount(heard);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
+it('signs out at once and only once when the member leaves the page during the wait', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	// Nothing runs after this event in a page that is closed, so the request has to be out already.
+	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ keepalive: true, credentials: 'include' });
+	// Back brings the page back as it was.
+	window.dispatchEvent(new Event('pagehide'));
+	window.dispatchEvent(new Event('pageshow'));
+	answer(0);
+	await out;
+	await turn();
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(window.location.href).toBe('/login');
+});
+
+it.each([true, false])('sends no sign-out for someone who signed in before the page was left (heard of it: %s)', async (heard) => {
+	const { answer, out, writes } = await signOutAfterEdits();
+	await turn();
+	switchAccount(heard);
+	window.dispatchEvent(new Event('pagehide'));
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+it('reloads instead of redirecting to login when someone else signed in before pageshow', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	switchAccount(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await turn();
+	expect(reload).toHaveBeenCalledOnce();
+	expect(window.location.href).toBe('/library');
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	answer(0);
+	await out;
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(window.location.href).toBe('/library');
+});
+
+it('sends no sign-out on pagehide while an auth transition marker is pending', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	kept.set(`${PENDING_PREFIX}pending-1`, '');
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).not.toContain(LOGOUT);
+	kept.delete(`${PENDING_PREFIX}pending-1`);
+	switchAccount(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+const signOutWithSw = async (statusReply = true, hasOther = false) => {
+	const messages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }> = [];
+	const swState = {
+		heldWatchLock: false,
+		watchLockReleased: false,
+		statusReply
+	};
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther });
+			else if (data.type === 'status') ports?.[0]?.postMessage({ ok: swState.statusReply });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	const registration = { active: worker, waiting: null, installing: null };
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				if (name.startsWith('nntune.signout.watch.')) {
+					swState.heldWatchLock = true;
+					try {
+						return await cb({ name, mode: 'exclusive' });
+					} finally {
+						swState.heldWatchLock = false;
+						swState.watchLockReleased = true;
+					}
+				}
+				return cb({ name, mode: 'shared' });
+			}
+		},
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => registration),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const harness = await signOutAfterEdits();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	await turn();
+	return { ...harness, messages, swState, worker };
+};
+
+it('arms the service worker watchdog while holding the watch lock until normal completion cancels it', async () => {
+	const { out, sent, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	expect(arm).toMatchObject({
+		type: 'arm',
+		base: 'https://api.example.test',
+		path: '/v1/session/logout',
+		fromGen: 'first',
+		nextGen: expect.any(String),
+		lock: expect.stringMatching(/^nntune\.signout\.watch\./)
+	});
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen
+	});
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!).leftAt).toBeUndefined();
+	expect(swState.heldWatchLock).toBe(true);
+	expect(writes()).toEqual([REMOVED[0]]);
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	expect(swState.watchLockReleased).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(writes()).toEqual([...REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('sends keepalive fetch and cancels SW backup on single-tab pagehide', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw(true, false);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ keepalive: true, credentials: 'include' });
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
+	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false));
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(window.location.href).toBe('/login');
+	answer(0);
+});
+
+it('keeps the pending sign-out marker on single-tab pagehide when the keepalive reply is still pending', async () => {
+	const { out, answer, messages } = await signOutWithSw(true, false);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	const plain = fetchMock.getMockImplementation()!;
+	let finishLogout = () => {};
+	fetchMock.mockImplementation((url: string, init: RequestInit) =>
+		url.endsWith('/logout')
+			? new Promise<Response>((resolve) => (finishLogout = () => resolve(new Response(null, { status: 204 }))))
+			: plain(url, init));
+	window.dispatchEvent(new Event('pagehide'));
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen,
+		leftAt: expect.any(Number)
+	});
+	finishLogout();
+	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false));
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	answer(0);
+});
+
+it('releases the watch lock without a duplicate tab fetch on multi-tab pagehide and checks SW status on pageshow', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw(true, true);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	window.dispatchEvent(new Event('pagehide'));
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen,
+		leftAt: expect.any(Number)
+	});
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(messages.some((msg) => msg.type === 'status' && msg.id === arm.id)).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/login');
+	answer(0);
+});
+
+it('reloads instead of redirecting on pageshow when another account signed in after multi-tab SW pagehide', async () => {
+	const { out, answer, writes, swState } = await signOutWithSw(true, true);
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	window.dispatchEvent(new Event('pagehide'));
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	switchAccount(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(reload).toHaveBeenCalledOnce();
+	expect(window.location.href).toBe('/library');
+	answer(0);
+});
+
+it('cancels the armed service worker watch and clears the marker when another account signs in during the wait', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true));
+	expect(swState.watchLockReleased).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
+it('cancels the armed service worker watch and clears the marker on pagehide while an auth transition marker is pending', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	kept.set(`${PENDING_PREFIX}pending-2`, '');
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe('first');
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(writes()).not.toContain(LOGOUT);
+	kept.delete(`${PENDING_PREFIX}pending-2`);
+	switchAccount(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+it('clears the pending sign-out marker when sign-out fails while the tab stays open', async () => {
+	const { out, sent, answer } = await signOutWithSw();
+	const plain = fetchMock.getMockImplementation()!;
+	fetchMock.mockImplementation((url: string, init: RequestInit) =>
+		url.endsWith('/logout') ? Promise.resolve(new Response(null, { status: 500 })) : plain(url, init));
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(window.location.href).toBe('/library');
 });
 
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {

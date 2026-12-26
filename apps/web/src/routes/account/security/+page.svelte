@@ -1,16 +1,17 @@
 <script lang="ts">
 	import '#lib/design/page.css';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { PageProps } from './$types';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { captureAuthFence } from '#lib/auth-fence.js';
 	import { notifyLocalAuthTransition } from '#lib/auth-transition.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
 
 	type Props = { data?: Partial<PageProps['data']> | void };
 	let { data = { sessionCheckFailed: false } }: Props = $props();
-	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
+	const client = (fetchFn?: typeof fetch) => new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, fetchFn });
 	let alive = true;
 	onDestroy(() => {
 		alive = false;
@@ -28,6 +29,11 @@
 		window.location.href = '/login';
 	}
 
+	// A static import would add to the list that every page loads, and /login is at its size limit.
+	const playlists = () => import('#lib/library/member-playlists.svelte.js').catch(() => null);
+	// So that a press does not have to wait for it.
+	onMount(() => void playlists());
+
 	let busy = $state<'local' | 'everywhere' | null>(null);
 	let actionError = $state<string | null>(null);
 	let revokeIncomplete = $state(false);
@@ -38,7 +44,12 @@
 		actionError = null;
 		revokeIncomplete = false;
 		try {
-			await client.logout();
+			const loaded = await playlists();
+			const run = (send?: typeof fetch) => client(send).logout().then(() => true);
+			if (!await (loaded ? loaded.afterEdits('/v1/session/logout', run) : run())) {
+				busy = null;
+				return;
+			}
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
 				await crossAuthBoundary();
@@ -60,12 +71,14 @@
 		if (!alive || busy !== null) return;
 		busy = 'everywhere';
 		try {
-			const revoked = await client.revokeAllSessions(() => {
-				if (!alive || !window.confirm('Sign out on every device?')) return false;
-				actionError = null;
-				revokeIncomplete = false;
-				return true;
-			});
+			const [loaded, owner] = await Promise.all([playlists(), captureAuthFence()]);
+			if (!owner) throw new Error('No account session');
+			if (!alive || !window.confirm('Sign out on every device?')) { busy = null; return; }
+			actionError = null;
+			revokeIncomplete = false;
+			// The yes counts only for who was signed in when the question came, and also after the member has gone to another page of the app.
+			const run = (send?: typeof fetch) => client(send).revokeAllSessions(() => owner.isCurrent()).then((done) => !!done);
+			const revoked = await (loaded ? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation) : run());
 			if (!revoked) { busy = null; return; }
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
