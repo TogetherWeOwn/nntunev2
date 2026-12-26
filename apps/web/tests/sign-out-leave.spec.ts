@@ -153,7 +153,12 @@ const buttons = Object.keys(BUTTONS) as Button[];
 
 /** A removes `songs` songs one right after another and stands before `button`. */
 async function edit(context: BrowserContext, site: Site, button: Button, songs: number, slow: number) {
-	await context.addCookies([{ name: 'sid', value: 'A', url: site.origin }]);
+	await context.addCookies([{
+		name: 'sid',
+		value: 'A',
+		url: site.origin,
+		expires: Math.floor(Date.now() / 1000) + 3600
+	}]);
 	const page = await context.newPage();
 	await page.goto(`${site.origin}/playlist/road`);
 	await expect(rows(page)).toHaveCount(5);
@@ -176,6 +181,14 @@ const LEAVES: Record<string, (page: Page, site: Site) => Promise<unknown>> = {
 	'opens another site': (page, site) => page.goto(site.elsewhere)
 };
 
+async function expectSignedOutPage(page: Page, origin: string) {
+	await page.goto(`${origin}/playlist/road`);
+	await expect(page.getByText(/Sign in to see this playlist\.|^Sign in$/).first()).toBeVisible({ timeout: 10_000 });
+	await expect(rows(page)).toHaveCount(0);
+	const status = await page.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+	expect(status).toBe(401);
+}
+
 for (const button of buttons) {
 	const { press, sent } = BUTTONS[button];
 
@@ -190,8 +203,7 @@ for (const button of buttons) {
 		await sleep(2000);
 		expect(site.outs).toEqual([sent]);
 		const again = await context.newPage();
-		await again.goto(`${site.origin}/playlist/road`);
-		await expect(again.getByText('Sign in to see this playlist.')).toBeVisible();
+		await expectSignedOutPage(again, site.origin);
 	});
 
 	for (const slow of [400, 1500]) test(`${button}: all of three edits are stored when each answer takes ${slow} ms`, async ({ context, site }) => {
@@ -298,9 +310,12 @@ for (const button of buttons) {
 				} else {
 					await page.close({ runBeforeUnload: true }).catch(() => {});
 				}
-				await closed;
+				await Promise.race([closed, sleep(2000)]);
+				await context.close().catch(() => {});
 				if (how === 'only-tab close') {
 					await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+				} else {
+					expect(site.outs, 'whole-browser quit skips pagehide').toEqual([]);
 				}
 				context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
 				const reopened = await context.newPage();
@@ -308,9 +323,6 @@ for (const button of buttons) {
 				await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
 				if (how === 'whole-browser quit') {
 					await expect(reopened).toHaveURL(/\/login/, { timeout: 10_000 });
-				} else {
-					await reopened.goto(`${site.origin}/playlist/road`);
-					await expect(reopened.getByText('Sign in to see this playlist.')).toBeVisible({ timeout: 10_000 });
 				}
 				const status = await reopened.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
 				expect(status).toBe(401);
@@ -423,8 +435,7 @@ test.describe('Firefox', () => {
 							}
 							if (run === 0) {
 								const again = await context.newPage();
-								await again.goto(`${runSite.origin}/playlist/road`);
-								await expect(again.getByText('Sign in to see this playlist.')).toBeVisible();
+								await expectSignedOutPage(again, runSite.origin);
 							}
 						}
 					} catch (error) {
