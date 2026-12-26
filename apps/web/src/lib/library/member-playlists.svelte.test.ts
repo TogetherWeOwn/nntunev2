@@ -1626,3 +1626,91 @@ it('still doubts an unanswered change where nothing can be stored', async () => 
 	await store.read('a');
 	expect(says(store)).toBe(UNSURE);
 });
+
+// ---- The tests of #3526 and #3527, adapted to this store. Not for merging. ----
+
+// Adapted: this store reads the library again when an edit was sent meanwhile, and it duplicates only a playlist it knows, so that one is opened first.
+it.each(['create', 'duplicate', 'createFolder'] as const)('#3526 keeps %s visible when the initial list arrives after the save', async (operation) => {
+	let release!: (response: Response) => void;
+	const old = { playlists: [row('existing', 'Existing playlist')], folders: [{ id: 'existing-folder', name: 'Existing folder' }] };
+	const created = operation === 'createFolder' ? { id: 'new', name: 'New folder' } : row('new', 'New playlist');
+	const stored = operation === 'createFolder' ? { ...old, folders: [...old.folders, created] } : { ...old, playlists: [created, ...old.playlists] };
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }))
+		.mockImplementation(async (url: string, { method }: RequestInit) => method === 'POST' ? Response.json(created, { status: 201 })
+			: Response.json(url.endsWith('/existing') ? { ...old.playlists[0], track_mbids: [] } : stored));
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const loading = store.load();
+	await vi.waitFor(() => expect(calls()).toEqual(['GET /v1/me/playlists']));
+	if (operation === 'duplicate') await store.read('existing');
+	const result = operation === 'createFolder' ? await store.createFolder('New folder')
+		: operation === 'duplicate' ? await store.duplicate('existing') : await store.create({ name: 'New playlist' });
+	expect(result).toMatchObject(created);
+	const visible = () => (operation === 'createFolder' ? store.folders : store.playlists).map(({ id }) => id);
+	expect(visible()).toContain('new');
+	release(Response.json(old));
+	await loading;
+	expect(store.status).toBe('ready');
+	expect(visible()).toContain('new');
+	expect(store.playlists.map(({ id }) => id)).toContain('existing');
+	expect(store.folders.map(({ id }) => id)).toContain('existing-folder');
+});
+
+it.each([{ name: 'New name' }, { folder_id: 'folder' }])('#3527 confirms a stored patch after a lost reply: %j', async (patch) => {
+	const store = await loaded([row('a', 'Old name')]);
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply')).mockImplementation(async (url: string) => Response.json(url.endsWith('/a')
+		? row('a', 'Old name', { ...patch, track_mbids: [] }) : { folders: [], playlists: [row('a', 'Old name', patch)] }));
+	expect(await store.update('a', patch)).toBe(true);
+	expect(await toasts()).toEqual([]);
+});
+
+// Adapted: this store has no songs of a playlist until it has read it.
+it('#3527 confirms a removed song after a lost reply', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let songs = [MBID(1), MBID(2)];
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'DELETE') {
+			songs = [MBID(2)];
+			throw new TypeError('Lost reply');
+		}
+		return Response.json(url.endsWith('/a') ? row('a', 'Mix', { track_mbids: songs }) : { folders: [], playlists: [row('a', 'Mix')] });
+	});
+	await store.read('a');
+	expect(await store.removeTrack('a', MBID(1))).toBe(true);
+	expect(store.tracksOf('a')).toEqual([MBID(2)]);
+	expect(await toasts()).toEqual([]);
+});
+
+// Adapted: this store says “couldn’t check” where #3527 says “couldn’t confirm”.
+it.each(['patch', 'remove', 'cover', 'duplicate'])('#3527 reports uncertainty without retrying an ambiguous %s', async (edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply')).mockImplementation(async (url: string) => {
+		if (url.endsWith('/a')) throw new TypeError('Read unavailable');
+		return Response.json({ folders: [], playlists: [row('a', 'Mix')] });
+	});
+	if (edit === 'patch') expect(await store.update('a', { name: 'New' })).toBe(false);
+	if (edit === 'remove') expect(await store.removeTrack('a', MBID(1))).toBe(false);
+	if (edit === 'cover') expect(await store.setCover('a', new Blob(['cover']))).toBe(false);
+	if (edit === 'duplicate') expect(await store.duplicate('a')).toBeUndefined();
+	expect((await toasts()).at(-1)?.message).toContain('We couldn’t check whether');
+	expect(calls().filter((call) => !call.startsWith('GET '))).toHaveLength(1);
+});
+
+// Adapted: this store does not call a change failed because a read still shows the old state, since the write can still land.
+it('#3527 says what is known when a server error is followed by a read of the old state', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementationOnce(answers(500)).mockImplementation(async (url: string) => Response.json(url.endsWith('/a')
+		? row('a', 'Mix', { track_mbids: [] }) : { folders: [], playlists: [row('a', 'Mix')] }));
+	expect(await store.update('a', { is_public: true })).toBe(false);
+	expect((await toasts()).at(-1)?.message).toBe('We couldn’t check whether that change was saved.');
+});
+
+it.each(['remove', 'cover', 'duplicate'])('#3527 keeps a server refusal as a failure for %s', async (edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'forbidden' }, { status: 403 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	if (edit === 'remove') await store.removeTrack('a', MBID(1));
+	if (edit === 'cover') await store.setCover('a', null);
+	if (edit === 'duplicate') await store.duplicate('a');
+	expect((await toasts()).at(-1)?.message).toMatch(/^We couldn’t (remove|save|duplicate)/);
+	expect(calls()).toHaveLength(3);
+});
