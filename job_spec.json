@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-behavior-nntunev2-d826f64ec8-a1-375b77d2ebfd",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "medium",
+  "ref_tag": "eng-queue-job-behavior-nntunev2-d826f64ec897-r2",
+  "repo": "TogetherWeOwn/nntunev2",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "51884de28b7e684872863622baf92c29803b49d2",
+  "setup": "full",
+  "start_by": 1798308729,
+  "task": "job-behavior-nntunev2-d826f64ec897-r2",
+  "timeout_seconds": 3600
+}
