@@ -332,7 +332,9 @@ AS $$
     WHERE candidates.ids IS NULL AND r.title ILIKE pattern
 $$;
 
-CREATE FUNCTION mb_pruned.mb_title_matches(label_kind integer, wanted text, threshold real)
+-- pg_trgm compares its real score with a double precision threshold, so a
+-- score of 0.7 falls just below 0.7. Rounding the threshold would admit it.
+CREATE FUNCTION mb_pruned.mb_title_matches(label_kind integer, wanted text, threshold double precision)
 RETURNS TABLE (title_id integer, score real)
 LANGUAGE plpgsql STABLE
 SET search_path = pg_catalog, public
@@ -397,7 +399,7 @@ LANGUAGE sql STABLE
 AS $$
     WITH matches AS MATERIALIZED (
         SELECT * FROM mb_pruned.mb_title_matches(
-            label_kind, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::real, 0.3::real)
+            label_kind, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::double precision, 0.3)
         )
     ), cutoff AS (
         SELECT m.score FROM matches m ORDER BY m.score DESC
@@ -477,7 +479,7 @@ LANGUAGE sql STABLE
 AS $$
     WITH candidates AS MATERIALIZED (
         SELECT * FROM mb_pruned.mb_title_matches(
-            0, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::real, 0.3::real)
+            0, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::double precision, 0.3)
         )
     -- A full page of distinct titles at a score guarantees at least that many recordings.
     ), score_cutoff AS (
