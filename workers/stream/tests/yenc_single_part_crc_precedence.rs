@@ -108,10 +108,36 @@ fn assert_rejected(article: &[u8], label: &str) {
 
 #[test]
 fn single_matching_crc_with_mismatching_pcrc_decodes_crc_first() {
-    assert_decodes_to_payload(
-        &single_both_disagreeing(true),
-        "single-part crc32 then pcrc32, crc32 matches",
-    );
+    for crc_first in [true, false] {
+        assert_decodes_to_payload(
+            &single_both_disagreeing(crc_first),
+            &format!("single-part crc32 matches, crc_first={crc_first}"),
+        );
+
+        for (crc, pcrc, expected) in [
+            (matching(), "bogus".to_owned(), Ok(PAYLOAD.to_vec())),
+            (
+                "bogus".to_owned(),
+                matching(),
+                Err(yenc::YencError::BadChecksum),
+            ),
+        ] {
+            let tags = if crc_first {
+                [("crc32", &crc), ("pcrc32", &pcrc)]
+            } else {
+                [("pcrc32", &pcrc), ("crc32", &crc)]
+            };
+            let mut article = remove_tag(&single(), "crc32");
+            for (key, value) in tags {
+                article = add_tag(&article, key, value.as_bytes());
+            }
+            assert_eq!(
+                yenc::decode_part(&article).map(|got| got.data),
+                expected,
+                "crc32={crc}, pcrc32={pcrc}, crc_first={crc_first}",
+            );
+        }
+    }
 }
 
 #[test]
