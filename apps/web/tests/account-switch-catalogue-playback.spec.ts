@@ -385,13 +385,12 @@ async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origi
 
 	const clickPlay = () => main(page).getByRole('button', { name: label, exact: true }).click();
 	const pickSecond = () => rows(page).nth(1).dblclick();
-	/** A press on the page A left open plays nothing and loads it for B, whose own press then counts. */
 	const refreshStalePage = async (press: () => Promise<void>) => {
 		const reads = { album: `/v1/release-groups/${album}`, playlist: '/v1/me/playlists/synthetic', 'Recently played': '/v1/me/history' } as const;
 		const loaded = answered(page, reads[name], 'B');
 		await press();
 		await loaded;
-		if (name !== 'Recently played') await expect(main(page)).toHaveAttribute('aria-busy', 'false');
+		await expect(main(page)).toHaveAttribute('aria-busy', 'false');
 		await expect(rows(page).first()).toContainText(listed(name, 'B')[0]!.title);
 		await page.waitForTimeout(500);
 		expect(await waitingPlays()).toBe(0);

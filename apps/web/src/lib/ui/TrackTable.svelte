@@ -1,5 +1,5 @@
-<script lang="ts">
-	import { onMount, tick, type Snippet } from 'svelte';
+<script lang="ts" generics="Row extends TrackRow = TrackRow">
+	import { tick, untrack, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
@@ -8,8 +8,9 @@
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
+	import { listener, ownerOfItem } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
-	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { hidden, hiddenFor, hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
@@ -21,16 +22,19 @@
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
-		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
+		rows: readonly Row[]; label: string; onplay: (row: Row) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
-		likes?: (row: TrackRow) => RowLike | undefined;
-		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onradio?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
+		likes?: (row: Row) => RowLike | undefined;
+		onplaynext?: (row: Row) => void; onqueue?: (row: Row) => void; onradio?: (row: Row) => void; oncopylink?: (row: Row) => void; onshare?: (row: Row) => void;
 		onmove?: (from: number, to: number) => void;
-		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
+		extraActions?: (row: NoInfer<Row>) => MenuAction[]; request?: Snippet<[NoInfer<Row>]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
 
-	onMount(() => void tasteExclusions.load());
+	$effect(() => {
+		void listener.revision;
+		untrack(() => void tasteExclusions.load());
+	});
 
 	const hasAlbum = $derived(rows.some((row) => row.album));
 	const hasDate = $derived(rows.some((row) => row.addedAt !== undefined));
@@ -39,7 +43,7 @@
 	const tabKey = $derived(rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key);
 	let list = $state<HTMLOListElement>();
 	let menu = $state.raw<MenuRequest | null>(null);
-	let menuHeartRow = $state.raw<TrackRow>();
+	let menuHeartRow = $state.raw<Row>();
 	$effect(() => {
 		if (menu && menuHeartRow && !likes?.(menuHeartRow)) menu = null;
 	});
@@ -56,11 +60,17 @@
 	});
 
 	const target = (row: TrackRow) => ({ recordingMbid: row.recordingMbid, artistMbid: row.artistMbid });
-	const unhide = (row: TrackRow) => void (hidden.isTrackHidden(target(row)) ? hidden.unhideTrack(row.recordingMbid!) : hidden.unhideArtist(row.artistMbid!));
+	function unhide(row: TrackRow) {
+		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
+		if (!owner || !owner.ensureCurrent()) return;
+		const store = hiddenFor(owner);
+		void (store.isTrackHidden(target(row)) ? store.unhideTrack(row.recordingMbid!) : store.unhideArtist(row.artistMbid!));
+	}
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-	function actionsFor(row: TrackRow): MenuAction[] {
+	function actionsFor(row: Row): MenuAction[] {
+		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
 		return [
@@ -70,18 +80,18 @@
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!) }] : []),
-			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
+			...(row.playable && songs.length ? [addToPlaylistAction(songs, owner)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
-			...tasteExclusionActions('track', row.id),
+			...tasteExclusionActions('track', row.id, owner),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
-			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }),
+			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
 		];
 	}
 
-	function moveActions(row: TrackRow): MenuAction[] {
+	function moveActions(row: Row): MenuAction[] {
 		const index = rows.indexOf(row);
 		if (!onmove || index < 0) return [];
 		return [
@@ -159,19 +169,21 @@
 		move(index, index + (event.key === 'ArrowUp' ? -1 : 1), true);
 	}
 
-	function openMenu(row: TrackRow, invoker: HTMLElement, point?: { x: number; y: number }) {
+	function openMenu(row: Row, invoker: HTMLElement, point?: { x: number; y: number }) {
+		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
 		menuHeartRow = likes?.(row) ? row : undefined;
-		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
+		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), owner, ...point };
 	}
 
-	function rowClick(event: MouseEvent, row: TrackRow) {
+	function rowClick(event: MouseEvent, row: Row) {
 		if ((event.target as Element).closest('a, button')) return;
 		selectedKey = row.key;
 		if (pointer !== 'mouse' && row.playable) onplay(row);
 	}
 
-	function rowKey(event: KeyboardEvent, row: TrackRow) {
+	function rowKey(event: KeyboardEvent, row: Row) {
 		if (event.target !== event.currentTarget) return;
 		if (event.key === 'Enter' && row.playable) {
 			event.preventDefault();

@@ -2,7 +2,7 @@
 	import '../design/signed-in.css';
 	import { page } from '$app/state';
 	import { readTrackChart, readTrending, type ChartTrack } from '../catalogue/client.js';
-	import { playAll, playTracks } from '../catalogue/play.js';
+	import { playAll, playTracks, type OwnedTrack } from '../catalogue/play.js';
 	import Icon from '../design/Icon.svelte';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
@@ -22,13 +22,13 @@
 	const period = $derived(chartPeriod(page.url));
 	const chart = loadChart(
 		() => (trending ? 'trending' : period),
-		(client, key, signal) => (key === 'trending' ? readTrending(client, signal) : readTrackChart(client, key, signal))
+		(owner, key, signal) => (key === 'trending' ? readTrending(owner, signal) : readTrackChart(owner, key, signal))
 	);
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
-	const loaded = $derived(chart.view.kind === 'ready' ? chart.view.items.filter((item): item is ChartTrack => preferences.allows(item.track)) : []);
+	const loaded = $derived(chart.view.kind === 'ready' ? chart.view.items.filter((item): item is ChartTrack<OwnedTrack> => preferences.allows(item.track)) : []);
 	const rows = $derived(songRows(loaded));
 	const tracks = $derived(loaded.map(({ track }) => track));
 </script>
@@ -48,8 +48,8 @@
 	{#if !trending}<PeriodToggle {period} all />{/if}
 	<ChartState view={chart.view} retry={chart.retry}>
 		{#snippet ready()}
-			<ActionRow playLabel={`Play ${title}`} onplay={() => chart.act((session) => playAll(player, tracks, undefined, session))} />
-			<TrackTable onradio={(row) => chart.act((session) => songRadio(player, session)(row))} {rows} label={title} {playingId} onplay={(row) => chart.act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))} />
+			<ActionRow playLabel={`Play ${title}`} onplay={() => void playAll(player, tracks)} />
+			<TrackTable onradio={songRadio(player)} {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])} />
 		{/snippet}
 	</ChartState>
 </main>

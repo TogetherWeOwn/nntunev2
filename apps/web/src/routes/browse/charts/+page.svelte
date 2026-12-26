@@ -7,7 +7,7 @@
 	import ChartState from '#lib/browse/ChartState.svelte';
 	import PeriodToggle from '#lib/browse/PeriodToggle.svelte';
 	import { readAlbumChart, readTrackChart, type ChartTrack } from '#lib/catalogue/client.js';
-	import { playTracks } from '#lib/catalogue/play.js';
+	import { playTracks, type OwnedTrack } from '#lib/catalogue/play.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
@@ -42,10 +42,10 @@
 		</header>
 		<ChartState view={songs.view} retry={songs.retry} inline>
 			{#snippet ready(items)}
-				{@const shown = items.filter((item): item is ChartTrack => preferences.allows(item.track)).slice(0, SONGS_SHOWN)}
+				{@const shown = items.filter((item): item is ChartTrack<OwnedTrack> => preferences.allows(item.track)).slice(0, SONGS_SHOWN)}
 				{@const tracks = shown.map(({ track }) => track)}
 				{@const rows = songRows(shown)}
-				<TrackTable onradio={(row) => songs.act((session) => songRadio(player, session)(row))} {rows} label="Top songs" {playingId} onplay={(row) => songs.act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))} />
+				<TrackTable onradio={songRadio(player)} {rows} label="Top songs" {playingId} onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)])} />
 			{/snippet}
 		</ChartState>
 	</div>

@@ -1,49 +1,57 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
-	import { artistImagePath, readArtistExtras, readArtistPick, readArtistSection, type ArtistAbout as About, type CatalogueAlbum, type CatalogueArtist, type CatalogueTrack } from '#lib/catalogue/client.js';
+	import { artistImagePath, readArtistExtras, readArtistPick, readArtistSection, type ArtistAbout as About, type CatalogueAlbum, type CatalogueArtist } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import { playTracks, type OwnedTrack } from '#lib/catalogue/play.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import Icon from '#lib/design/Icon.svelte';
 	import { artAt } from '#lib/library/art.js';
+	import { listener } from '#lib/listener/index.svelte.js';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import ArtistAbout from './ArtistAbout.svelte';
 
 	const SHELF = 6;
-	let { mbid, onplay }: { mbid: string; onplay: (track: CatalogueTrack) => void } = $props();
+	let { mbid }: { mbid: string } = $props();
+	const player = getAppPlayer();
 	const pickId = $props.id();
 	let about = $state.raw<About | null>(null);
-	let pick = $state.raw<CatalogueTrack | null>(null);
+	let pick = $state.raw<OwnedTrack | null>(null);
 	let fans = $state.raw<CatalogueArtist[]>([]);
 	let appearsOn = $state.raw<CatalogueAlbum[]>([]);
 
 	$effect(() => {
 		const id = mbid;
+		void listener.revision;
 		[about, pick, fans, appearsOn] = [null, null, [], []];
 		const abort = new AbortController();
-		const [client, signal, ignore] = [new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), abort.signal, () => {}];
-		readArtistExtras(client, id, signal).then((loaded) => { if (!signal.aborted) about = loaded; }, ignore);
-		readArtistPick(client, id, signal).then((loaded) => { if (!signal.aborted) pick = loaded; }, ignore);
-		readArtistSection(client, id, 'fans-also-like', signal).then((found) => {
-			if (!signal.aborted && found.section === 'fans-also-like') fans = found.items;
-		}, ignore);
-		readArtistSection(client, id, 'appears-on', signal).then((found) => {
-			if (!signal.aborted && found.section === 'appears-on') appearsOn = found.items;
-		}, ignore);
+		const { signal } = abort;
+		const ignore = () => {};
+		void listener.acquire(signal).then((owner) => {
+			if (!owner || signal.aborted) return;
+			readArtistExtras(owner, id, signal).then((loaded) => { if (!signal.aborted && owner.isCurrent()) about = loaded; }, ignore);
+			readArtistPick(owner, id, signal).then((loaded) => { if (!signal.aborted && owner.isCurrent()) pick = loaded; }, ignore);
+			readArtistSection(owner, id, 'fans-also-like', signal).then((found) => {
+				if (!signal.aborted && owner.isCurrent() && found.section === 'fans-also-like') fans = found.items;
+			}, ignore);
+			readArtistSection(owner, id, 'appears-on', signal).then((found) => {
+				if (!signal.aborted && owner.isCurrent() && found.section === 'appears-on') appearsOn = found.items;
+			}, ignore);
+		});
 		return () => abort.abort();
 	});
 </script>
 
 {#if pick}
+	{@const picked = pick}
 	<section class="pick" aria-labelledby={pickId}>
 		<h2 id={pickId}>Artist pick</h2>
 		<div class="card">
-			<Artwork src={artAt(pick.art_url, 250)} sizes="5rem" alt="" class="art" />
+			<Artwork src={artAt(picked.art_url, 250)} sizes="5rem" alt="" class="art" />
 			<div class="text">
-				<span class="title">{pick.title}</span>
-				{#if pick.release}<a href={`/album/${pick.release_mbid ?? ''}`}>{pick.release}</a>{/if}
+				<span class="title">{picked.title}</span>
+				{#if picked.release}<a href={`/album/${picked.release_mbid ?? ''}`}>{picked.release}</a>{/if}
 			</div>
-			<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => pick && onplay(pick)}><Icon name="play" size={20} /></button>
+			<button type="button" class="play" aria-label={`Play ${picked.title}`} onclick={() => void playTracks(player, [picked], picked)}><Icon name="play" size={20} /></button>
 		</div>
 	</section>
 {/if}

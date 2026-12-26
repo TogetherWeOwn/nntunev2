@@ -101,6 +101,7 @@
 		canGoBack = back;
 		canGoForward = forward;
 	}));
+	$effect(() => member?.onAuthBoundary(clearShellAtAuthBoundary));
 
 	// $effect skips SSR and runs only after every handler attaches, so browser tests wait
 	// for this before clicking a server-rendered form, which would otherwise submit as a native GET.
@@ -279,6 +280,7 @@
 	let rightSnippet: Snippet | null = $state(null);
 
 	function clearShellAtAuthBoundary(): void {
+		closeMenus();
 		clearToasts();
 		closePaywall();
 	}

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { artistImagePath } from '#lib/catalogue/client.js';
+	import { artistImagePath, readArtist } from '#lib/catalogue/client.js';
+	import { togglePublicSave } from '#lib/catalogue/public-save.js';
 	import { artistView, cardId, cardLines, saveId } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import LatestRelease from '#lib/catalogue/LatestRelease.svelte';
@@ -12,16 +13,17 @@
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { enqueueTracks, playAll, playTracks } from '#lib/catalogue/play.js';
+	import { artistSeed, radioAction, songRadio } from '#lib/catalogue/radio-actions.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
 	import { saved } from '#lib/library/saved.svelte.js';
+	import { ownerOfItem } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { preferences } from '#lib/settings/preferences.svelte.js';
 	import { shareMenuAction } from '#lib/share/shareActions.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
-	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import type { TrackRow } from '#lib/ui/track-table.js';
 
@@ -37,11 +39,11 @@
 	const firstPlayable = $derived(popular.findIndex((track) => track.available));
 	const following = $derived(saved.has('artist', mbid));
 
-	const trackOf = (row: TrackRow) => shown[rows.indexOf(row)];
+	const trackOf = (row: TrackRow) => shown[rows.findIndex((entry) => entry.key === row.key)];
 
 	function queue(row: TrackRow) {
 		const track = trackOf(row);
-		if (track) artist.act((session) => enqueueTracks(player, [track], undefined, session));
+		if (track) void enqueueTracks(player, [track]);
 	}
 
 	$effect(() => {
@@ -60,9 +62,22 @@
 		listeners === undefined ? null : `${formatCount(listeners)} monthly listeners`
 	].filter((part): part is string => !!part));
 
-	const toggleFollow = () => detail && saved.toggle({
-		kind: 'artist', id: mbid, title: detail.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250)
-	});
+	const toggleFollow = () => {
+		const current = detail;
+		if (!current) return;
+		void togglePublicSave({
+			owner: ownerOfItem(current),
+			wasSaved: following,
+			target: { kind: 'artist', id: mbid, title: current.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250) },
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				const fresh = await readArtist(nextOwner, mbid, nextOwner.signal, playableOnly);
+				if (!nextOwner.isCurrent()) return null;
+				return { kind: 'artist', id: mbid, title: fresh.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250) };
+			}
+		});
+	};
 </script>
 
 <svelte:head>
@@ -84,16 +99,16 @@
 		{@const artistArt = artistImagePath(mbid, 500)}
 		<CollectionHeader eyebrow="Artist" title={head.name} artUrl={artistArt} round meta={facts.length ? meta : undefined} />
 		<div class="actions">
-			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => artist.act((session) => playAll(player, popular, undefined, session))}
+			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => void playAll(player, popular)}
 				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
-				menu={[...(firstPlayable >= 0 ? [{ label: 'Go to artist radio', run: () => artist.act((session) => import('#lib/catalogue/radio.js').then((radio) => radio.startRadio(player, [{ kind: 'artist', mbid }], head.name, session))) }] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
+				menu={[...(firstPlayable >= 0 ? [radioAction(player, 'Go to artist radio', [artistSeed(head)], head.name)] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}
 		</div>
 		{#if popular.length}
 			<section class="block">
 				<h2>Popular</h2>
-				<TrackTable onradio={(row) => artist.act((session) => songRadio(player, session)(row))} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
-					onplay={(row) => artist.act((session) => playTracks(player, shown, trackOf(row), undefined, session))}
+				<TrackTable onradio={songRadio(player)} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
+					onplay={(row) => void playTracks(player, shown, trackOf(row))}
 					onqueue={queue}
 					onshare={(row) => shareTrack(trackOf(row))} />
 				{#if popular.length > 5}
@@ -119,7 +134,7 @@
 				{:else}Nothing to play from this artist yet. <a href="/settings">Show songs we don’t have yet</a>{/if}
 			</p>
 		{/if}
-		<ArtistExtras {mbid} onplay={(track) => artist.act((session) => playTracks(player, [track], track, undefined, session))} />
+		<ArtistExtras {mbid} />
 	{:else if artist.view.kind !== 'ready'}
 		<ArtistStates view={artist.view} onretry={artist.retry} />
 	{/if}

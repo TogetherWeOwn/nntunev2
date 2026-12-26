@@ -1,14 +1,11 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError, INVITE_WINDOW_LIMIT, type InviteWindow, type InviteWindowSchedule } from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { ApiError, INVITE_WINDOW_LIMIT, type ApiClient, type InviteWindow, type InviteWindowSchedule } from '#lib/api/client.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
 	type ListedWindow = InviteWindow & { closed?: boolean };
-	const account = observeAccountSession(clear);
 	const dateFormat = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'medium' });
 	const unavailable = 'Invite windows are unavailable. Reload this page to check access again.';
 	let access = $state.raw<{ fence: Fence; windows: ListedWindow[] } | null>(null);
@@ -20,37 +17,42 @@
 	let error = $state('');
 	let notice = $state('');
 
+	let activeOwner: Fence | undefined;
+
 	function clear(message = unavailable) {
 		if (access && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
+		activeOwner = undefined;
 		access = null;
 		notice = '';
 		error = message;
 	}
 
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		const clock = setInterval(() => { now = serverNow(); }, 1000);
 		void run(null, (client, signal) => client.listInviteWindows(signal), ({ windows, serverTime }, fence) => {
 			clockOffset = serverTime - performance.now();
 			now = serverNow();
 			access = { windows, fence };
 		}, () => clear());
-		return () => { account.dispose(); unsubscribe(); clearInterval(clock); clear(); };
+		return () => { offSwitch(); clearInterval(clock); clear(); };
 	});
 
 	async function run<T>(owner: Fence | null, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
-		account.prepare();
 		if (request) return;
 		const attempt = new AbortController();
 		request = attempt;
 		error = notice = '';
 		try {
-			const fence = owner ?? await account.capture();
-			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }), attempt.signal)
+			const fence = owner ?? await listener.acquire(attempt.signal);
+			if (fence && !attempt.signal.aborted) activeOwner = fence;
+			const sent = fence && await fence.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(fence.api, attempt.signal)
 			});
 			if (!fence || !sent) {
 				if (!attempt.signal.aborted) clear();
@@ -58,7 +60,7 @@
 			}
 			const publish = async (update: () => void) => {
 				if (attempt.signal.aborted) return;
-				const applied = await fence.run(() => {
+				const applied = await fence.session.run(() => {
 					if (!attempt.signal.aborted) update();
 					return true;
 				});

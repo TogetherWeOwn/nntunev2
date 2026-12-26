@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { mount, onMount, unmount } from 'svelte';
+	import { mount, onMount, unmount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
@@ -36,6 +37,7 @@
 	let prefs = $state<LibraryPrefs>(readLibraryPrefs(null));
 	let filter = $state<LibraryKind | null>(null);
 	let menu = $state<'create' | 'sort' | 'view' | null>(null);
+	let createMenuOwner: ListenerOwner | null = null;
 	let rowMenu = $state.raw<MenuRequest | null>(null);
 	let openFolders = $state.raw<readonly string[]>([]);
 	let query = $state('');
@@ -63,12 +65,15 @@
 	}
 
 	function openRowMenu(invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) {
-		rowMenu = { ...menuAt(invoker, label, actions), ...point };
+		const owner = untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
+		rowMenu = { ...menuAt(invoker, label, actions), owner, ...point };
 	}
 
 	function itemActions(item: LibraryItem) {
+		const owner = untrack(() => listener.current);
 		const playlist = item.kind === 'playlist' ? memberPlaylists.get(item.id) : undefined;
-		return playlist ? playlistActions(playlist) : undefined;
+		return playlist ? playlistActions(playlist, undefined, owner) : undefined;
 	}
 
 	function openSearch() {
@@ -81,15 +86,50 @@
 		writeLibraryPrefs(browserStorage('local'), next);
 	}
 
+	function closeMenu() {
+		menu = null;
+		createMenuOwner = null;
+	}
+
+	function toggleCreateMenu() {
+		if (menu === 'create') {
+			closeMenu();
+			return;
+		}
+		const current = untrack(() => listener.current);
+		if (current && !current.isCurrent()) {
+			current.ensureCurrent();
+			createMenuOwner = null;
+		} else {
+			createMenuOwner = current;
+		}
+		menu = 'create';
+	}
+
 	function pickSort(sort: LibrarySort) {
 		setPrefs({ ...prefs, sort });
-		menu = null;
+		closeMenu();
 	}
 
 	function pickView(view: LibraryView) {
 		setPrefs({ ...prefs, view });
-		menu = null;
+		closeMenu();
 	}
+
+	$effect(() => listener.onSwitch((reason) => {
+		if (reason !== 'expired') {
+			closeMenu();
+			rowMenu = null;
+			query = '';
+			searching = false;
+			openFolders = [];
+		}
+	}));
+
+	$effect(() => {
+		if (!listener.current) return;
+		untrack(() => refresh());
+	});
 
 	afterNavigate(({ to }) => {
 		refresh();
@@ -127,11 +167,11 @@
 </script>
 
 <svelte:window
-	onclick={(event) => { if (menu && !(event.target as Element).closest('.menu-root')) menu = null; }}
+	onclick={(event) => { if (menu && !(event.target as Element).closest('.menu-root')) closeMenu(); }}
 	onkeydown={(event) => {
 		if (event.key !== 'Escape' || !menu) return;
 		const trigger = document.querySelector<HTMLElement>('.menu-root button[aria-expanded="true"]');
-		menu = null;
+		closeMenu();
 		trigger?.focus();
 	}}
 />
@@ -143,13 +183,13 @@
 		</a>
 		<div class="menu-root">
 			<button type="button" class="round" aria-label="Create" aria-haspopup="menu" aria-expanded={menu === 'create'}
-				title="Create" onclick={() => (menu = menu === 'create' ? null : 'create')}>
+				title="Create" onclick={toggleCreateMenu}>
 				<Icon name="plus" size={18} />
 			</button>
 			{#if menu === 'create'}
 				<div class="menu" role="menu" aria-label="Create">
-					<button type="button" role="menuitem" onclick={() => { menu = null; void createPlaylistAndOpen(); }}><Icon name="list-music" size={16} /> Create a new playlist</button>
-					<button type="button" role="menuitem" onclick={() => { menu = null; createFolder(); }}><Icon name="folder" size={16} /> Create a playlist folder</button>
+					<button type="button" role="menuitem" onclick={() => { const origin = createMenuOwner; closeMenu(); void createPlaylistAndOpen(undefined, origin); }}><Icon name="list-music" size={16} /> Create a new playlist</button>
+					<button type="button" role="menuitem" onclick={() => { const origin = createMenuOwner; closeMenu(); void createFolder(origin); }}><Icon name="folder" size={16} /> Create a playlist folder</button>
 				</div>
 			{/if}
 		</div>
@@ -262,7 +302,7 @@
 		<div class="empty">
 			<h3>Create your first playlist</h3>
 			<p>It’s easy, we’ll help you. Albums and artists you save show up here too.</p>
-			<button type="button" class="pill" onclick={() => void createPlaylistAndOpen()}>Create playlist</button>
+			<button type="button" class="pill" onclick={() => void createPlaylistAndOpen(undefined, null)}>Create playlist</button>
 		</div>
 	{:else if !groups.items.length && !groups.folders.length && !showLiked}
 		<p class="none">{query ? 'No matches in Your Library.' : 'Nothing saved here yet.'}</p>

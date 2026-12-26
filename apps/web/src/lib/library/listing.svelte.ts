@@ -1,12 +1,14 @@
 import { subscribeAuthFenceInvalidation, type AccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
+import { listener, type ListenerOwner, type Owned } from '../listener/index.svelte.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
 import {
 	browserStorage,
 	clearSnapshot,
 	invalidateLibraryCache,
-	LIBRARY_AUTH_TRANSITION_KEY,
+	isAuthTransitionEvent,
+	isSignInTransition,
 	type LibraryItem,
 	type SnapshotStorage
 } from './cache.js';
@@ -18,6 +20,7 @@ import { createLibraryRefresher } from './refresh.js';
 
 type Player = ReturnType<typeof getAppPlayer>;
 type TrackLikesModule = typeof import('./library-track-likes.svelte.js');
+const legacyFixture = () => import.meta.env.MODE === 'test' || import.meta.env.MODE === 'browser-fixtures';
 
 export interface ListingAccount {
 	owner: AccountSession;
@@ -34,17 +37,30 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 	let unavailable = $state(false);
 	let requiresSignIn = $state(false);
 	let account = $state.raw<ListingAccount>();
+	let accountOwner = $state.raw<ListenerOwner>();
 	let trackLikes = $state.raw<ReturnType<TrackLikesModule['createLibraryTrackLikes']>>();
 	let likesModule: TrackLikesModule | undefined;
 	let likesLoading: Promise<void> | undefined;
 	let alive = true;
 	const loadLikesModule = () => (likesLoading ??= import('./library-track-likes.svelte.js').then((module) => { likesModule = module; }));
 
+	const ownedItems = $derived<Owned<LibraryItem>[]>(accountOwner ? accountOwner.ownAll(items) : []);
+
 	function boundary() {
 		options.onBoundary?.();
 		clearSignedInEmail();
 		void clearFavoritesAtAuthBoundary(browserStorage('session'), browserStorage('local'));
 		clearRecentFindsAtAuthBoundary(browserStorage('session'), browserStorage('local'));
+	}
+
+	function recoverStaleOwner() {
+		if (!alive) return;
+		account = undefined;
+		accountOwner = undefined;
+		boundary();
+		refresher.handleLocalAuthTransition();
+		if (!listener.current) player.purgeAtAuthBoundary();
+		void refresher.refresh();
 	}
 
 	const refresher = createLibraryRefresher({
@@ -58,10 +74,16 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			const revoked = authBoundary && !state.verificationSuspended;
 			if (receipt.accountSession && sessionBinding && !revoked) {
 				account = { owner: receipt.accountSession, binding: sessionBinding, deviceScope: receipt.deviceScope, storage: receipt.storageScope ?? null };
-			} else if (revoked) account = undefined;
+				accountOwner = listener.fromSession(receipt.accountSession);
+			} else if (revoked) {
+				account = undefined;
+				accountOwner = undefined;
+			} else if (!authBoundary && !state.loading && !state.libraryUnavailable && legacyFixture()) {
+				if (!accountOwner?.isCurrent()) accountOwner = listener.fixtureOwner();
+			}
 			if (sessionBinding && runIfCurrent) {
 				const publish = () => {
-					trackLikes ??= likesModule?.createLibraryTrackLikes();
+					trackLikes ??= likesModule?.createLibraryTrackLikes(undefined, recoverStaleOwner);
 					void trackLikes?.publish(receipt, state.items);
 				};
 				if (likesModule) publish();
@@ -101,6 +123,8 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 
 	return {
 		get items() { return items; },
+		get ownedItems() { return ownedItems; },
+		get owner() { return accountOwner; },
 		get loading() { return loading; },
 		get staleAt() { return staleAt; },
 		get loadError() { return loadError; },
@@ -115,11 +139,21 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 		handleLocalAuthTransition() { boundary(); refresher.handleLocalAuthTransition(); },
 		start(): () => void {
 			const onStorage = (event: StorageEvent) => {
-				if (event.key === LIBRARY_AUTH_TRANSITION_KEY) boundary();
+				if (isAuthTransitionEvent(event)) boundary();
 				refresher.handleAuthTransition(event);
+				if (isSignInTransition(event) && alive) void refresher.refresh();
 			};
 			window.addEventListener('storage', onStorage);
 			const unsubscribe = subscribeLocalAuthTransition(this.handleLocalAuthTransition);
+			const offStale = listener.onStalePress((stale) => {
+				if (stale !== accountOwner) return;
+				recoverStaleOwner();
+			});
+			const offSwitch = listener.onSwitch((reason, retired) => {
+				if ((reason === 'stale' || reason === 'expired') && retired && retired === accountOwner) {
+					recoverStaleOwner();
+				}
+			});
 			const lifetime = new AbortController();
 			subscribeAuthFenceInvalidation(() => trackLikes?.invalidate(), lifetime.signal);
 			clearSnapshot(browserStorage('local'));
@@ -127,6 +161,8 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			return () => {
 				alive = false;
 				lifetime.abort();
+				offStale();
+				offSwitch();
 				window.removeEventListener('storage', onStorage);
 				unsubscribe();
 				player.browseCopy.invalidate();

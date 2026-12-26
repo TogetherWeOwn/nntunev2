@@ -46,12 +46,12 @@ export function sortChoices(rows: readonly TrackRow[]): SortId[] {
 const matches = (row: TrackRow, needle: string) =>
 	[row.title, row.artist, row.album].some((field) => field?.toLowerCase().includes(needle));
 
-export function arrangeRows(rows: readonly TrackRow[], { sort, query }: { sort: SortId; query: string }): TrackRow[] {
+export function arrangeRows<T extends TrackRow>(rows: readonly T[], { sort, query }: { sort: SortId; query: string }): T[] {
 	const needle = query.trim().toLowerCase();
 	const shown = needle ? rows.filter((row) => matches(row, needle)) : [...rows];
 	const compare = SORTS[sort].compare;
 	if (!compare) return shown;
-	return shown.sort(compare).map(({ group: _group, number: _number, ...row }) => row);
+	return shown.sort(compare).map(({ group: _group, number: _number, ...row }) => row as unknown as T);
 }
 
 export const songCount = (count: number) => `${count} ${count === 1 ? 'song' : 'songs'}`;
