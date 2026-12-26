@@ -68,15 +68,18 @@ describe('jumpMedia', () => {
 	});
 
 	it('reports a setter that silently ignores the write as refused', () => {
+		const writes: number[] = [];
 		const el = {
 			duration: 120,
 			seekable: ranges([0, 120]),
 			get currentTime() {
 				return 30;
 			},
-			set currentTime(_value: number) {}
+			set currentTime(value: number) { writes.push(value); }
 		};
 		expect(jumpMedia(el, 'forward')).toEqual({ kind: 'refused' });
+		expect(writes).toEqual([40]);
+		expect(el.currentTime).toBe(30);
 	});
 
 	it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
