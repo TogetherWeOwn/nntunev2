@@ -146,6 +146,26 @@ fn half_closed_short_cleanup_json_cannot_remove_staging() {
     let (status, reply) = h.post_json("/cleanup", &body);
     assert_eq!(status, 200, "exact cleanup JSON rejected: {reply}");
     assert!(h.scratch_files().is_empty());
+
+    stage_input(&h, job, HEX_A, b"hello");
+    let staged = h.scratch_files();
+    let head = "POST /cleanup HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+                Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    let chunk = format!("{:x}\r\n{body}\r\n", body.len());
+    let complete = format!("{chunk}0\r\n\r\n");
+    for end in chunk.len()..complete.len() {
+        let (status, reply) = half_closed_request(&h, head, &complete.as_bytes()[..end]);
+        let ending = &complete[chunk.len()..end];
+        assert_eq!(status, 400, "accepted chunk ending {ending:?}: {reply}");
+        assert_eq!(reply, serde_json::json!({"error": "invalid_request"}));
+        assert_eq!(h.scratch_files(), staged);
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"hello");
+    }
+    let (status, reply) = half_closed_request(&h, head, complete.as_bytes());
+    assert_eq!(status, 200, "complete chunked cleanup rejected: {reply}");
+    assert_eq!(reply, serde_json::json!({"ok": true}));
+    assert!(h.scratch_files().is_empty());
+    assert_eq!(h.invocation_count(), 1);
 }
 
 #[test]
