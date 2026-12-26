@@ -1329,7 +1329,8 @@ session of the replay role is still open on the mirror, that run refuses with
 `replay_still_writing` instead. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
 neither runs against a mirror that replay keeps: over such a mirror `import.sh`
-exits 0 but keeps every row replay made newer, and the old checkpoint. To
+refuses a dump older than a stored link, and a newer dump exits 0 but keeps every
+row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
 checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
 the link backfill never move the checkpoint, so before `plan` read the current

@@ -7,7 +7,7 @@ routes it to the dead-letter table. It never touches the database:
 `containers/mb-import/import.sh` drives it as the `mb-validate` binary.
 
 (Sources: driven by `import.sh`
-`containers/mb-import/import.sh:26,391`.)
+`containers/mb-import/import.sh:26,410`.)
 
 Container-job prose (chunking, cursor, upsert, prune, resume) lives with the
 job itself.
@@ -46,7 +46,7 @@ is `column_count` poison. The field counts are enforced per table.
 
 (Sources: field counts `src/lib.rs:38-53`;
 job-side input contract `containers/mb-import/import.sh:46-64` and per-table
-columns `containers/mb-import/import.sh:120-189`.)
+columns `containers/mb-import/import.sh:140-208`.)
 
 Per-column kinds (`src/lib.rs:104-180`): `artist` is uuid/not-null,
 text/not-null, text/not-null, text/nullable, country/nullable,
@@ -108,7 +108,7 @@ on the decoded value (`src/lib.rs:235-320`).
   — `""` fails for timestamptz and numerics — and abort the chunk
   transaction; the staging table carries no column defaults
   (`CREATE TEMP TABLE stage (LIKE mb_${table})`,
-  `containers/mb-import/import.sh:526`), so no `now()` stamping occurs);
+  `containers/mb-import/import.sh:560`), so no `now()` stamping occurs);
   an empty NOT NULL text column
   passes through as `""` (`src/lib.rs:251-265`).
 
@@ -120,7 +120,7 @@ verbatim into the dead-letter table (`src/lib.rs:76-92`):
 `bad_line_number`, `bad_video_pair`. `invalid_encoding` is produced only
 by the binary for non-UTF8 input bytes (`src/main.rs:109-124`); the
 `fk_missing_*` reasons are produced only by `import.sh`'s orphan split, not
-by this crate (`containers/mb-import/import.sh:440-515`).
+by this crate (`containers/mb-import/import.sh:459-534`).
 
 ## Normalization and `line_no` (`\N` + append rule, pinned to source)
 
@@ -173,7 +173,7 @@ reason codes as their literal twins. Text columns accept the same escape
 vocabulary but pass the token through untouched. The importer's
 whole-file and per-chunk duplicate checks decode and canonicalize keys
 the same way before comparing, so aliases cannot evade refusal
-(`containers/mb-import/import.sh:197-355,415-439`).
+(`containers/mb-import/import.sh:216-374,434-458`).
 
 ## `mb-validate` binary role
 
@@ -188,7 +188,7 @@ Two modes; poison rows are expected data and never change the exit code
   `reason \t line_no \t escaped-raw` poison rows, then prints exactly
   `valid=<n> poison=<m>` (`src/main.rs:128-145,157`). `import.sh` parses
   that summary, recounts both files against it, and refuses on any
-  disagreement (`containers/mb-import/import.sh:391-414`). Every output
+  disagreement (`containers/mb-import/import.sh:410-433`). Every output
   write and flush is checked: a short write (disk full, closed pipe) exits
   2 instead of printing counts the cursor would advance on
   (`src/main.rs:109-156`).
@@ -202,7 +202,7 @@ Two modes; poison rows are expected data and never change the exit code
   chunk whose line numbers exceed the database's `BIGINT` limit exits 2
   before either output is opened (`src/main.rs:90-93`). Any validator
   exit other than 0 keeps the cursor pinned
-  (`containers/mb-import/import.sh:391-397`).
+  (`containers/mb-import/import.sh:410-416`).
 - **Line splitting:** input splits on LF only, matching how Postgres reads
   the same file; one trailing newline ends the last line and is not an
   extra empty line, while an empty file yields zero lines

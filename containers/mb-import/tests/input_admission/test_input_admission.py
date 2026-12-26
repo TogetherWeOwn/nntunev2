@@ -176,10 +176,22 @@ class InputAdmission(unittest.TestCase):
         before = self.state()
         self.assert_refused_without_writes(self.run_import(credits="yes"), before)
 
-    def test_credits_older_than_stored_are_refused_before_writes(self):
-        self.config["credits_newer"] = True
-        before = self.state()
-        self.assert_refused_without_writes(self.run_import(credits="1"), before)
+    def test_dump_older_than_stored_rows_is_refused_before_writes(self):
+        for table in ("artist_url", "recording_url", "recording_music_video", "recording_isrc", "recording_artist"):
+            with self.subTest(table=table):
+                self.config["stored_newer"] = table
+                before = self.state()
+                self.assert_refused_without_writes(self.run_import(credits="1"), before)
+
+    def test_link_dump_with_an_uncurated_timestamp_is_refused_before_writes(self):
+        for table in ("artist_url", "recording_url", "recording_music_video", "recording_isrc", "recording_artist"):
+            with self.subTest(table=table):
+                path = self.a / f"mbdump-{table}.tsv"
+                original = path.read_text()
+                path.write_text(original.replace("Z\n", "+00:00\n", 1))
+                before = self.state()
+                self.assert_refused_without_writes(self.run_import(credits="1"), before)
+                path.write_text(original)
 
     def publication_switch(self, point):
         self.config["switch"] = point
