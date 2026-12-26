@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod dedupe_tests;
 mod deps;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]

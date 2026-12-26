@@ -965,6 +965,57 @@ class GitFixture(unittest.TestCase):
                     self.assertIn("must not become an applied alias", result.stderr)
             self.git("checkout", "--detach", head)
 
+    def test_unapplied_set_checks_every_renamed_file_by_its_own_chain(self):
+        manifest_path = self.root / "migrations/manifest.toml"
+        targets = {"plans": "app", "titles": "mirror", "receipts": "app"}
+
+        def commit(first, message):
+            for old in (self.root / "migrations").glob("*.sql"):
+                if old.stem[5:] in targets:
+                    old.unlink()
+            for number, name in enumerate(targets, first):
+                self.write(f"{number:04d}_{name}.sql", BODY + f"-- {name}\n".encode())
+            entries = self.entries()
+            for entry in entries:
+                entry["target"] = targets.get(entry["file"][5:-4], "app")
+            manifest_path.write_text(manifest(entries))
+            return entries, self.commit(message)
+
+        self.git("checkout", "-qb", "feature")
+        _, reviewed = commit(1, "three provisional migrations")
+        pins = []
+        for first in (2, 3):
+            self.git("checkout", "-q", "main")
+            self.write(f"{first - 1:04d}_accepted.sql", BODY + f"-- accepted {first}\n".encode())
+            manifest_path.write_text(manifest(self.entries()))
+            self.base = self.commit("accept another migration at the first provisional number")
+            self.git("checkout", "-qB", "restack")
+            self.git("merge", "-s", "ours", "--no-commit", "--no-ff", reviewed)
+            entries, head = commit(first, "renumber all three")
+            pins += [history.UnappliedRename(
+                reviewed, self.base, f"migrations/{int(e['file'][:4]) - 1:04d}{e['file'][4:]}",
+                "migrations/" + e["file"], e["sha256"], e["target"], head)
+                for e in entries if e["file"][5:-4] in targets]
+            audit = {}
+            history.verify(self.root, self.base, head, manifest(entries), audit=audit, unapplied=tuple(pins))
+            self.assertEqual({tuple(edge[k] for k in history.EDGE_KEYS[1:4]) for edge in audit["unapplied_renames"]},
+                             {(pin.reviewed_merge, pin.old_path, pin.new_path) for pin in pins})
+            self.assertEqual(len(audit["unapplied_renames"]), len(pins))
+            reviewed = head
+
+        by_file = sorted(pins, key=lambda pin: pin.old_path[16:])
+        history.verify(self.root, self.base, head, manifest(entries), unapplied=tuple(by_file))
+        for pin in pins:
+            other = "mirror" if pin.target == "app" else "app"
+            for changed, diagnostic in (
+                    ([], "lacks renamed_from|lacks the exact reviewed edge chain"),
+                    ([replace(pin, sha256="0" * 64)], "differs from reviewed paths, lineage or digest"),
+                    ([replace(pin, target=other)], "differs from reviewed target")):
+                records = [record for p in pins for record in (changed if p is pin else [p])]
+                with self.subTest(pin=pin.new_path, diagnostic=diagnostic), \
+                        self.assertRaisesRegex(history.HistoryError, diagnostic):
+                    history.verify(self.root, self.base, head, manifest(entries), unapplied=tuple(records))
+
     def test_unapplied_rename_rejects_forgery_and_prefix_edits(self):
         entries, head, pin = self.unapplied_restack()
         entries[1]["source_rename_history"] = [dict(zip(history.EDGE_KEYS,
@@ -1165,27 +1216,32 @@ class GitFixture(unittest.TestCase):
 
 
 class ReviewedUnappliedPolicy(unittest.TestCase):
-    def test_music_p1_pin_is_scoped_to_its_pr_and_denies_an_applied_alias(self):
+    def test_a_single_pin_is_scoped_to_its_pr_and_denies_an_applied_alias(self):
         repository = {"id": 1417703572, "full_name": "TogetherWeOwn/nntunev2"}
-        expected = {
-            "number": 2667,
-            "base": {"repo": repository, "ref": "main"},
-            "head": {"repo": repository, "ref": "feat/headless-kofra-playback"},
-        }
-        policy = migrations_rename_check.unapplied_policy(expected)
-        pin, = policy["unapplied"]
-        alias = (pin.old_path.removeprefix("migrations/"), pin.sha256)
-        self.assertEqual(alias[0], "0071_service_accounts.sql")
-        self.assertEqual(pin.new_path, "migrations/0072_service_accounts.sql")
-        self.assertIn(alias, policy["unapplied_aliases"])
+        for number, branch, old, new in (
+                (2667, "feat/headless-kofra-playback", "0071_service_accounts.sql", "0072_service_accounts.sql"),
+                (3379, "feat/devices-per-plan-3281", "0106_member_playback_handoff.sql",
+                 "0107_member_playback_handoff.sql")):
+            with self.subTest(number=number):
+                expected = {
+                    "number": number,
+                    "base": {"repo": repository, "ref": "main"},
+                    "head": {"repo": repository, "ref": branch},
+                }
+                policy = migrations_rename_check.unapplied_policy(expected)
+                pin, = policy["unapplied"]
+                alias = (pin.old_path.removeprefix("migrations/"), pin.sha256)
+                self.assertEqual(alias[0], old)
+                self.assertEqual(pin.new_path, "migrations/" + new)
+                self.assertIn(alias, policy["unapplied_aliases"])
 
-        other_pr = migrations_rename_check.unapplied_policy(dict(expected, number=2668))
-        fork = migrations_rename_check.unapplied_policy(
-            dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
-        )
-        for unrelated in (other_pr, fork):
-            self.assertEqual(unrelated["unapplied"], ())
-            self.assertIn(alias, unrelated["unapplied_aliases"])
+                other_pr = migrations_rename_check.unapplied_policy(dict(expected, number=number + 1))
+                fork = migrations_rename_check.unapplied_policy(
+                    dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
+                )
+                for unrelated in (other_pr, fork):
+                    self.assertEqual(unrelated["unapplied"], ())
+                    self.assertIn(alias, unrelated["unapplied_aliases"])
 
 
 class WorkflowBoundary(unittest.TestCase):

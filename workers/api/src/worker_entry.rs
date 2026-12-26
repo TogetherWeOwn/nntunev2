@@ -4358,6 +4358,9 @@ impl Store for PgStore {
                         Ok(crate::preference_rows::HistoryDbRow {
                             play_id,
                             track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                            recording_mbid: row
+                                .try_get("recording_mbid")
+                                .map_err(|_| StoreError)?,
                             played_at: row.try_get("recorded_at").map_err(|_| StoreError)?,
                             stream_seconds: row
                                 .try_get("stream_seconds")
@@ -9376,8 +9379,8 @@ impl Store for PgStore {
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
+                let mut client = self.connect().await?;
+                crate::request_fulfilment::retry_owner_request(&mut client, owner, id, version, now)
                     .await
                     .map_err(|_| StoreError)
             },
@@ -10426,6 +10429,10 @@ impl crate::turnstile::Verifier for SiteverifyTransport {
                 .with_body(Some(form.finish().into()));
             let request =
                 Request::new_with_init(TURNSTILE_SITEVERIFY_URL, &init).map_err(|_| ())?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Open: this waits for Turnstile without a limit. A limit would change sign-in."
+            )]
             let mut response = Fetch::Request(request).send().await.map_err(|_| ())?;
             if response.status_code() != 200 {
                 return Err(());
@@ -10494,6 +10501,10 @@ impl WorkerStripeTransport {
             init.with_body(Some(req.body.clone().into()));
         }
         let request = Request::new_with_init(&url, &init).map_err(|_| StripeError::transport())?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Open: this waits for Stripe without a limit. A limit would change billing."
+        )]
         let mut response = Fetch::Request(request)
             .send()
             .await

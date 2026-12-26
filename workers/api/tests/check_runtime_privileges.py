@@ -66,9 +66,9 @@ LOOKUPS = (
     "mb_artist_like('%Performer%')", "mb_release_like('%Album%')", "mb_artist_search('Performer', 1, 0)",
     "mb_release_search('Album', 1, 0)", "mb_recording_search('Track', 1, 0)", f"mb_artist_lookup('{{{ID}}}')",
     f"mb_release_lookup('{{{ID}}}')", f"mb_recording_lookup('{{{ID}}}')", f"mb_release_group_lookup('{ID}')",
-    f"mb_linked_releases('{ID}', 'artist')", f"mb_tracks_for_release('{ID}')", f"mb_recording_isrcs('{ID}')",
-    "mb_isrc_recordings('{USAAA2600001}')", f"mb_url_lookup('{ID}')", f"mb_artist_urls('{ID}')",
-    f"mb_recording_urls('{ID}')", f"mb_music_video_relatives('{ID}')",
+    f"mb_linked_releases('{ID}', 'artist')", f"mb_tracks_for_release('{ID}')", f"mb_tracks_for_recording('{ID}')",
+    f"mb_recording_isrcs('{ID}')", "mb_isrc_recordings('{USAAA2600001}')", f"mb_url_lookup('{ID}')",
+    f"mb_artist_urls('{ID}')", f"mb_recording_urls('{ID}')", f"mb_music_video_relatives('{ID}')",
 )
 # No such table and no such schema: the app database's answers that send a statement on to the mirror. PostgreSQL names
 # only the first thing it misses, so what else the statement may read there is up to the schemas the login can use.
@@ -286,7 +286,7 @@ def strings(path, items, known):
         index = part[1] if part else index + 1
 
 
-def statements():
+def statements(kept=STATEMENT.match):
     files = sources()
     text_macros = macros(files)
     constants = {}
@@ -302,7 +302,7 @@ def statements():
     for path, items in sorted(files.items()):
         known = shared | constants[path]
         for line, sql in strings(path, items, text_macros):
-            if STATEMENT.match(sql):
+            if kept(sql):
                 for _ in range(3):
                     sql = PLACEHOLDER.sub(lambda match: known.get(match[1], match[0]), sql)
                 yield path.relative_to(SRC).as_posix(), line, sql.replace("{{}}", "{}")

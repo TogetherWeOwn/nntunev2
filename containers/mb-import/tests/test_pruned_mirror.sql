@@ -4,6 +4,7 @@
 \ir ../../../migrations/0030_mb_mirror_w6b.sql
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0105_mb_track_title.sql
 
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 
@@ -39,11 +40,14 @@ INSERT INTO public.mb_recording (mbid, release_mbid, title, track_no, duration_m
     ('ffff0000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000002', 'Track', 2, NULL),
     ('10000000-0000-0000-0000-000000000003', NULL, 'Amélie (Live)', NULL, 4000),
     ('10000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000002', 'Track (Live)', 3, 5000);
-INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
-    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 2, 1),
-    ('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 0),
-    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 1),
-    ('80000000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000001', 1, 2);
+-- One recording can print a different title on each edition, or none of its own.
+INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title) VALUES
+    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 2, 1, 'Track (radio edit)'),
+    ('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 0, NULL),
+    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 2, 'Track (album version)'),
+    ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000004', 1, 1, 'Track (live in Paris)'),
+    ('80000000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000001', 1, 2, NULL),
+    ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 3, NULL);
 INSERT INTO public.mb_recording_isrc (recording_mbid, isrc)
 VALUES ('10000000-0000-0000-0000-000000000001', 'USABC2400001'),
        ('ffff0000-0000-0000-0000-000000000001', 'USABC2400001'),
@@ -59,6 +63,14 @@ INSERT INTO public.mb_recording (mbid, title)
 SELECT ('b0000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid,
        'Été étété ' || slot
 FROM generate_series(1, 260) slot;
+
+-- "Planet" shares 7 of 10 trigrams with this label. The ordinary search excludes it at 0.7.
+INSERT INTO public.mb_artist (mbid, name, sort_name)
+VALUES ('20000000-0000-0000-0000-000000000003', 'Planet Go', 'Planet Go');
+INSERT INTO public.mb_release (mbid, title)
+VALUES ('a0000000-0000-0000-0000-000000000001', 'Planet Go');
+INSERT INTO public.mb_recording (mbid, title, track_no)
+VALUES ('10000000-0000-0000-0000-000000000005', 'Planet Go', 1);
 
 \ir ../prune-mirror.sql
 
@@ -117,23 +129,38 @@ BEGIN
           IS DISTINCT FROM true THEN
         RAISE EXCEPTION 'release group or URL lookup changed';
     END IF;
-    IF EXISTS (
-        (SELECT release_mbid, recording_mbid, medium_no, track_no FROM public.mb_track
-         EXCEPT ALL SELECT * FROM mb_pruned.mb_track)
-        UNION ALL
-        (SELECT * FROM mb_pruned.mb_track EXCEPT ALL
-         SELECT release_mbid, recording_mbid, medium_no, track_no FROM public.mb_track)
-    ) THEN
-        RAISE EXCEPTION 'track membership changed';
-    END IF;
+    FOREACH wanted IN ARRAY ARRAY['view', 'release', 'recording'] LOOP
+        IF EXISTS (
+            WITH expected AS (
+                SELECT release_mbid, recording_mbid, medium_no, track_no, title FROM public.mb_track
+            ), actual AS (
+                SELECT release_mbid, recording_mbid, medium_no, track_no, title
+                FROM mb_pruned.mb_track WHERE wanted = 'view'
+                UNION ALL
+                SELECT r.mbid, t.recording_mbid, t.medium_no, t.track_no, t.title
+                FROM public.mb_release r CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(r.mbid) t
+                WHERE wanted = 'release'
+                UNION ALL
+                SELECT t.release_mbid, r.mbid, t.medium_no, t.track_no, t.title
+                FROM public.mb_recording r CROSS JOIN LATERAL mb_pruned.mb_tracks_for_recording(r.mbid) t
+                WHERE wanted = 'recording'
+            )
+            (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+            UNION ALL
+            (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+        ) THEN
+            RAISE EXCEPTION 'track membership or edition title changed in the % read', wanted;
+        END IF;
+    END LOOP;
     IF (SELECT array_agg(medium_no ORDER BY medium_no, track_no)
         FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[1, 2]::smallint[]
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000003'))
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000004'))
+       OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000009'))
        OR (SELECT count(*) FROM mb_pruned.mb_track_pages) <> 2
        OR (SELECT track_ends FROM mb_pruned.mb_track_pages WHERE bucket = 0)
            IS DISTINCT FROM ARRAY[1, 3, 3]
-       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 4 THEN
+       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 5 THEN
         RAISE EXCEPTION 'release packing lost multiplicity or an empty release';
     END IF;
     IF (SELECT count(*) FROM mb_pruned.mb_recording WHERE release_mbid IS NULL AND track_no IS NULL) <> 262
@@ -188,21 +215,33 @@ BEGIN
     END IF;
     FOREACH floor IN ARRAY ARRAY['0.7', '0.5', '0.4', '0.3'] LOOP
         PERFORM set_config('pg_trgm.similarity_threshold', floor, true);
-        FOREACH wanted IN ARRAY ARRAY['Été étété', 'Track', 'Amélie', 'zxxzzqzz', '!!!'] LOOP
+        FOREACH wanted IN ARRAY ARRAY['Été étété', 'Track', 'Amélie', 'Planet', 'zxxzzqzz', '!!!'] LOOP
             FOREACH page_at IN ARRAY ARRAY[0, 2, 255] LOOP
                 IF EXISTS (
                     WITH expected AS (
-                        SELECT mbid, title, similarity(title, wanted)
-                        FROM public.mb_recording WHERE title % wanted
-                        ORDER BY 3 DESC, title, mbid LIMIT 8 OFFSET page_at
+                        (SELECT 'artist' AS kind, mbid, name AS label, similarity(name, wanted) AS score
+                         FROM public.mb_artist WHERE name % wanted
+                         ORDER BY 4 DESC, 3, 2 LIMIT 8 OFFSET page_at)
+                        UNION ALL
+                        (SELECT 'release', mbid, title, similarity(title, wanted)
+                         FROM public.mb_release WHERE title % wanted
+                         ORDER BY 4 DESC, 3, 2 LIMIT 8 OFFSET page_at)
+                        UNION ALL
+                        (SELECT 'recording', mbid, title, similarity(title, wanted)
+                         FROM public.mb_recording WHERE title % wanted
+                         ORDER BY 4 DESC, 3, 2 LIMIT 8 OFFSET page_at)
                     ), actual AS (
-                        SELECT * FROM mb_pruned.mb_recording_search(wanted, 8, page_at)
+                        SELECT 'artist', * FROM mb_pruned.mb_artist_search(wanted, 8, page_at)
+                        UNION ALL
+                        SELECT 'release', mbid, label, score FROM mb_pruned.mb_release_search(wanted, 8, page_at)
+                        UNION ALL
+                        SELECT 'recording', * FROM mb_pruned.mb_recording_search(wanted, 8, page_at)
                     )
                     (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                     UNION ALL
                     (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
                 ) THEN
-                    RAISE EXCEPTION 'recording search mismatch for % at threshold %, offset %', wanted, floor, page_at;
+                    RAISE EXCEPTION 'search mismatch for % at threshold %, offset %', wanted, floor, page_at;
                 END IF;
             END LOOP;
         END LOOP;

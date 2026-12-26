@@ -332,7 +332,9 @@ AS $$
     WHERE candidates.ids IS NULL AND r.title ILIKE pattern
 $$;
 
-CREATE FUNCTION mb_pruned.mb_title_matches(label_kind integer, wanted text, threshold real)
+-- pg_trgm compares its real score with a double precision threshold, so a
+-- score of 0.7 falls just below 0.7. Rounding the threshold would admit it.
+CREATE FUNCTION mb_pruned.mb_title_matches(label_kind integer, wanted text, threshold double precision)
 RETURNS TABLE (title_id integer, score real)
 LANGUAGE plpgsql STABLE
 SET search_path = pg_catalog, public
@@ -397,7 +399,7 @@ LANGUAGE sql STABLE
 AS $$
     WITH matches AS MATERIALIZED (
         SELECT * FROM mb_pruned.mb_title_matches(
-            label_kind, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::real, 0.3::real)
+            label_kind, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::double precision, 0.3)
         )
     ), cutoff AS (
         SELECT m.score FROM matches m ORDER BY m.score DESC
@@ -477,7 +479,7 @@ LANGUAGE sql STABLE
 AS $$
     WITH candidates AS MATERIALIZED (
         SELECT * FROM mb_pruned.mb_title_matches(
-            0, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::real, 0.3::real)
+            0, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::double precision, 0.3)
         )
     -- A full page of distinct titles at a score guarantees at least that many recordings.
     ), score_cutoff AS (
@@ -517,10 +519,14 @@ CREATE TABLE mb_pruned.mb_track_pages (
     recording_ids integer[] COMPRESSION lz4 NOT NULL,
     medium_nos smallint[] COMPRESSION lz4 NOT NULL,
     track_nos smallint[] COMPRESSION lz4 NOT NULL,
-    CHECK (cardinality(track_ends) > 0
+    -- NULL where the edition prints the recording's own title.
+    titles text[] COMPRESSION lz4 NOT NULL,
+    CHECK (cardinality(recording_ids) <= 32767
+        AND cardinality(track_ends) > 0
         AND track_ends[cardinality(track_ends)] = cardinality(recording_ids)
         AND cardinality(recording_ids) = cardinality(medium_nos)
-        AND cardinality(recording_ids) = cardinality(track_nos))
+        AND cardinality(recording_ids) = cardinality(track_nos)
+        AND cardinality(recording_ids) = cardinality(titles))
 );
 INSERT INTO mb_pruned.mb_track_pages
 WITH release_counts AS (
@@ -539,14 +545,15 @@ WITH release_counts AS (
     SELECT mb_pruned.mb_bucket(t.release_mbid) AS bucket,
            array_agg((rec.bucket << 15) | rec.slot ORDER BY t.release_mbid, t.medium_no, t.track_no) AS recording_ids,
            array_agg(t.medium_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS medium_nos,
-           array_agg(t.track_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS track_nos
+           array_agg(t.track_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS track_nos,
+           array_agg(t.title ORDER BY t.release_mbid, t.medium_no, t.track_no) AS titles
     FROM public.mb_track t JOIN recording_seed rec ON rec.mbid = t.recording_mbid GROUP BY 1
 )
-SELECT bucket, track_ends, recording_ids, medium_nos, track_nos
+SELECT bucket, track_ends, recording_ids, medium_nos, track_nos, titles
 FROM directories JOIN occurrences USING (bucket);
 
 CREATE VIEW mb_pruned.mb_track AS
-SELECT r.mbid AS release_mbid, rec.mbids[t.recording_id & 32767] AS recording_mbid, t.medium_no, t.track_no
+SELECT r.mbid AS release_mbid, rec.mbids[t.recording_id & 32767] AS recording_mbid, t.medium_no, t.track_no, t.title
 FROM mb_pruned.mb_track_pages p
 JOIN mb_pruned.mb_release_pages releases USING (bucket)
 CROSS JOIN LATERAL unnest(releases.mbids) WITH ORDINALITY AS r(mbid, slot)
@@ -555,15 +562,16 @@ CROSS JOIN LATERAL (
 ) b
 CROSS JOIN LATERAL unnest(p.recording_ids[b.first_track:b.last_track],
                           p.medium_nos[b.first_track:b.last_track],
-                          p.track_nos[b.first_track:b.last_track])
-    AS t(recording_id, medium_no, track_no)
+                          p.track_nos[b.first_track:b.last_track],
+                          p.titles[b.first_track:b.last_track])
+    AS t(recording_id, medium_no, track_no, title)
 JOIN mb_pruned.mb_recording_pages rec ON rec.bucket = t.recording_id >> 15;
 
 CREATE FUNCTION mb_pruned.mb_tracks_for_release(wanted uuid)
-RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint)
+RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint, title text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    SELECT rec.mbids[t.recording_id & 32767], t.medium_no, t.track_no
+    SELECT rec.mbids[t.recording_id & 32767], t.medium_no, t.track_no, t.title
     FROM mb_pruned.mb_track_pages p
     JOIN mb_pruned.mb_release_pages releases USING (bucket)
     CROSS JOIN LATERAL (SELECT array_position(releases.mbids, wanted) AS slot) s
@@ -573,10 +581,56 @@ AS $$
     ) b
     CROSS JOIN LATERAL unnest(p.recording_ids[b.first_track:b.last_track],
                               p.medium_nos[b.first_track:b.last_track],
-                              p.track_nos[b.first_track:b.last_track])
-        AS t(recording_id, medium_no, track_no)
+                              p.track_nos[b.first_track:b.last_track],
+                              p.titles[b.first_track:b.last_track])
+        AS t(recording_id, medium_no, track_no, title)
     JOIN mb_pruned.mb_recording_pages rec ON rec.bucket = t.recording_id >> 15
     WHERE p.bucket = mb_pruned.mb_bucket(wanted)
+$$;
+
+-- The same occurrences by recording. A track ID is its release page and its
+-- place there, and track_ends follows the recording page's UUIDs.
+CREATE TABLE mb_pruned.mb_recording_track_pages (
+    bucket integer PRIMARY KEY,
+    track_ends integer[] COMPRESSION lz4 NOT NULL,
+    track_ids integer[] COMPRESSION lz4 NOT NULL,
+    CHECK (track_ends[cardinality(track_ends)] = cardinality(track_ids))
+);
+INSERT INTO mb_pruned.mb_recording_track_pages
+WITH occurrences AS (
+    SELECT t.recording_id, (p.bucket << 15) | t.place::integer AS track_id
+    FROM mb_pruned.mb_track_pages p
+    CROSS JOIN LATERAL unnest(p.recording_ids) WITH ORDINALITY AS t(recording_id, place)
+), recording_ends AS (
+    SELECT r.bucket, r.slot,
+           (sum(coalesce(c.tracks, 0)) OVER (PARTITION BY r.bucket ORDER BY r.slot))::integer AS end_at
+    FROM recording_seed r
+    LEFT JOIN (SELECT recording_id, count(*) AS tracks FROM occurrences GROUP BY 1) c
+        ON c.recording_id = (r.bucket << 15) | r.slot
+), directories AS (
+    SELECT bucket, array_agg(end_at ORDER BY slot) AS track_ends
+    FROM recording_ends GROUP BY bucket
+), pages AS (
+    SELECT recording_id >> 15 AS bucket, array_agg(track_id ORDER BY recording_id, track_id) AS track_ids
+    FROM occurrences GROUP BY 1
+)
+SELECT bucket, track_ends, track_ids FROM directories JOIN pages USING (bucket);
+
+CREATE FUNCTION mb_pruned.mb_tracks_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint, title text)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    -- The first directory entry at or past a place is that track's release.
+    SELECT releases.mbids[width_bucket(t.place - 1, p.track_ends) + 1],
+           p.medium_nos[t.place], p.track_nos[t.place], p.titles[t.place]
+    FROM mb_pruned.mb_recording_track_pages r
+    JOIN mb_pruned.mb_recording_pages rec USING (bucket)
+    CROSS JOIN LATERAL (SELECT array_position(rec.mbids, wanted) AS slot) s
+    CROSS JOIN LATERAL unnest(r.track_ids[coalesce(r.track_ends[s.slot - 1], 0) + 1:r.track_ends[s.slot]]) AS i(track_id)
+    CROSS JOIN LATERAL (SELECT i.track_id >> 15 AS bucket, i.track_id & 32767 AS place) t
+    JOIN mb_pruned.mb_track_pages p ON p.bucket = t.bucket
+    JOIN mb_pruned.mb_release_pages releases ON releases.bucket = t.bucket
+    WHERE r.bucket = mb_pruned.mb_bucket(wanted)
 $$;
 
 CREATE TABLE mb_pruned.mb_url_pages AS

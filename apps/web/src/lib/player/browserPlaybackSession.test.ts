@@ -174,7 +174,8 @@ test('existing track stays closed without synthetic fallback until verified gran
 	expect(requests().every((body) => body.track_id === 'first' && body.session_id === sessionTab)).toBe(true);
 });
 
-test('pause stops a song whose listener signed out in another tab without this tab hearing it', async () => {
+test.each(['in-app', 'system'])('%s pause stops a song whose listener signed out in another tab without this tab hearing it', async (control) => {
+	const system = captureSystemActions();
 	const { media, account, play, requests } = setup();
 	await play(0);
 	const audio = media.audio as unknown as EventTarget & { paused: boolean; pause: () => void };
@@ -183,8 +184,46 @@ test('pause stops a song whose listener signed out in another tab without this t
 	expect([audio.paused, get(media.playbackStatus)]).toEqual([false, 'playing']);
 
 	account.isCurrent = () => false;
-	media.pauseCurrent();
+	if (control === 'system') system.get('pause')!(); else media.pauseCurrent();
 	expect([audio.paused, get(media.playbackStatus)]).toEqual([true, 'paused']);
+	if (control === 'system') system.get('play')!();
 	await media.playCurrent();
 	expect([audio.paused, requests().length]).toEqual([true, 1]);
+});
+
+test('a switch this tab hears leaves its audio element with no song for the system to resume', async () => {
+	const { media, lifetime, play } = setup();
+	await play(0);
+	const audio = Object.assign(media.audio!, { removeAttribute: vi.fn() });
+	lifetime.abort();
+	expect(audio.removeAttribute).toHaveBeenCalledWith('src');
+	expect(audio.load).toHaveBeenCalledOnce();
+});
+
+test('a song retired by Pause and Next keeps the system controls until a newer song plays or the account changes', async () => {
+	const { media, lifetime, play } = setup();
+	const start = async (index: number) => {
+		await play(index);
+		const audio = Object.assign(media.audio!, { removeAttribute: vi.fn(), pause: () => { Object.assign(audio, { paused: true }); } });
+		audio.dispatchEvent(new Event('playing'));
+		return audio;
+	};
+	const first = await start(0);
+	media.pauseCurrent();
+	media.nextFromQueue();
+	expect([media.audio, first.paused]).toEqual([undefined, true]);
+	expect(first.removeAttribute).not.toHaveBeenCalled();
+
+	const second = await start(1);
+	expect(first.removeAttribute).toHaveBeenCalledWith('src');
+	expect(first.load).toHaveBeenCalledOnce();
+
+	media.pauseCurrent();
+	media.previousFromTransport();
+	expect(media.audio).toBeUndefined();
+	expect(second.removeAttribute).not.toHaveBeenCalled();
+	lifetime.abort();
+	expect(second.removeAttribute).toHaveBeenCalledWith('src');
+	expect(second.load).toHaveBeenCalledOnce();
+	expect(first.load).toHaveBeenCalledOnce();
 });
