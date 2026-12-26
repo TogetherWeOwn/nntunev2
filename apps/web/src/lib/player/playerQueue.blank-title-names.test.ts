@@ -24,6 +24,6 @@ function hook(html: string, id: string): string {
 
 describe('blank-title accessible names', () => {
 	it('names the blank-title current track by id in now-playing', () => {
-		expect(hook(body(), 'now-playing')).toContain('unnamed-queue');
+		expect(hook(body(), 'now-playing')).toBe('Now playing: unnamed-queue');
 	});
 });
