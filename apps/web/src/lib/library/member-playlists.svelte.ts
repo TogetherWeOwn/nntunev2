@@ -75,10 +75,18 @@ function createMemberPlaylists() {
 		const at = epoch;
 		await (loading ??= (async () => {
 			status = 'loading';
+			const priorPlaylists = playlists;
+			const priorFolders = folders;
 			try {
 				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
-				apply(library);
+				// The response may predate items saved while this request was in flight.
+				const added = <T extends { id: string }>(current: T[], before: T[], incoming: T[]) =>
+					current.filter((row) => !before.some(({ id }) => id === row.id) && !incoming.some(({ id }) => id === row.id));
+				apply({
+					playlists: [...added(playlists, priorPlaylists, library.playlists), ...library.playlists],
+					folders: [...library.folders, ...added(folders, priorFolders, library.folders)]
+				});
 				status = 'ready';
 				void importLegacy();
 			} catch {
