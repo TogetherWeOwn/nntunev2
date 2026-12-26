@@ -705,7 +705,7 @@ function createMemberPlaylists() {
 
 		setCover(id: string, cover: Blob | null) {
 			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh, {
-				// A playlist says that it has a cover, not which one, so only a removal shows.
+				// Another device can set a cover too, so a new address does not show that this one was saved. No cover at all does show a removal.
 				check: { saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.' }
 			});
 		},
