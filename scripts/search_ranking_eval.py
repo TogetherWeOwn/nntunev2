@@ -76,7 +76,7 @@ def spellings(c):
 
 
 def searched(query):
-    query = query.lower()
+    query = query.lower().replace("i\u0307", "i")
     while query and not query[0].isalnum():
         query = query[1:]
     return query
@@ -96,7 +96,7 @@ def exact_pattern(query):
     def bracket(chars):
         return "[" + "".join("\\" + s if s.isascii() else s for s in chars) + "]"
 
-    return "".join(bracket(spellings(c)) if spellings(c) else c for c in query)
+    return "".join(bracket(spellings(c)) if spellings(c) else "[iİ]" if c == "i" else c for c in query)
 
 
 def run(dsn, kind, query, limit, runs, floor="0.6"):
