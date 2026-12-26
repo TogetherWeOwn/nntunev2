@@ -56,20 +56,23 @@
 		if (!listing.alive || listing.loading || listing.loadError || listing.unavailable) return;
 		const { pathname, search } = window.location;
 		if (entryUrl && (entryUrl.pathname !== pathname || entryUrl.search !== search)) return;
-		if (search === handledSearch) return;
+		const sameSearch = search === handledSearch;
+		if (sameSearch && !shareInvalid) return;
 		handledSearch = search;
 		const inputIsCurrent = () => listing.alive && handledSearch === search && window.location.search === search;
-		shareInvalid = false;
 		const params = new URLSearchParams(search);
 		if (!params.has('track') && !params.has('t')) {
+			shareInvalid = false;
 			highlightId = null;
 			return player.media.clearShareSeek();
 		}
-		const intent = player.media.beginShareInput();
 		const target = resolveShareTarget({ track: params.get('track'), t: params.get('t') }, listing.items.map((item) => item.id));
-		if (!target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1) {
+		const invalid = !target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1;
+		if (sameSearch && invalid) return;
+		const intent = player.media.beginShareInput();
+		shareInvalid = invalid;
+		if (invalid) {
 			highlightId = null;
-			shareInvalid = true;
 			return;
 		}
 		if (player.claimShareEntry?.(restoredQueue) === false) return;
