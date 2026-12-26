@@ -23296,6 +23296,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn unbound_renewal_does_not_overwrite_a_racing_takeover() {
+        use serde_json::{json, Value};
+        let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
+        for by_key in [false, true] {
+            let play = |body: Value| {
+                if by_key {
+                    return bearer_play_at(&h, NOW, &secret, "/v1/plays", body, None, None);
+                }
+                let resp = play_call(&h, &cookie, body);
+                (resp.status, serde_json::from_str(&resp.body).unwrap())
+            };
+            for takeover in [false, true] {
+                let (status, issued) =
+                    play(json!({"session_id":"old-tab", "track_id":"track-9", "takeover":true}));
+                assert_eq!(status, 200, "by key {by_key}: {issued}");
+                let mut replacement = h.store.playback_leases.borrow()["user-plays-1"].clone();
+                replacement.session_id = "new-tab".into();
+                replacement.play_id = "replacement-play".into();
+                replacement.epoch += 1;
+                *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(replacement.clone());
+
+                let (status, refused) = play(json!({"session_id":"old-tab", "track_id":"track-9",
+                    "play_id":issued["play_id"], "takeover":takeover}));
+                assert_eq!(
+                    (status, refused["code"].as_str()),
+                    (409, Some("conflict")),
+                    "by key {by_key}, takeover {takeover}: {refused}"
+                );
+                assert!(refused.get("grant").is_none());
+                assert!(h.store.takeover_before_next_lease_touch.borrow().is_none());
+                assert_eq!(
+                    h.store.playback_leases.borrow()["user-plays-1"],
+                    replacement
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_late_renewal_never_replaces_the_song_that_just_started() {
         use serde_json::{json, Value};
         let user = "user-plays-1";
@@ -24540,7 +24579,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn play_end_by_session_cookie_frees_the_lease() {
+    fn cookie_renewal_does_not_revive_a_play_ended_mid_request() {
         let h = headless_play_harness();
         let cookie = play_user(&h);
         seed_entitled(&h, "user-plays-1", "plus", 100);
@@ -24561,14 +24600,21 @@ pub(crate) mod tests {
             }),
         );
         assert_eq!(racing.status, 409, "{}", racing.body);
+        assert!(h.store.takeover_before_next_lease_touch.borrow().is_none());
         assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], released);
-        h.store.playback_leases.borrow_mut().insert(
-            "user-plays-1".into(),
-            crate::playback::LeaseRow {
-                expires_at: issued["lease_expires_at"].as_u64().unwrap(),
-                ..released
-            },
+    }
+
+    #[test]
+    fn play_end_by_session_cookie_frees_the_lease() {
+        let h = headless_play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        let issued = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
         );
+        let issued: serde_json::Value = serde_json::from_str(&issued.body).unwrap();
         let path = end_path(issued["play_id"].as_str().unwrap());
         let body = serde_json::json!({"session_id": "tab-a", "lease_epoch": issued["lease_epoch"]})
             .to_string();
@@ -24637,7 +24683,9 @@ pub(crate) mod tests {
             Some(cookie),
             Some(ORIGIN),
         );
-        assert!(late.body.contains("\"expired\""), "{}", late.body);
+        assert_eq!(late.status, 200, "{}", late.body);
+        let late: serde_json::Value = serde_json::from_str(&late.body).unwrap();
+        assert_eq!(late["lease"], "expired");
     }
 
     #[test]
@@ -24688,6 +24736,70 @@ pub(crate) mod tests {
         );
         assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
         assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+    }
+
+    #[test]
+    fn bearer_playback_ignores_another_accounts_cookie() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        seed_user(&h, "user-plays-2", "plays2@example.com");
+        seed_entitled(&h, "user-plays-2", "plus", 100);
+        let other_cookie = magic_login(&h, "plays2@example.com");
+        let other = serde_json::json!({"track_id": "track-9", "session_id": "player-1"});
+        assert_eq!(play_call(&h, &other_cookie, other.clone()).status, 200);
+        let other_lease = h.store.playback_leases.borrow()["user-plays-2"].clone();
+        let call = |now, path: &str, body| {
+            let (cookie, origin) = (Some(other_cookie.as_str()), Some(ORIGIN));
+            let (status, body) = bearer_play_at(&h, now, &secret, path, body, cookie, origin);
+            assert_eq!(status, 200, "{path}: {body}");
+            let leases = h.store.playback_leases.borrow();
+            assert_eq!(leases["user-plays-2"], other_lease, "{path}");
+            (body, leases["user-plays-1"].expires_at)
+        };
+        let (issued, expires) = call(NOW + 1, "/v1/plays", other.clone());
+        assert_eq!(expires, NOW + 46);
+        let mut renewal = other;
+        renewal["play_id"] = issued["play_id"].clone();
+        assert_eq!(call(NOW + 2, "/v1/plays", renewal).1, NOW + 47);
+        let mut ident = serde_json::json!({
+            "session_id": "player-1", "play_id": issued["play_id"],
+            "lease_epoch": issued["lease_epoch"],
+        });
+        let (beat, expires) = call(NOW + 3, "/v1/plays/heartbeat", ident.clone());
+        assert_eq!(
+            (beat["lease"].as_str(), expires),
+            (Some("active"), NOW + 48)
+        );
+        ident.as_object_mut().unwrap().remove("play_id");
+        let path = end_path(issued["play_id"].as_str().unwrap());
+        let (ended, expires) = call(NOW + 4, &path, ident);
+        assert_eq!((ended["lease"].as_str(), expires), (Some("released"), 0));
+    }
+
+    #[test]
+    fn bearer_start_refuses_a_track_only_another_account_holds() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        seed_user(&h, "user-plays-2", "plays2@example.com");
+        seed_entitled(&h, "user-plays-2", "plus", 100);
+        let other_cookie = magic_login(&h, "plays2@example.com");
+        let minted = mint_call(
+            &h,
+            &other_cookie,
+            serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
+        );
+        let other_secret = mint_secret(&serde_json::from_str(&minted.body).unwrap());
+        h.store.catalogue_library.borrow_mut().insert(
+            "user-plays-2".into(),
+            vec![unmatched_library_row("track-12")],
+        );
+        let start = |secret: &str| {
+            let body = serde_json::json!({
+                "track_id": "track-12", "session_id": "player-1", "takeover": true,
+            });
+            bearer_play_at(&h, NOW, secret, "/v1/plays", body, None, None).0
+        };
+        assert_eq!(start(&secret), 404);
+        assert!(h.store.playback_leases.borrow().is_empty());
+        assert_eq!(start(&other_secret), 200);
     }
 
     #[test]
@@ -24746,27 +24858,34 @@ pub(crate) mod tests {
             serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
         );
         let second = mint_secret(&serde_json::from_str(&minted.body).unwrap());
-        let call = |key: &str, n: u64, now: u64| {
-            let (path, body) = match n % 3 {
+        let call = |key: &str, n: u64, now: u64, play: &serde_json::Value| {
+            let id = &play["play_id"];
+            let (path, body) = match n % 4 {
                 0 => (
-                    "/v1/plays",
-                    serde_json::json!({"track_id": "nope", "session_id": "p"}),
+                    "/v1/plays".into(),
+                    serde_json::json!({"track_id": "track-9", "session_id": "p"}),
                 ),
                 1 => (
-                    "/v1/plays/heartbeat",
-                    serde_json::json!({"session_id": "p", "play_id": "noPlay", "lease_epoch": 1}),
+                    "/v1/plays".into(),
+                    serde_json::json!({"track_id": "track-9", "session_id": "p", "play_id": id}),
+                ),
+                2 => (
+                    "/v1/plays/heartbeat".into(),
+                    serde_json::json!({
+                        "session_id": "p", "play_id": id, "lease_epoch": play["lease_epoch"],
+                    }),
                 ),
                 _ => (
-                    "/v1/plays/noPlay/end",
-                    serde_json::json!({"session_id": "p", "lease_epoch": 1}),
+                    end_path(id.as_str().unwrap()),
+                    serde_json::json!({"session_id": "p", "lease_epoch": play["lease_epoch"]}),
                 ),
             };
             let mut ctx = h.ctx();
             ctx.now = now;
-            ctx.source_ip = format!("198.51.100.{}", n % 4 + 1);
+            ctx.source_ip = format!("198.51.100.{}", n / 4 % 4 + 1);
             let req = Request {
                 method: "POST".into(),
-                path: path.into(),
+                path,
                 cookie: None,
                 origin: None,
                 authorization: Some(format!("Bearer {key}")),
@@ -24775,16 +24894,20 @@ pub(crate) mod tests {
             };
             block_on(handle(&ctx, &req))
         };
+        let mut play = serde_json::Value::Null;
         for n in 0..300 {
-            let resp = call(&secret, n, NOW);
-            assert_ne!(
-                resp.status,
-                crate::rate_limit::RATE_LIMIT_STATUS,
-                "call {n}"
-            );
+            let resp = call(&secret, n, NOW, &play);
+            assert_eq!(resp.status, 200, "call {n}: {}", resp.body);
+            if n % 4 == 0 {
+                play = serde_json::from_str(&resp.body).unwrap();
+            }
         }
-        for n in 0..3 {
-            let refused = call(&secret, n, NOW + 59);
+        let resp = call(&second, 0, NOW + 59, &play);
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        let play = serde_json::from_str(&resp.body).unwrap();
+        let held = h.store.playback_leases.borrow().clone();
+        for n in 0..4 {
+            let refused = call(&secret, n, NOW + 59, &play);
             assert_eq!(
                 refused.status,
                 crate::rate_limit::RATE_LIMIT_STATUS,
@@ -24792,9 +24915,11 @@ pub(crate) mod tests {
             );
             assert_eq!(refused.retry_after, Some(60));
         }
-        assert_eq!(call(&second, 1, NOW + 59).status, 200);
-        assert_eq!(call(&secret, 1, NOW + 60).status, 200);
-        assert!(h.store.playback_leases.borrow().is_empty());
+        assert_eq!(*h.store.playback_leases.borrow(), held);
+        let ended = call(&secret, 3, NOW + 60, &play);
+        assert_eq!(ended.status, 200, "{}", ended.body);
+        let ended: serde_json::Value = serde_json::from_str(&ended.body).unwrap();
+        assert_eq!(ended["lease"], "released");
     }
 
     #[test]
