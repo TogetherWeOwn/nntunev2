@@ -5,6 +5,7 @@ use crate::{
     member_playlists::{is_cover, Command, ImportRow, Outcome, MAX_TRACKS},
     native_rest::PlaylistRoute,
 };
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 const DEFAULT_NAME: &str = "New playlist";
@@ -25,6 +26,13 @@ struct CreateBody {
     description: Option<String>,
     folder_id: Option<String>,
     track_mbids: Option<Vec<String>>,
+    request_key: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuplicateBody {
+    request_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +102,24 @@ fn is_mbid(mbid: &str) -> bool {
 fn lower_mbids(mbids: Vec<String>) -> Option<Vec<String>> {
     (mbids.len() <= MAX_TRACKS && mbids.iter().all(|m| is_mbid(m)))
         .then(|| mbids.iter().map(|m| m.to_ascii_lowercase()).collect())
+}
+
+/// The stored key covers the whole request, so a key sent with another one never answers with the wrong playlist.
+pub(super) fn once<'a>(
+    req: &Request,
+    key: Option<String>,
+    command: Command<'a>,
+) -> Result<(u16, Command<'a>), Response> {
+    let Some(key) = key else {
+        return Ok((201, command));
+    };
+    if !is_mbid(&key) {
+        return invalid("invalid request_key");
+    }
+    let body: serde_json::Value = json_body(req)?;
+    let request = serde_json::json!([req.path, body]).to_string();
+    let stored = Sha256::digest(request).to_vec();
+    Ok((201, Command::Once(stored, Box::new(command))))
 }
 
 /// Serde structs also accept positional arrays without the object check.
@@ -186,8 +212,9 @@ fn command<'a>(
             let (Some(name), Some(description), Some(tracks)) = (name, description, tracks) else {
                 return invalid("invalid playlist");
             };
-            (
-                201,
+            once(
+                req,
+                body.request_key,
                 Command::Create {
                     name,
                     description,
@@ -195,7 +222,7 @@ fn command<'a>(
                     tracks,
                     daylist: daylist_slot(query)?,
                 },
-            )
+            )?
         }
         ("POST", Import) => {
             let body: ImportBody = json_body(req)?;
@@ -225,7 +252,13 @@ fn command<'a>(
             (200, patch)
         }
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
-        ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
+        ("POST", Duplicate(id)) => {
+            let body: DuplicateBody = match req.body.is_empty() {
+                true => DuplicateBody::default(),
+                false => json_body(req)?,
+            };
+            once(req, body.request_key, Command::Duplicate(id))?
+        }
         ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
         ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {

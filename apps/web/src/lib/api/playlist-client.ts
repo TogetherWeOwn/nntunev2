@@ -63,7 +63,7 @@ export class PlaylistClient extends ApiClient {
 	}
 
 	/** With `daylist`, the playlist already saved from that slot is the answer, unchanged. It goes in the query because an API from before it refuses a body with a name it does not know. */
-	async createPlaylist(input: { name?: string; description?: string; folder_id?: string; track_mbids?: string[] }, daylist?: string): Promise<PlaylistSummary> {
+	async createPlaylist(input: { name?: string; description?: string; folder_id?: string; track_mbids?: string[]; request_key?: string }, daylist?: string): Promise<PlaylistSummary> {
 		const path = daylist ? `${PLAYLISTS}?${new URLSearchParams({ daylist })}` : PLAYLISTS;
 		const row = toPlaylist(await this.playlistJson<unknown>(path, 'POST', input));
 		if (!row) throw invalidPlaylists(201);
@@ -96,8 +96,8 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, 'DELETE');
 	}
 
-	async duplicatePlaylist(id: string): Promise<PlaylistSummary> {
-		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/duplicate`, 'POST', {}));
+	async duplicatePlaylist(id: string, request_key: string): Promise<PlaylistSummary> {
+		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/duplicate`, 'POST', { request_key }));
 		if (!row) throw invalidPlaylists(201);
 		return row;
 	}

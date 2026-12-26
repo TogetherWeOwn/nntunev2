@@ -86,7 +86,7 @@ it('reads the list once and numbers a new playlist after the ones the member has
 	expect(calls()).toEqual(['GET /v1/me/playlists']);
 	fetchMock.mockResolvedValueOnce(Response.json(row('c', 'My playlist #3'), { status: 201 }));
 	expect((await store.create())?.id).toBe('c');
-	expect(bodyOf(1)).toEqual({ name: 'My playlist #3' });
+	expect(bodyOf(1)).toEqual({ name: 'My playlist #3', request_key: expect.any(String) });
 	expect(store.playlists.map(({ id }) => id)).toContain('c');
 });
 
@@ -178,6 +178,95 @@ it('shows a playlist the server made when only its reply was lost', async () => 
 	fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'My playlist #1')] }));
 	expect(await store.create()).toBeUndefined();
 	expect(store.playlists.map(({ name }) => name)).toEqual(['My playlist #1']);
+});
+
+/** Makes one playlist per request key, as the API does. `loses` says which answers do not arrive. */
+function keepsKeys(loses: { reply: boolean; list: boolean }) {
+	const made = new Map<string, ReturnType<typeof row>>();
+	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
+		if (method === 'POST') {
+			const { name = 'Mix (copy)', request_key } = JSON.parse(body as string);
+			if (!made.has(request_key)) made.set(request_key, row(`made-${made.size + 1}`, name));
+			if (loses.reply) throw new TypeError('Failed to fetch');
+			return Response.json(made.get(request_key), { status: 201 });
+		}
+		if (method !== 'GET') return method === 'PATCH' ? Response.json(row('a', 'Trip')) : new Response(null, { status: 204 });
+		if (loses.list) throw new TypeError('Failed to fetch');
+		return Response.json({ folders: [], playlists: [...made.values(), row('a', 'Mix')] });
+	});
+	return made;
+}
+
+it.each([
+	['Create', (store: typeof memberPlaylists) => store.create()],
+	['Duplicate', (store: typeof memberPlaylists) => store.duplicate('a')]
+])('%s makes one playlist when it is pressed again after its reply and the list were lost, and another one after that', async (_, press) => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true }, made = keepsKeys(loses);
+	expect(await press(store)).toBeUndefined();
+	expect(await press(store)).toBeUndefined();
+	expect(store.playlists.map(({ id }) => id)).toEqual(['a']);
+	loses.reply = loses.list = false;
+	expect((await press(store))?.id).toBe('made-1');
+	expect([...made.values()].map(({ id }) => id)).toEqual(['made-1']);
+	expect((await press(store))?.id).toBe('made-2');
+	expect(store.playlists.map(({ id }) => id)).toEqual(['made-2', 'made-1', 'a']);
+});
+
+it('makes a second copy when the first one showed up in the list after its reply was lost', async () => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: false };
+	keepsKeys(loses);
+	await store.duplicate('a');
+	expect(store.playlists.map(({ id }) => id)).toEqual(['made-1', 'a']);
+	loses.reply = false;
+	expect((await store.duplicate('a'))?.id).toBe('made-2');
+});
+
+it('makes two copies when Duplicate is pressed twice before the first answer', async () => {
+	const store = await loaded([row('a', 'Mix')]), made = keepsKeys({ reply: false, list: false });
+	await Promise.all([store.duplicate('a'), store.duplicate('a')]);
+	expect(made.size).toBe(2);
+});
+
+const rename = (store: typeof memberPlaylists) => store.update('a', { name: 'Trip' });
+it.each([
+	['a song was removed', (store: typeof memberPlaylists) => store.removeTrack('a', MBID(2))],
+	['the songs were reordered', (store: typeof memberPlaylists) => store.reorderTracks('a', [MBID(2), MBID(1)])],
+	['it was renamed', rename]
+])('makes a new copy when %s after a Duplicate that got no answer', async (_, edit) => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	keepsKeys(loses);
+	await store.duplicate('a');
+	loses.reply = false;
+	expect(await edit(store)).toBe(true);
+	expect((await store.duplicate('a'))?.id).toBe('made-2');
+});
+
+it('makes a new copy when Duplicate is pressed again before the edit is answered', async () => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	keepsKeys(loses);
+	await store.duplicate('a');
+	loses.reply = false;
+	const [, copy] = await Promise.all([rename(store), store.duplicate('a')]);
+	expect(copy?.id).toBe('made-2');
+	expect(calls().slice(-2)).toEqual(['PATCH /v1/me/playlists/a', 'POST /v1/me/playlists/a/duplicate']);
+});
+
+it('makes a new copy when the edit was made before the first Duplicate failed', async () => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	keepsKeys(loses);
+	await Promise.all([store.duplicate('a'), rename(store)]);
+	loses.reply = false;
+	expect((await store.duplicate('a'))?.id).toBe('made-2');
+	expect(calls().filter((call) => !call.startsWith('GET'))).toEqual(
+		['POST /v1/me/playlists/a/duplicate', 'PATCH /v1/me/playlists/a', 'POST /v1/me/playlists/a/duplicate']);
+});
+
+it('does not keep the key of a failed create for the next account', async () => {
+	const store = await loaded(), made = keepsKeys({ reply: true, list: true });
+	await store.create({ name: 'Mix' });
+	switchAccount();
+	await store.create({ name: 'Mix' });
+	expect(made.size).toBe(2);
 });
 
 it('moves device-local playlists to the account once the list has loaded, and drops them only after it says yes', async () => {
@@ -829,7 +918,7 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(store.freeName('Liked Songs')).toBe('Liked Songs 3');
 	fetchMock.mockResolvedValueOnce(Response.json(row('c', 'Liked Songs 3'), { status: 201 }));
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
-	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
+	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)], request_key: expect.any(String) });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
 
@@ -1000,7 +1089,7 @@ it('makes no playlist from the Liked Songs of the account before', async () => {
 	await store.load();
 	fetchMock.mockImplementation(async () => Response.json(row('c', 'Liked Songs'), { status: 201 }));
 	await playlistFromLiked([MBID(2)]);
-	expect(bodyOf(3)).toEqual({ name: 'Liked Songs', track_mbids: [MBID(2)] });
+	expect(bodyOf(3)).toEqual({ name: 'Liked Songs', track_mbids: [MBID(2)], request_key: expect.any(String) });
 });
 
 it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says nothing more about an Enhance when another account signs in as it %s', async (moment) => {

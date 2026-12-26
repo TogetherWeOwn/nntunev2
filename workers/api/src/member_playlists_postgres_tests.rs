@@ -391,6 +391,69 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
 }
 
 #[tokio::test]
+async fn a_request_sent_again_returns_the_playlist_it_made() {
+    let mut db = connect().await;
+    let mut other_tab = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (alice, bob) = (format!("pl-once-a-{id}"), format!("pl-once-b-{id}"));
+    seed_owner(&db, &alice).await;
+    seed_owner(&db, &bob).await;
+    let once = |key: u8, command| Command::Once(vec![key; 32], Box::new(command));
+    let mix = || new_playlist("Mix", mbids(1..4));
+
+    let made = done(&mut db, &alice, once(1, mix())).await;
+    assert_eq!(done(&mut db, &alice, once(1, mix())).await, made);
+    let id = made["id"].as_str().unwrap();
+    let copy = done(&mut db, &alice, once(2, Command::Duplicate(id))).await;
+    assert_eq!(
+        done(&mut db, &alice, once(2, Command::Duplicate(id))).await,
+        copy
+    );
+    assert_ne!(copy["id"], made["id"]);
+
+    // Separate requests with the same name, with or without a key, stay separate.
+    let mut ids = vec![made["id"].clone(), copy["id"].clone()];
+    ids.push(done(&mut db, &alice, once(3, mix())).await["id"].clone());
+    ids.push(done(&mut db, &alice, mix()).await["id"].clone());
+    ids.push(done(&mut db, &alice, mix()).await["id"].clone());
+    // Two tabs or a resend can overlap the first request.
+    let (one, two) = tokio::join!(
+        done(&mut db, &alice, once(4, mix())),
+        done(&mut other_tab, &alice, once(4, mix()))
+    );
+    assert_eq!(one["id"], two["id"]);
+    ids.push(one["id"].clone());
+    let list = done(&mut db, &alice, Command::List).await;
+    let mut listed: Vec<_> = list["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].to_string())
+        .collect();
+    let mut expected: Vec<_> = ids.iter().map(Value::to_string).collect();
+    listed.sort();
+    expected.sort();
+    assert_eq!(listed, expected);
+
+    // The answer survives the source being deleted, and is never another member's playlist.
+    done(&mut db, &alice, Command::Delete(id)).await;
+    assert_eq!(
+        done(&mut db, &alice, once(2, Command::Duplicate(id))).await,
+        copy
+    );
+    let theirs = done(&mut db, &bob, once(2, mix())).await;
+    assert_ne!(theirs["id"], copy["id"]);
+    assert!(is(
+        run(&mut db, &bob, once(5, Command::Duplicate(id))).await,
+        "not_found"
+    ));
+}
+
+#[tokio::test]
 async fn recommendation_artists_come_from_the_mirror_by_how_often_they_appear() {
     let db = connect().await;
     let ids: Vec<String> = db
