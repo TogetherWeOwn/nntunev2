@@ -32,7 +32,12 @@ fn body_request_carries_job_identity_and_validates_the_id() {
     assert_eq!(req.user_id, "user-1");
     assert_eq!(req.idempotency_key, "key-1");
     assert_eq!(req.segment_id, "seg-one@synthetic.invalid");
-    assert!(build_body_request(&msg(), "x@y>\r\nQUIT\r\n<z").is_err());
+    let minimal = build_body_request(&msg(), "x@y").expect("valid minimal id");
+    assert_eq!(minimal.segment_id, "x@y");
+    assert_eq!(
+        build_body_request(&msg(), "x@y>\r\nQUIT\r\n<z"),
+        Err("segment ids must be valid message-ids")
+    );
     assert_eq!(POOL_BODY_URL, "https://nntp-pool/body");
 }
 
