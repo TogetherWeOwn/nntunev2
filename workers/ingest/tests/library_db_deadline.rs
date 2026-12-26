@@ -34,16 +34,39 @@ impl Future for FiresAfter {
 
 #[test]
 fn stalled_upsert_expires_to_detail_free_transient_job_error() {
-    let error = finish(with_db_deadline(
+    let on_expiry = || JobError::transient(ERR_WRITE_FAILED, "library database unavailable");
+    let timeout = JobError {
+        code: "write_failed",
+        detail: "library database unavailable".into(),
+        transient: true,
+        retry_after_secs: None,
+        made_progress: false,
+    };
+    let stalled = finish(with_db_deadline(
         pending::<Result<u64, JobError>>(),
         FiresAfter(3),
-        || JobError::transient(ERR_WRITE_FAILED, "library database unavailable"),
-    ))
-    .unwrap_err();
-    assert_eq!(error.code, "write_failed");
-    assert_eq!(error.detail, "library database unavailable");
-    assert!(error.transient);
-    assert!(!error.made_progress);
+        on_expiry,
+    ));
+    assert_eq!(stalled.unwrap_err(), timeout);
+
+    let account_deleting = JobError {
+        code: "account_deleting",
+        detail: "account is being deleted".into(),
+        transient: false,
+        retry_after_secs: None,
+        made_progress: false,
+    };
+    for (delay, expected) in [(2, account_deleting), (3, timeout)] {
+        let upsert = async {
+            FiresAfter(delay).await;
+            nntune_ingest::library::upsert_job_result(0)
+        };
+        assert_eq!(
+            finish(with_db_deadline(upsert, FiresAfter(3), on_expiry)),
+            Err(expected),
+            "zero-row upsert after {delay} pending polls"
+        );
+    }
 }
 
 #[test]
