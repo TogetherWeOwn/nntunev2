@@ -77,6 +77,14 @@ describe('PlayerQueue management controls', () => {
 		expect(filledAttrs).not.toMatch(/disabled/);
 		expect(emptyAttrs).not.toBeNull();
 		expect(emptyAttrs).toMatch(/disabled/);
+
+		const filtered = render(PlayerQueue, {
+			props: { state: createQueue([FIRST]), filterQuery: 'Zebra' }
+		}).body;
+		expect(filtered).toContain('No matches in this queue');
+		const filteredAttrs = clearButtonAttrs(filtered);
+		expect(filteredAttrs).not.toBeNull();
+		expect(filteredAttrs).not.toMatch(/disabled/);
 	});
 
 	it('exposes a polite announcement region fed by the host', () => {
