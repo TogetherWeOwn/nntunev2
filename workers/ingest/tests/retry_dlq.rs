@@ -72,24 +72,53 @@ fn poison_job_burns_durable_budget_on_unchanged_queue_body() {
 
 #[test]
 fn failed_checkpoint_redelivery_keeps_failure_code_in_dlq_entry() {
-    let msg = poison_msg();
-    let mut checkpoint = checkpoint_for(&msg);
-    checkpoint.attempt = MAX_ATTEMPTS;
-    fail_checkpoint(&mut checkpoint, ERR_PARSE_FAILED, "persisted parse failure");
+    let cases = [
+        (
+            poison_msg(),
+            MAX_ATTEMPTS,
+            ERR_PARSE_FAILED,
+            "persisted parse failure",
+        ),
+        (
+            valid_msg("probe_failure_user"),
+            2,
+            ERR_PROBE_FAILED,
+            "persisted probe failure",
+        ),
+    ];
+    let msgs: Vec<_> = cases.iter().map(|(msg, ..)| msg.clone()).collect();
+    let mut checkpoints: Vec<_> = cases
+        .iter()
+        .map(|(msg, attempts, code, reason)| {
+            let mut checkpoint = checkpoint_for(msg);
+            checkpoint.attempt = *attempts;
+            fail_checkpoint(&mut checkpoint, code, reason);
+            checkpoint
+        })
+        .collect();
 
-    let report = drive_batch(&[msg], &mut [checkpoint], |_| {
+    let report = drive_batch(&msgs, &mut checkpoints, |_| {
         panic!("a failed checkpoint must not rerun processing")
     })
     .unwrap();
 
     assert_eq!(report.acked, 0);
     assert_eq!(report.retried, 0);
-    assert_eq!(report.quarantined.len(), 1);
-    let entry = &report.quarantined[0];
-    assert_eq!(entry.error_code, ERR_PARSE_FAILED);
-    assert_eq!(entry.attempts, MAX_ATTEMPTS);
-    assert_eq!(entry.message.attempt, MAX_ATTEMPTS);
-    assert!(entry.reason.contains("persisted parse failure"));
+    assert_eq!(report.quarantined.len(), cases.len());
+    for (mut msg, attempts, code, reason) in cases {
+        let entry = report
+            .quarantined
+            .iter()
+            .find(|entry| entry.error_code == code)
+            .expect("each persisted failure must appear in the DLQ");
+        assert_eq!(entry.error_code, code);
+        assert_eq!(entry.attempts, attempts);
+        assert_eq!(entry.message.attempt, attempts);
+        assert!(entry.reason.contains(reason));
+        msg.attempt = attempts;
+        msg.state = JobState::Failed;
+        assert_eq!(entry.message, msg);
+    }
 }
 
 #[test]
