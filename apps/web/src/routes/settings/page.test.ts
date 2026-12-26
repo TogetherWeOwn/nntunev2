@@ -92,7 +92,8 @@ describe('settings About NNTune (licences/about)', () => {
 
 	it('embeds the machine-readable inventory verbatim alongside the lists', () => {
 		const html = body();
-		const match = html.match(/id="nntune-attribution-inventory">([\s\S]*?)<\/script>/);
+		const inventoryScript = /id="nntune-attribution-inventory">([\s\S]*?)<\/script>/;
+		const match = html.match(inventoryScript);
 		expect(match, 'provenance script present').not.toBeNull();
 		const payload = (match as RegExpMatchArray)[1] as string;
 		expect(payload.startsWith('{"'), `payload prefix: ${JSON.stringify(payload.slice(0, 80))}`).toBe(
@@ -115,6 +116,19 @@ describe('settings About NNTune (licences/about)', () => {
 		}
 		expect(visibleAbout(body())).not.toContain('Retain the upstream copyright');
 		expect(head()).toContain('nntune:attributions:schema');
+
+		const [entry] = plannedAttributions;
+		expect.assert(entry);
+		const originalNotice = entry.notice;
+		try {
+			entry.notice = 'Preserve the attribution before the closing </script> tag.';
+			const expected = structuredClone(attributionInventory);
+			const embedded = body().match(inventoryScript)?.[1];
+			expect.assert(embedded);
+			expect(JSON.parse(embedded)).toEqual(expected);
+		} finally {
+			entry.notice = originalNotice;
+		}
 	});
 });
 
