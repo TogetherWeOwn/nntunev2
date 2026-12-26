@@ -129,17 +129,32 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		expect(body.cancels).toBeGreaterThanOrEqual(1);
 	});
 
-	it('rejects an HTTP 200 body that is shorter than the finite prefix', async () => {
-		const body = countedBody(uniformChunks(patternBytes(99), 33));
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(new Response(body.stream, { status: 200 }))
-		);
+	it.each([
+		{ bodyLength: 99, accepts: false },
+		{ bodyLength: 100, accepts: true }
+	])(
+		'requires all 100 prefix bytes despite empty HTTP 200 chunks ($bodyLength bytes)',
+		async ({ bodyLength, accepts }) => {
+			const body = countedBody(splitChunks(patternBytes(bodyLength), [33, 0, 33, 0, 33, 0, 1]));
+			const controller = new SeekController(
+				'https://audio.example/track',
+				fetchReturning(new Response(body.stream, { status: 200 }))
+			);
 
-		await expect(controller.seek(0, 99)).rejects.toThrow();
-		expect(controller.completed).toBe(0);
-		expect(controller.pending).toBe(false);
-	});
+			const result = controller.seek(0, 99);
+			if (accepts) {
+				await expect(result).resolves.toEqual({
+					status: 200,
+					bytes: patternBytes(100),
+					generation: 1
+				});
+			} else {
+				await expect(result).rejects.toThrow(Error);
+			}
+			expect(controller.completed).toBe(accepts ? 1 : 0);
+			expect(controller.pending).toBe(false);
+		}
+	);
 
 	it('accepts an exact finite 206 delivered across boundary-crossing chunks', async () => {
 		const expected = patternBytes(100, 10);
