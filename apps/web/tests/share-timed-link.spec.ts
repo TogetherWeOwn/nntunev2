@@ -49,3 +49,51 @@ for (const [name, listed] of [['is not one of the newest songs', newest], ['is o
 		expect(await time()).toBeLessThan(100);
 	});
 }
+
+const album = { mbid: '70000000-0000-4000-8000-000000000001', title: 'Harbor Album', type: 'Album', artist: song.artist, artist_mbid: null, year: 2019, release_mbid: null, art_url: null };
+const playlist = { id: 'harbor', name: 'Harbor Playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 1, updated_at: 1_700_000_000 };
+
+for (const [path, title, timed] of [
+	[`/s/track/${mbid}?t=90`, song.title, true],
+	[`/track/${mbid}`, song.title, false],
+	[`/album/${album.mbid}`, album.title, false],
+	[`/playlist/${playlist.id}`, playlist.name, false]
+] as const) {
+	for (const recovers of [true, false]) {
+		test(`main Play on ${path} ${recovers ? 'retries playback' : 'explains a persistent session failure'}`, async ({ page, origin }) => {
+			const audio = silentWav();
+			const fixture = await mockInvitedLibraryPlayback(page, origin, {
+				libraryItems: () => [], playableTrackId: (id) => id === song.track_id ? id : undefined,
+				durationMsFor: () => song.duration_ms, audio: (route) => serveRangedAudio(route, audio, 'audio/wav')
+			});
+			await fixture.signIn();
+			await page.route(`${origin}/v1/tracks/${mbid}`, (route) => route.fulfill({ json: song }));
+			await page.route(`${origin}/v1/release-groups/${album.mbid}*`, (route) => route.fulfill({ json: { album, tracks: [song], versions: [] } }));
+			await page.route(`${origin}/v1/me/playlists`, (route) => route.fulfill({ json: { folders: [], playlists: [playlist] } }));
+			await page.route(`${origin}/v1/me/playlists/${playlist.id}`, (route) => route.fulfill({ json: { ...playlist, track_mbids: [mbid] } }));
+			const session = `${origin}/v1/me/likes/session`;
+			const fail = () => page.route(session, (route) => route.fulfill({ status: 503 }), { times: 1 });
+			if (timed) await fail();
+			await page.goto(origin + path);
+			const play = page.getByRole('main').getByRole('button', { name: `Play ${title}`, exact: true }).first();
+			await expect(play).toBeVisible();
+			if (!timed) {
+				await page.getByTestId('track-more').click();
+				await fail();
+				await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+			}
+			await expect(page.getByTestId('library-now-playing')).toContainText(song.title);
+			if (!recovers) await fail();
+			await play.click();
+			if (!recovers) {
+				await expect(page.getByText('We couldn’t verify your playback session. Try Play again.')).toBeVisible();
+				return;
+			}
+			const player = page.getByTestId('audio-player');
+			await expect(player).toHaveJSProperty('paused', false);
+			const time = await player.evaluate((element: HTMLAudioElement) => element.currentTime);
+			expect(time).toBeGreaterThanOrEqual(timed ? 90 : 0);
+			expect(time).toBeLessThan(timed ? 100 : 10);
+		});
+	}
+}
