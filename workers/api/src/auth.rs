@@ -638,7 +638,10 @@ mod tests {
                 "/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7",
             ),
             ("/album/a1?track=2#notes", "/album/a1?track=2"),
-            ("/browse/charts/songs?period=day", "/browse/charts/songs?period=day"),
+            (
+                "/browse/charts/songs?period=day",
+                "/browse/charts/songs?period=day",
+            ),
             ("/pricing?", "/pricing"),
             ("/login-help", "/login-help"),
         ] {
