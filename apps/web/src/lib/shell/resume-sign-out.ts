@@ -4,12 +4,12 @@ import {
 	subscribeAuthFenceInvalidation, type PendingSignOutState
 } from '../auth-fence.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
-import { invalidateLibraryCache } from '../library/cache.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
-import { isPublicPath } from './public-routes.js';
 
 const FETCH_TIMEOUT_MS = 5_000;
 const LEAVE_SETTLE_MS = 1_500;
+// Matches public-routes.ts PUBLIC_BASES without forcing it to be exported from the root layout chunk.
+const PUBLIC_PATH = /^\/(?:$|login(?:\/|$)|signup(?:\/|$)|pricing(?:\/|$)|demo(?:\/|$)|auth(?:\/|$)|s(?:\/|$))/;
 
 let active: Promise<boolean> | undefined;
 
@@ -42,11 +42,12 @@ function waitUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 async function finishLocally(): Promise<void> {
+	const { invalidateLibraryCache } = await import('../library/cache.js');
 	const purge = invalidateLibraryCache();
 	clearSignedInEmail();
 	notifyLocalAuthTransition();
 	await purge;
-	if (!isPublicPath(window.location.pathname)) {
+	if (!PUBLIC_PATH.test(window.location.pathname)) {
 		window.location.replace('/login');
 	}
 }
