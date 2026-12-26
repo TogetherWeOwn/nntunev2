@@ -118,3 +118,46 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
+
+it.each([{ name: 'New name' }, { folder_id: 'folder' }])('confirms a stored patch after a lost reply: %j', async (patch) => {
+	const store = await loaded([row('a', 'Old name')]);
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply'))
+		.mockResolvedValueOnce(Response.json(row('a', 'New name', { ...patch, track_mbids: [] })))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'New name', patch)] }));
+	expect(await store.update('a', patch)).toBe(true);
+	expect(await toasts()).toEqual([]);
+});
+
+it('confirms a removed song after a lost reply', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply'))
+		.mockResolvedValueOnce(Response.json(row('a', 'Mix', { track_mbids: [MBID(2)] })))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	expect(await store.removeTrack('a', MBID(1))).toBe(true);
+	expect(store.tracksOf('a')).toEqual([MBID(2)]);
+	expect(await toasts()).toEqual([]);
+});
+
+it.each(['patch', 'remove', 'cover', 'duplicate'])('reports uncertainty without retrying an ambiguous %s', async (edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply'));
+	if (edit === 'patch' || edit === 'remove') fetchMock.mockRejectedValueOnce(new TypeError('Read unavailable'));
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	if (edit === 'patch') expect(await store.update('a', { name: 'New' })).toBe(false);
+	if (edit === 'remove') expect(await store.removeTrack('a', MBID(1))).toBe(false);
+	if (edit === 'cover') expect(await store.setCover('a', new Blob(['cover']))).toBe(false);
+	if (edit === 'duplicate') expect(await store.duplicate('a')).toBeUndefined();
+	expect((await toasts()).at(-1)?.message).toContain('We couldn’t confirm whether');
+	expect(calls().filter((call) => !call.startsWith('GET '))).toHaveLength(1);
+});
+
+it.each(['remove', 'cover', 'duplicate'])('keeps a server refusal as a failure for %s', async (edit) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'forbidden' }, { status: 403 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	if (edit === 'remove') await store.removeTrack('a', MBID(1));
+	if (edit === 'cover') await store.setCover('a', null);
+	if (edit === 'duplicate') await store.duplicate('a');
+	expect((await toasts()).at(-1)?.message).not.toContain('confirm');
+	expect(calls()).toHaveLength(3);
+});
