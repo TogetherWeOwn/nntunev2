@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::process::Command;
 
 #[test]
-fn play_ledger_alphabet_contract() {
+fn valid_play_accounting_and_identity_binding_are_unchanged() {
     let stream = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let api = stream.join("../api").canonicalize().expect("API checkout");
     let mut workspace = DefaultHasher::new();
@@ -317,6 +317,19 @@ fn punctuation_and_unicode_keys_remain_unpersistable() {
 
 #[test]
 fn valid_play_accounting_and_identity_binding_are_unchanged() {
+    for (value, accepted) in [(".id", false), ("-id", true), ("id.", false), ("id_", true)] {
+        for field in 0..3 {
+            let [user, track, play] = identity(field, value);
+            let expected_key = accepted.then(|| format!("play:{user}:{track}:{play}"));
+            assert_eq!(
+                CompletePlay::new(user, track, play, BYTES)
+                    .map(|complete| complete.idempotency_key)
+                    .ok(),
+                expected_key,
+                "identity field {field}: {value:?} must be rejected or preserved verbatim"
+            );
+        }
+    }
     for (bytes, seconds) in [(1, 1), (48_000, 1), (48_001, 2), (96_000, 2)] {
         let play = CompletePlay::new(USER, TRACK, PLAY, bytes).unwrap();
         let row =
