@@ -324,6 +324,7 @@ it('releases the watch lock without a duplicate tab fetch on pagehide and checks
 	const { out, answer, writes, messages, swState } = await signOutWithSw(true);
 	const arm = messages.find((msg) => msg.type === 'arm')!;
 	window.dispatchEvent(new Event('pagehide'));
+	await Promise.resolve();
 	expect(swState.watchLockReleased).toBe(true);
 	expect(writes()).not.toContain(LOGOUT);
 	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
@@ -340,6 +341,7 @@ it('reloads instead of redirecting on pageshow when another account signed in af
 	const reload = vi.fn();
 	Object.assign(window.location, { reload });
 	window.dispatchEvent(new Event('pagehide'));
+	await Promise.resolve();
 	expect(swState.watchLockReleased).toBe(true);
 	expect(writes()).not.toContain(LOGOUT);
 	switchAccount(false);
@@ -368,6 +370,7 @@ it('cancels the armed service worker watch on pagehide while an auth transition 
 	kept.set(`${PENDING_PREFIX}pending-2`, '');
 	window.dispatchEvent(new Event('pagehide'));
 	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	await Promise.resolve();
 	expect(swState.watchLockReleased).toBe(true);
 	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe('first');
 	expect(writes()).not.toContain(LOGOUT);
