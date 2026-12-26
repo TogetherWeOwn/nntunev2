@@ -44,25 +44,24 @@ async function activeSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWork
 		return sw.controller;
 	}
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	let candidate: ServiceWorker | null = null;
-	let onStateChange: (() => void) | undefined;
+	let cleanup = () => {};
 	try {
 		return await Promise.race([
 			(async () => {
 				const reg = await registerSignOutWorker();
 				if (!reg) return null;
-				if (reg.active?.scriptURL?.endsWith(SIGN_OUT_SW) || reg.active) return reg.active;
+				if (reg.active) return reg.active;
 				const waiting = reg.waiting ?? reg.installing;
 				if (!waiting) return null;
 				if (waiting.state === 'activated' || waiting.state === 'activating') return waiting;
 				if (waiting.state === 'redundant') return null;
-				candidate = waiting;
 				return await new Promise<ServiceWorker | null>((resolve) => {
-					onStateChange = () => {
+					const onStateChange = () => {
 						if (reg.active) resolve(reg.active);
 						else if (waiting.state === 'activated' || waiting.state === 'activating') resolve(waiting);
 						else if (waiting.state === 'redundant') resolve(null);
 					};
+					cleanup = () => waiting.removeEventListener?.('statechange', onStateChange);
 					waiting.addEventListener?.('statechange', onStateChange);
 				});
 			})(),
@@ -72,7 +71,7 @@ async function activeSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWork
 		return null;
 	} finally {
 		clearTimeout(timer);
-		if (candidate && onStateChange) candidate.removeEventListener?.('statechange', onStateChange);
+		cleanup();
 	}
 }
 

@@ -48,10 +48,11 @@ if (typeof window !== 'undefined') {
 	globalThis.navigator?.serviceWorker?.addEventListener?.('message', (event: MessageEvent) => {
 		const data = event.data as { type?: unknown; fromGen?: unknown; nextGen?: unknown } | null;
 		if (data?.type !== 'signed-out' || typeof data.fromGen !== 'string' || typeof data.nextGen !== 'string') return;
-		if (generation() !== data.fromGen) return;
+		const { fromGen, nextGen } = data;
+		if (generation() !== fromGen) return;
 		withStorage((storage) => {
-			if (storage.getItem(AUTH_GENERATION_KEY) === data.fromGen) {
-				storage.setItem(AUTH_GENERATION_KEY, data.nextGen);
+			if (storage.getItem(AUTH_GENERATION_KEY) === fromGen) {
+				storage.setItem(AUTH_GENERATION_KEY, nextGen);
 			}
 		}, undefined);
 		endSessions();
