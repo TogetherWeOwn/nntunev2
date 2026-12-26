@@ -60,12 +60,19 @@ it('applies a change at once, saves it, and puts it back when saving fails', asy
 it('forgets the choice when the account changes', async () => {
 	const visibility = await store();
 	fetchMock.mockResolvedValueOnce(reply(false));
-	await visibility.playableOnly();
+	expect(await visibility.playableOnly()).toBe(true);
+	expect(visibility).toMatchObject({ showUnavailable: false, loaded: true });
 	account.clear();
 	expect(visibility).toMatchObject({ showUnavailable: true, loaded: false });
 	fetchMock.mockResolvedValueOnce(reply(true));
 	expect(await visibility.playableOnly()).toBe(false);
+	expect(visibility).toMatchObject({ showUnavailable: true, loaded: true });
 	expect(fetchMock).toHaveBeenCalledTimes(2);
+	for (const [url, init] of fetchMock.mock.calls) {
+		expect(url).toBe('https://api.example.test/v1/me/settings');
+		expect(init).toEqual(expect.objectContaining({ method: 'GET' }));
+		expect(init.body).toBeUndefined();
+	}
 });
 
 it('saves quick changes in order so the last click is the one kept', async () => {
