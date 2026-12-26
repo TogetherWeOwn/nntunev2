@@ -20,6 +20,7 @@ const path = (who: Who, surface: Surface) => surface === 'playlist' ? `/playlist
 /** One browser, one cookie: every reply is for whoever is signed in when the request leaves. */
 async function serve(context: BrowserContext, origin: string) {
 	const plays: string[] = [];
+	const owners = new Map<string, Who>();
 	const held = new Map<string, Promise<void>>();
 	const [{ body: audio }] = privateStagingAudio();
 	const refuse = (route: Route, status: number, code: string) => route.fulfill({ status, json: { code, message: 'x', retryable: false } });
@@ -48,9 +49,15 @@ async function serve(context: BrowserContext, origin: string) {
 		if (pathname === '/v1/me/likes/session') return route.fulfill({ json: { session_binding: binding(who), items: [] } });
 		if (pathname === '/v1/me/hidden') return route.fulfill({ json: { tracks: [], artists: [] } });
 		if (pathname === '/v1/plays') {
-			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
-			plays.push(`${who} plays ${everySong.find(({ mbid }) => mbid === trackId)?.title}`);
-			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: 'synthetic_play', durationMs: 14_000 } });
+			const { track_id: trackId, session_id: playbackSessionId, play_id: resumed, check } = request.postDataJSON();
+			// As the API does: a question starts nothing, and a listener's own play goes on under its id.
+			if (check) return route.fulfill({ json: { turnstile: null, playing: false } });
+			const own = owners.get(resumed) === who;
+			if (!own) plays.push(`${who} plays ${everySong.find(({ mbid }) => mbid === trackId)?.title}`);
+			if (resumed && !own) return refuse(route, 404, 'not_found');
+			const playId = resumed ?? `play_${owners.size + 1}`;
+			owners.set(playId, who);
+			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId, durationMs: 14_000 } });
 		}
 		return refuse(route, 404, 'not_found');
 	});

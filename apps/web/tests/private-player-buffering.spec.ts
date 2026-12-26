@@ -60,11 +60,11 @@ for (const pauseDuringBuffering of [true, false]) {
 				return route.continue();
 			}
 		});
-		const grants: string[] = [];
+		const grants: unknown[] = [];
 		const mediaTargets = new Set<string>();
 		page.on('request', (request) => {
 			const url = new URL(request.url());
-			if (url.pathname === player.plays) grants.push(request.postDataJSON()?.track_id);
+			if (url.pathname === player.plays) grants.push(request.postDataJSON());
 			if (url.pathname.startsWith(`${player.plays}/media/`)) mediaTargets.add(url.href);
 		});
 		const transport = page.getByRole('region', { name: 'Player', exact: true });
@@ -166,7 +166,9 @@ for (const pauseDuringBuffering of [true, false]) {
 			await expect(transport.getByTestId('library-now-playing')).toHaveText(selected.title);
 			expect(await queue.evaluateAll((items, attr) => items.map((item) => item.getAttribute(attr)), player.queueId))
 				.toEqual(tracks.map(({ id }) => id));
-			expect(grants).toEqual([selected.id]);
+			const [sessionId, playId] = source.split('/').slice(-2);
+			const start = { track_id: selected.id, session_id: sessionId };
+			expect(grants).toStrictEqual(pauseDuringBuffering ? [start, { ...start, play_id: playId }] : [start]);
 			expect([...mediaTargets]).toEqual([source]);
 		} finally {
 			delayedMedia.release();

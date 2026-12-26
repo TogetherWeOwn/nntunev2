@@ -408,6 +408,7 @@ describe('one-shot writes', () => {
 		['issueMemberInvite', (api) => api.issueMemberInvite(signal()), { code, expires_at: 1_800_000_000 }],
 		['createTrackRequest', (api) => api.createTrackRequest('recording', 'a1b2c3d4-e5f6-4789-8abc-def012345678', signal()), null],
 		['setAdminTrackRequestStatus', (api) => api.setAdminTrackRequestStatus('r1', 'fulfilled', { status: 'open', revision: 1 }, signal()), null],
+		['writePlanStreams', (api) => api.writePlanStreams('plus', 2, 1, signal()), null],
 		['setRippingDetector', (api) => api.setRippingDetector(true, signal()), null],
 		['setApiPlaybackApproval', (api) => api.setApiPlaybackApproval('u1', true, signal()), null],
 		['setApiPlaybackSwitch', (api) => api.setApiPlaybackSwitch(true, signal()), null],

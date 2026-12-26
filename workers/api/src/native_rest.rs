@@ -407,6 +407,8 @@ pub(crate) enum BrowserSessionRoute<'a> {
     #[cfg(not(feature = "browser-playback-worker"))]
     DeviceCommand(&'a str),
     #[cfg(not(feature = "browser-playback-worker"))]
+    DeviceHandoff(&'a str),
+    #[cfg(not(feature = "browser-playback-worker"))]
     DeviceRemove(&'a str),
     PlayIssue,
     PlayHeartbeat,
@@ -454,6 +456,8 @@ pub(crate) fn browser_route<'a>(
                 .map(PlayEnd);
             #[cfg(not(feature = "browser-playback-worker"))]
             let end = device_target(path, "/commands").map(DeviceCommand).or(end);
+            #[cfg(not(feature = "browser-playback-worker"))]
+            let end = device_target(path, "/handoff").map(DeviceHandoff).or(end);
             end
         }
         ("PUT", path) => like_track_target(path).map(LikeTrack),

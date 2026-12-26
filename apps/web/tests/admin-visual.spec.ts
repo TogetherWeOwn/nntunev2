@@ -29,6 +29,9 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await page.route('**/v1/admin/settings', (route) => route.fulfill({ json: {
 			settings: { invite_member_min_paid_months: 3, invite_member_per_window: 2, invite_default_expiry_days: 7 }
 		} }));
+		await page.route('**/v1/admin/plan-streams', (route) => route.fulfill({ json: { plans: [
+			{ plan_id: 'plus', max_concurrent_streams: 1 }, { plan_id: 'pro', max_concurrent_streams: 2 }
+		] } }));
 		await page.route('**/v1/admin/api-playback', (route) => route.fulfill({ json: {
 			switch: false, approved_total: 1, holders_total: 2, would_lose_total: 1,
 			holders: [
@@ -78,7 +81,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expectVisual(page, main, `invite-windows-${name}`);
 
 		await page.goto('/admin/invite-policy');
-		await expect(main.getByRole('form')).toHaveCount(3);
+		await expect(main.getByRole('form')).toHaveCount(5);
 		await expectVisual(page, main, `invite-policy-${name}`);
 
 		await page.goto('/admin/invites/tree');

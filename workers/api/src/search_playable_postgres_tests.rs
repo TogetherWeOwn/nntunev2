@@ -7,13 +7,13 @@ mod search_playable {
     use tokio_postgres::{config::Host, Client, Config, NoTls};
 
     const DATABASE: &str = "nntune_search_ci";
-    const OWNER: &str = "zq-owner";
-    const MEMBER: &str = "zq-member";
+    pub(super) const OWNER: &str = "zq-owner";
+    pub(super) const MEMBER: &str = "zq-member";
     const OUTSIDER: &str = "zq-outsider";
-    const INVITE: i64 = 9101;
-    const BUCKET: &str = "zq-bucket";
+    pub(super) const INVITE: i64 = 9101;
+    pub(super) const BUCKET: &str = "zq-bucket";
 
-    async fn connect_search() -> Result<Client, StoreError> {
+    pub(super) async fn connect_search() -> Result<Client, StoreError> {
         let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
         let config: Config = url.parse().unwrap();
         assert_eq!(config.get_dbname(), Some(DATABASE));
@@ -26,21 +26,21 @@ mod search_playable {
     }
 
     /// A stable synthetic identifier: `kind` says what it names, `n` which one.
-    fn uid(kind: u32, n: u32) -> String {
+    pub(super) fn uid(kind: u32, n: u32) -> String {
         format!("{:08x}-0000-4000-8000-{n:012x}", 0x5eed_0000 + kind)
     }
 
     const ARTIST: u32 = 1;
     const GROUP: u32 = 2;
     const RELEASE: u32 = 3;
-    const RECORDING: u32 = 4;
-    const TRACK: u32 = 5;
-    const OBJECT: u32 = 6;
+    pub(super) const RECORDING: u32 = 4;
+    pub(super) const TRACK: u32 = 5;
+    pub(super) const OBJECT: u32 = 6;
     const GENERATION: u32 = 7;
     const MAP: u32 = 8;
-    const SCOPE: u32 = 9;
+    pub(super) const SCOPE: u32 = 9;
 
-    fn scope(n: u32) -> [u8; 16] {
+    pub(super) fn scope(n: u32) -> [u8; 16] {
         let text = uid(SCOPE, n).replace('-', "");
         crate::worker_entry::private_browser_worker::hex(&text).unwrap()
     }
@@ -237,7 +237,7 @@ mod search_playable {
         CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (
             track_id UUID PRIMARY KEY, source_job_id TEXT, accepted_seq BIGINT NOT NULL, object_id UUID NOT NULL);";
 
-    async fn seed(db: &Client) {
+    pub(super) async fn seed(db: &Client) {
         db.batch_execute(PUBLICATION).await.unwrap();
         db.batch_execute(CLEAR).await.unwrap();
         let members = format!(

@@ -208,7 +208,7 @@ async function transitionFixture(onEvent?: (body: { playback_id: string; track_i
 	const grantFetch = vi.fn<typeof fetch>(async (path, init) => {
 		expect(path).toBe('/v1/plays');
 		const body = JSON.parse(String(init?.body)) as { track_id: string; session_id: string; play_id?: string };
-		grantTracks.push(body.track_id);
+		if (!body.play_id) grantTracks.push(body.track_id);
 		const reply = () => Response.json({
 			sessionBinding: binding, playbackSessionId: body.session_id, trackId: body.track_id,
 			playId: body.play_id ?? grantPairs[grantIndex++]![0], durationMs: 120_000
