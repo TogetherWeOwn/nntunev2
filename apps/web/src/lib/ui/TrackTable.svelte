@@ -343,7 +343,7 @@
 		.duration.ask, .duration.ask :global(.request) { display: contents; }
 		.duration.ask :global(.request > :is(.ask, .state)) { grid-column: 2; }
 		/* A failed request gets its own line, because its message is wider than the phone. */
-		.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block-end: var(--nt-space-px-8); white-space: normal; }
+		.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
 		.more-cell { grid-area: 1 / 3; }
 		.row button.more { opacity: 1; }
 	}

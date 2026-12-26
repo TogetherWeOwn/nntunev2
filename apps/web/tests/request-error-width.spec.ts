@@ -37,6 +37,6 @@ for (const locale of ['en', 'fr']) for (const width of [320, 390]) {
 		await alert.getByRole('button', { name: 'Copy code' }).click();
 		await expect(alert).toContainText('Copied');
 		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reference);
-		await expect(row.getByText('Glass Harbor', { exact: true }).first()).toBeInViewport({ ratio: 1 });
+		expect(await row.getByText('Glass Harbor', { exact: true }).first().evaluate((title) => title.scrollWidth - title.clientWidth), 'pixels cut off the song title').toBe(0);
 	});
 }
