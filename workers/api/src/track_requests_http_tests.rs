@@ -646,6 +646,10 @@ fn request_lists_order_ties_by_id_and_stop_at_their_row_limit() {
         for count in [max - 1, max, max + 1] {
             let h = enabled();
             let admin = seed_admin(&h, "admin1", "admin@example.com");
+            if path == "/v1/me/track-requests" {
+                seed_user(&h, "other1", "other@example.com");
+                file_request(&h, "other-000", SONG_B, "open", "other1", NOW + 10);
+            }
             for n in (0..count).rev() {
                 let mbid = format!("7a1c0e1e-0000-4000-8000-{n:012x}");
                 let at = if n == count - 1 { NOW + 1 } else { NOW };

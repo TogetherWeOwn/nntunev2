@@ -351,7 +351,7 @@ const PLAN_FEATURES_SQL: &str = "SELECT p.id AS plan_id, COALESCE(f.enabled, FAL
      f.monthly_quota, COALESCE(f.updated_at, 0) AS updated_at, \
      COALESCE(f.revision, 0) AS revision \
      FROM plans p LEFT JOIN plan_features f ON f.plan_id = p.id AND f.feature = 'track_requests' \
-     ORDER BY p.price_cents ASC, p.id ASC";
+     ORDER BY p.price_cents ASC, p.id COLLATE \"C\" ASC";
 
 pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRow>, StoreError> {
     let rows = client
@@ -417,7 +417,7 @@ const MEMBER_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.titl
      r.status, r.created_at, r.resolved_at, r.revision, \
      (SELECT count(*) FROM track_request_supporters c WHERE c.request_id = r.id) AS supporters \
      FROM track_request_supporters s JOIN track_requests r ON r.id = s.request_id \
-     WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id ASC LIMIT $2";
+     WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id COLLATE \"C\" ASC LIMIT $2";
 
 pub async fn member_requests_on(
     client: &impl PgQuery,
@@ -440,7 +440,7 @@ const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests 
 const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, j.state \
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.request_id IN (SELECT request_id FROM track_request_supporters \
-       WHERE user_id = $1 ORDER BY requested_at DESC, request_id LIMIT $2)";
+       WHERE user_id = $1 ORDER BY requested_at DESC, request_id COLLATE \"C\" ASC LIMIT $2)";
 
 pub async fn member_job_states_on(
     client: &impl PgQuery,
@@ -478,7 +478,7 @@ const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
      GROUP BY r.id \
      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
-       count(s.user_id) DESC, r.created_at DESC, r.id ASC LIMIT $1";
+       count(s.user_id) DESC, r.created_at DESC, r.id COLLATE \"C\" ASC LIMIT $1";
 
 pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequestRow>, StoreError> {
     let rows = client
@@ -792,7 +792,7 @@ pub async fn decline_sole_on(
 }
 
 const TARGET_STATES_SQL: &str = "WITH wanted AS (\
-       SELECT * FROM unnest($2::text[], $3::text[]) AS w (mbid, kind)), \
+       SELECT mbid, kind, ord FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS w (mbid, kind, ord)), \
      lib AS MATERIALIZED (\
        SELECT lower(l.release_mbid) AS release_mbid, \
          ARRAY(SELECT lower(m) FROM unnest(l.recording_mbids) AS m) AS recording_mbids \
@@ -811,8 +811,9 @@ const TARGET_STATES_SQL: &str = "WITH wanted AS (\
        SELECT t.id, t.status FROM track_requests t \
        JOIN track_request_supporters s ON s.request_id = t.id AND s.user_id = $1 \
        WHERE t.target_kind = w.kind AND t.target_mbid = w.mbid \
-       ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id ASC \
-       LIMIT 1) r ON TRUE";
+       ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id COLLATE \"C\" ASC \
+       LIMIT 1) r ON TRUE \
+     ORDER BY w.ord ASC";
 
 pub async fn target_states_on(
     client: &impl PgQuery,
@@ -1256,6 +1257,26 @@ pub async fn resolve_target_on(
     }))
 }
 
+#[cfg(test)]
+pub(crate) fn top_member_request_ids<'a>(
+    supporters: &'a [(String, String, u64)],
+    user_id: &str,
+) -> Vec<&'a str> {
+    let mut mine: Vec<_> = supporters
+        .iter()
+        .filter(|(_, user, _)| user == user_id)
+        .collect();
+    mine.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    mine.into_iter()
+        .take(MEMBER_LIST_MAX as usize)
+        .map(|(id, _, _)| id.as_str())
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "track_requests_store_contract.rs"]
+pub(crate) mod store_contract;
+
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[path = "track_requests_postgres_tests.rs"]
 mod postgres_tests;
@@ -1412,5 +1433,42 @@ mod tests {
         assert_eq!(normalize_query(&"x".repeat(101)), None);
         assert_eq!(normalize_query("a\u{0}b"), None);
         assert_eq!(like_pattern(r"50%_a\b"), r"%50\%\_a\\b%");
+    }
+
+    #[test]
+    fn request_list_sql_pins_c_collation_for_id_tie_breaks() {
+        for (name, sql, clause) in [
+            (
+                "PLAN_FEATURES_SQL",
+                PLAN_FEATURES_SQL,
+                "p.id COLLATE \"C\" ASC",
+            ),
+            (
+                "MEMBER_LIST_SQL",
+                MEMBER_LIST_SQL,
+                "r.id COLLATE \"C\" ASC LIMIT $2",
+            ),
+            (
+                "MEMBER_JOB_STATES_SQL",
+                MEMBER_JOB_STATES_SQL,
+                "request_id COLLATE \"C\" ASC LIMIT $2",
+            ),
+            (
+                "ADMIN_LIST_SQL",
+                ADMIN_LIST_SQL,
+                "r.id COLLATE \"C\" ASC LIMIT $1",
+            ),
+            (
+                "TARGET_STATES_SQL",
+                TARGET_STATES_SQL,
+                "t.id COLLATE \"C\" ASC LIMIT 1",
+            ),
+            ("TARGET_STATES_SQL", TARGET_STATES_SQL, "ORDER BY w.ord ASC"),
+        ] {
+            assert!(
+                sql.contains(clause),
+                "{name} must include `{clause}` so Postgres and Rust byte-order tie-breaking agree across database locales"
+            );
+        }
     }
 }
