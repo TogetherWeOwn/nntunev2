@@ -1,0 +1,12 @@
+{
+ "request": "d8195160f74147a3",
+ "start_by": 1798317907,
+ "sha": "6e9d8fecb47c59cdf3b0be39db4168652bc27405",
+ "limit": 3600,
+ "cwd": ".",
+ "argv": [
+  "bash",
+  "-c",
+  "HEAD_SHA=1f9ff739af45b393b4bae969f3809c9e32b14ed5 WANT=8a56b3a011c0a640a3b55672817a980b958eed3e\nset -euo pipefail\nexport GIT_AUTHOR_NAME=recheck GIT_AUTHOR_EMAIL=recheck@example.invalid GIT_COMMITTER_NAME=recheck GIT_COMMITTER_EMAIL=recheck@example.invalid\ngit fetch -q --deepen 60 origin 6e9d8fecb47c59cdf3b0be39db4168652bc27405 || exit 127\ngit fetch -q --depth 60 origin \"$HEAD_SHA\" || exit 127\ngit checkout -q --detach 6e9d8fecb47c59cdf3b0be39db4168652bc27405 || exit 127\ngit merge -q --no-edit \"$HEAD_SHA\"\ntree=$(git rev-parse 'HEAD^{tree}'); echo \"merged tree $tree parents $(git log -1 --format=%P)\"\n[ \"$tree\" = \"$WANT\" ] || { echo \"unexpected tree\"; exit 127; }\ncd apps/web\npnpm install --frozen-lockfile --silent || exit 127\npnpm check\npnpm test 2>&1 | tail -15"
+ ]
+}
