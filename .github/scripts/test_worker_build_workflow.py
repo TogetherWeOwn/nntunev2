@@ -545,7 +545,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())
-        self.assertEqual(workflow[True], {"push": {"branches": ["main"]}, "workflow_dispatch": None})
+        tests_only = ["crates/*/tests/**", "workers/*/tests/**", "apps/web/src/**/*.test.ts",
+                      ".github/workflows/deploy-production.yml"]
+        self.assertEqual(workflow[True], {"push": {"branches": ["main"], "paths-ignore": tests_only},
+                                          "workflow_dispatch": None})
         for name, spec in workflow["jobs"].items():
             self.assertIn("github.ref == 'refs/heads/main'", spec["if"], name)
 
