@@ -189,6 +189,9 @@ test('the existing Library host plays and resumes the same attachment with posit
 		await media.playCurrent();
 		expect(get(media.playbackStatus)).toBe('playing');
 		expect(native.play).toHaveBeenCalledTimes(2);
+		for (const receiver of native.play.mock.contexts) {
+			expect(receiver).toBe(native.element);
+		}
 		expect(native.currentTime).toBe(12);
 		expect(media.audio).toBe(native.element);
 	} finally {
