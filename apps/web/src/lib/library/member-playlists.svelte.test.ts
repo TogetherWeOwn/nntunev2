@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY, PENDING_PREFIX } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, PENDING_PREFIX, PENDING_SIGN_OUT_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
@@ -248,7 +248,7 @@ it('sends no sign-out on pagehide while an auth transition marker is pending', a
 	expect(writes()).not.toContain(LOGOUT);
 });
 
-const signOutWithSw = async (statusReply = true) => {
+const signOutWithSw = async (statusReply = true, hasOther = false) => {
 	const messages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }> = [];
 	const swState = {
 		heldWatchLock: false,
@@ -260,7 +260,7 @@ const signOutWithSw = async (statusReply = true) => {
 		state: 'activated',
 		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }, ports?: MessagePort[]) => {
 			messages.push(data);
-			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true });
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther });
 			else if (data.type === 'status') ports?.[0]?.postMessage({ ok: swState.statusReply });
 			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
 		}),
@@ -308,6 +308,13 @@ it('arms the service worker watchdog while holding the watch lock until normal c
 		nextGen: expect.any(String),
 		lock: expect.stringMatching(/^nntune\.signout\.watch\./)
 	});
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen
+	});
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!).leftAt).toBeUndefined();
 	expect(swState.heldWatchLock).toBe(true);
 	expect(writes()).toEqual([REMOVED[0]]);
 	answer(0);
@@ -316,28 +323,79 @@ it('arms the service worker watchdog while holding the watch lock until normal c
 	await out;
 	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
 	expect(swState.watchLockReleased).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 	expect(writes()).toEqual([...REMOVED, LOGOUT]);
 	expect(window.location.href).toBe('/login');
 });
 
-it('releases the watch lock without a duplicate tab fetch on pagehide and checks SW status on pageshow', async () => {
-	const { out, answer, writes, messages, swState } = await signOutWithSw(true);
+it('sends keepalive fetch and cancels SW backup on single-tab pagehide', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw(true, false);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ keepalive: true, credentials: 'include' });
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
+	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false));
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(window.location.href).toBe('/login');
+	answer(0);
+});
+
+it('keeps the pending sign-out marker on single-tab pagehide when the keepalive reply is still pending', async () => {
+	const { out, answer, messages } = await signOutWithSw(true, false);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	const plain = fetchMock.getMockImplementation()!;
+	let finishLogout = () => {};
+	fetchMock.mockImplementation((url: string, init: RequestInit) =>
+		url.endsWith('/logout')
+			? new Promise<Response>((resolve) => (finishLogout = () => resolve(new Response(null, { status: 204 }))))
+			: plain(url, init));
+	window.dispatchEvent(new Event('pagehide'));
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen,
+		leftAt: expect.any(Number)
+	});
+	finishLogout();
+	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false));
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	answer(0);
+});
+
+it('releases the watch lock without a duplicate tab fetch on multi-tab pagehide and checks SW status on pageshow', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw(true, true);
 	const arm = messages.find((msg) => msg.type === 'arm')!;
 	window.dispatchEvent(new Event('pagehide'));
 	await Promise.resolve();
 	expect(swState.watchLockReleased).toBe(true);
 	expect(writes()).not.toContain(LOGOUT);
 	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen,
+		leftAt: expect.any(Number)
+	});
 	window.dispatchEvent(new Event('pageshow'));
 	await out;
 	expect(messages.some((msg) => msg.type === 'status' && msg.id === arm.id)).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 	expect(writes()).not.toContain(LOGOUT);
 	expect(window.location.href).toBe('/login');
 	answer(0);
 });
 
-it('reloads instead of redirecting on pageshow when another account signed in after SW pagehide', async () => {
-	const { out, answer, writes, swState } = await signOutWithSw(true);
+it('reloads instead of redirecting on pageshow when another account signed in after multi-tab SW pagehide', async () => {
+	const { out, answer, writes, swState } = await signOutWithSw(true, true);
 	const reload = vi.fn();
 	Object.assign(window.location, { reload });
 	window.dispatchEvent(new Event('pagehide'));
@@ -352,19 +410,20 @@ it('reloads instead of redirecting on pageshow when another account signed in af
 	answer(0);
 });
 
-it('cancels the armed service worker watch when another account signs in during the wait', async () => {
+it('cancels the armed service worker watch and clears the marker when another account signs in during the wait', async () => {
 	const { out, answer, writes, messages, swState } = await signOutWithSw();
 	const arm = messages.find((msg) => msg.type === 'arm')!;
 	switchAccount(true);
 	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true));
 	expect(swState.watchLockReleased).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 	answer(0);
 	await out;
 	expect(writes()).not.toContain(LOGOUT);
 	expect(window.location.href).toBe('/library');
 });
 
-it('cancels the armed service worker watch on pagehide while an auth transition marker is pending', async () => {
+it('cancels the armed service worker watch and clears the marker on pagehide while an auth transition marker is pending', async () => {
 	const { out, answer, writes, messages, swState } = await signOutWithSw();
 	const arm = messages.find((msg) => msg.type === 'arm')!;
 	kept.set(`${PENDING_PREFIX}pending-2`, '');
@@ -373,12 +432,26 @@ it('cancels the armed service worker watch on pagehide while an auth transition 
 	await Promise.resolve();
 	expect(swState.watchLockReleased).toBe(true);
 	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe('first');
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 	expect(writes()).not.toContain(LOGOUT);
 	kept.delete(`${PENDING_PREFIX}pending-2`);
 	switchAccount(false);
 	answer(0);
 	await out;
 	expect(writes()).not.toContain(LOGOUT);
+});
+
+it('clears the pending sign-out marker when sign-out fails while the tab stays open', async () => {
+	const { out, sent, answer } = await signOutWithSw();
+	const plain = fetchMock.getMockImplementation()!;
+	fetchMock.mockImplementation((url: string, init: RequestInit) =>
+		url.endsWith('/logout') ? Promise.resolve(new Response(null, { status: 500 })) : plain(url, init));
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(window.location.href).toBe('/library');
 });
 
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {

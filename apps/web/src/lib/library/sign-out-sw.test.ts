@@ -173,7 +173,8 @@ describe('sign-out-sw.js', () => {
 			fromGen: 'gen-a',
 			nextGen: 'gen-b'
 		}, 'tab-1');
-		expect(arm.reply()).toEqual({ armed: true });
+		await sw.drain();
+		expect(arm.reply()).toEqual({ armed: true, hasOther: true });
 		expect(sw.fetchMock).not.toHaveBeenCalled();
 
 		watch.release();
@@ -196,9 +197,30 @@ describe('sign-out-sw.js', () => {
 		expect(source.postMessage).not.toHaveBeenCalled();
 		expect(other.postMessage).toHaveBeenCalledExactlyOnceWith({
 			type: 'signed-out',
+			id: '1',
 			fromGen: 'gen-a',
 			nextGen: 'gen-b'
 		});
+	});
+
+	it('reports hasOther false when only the arming window is open', async () => {
+		const source = { id: 'tab-only', postMessage: vi.fn() };
+		const sw = createSwHarness({ clients: [source] });
+		const watch = sw.holdLock('nntune.signout.watch.only');
+		const arm = sw.sendMessage({
+			type: 'arm',
+			id: 'only',
+			lock: 'nntune.signout.watch.only',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		}, 'tab-only');
+		await sw.drain();
+		expect(arm.reply()).toEqual({ armed: true, hasOther: false });
+		sw.sendMessage({ type: 'cancel', id: 'only' });
+		watch.release();
+		await sw.drain();
 	});
 
 	it('skips sign-out after cancel', async () => {
@@ -253,6 +275,25 @@ describe('sign-out-sw.js', () => {
 		watch.release();
 		await sw.drain();
 		auth.release();
+		expect(sw.fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('aborts on the initial shared lock check even when exclusive AUTH_LOCK releases quickly', async () => {
+		const sw = createSwHarness();
+		const watch = sw.holdLock('nntune.signout.watch.excl-brief');
+		const auth = sw.holdLock(AUTH_LOCK, 'exclusive');
+		sw.sendMessage({
+			type: 'arm',
+			id: 'excl-brief',
+			lock: 'nntune.signout.watch.excl-brief',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		});
+		watch.release();
+		setTimeout(() => auth.release(), 150);
+		await sw.drain();
 		expect(sw.fetchMock).not.toHaveBeenCalled();
 	});
 

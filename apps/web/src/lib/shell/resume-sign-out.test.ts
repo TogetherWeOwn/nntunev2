@@ -1,0 +1,177 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AUTH_GENERATION_KEY, PENDING_SIGN_OUT_KEY, type PendingSignOut } from '../auth-fence.js';
+
+vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+const invalidateLibraryCache = vi.hoisted(() => vi.fn(async () => {}));
+const clearSignedInEmail = vi.hoisted(() => vi.fn());
+const notifyLocalAuthTransition = vi.hoisted(() => vi.fn());
+vi.mock('../library/cache.js', () => ({ invalidateLibraryCache }));
+vi.mock('../signed-in-email.js', () => ({ clearSignedInEmail }));
+vi.mock('../auth-transition.js', () => ({ notifyLocalAuthTransition }));
+
+function setupBrowser(pathname = '/library', initialGen = 'gen-a', marker?: PendingSignOut) {
+	const entries = new Map<string, string>();
+	entries.set(AUTH_GENERATION_KEY, initialGen);
+	if (marker) entries.set(PENDING_SIGN_OUT_KEY, JSON.stringify(marker));
+	const setItem = vi.fn((key: string, value: string) => {
+		entries.set(key, value);
+	});
+	const removeItem = vi.fn((key: string) => {
+		entries.delete(key);
+	});
+	const getItem = vi.fn((key: string) => entries.get(key) ?? null);
+	const replace = vi.fn();
+	const win = Object.assign(new EventTarget(), {
+		localStorage: { getItem, setItem, removeItem },
+		location: { pathname, replace }
+	});
+	vi.stubGlobal('window', win);
+	const fetchMock = vi.fn();
+	vi.stubGlobal('fetch', fetchMock);
+	const switchGen = (next: string, notify = true) => {
+		entries.set(AUTH_GENERATION_KEY, next);
+		if (notify) win.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
+	};
+	return { entries, getItem, setItem, removeItem, replace, fetchMock, switchGen };
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.resetModules();
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+	invalidateLibraryCache.mockClear();
+	clearSignedInEmail.mockClear();
+	notifyLocalAuthTransition.mockClear();
+});
+
+describe('resumePendingSignOut', () => {
+	it('does nothing with zero fetch or removeItem calls when no marker is stored', async () => {
+		const { fetchMock, removeItem, replace } = setupBrowser('/library', 'gen-a');
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		expect(await resumePendingSignOut()).toBe(false);
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(removeItem).not.toHaveBeenCalled();
+		expect(replace).not.toHaveBeenCalled();
+	});
+
+	it.each(['/v1/session/logout', '/v1/session/revoke-all'] as const)(
+		'finishes %s after browser quit when session is still active and redirects member routes',
+		async (path) => {
+			const marker: PendingSignOut = { id: 'm1', path, from: 'gen-a', gen: 'gen-b' };
+			const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-a', marker);
+			fetchMock
+				.mockResolvedValueOnce(Response.json({ session_binding: 'x' }, { status: 200 }))
+				.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+			const { resumePendingSignOut } = await import('./resume-sign-out.js');
+			expect(await resumePendingSignOut()).toBe(true);
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(fetchMock.mock.calls[0]![0]).toBe('https://api.example.test/v1/me/likes/session');
+			expect(fetchMock.mock.calls[1]![0]).toBe(`https://api.example.test${path}`);
+			expect(fetchMock.mock.calls[1]![1]).toMatchObject({
+				method: 'POST',
+				keepalive: true,
+				credentials: 'include',
+				headers: {
+					'x-nntune-page': '1',
+					'x-nntune-session-binding': 'keeps-unsent'
+				}
+			});
+			expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+			expect(entries.get(AUTH_GENERATION_KEY)).not.toBe('gen-a');
+			expect(invalidateLibraryCache).toHaveBeenCalledOnce();
+			expect(clearSignedInEmail).toHaveBeenCalledOnce();
+			expect(notifyLocalAuthTransition).toHaveBeenCalledOnce();
+			expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+		}
+	);
+
+	it('finishes pending sign-out on public / without redirecting', async () => {
+		const marker: PendingSignOut = { id: 'm2', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+		const { entries, fetchMock, replace } = setupBrowser('/', 'gen-a', marker);
+		fetchMock
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		expect(await resumePendingSignOut()).toBe(true);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).not.toHaveBeenCalled();
+	});
+
+	it('clears the marker and skips POST when the server already answers 401', async () => {
+		const marker: PendingSignOut = { id: 'm3', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-a', marker);
+		fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		expect(await resumePendingSignOut()).toBe(true);
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('skips POST when a recent leftAt sign-out finishes during the settle window', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const marker: PendingSignOut = { id: 'm4', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 9_900 };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		fetchMock
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
+			.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(1_500);
+		expect(await work).toBe(true);
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+			'https://api.example.test/v1/me/likes/session',
+			'https://api.example.test/v1/me/likes/session'
+		]);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('sends one POST when a recent leftAt session is still 200 after the settle window', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const marker: PendingSignOut = { id: 'm5', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 9_900 };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		fetchMock
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(1_500);
+		expect(await work).toBe(true);
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+			'https://api.example.test/v1/me/likes/session',
+			'https://api.example.test/v1/me/likes/session',
+			'https://api.example.test/v1/session/logout'
+		]);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('clears the marker and sends zero POSTs if another account already signed in or signs in during settle', async () => {
+		const stale: PendingSignOut = { id: 'm6', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+		const first = setupBrowser('/library', 'gen-c', stale);
+		const mod1 = await import('./resume-sign-out.js');
+		expect(await mod1.resumePendingSignOut()).toBe(false);
+		expect(first.fetchMock).not.toHaveBeenCalled();
+		expect(first.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+
+		vi.resetModules();
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const live: PendingSignOut = { id: 'm7', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 9_900 };
+		const second = setupBrowser('/library', 'gen-b', live);
+		second.fetchMock.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		const mod2 = await import('./resume-sign-out.js');
+		const pending = mod2.resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(200);
+		second.switchGen('gen-replacement', true);
+		expect(await pending).toBe(false);
+		expect(second.fetchMock).toHaveBeenCalledOnce();
+		expect(second.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(second.replace).not.toHaveBeenCalled();
+	});
+});

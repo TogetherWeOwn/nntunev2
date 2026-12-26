@@ -737,19 +737,35 @@ describe('sign-out service worker coordination', () => {
 		const sw = stubSw(null);
 		const fence = await import('./auth-fence.js');
 		write(AUTH_GENERATION_KEY, 'gen-a');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ id: 'p1', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' }));
 		const owner = (await fence.captureAuthFence())!;
 		expect(owner.isCurrent()).toBe(true);
 
 		sw.dispatchEvent(Object.assign(new MessageEvent('message', {
-			data: { type: 'signed-out', fromGen: 'stale-gen', nextGen: 'wrong-gen' }
+			data: { type: 'signed-out', id: 'p1', fromGen: 'stale-gen', nextGen: 'wrong-gen' }
 		})));
 		expect(read()).toBe('gen-a');
 		expect(owner.isCurrent()).toBe(true);
+		expect(fence.readPendingSignOut()?.id).toBe('p1');
 
 		sw.dispatchEvent(Object.assign(new MessageEvent('message', {
-			data: { type: 'signed-out', fromGen: 'gen-a', nextGen: 'gen-b' }
+			data: { type: 'signed-out', id: 'p1', fromGen: 'gen-a', nextGen: 'gen-b' }
 		})));
 		expect(read()).toBe('gen-b');
 		expect(owner.isCurrent()).toBe(false);
+		expect(fence.readPendingSignOut()).toBeNull();
+	});
+
+	it('avoids removeItem when no pending sign-out marker exists and clears it on replacement auth mutation', async () => {
+		vi.resetModules();
+		const { removeItem, write } = setup();
+		const fence = await import('./auth-fence.js');
+		fence.clearPendingSignOut();
+		expect(removeItem).not.toHaveBeenCalled();
+
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ id: 'p2', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' }));
+		await fence.runAuthMutation(new AbortController().signal, async () => 'done');
+		expect(fence.readPendingSignOut()).toBeNull();
+		expect(removeItem).toHaveBeenCalledWith(fence.PENDING_SIGN_OUT_KEY);
 	});
 });

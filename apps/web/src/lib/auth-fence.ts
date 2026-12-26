@@ -25,6 +25,56 @@ function retireAccountSession() {
 }
 
 export const PENDING_PREFIX = 'nntune.auth.pending.v1.';
+export const PENDING_SIGN_OUT_KEY = 'nntune.auth.pending-signout.v1';
+export type PendingSignOutPath = '/v1/session/logout' | '/v1/session/revoke-all';
+export type PendingSignOutState = 'signed-in' | 'signed-out' | 'unknown';
+export interface PendingSignOut {
+	readonly id: string;
+	readonly path: PendingSignOutPath;
+	readonly from: string;
+	readonly gen: string;
+	readonly leftAt?: number;
+}
+const PENDING_SIGN_OUT_MS = 5_000;
+const PENDING_SIGN_OUT_PATHS = new Set<string>(['/v1/session/logout', '/v1/session/revoke-all']);
+function parsePendingSignOut(raw: string | null): PendingSignOut | null {
+	if (!raw) return null;
+	try {
+		const value = JSON.parse(raw) as Record<string, unknown>;
+		if (
+			typeof value?.id !== 'string' || !value.id ||
+			typeof value.path !== 'string' || !PENDING_SIGN_OUT_PATHS.has(value.path) ||
+			typeof value.from !== 'string' || !value.from ||
+			typeof value.gen !== 'string' || !value.gen
+		) return null;
+		const leftAt = value.leftAt;
+		if (leftAt !== undefined && (typeof leftAt !== 'number' || !Number.isFinite(leftAt))) return null;
+		return {
+			id: value.id,
+			path: value.path as PendingSignOutPath,
+			from: value.from,
+			gen: value.gen,
+			...(leftAt !== undefined && { leftAt })
+		};
+	} catch { return null; }
+}
+export const readPendingSignOut = (): PendingSignOut | null =>
+	withStorage((storage) => parsePendingSignOut(storage.getItem(PENDING_SIGN_OUT_KEY)), null);
+export function writePendingSignOut(entry: PendingSignOut): void {
+	withStorage((storage) => storage.setItem(PENDING_SIGN_OUT_KEY, JSON.stringify(entry)), undefined);
+}
+export function clearPendingSignOut(id?: string): void {
+	withStorage((storage) => {
+		const raw = storage.getItem(PENDING_SIGN_OUT_KEY);
+		if (raw === null) return;
+		if (!id) {
+			storage.removeItem(PENDING_SIGN_OUT_KEY);
+			return;
+		}
+		const current = parsePendingSignOut(raw);
+		if (!current || current.id === id) storage.removeItem(PENDING_SIGN_OUT_KEY);
+	}, undefined);
+}
 /** Of a sign-in without the lock. The lock cannot tell when that one is over, so nobody else takes its marker away. */
 const UNLOCKED_PREFIX = `${PENDING_PREFIX}unlocked.`;
 const CACHES_MS = 500;
@@ -46,7 +96,7 @@ function endSessions() {
 
 if (typeof window !== 'undefined') {
 	globalThis.navigator?.serviceWorker?.addEventListener?.('message', (event: MessageEvent) => {
-		const data = event.data as { type?: unknown; fromGen?: unknown; nextGen?: unknown } | null;
+		const data = event.data as { type?: unknown; id?: unknown; fromGen?: unknown; nextGen?: unknown } | null;
 		if (data?.type !== 'signed-out' || typeof data.fromGen !== 'string' || typeof data.nextGen !== 'string') return;
 		const { fromGen, nextGen } = data;
 		if (generation() !== fromGen) return;
@@ -55,6 +105,7 @@ if (typeof window !== 'undefined') {
 				storage.setItem(AUTH_GENERATION_KEY, nextGen);
 			}
 		}, undefined);
+		clearPendingSignOut(typeof data.id === 'string' ? data.id : undefined);
 		endSessions();
 	});
 }
@@ -337,6 +388,8 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 				if (revocation) throw stale;
 				clear = await markBeforeDispatch(signal, true);
 				assertIntent();
+			} else if (!revocation) {
+				clearPendingSignOut();
 			}
 			signal.throwIfAborted();
 			dispatched = true;
@@ -368,4 +421,64 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 		}
 		return await send(false);
 	} finally { pending--; }
+}
+
+export async function runPendingSignOut(
+	marker: PendingSignOut,
+	verify: () => Promise<PendingSignOutState>,
+	dispatch: () => Promise<Response>
+): Promise<'signed-out' | 'stale' | 'unknown'> {
+	const matches = () => {
+		const current = generation();
+		return current === marker.from || current === marker.gen;
+	};
+	const run = async (): Promise<'signed-out' | 'stale' | 'unknown'> => {
+		const latest = readPendingSignOut();
+		if (!latest || latest.id !== marker.id || !matches()) {
+			if (!matches()) clearPendingSignOut(marker.id);
+			return 'stale';
+		}
+		const state = await verify();
+		if (!matches()) {
+			clearPendingSignOut(marker.id);
+			return 'stale';
+		}
+		if (state === 'signed-out') {
+			clearPendingSignOut(marker.id);
+			return 'signed-out';
+		}
+		if (state !== 'signed-in') return 'unknown';
+		if (globalThis.navigator?.serviceWorker) {
+			await notifySignOutWorkerAuthMutation();
+			if (!matches()) {
+				clearPendingSignOut(marker.id);
+				return 'stale';
+			}
+		}
+		invalidateGeneration();
+		const rotated = generation();
+		if (rotated) {
+			writePendingSignOut({ ...marker, gen: rotated, leftAt: Date.now() });
+		}
+		endSessions();
+		const response = await dispatch();
+		if (response.ok || response.status === 401) {
+			clearPendingSignOut(marker.id);
+			return 'signed-out';
+		}
+		return 'unknown';
+	};
+	const locks = globalThis.navigator?.locks;
+	if (!locks) {
+		try { return await run(); } catch { return 'unknown'; }
+	}
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), PENDING_SIGN_OUT_MS);
+	try {
+		return await locks.request(AUTH_LOCK, { signal: controller.signal }, run);
+	} catch {
+		return 'unknown';
+	} finally {
+		clearTimeout(timer);
+	}
 }

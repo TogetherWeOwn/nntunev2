@@ -5,7 +5,7 @@ const PENDING_PREFIX = 'nntune.auth.pending.v1.';
 const WATCH_PREFIX = 'nntune.signout.watch.';
 const PATHS = new Set(['/v1/session/logout', '/v1/session/revoke-all']);
 const WATCH_MS = 30_000;
-const SETTLE_MS = 25;
+const SETTLE_MS = 50;
 const LOCK_MS = 1_500;
 const FETCH_MS = 15_000;
 const RESULT_MS = 60_000;
@@ -66,14 +66,14 @@ async function cachePending() {
 	}
 }
 
-async function notifyOtherTabs(entry) {
+async function notifyOtherTabs(id, entry) {
 	try {
 		if (!self.clients?.matchAll) return;
 		const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
 		for (const client of windows) {
 			if (entry.sourceId && client.id === entry.sourceId) continue;
 			try {
-				client.postMessage({ type: 'signed-out', fromGen: entry.fromGen, nextGen: entry.nextGen });
+				client.postMessage({ type: 'signed-out', id, fromGen: entry.fromGen, nextGen: entry.nextGen });
 			} catch {}
 		}
 	} catch {}
@@ -121,7 +121,7 @@ function sendOnce(id, entry) {
 							signal: fetchTimeout.signal
 						});
 						if (response.ok) {
-							await notifyOtherTabs(entry);
+							await notifyOtherTabs(id, entry);
 							return true;
 						}
 						return false;
@@ -203,7 +203,19 @@ self.addEventListener('message', (event) => {
 				)
 				.finally(watchTimeout.clear)
 		);
-		reply?.postMessage({ armed: true });
+		const report = (async () => {
+			let hasOther = false;
+			try {
+				if (self.clients?.matchAll) {
+					const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+					hasOther = sourceId
+						? windows.some((client) => client.id !== sourceId)
+						: windows.length > 1;
+				}
+			} catch {}
+			reply?.postMessage({ armed: true, hasOther });
+		})();
+		event.waitUntil(report);
 		return;
 	}
 

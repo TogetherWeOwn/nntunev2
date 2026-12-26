@@ -4,8 +4,8 @@ import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
-	AUTH_GENERATION_KEY, generation, heldAccountSession, KEEPS_UNSENT, observeAccountSession, PAGE, PENDING_PREFIX, signingIn,
-	subscribeAuthFenceInvalidation
+	AUTH_GENERATION_KEY, clearPendingSignOut, generation, heldAccountSession, KEEPS_UNSENT, observeAccountSession, PAGE, PENDING_PREFIX, signingIn,
+	subscribeAuthFenceInvalidation, writePendingSignOut
 } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
@@ -832,11 +832,15 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 	const watchLock = `nntune.signout.watch.${watchId}`;
 	const guard = new AbortController();
 	let sw: ServiceWorker | null = null;
-	let swArmed = false, armPosted = false, disarmed = false;
+	let swArmed = false, swHasOther = false, armPosted = false, disarmed = false;
 	let releaseWatch: (() => void) | undefined;
+	if (answered && signIn && known && !authPending()) {
+		writePendingSignOut({ id: watchId, path, from: signIn, gen: next });
+	}
 	const postCancel = () => {
 		disarmed = true;
 		swArmed = false;
+		swHasOther = false;
 		if (sw && armPosted) {
 			try { sw.postMessage({ type: 'cancel', id: watchId }); } catch {}
 		}
@@ -848,6 +852,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		subscribeAuthFenceInvalidation(() => {
 			if (!finishing) {
 				stale = true;
+				clearPendingSignOut(watchId);
 				postCancel();
 			}
 		}, guard.signal);
@@ -856,6 +861,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		if (!answered || !signIn || stale || disarmed || left || sent || authPending()) return;
 		if (!known && checkSigningIn) await checkSigningIn;
 		if (!known || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
+		writePendingSignOut({ id: watchId, path, from: signIn, gen: next });
 		const worker = await activeSignOutWorker();
 		if (!worker || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
 		const locks = globalThis.navigator?.locks;
@@ -877,6 +883,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 					try { channel.port1.close(); } catch {}
 					if (data && typeof data === 'object' && 'armed' in data && data.armed && !disarmed && !left && !sent && !stale) {
 						swArmed = true;
+						swHasOther = Boolean('hasOther' in data && data.hasOther);
 					}
 				};
 				armPosted = true;
@@ -922,6 +929,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 	const leave = () => {
 		if (sent || !canTell || !known || stale || !signIn || generation() !== signIn) return;
 		if (authPending()) {
+			clearPendingSignOut(watchId);
 			postCancel();
 			return;
 		}
@@ -933,12 +941,13 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 				expected = next;
 			} catch {}
 		};
-		if (swArmed && sw) {
+		if (swArmed && sw && swHasOther) {
 			const worker = sw;
 			const release = releaseWatch;
 			releaseWatch = undefined;
 			release?.();
 			writeNextGen();
+			writePendingSignOut({ id: watchId, path, from: signIn, gen: expected, leftAt: Date.now() });
 			waitOnPageshow(expected, (done) => {
 				if (typeof MessageChannel === 'undefined') {
 					done(false);
@@ -951,6 +960,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 					closed = true;
 					clearTimeout(timer);
 					try { channel.port1.close(); } catch {}
+					if (ok) clearPendingSignOut(watchId);
 					done(ok);
 				};
 				const timer = setTimeout(() => finish(false), PAGESHOW_MS);
@@ -963,19 +973,30 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 			});
 			return;
 		}
-		postCancel();
 		const reply = fetch(`${base}${path}`, {
 			method: 'POST', keepalive: true, credentials: 'include', cache: 'no-store', redirect: 'error', body: '{}',
 			headers: { ...PAGE, ...KEEPS_UNSENT, accept: 'application/json', 'content-type': 'application/json' }
-		}).then(({ ok }) => ok, () => false);
+		}).then((response) => {
+			if (response.ok || response.status === 401) clearPendingSignOut(watchId);
+			return response.ok;
+		}, () => false);
+		postCancel();
 		writeNextGen();
+		writePendingSignOut({ id: watchId, path, from: signIn, gen: expected, leftAt: Date.now() });
 		waitOnPageshow(expected, (done) => void reply.then(done));
 	};
 	const send: typeof fetch = (url, init) => {
 		if (sent) return Promise.reject(new Error('This sign-out was sent already'));
 		sent = true;
 		postCancel();
-		return fetch(url, { ...init, keepalive: true });
+		const genNow = generation();
+		if (answered && canTell && signIn && genNow) {
+			writePendingSignOut({ id: watchId, path, from: signIn, gen: genNow, leftAt: Date.now() });
+		}
+		return fetch(url, { ...init, keepalive: true }).then((response) => {
+			if (answered && (response.ok || response.status === 401)) clearPendingSignOut(watchId);
+			return response;
+		});
 	};
 	const inTurn = async () => {
 		if (!answered || !forPresser) return signOut(send);
@@ -998,6 +1019,9 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 	} finally {
 		guard.abort();
 		if (answered) window.removeEventListener?.('pagehide', leave, true);
-		if (!left) postCancel();
+		if (!left) {
+			postCancel();
+			clearPendingSignOut(watchId);
+		}
 	}
 }
