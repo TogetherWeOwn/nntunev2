@@ -211,6 +211,26 @@ fn meter_success_delivers_exact_event_shape() {
     let rebuilt: nntune_ingest::metering::MeterEvent =
         serde_json::from_value(meter_write_body(&event)).expect("body round-trips");
     assert_eq!(rebuilt, event);
+    drop(received);
+
+    let mut retry = build_upload_dispatch("User_02", SMALL_NZB).expect("second upload");
+    retry.attempt = 2;
+    emit_meter(&mut sink, &retry, "verify", MeterOutcome::Retry).expect("retry event delivered");
+
+    let received = server.received.lock().expect("received lock");
+    assert_eq!(received.len(), 2);
+    let actual: serde_json::Value =
+        serde_json::from_str(&received[1].body).expect("retry body is JSON");
+    assert_eq!(
+        actual,
+        serde_json::json!({
+            "job_id": retry.job_id,
+            "user_id": "User_02",
+            "stage": "verify",
+            "outcome": "retry",
+            "attempt": 2,
+        })
+    );
 }
 
 #[test]
