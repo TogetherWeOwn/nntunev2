@@ -11,7 +11,12 @@ fn client_requires_pinned_host_and_valid_inputs() {
     for key in ["", "fixture&extra=value", "fixture%20", "fixture\n"] {
         assert!(client::player_url(client::INNERTUBE_HOST, key).is_none());
     }
-    assert!(client::player_body(&client::VISIONOS, "abcdefghij/").is_none());
+
+    for id in ["abcdefghij", "abcdefghij/", "abcdefghij-k"] {
+        assert_eq!(client::player_body(&client::VISIONOS, id), None, "{id}");
+    }
+    let body = client::player_body(&client::VISIONOS, "abcdefghij-").expect("valid video ID");
+    assert_eq!(body["videoId"], "abcdefghij-");
 }
 
 #[test]
