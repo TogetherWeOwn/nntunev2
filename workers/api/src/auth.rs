@@ -42,7 +42,7 @@ fn sha256_hex(s: &str) -> String {
     out
 }
 
-const MAGIC_RETURN_PATH_MAX_BYTES: usize = 512;
+const MAGIC_RETURN_PATH_MAX_BYTES: usize = 2048;
 const MAGIC_RETURN_BASE: &str = "https://nntune.com";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -651,6 +651,26 @@ mod tests {
                 "input={input:?}"
             );
         }
+
+        let cjk60 = format!("/search?q={}", "%E9%9F%B3".repeat(60));
+        let cjk100 = format!("/search?q={}&type=albums", "%E9%9F%B3".repeat(100));
+        let exact_limit = format!("/search?q={}", "a".repeat(MAGIC_RETURN_PATH_MAX_BYTES - 10));
+        let over_limit = format!("/search?q={}", "a".repeat(MAGIC_RETURN_PATH_MAX_BYTES - 9));
+        let encoded_over_limit = format!("/search?q={}", "音".repeat(300));
+        assert_eq!(
+            normalize_magic_return_path(&cjk60).as_deref(),
+            Some(cjk60.as_str())
+        );
+        assert_eq!(
+            normalize_magic_return_path(&cjk100).as_deref(),
+            Some(cjk100.as_str())
+        );
+        assert_eq!(
+            normalize_magic_return_path(&exact_limit).as_deref(),
+            Some(exact_limit.as_str())
+        );
+        assert_eq!(normalize_magic_return_path(&over_limit), None);
+        assert_eq!(normalize_magic_return_path(&encoded_over_limit), None);
 
         let oversized = format!("/track/{}", "a".repeat(MAGIC_RETURN_PATH_MAX_BYTES));
         for rejected in [

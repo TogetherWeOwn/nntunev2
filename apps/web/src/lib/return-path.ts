@@ -2,8 +2,15 @@ const SITE = 'https://nntune.com';
 // Not `isGuestRoute`: its list would be added to the code that every page loads.
 const NO_MEMBER_PAGE = /^\/($|(login|signup|auth|api|v1)(\/|$))/;
 const KEY = 'nntune:return-path';
+const MAX_BYTES = 2048;
+const encoder = new TextEncoder();
 // Matches the 15-minute email-link lifetime so retry hints clear with expired links.
 const HINT_TTL_MS = 15 * 60 * 1000;
+
+function hasControl(bytes: Uint8Array): boolean {
+	for (const b of bytes) if (b <= 0x1f || b === 0x7f) return true;
+	return false;
+}
 
 type StoredHint = { path: string | null; until: number; ambiguous?: boolean };
 
@@ -14,11 +21,14 @@ export function signInHref({ pathname, search }: Pick<URL, 'pathname' | 'search'
 
 /** `next` as a page of this site, or null. Anyone can write a `/login?next=` link, so never go to `next` unchecked. */
 export function returnPath(next: string | null): string | null {
-	if (!next?.startsWith('/') || !URL.canParse(next, SITE)) return null;
+	if (!next?.startsWith('/')) return null;
+	const rawBytes = encoder.encode(next);
+	if (rawBytes.length > MAX_BYTES || hasControl(rawBytes) || !URL.canParse(next, SITE)) return null;
 	const { origin, pathname, search } = new URL(next, SITE);
 	// `/.//host` is on this site, but the pathname it leaves, `//host`, is not.
 	if (origin !== SITE || pathname.startsWith('//') || NO_MEMBER_PAGE.test(pathname)) return null;
-	return pathname + search;
+	const out = pathname + search;
+	return encoder.encode(out).length <= MAX_BYTES ? out : null;
 }
 
 /** The page that the address of the sign-in page asks for. */

@@ -35,6 +35,21 @@ it.each(['/', '/login', '/login?next=%2Flibrary', '/signup', '/auth/magic?token=
 	(next) => expect(returnPath(next)).toBeNull()
 );
 
+it('preserves long multibyte searches and enforces the shared 2048-byte limit and control-byte rejection', () => {
+	const cjk60 = `/search?${new URLSearchParams({ q: '音'.repeat(60) })}`;
+	const cjk100 = `/search?${new URLSearchParams({ q: '音'.repeat(100), type: 'albums' })}`;
+	const exactLimit = `/search?q=${'a'.repeat(2038)}`;
+	const overLimit = `/search?q=${'a'.repeat(2039)}`;
+	const encodedOverLimit = `/search?q=${'音'.repeat(300)}`;
+	for (const path of [cjk60, cjk100, exactLimit]) {
+		const signIn = new URL(signInHref(new URL(path, 'https://nntune.com')), 'https://nntune.com');
+		expect(returnPath(signIn.searchParams.get('next'))).toBe(path);
+	}
+	for (const rejected of [overLimit, encodedOverLimit, '/track/a\x001', '/track/a\t1', '/track/a\n1', '/track/a\x7f1']) {
+		expect(returnPath(rejected), rejected).toBeNull();
+	}
+});
+
 it('keeps a single retry hint and refreshes when the same page is requested again', () => {
 	vi.useFakeTimers();
 	noteReturnHint('/track/a');

@@ -163,3 +163,31 @@ for (const query of ['', '?next=%2F%2Fevil.example', '?next=https%3A%2F%2Fevil.e
 		expect(new URL(page.url()).pathname).toBe('/library');
 	});
 }
+
+test('long multibyte search returns while paths over 2048 bytes promise nothing and omit return_path', async ({ page }) => {
+	const links = await signedOut(page);
+	const longSearch = `/search?${new URLSearchParams({ q: '音'.repeat(60) })}`;
+	await page.goto(`/login?next=${encodeURIComponent(longSearch)}`);
+	await page.locator('input[type="email"]').fill('ada@example.com');
+	await askForLink(page);
+	await expect(page.getByText('Open it and we will bring you back.')).toBeVisible();
+
+	const overLimit = `/search?q=${'a'.repeat(2039)}`;
+	await page.goto(`/login?next=${encodeURIComponent(overLimit)}`);
+	await page.locator('input[type="email"]').fill('ada@example.com');
+	await askForLink(page);
+	await expect(page.getByText('Check your inbox for a sign-in link.')).toBeVisible();
+	await expect(page.getByText('bring you back')).toHaveCount(0);
+
+	expect(links.issued).toHaveLength(2);
+	const [longToken, overToken] = links.issued;
+	expect(links.tokens.get(longToken!)).toBe(longSearch);
+	expect(links.tokens.get(overToken!)).toBeNull();
+
+	await useLink(page, longToken!);
+	const returned = new URL(page.url());
+	expect(returned.pathname + returned.search).toBe(longSearch);
+
+	await useLink(page, overToken!);
+	expect(new URL(page.url()).pathname).toBe('/library');
+});

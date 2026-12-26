@@ -25926,6 +25926,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn magic_link_preserves_long_multibyte_search_return_path() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cjk60 = format!("/search?q={}", "%E9%9F%B3".repeat(60));
+        let cjk100 = format!("/search?q={}&type=albums", "%E9%9F%B3".repeat(100));
+        let too_long = format!("/search?q={}", "a".repeat(2039));
+        for path in [&cjk60, &cjk100, &too_long] {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/start",
+                serde_json::json!({"email": "a@example.com", "return_path": path}),
+            );
+            assert_eq!(resp.status, 200);
+        }
+        let tokens: Vec<String> = h
+            .mailer
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, token)| token.clone())
+            .collect();
+        assert_eq!(tokens.len(), 3);
+
+        for (token, expected) in tokens
+            .iter()
+            .zip([Some(cjk60.as_str()), Some(cjk100.as_str()), None])
+        {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/finish",
+                serde_json::json!({"token": token}),
+            );
+            assert_eq!(resp.status, 200);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            assert_eq!(body.get("return_path").and_then(|v| v.as_str()), expected);
+        }
+    }
+
+    #[test]
     fn magic_finish_lost_claim_never_authenticates() {
         let h = harness();
         seed_user(&h, "u1", "a@example.com");
