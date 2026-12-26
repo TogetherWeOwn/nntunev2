@@ -164,9 +164,17 @@ test('link creation failure escapes without releasing the preceding URL or publi
 	const io = browser();
 	const exportUI = component();
 	exportUI.downloadQueueM3U();
+	expect(exportUI.read().status).toMatch(/download started/i);
+
 	const error = new Error('No DOM');
 	vi.spyOn(document, 'createElement').mockImplementation(() => { throw error; });
-	expect(() => exportUI.downloadQueueM3U()).toThrow(error);
+	let thrown: unknown;
+	try {
+		exportUI.downloadQueueM3U();
+	} catch (cause) {
+		thrown = cause;
+	}
+	expect(thrown).toBe(error);
 	expect(exportUI.read()).toEqual({ status: '', fallback: null });
 	expect([...io.active]).toEqual(['blob:queue-1']);
 	expect(io.released).toEqual([]);
