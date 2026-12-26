@@ -76,7 +76,9 @@ describe('remove/clear focus recovery — zero-visible fallback', () => {
 
 	it('ZV-U02 a truly empty queue renders the empty target, never the no-matches status', () => {
 		const body = renderQueue(createQueue([]), 'zzz-no-such-track');
-		expect(hook(body, 'queue-empty-focus')).not.toBeNull();
+		const target = hook(body, 'queue-empty-focus');
+		expect(target).not.toBeNull();
+		expect(text(target)).toBe('Queue is empty');
 		expect(hook(body, 'queue-filter-empty')).toBeNull();
 	});
 
