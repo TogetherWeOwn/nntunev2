@@ -12,7 +12,7 @@
 	import { rowsSummary } from '#lib/ui/track-table.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import type { LibraryItem } from '#lib/library/cache.js';
-	import { loadRecentPlays, recentPlayItems, type RecentPlay } from '#lib/library/recent-plays.js';
+	import { loadRecentPlays, recentPlayItems, unlistedPlayItems, type RecentPlay } from '#lib/library/recent-plays.js';
 	import { listener, type ListenerOwner, type Owned } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 
@@ -68,6 +68,10 @@
 			if (signal.aborted) return;
 			if (!owner.ensureCurrent()) return;
 			view = verified ? { kind: 'ready', owner, plays, items } : { kind: 'error' };
+			if (!verified) return;
+			const unlisted = await unlistedPlayItems(owner, plays, items, signal);
+			if (!unlisted.size || signal.aborted || !owner.ensureCurrent()) return;
+			view = { kind: 'ready', owner, plays, items: new Map([...items, ...unlisted]) };
 		} catch (error) {
 			if (signal.aborted) return;
 			const signedOut = error instanceof ApiError && error.status === 401;
