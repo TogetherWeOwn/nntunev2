@@ -187,6 +187,13 @@ fn a_human_join_still_counts_against_the_cap() {
     let again = run(&d, &s, &m, 10).unwrap();
     assert_eq!((again.created_before, again.budget), (2, 0));
     assert!(again.enqueue.queued.is_empty());
+
+    let mut updated = charts();
+    updated[0].entries.swap_remove(1);
+    updated[0].entries[1].position = 2;
+    let raised = settings(5, 3);
+    let next = block_on(run_feed(&d, &raised, updated, &Queued(&d.store), &m, 20)).unwrap();
+    assert_eq!(queued(&next), [id(RECS[4])]);
 }
 
 #[test]
