@@ -334,6 +334,18 @@ test('a source-only purge retires an in-progress snapshot even with no queue pub
 	}
 });
 
+test('a second auth purge protects the new Library source from a pending snapshot for the same track', () => {
+	const player = createPlayerController(createQueue([]), { flush: async () => {} });
+	player.purgeAtAuthBoundary();
+	const staleAccepted = player.reconcileLibrary([{ id: 'coral', streamUrl: '/stale' }], () => true, () => {
+		player.purgeAtAuthBoundary();
+		expect(player.reconcileLibrary([{ id: 'coral', streamUrl: '/fresh' }], () => true)).toBe(true);
+	});
+
+	expect(player.queue.sourceForQueuedPlay('coral')?.streamUrl).toBe('/fresh');
+	expect(staleAccepted).toBe(false);
+});
+
 test.each(['direct', 'nested publication'])('auth purge retires playback before reentry (%s)', async (when) => {
 	const oldQueue = createQueue([{ id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' }]);
 	const { promise, resolve } = Promise.withResolvers<void>();
