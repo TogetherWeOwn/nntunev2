@@ -207,6 +207,18 @@ test('a failed lyrics search never hides the normal results', async ({ page }) =
 	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('a lyrics or playlist lookup that never answers does not hold back the normal results', async ({ page }) => {
+	await installSearchMocks(page);
+	await page.route('**/v1/search/lyrics*', () => {});
+	await page.route('**/v1/search/playlists*', () => {});
+	await page.route('**/v1/search?*', (route) => route.fulfill({ json: { query: 'fjord ensemble live', artists: [{ mbid: artists[2].mbid, name: artists[2].name, type: 'Group', country: 'NO' }], albums: [], tracks: [] } }));
+	await page.goto('/search?q=fjord+ensemble+live');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
+	await expect(main.getByRole('status')).toHaveText('1 result for “fjord ensemble live”.');
+	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('the results page offers search tags, adds one to the box, and hides the ones in use', async ({ page }) => {
 	await installSearchMocks(page);
 	await page.goto('/search');

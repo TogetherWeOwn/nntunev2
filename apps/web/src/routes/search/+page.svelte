@@ -48,6 +48,8 @@
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'playlists', label: 'Playlists' }, { id: 'lyrics', label: 'Lyrics' }
 	];
 	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10, PLAYLISTS_PREVIEW = 8, PLAYLISTS_PAGE = 25;
+	/** How long All still waits for lyrics and playlists once the catalogue has answered. */
+	const EXTRAS_MS = 1_000;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
@@ -158,10 +160,12 @@
 				const lyricsRows = lyricsWanted ? searchLyrics(owner, q, signal, lyricsTab ? LYRICS_PAGE : LYRICS_PREVIEW, playableOnly) : Promise.resolve<OwnedListedTrack[]>([]);
 				const playlistRows = playlistsTab || active.id === 'all' ? client.searchPublicPlaylists(q, playlistsTab ? PLAYLISTS_PAGE : PLAYLISTS_PREVIEW, signal) : Promise.resolve<PlaylistSummary[]>([]);
 				const none: SearchResults<OwnedListedTrack> = { query: q, artists: [], albums: [], tracks: [] };
+				const catalogue = lyricsTab || playlistsTab ? Promise.resolve(none) : searchCatalogue(owner, q, active.api, signal, active.api ? 25 : 10, playableOnly);
+				const late = () => catalogue.then(() => new Promise<never>((_, reject) => setTimeout(reject, EXTRAS_MS)));
+				const extra = <T,>(rows: Promise<T[]>) => Promise.race([rows, late()]).catch((): T[] => { complete = false; return []; });
 				const found: Found = lyricsTab || playlistsTab
 					? { results: none, lyrics: lyricsTab ? await lyricsRows : [], playlists: playlistsTab ? await playlistRows : [] }
-					: await Promise.all([searchCatalogue(owner, q, active.api, signal, active.api ? 25 : 10, playableOnly), lyricsRows.catch(() => { complete = false; return [] as OwnedListedTrack[]; }), playlistRows.catch(() => { complete = false; return [] as PlaylistSummary[]; })])
-						.then(([results, lyrics, playlists]) => ({ results, lyrics, playlists }));
+					: await Promise.all([catalogue, extra(lyricsRows), extra(playlistRows)]).then(([results, lyrics, playlists]) => ({ results, lyrics, playlists }));
 				if (signal.aborted || !owner.ensureCurrent()) return;
 				if (complete) remember(owner, key, found);
 				shown = { tab: active.id, q, ...found };
