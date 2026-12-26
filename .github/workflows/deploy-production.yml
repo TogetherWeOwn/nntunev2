@@ -3,6 +3,20 @@ name: deploy-production
 on:
   push:
     branches: [main]
+    # A push that changes only these files deploys nothing: no build reads them.
+    # The files listed by name only test, describe or steer deploys and releases. An edit to only those waits for the next
+    # deploy or a manual run.
+    paths-ignore:
+      - crates/*/tests/**
+      - workers/*/tests/**
+      - apps/web/src/**/*.test.ts
+      - .github/workflows/deploy-production.yml
+      - .github/scripts/check-nightly-release.cjs
+      - .github/scripts/check-nightly-release.test.cjs
+      - .github/scripts/test_worker_build_workflow.py
+      - .github/workflows/release.yml
+      - docs/operations/03_release.md
+      - docs/ops.md
   workflow_dispatch:
 
 permissions:

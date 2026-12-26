@@ -7,6 +7,7 @@ const {
   assertReleaseSource,
   isNightlyTag,
   resolveLatestNightlyCommit,
+  resolveLiveCommit,
   shouldReleaseNightly,
 } = require("./check-nightly-release.cjs");
 
@@ -184,4 +185,19 @@ test("a calver nightly previews its own day and counter", async () => {
     sha: "deadbeef",
     version: "2026.1205.0",
   });
+});
+
+test("a nightly compares the commit production serves, not the tip of main", async () => {
+  const { options, calls } = fixture();
+  assert.equal(await shouldReleaseNightly({ ...options, sha: "live-sha", now }), true);
+  assert.equal(calls[0].basehead, `${nightlyTag(123)}...live-sha`);
+});
+
+test("the live commit is the one the production build route reports", async () => {
+  const core = { info() {} };
+  const answer = (body, status = 200) => async () => ({ ok: status === 200, status, json: async () => body });
+  const sha = "a".repeat(40);
+  assert.equal(await resolveLiveCommit({ core, fetchBuild: answer({ sha }) }), sha);
+  await assert.rejects(resolveLiveCommit({ core, fetchBuild: answer({}, 503) }), /answered 503/);
+  await assert.rejects(resolveLiveCommit({ core, fetchBuild: answer({ sha: "unknown" }) }), /no commit/);
 });
