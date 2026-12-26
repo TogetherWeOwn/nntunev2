@@ -1,0 +1,12 @@
+{
+ "request": "9b79c3c20ea24e73",
+ "start_by": 1798317858,
+ "sha": "991103c47b5e108980b674f3cc2d7a2211831472",
+ "limit": 3600,
+ "cwd": ".",
+ "argv": [
+  "bash",
+  "-c",
+  "set -e; H=991103c47b5e108980b674f3cc2d7a2211831472; B=6e9d8fecb47c59cdf3b0be39db4168652bc27405; { git fetch -q --depth 50 origin $H $B && git config user.email r@example.invalid && git config user.name recheck && git checkout -q --detach $B && python3 -m pip install -q --break-system-packages pyyaml; } || exit 127; git merge --no-edit $H; echo \"merged tree $(git rev-parse HEAD^{tree})\"; git diff --stat $B HEAD; node --test .github/scripts/*.test.cjs 2>&1 | tail -12; test ${PIPESTATUS[0]} -eq 0; python3 .github/scripts/test_worker_build_workflow.py"
+ ]
+}
