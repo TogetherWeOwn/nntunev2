@@ -82,7 +82,7 @@ for (const [path, title, timed] of [
 				unavailable = true;
 				await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
 			}
-			await expect(page.getByTestId('library-now-playing')).toContainText(song.title);
+			await expect(page.getByRole('main').locator('li[aria-current="true"]')).toContainText(song.title);
 			unavailable = !recovers;
 			await play.click();
 			if (!recovers) {
@@ -91,9 +91,9 @@ for (const [path, title, timed] of [
 			}
 			const player = page.getByTestId('audio-player');
 			await expect(player).toHaveJSProperty('paused', false);
-			const time = await player.evaluate((element: HTMLAudioElement) => element.currentTime);
-			expect(time).toBeGreaterThanOrEqual(timed ? 90 : 0);
-			expect(time).toBeLessThan(timed ? 100 : 10);
+			const time = () => player.evaluate((element: HTMLAudioElement) => element.currentTime);
+			await expect.poll(time).toBeGreaterThanOrEqual(timed ? 90 : 0);
+			expect(await time()).toBeLessThan(timed ? 100 : 10);
 		});
 	}
 }
