@@ -54,7 +54,7 @@ const album = { mbid: '70000000-0000-4000-8000-000000000001', title: 'Harbor Alb
 const playlist = { id: 'harbor', name: 'Harbor Playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 1, updated_at: 1_700_000_000 };
 
 for (const [path, title, timed] of [
-	[`/s/track/${mbid}?t=90`, song.title, true],
+	[`/track/${mbid}?t=90`, song.title, true],
 	[`/track/${mbid}`, song.title, false],
 	[`/album/${album.mbid}`, album.title, false],
 	[`/playlist/${playlist.id}`, playlist.name, false]
@@ -72,18 +72,18 @@ for (const [path, title, timed] of [
 			await page.route(`${origin}/v1/me/playlists`, (route) => route.fulfill({ json: { folders: [], playlists: [playlist] } }));
 			await page.route(`${origin}/v1/me/playlists/${playlist.id}`, (route) => route.fulfill({ json: { ...playlist, track_mbids: [mbid] } }));
 			const session = `${origin}/v1/me/likes/session`;
-			const fail = () => page.route(session, (route) => route.fulfill({ status: 503 }), { times: 1 });
-			if (timed) await fail();
+			let unavailable = timed;
+			await page.route(session, (route) => unavailable ? route.fulfill({ status: 503 }) : route.fallback());
 			await page.goto(origin + path);
 			const play = page.getByRole('main').getByRole('button', { name: `Play ${title}`, exact: true }).first();
 			await expect(play).toBeVisible();
 			if (!timed) {
 				await page.getByTestId('track-more').click();
-				await fail();
+				unavailable = true;
 				await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
 			}
 			await expect(page.getByTestId('library-now-playing')).toContainText(song.title);
-			if (!recovers) await fail();
+			unavailable = !recovers;
 			await play.click();
 			if (!recovers) {
 				await expect(page.getByText('We couldn’t verify your playback session. Try Play again.')).toBeVisible();

@@ -3,6 +3,7 @@ import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { pushToast } from '../shell/toasts.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -41,7 +42,16 @@ export const claimPlay = latest();
 /** A hidden list that is slow or down holds up Play for this long at most. */
 const HIDDEN_WAIT_MS = 2_000;
 
-export function resumeTrack(player: Player, _asker?: AccountSession): Promise<void> {
+export async function resumeTrack(player: Player, asker?: AccountSession): Promise<void> {
+	const isLatest = claimPlay();
+	if (player.needsBrowserSession) {
+		const revision = player.queue.revision;
+		if (!await bindBrowserSession(player, asker) || !isLatest() || !player.queue.isCurrent(revision)) return;
+		if (player.needsBrowserSession) {
+			pushToast('We couldn’t verify your playback session. Try Play again.');
+			return;
+		}
+	}
 	return player.media.playCurrent();
 }
 
