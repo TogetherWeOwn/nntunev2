@@ -54,6 +54,8 @@ pub enum Command<'a> {
     RenameFolder(&'a str, String),
     DeleteFolder(&'a str),
     Import(Vec<ImportRow>),
+    /// A create or duplicate that answers with the playlist it already made when its key is sent again.
+    Once(Vec<u8>, Box<Command<'a>>),
 }
 
 pub enum Outcome {
@@ -178,6 +180,13 @@ const DUPLICATE: &str = "INSERT INTO public.member_playlists \
 const COPY_TRACKS: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $2, track_mbid, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
+const MADE_BY: &str = concat!(
+    "SELECT ",
+    summary!(),
+    "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.request_key = $2"
+);
+const KEEP_REQUEST: &str =
+    "UPDATE public.member_playlists SET request_key = $3 WHERE user_id = $1 AND id = $2";
 const APPEND: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
@@ -367,7 +376,10 @@ pub async fn execute(
     if account.map_err(|_| StoreError)?.is_none() {
         return Ok(Outcome::NotFound);
     }
-    let outcome = write(&tx, user, now, cmd).await?;
+    let outcome = match cmd {
+        Command::Once(key, cmd) => once(&tx, user, now, &key, *cmd).await?,
+        cmd => write(&tx, user, now, cmd).await?,
+    };
     if matches!(outcome, Outcome::Done(_)) {
         tx.commit().await.map_err(|_| StoreError)?;
     }
@@ -571,8 +583,32 @@ async fn write(
         | Command::Read(_)
         | Command::ReadPublic(_)
         | Command::SearchPublic { .. }
-        | Command::ReadCover(_) => return Err(StoreError),
+        | Command::ReadCover(_)
+        | Command::Once(..) => return Err(StoreError),
     })
+}
+
+/// The caller holds the account's row lock, so two sends of one request cannot both miss.
+async fn once(
+    tx: &impl PgQuery,
+    user: &str,
+    now: i64,
+    key: &[u8],
+    cmd: Command<'_>,
+) -> Result<Outcome, StoreError> {
+    let args = [text(&user), (&key, Type::BYTEA)];
+    if let Some(made) = document(tx, MADE_BY, &args).await? {
+        return Ok(Outcome::Done(made));
+    }
+    let outcome = write(tx, user, now, cmd).await?;
+    if let Outcome::Done(made) = &outcome {
+        let id = made["id"].as_str().ok_or(StoreError)?;
+        let args = [text(&user), text(&id), (&key, Type::BYTEA)];
+        if !changed(tx, KEEP_REQUEST, &args).await? {
+            return Err(StoreError);
+        }
+    }
+    Ok(outcome)
 }
 
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
