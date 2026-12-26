@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, expect, firefox, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { tracks } from './fixtures/catalogue-mocks.js';
 import { PlaylistApi } from './fixtures/playlist-mocks.js';
@@ -268,12 +271,40 @@ for (const button of buttons) test(`${button}: Back after leaving sends no secon
 test.describe('Firefox', () => {
 	const CLOSE_RUNS = 10;
 
+	async function launchFirefox() {
+		const home = mkdtempSync(join(tmpdir(), 'nntune-ff-home-'));
+		try {
+			const browser = await firefox.launch({
+				env: {
+					...process.env,
+					HOME: home,
+					XDG_CONFIG_HOME: join(home, '.config'),
+					XDG_CACHE_HOME: join(home, '.cache')
+				}
+			});
+			return {
+				browser,
+				close: async () => {
+					try {
+						await browser.close();
+					} finally {
+						rmSync(home, { recursive: true, force: true });
+					}
+				}
+			};
+		} catch (error) {
+			rmSync(home, { recursive: true, force: true });
+			throw error;
+		}
+	}
+
 	for (const button of buttons) {
 		const { press, sent } = BUTTONS[button];
 
 		test(`${button}: closing the only tab while edits wait signs out without reopening (${CLOSE_RUNS} runs)`, async ({ baseURL }) => {
 			test.setTimeout(180_000);
-			const browser = await firefox.launch();
+			const ff = await launchFirefox();
+			const { browser } = ff;
 			const failures: string[] = [];
 			try {
 				for (let run = 0; run < CLOSE_RUNS; run++) {
@@ -318,14 +349,15 @@ test.describe('Firefox', () => {
 				console.log(`Firefox ${button}: ${CLOSE_RUNS - failures.length}/${CLOSE_RUNS} signed out without reopen${failures.length ? ` — ${failures.join('; ')}` : ''}`);
 				expect(failures).toEqual([]);
 			} finally {
-				await browser.close();
+				await ff.close();
 			}
 		});
 
 		for (const how of ['reloads', 'opens another site'] as const) {
 			test(`${button}: a member who ${how} while edits wait is signed out, once`, async ({ site }) => {
 				test.setTimeout(60_000);
-				const browser = await firefox.launch();
+				const ff = await launchFirefox();
+				const { browser } = ff;
 				try {
 					const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 					const page = await edit(context, site, button, 2, 1500);
@@ -338,14 +370,15 @@ test.describe('Firefox', () => {
 					await sleep(1000);
 					expect(site.outs).toEqual([sent]);
 				} finally {
-					await browser.close();
+					await ff.close();
 				}
 			});
 		}
 
 		test(`${button}: someone else who signs in during the wait stays signed in when the tab closes`, async ({ site }) => {
 			test.setTimeout(60_000);
-			const browser = await firefox.launch();
+			const ff = await launchFirefox();
+			const { browser } = ff;
 			try {
 				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 				const other = await context.newPage();
@@ -360,13 +393,14 @@ test.describe('Firefox', () => {
 				await sleep(3000);
 				expect([site.outs, site.signedIn.has('B')]).toEqual([[], true]);
 			} finally {
-				await browser.close();
+				await ff.close();
 			}
 		});
 
 		test(`${button}: all of three edits are stored when each answer takes 400 ms`, async ({ site }) => {
 			test.setTimeout(60_000);
-			const browser = await firefox.launch();
+			const ff = await launchFirefox();
+			const { browser } = ff;
 			try {
 				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 				const page = await edit(context, site, button, 3, 400);
@@ -375,7 +409,7 @@ test.describe('Firefox', () => {
 				await page.waitForURL('**/login');
 				expect([site.songs(), site.outs]).toEqual([2, [sent]]);
 			} finally {
-				await browser.close();
+				await ff.close();
 			}
 		});
 	}
