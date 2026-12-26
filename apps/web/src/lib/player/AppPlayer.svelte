@@ -26,16 +26,27 @@
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
+	let { children, signedOut, mode = 'inline', openNowPlaying }: {
 		children: Snippet<[nowPlaying: Snippet | null]>;
-		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
 		openNowPlaying?: (event: MouseEvent) => void;
 	} = $props();
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
+
 	let shareOwner: string | undefined;
+	// A share link selects its song once per history entry. The entry holds the claim, so Back, Forward and a reload
+	// part way through either one read the claim of the entry the listener is on.
+	function claimShareEntry(restoredQueue = false) {
+		const libraryShareOwner = (shareOwner ??= crypto.randomUUID());
+		const previous: string | undefined = history.state?.libraryShareOwner;
+		if (previous === libraryShareOwner) return false;
+		// The router's own replaceState would cancel a navigation that is still loading.
+		history.replaceState({ ...history.state, libraryShareOwner }, '');
+		return !previous || !(restoredQueue || controller.queue.snapshot.tracks.length);
+	}
+
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	let miniPlayerOpen = $state(false);
 	const tools: PlayerTools = {
@@ -45,7 +56,7 @@
 		openShortcuts: (from) => void openShortcutHelp(from)
 	};
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), tools, connect: createDeviceConnect(controller),
-		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
+		claimShareEntry }));
 	const { queue, media } = player;
 	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;

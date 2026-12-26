@@ -41,7 +41,7 @@ export function createQueueController(initial: QueueState) {
 			libraryBinding = binding;
 			return replaced;
 		},
-		restoreLibraryQueue: (storage: SnapshotStorage, catalogue: () => Track[]) =>
+		restoreLibraryQueue: (storage: SnapshotStorage, catalogue: readonly Track[]) =>
 			alive && !purging ? persistence.restore(storage, snapshot, catalogue) : null,
 		clearSavedLibraryQueue: persistence.clear,
 		begin(next: QueueState, kind: QueueCommitKind, withLibrary = false): number {

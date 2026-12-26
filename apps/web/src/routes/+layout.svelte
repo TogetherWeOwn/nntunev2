@@ -1,7 +1,12 @@
+<script module lang="ts">
+	// Starting on a client-only page, the router replaces the history entry and drops the share claim on it.
+	const arrivedShareOwner: string | undefined = typeof history === 'undefined' ? undefined : history.state?.libraryShareOwner;
+</script>
+
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { afterNavigate, goto, snapshot } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
@@ -21,23 +26,7 @@
 	const focusedPlayer = $derived(page.route.id === '/now-playing');
 	setShellAppearance(() => appearanceControl);
 
-	// SvelteKit captures this with the outgoing history entry, including on reload.
-	let shareEntryOwner: string | undefined;
-	if (typeof window !== 'undefined') {
-		snapshot({
-			id: 'library-share-owner',
-			capture: () => shareEntryOwner,
-			restore: (owner) => { shareEntryOwner = owner; },
-			reset: () => { shareEntryOwner = undefined; }
-		});
-	}
-
-	function claimShareEntry(libraryShareOwner: string, restoredQueue: boolean): boolean {
-		const previous = shareEntryOwner ?? page.state.libraryShareOwner;
-		if (previous === libraryShareOwner) return false;
-		shareEntryOwner = libraryShareOwner;
-		return !previous || !restoredQueue;
-	}
+	if (arrivedShareOwner) history.replaceState({ ...history.state, libraryShareOwner: arrivedShareOwner }, '');
 
 	type Appearance = 'system' | 'light' | 'dark';
 
@@ -424,7 +413,7 @@
 	{#if page.route.id === null || !AppPlayer}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
+		<AppPlayer {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">

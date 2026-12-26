@@ -90,9 +90,11 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 				}
 				const reconciled = player.reconcileLibrary([...state.items, ...queue.snapshot.tracks], isCurrent);
 				if (reconciled && isCurrent() && receipt.deviceScope && receipt.storageScope) {
-					const catalogue = () => rowsFromLibrary(state.items).map(queuedRow);
-					const next = queue.restoreLibraryQueue(receipt.storageScope, catalogue);
-					if (next && isCurrent()) restored = replaceQueue(next);
+					const next = queue.restoreLibraryQueue(receipt.storageScope, rowsFromLibrary(state.items).map(queuedRow));
+					if (next && isCurrent()) {
+						queue.adoptCatalogueTracks(next.tracks.map((track) => track.id));
+						restored = replaceQueue(next);
+					}
 				}
 			}
 			if (isCurrent() && authoritative && !state.loadError && !state.libraryUnavailable) options.onLoaded?.(restored);

@@ -122,7 +122,7 @@ export function addTrack(state: QueueState, track: Track): QueueState {
 }
 
 /** `queued`, plus the recording and artist it lacks, so a hidden song that is queued again is still skipped. A recording equal to `id` may only be a play id. */
-function withIdentity(queued: Track, again: Track): Track {
+export function withIdentity(queued: Track, again: Track): Track {
 	const recording = recordingOf(queued) === (queued.id as string) && recordingOf(again) !== recordingOf(queued);
 	const artist = !queued.artistMbid && again.artistMbid;
 	if (!recording && !artist) return queued;
