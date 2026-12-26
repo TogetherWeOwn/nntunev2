@@ -114,6 +114,21 @@ describe('after another listener signs in', () => {
 		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
 	});
 
+	it('keeps Pause in effect when the session retry succeeds', async () => {
+		const { player } = open(), { account } = listener();
+		session.read = async () => null;
+		await enqueueTracks(player as never, [row('a', true)], undefined, account);
+		const reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const pending = resumeTrack(player as never, account);
+		player.media.pauseCurrent();
+		reply.resolve(binding);
+		await pending;
+		expect(player.selection.streamUrl).toBe('');
+		await resumeTrack(player as never, account);
+		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
+	});
+
 	it.each(actions)('%s takes the new listener’s songs and none of the earlier one’s', async (_, press) => {
 		const { player, queued } = open(), a = listener(), b = listener();
 		session.read = async () => binding;
