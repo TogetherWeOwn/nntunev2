@@ -765,9 +765,12 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         admin_plan_features_on(&mut client, ADMIN).await.unwrap(),
         None
     );
-    assert!(!member_sweep_on(&mut client, DELETING, NOW + 6)
-        .await
-        .unwrap());
+    assert_eq!(
+        member_sweep_on(&mut client, DELETING, NOW + 6)
+            .await
+            .unwrap(),
+        0
+    );
     let b2: String = client
         .query_one("SELECT status FROM track_requests WHERE id = 'req-b2'", &[])
         .await

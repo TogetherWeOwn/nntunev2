@@ -1,6 +1,7 @@
 use nntune_api::catalogue::{assemble_library_rows, Audio, LibraryPageRow, Playable};
 use nntune_api::catalogue_detail::Kind;
 use nntune_api::handlers::{Store, StoreError};
+use nntune_api::track_requests::TargetKind;
 use nntune_api::worker_entry::{catalogue_store_for_postgres_test, PreflightHookStore};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -2678,6 +2679,228 @@ async fn ripping_log_writes_only_while_on_and_never_for_a_service_account() {
         .await;
     accounts.cleanup().await;
     result.unwrap();
+}
+
+async fn track_request_mirror() -> Result<Client, StoreError> {
+    let mirror = private_client().await.map_err(|_| StoreError)?;
+    for table in [
+        "mb_artist",
+        "mb_release",
+        "mb_recording",
+        "mb_track",
+        "mb_recording_display_title",
+    ] {
+        mirror
+            .batch_execute(&format!(
+                "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+            ))
+            .await
+            .map_err(|_| StoreError)?;
+    }
+    mirror
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{OTHER_RELEASE}', 'Synthetic Artist');
+             INSERT INTO mb_release (mbid, artist_mbid, title, year)
+             VALUES ('{RELEASE}', '{OTHER_RELEASE}', 'Synthetic Album', 2001);
+             INSERT INTO mb_recording (mbid, release_mbid, title)
+             VALUES ('{RECORDING}', '{RELEASE}', 'Synthetic Song');
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+             VALUES ('{RELEASE}', '{RECORDING}', 1, 1)"
+        ))
+        .await
+        .map_err(|_| StoreError)?;
+    Ok(mirror)
+}
+
+/// The titles that the release search, release page and request target read, each with
+/// the number of mirror connections it tried. `None` is a store error.
+async fn track_request_reads(
+    configured: bool,
+    mirror: impl AsyncFn() -> Result<Client, StoreError>,
+) -> [(&'static str, Option<Vec<String>>, usize); 3] {
+    let fresh = async || {
+        let attempts = Rc::new(Cell::new(0));
+        let app = private_client().await.unwrap();
+        let store =
+            catalogue_store_for_postgres_test(app, configured, mirror().await, attempts.clone());
+        (store, attempts)
+    };
+    let (store, attempts) = fresh().await;
+    let search = store.track_request_search("synthetic").await.ok();
+    let search = (
+        "search",
+        search.map(|hits| hits.into_iter().map(|hit| hit.title).collect()),
+        attempts.get(),
+    );
+    let (store, attempts) = fresh().await;
+    let release = store.track_request_release(RELEASE).await.ok();
+    let release = (
+        "release",
+        release.map(|found| {
+            let (release, tracks) = found.expect("the seeded release");
+            let tracks = tracks.into_iter().map(|track| track.title);
+            std::iter::once(release.title).chain(tracks).collect()
+        }),
+        attempts.get(),
+    );
+    let (store, attempts) = fresh().await;
+    let target = store
+        .track_request_target(TargetKind::Recording, RECORDING)
+        .await
+        .ok();
+    let target = (
+        "target",
+        target.map(|found| vec![found.expect("the seeded recording").title]),
+        attempts.get(),
+    );
+    [search, release, target]
+}
+
+#[tokio::test]
+async fn track_request_reads_never_connect_to_an_unconfigured_mirror() {
+    assert_eq!(
+        track_request_reads(false, async || Err(StoreError)).await,
+        [
+            ("search", None, 0),
+            ("release", None, 0),
+            ("target", None, 0)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn track_request_reads_try_a_configured_mirror_once() {
+    assert_eq!(
+        track_request_reads(true, async || Err(StoreError)).await,
+        [
+            ("search", None, 1),
+            ("release", None, 1),
+            ("target", None, 1)
+        ]
+    );
+    let titles = |titles: &[&str]| Some(titles.iter().map(|title| title.to_string()).collect());
+    assert_eq!(
+        track_request_reads(true, track_request_mirror).await,
+        [
+            ("search", titles(&["Synthetic Album"]), 1),
+            ("release", titles(&["Synthetic Album", "Synthetic Song"]), 1),
+            ("target", titles(&["Synthetic Song"]), 1),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn member_sweep_counts_the_requests_it_fulfilled() {
+    let accounts = disposable_accounts::Accounts::new(3).await;
+    let [member, other, deleting] = [0, 1, 2].map(|index| accounts.id(index).to_owned());
+    let observer = &accounts.observer;
+    let request = async |user: &str, kind: &str| -> Result<String, String> {
+        let row = observer
+            .query_one(
+                "WITH request AS (INSERT INTO public.track_requests \
+                   (id, target_kind, target_mbid, title, created_at) \
+                   SELECT id, $2, id, 'Synthetic', 1 FROM (SELECT gen_random_uuid()::text AS id) \
+                   RETURNING id) \
+                 INSERT INTO public.track_request_supporters (request_id, user_id, requested_at) \
+                 SELECT id, $1, 1 FROM request RETURNING request_id",
+                &[&user, &kind],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(row.get(0))
+    };
+    let share = async |ids: &[&String]| {
+        observer
+            .execute(
+                "INSERT INTO public.library \
+                   (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+                 SELECT 'sweep-' || id, 'sweep-' || id, NULL, \
+                   CASE target_kind WHEN 'release' THEN id END, \
+                   CASE target_kind WHEN 'recording' THEN ARRAY[id] ELSE ARRAY[]::text[] END \
+                 FROM public.track_requests WHERE id = ANY($1)",
+                &[&ids],
+            )
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let sweep = async |user: &str| {
+        catalogue_store_for_postgres_test(
+            private_client().await?,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        )
+        .sweep_track_requests(9, Some(user))
+        .await
+        .map_err(|_| "sweep failed".to_owned())
+    };
+    let result: Result<_, String> = async {
+        let first = request(&member, "recording").await?;
+        let second = request(&member, "recording").await?;
+        let third = request(&member, "release").await?;
+        let unavailable = request(&member, "recording").await?;
+        let others = request(&other, "recording").await?;
+        let fenced = request(&deleting, "recording").await?;
+        observer
+            .execute(
+                "UPDATE public.users SET deleting_at = now() WHERE id = $1",
+                &[&deleting],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        share(&[&others, &fenced]).await?;
+        let none = sweep(&member).await?;
+        share(&[&first]).await?;
+        let one = sweep(&member).await?;
+        share(&[&second, &third]).await?;
+        let several = sweep(&member).await?;
+        let repeated = sweep(&member).await?;
+        let counts = (none, one, several, repeated, sweep(&deleting).await?);
+
+        let mut statuses = Vec::new();
+        for id in [&first, &second, &third, &unavailable, &others, &fenced] {
+            let row = observer
+                .query_one(
+                    "SELECT status, revision FROM public.track_requests WHERE id = $1",
+                    &[id],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            statuses.push((row.get::<_, String>(0), row.get::<_, i64>(1)));
+        }
+        Ok((counts, statuses))
+    }
+    .await;
+    let cleaned = observer
+        .batch_execute(&format!(
+            "DELETE FROM public.library WHERE idempotency_key IN (SELECT 'sweep-' || request_id \
+               FROM public.track_request_supporters WHERE user_id IN ('{member}', '{other}', '{deleting}')); \
+             DELETE FROM public.track_requests WHERE id IN (SELECT request_id \
+               FROM public.track_request_supporters WHERE user_id IN ('{member}', '{other}', '{deleting}'))"
+        ))
+        .await;
+    accounts.cleanup().await;
+    cleaned.unwrap();
+    let (counts, statuses) = result.unwrap();
+    assert_eq!(
+        counts,
+        (0, 1, 2, 0, 0),
+        "none, one, several, repeated, deleting"
+    );
+    let fulfilled = || ("fulfilled".to_owned(), 1);
+    let open = || ("open".to_owned(), 0);
+    assert_eq!(
+        statuses,
+        [
+            fulfilled(),
+            fulfilled(),
+            fulfilled(),
+            open(),
+            open(),
+            open()
+        ]
+    );
 }
 
 include!("fixtures/catalogue_extras_postgres.rs");
