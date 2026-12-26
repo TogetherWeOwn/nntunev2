@@ -118,3 +118,25 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
+
+it.each(['create', 'duplicate', 'createFolder'] as const)('keeps %s visible when the initial list arrives after the save', async (operation) => {
+	let release!: (response: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const loading = store.load();
+	await vi.waitFor(() => expect(calls()).toEqual(['GET /v1/me/playlists']));
+	const created = operation === 'createFolder' ? { id: 'new', name: 'New folder' } : row('new', 'New playlist');
+	fetchMock.mockResolvedValueOnce(Response.json(created, { status: 201 }));
+	const result = operation === 'createFolder' ? await store.createFolder('New folder')
+		: operation === 'duplicate' ? await store.duplicate('existing') : await store.create({ name: 'New playlist' });
+	expect(result).toEqual(created);
+	const visible = () => operation === 'createFolder' ? store.folders : store.playlists;
+	expect(visible()).toContainEqual(created);
+	release(Response.json({ playlists: [row('existing', 'Existing playlist')], folders: [{ id: 'existing-folder', name: 'Existing folder' }] }));
+	await loading;
+	expect(store.status).toBe('ready');
+	expect(visible()).toContainEqual(created);
+	expect(store.playlists).toContainEqual(row('existing', 'Existing playlist'));
+	expect(store.folders).toContainEqual({ id: 'existing-folder', name: 'Existing folder' });
+	expect(calls()).toHaveLength(2);
+});
