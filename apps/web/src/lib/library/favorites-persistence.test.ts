@@ -85,6 +85,7 @@ describe('coordinated favorites mutations', () => {
 		verification.resolve(true);
 		expect(await retirement).toEqual(['keep']);
 		expect(await competing).toEqual(['keep', 'new']);
+		expect(loadFavorites(session, local)).toEqual(['keep', 'new']);
 	});
 
 	it('revokes a holding writer before purging its outgoing scope', async () => {
