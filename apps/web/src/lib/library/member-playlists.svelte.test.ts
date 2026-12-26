@@ -1230,6 +1230,106 @@ it.each(ENDS.flatMap(([name, end, failed, unsure]) => REPLIES.map(([reply, send,
 		expect(store.get('a')).toEqual(state !== 'saved' ? { ...before, ...unsure } : name === 'Delete' ? undefined : expect.objectContaining({ is_public: false }));
 	});
 
+/** One playlist on a server that stores an edit, or not, before it gives `answer`. `read` is false while the playlist itself cannot be read. */
+async function storing(answer: () => Promise<Response>, { stores = true, read = true } = {}) {
+	const cover_url = '/v1/playlist-covers/a/1';
+	let found = row('a', 'Mix', { cover_url, folder_id: 'old', track_count: 3, track_mbids: [MBID(1), MBID(2), MBID(3)] }) as ReturnType<typeof row> & { track_mbids: string[] };
+	const copies: object[] = [], folders = [{ id: 'old', name: 'Old' }, { id: 'new', name: 'New' }];
+	const store = await loaded([found], folders), server = { answer, stores, read, list: true };
+	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
+		if (method === 'GET' && !url.endsWith('/a')) return server.list ? Response.json({ folders, playlists: [...copies, found] }) : lost();
+		if (method === 'GET') return server.read ? Response.json(found) : lost();
+		if (!server.stores) return server.answer();
+		if (method === 'POST') copies.push(row('copy', 'Mix (copy)'));
+		if (method === 'PATCH') found = { ...found, ...JSON.parse(body as string) };
+		if (url.endsWith('/cover')) found = { ...found, cover_url: method === 'PUT' ? '/v1/playlist-covers/a/2' : null } as typeof found;
+		if (url.includes('/tracks/')) {
+			const track_mbids = found.track_mbids.filter((mbid) => !url.endsWith(mbid));
+			found = { ...found, track_mbids, track_count: track_mbids.length };
+		}
+		return server.answer();
+	});
+	await store.read('a');
+	return { store, server, said: async () => (await toasts()).map(({ message, requestId }) => message || requestId) };
+}
+const sentEdits = () => calls().filter((call) => !call.startsWith('GET '));
+
+/** Edits of which a read of the playlist shows that they were saved, what it then has, and what is said of one that failed or may have. */
+const SHOWN: [string, (store: typeof memberPlaylists) => Promise<boolean>, object, string, string][] = [
+	['a removed song', (store) => store.removeTrack('a', MBID(1)), { track_count: 2 }, 'We couldn’t remove that song.', 'We couldn’t check whether that song was removed.'],
+	['a rename', (store) => store.update('a', { name: 'Trip' }), { name: 'Trip' }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a move to a folder', (store) => store.update('a', { folder_id: 'new' }), { folder_id: 'new' }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a move out of a folder', (store) => store.update('a', { folder_id: null }), { folder_id: null }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a removed cover', (store) => store.setCover('a', null), { cover_url: null }, 'We couldn’t save the cover.', 'We couldn’t check whether the cover was saved.']
+];
+/** Edits of which no read shows that they were saved, and what the list then has. */
+const UNSHOWN: [string, (store: typeof memberPlaylists) => Promise<unknown>, object, string, string][] = [
+	['a new cover', (store) => store.setCover('a', new Blob(['cover'])), { id: 'a', cover_url: '/v1/playlist-covers/a/2' }, 'We couldn’t save the cover.', 'We couldn’t check whether the cover was saved.'],
+	['a duplicate', (store) => store.duplicate('a'), { id: 'copy' }, 'We couldn’t duplicate that playlist.', 'We couldn’t check whether that playlist was duplicated.']
+];
+const UNANSWERED: [string, () => Promise<Response>][] = [['is lost', lost], ['is a 503', answers(503)], ['cannot be read', async () => new Response('<p>', { status: 200, headers: { 'content-type': 'application/json' } })]];
+
+it.each(SHOWN.flatMap(([name, edit, shows]) => UNANSWERED.map(([reply, answer]) => ({ name, edit, shows, reply, answer }))))(
+	'says nothing of $name that was saved when its answer $reply', async ({ edit, shows, answer }) => {
+		const { store, said } = await storing(answer);
+		expect(await edit(store)).toBe(true);
+		expect(store.get('a')).toMatchObject(shows);
+		expect(await said()).toEqual([]);
+		expect(sentEdits()).toHaveLength(1);
+	});
+
+it.each(UNSHOWN)('says that it could not check %s, and shows what was saved, when its answer is lost', async (_, edit, shows, __, unsure) => {
+	const { store, said } = await storing(lost);
+	expect(await edit(store)).toBeFalsy();
+	expect(store.playlists).toContainEqual(expect.objectContaining(shows));
+	expect(await said()).toEqual([unsure]);
+	expect(sentEdits()).toHaveLength(1);
+});
+
+it.each([...SHOWN, ...UNSHOWN])('tells %s that failed from one that may still be saved', async (_, edit, __, failed, unsure) => {
+	const { store, server, said } = await storing(answers(403), { stores: false });
+	await edit(store);
+	expect(await said()).toEqual([failed]);
+	server.answer = answers(404);
+	await edit(store);
+	expect((await said()).filter((text) => text !== CODE)).toEqual([failed, failed]);
+	server.answer = lost;
+	await edit(store);
+	server.read = false;
+	await edit(store);
+	expect((await said()).filter((text) => text !== CODE)).toEqual([failed, failed, unsure, unsure]);
+	expect(sentEdits()).toHaveLength(4);
+});
+
+it('keeps both songs out when the first of two removals was saved and its answer is lost', async () => {
+	const { store, said } = await storing(async () => sentEdits().length === 1 ? lost() : new Response(null, { status: 204 }));
+	const seen: (readonly string[] | undefined)[] = [];
+	const removals = [1, 2].map((n) => store.removeTrack('a', MBID(n)).finally(() => seen.push(store.tracksOf('a'))));
+	expect(await Promise.all(removals)).toEqual([true, true]);
+	expect(seen).toEqual([[MBID(3)], [MBID(3)]]);
+	expect(store.get('a')?.track_count).toBe(1);
+	expect(await said()).toEqual([]);
+});
+
+it.each<[string, () => Promise<Response>]>([['is lost', lost], ['arrives', async () => new Response(null, { status: 204 })]])('shows no cover after a removal whose answer %s, also when the library cannot be read again', async (_, answer) => {
+	const { store, server, said } = await storing(answer);
+	server.list = false;
+	expect(await store.setCover('a', null)).toBe(true);
+	expect(store.get('a')?.cover_url).toBeNull();
+	expect(await said()).toEqual([]);
+});
+
+it('says that a duplicate failed when it was not sent, and that it could not check one that was', async () => {
+	const { store, said } = await storing(lost), { navigator } = globalThis;
+	vi.stubGlobal('navigator', {});
+	await store.duplicate('a');
+	expect(sentEdits()).toEqual([]);
+	expect(await said()).toEqual(['We couldn’t duplicate that playlist.']);
+	vi.stubGlobal('navigator', navigator);
+	await store.duplicate('a');
+	expect(await said()).toEqual(['We couldn’t duplicate that playlist.', 'We couldn’t check whether that playlist was duplicated.']);
+});
+
 it('keeps saying “Deleting…”, and deletes once, when the playlist is made private meanwhile', async () => {
 	const store = await loaded([row('a', 'Mix', { is_public: true })]);
 	let deleted = () => {};
