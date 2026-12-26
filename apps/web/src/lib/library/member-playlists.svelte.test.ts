@@ -1235,9 +1235,9 @@ async function storing(answer: () => Promise<Response>, { stores = true, read = 
 	const cover_url = '/v1/playlist-covers/a/1';
 	let found = row('a', 'Mix', { cover_url, folder_id: 'old', track_count: 3, track_mbids: [MBID(1), MBID(2), MBID(3)] }) as ReturnType<typeof row> & { track_mbids: string[] };
 	const copies: object[] = [], folders = [{ id: 'old', name: 'Old' }, { id: 'new', name: 'New' }];
-	const store = await loaded([found], folders), server = { answer, stores, read };
+	const store = await loaded([found], folders), server = { answer, stores, read, list: true };
 	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
-		if (method === 'GET' && !url.endsWith('/a')) return Response.json({ folders, playlists: [...copies, found] });
+		if (method === 'GET' && !url.endsWith('/a')) return server.list ? Response.json({ folders, playlists: [...copies, found] }) : lost();
 		if (method === 'GET') return server.read ? Response.json(found) : lost();
 		if (!server.stores) return server.answer();
 		if (method === 'POST') copies.push(row('copy', 'Mix (copy)'));
@@ -1308,6 +1308,14 @@ it('keeps both songs out when the first of two removals was saved and its answer
 	expect(await Promise.all(removals)).toEqual([true, true]);
 	expect(seen).toEqual([[MBID(3)], [MBID(3)]]);
 	expect(store.get('a')?.track_count).toBe(1);
+	expect(await said()).toEqual([]);
+});
+
+it.each<[string, () => Promise<Response>]>([['is lost', lost], ['arrives', async () => new Response(null, { status: 204 })]])('shows no cover after a removal whose answer %s, also when the library cannot be read again', async (_, answer) => {
+	const { store, server, said } = await storing(answer);
+	server.list = false;
+	expect(await store.setCover('a', null)).toBe(true);
+	expect(store.get('a')?.cover_url).toBeNull();
 	expect(await said()).toEqual([]);
 });
 
