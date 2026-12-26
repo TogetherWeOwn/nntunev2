@@ -8,6 +8,7 @@ const track = { id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' };
 const INTERRUPTED_SEEK = 84;
 
 class InterruptedAudio extends EventTarget {
+	constructor(readonly source = track.streamUrl) { super(); }
 	readonly isConnected = true;
 	paused = true;
 	ended = false;
@@ -16,7 +17,7 @@ class InterruptedAudio extends EventTarget {
 	durationValue = 120;
 	position = INTERRUPTED_SEEK;
 	readonly writes: number[] = [];
-	getAttribute() { return track.streamUrl; }
+	getAttribute() { return this.source; }
 	get duration() { return this.durationValue; }
 	get seekable() { return { length: 1, start: () => 0, end: () => this.durationValue }; }
 	get currentTime() { return this.position; }
@@ -28,25 +29,25 @@ class InterruptedAudio extends EventTarget {
 	get element() { return this as unknown as HTMLAudioElement; }
 }
 
-function interruptedPrivatePlayback() {
-	const queue = createQueueController(createQueue([track]));
-	const renewals: { resolve: () => void; settled: Promise<boolean>; retry?: boolean }[] = [];
+function interruptedPrivatePlayback(selected = track) {
+	const queue = createQueueController(createQueue([selected]));
+	const renewals: { resolve: () => void; settled: Promise<boolean>; trackId: string; retry?: boolean }[] = [];
 	let tail: Promise<unknown> = Promise.resolve();
 	const prepare: NonNullable<MediaSelection['prepare']> = (trackId, isCurrent, publish, options) => {
 		const response = Promise.withResolvers<void>();
 		const settled = tail.then(() => response.promise).then(() => {
 			if (!isCurrent()) return false;
-			publish({ streamUrl: track.streamUrl, trackId, playId: 'private_browser_play', isCurrent: () => true });
+			publish({ streamUrl: selected.streamUrl, trackId, playId: 'private_browser_play', isCurrent: () => true });
 			return true;
 		});
-		renewals.push({ resolve: response.resolve, settled, retry: options?.retry });
+		renewals.push({ resolve: response.resolve, settled, trackId, retry: options?.retry });
 		tail = settled;
 		return settled;
 	};
 	const media = createMediaController(queue, {
 		commit: () => true, flush: async () => {}, browseCopy: { invalidate: () => {} }, announce: () => {}, prepare
 	}, (audio, source) => audio.getAttribute('src') === source);
-	const audio = new InterruptedAudio();
+	const audio = new InterruptedAudio(selected.streamUrl);
 	media.attach(audio.element);
 	audio.emit('error');
 	return { media, audio, renewals, status: () => get(media.playbackStatus) };
@@ -72,12 +73,15 @@ test('overlapping Retry renewals during an interrupted seek restore it once', as
 	const restore = await singleRenewalRestore();
 	expect(restore.length).toBeGreaterThan(0);
 	expect(new Set(restore)).toEqual(new Set([INTERRUPTED_SEEK]));
-	const { media, audio, renewals, status } = interruptedPrivatePlayback();
+	const { media, audio, renewals, status } = interruptedPrivatePlayback({
+		...track, id: 'lagoon', title: 'Lagoon', streamUrl: '/private/lagoon'
+	});
 	expect(status()).toBe('error');
 
 	const first = media.retryCurrent();
 	const second = media.retryCurrent();
 	expect(renewals.map(({ retry }) => retry)).toEqual([true, true]);
+	expect(renewals.map(({ trackId }) => trackId)).toEqual(['lagoon', 'lagoon']);
 	const [older, newer] = renewals;
 	expect(audio.load).not.toHaveBeenCalled();
 	expect(audio.position).toBe(INTERRUPTED_SEEK);
