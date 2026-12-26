@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     ingest_session_caller::{Authorization, UploadError, AUTHORITY_TIMEOUT_MS},
-    ingest_session_complete::CompleteRequest,
+    ingest_session_complete::{already_stored, CompleteRequest},
     ingest_session_complete_worker::{complete_active, CompleteStorage, CompletionError},
     ingest_session_http::{Operation, Route, WireError, PRODUCTION_TARGET},
     ingest_session_key::{create, CreateResult},
@@ -30,6 +30,7 @@ const UNAUTHENTICATED: Problem = Problem(401, "unauthenticated");
 const FORBIDDEN: Problem = Problem(403, "forbidden");
 const NOT_FOUND: Problem = Problem(404, "not_found");
 const CONFLICT: Problem = Problem(409, "conflict");
+const ALREADY_STORED: Problem = Problem(409, "already_stored");
 const TOO_LARGE: Problem = Problem(413, "body_too_large");
 const INVALID_MEDIA: Problem = Problem(422, "invalid_media");
 const UNAVAILABLE: Problem = Problem(503, "unavailable");
@@ -295,15 +296,19 @@ async fn operate(
                 bucket: &bucket,
                 retain_until,
             };
-            complete_active(writer, auth, &intent, &request, &receipt, &storage, reload)
-                .await
-                .map_err(|error| match error {
-                    CompletionError::Upload(error) => upload(error),
-                    CompletionError::Publish(_) => upload(UploadError::Unconfirmed),
-                    CompletionError::Authentication | CompletionError::InvalidMedia => {
-                        INVALID_MEDIA
-                    }
-                })?;
+            let completed =
+                complete_active(writer, auth, &intent, &request, &receipt, &storage, reload).await;
+            // Only a caller whose bytes passed the readback gets this far.
+            if matches!(completed, Err(CompletionError::Publish(_)))
+                && already_stored(writer, &intent).await.map_err(upload)?
+            {
+                return Err(ALREADY_STORED);
+            }
+            completed.map_err(|error| match error {
+                CompletionError::Upload(error) => upload(error),
+                CompletionError::Publish(_) => upload(UploadError::Unconfirmed),
+                CompletionError::Authentication | CompletionError::InvalidMedia => INVALID_MEDIA,
+            })?;
             Ok((200, status_json(id, status_of(writer, id).await?)))
         }
     }

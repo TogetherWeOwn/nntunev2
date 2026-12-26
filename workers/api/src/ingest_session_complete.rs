@@ -273,6 +273,34 @@ pub(crate) async fn reserve_verification(
     commit(tx, &intent.session, expiry).await
 }
 
+/// Whether the library already stores another object with this one's plaintext.
+/// `storage_validated_digest_winner_scope` admits one, so this upload can never publish.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn already_stored(
+    writer: &Client,
+    intent: &UploadIntent,
+) -> Result<bool, UploadError> {
+    let object = uuid_text(intent.context.identities[3]);
+    // Every stored file left a reservation row, so a new file stops at that key lookup.
+    writer
+        .query_typed_one(
+            "SELECT EXISTS (
+                 SELECT FROM public.storage_plaintext_digest_claim_intents mine
+                 JOIN public.storage_digest_reservations r
+                   USING (environment_id, library_id, plaintext_sha256, plaintext_bytes)
+                 JOIN public.storage_plaintext_digest_claim_intents twin
+                   USING (environment_id, library_id, plaintext_sha256, plaintext_bytes)
+                 JOIN public.storage_validated_digest_winners w ON w.object_id = twin.object_id
+                 WHERE mine.object_id = $1::text::uuid AND twin.object_id <> mine.object_id
+                   AND w.deleting_at IS NULL AND NOT w.quarantined)",
+            &[(&object, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        .try_get(0)
+        .map_err(|_| Unconfirmed)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn settle_verification(
     writer: &Client,
