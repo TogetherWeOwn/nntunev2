@@ -1,9 +1,28 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+const fence = vi.hoisted(() => ({
+	capture: null as null | ((options?: { readOnly?: boolean }) => Promise<{ generation: string; signal: AbortSignal; isCurrent: () => boolean; run: <T>(work: () => T) => Promise<T | undefined> } | undefined>),
+	signInSettled: null as null | (() => Promise<void>),
+	retire: null as null | (() => void),
+	invalidateListeners: new Set<() => void>(),
+	prepare: null as null | (() => void)
+}));
 vi.mock('../auth-fence.js', () => ({
-	observeAccountSession: () => {
-		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
-		return { prepare() {}, capture: async () => owner, dispose() {} };
+	AUTH_GENERATION_KEY: 'nntune.auth.generation.v1',
+	AUTH_LOCK: 'nntune.auth.cookie-transition.v1',
+	signInSettled: () => (fence.signInSettled ? fence.signInSettled() : Promise.resolve()),
+	subscribeAuthFenceInvalidation: (clear: () => void, signal: AbortSignal) => {
+		fence.invalidateListeners.add(clear);
+		signal.addEventListener('abort', () => fence.invalidateListeners.delete(clear), { once: true });
+	},
+	observeAccountSession: (clear: () => void) => {
+		fence.retire = clear;
+		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T>(work: () => T) => work() };
+		return {
+			prepare() { fence.prepare?.(); },
+			capture: (options?: { readOnly?: boolean }) => (fence.capture ? fence.capture(options) : Promise.resolve(owner)),
+			dispose() {}
+		};
 	}
 }));
 const legacy = vi.hoisted(() => ({ list: [] as { id: string; title: string; trackIds: string[] }[], dropped: [] as string[][] }));
@@ -19,12 +38,20 @@ const fetchMock = vi.fn();
 const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init.method} ${String(url).replace('https://api.example.test', '')}`);
 const toasts = async () => (await import('../shell/toasts.js')).readToasts();
 const bodyOf = (index: number) => JSON.parse(fetchMock.mock.calls[index]![1].body as string);
+const makeOwner = (generation = 'g') => ({
+	generation, signal: new AbortController().signal, isCurrent: () => true, run: async <T>(work: () => T) => work()
+});
 
 beforeEach(() => {
 	vi.resetModules();
 	fetchMock.mockReset();
 	legacy.list = [];
 	legacy.dropped = [];
+	fence.capture = null;
+	fence.signInSettled = null;
+	fence.retire = null;
+	fence.prepare = null;
+	fence.invalidateListeners.clear();
 	vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -117,4 +144,125 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	await store.create({ name: store.freeName('Liked Songs'), tracks: [MBID(2), MBID(1)] });
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+});
+
+it('waits for an in-flight sign-in to settle before capturing the session and asking for playlists', async () => {
+	let settled = false;
+	const release = Promise.withResolvers<void>();
+	fence.signInSettled = () => release.promise.then(() => { settled = true; });
+	fence.capture = async () => (settled ? makeOwner('g2') : undefined);
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [{ id: 'f1', name: 'Roadtrips' }], playlists: [row('a', 'Drive')] }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	expect(memberPlaylists.state).toEqual({ kind: 'idle' });
+	const pending = memberPlaylists.load();
+	expect(memberPlaylists.state).toEqual({ kind: 'loading' });
+	release.resolve();
+	await pending;
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(memberPlaylists.state).toEqual({
+		kind: 'loaded',
+		folders: [{ id: 'f1', name: 'Roadtrips' }],
+		playlists: [row('a', 'Drive')]
+	});
+});
+
+it('resyncs when the auth generation rotates during session capture, but fails cleanly when capture fails without an auth change', async () => {
+	let gen = 'g1';
+	vi.stubGlobal('window', { localStorage: { getItem: () => gen } });
+	let attempts = 0;
+	fence.capture = async () => {
+		attempts++;
+		if (attempts === 1) {
+			gen = 'g2';
+			return undefined;
+		}
+		return makeOwner(gen);
+	};
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Switched')] }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(attempts).toBe(2);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(memberPlaylists.state).toMatchObject({ kind: 'loaded' });
+
+	vi.resetModules();
+	fetchMock.mockReset();
+	attempts = 0;
+	fence.capture = async () => {
+		attempts++;
+		return undefined;
+	};
+	const fresh = (await import('./member-playlists.svelte.js')).memberPlaylists;
+	await fresh.load();
+	expect(attempts).toBe(1);
+	expect(calls()).toEqual([]);
+	expect(fresh.state).toEqual({ kind: 'failed', reason: 'error', reference: undefined });
+});
+
+it('reports auth and server failures in one library state and reloads when an account changes mid-load or after a pre-capture failure', async () => {
+	vi.stubGlobal('window', { localStorage: { getItem: () => 'g1' } });
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'unauthorized', message: 'no' }, { status: 401 }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(memberPlaylists.state).toEqual({ kind: 'failed', reason: 'auth' });
+
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'internal', message: 'boom' }, { status: 500, headers: { 'x-request-id': 'deadbeef01234567' } }));
+	await memberPlaylists.load();
+	expect(memberPlaylists.state).toEqual({ kind: 'failed', reason: 'error', reference: 'deadbeef01234567' });
+
+	fence.capture = async () => undefined;
+	await memberPlaylists.load();
+	expect(memberPlaylists.state).toEqual({ kind: 'failed', reason: 'error', reference: undefined });
+	for (const listener of fence.invalidateListeners) listener();
+	expect(memberPlaylists.state).toEqual({ kind: 'idle' });
+
+	const firstFetch = Promise.withResolvers<Response>();
+	fence.capture = async () => makeOwner('g1');
+	fetchMock.mockReturnValueOnce(firstFetch.promise)
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('b', 'Next account')] }));
+	const inFlight = memberPlaylists.load();
+	await vi.waitFor(() => expect(calls()).toHaveLength(3));
+	fence.capture = async () => makeOwner('g2');
+	fence.retire?.();
+	firstFetch.resolve(Response.json({ folders: [], playlists: [row('a', 'Old account')] }));
+	await inFlight;
+	await vi.waitFor(() => expect(memberPlaylists.state).toEqual({
+		kind: 'loaded',
+		folders: [],
+		playlists: [row('b', 'Next account')]
+	}));
+});
+
+it('uses read-only session capture after invalidation so cross-tab generation loss stays failed until a new generation arrives', async () => {
+	let gen: string | null = 'g1';
+	const seenOptions: ({ readOnly?: boolean } | undefined)[] = [];
+	vi.stubGlobal('window', { localStorage: { getItem: () => gen } });
+	fence.capture = async (options) => {
+		seenOptions.push(options);
+		return gen ? makeOwner(gen) : undefined;
+	};
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'First')] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('b', 'Recovered')] }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(seenOptions).toEqual([{ readOnly: false }]);
+	expect(memberPlaylists.state).toMatchObject({ kind: 'loaded' });
+
+	gen = null;
+	for (const listener of fence.invalidateListeners) listener();
+	await memberPlaylists.load();
+	expect(seenOptions).toEqual([{ readOnly: false }, { readOnly: true }]);
+	expect(memberPlaylists.state).toEqual({ kind: 'failed', reason: 'auth' });
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+
+	gen = 'g2';
+	for (const listener of fence.invalidateListeners) listener();
+	expect(memberPlaylists.state).toEqual({ kind: 'idle' });
+	await memberPlaylists.load();
+	expect(seenOptions).toEqual([{ readOnly: false }, { readOnly: true }, { readOnly: true }]);
+	expect(memberPlaylists.state).toEqual({
+		kind: 'loaded',
+		folders: [],
+		playlists: [row('b', 'Recovered')]
+	});
 });
