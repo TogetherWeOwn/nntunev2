@@ -120,6 +120,8 @@ async fn article_one_byte_over_cap_is_refused_fail_closed() {
         );
         assert_eq!(pool.in_use(), 0, "no lease may be held");
         assert_eq!(pool.idle(), 1, "the healthy connection must be retained");
+        assert_eq!(pool.connects(), 1);
+        assert_eq!(pool.reuses(), 0);
     }
 
     let small = &nntune_test_nntp::default_corpus()[0];
@@ -132,9 +134,22 @@ async fn article_one_byte_over_cap_is_refused_fail_closed() {
     )
     .await
     .expect("pool must still serve after an over-cap refusal");
-    assert!(matches!(outcome, BodyOutcome::Bytes(_)));
+    let body_start = small
+        .raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("fixture must have a header separator")
+        + 4;
+    assert_eq!(
+        outcome,
+        BodyOutcome::Bytes(small.raw[body_start..].to_vec())
+    );
     assert_eq!(dials.get(), 1, "retained connection must be reused");
-    assert!(pool.borrow().reuses() >= 1);
+    let pool = pool.borrow();
+    assert_eq!(pool.reuses(), 1);
+    assert_eq!(pool.in_use(), 0);
+    assert_eq!(pool.idle(), 1);
+    assert!(!pool.quarantined());
 }
 
 #[tokio::test]
