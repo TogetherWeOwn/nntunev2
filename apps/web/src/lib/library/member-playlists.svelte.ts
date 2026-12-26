@@ -34,6 +34,8 @@ const missing = (cause: unknown) => cause instanceof ApiError && cause.status ==
 /** How soon the list is read again while a change of visibility can still land, and at most how much later than the last time. */
 const RECHECK_MS = 15_000, MAX_RECHECK_MS = 300_000;
 const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && !missing(cause);
+/** Nobody is signed in, so the edit was not sent. */
+class NotSent extends Error {}
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
@@ -125,7 +127,7 @@ function createMemberPlaylists() {
 		const owner = await account.capture();
 		// Until this store has read something, nothing else tells it of another sign-in.
 		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
-		if (!owner || at !== epoch) throw new Error('No account session');
+		if (!owner || at !== epoch) throw new NotSent('No account session');
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
@@ -590,8 +592,10 @@ function createMemberPlaylists() {
 			const next = { ...patch, ...(name !== undefined && { name }) };
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			let signIn: string | undefined;
-			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch;
-			if (is_public === undefined) return change(message, show, send, id);
+			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch, unsure = 'We couldn’t check whether that change was saved.';
+			if (is_public === undefined) return change(message, show, send, id, undefined, { check: {
+				saved: (found) => !!found && Object.entries(next).every(([key, value]) => found[key as keyof PlaylistPatch] === value), unsure
+			} });
 			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
 				// Another tab can have stored a change since this one last looked.
 				recall();
@@ -604,7 +608,7 @@ function createMemberPlaylists() {
 				lane: `access ${id}`, says: is_public ? 'Making public…' : 'Making private…',
 				check: {
 					saved: (found) => !!found && current(at) && heard(found) && found.is_public === is_public,
-					unsure: 'We couldn’t check whether that change was saved.',
+					unsure,
 					async sending(api) {
 						// What it leaves without an answer is told by what became of its sign-in, so without that it is not sent.
 						const { confirmSignIn, signInMark } = await import('./scope.js');
@@ -656,7 +660,9 @@ function createMemberPlaylists() {
 				done?.(row);
 				return row;
 			} catch (cause) {
-				await recover(at, cause, 'We couldn’t duplicate that playlist.');
+				// Another device can make a copy too, so one in the list does not show that this one was made.
+				await recover(at, cause, refused(cause) || missing(cause) || cause instanceof NotSent ? 'We couldn’t duplicate that playlist.'
+					: 'We couldn’t check whether that playlist was duplicated.');
 			}
 		},
 
@@ -688,7 +694,9 @@ function createMemberPlaylists() {
 			return change('We couldn’t remove that song.', () => {
 				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
-			}, (api) => api.removePlaylistTrack(id, mbid), id);
+			}, (api) => api.removePlaylistTrack(id, mbid), id, undefined, {
+				check: { saved: (found) => !!found && !found.track_mbids.includes(mbid), unsure: 'We couldn’t check whether that song was removed.' }
+			});
 		},
 
 		reorderTracks(id: string, order: readonly string[]) {
@@ -696,7 +704,10 @@ function createMemberPlaylists() {
 		},
 
 		setCover(id: string, cover: Blob | null) {
-			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh);
+			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh, {
+				// A playlist says that it has a cover, not which one, so only a removal shows.
+				check: { saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.' }
+			});
 		},
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {
