@@ -125,10 +125,15 @@ fn capped_output_feeds_library_validation() {
     let write = library_write_for(&msg, Some(RELEASE_MBID.to_string()), capped.clone());
     assert_eq!(write.release_mbid.as_deref(), Some(RELEASE_MBID));
     assert_eq!(write.recording_mbids, expected_for(10_001));
-    assert!(
-        validate_library_write(&write).is_ok(),
-        "capped output must validate"
+    assert_eq!(validate_library_write(&write), Ok(()));
+
+    let mut duplicate = write;
+    duplicate.recording_mbids[MAX_RECORDING_MBIDS - 1] = mbid_for(0);
+    assert_eq!(
+        validate_library_write(&duplicate),
+        Err("duplicate recording mbids")
     );
+
     let mut over = capped;
     over.push(mbid_for(10_000));
     let rejected = library_write_for(&msg, Some(RELEASE_MBID.to_string()), over);
