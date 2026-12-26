@@ -23,6 +23,7 @@ printf 'NNTune production Kofra probe v1. Retained; never holds member data.\n' 
 printf 'This conditional write must be refused.\n' > "$dir/conflict"
 digest=$(sha256sum "$dir/original" | cut -d' ' -f1)
 key=.nntune-launch-proof/kofra-probe-v1
+denied_key=.nntune-launch-proof/kofra-reader-write-denied-v1
 s3() { AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" timeout 60 aws --no-cli-pager --endpoint-url "$endpoint" s3api "${@:3}"; }
 create() { s3 "$writer_id" "$writer_key" put-object --bucket "$bucket" --key "$key" --body "$1" --if-none-match '*'; }
 if ! create "$dir/original" > /dev/null 2> "$dir/error" && ! grep -Fq '(PreconditionFailed)' "$dir/error"; then
@@ -38,5 +39,10 @@ if [[ "$read_back" == true ]]; then
     || { echo '::error::Production Kofra read-only readback failed.'; exit 1; }
   [[ "$(sha256sum "$dir/readback" | cut -d' ' -f1)" == "$digest" ]] \
     || { echo '::error::Production Kofra read-only readback differs.'; exit 1; }
+  if s3 "$reader_id" "$reader_key" put-object --bucket "$bucket" --key "$denied_key" --body "$dir/conflict" \
+    --if-none-match '*' > /dev/null 2> "$dir/error" || ! grep -Fq '(AccessDenied)' "$dir/error"; then
+    echo "::error::A production Kofra read-only write must return AccessDenied. Check whether it left \`$denied_key\` behind."
+    exit 1
+  fi
 fi
-echo "Production Kofra writer create-once verified for \`$key\`; read-only SHA-256 readback: $read_back."
+echo "Production Kofra writer create-once verified for \`$key\`; read-only SHA-256 readback and write refusal: $read_back."
