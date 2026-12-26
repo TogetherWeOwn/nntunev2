@@ -40,4 +40,16 @@ describe('ApiClient non-JSON success responses', () => {
 
 		expectTypedSuccessFailure(failure, 200);
 	});
+
+	it('rejects truncated JSON with ApiError and accepts complete JSON on 201', async () => {
+		const postWithResponse = (body: string) =>
+			clientReturning(responseWith(body, 201, 'application/json')).post('/messages', {});
+		const body = JSON.stringify({ message: HTML_SENTINEL });
+
+		await postWithResponse(body.slice(0, -1)).then(
+			() => expect.fail('Truncated JSON resolved'),
+			(error: unknown) => expectTypedSuccessFailure(error, 201)
+		);
+		await expect(postWithResponse(body)).resolves.toEqual({ message: HTML_SENTINEL });
+	});
 });
