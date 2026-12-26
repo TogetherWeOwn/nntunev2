@@ -279,5 +279,20 @@ describe('leveling toggle persistence', () => {
 		expect(loadLevelingEnabled(undefined)).toBe(true);
 		expect(() => saveLevelingEnabled(null, true)).not.toThrow();
 		expect(() => saveLevelingEnabled(undefined, false)).not.toThrow();
+		const unavailableStorage: StorageLike = {
+			getItem: () => {
+				throw new DOMException('Storage access denied', 'SecurityError');
+			},
+			setItem: () => {
+				throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+			}
+		};
+		expect(loadLevelingEnabled(unavailableStorage)).toBe(true);
+		for (const enabled of [true, false]) {
+			expect(() => saveLevelingEnabled(unavailableStorage, enabled)).not.toThrow();
+		}
+		const availableStorage = fakeStorage();
+		saveLevelingEnabled(availableStorage, false);
+		expect(loadLevelingEnabled(availableStorage)).toBe(false);
 	});
 });
