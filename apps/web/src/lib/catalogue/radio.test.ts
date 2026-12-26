@@ -12,7 +12,8 @@ import { enhancePlaylist, readRadio, smartShuffle, startRadio, weave } from './r
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
 const list = vi.hoisted(() => ({ add: vi.fn(async (..._: unknown[]): Promise<string | false> => 'added'), reorderTracks: vi.fn(async (..._: unknown[]) => true), tracksOf: (): string[] => [] }));
 vi.mock('../library/member-playlists.svelte.js', () => ({
-	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }), add: list.add, reorderTracks: list.reorderTracks, tracksOf: () => list.tracksOf() }
+	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }), add: list.add, reorderTracks: list.reorderTracks, tracksOf: () => list.tracksOf(),
+		entriesOf: () => list.tracksOf()?.map((id) => ({ id })) }
 }));
 
 const song = (mbid: string): CatalogueTrack => ({

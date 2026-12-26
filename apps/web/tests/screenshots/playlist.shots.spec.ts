@@ -242,7 +242,7 @@ for (const [answer, ending] of [['a confirmed', 7], ['a failed', 6]] as const)
 		const offered = await add.count();
 		let release = () => {}, asked = false;
 		const held = new Promise<void>((done) => (release = done));
-		await page.route('**/v1/me/playlists/mix', async (route) => { asked = true; await held; await route.fallback(); });
+		await page.route('**/v1/me/playlists/mix?positions=0', async (route) => { asked = true; await held; await route.fallback(); });
 		if (ending === 6) await page.route('**/v1/me/playlists/mix/tracks', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Busy', retryable: true } }));
 		await add.first().click();
 		await expect.poll(() => asked).toBe(true);

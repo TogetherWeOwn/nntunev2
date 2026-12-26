@@ -51,7 +51,7 @@ let held: Promise<void> | undefined;
 const view = ({ id, is_public }: Row) => ({ id, name: id, description: '', is_public, folder_id: null, track_count: 0, cover_url: null, updated_at: 1 });
 /** Every change of visibility reaches the server only when `late` runs, and is refused if its sign-in has ended by then. Its reply is lost at once, or still to come. */
 async function server(url: string, { method = 'GET', headers, body }: RequestInit): Promise<Response> {
-	const path = url.replace('https://api.example.test', ''), leaves = arrives?.(`${method} ${path}`);
+	const path = url.replace('https://api.example.test', '').replace(/\?positions=0$/, ''), leaves = arrives?.(`${method} ${path}`);
 	try { return await answer(path, method, headers, body); } finally { leaves?.(); }
 }
 /** Work that the real crypto has under way. Everything else that a page waits for here takes no time. */
@@ -621,7 +621,7 @@ it.each(['a list', 'one playlist'])('doubts in this tab what another one asked f
 	let asked = false;
 	vi.stubGlobal('fetch', async (...ask: Parameters<typeof server>) => {
 		const answer = await server(...ask);
-		if (!asked && ask[0].endsWith(what === 'a list' ? '/me/playlists' : '/mix')) { asked = true; await reply.promise; }
+		if (!asked && ask[0].endsWith(what === 'a list' ? '/me/playlists' : '/mix?positions=0')) { asked = true; await reply.promise; }
 		return answer;
 	});
 	if (what === 'a list') await signsIn('A', false);

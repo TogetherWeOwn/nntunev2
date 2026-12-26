@@ -8,7 +8,7 @@ from unittest import mock
 import check_runtime_privileges as login
 
 COUNT_PLAYLISTS = '"SELECT count(*) FROM public.member_playlists WHERE user_id = $1"'
-COUNT_TRACKS = '"SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1"'
+COUNT_TRACKS = '"SELECT count(*) FROM public.member_playlist_entries WHERE playlist_id = $1"'
 LEASES = "playback_leases, playback_lease_slots"
 ARTIST = "SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY[$1::text::uuid])"
 ARTISTS_LIKE = "SELECT mbid FROM mb_pruned.mb_artist_like($1)"
@@ -116,6 +116,19 @@ class LoginCheck(unittest.TestCase):
         failures, _ = login.check(self.app, self.mirror)
         self.assertEqual(len(failures), 1, failures)
         self.assertIn("remove it from ASKED_FIRST", failures[0])
+
+    def test_the_import_lookup_needs_every_table_it_reads(self):
+        lookup, = [line for file, line, sql in login.statements()
+                   if file == "playlist_import.rs" and sql.startswith("WITH want ")]
+        for table in ("mb_artist", "mb_release", "mb_track", "mb_recording", "mb_release_info",
+                      "mb_recording_display_title"):
+            with self.subTest(table):
+                login.psql(self.mirror, "-c", f"REVOKE SELECT ON {table} FROM {login.MIRROR_ROLE}")
+                self.addCleanup(login.psql, self.mirror, "-c", f"GRANT SELECT ON {table} TO {login.MIRROR_ROLE}")
+                failures, _ = login.check(self.app, self.mirror)
+                self.doCleanups()
+                self.assertIn(f"workers/api/src/playlist_import.rs:{lookup}: production answers 5xx here, the API's mirror "
+                              f"login has no privilege for table {table}.", "\n".join(failures))
 
     def test_the_playback_writes_need_insert(self):
         login.psql(self.app, "-c", f"REVOKE INSERT ON {LEASES} FROM {login.ROLE}")

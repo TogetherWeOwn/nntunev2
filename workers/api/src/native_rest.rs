@@ -346,6 +346,8 @@ pub(crate) fn like_track_target(path: &str) -> Option<&str> {
 pub(crate) enum PlaylistRoute<'a> {
     Playlists,
     Import,
+    PreviewExport,
+    ImportExport,
     ImportKey,
     Playlist(&'a str),
     Duplicate(&'a str),
@@ -376,6 +378,8 @@ pub(crate) fn playlist_route(path: &str) -> Option<PlaylistRoute<'_>> {
     Some(match parts[..] {
         ["me", "playlists"] => Playlists,
         ["me", "playlists", "import"] => Import,
+        ["me", "playlists", "import", "preview"] => PreviewExport,
+        ["me", "playlists", "import", "confirm"] => ImportExport,
         ["me", "playlists", "import", "key"] => ImportKey,
         ["me", "playlists", id] if handle(id) => Playlist(id),
         ["me", "playlists", id, "duplicate"] if handle(id) => Duplicate(id),

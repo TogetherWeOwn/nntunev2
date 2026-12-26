@@ -39,6 +39,29 @@ impl From<String> for NewSong {
     }
 }
 
+/// Disc and track number identifying a particular choice on a release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub medium_no: i16,
+    pub track_no: i16,
+}
+
+/// One row of a playlist from another service, in the order it was exported.
+#[derive(Clone)]
+pub enum ExportRow {
+    Song {
+        track_mbid: String,
+        release_mbid: String,
+        place: Option<Place>,
+    },
+    Unmatched {
+        title: String,
+        artist: String,
+        album: String,
+    },
+}
+
 pub enum Command<'a> {
     List,
     /// `daylist` is the slot a saved Daylist came from. A member has one playlist per slot, so saving
@@ -69,6 +92,16 @@ pub enum Command<'a> {
     Duplicate(&'a str),
     AddTracks(&'a str, Vec<NewSong>),
     RemoveTrack(&'a str, String),
+    /// Chooses the place of one row, which must still hold this recording on this release and the
+    /// place the caller saw, `None` for none. A page that is behind changes nothing.
+    PlaceTrack {
+        id: &'a str,
+        entry: String,
+        track_mbid: String,
+        release_mbid: String,
+        seen: Option<Place>,
+        place: Place,
+    },
     Reorder(&'a str, Vec<String>),
     SetCover(&'a str, Vec<u8>),
     ClearCover(&'a str),
@@ -77,6 +110,12 @@ pub enum Command<'a> {
     RenameFolder(&'a str, String),
     DeleteFolder(&'a str),
     Import(Vec<ImportRow>),
+    Exported(String),
+    ImportExport {
+        key: String,
+        name: String,
+        rows: Vec<ExportRow>,
+    },
 }
 
 pub enum Outcome {
@@ -121,7 +160,7 @@ macro_rules! summary {
     () => {
         "jsonb_build_object('id', p.id, 'name', p.name, 'description', p.description, \
          'is_public', p.is_public, 'folder_id', p.folder_id, \
-         'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
+         'track_count', (SELECT count(*) FROM public.member_playlist_entries e WHERE e.playlist_id = p.id), \
          'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
            ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
          'daylist', CASE WHEN starts_with(p.import_key, ' daylist:') THEN substr(p.import_key, 10) END, \
@@ -129,16 +168,22 @@ macro_rules! summary {
     };
 }
 
+// `entries` is sent only when `track_mbids` cannot describe the playlist: it
+// names editions, repeats a recording or has an unmatched row.
 macro_rules! track_list {
     () => {
         "jsonb_build_object('track_mbids', COALESCE((SELECT jsonb_agg(t.track_mbid ORDER BY t.position) \
          FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), '[]'::jsonb)) \
-         || COALESCE((SELECT jsonb_build_object('entries', jsonb_agg(jsonb_build_object( \
-           'id', t.track_mbid, 'track_mbid', t.track_mbid, 'release_mbid', t.release_mbid, \
-           'place', CASE WHEN t.medium_no IS NOT NULL THEN jsonb_build_object( \
-             'medium_no', t.medium_no, 'track_no', t.track_no) END) ORDER BY t.position)) \
-         FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id \
-         HAVING bool_or(t.release_mbid IS NOT NULL)), '{}'::jsonb)"
+         || CASE WHEN EXISTS (SELECT 1 FROM public.member_playlist_entries e WHERE e.playlist_id = p.id \
+             AND (e.release_mbid IS NOT NULL OR e.id IS DISTINCT FROM e.track_mbid)) \
+           THEN jsonb_build_object('entries', (SELECT jsonb_agg( \
+             jsonb_build_object('id', e.id, 'release_mbid', e.release_mbid, \
+               'place', CASE WHEN e.medium_no IS NOT NULL THEN jsonb_build_object( \
+                 'medium_no', e.medium_no, 'track_no', e.track_no) END) \
+             || jsonb_strip_nulls(jsonb_build_object('track_mbid', e.track_mbid, \
+               'title', e.title, 'artist', e.artist, 'album', e.album)) ORDER BY e.position, e.is_slot, e.id) \
+             FROM public.member_playlist_entries e WHERE e.playlist_id = p.id)) \
+           ELSE '{}'::jsonb END"
     };
 }
 
@@ -201,9 +246,9 @@ const COUNT_PLAYLISTS: &str = "SELECT count(*) FROM public.member_playlists WHER
 const COUNT_FOLDERS: &str =
     "SELECT count(*) FROM public.member_playlist_folders WHERE user_id = $1";
 const COUNT_TRACKS: &str =
-    "SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1";
-const COUNT_MEMBER_TRACKS: &str = "SELECT count(*) FROM public.member_playlist_tracks t \
-    JOIN public.member_playlists p ON p.id = t.playlist_id WHERE p.user_id = $1";
+    "SELECT count(*) FROM public.member_playlist_entries WHERE playlist_id = $1";
+const COUNT_MEMBER_TRACKS: &str = "SELECT count(*) FROM public.member_playlist_entries e \
+    JOIN public.member_playlists p ON p.id = e.playlist_id WHERE p.user_id = $1";
 const INSERT_PLAYLIST: &str = "INSERT INTO public.member_playlists \
     (id, user_id, folder_id, name, description, created_at, updated_at, import_key) VALUES ($1, $2, $3, $4, $5, $6, $6, $7)";
 const TOUCH: &str =
@@ -217,32 +262,48 @@ const DUPLICATE: &str = "INSERT INTO public.member_playlists \
     (id, user_id, folder_id, name, description, cover, cover_version, created_at, updated_at) \
     SELECT $3, user_id, folder_id, left(name, 93) || ' (copy)', description, cover, cover_version, $4, $4 \
     FROM public.member_playlists WHERE user_id = $1 AND id = $2";
-const COPY_TRACKS: &str =
-    "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, release_mbid, medium_no, track_no, position, added_at) \
-    SELECT $2, track_mbid, release_mbid, medium_no, track_no, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
+const COPY_TRACKS: &str = "INSERT INTO public.member_playlist_tracks \
+    (playlist_id, track_mbid, release_mbid, medium_no, track_no, position, added_at) \
+    SELECT $2, track_mbid, release_mbid, medium_no, track_no, position, $3 \
+    FROM public.member_playlist_tracks WHERE playlist_id = $1";
+const COPY_SLOTS: &str = "INSERT INTO public.member_playlist_slots \
+    (playlist_id, track_mbid, release_mbid, title, artist, album, medium_no, track_no, position, added_at) \
+    SELECT $2, track_mbid, release_mbid, title, artist, album, medium_no, track_no, position, $3 \
+    FROM public.member_playlist_slots WHERE playlist_id = $1";
 /// A song keeps the release and place of the copy it names, else the edition it was shown on.
 const APPEND: &str = "INSERT INTO public.member_playlist_tracks \
     (playlist_id, track_mbid, release_mbid, medium_no, track_no, position, added_at) \
     SELECT $1, m.mbid, COALESCE(c.release_id::text, m.release), COALESCE(c.medium_no, m.disc), COALESCE(c.track_no, m.num), \
-      (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
+      (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_entries \
       WHERE playlist_id = $1) + row_number() OVER (ORDER BY m.ord) - 1, $3 \
     FROM (SELECT DISTINCT ON (u.mbid) u.mbid, u.copy, u.release, u.disc, u.num, u.ord \
       FROM unnest($2::text[], $4::text[], $5::text[], $6::smallint[], $7::smallint[]) WITH ORDINALITY AS u(mbid, copy, release, disc, num, ord) \
       ORDER BY u.mbid, u.ord) m \
     LEFT JOIN public.tracks c ON c.id = m.copy::uuid AND c.mbid::text = m.mbid \
-    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks e \
+    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_entries e \
       WHERE e.playlist_id = $1 AND e.track_mbid = m.mbid)";
 const REMOVE: &str =
     "DELETE FROM public.member_playlist_tracks WHERE playlist_id = $1 AND track_mbid = $2";
+const REMOVE_SLOT: &str =
+    "DELETE FROM public.member_playlist_slots WHERE playlist_id = $1 AND id = $2";
+const PLACE: &str = "UPDATE public.member_playlist_tracks SET medium_no = $5, track_no = $6 \
+    WHERE playlist_id = $1 AND track_mbid = $2 AND track_mbid = $3 AND release_mbid = $4 \
+      AND medium_no IS NOT DISTINCT FROM $7 AND track_no IS NOT DISTINCT FROM $8";
+const PLACE_SLOT: &str = "UPDATE public.member_playlist_slots SET medium_no = $5, track_no = $6 \
+    WHERE playlist_id = $1 AND id = $2 AND track_mbid = $3 AND release_mbid = $4 \
+      AND medium_no IS NOT DISTINCT FROM $7 AND track_no IS NOT DISTINCT FROM $8";
 const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
       = (SELECT count(DISTINCT m) FROM unnest($2::text[]) AS m) \
     AND (SELECT count(*) FROM unnest($2::text[])) \
-      = (SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1) \
+      = (SELECT count(*) FROM public.member_playlist_entries WHERE playlist_id = $1) \
     AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS m WHERE NOT EXISTS \
-      (SELECT 1 FROM public.member_playlist_tracks t WHERE t.playlist_id = $1 AND t.track_mbid = m))";
+      (SELECT 1 FROM public.member_playlist_entries e WHERE e.playlist_id = $1 AND e.id = m))";
 const REORDER: &str = "UPDATE public.member_playlist_tracks t SET position = r.ord - 1 \
     FROM unnest($2::text[]) WITH ORDINALITY AS r(mbid, ord) \
     WHERE t.playlist_id = $1 AND t.track_mbid = r.mbid";
+const REORDER_SLOTS: &str = "UPDATE public.member_playlist_slots s SET position = r.ord - 1 \
+    FROM unnest($2::text[]) WITH ORDINALITY AS r(id, ord) \
+    WHERE s.playlist_id = $1 AND s.id = r.id";
 const SET_COVER: &str =
     "UPDATE public.member_playlists SET cover = $3, cover_version = cover_version + 1, \
     updated_at = $4 WHERE user_id = $1 AND id = $2";
@@ -258,6 +319,21 @@ const IMPORT_PLAYLIST: &str = "WITH made AS (INSERT INTO public.member_playlists
     SELECT id, true FROM made UNION ALL \
     SELECT id, false FROM public.member_playlists \
       WHERE user_id = $2 AND import_key = $4 AND NOT EXISTS (SELECT 1 FROM made)";
+const EXPORTED: &str = "SELECT jsonb_build_object('id', (SELECT id FROM public.member_playlists \
+    WHERE user_id = $1 AND import_key = $2))::text";
+/// A recording's first row goes to the table older builds read, every other row to a slot.
+const APPEND_EXPORT: &str = "WITH entry AS (SELECT r.*, \
+        row_number() OVER (PARTITION BY r.track_mbid ORDER BY r.ord) AS nth \
+      FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int2[], $8::int2[]) \
+        WITH ORDINALITY AS r(track_mbid, release_mbid, title, artist, album, medium_no, track_no, ord)), \
+    first AS (INSERT INTO public.member_playlist_tracks \
+        (playlist_id, track_mbid, release_mbid, medium_no, track_no, position, added_at) \
+      SELECT $1, track_mbid, release_mbid, medium_no, track_no, ord - 1, $9 FROM entry \
+      WHERE track_mbid IS NOT NULL AND nth = 1) \
+    INSERT INTO public.member_playlist_slots \
+      (playlist_id, track_mbid, release_mbid, title, artist, album, medium_no, track_no, position, added_at) \
+    SELECT $1, track_mbid, release_mbid, title, artist, album, medium_no, track_no, ord - 1, $9 FROM entry \
+    WHERE track_mbid IS NULL OR nth > 1";
 
 fn text<'a, T: ToSql + Sync>(value: &'a T) -> Arg<'a> {
     (value, Type::TEXT)
@@ -349,11 +425,100 @@ async fn append(
     db.execute_typed(APPEND, &args)
         .await
         .map_err(|_| StoreError)?;
+    over_limits(db, user, id).await
+}
+
+async fn over_limits(
+    db: &impl PgQuery,
+    user: &str,
+    id: &str,
+) -> Result<Option<&'static str>, StoreError> {
     let total = count(db, COUNT_TRACKS, id).await?;
     if !usize::try_from(total).is_ok_and(|total| total <= MAX_TRACKS) {
         return Ok(Some("playlist is full"));
     }
     over_track_limit(db, user).await
+}
+
+async fn append_export(
+    db: &impl PgQuery,
+    user: &str,
+    id: &str,
+    rows: Vec<ExportRow>,
+    now: i64,
+) -> Result<Option<&'static str>, StoreError> {
+    let (mut tracks, mut releases) = (Vec::new(), Vec::new());
+    let (mut titles, mut artists, mut albums) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut discs, mut numbers) = (Vec::new(), Vec::new());
+    for row in rows {
+        let (track, release, place, title, artist, album) = match row {
+            ExportRow::Song {
+                track_mbid,
+                release_mbid,
+                place,
+            } => (
+                Some(track_mbid),
+                Some(release_mbid),
+                place,
+                None,
+                None,
+                None,
+            ),
+            ExportRow::Unmatched {
+                title,
+                artist,
+                album,
+            } => (None, None, None, Some(title), Some(artist), Some(album)),
+        };
+        tracks.push(track);
+        releases.push(release);
+        discs.push(place.map(|p| p.medium_no));
+        numbers.push(place.map(|p| p.track_no));
+        titles.push(title);
+        artists.push(artist);
+        albums.push(album);
+    }
+    let args = [
+        text(&id),
+        (&tracks, Type::TEXT_ARRAY),
+        (&releases, Type::TEXT_ARRAY),
+        (&titles, Type::TEXT_ARRAY),
+        (&artists, Type::TEXT_ARRAY),
+        (&albums, Type::TEXT_ARRAY),
+        (&discs, Type::INT2_ARRAY),
+        (&numbers, Type::INT2_ARRAY),
+        (&now, Type::INT8),
+    ];
+    db.execute_typed(APPEND_EXPORT, &args)
+        .await
+        .map_err(|_| StoreError)?;
+    over_limits(db, user, id).await
+}
+
+/// The playlist this import key names, and whether this call made it.
+async fn claim_import(
+    db: &impl PgQuery,
+    user: &str,
+    name: &str,
+    key: &str,
+    now: i64,
+) -> Result<(String, bool), StoreError> {
+    let fresh = crate::library::new_public_id().map_err(|_| StoreError)?;
+    let args = [
+        text(&fresh),
+        text(&user),
+        text(&name),
+        text(&key),
+        (&now, Type::INT8),
+    ];
+    let row = db
+        .query_typed_one(IMPORT_PLAYLIST, &args)
+        .await
+        .map_err(|_| StoreError)?;
+    Ok((
+        row.try_get(0).map_err(|_| StoreError)?,
+        row.try_get(1).map_err(|_| StoreError)?,
+    ))
 }
 
 async fn insert_playlist(
@@ -398,6 +563,10 @@ pub async fn execute(
         }
         Command::ReadPublic(id) => {
             let found = document(&*db, READ_PUBLIC, &[text(&id)]).await?;
+            return Ok(found.map_or(Outcome::NotFound, Outcome::Done));
+        }
+        Command::Exported(key) => {
+            let found = document(&*db, EXPORTED, &[text(&user), text(&key)]).await?;
             return Ok(found.map_or(Outcome::NotFound, Outcome::Done));
         }
         Command::SearchPublic {
@@ -555,9 +724,11 @@ async fn write(
                 return Ok(Outcome::NotFound);
             }
             let args = [text(&id), text(&copy), (&now, Type::INT8)];
-            tx.execute_typed(COPY_TRACKS, &args)
-                .await
-                .map_err(|_| StoreError)?;
+            for copy in [COPY_TRACKS, COPY_SLOTS] {
+                tx.execute_typed(copy, &args)
+                    .await
+                    .map_err(|_| StoreError)?;
+            }
             if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
                 return Ok(Outcome::Invalid("too many playlists"));
             }
@@ -579,8 +750,36 @@ async fn write(
             if !touch(tx, user, id, now).await? {
                 return Ok(Outcome::NotFound);
             }
-            if !changed(tx, REMOVE, &[text(&id), text(&mbid)]).await? {
+            let args = [text(&id), text(&mbid)];
+            if !changed(tx, REMOVE, &args).await? && !changed(tx, REMOVE_SLOT, &args).await? {
                 return Ok(Outcome::NotFound);
+            }
+            Outcome::Done(Value::Null)
+        }
+        Command::PlaceTrack {
+            id,
+            entry,
+            track_mbid,
+            release_mbid,
+            seen,
+            place,
+        } => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            let (seen_disc, seen_track) = (seen.map(|p| p.medium_no), seen.map(|p| p.track_no));
+            let args = [
+                text(&id),
+                text(&entry),
+                text(&track_mbid),
+                text(&release_mbid),
+                (&place.medium_no, Type::INT2),
+                (&place.track_no, Type::INT2),
+                (&seen_disc, Type::INT2),
+                (&seen_track, Type::INT2),
+            ];
+            if !changed(tx, PLACE, &args).await? && !changed(tx, PLACE_SLOT, &args).await? {
+                return Ok(Outcome::Conflict);
             }
             Outcome::Done(Value::Null)
         }
@@ -597,9 +796,11 @@ async fn write(
             {
                 return Ok(Outcome::Conflict);
             }
-            tx.execute_typed(REORDER, &args)
-                .await
-                .map_err(|_| StoreError)?;
+            for reorder in [REORDER, REORDER_SLOTS] {
+                tx.execute_typed(reorder, &args)
+                    .await
+                    .map_err(|_| StoreError)?;
+            }
             Outcome::Done(Value::Null)
         }
         Command::SetCover(id, jpeg) => {
@@ -654,21 +855,9 @@ async fn write(
         Command::Import(items) => {
             let mut mapping = Vec::with_capacity(items.len());
             for item in items {
-                let fresh = crate::library::new_public_id().map_err(|_| StoreError)?;
-                let args = [
-                    text(&fresh),
-                    text(&user),
-                    text(&item.name),
-                    text(&item.local_id),
-                    (&now, Type::INT8),
-                ];
-                let row = tx
-                    .query_typed_one(IMPORT_PLAYLIST, &args)
-                    .await
-                    .map_err(|_| StoreError)?;
-                let id: String = row.try_get(0).map_err(|_| StoreError)?;
-                if row.try_get::<_, bool>(1).map_err(|_| StoreError)? {
-                    let tracks: Vec<_> = item.tracks.into_iter().map(NewSong::from).collect();
+                let (id, made) = claim_import(tx, user, &item.name, &item.local_id, now).await?;
+                if made {
+                    let tracks: Vec<NewSong> = item.tracks.into_iter().map(NewSong::from).collect();
                     if let Some(why) = append(tx, user, &id, &tracks, now).await? {
                         return Ok(Outcome::Invalid(why));
                     }
@@ -680,7 +869,20 @@ async fn write(
             }
             Outcome::Done(json!({"playlists": mapping}))
         }
+        Command::ImportExport { key, name, rows } => {
+            let (id, made) = claim_import(tx, user, &name, &key, now).await?;
+            if made {
+                if let Some(why) = append_export(tx, user, &id, rows, now).await? {
+                    return Ok(Outcome::Invalid(why));
+                }
+                if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
+                    return Ok(Outcome::Invalid("too many playlists"));
+                }
+            }
+            Outcome::Done(json!({"id": id, "created": made}))
+        }
         Command::List
+        | Command::Exported(_)
         | Command::Read(_)
         | Command::ReadPublic(_)
         | Command::SearchPublic { .. }
@@ -691,12 +893,3 @@ async fn write(
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[path = "member_playlists_postgres_tests.rs"]
 mod postgres_tests;
-
-/// Disc and track number on a release. A row keeps one only when its release lists its
-/// recording more than once: there the edition alone does not say which audio was chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Place {
-    pub medium_no: i16,
-    pub track_no: i16,
-}

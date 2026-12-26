@@ -13,7 +13,11 @@
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 
+	// The import view loads only when asked for, so it adds no route and nothing to the first load.
+	const importing = $derived(page.url.searchParams.has('import'));
 	const filters: { id: LibraryKind | 'all'; label: string }[] = [{ id: 'all', label: 'All' }, ...Object.entries(FILTER_LABELS).map(([id, label]) => ({ id: id as LibraryKind, label }))];
 	const hrefs: Record<LibraryKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
 	const kindLabel: Record<LibraryKind, string> = { album: 'Album', artist: 'Artist', playlist: 'Playlist' };
@@ -56,14 +60,18 @@
 	};
 </script>
 
-<svelte:head><title>Your Library — NNTune</title></svelte:head>
+<svelte:head><title>{importing ? 'Import a playlist' : 'Your Library'} — NNTune</title></svelte:head>
 
+{#if importing}
+	{#await import('#lib/library/ImportPlaylist.svelte') then { default: ImportPlaylist }}<ImportPlaylist />{/await}
+{:else}
 <main class="nt-workbench-page nt-signed-page library" id="main-content">
 	<div class="top">
 		<h1 class="nt-workbench-title">Your Library</h1>
 		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => show(event.currentTarget, 'Create', [
 			{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen() },
-			{ label: 'Create a playlist folder', run: createFolder }
+			{ label: 'Create a playlist folder', run: createFolder },
+			{ label: 'Import a playlist', run: () => void goto('/library?import') }
 		])}><Icon name="plus" size={18} /> Create</button>
 	</div>
 
@@ -142,6 +150,7 @@
 	{/if}
 </main>
 {#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
+{/if}
 
 <style>
 	.library { display: grid; gap: var(--nt-space-px-24); align-content: start; }

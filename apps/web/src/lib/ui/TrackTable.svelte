@@ -21,11 +21,11 @@
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
 	let {
-		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
+		rows, label, onplay, playingId = null, playingKey, playing = false, highlightId = null, view = 'list', likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId, session, onstale
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
-		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
+		playingId?: string | null; playingKey?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
 		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onradio?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
 		onmove?: (from: number, to: number) => void;
@@ -92,7 +92,7 @@
 			...(owner ? ownedBy(owner, add, true) : add),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id, owner),
-			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
+			...(onshare && !row.unlinkable ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', atOnce: true, run: () => oncopylink(row) }] : []),
 			...moveActions(row),
@@ -217,7 +217,7 @@
 	</div>
 	<ol bind:this={list} aria-label={label} data-testid={listTestId}>
 		{#each rows as row, index (row.key)}
-			{@const current = row.playable && row.id === playingId}
+			{@const current = row.playable && (playingKey === undefined ? row.id === playingId : row.key === playingKey)}
 			{@const heart = likes?.(row)}
 			{@const hid = hidden.isBlocked(target(row))}
 			{#if row.group && row.group !== rows[index - 1]?.group}

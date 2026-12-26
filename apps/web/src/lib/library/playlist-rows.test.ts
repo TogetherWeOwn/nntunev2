@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
+import { parseAlbum, type CatalogueTrack } from '../catalogue/client.js';
 import { albumRows, catalogueRow } from '../catalogue/track-rows.js';
 import { queuedTrack } from '../catalogue/play.js';
 import { rowFromCatalogue } from './library-rows.js';
-import { moved, recordingIds, savedSongs, trackRow, unavailable } from './playlist-rows.js';
+import { editionTrack, moved, placeChoices, readEditions, recordingIds, savedSongs, trackRow, unavailable, type Edition, type Place } from './playlist-rows.js';
 
 it('moves one entry and leaves the list alone when the move goes nowhere', () => {
 	expect(moved(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd']);
@@ -60,4 +61,54 @@ it('keeps the saved place on a Liked Songs row and in bulk even when the song di
 		expect(savedSongs([row])).toEqual([expected]);
 		expect(savedSongs([row, trackRow(unavailable(LIBRARY_TRACK))])).toEqual([expected, { track_mbid: LIBRARY_TRACK }]);
 	}
+});
+
+it('plays a song a release lists twice only from the place the member chose, through withdrawal and restoration', async () => {
+	const CREEK = 'c0000000-0000-4000-8000-000000000001';
+	const at = (track_no: number, available: boolean) => ({ ...unavailable(CREEK), title: 'Creek', medium_no: 1, track_no, available, ...(available && { track_id: `t${track_no}` }) });
+	// A fresh cache for each state, as a reopened playlist reads its releases again.
+	const reopen = async (...places: ReturnType<typeof at>[]) => {
+		const cache = new Map<string, Edition | null>();
+		await readEditions(['r'], cache, async () => ({ album: { release_mbid: 'r' }, tracks: places, versions: [{ release_mbid: 'r' }] }));
+		return cache.get('r')!;
+	};
+	const plays = (edition: Edition, place: Place | null) => {
+		const track = editionTrack(edition, CREEK, place);
+		return track?.available ? track.track_id : null;
+	};
+	const [first, third] = [{ medium_no: 1, track_no: 1 }, { medium_no: 1, track_no: 3 }];
+	const heard = [];
+	for (const [one, three] of [[true, true], [false, true], [true, false], [false, false], [true, true]]) {
+		const edition = await reopen(at(1, one!), at(3, three!));
+		heard.push([plays(edition, first), plays(edition, third), plays(edition, null)]);
+	}
+	// Each chosen place plays its own copy or nothing; a row that names no place plays no guess.
+	expect(heard).toEqual([['t1', 't3', null], [null, 't3', null], ['t1', null, null], [null, null, null], ['t1', 't3', null]]);
+	expect(editionTrack(await reopen(at(1, false), at(3, true)), CREEK, null)).toMatchObject({ title: 'Creek', available: false });
+	// A song the release lists once is that song, with or without a place.
+	const once = await reopen(at(2, true));
+	expect([plays(once, null), plays(once, { medium_no: 1, track_no: 2 }), plays(once, first)]).toEqual(['t2', 't2', null]);
+});
+
+it('offers each place of a song its release lists twice, only on a row that names none', () => {
+	const CREEK = 'c0000000-0000-4000-8000-000000000001';
+	const at = (medium_no: number, track_no: number, mbid = CREEK) => ({ ...unavailable(mbid), title: 'Creek', medium_no, track_no, available: true });
+	const edition: Edition = { tracks: [at(1, 1), at(1, 2, MBID), at(2, 3)], later: false };
+	const offered = (place: Place | null, recording = CREEK, on = edition) => placeChoices(on, recording, place).map(({ medium_no, track_no }) => `${medium_no}.${track_no}`);
+	expect(offered(null)).toEqual(['1.1', '2.3']);
+	expect(offered({ medium_no: 2, track_no: 3 })).toEqual([]);
+	expect(offered(null, MBID)).toEqual([]);
+	expect(offered(null, CREEK, { tracks: [at(1, 1)], later: false })).toEqual([]);
+});
+
+it('does not file the first occurrence when the other choice is past the 500th row', () => {
+	const release = '22222222-2222-4333-8444-555555555555';
+	const at = (medium_no: number) => ({ ...song, release_mbid: release, medium_no, track_no: 1 });
+	const middle = Array.from({ length: 499 }, (_, i) => ({ ...at(1), mbid: release, track_no: i + 2 }));
+	const { tracks } = parseAlbum({ album: { mbid: release, title: 'Box' }, tracks: [at(1), ...middle, at(2)] });
+	const edition = { tracks: tracks as CatalogueTrack[], later: false };
+	expect(placeChoices(edition, MBID, null).map((t) => t.medium_no)).toEqual([1, 2]);
+	const copy = (place: Place | null) => savedSongs([trackRow(editionTrack(edition, MBID, place)!)])[0]!;
+	expect(copy(null).place).toBeUndefined();
+	expect(copy({ medium_no: 2, track_no: 1 }).place).toEqual({ medium_no: 2, track_no: 1 });
 });

@@ -1,5 +1,5 @@
 import type { NewSong, Place } from '../api/playlist-client.js';
-import { isMbid, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
+import { isMbid, type CatalogueTrack, type ListedTrack, type SavedSong } from '../catalogue/client.js';
 import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { creditFields, playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
@@ -8,6 +8,53 @@ export const unavailable = (mbid: RecordingId, title = 'Unavailable track'): Cat
 	mbid, title, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
 	duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
 });
+
+/** A row of an imported file the catalogue did not match. It keeps its place and its names. */
+export const unmatched = (title: string, artist: string | null, album: string | null): CatalogueTrack => ({
+	...unavailable(''), title, artist, release: album
+});
+
+export type { Place };
+/** A confirmed edition: its tracks in order, and whether it is a later edition of its album. */
+export type Edition = { tracks: readonly CatalogueTrack[]; later: boolean };
+
+/**
+ * A repeated recording may sound different at each position. Without a choice, play only a unique match.
+ * If the chosen position becomes unavailable, never substitute another copy.
+ */
+export function editionTrack({ tracks }: Edition, recording: string, place: Place | null): CatalogueTrack | undefined {
+	const listed = tracks.filter((track) => track.mbid === recording);
+	if (place) return listed.find((track) => track.medium_no === place.medium_no && track.track_no === place.track_no);
+	if (listed.length < 2) return listed[0];
+	const { track_id: _, ...unchosen } = listed[0]!;
+	return { ...unchosen, medium_no: null, track_no: null, available: false };
+}
+/** The places a member can choose for a row that names none, when its edition lists the song more than once. */
+export function placeChoices({ tracks }: Edition, recording: string, place: Place | null): CatalogueTrack[] {
+	const listed = tracks.filter((track) => track.mbid === recording && track.medium_no !== null && track.track_no !== null);
+	return !place && listed.length > 1 ? listed : [];
+}
+type AlbumRead = { album: { release_mbid?: string | null }; tracks: ListedTrack[]; versions: { release_mbid: string }[] };
+
+/** Reads each release once, four at a time. A release that cannot be read shows its songs as unavailable. */
+export async function readEditions(releases: readonly string[], cache: Map<string, Edition | null>, read: (release: string) => Promise<AlbumRead>) {
+	const todo = releases.filter((release) => !cache.has(release));
+	let next = 0;
+	const lane = async () => {
+		for (let release = todo[next++]; release; release = todo[next++]) {
+			try {
+				const { album, tracks, versions } = await read(release);
+				const later = versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
+				// The member saved these rows, so they stay whatever Allow explicit content says. Play and queue still filter.
+				cache.set(release, { tracks: tracks as CatalogueTrack[], later });
+			} catch (cause) {
+				if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
+				cache.set(release, null);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
+}
 
 type Shown = { mbid?: RecordingId; recordingMbid?: RecordingId; id?: PlayId; track_id?: PlayId; releaseMbid?: string; release_mbid?: string | null; place?: Place; medium_no?: number | null; track_no?: number | null };
 /** Each song once, as the page has it: the copy it plays and the edition it shows, so a save keeps that edition. */

@@ -22,7 +22,7 @@ pub const INGEST_BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const MEMBER_LIST_BODY_LIMIT_BYTES: usize = 320 * 1024;
 
 pub fn max_body_bytes(method: &str, path: &str) -> usize {
-    if method == "POST" && path == "/api/ingest" {
+    if method == "POST" && matches!(path, "/api/ingest" | "/v1/me/playlists/import/confirm") {
         INGEST_BODY_LIMIT_BYTES
     } else if method == "POST" && path == "/v1/admin/ingest" {
         admin_ingest::ADMIN_INGEST_BODY_LIMIT_BYTES
@@ -774,6 +774,20 @@ pub trait Store {
         _recordings: &[String],
     ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
         async { Ok(Vec::new()) }
+    }
+
+    fn playlist_import_choices(
+        &self,
+        _rows: &[crate::playlist_import::Names],
+    ) -> impl Future<Output = Result<Vec<Vec<crate::playlist_import::Choice>>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    fn recordings_on_releases(
+        &self,
+        _songs: &[(String, String, Option<crate::member_playlists::Place>)],
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
     }
 
     fn hidden_list(
