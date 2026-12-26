@@ -25949,9 +25949,10 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(tokens.len(), 3);
 
-        for (token, expected) in tokens
-            .iter()
-            .zip([Some(cjk60.as_str()), Some(cjk100.as_str()), None])
+        for (token, expected) in
+            tokens
+                .iter()
+                .zip([Some(cjk60.as_str()), Some(cjk100.as_str()), None])
         {
             let resp = h.call(
                 "POST",
