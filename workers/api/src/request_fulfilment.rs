@@ -10,6 +10,11 @@ pub(crate) mod fixtures;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+pub mod import;
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) mod import_store;
+#[cfg(test)]
+mod import_tests;
 mod live;
 #[cfg(test)]
 mod live_stub_tests;
@@ -17,6 +22,10 @@ mod live_stub_tests;
 mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod manual_album;
+#[cfg(test)]
+mod manual_album_tests;
 mod matching;
 #[cfg(test)]
 mod matching_tests;
@@ -33,11 +42,26 @@ mod mirror_tests;
 mod model_tests;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 pub(crate) mod music_fixture;
+pub mod placement;
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+pub(crate) mod placement_gate;
+#[cfg(test)]
+mod placement_tests;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod position_postgres_tests;
 mod postgres;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod postgres_tests;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) mod publication;
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+mod published;
 mod pull;
 #[cfg(test)]
 mod pull_tests;
@@ -48,7 +72,13 @@ mod queue_tests;
 pub(crate) mod ready_check;
 #[cfg(test)]
 mod ready_check_tests;
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) mod reference;
 mod regrant;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod release_postgres_tests;
+#[cfg(test)]
+mod release_tests;
 mod review;
 #[cfg(test)]
 mod review_tests;
@@ -62,7 +92,15 @@ mod seams;
     all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
     all(test, feature = "postgres-tests")
 ))]
-mod service_admission;
+pub(crate) mod service_admission;
+mod settle;
+#[cfg(test)]
+mod settle_tests;
+pub(crate) mod stored_import;
+#[cfg(test)]
+mod stored_import_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod test_tone_source;
 mod transitions;
 mod worker;
 mod worker_download;
@@ -72,7 +110,8 @@ mod worker_edge_tests;
 mod worker_tests;
 
 pub use seams::{
-    AlbumMatch, HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints,
+    AlbumMatch, Checked, Entry, HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile,
+    Released, Staged, TargetHints,
 };
 
 pub use deps::FulfilmentDeps;
@@ -94,6 +133,7 @@ pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
 pub use scheduled::{run_tick_scheduled, ScheduledTick};
 pub use transitions::POLL_SECS;
+pub(crate) use transitions::{IMPORTS_PAUSED, RECHECKED};
 pub use worker::{run_tick, TickReport};
 pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
 
@@ -110,8 +150,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FulfilmentSettings {
     pub enabled: bool,
+    /// Whether the cron starts new imports. Off, jobs that reach their files
+    /// wait there and every other step runs, so imports already started can
+    /// finish before the writer's import grants are withdrawn.
+    pub start_imports: bool,
     pub max_simultaneous: u32,
-    pub fetch_full_album: bool,
     pub paid_member_requests: bool,
     pub max_attempts: u32,
 }
@@ -120,8 +163,8 @@ impl Default for FulfilmentSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            start_imports: false,
             max_simultaneous: 1,
-            fetch_full_album: false,
             paid_member_requests: false,
             max_attempts: 5,
         }
@@ -189,6 +232,11 @@ pub struct Chosen {
     pub candidate: Candidate,
     pub release_mbid: Option<String>,
     pub recording_mbid: Option<String>,
+    /// The mirror's barcode decided this match. Barcodes move, vanish, get
+    /// shared and lose the mirror's word without a new release, so the match
+    /// is asked again before each step toward members (`matching::still_matched`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_barcode: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +265,26 @@ pub struct FileProgress {
     pub recording_mbid: Option<String>,
     pub ticket: Option<String>,
     pub status: FileStatus,
+    /// Downloaded and verified; nothing is published until every file is.
+    #[serde(default)]
+    pub checked: bool,
+    /// Its exact audio is what is approved at its position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<placement::Proof>,
+    /// The new import stored for it, held out of its position until the release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<Staged>,
+}
+
+impl FileProgress {
+    /// What its release publishes for it, once it is stored.
+    pub fn entry(&self) -> Option<Entry> {
+        Some(Entry {
+            ticket: self.ticket.clone()?,
+            at: self.disc_number.zip(self.track_number).unwrap_or_default(),
+            staged: self.staged.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +312,8 @@ pub enum State {
         files: Vec<FileProgress>,
         #[serde(default)]
         source_job_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen: Option<Chosen>,
     },
     Playable,
     Failed {
@@ -267,7 +337,7 @@ impl State {
 
     pub fn is_workable(&self) -> bool {
         match self {
-            Self::Failed { reason } => reason == transitions::NOT_ON_SOURCE,
+            Self::Failed { reason } => transitions::RECHECKED.contains(&reason.as_str()),
             Self::NeedsReview { .. } | Self::Playable => false,
             _ => true,
         }
@@ -319,8 +389,40 @@ pub struct FulfilmentJob {
     pub updated_at: i64,
     pub version: u64,
     pub last_error: Option<String>,
+    /// The release this job's requests wait on, recorded before its tickets
+    /// can become visible. Cleared once the job is playable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releasing: Option<Releasing>,
+    /// Where the automatic check of this held job stands. Cleared on every
+    /// transition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle: Option<Settle>,
     #[serde(default)]
     pub requeues: u32,
+}
+
+/// How far the automatic check has walked a held job's releases, so that no
+/// number of jobs or releases ahead of it holds it back for good. Writing it
+/// leaves the job's version alone, and a job without one reads as checked
+/// when it was created.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settle {
+    /// When the job last finished a pass over the releases that play its
+    /// target. Held jobs are checked in this order.
+    pub at: i64,
+    /// The last release of this pass, in id order, that did not play whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// A release about to become visible, recorded while some of its tickets are
+/// still held. Only a release that verified the mirror flips them, so once
+/// every ticket plays its approved original that release has committed, and
+/// a settlement lost with its publisher can finish from this record alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Releasing {
+    pub release: String,
+    pub tickets: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,6 +484,8 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         updated_at: now,
         version: 0,
         last_error: None,
+        releasing: None,
+        settle: None,
         requeues: 0,
     }
 }
@@ -400,6 +504,8 @@ pub trait FulfilmentStore {
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
+    /// Jobs for any of these targets that are not playable yet.
+    async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError>;
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
     async fn jobs_pulling(&self) -> Result<u32, StoreError>;
@@ -409,4 +515,11 @@ pub trait FulfilmentStore {
         source_job_id: &str,
     ) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError>;
+    /// Jobs held in review or failed that an open request, unresolved and
+    /// supported, still waits on, in the tick's scope, least recently checked
+    /// first ([`Settle::at`]).
+    async fn held(&self, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
+    /// Records each job's [`Settle`] where the job is still at the version it
+    /// was read, changing nothing else.
+    async fn walked(&self, jobs: &[FulfilmentJob]) -> Result<(), StoreError>;
 }

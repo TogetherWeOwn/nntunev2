@@ -212,7 +212,7 @@ class StagingTest(unittest.TestCase):
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
             patch.object(deploy, "revision", return_value=read),
             patch.multiple(deploy, check_credentials=DEFAULT, mirror_entries=DEFAULT,
-                           unit_off=Mock(return_value=True), pending_titles=Mock(side_effect=lambda local: dict(titles)),
+                           unit_off=Mock(return_value=True), pending_titles=Mock(side_effect=lambda local, env: dict(titles)),
                            runtime_role=Mock(return_value="replay"), sql=Mock(side_effect=sql),
                            command=Mock(side_effect=lambda *args, **_: b"LoadState=not-found\n" if "--property=LoadState" in args
                                         else b""),
@@ -221,6 +221,7 @@ class StagingTest(unittest.TestCase):
                            mirror_plan=Mock(side_effect=lambda env, entries: pending),
                            # A granted cycle publishes titles and replays nothing, so the mirror stays put.
                            mirror_state=Mock(return_value="190900|31|a"),
+                           titles_confirmed=Mock(return_value=True),
                            titles_published=Mock(side_effect=lambda: store["published"])),
             patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install", side_effect=install),
             patch.object(deploy, "stop") as stop,
@@ -391,8 +392,9 @@ class StagingTest(unittest.TestCase):
                                                                              "PGDATABASE": "postgres", "PGUSER": role}),
                            mirror_state=Mock(side_effect=lambda env: host["mirror"]),
                            source_state=Mock(side_effect=lambda remote: host["store"]),
-                           pending_titles=Mock(side_effect=lambda local: None if host["titles"] == "published"
+                           pending_titles=Mock(side_effect=lambda local, env: None if host["titles"] == "published"
                                                else dict(titles)),
+                           titles_confirmed=Mock(return_value=True),
                            titles_published=Mock(side_effect=lambda: host["titles"] == "published"),
                            approved=Mock(return_value=True), capacity=Mock(return_value="a" * 40),
                            runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
@@ -434,6 +436,13 @@ class StagingTest(unittest.TestCase):
             host["start"] = "runs"
             release()
             self.assertEqual((host["timer"], host["enabled"][-1]), ("enabled", (caught_up, caught_up, 4)))
+            # The store already said published before this recheck. The mirror must now agree.
+            deploy.run(f"rollback {'a' * 40}")
+            deploy.pending_titles.side_effect = lambda local, env: dict(titles, checkpoint=local)
+            deploy.titles_confirmed.return_value = False
+            with self.assertRaisesRegex(deploy.Refused, "titles_not_published"):
+                release()
+            self.assertEqual(host["timer"], "disabled")
 
     def test_only_the_first_cycle_of_apply_holds_the_title_grant(self):
         code = Path(tempfile.mkdtemp())
@@ -689,9 +698,9 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
                 (3, 1, 1, 2, NULL);""")
         db.commit()
         local = "190900|31|digest"
-        def pending():
-            with patch.object(deploy, "WORK", work):
-                return deploy.pending_titles(local)
+        def pending(confirmed=False):
+            with patch.object(deploy, "WORK", work), patch.object(deploy, "titles_confirmed", return_value=confirmed):
+                return deploy.pending_titles(local, {})
         self.assertIsNone(pending(), "a store before format 3 has no titles to publish")
         db.executescript("CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);"
                          "INSERT INTO track_title VALUES (190899, 'untitled');")
@@ -712,8 +721,13 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
                 pending()
         db.execute("UPDATE track_title SET state='published'")
         db.commit()
+        self.assertEqual(pending(), expected, "an older publication needs the same protected check")
+        self.assertIsNone(pending(confirmed=True))
+        db.execute("UPDATE track SET name=NULL WHERE id=3")
+        db.commit()
         db.close()
-        self.assertIsNone(pending())
+        with self.assertRaisesRegex(deploy.Refused, "track_titles_unnamed"):
+            pending()
 
     def test_titles_clear_waits_out_long_statements_and_a_retry_finishes_after_any_failure(self):
         root = Path(tempfile.mkdtemp())
@@ -1359,8 +1373,7 @@ json.dump(state, open({str(db)!r}, "w"))
 
 @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
 class MirrorPostgresTest(unittest.TestCase):
-    """The release command's grants and title clear on a disposable mirror at 0105, alone and with the checkpoint
-    columns the next writer's migration adds (titles_sequence and revision)."""
+    """The release command's grants and title clear before and after confirmation and edition search."""
 
     def setUp(self):
         port = int(os.environ.get("PGPORT", "5432"))
@@ -1397,8 +1410,7 @@ class MirrorPostgresTest(unittest.TestCase):
                               check=True, capture_output=True, timeout=30).stdout.strip()
 
     def add_writer_columns(self):
-        self.sql(f"ALTER TABLE {deploy.CHECKPOINT} ADD COLUMN revision bigint NOT NULL DEFAULT 0, "
-                 "ADD COLUMN titles_sequence bigint")
+        self.sql((Path(__file__).resolve().parents[3] / "migrations/0119_mb_title_confirmation.sql").read_text())
 
     def apply(self):
         """The readers' grant as every apply commits it, beside the replay role's grants."""
@@ -1441,6 +1453,42 @@ class MirrorPostgresTest(unittest.TestCase):
         self.apply()
         self.assertEqual(self.granted(), {self.role["replay"]})
         self.assertEqual(self.readable(), {"replay"})
+
+    def test_edition_search_follows_confirmation_and_search_reader_grants(self):
+        migrations = Path(__file__).resolve().parents[3] / "migrations"
+        self.sql((migrations / "0077_mb_search_views.sql").read_text())
+        self.add_writer_columns()
+        role = self.role
+        self.sql(f"""GRANT SELECT ON mb_track TO {role['readers']}, {role['api']}, {role['partial']};
+            GRANT SELECT ON mb_search_track TO {role['readers']};
+            GRANT {role['readers']} TO {role['worker']};
+            GRANT SELECT (mbid) ON mb_search_track TO {role['partial']};
+            UPDATE mb_cc0_refresh_state SET titles_sequence = sequence;
+            UPDATE mb_track SET title = (SELECT string_agg(md5(i::text), '') FROM generate_series(1,250) i)
+                WHERE title IS NOT NULL;""")
+        self.apply()
+        migration = (migrations / "0120_mb_search_edition.sql").read_text()
+        self.sql(migration)
+
+        def search(reader):
+            return self.sql(f"SET ROLE {role[reader]}; SELECT length(title) FROM mb_search_edition")
+
+        def reads(reader):
+            return self.sql(f"SELECT has_table_privilege('{role[reader]}', 'mb_search_edition', 'SELECT')") == "t"
+
+        self.assertEqual(search("worker"), "8000")
+        self.assertFalse(reads("api"))
+        self.sql(f"GRANT SELECT ON mb_search_track TO {role['api']}")
+        self.apply()
+        self.assertEqual({name for name in role if reads(name)}, {"readers", "worker", "api"})
+        self.sql(migration)
+        self.assertEqual(self.sql("SELECT revision FROM mb_cc0_refresh_state"), "1")
+        self.sql("UPDATE mb_cc0_refresh_state SET sequence=sequence+1")
+        self.assertEqual(search("api"), "")
+        self.sql("UPDATE mb_cc0_refresh_state SET titles_sequence=sequence")
+        self.assertEqual(search("api"), "8000")
+        self.sql("UPDATE mb_cc0_refresh_state SET titles_sequence=NULL")
+        self.assertEqual(search("api"), "")
 
     def test_postgres_titles_clear_withdraws_the_confirmation_with_the_titles_or_neither(self):
         root = Path(tempfile.mkdtemp())

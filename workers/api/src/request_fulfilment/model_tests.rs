@@ -22,6 +22,8 @@ fn job(request_id: &str, state: State) -> FulfilmentJob {
         updated_at: 0,
         version: 0,
         last_error: None,
+        releasing: None,
+        settle: None,
         requeues: 0,
     }
 }
@@ -29,7 +31,7 @@ fn job(request_id: &str, state: State) -> FulfilmentJob {
 #[test]
 fn settings_default_to_dormant_super_admin_only() {
     let settings = FulfilmentSettings::default();
-    assert!(!settings.enabled && !settings.paid_member_requests && !settings.fetch_full_album);
+    assert!(!settings.enabled && !settings.paid_member_requests);
     assert_eq!(settings.max_simultaneous, 1);
     assert_eq!(settings.validate(), Ok(()));
     let zero = FulfilmentSettings {
@@ -51,6 +53,7 @@ fn stored_state_round_trips_as_json_and_defaults_to_human() {
         },
         release_mbid: None,
         recording_mbid: Some(REC.into()),
+        by_barcode: false,
     };
     let state = State::Fetching {
         scope: FetchScope::Track,

@@ -5,6 +5,7 @@ use nntune_music_source::{
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::Row;
 
+use super::placement::{Claim, Code};
 use super::{AlbumMatch, Mirror, StoreError, Target, TargetHints, TargetKind};
 use crate::catalogue::is_catalogue_mbid;
 use crate::postgres::PgQuery;
@@ -67,12 +68,16 @@ pub(super) fn isrc_sql() -> String {
 const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
      '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
 
+pub(crate) fn title_key(column: &str) -> String {
+    TITLE_KEY.replace("{}", column)
+}
+
 const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
      \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
 
 pub(super) fn artist_title_sql() -> String {
-    let key = |col: &str| TITLE_KEY.replace("{}", col);
-    let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
+    let (rec_key, src_key) = (title_key("rec.title"), title_key("$2"));
+    let isrcs = isrcs("h.mbid", "$4");
     format!(
         "WITH artists AS (SELECT mbid FROM mb_artist WHERE name ILIKE '%' || $1 || '%' \
            AND btrim(name, '{WHITESPACE}') ILIKE $1 \
@@ -105,7 +110,7 @@ fn folds_to_punctuation(c: char) -> bool {
     ) || ('\u{2010}'..='\u{2015}').contains(&c)
 }
 
-pub(super) fn artist_pattern(artist: &str) -> Option<String> {
+pub(crate) fn artist_pattern(artist: &str) -> Option<String> {
     let (mut out, mut run, mut selective) = (String::new(), 0, false);
     for word in artist.split_whitespace() {
         if !out.is_empty() {
@@ -135,8 +140,7 @@ const GROUP_RELEASES: &str =
        WHERE mbid = $2::text::uuid) ORDER BY s.mbid LIMIT 200)";
 
 fn album_at_sql() -> String {
-    let key = |col: &str| TITLE_KEY.replace("{}", col);
-    let (release_key, source_key, bare_key) = (key("r.title"), key("$6"), key("$9"));
+    let [release_key, source_key, bare_key] = ["r.title", "$6", "$9"].map(title_key);
     format!(
         "WITH group_releases AS ({GROUP_RELEASES}) \
          SELECT DISTINCT ON (1) CASE WHEN $1 THEN $2 ELSE r.mbid::text END AS release, \
@@ -154,40 +158,62 @@ fn album_at_sql() -> String {
     )
 }
 
-// MusicBrainz reuses recordings across a remaster, so a remaster's barcode never
-// confirms the original edition.
-const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
-         SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
-           WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
-             WHERE mbid = $2::text::uuid) ORDER BY s.mbid LIMIT 200)), \
-     edition AS (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) AS recordings \
-         FROM mb_track WHERE release_mbid = $2::text::uuid) \
-     SELECT DISTINCT ON (1) CASE WHEN $1 THEN $2 ELSE r.mbid::text END AS release, \
+// The requested release, with its tracklist, for comparing another pressing.
+const EDITION: &str = "edition AS (SELECT e.mbid, e.release_group_mbid, e.year, \
+           (SELECT array_agg((medium_no, track_no, recording_mbid) ORDER BY medium_no, track_no) \
+             FROM mb_track WHERE release_mbid = e.mbid) AS tracks \
+         FROM mb_release e WHERE e.mbid = $2::text::uuid)";
+
+// Another pressing stands for the requested release only when it lists the same
+// recordings at the same discs and tracks in the same year. MusicBrainz reuses
+// recordings across a remaster, and another disc split is another edition.
+const PRESSING: &str = "r.release_group_mbid = e.release_group_mbid AND r.year = e.year \
+       AND (SELECT array_agg((x.medium_no, x.track_no, x.recording_mbid) \
+             ORDER BY x.medium_no, x.track_no) FROM mb_track x WHERE x.release_mbid = r.mbid) = e.tracks";
+
+// The mirror vouches for its barcodes only while replay keeps them
+// (filled_sequence = sequence): not after a load from an older dump, while a refill waits
+// for its reconcile, or once older replay code has moved on. No migration adds the column
+// yet. Read through to_jsonb, a mirror without it vouches for nothing.
+const VOUCHED: &str = "EXISTS (SELECT FROM mb_cc0_refresh_state s \
+       WHERE (to_jsonb(s) ->> 'filled_sequence')::int8 = s.sequence)";
+
+// The releases carrying the source's code that list a matching recording at its
+// disc and track, the requested release and its pressings as one. A code that
+// also names another such edition names neither, so two rows confirm nothing.
+fn barcode_at_sql() -> String {
+    format!(
+        "WITH {EDITION}, carriers AS (SELECT r.mbid, \
+           COALESCE($1 AND (r.mbid = e.mbid OR ({PRESSING})), false) AS pressing \
+         FROM mb_release_barcode b JOIN mb_release r ON r.mbid = b.release_mbid \
+         LEFT JOIN edition e ON true WHERE b.barcode = $5 AND {VOUCHED}) \
+     SELECT DISTINCT ON (1) CASE WHEN c.pressing THEN $2 ELSE c.mbid::text END AS release, \
        rec.mbid::text AS recording \
-     FROM mb_release_barcode b JOIN mb_release r ON r.mbid = b.release_mbid \
-     JOIN mb_track t ON t.release_mbid = r.mbid \
+     FROM carriers c JOIN mb_track t ON t.release_mbid = c.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     WHERE b.barcode = $5 \
-       AND (($1 AND (r.mbid = $2::text::uuid OR (r.mbid IN (SELECT mbid FROM group_releases) \
-              AND r.year IS NOT NULL AND r.year = (SELECT year FROM mb_release WHERE mbid = $2::text::uuid) \
-              AND (SELECT array_agg(x.recording_mbid ORDER BY x.medium_no, x.track_no) \
-                   FROM mb_track x WHERE x.release_mbid = r.mbid) = (SELECT recordings FROM edition)))) \
-         OR (NOT $1 AND rec.mbid = $2::text::uuid)) \
+     WHERE ($1 OR rec.mbid = $2::text::uuid) \
        AND t.medium_no = $3 AND t.track_no = $4 \
        AND EXISTS (SELECT FROM mb_track y JOIN mb_recording_isrc yi USING (recording_mbid) \
-         WHERE y.release_mbid = r.mbid) \
+         WHERE y.release_mbid = c.mbid) \
        AND rec.duration_ms IS NOT NULL AND abs(rec.duration_ms::bigint - $6) <= $7 \
        AND ($8::text IS NULL \
          OR NOT EXISTS (SELECT FROM mb_recording_isrc n WHERE n.recording_mbid = rec.mbid) \
          OR EXISTS (SELECT FROM mb_recording_isrc i WHERE i.recording_mbid = rec.mbid AND i.isrc = $8)) \
-     ORDER BY 1, rec.mbid LIMIT 2";
+     ORDER BY 1, rec.mbid LIMIT 2"
+    )
+}
 
-const GROUP_BARCODE_SQL: &str = "SELECT EXISTS (SELECT FROM mb_release_barcode b \
-         JOIN mb_release r ON r.mbid = b.release_mbid \
-         WHERE b.barcode = $2 AND r.mbid <> $1::text::uuid AND r.release_group_mbid = \
-           (SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid)) \
-         AND NOT EXISTS (SELECT FROM mb_release_barcode \
-           WHERE release_mbid = $1::text::uuid AND barcode = $2) AS known";
+// The code names another edition of the group: one the requested release does
+// not carry it beside, or one beside it that is no pressing of it.
+fn group_barcode_sql() -> String {
+    format!(
+        "WITH {EDITION} SELECT EXISTS (SELECT FROM mb_release_barcode b \
+         JOIN mb_release r ON r.mbid = b.release_mbid JOIN edition e ON e.release_group_mbid = r.release_group_mbid \
+         WHERE b.barcode = $1 AND r.mbid <> e.mbid \
+           AND (NOT EXISTS (SELECT FROM mb_release_barcode WHERE release_mbid = e.mbid AND barcode = $1) \
+             OR NOT COALESCE({PRESSING}, false))) AS known"
+    )
+}
 
 const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
          SELECT $1::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
@@ -201,16 +227,12 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
          JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text) \
            ON (e.medium_no, e.track_no) = (f.disc, f.track) \
          WHERE EXISTS (SELECT FROM mb_recording_isrc i \
-           WHERE i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc)) \
+           WHERE i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc) \
+           AND NOT EXISTS (SELECT FROM mb_recording_isrc o \
+             WHERE o.isrc = f.isrc AND o.recording_mbid <> e.recording_mbid)) \
      SELECT h.release_mbid::text AS release, array_agg(h.disc ORDER BY h.disc, h.track) AS discs, \
             array_agg(h.track ORDER BY h.disc, h.track) AS tracks, \
-            h.release_mbid = $1::text::uuid OR COALESCE( \
-              (SELECT year FROM mb_release WHERE mbid = h.release_mbid) \
-                = (SELECT year FROM mb_release WHERE mbid = $1::text::uuid) \
-              AND (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) FROM mb_track \
-                WHERE release_mbid = h.release_mbid) \
-                = (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) FROM mb_track \
-                WHERE release_mbid = $1::text::uuid), false) AS same_edition \
+            h.release_mbid = $1::text::uuid AS same_edition \
      FROM hits h JOIN (SELECT release_mbid, count(*) AS n FROM expected GROUP BY 1) s \
        USING (release_mbid) \
      GROUP BY h.release_mbid, s.n \
@@ -226,16 +248,32 @@ const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_r
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      LEFT JOIN mb_artist a ON a.mbid = rel.artist_mbid \
      WHERE t.medium_no > 0 AND t.track_no > 0 \
-       AND NOT EXISTS (SELECT FROM mb_track x JOIN mb_recording_isrc i USING (recording_mbid) \
-         WHERE x.release_mbid = rel.mbid) \
+       AND ($3 OR NOT EXISTS (SELECT FROM mb_track x JOIN mb_recording_isrc i USING (recording_mbid) \
+         WHERE x.release_mbid = rel.mbid)) \
      ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
-const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track \
-     FROM mb_track t WHERE t.release_mbid = $1::text::uuid \
-       AND t.medium_no > 0 AND t.track_no > 0 \
-       AND NOT EXISTS (SELECT FROM mb_track x JOIN mb_recording_isrc i USING (recording_mbid) \
-         WHERE x.release_mbid = t.release_mbid) \
-     ORDER BY 1, 2 LIMIT 201";
+const ELSEWHERE_SQL: &str = "SELECT DISTINCT ON (rec.mbid) t.medium_no::int8 AS disc, \
+            t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms \
+     FROM mb_release r \
+     JOIN mb_release s ON s.release_group_mbid = r.release_group_mbid AND s.mbid <> r.mbid \
+     JOIN mb_track t ON t.release_mbid = s.mbid \
+     JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     WHERE r.mbid = $1::text::uuid AND t.medium_no > 0 AND t.track_no > 0 \
+       AND NOT EXISTS (SELECT FROM mb_track o \
+         WHERE o.release_mbid = r.mbid AND o.recording_mbid = t.recording_mbid) \
+     ORDER BY rec.mbid, s.mbid, t.medium_no, t.track_no LIMIT 201";
+
+/// The claimed codes, by their place in the input, that name something else.
+const MISNAMED_SQL: &str = "SELECT c.n AS n \
+     FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS c(claim, code, of, n) \
+     WHERE CASE c.claim \
+       WHEN 'isrc' THEN EXISTS (SELECT FROM mb_recording_isrc i WHERE i.isrc = c.code) \
+         AND NOT EXISTS (SELECT FROM mb_recording_isrc i \
+           WHERE i.isrc = c.code AND i.recording_mbid = c.of::uuid) \
+       ELSE (EXISTS (SELECT FROM mb_release_barcode b WHERE b.release_mbid = c.of::uuid) \
+           OR EXISTS (SELECT FROM mb_release_barcode b WHERE b.barcode = c.code)) \
+         AND NOT EXISTS (SELECT FROM mb_release_barcode b \
+           WHERE b.release_mbid = c.of::uuid AND b.barcode = c.code) END";
 
 const SLOW_QUERY_MS: u64 = 500;
 
@@ -315,31 +353,77 @@ impl<C: PgQuery> PgMirror<C> {
         release: &str,
         files: &[JobFile],
     ) -> Res<Option<AlbumMatch>> {
-        let rows = self
-            .rows(
-                "album_positions",
-                ALBUM_POSITIONS_SQL,
-                &[(&release, Type::TEXT)],
-            )
-            .await?;
-        let position = |row: &Row| -> Res<(u32, u32)> {
-            let (disc, track): (i64, i64) = (get(row, "disc")?, get(row, "track")?);
-            Ok((
-                u32::try_from(disc).map_err(|_| StoreError)?,
-                u32::try_from(track).map_err(|_| StoreError)?,
-            ))
+        let target = Target {
+            kind: TargetKind::Release,
+            mbid: release.to_owned(),
         };
-        let expected: Vec<(u32, u32)> = rows.iter().map(position).collect::<Res<_>>()?;
+        let Some(list) = self.listing(&target, true).await? else {
+            return Ok(None);
+        };
+        let expected: Vec<_> = (list.tracks.iter())
+            .map(|t| (t.medium_no, t.track_no))
+            .collect();
         let mut files_at: Vec<_> = files
             .iter()
             .filter_map(|f| f.disc_number.zip(f.track_number))
             .collect();
         files_at.sort_unstable();
-        let whole = !expected.is_empty() && expected.len() <= 200 && files_at == expected;
+        // Positions only nominate the files: each must still be the exact
+        // audio approved at its position before it publishes.
+        let whole = files_at == expected;
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
             positions: expected,
             same_edition: true,
+        }))
+    }
+
+    /// What a release lists at each position, or `None` when it is not one
+    /// release of at most 200 tracks. Unless `with_codes`, a release where
+    /// any recording carries a code lists nothing.
+    async fn listing(&self, target: &Target, with_codes: bool) -> Res<Option<MbTracklist>> {
+        let mbid = target.mbid.to_ascii_lowercase();
+        if !is_catalogue_mbid(&mbid) {
+            return Ok(None);
+        }
+        let release = target.kind == TargetKind::Release;
+        let rows = self
+            .rows(
+                "tracklist",
+                TRACKLIST_SQL,
+                &[
+                    (&release, Type::BOOL),
+                    (&mbid, Type::TEXT),
+                    (&with_codes, Type::BOOL),
+                ],
+            )
+            .await?;
+        let (Some(first), true) = (rows.first(), rows.len() <= 200) else {
+            return Ok(None);
+        };
+        let artist: Option<String> = get(first, "artist_name")?;
+        let release_mbid: String = get(first, "release")?;
+        let position = |row: &Row| -> Res<MbListedTrack> {
+            let length: Option<i32> = get(row, "duration_ms")?;
+            let (disc, track): (i64, i64) = (get(row, "disc")?, get(row, "track")?);
+            Ok(MbListedTrack {
+                medium_no: u32::try_from(disc).map_err(|_| StoreError)?,
+                track_no: u32::try_from(track).map_err(|_| StoreError)?,
+                recording_mbid: get(row, "recording")?,
+                title: get(row, "title")?,
+                length_ms: length.and_then(|ms| u32::try_from(ms).ok()),
+            })
+        };
+        let params: [Param; 1] = [(&release_mbid, Type::TEXT)];
+        let others = self
+            .rows("tracklist_elsewhere", ELSEWHERE_SQL, &params)
+            .await?;
+        let elsewhere = (others.len() <= 200).then(|| others.iter().map(position).collect());
+        Ok(Some(MbTracklist {
+            artist: artist.unwrap_or_default(),
+            tracks: rows.iter().map(position).collect::<Res<_>>()?,
+            elsewhere: elsewhere.transpose()?,
+            release_mbid,
         }))
     }
 
@@ -523,7 +607,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "barcode_at",
-                BARCODE_AT_SQL,
+                &barcode_at_sql(),
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
@@ -539,8 +623,12 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let [row] = rows.as_slice() else {
             return Ok(None);
         };
+        let release: String = get(row, "release")?;
+        if target.kind == TargetKind::Release && release != target.mbid {
+            return Ok(None);
+        }
         Ok(Some(MatchOutcome::Match {
-            release_mbid: get(row, "release")?,
+            release_mbid: release,
             recording_mbid: get(row, "recording")?,
             medium_no: disc,
             track_no: slot,
@@ -554,8 +642,8 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let rows = self
             .rows(
                 "other_edition",
-                GROUP_BARCODE_SQL,
-                &[(&target.mbid, Type::TEXT), (&upc.gtin14(), Type::TEXT)],
+                &group_barcode_sql(),
+                &[(&upc.gtin14(), Type::TEXT), (&target.mbid, Type::TEXT)],
             )
             .await?;
         let [row] = rows.as_slice() else {
@@ -565,42 +653,22 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
     }
 
     async fn tracklist_without_isrcs(&self, target: &Target) -> Res<Option<MbTracklist>> {
-        let mbid = target.mbid.to_ascii_lowercase();
-        if !is_catalogue_mbid(&mbid) {
-            return Ok(None);
-        }
-        let release = target.kind == TargetKind::Release;
-        let rows = self
-            .rows(
-                "tracklist",
-                TRACKLIST_SQL,
-                &[(&release, Type::BOOL), (&mbid, Type::TEXT)],
-            )
-            .await?;
-        let (Some(first), true) = (rows.first(), rows.len() <= 200) else {
-            return Ok(None);
-        };
-        let artist: Option<String> = get(first, "artist_name")?;
-        let release_mbid: String = get(first, "release")?;
-        let position = |row: &Row| -> Res<MbListedTrack> {
-            let length: Option<i32> = get(row, "duration_ms")?;
-            let (disc, track): (i64, i64) = (get(row, "disc")?, get(row, "track")?);
-            Ok(MbListedTrack {
-                medium_no: u32::try_from(disc).map_err(|_| StoreError)?,
-                track_no: u32::try_from(track).map_err(|_| StoreError)?,
-                recording_mbid: get(row, "recording")?,
-                title: get(row, "title")?,
-                length_ms: length.and_then(|ms| u32::try_from(ms).ok()),
-            })
-        };
-        Ok(Some(MbTracklist {
-            release_mbid,
-            artist: artist.unwrap_or_default(),
-            tracks: rows.iter().map(position).collect::<Res<_>>()?,
-        }))
+        self.listing(target, false).await
+    }
+
+    async fn tracklist(&self, target: &Target) -> Res<Option<MbTracklist>> {
+        self.listing(target, true).await
     }
 
     async fn album_files_match(&self, release: &str, files: &[JobFile]) -> Res<Option<AlbumMatch>> {
+        // Two files at one disc and track leave which of them is the track unresolved.
+        let mut at: Vec<_> = (files.iter())
+            .filter_map(|f| f.disc_number.zip(f.track_number))
+            .collect();
+        at.sort_unstable();
+        if at.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Ok(None);
+        }
         let manifest = serde_json::Value::Array(files.iter().map(|f| serde_json::json!({
             "disc": f.disc_number, "track": f.track_number, "isrc": f.isrc.as_ref().map(|i| i.as_str()),
         })).collect()).to_string();
@@ -628,11 +696,45 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             same_edition: get(row, "same_edition")?,
         }))
     }
+
+    async fn misnamed(&self, codes: &[Code]) -> Res<Vec<Code>> {
+        let mut asked: Vec<_> = (codes.iter())
+            .filter(|c| matches!(c.claim, Claim::Isrc | Claim::Barcode) && is_catalogue_mbid(&c.of))
+            .cloned()
+            .collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if asked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let claim = |c: &Code| {
+            if c.claim == Claim::Isrc {
+                "isrc"
+            } else {
+                "barcode"
+            }
+        };
+        let claims: Vec<_> = asked.iter().map(claim).collect();
+        let found: Vec<_> = asked.iter().map(|c| c.code.as_str()).collect();
+        let of: Vec<_> = asked.iter().map(|c| c.of.as_str()).collect();
+        let params: [Param; 3] = [
+            (&claims, Type::TEXT_ARRAY),
+            (&found, Type::TEXT_ARRAY),
+            (&of, Type::TEXT_ARRAY),
+        ];
+        let rows = self.rows("misnamed", MISNAMED_SQL, &params).await?;
+        let at = |row: &Row| -> Res<Code> {
+            let n: i64 = get(row, "n")?;
+            let n = usize::try_from(n - 1).map_err(|_| StoreError)?;
+            asked.get(n).cloned().ok_or(StoreError)
+        };
+        rows.iter().map(at).collect()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 impl<C: PgQuery> PgMirror<C> {
-    pub(super) async fn fulfilment_tags(
+    pub(crate) async fn fulfilment_tags(
         &self,
         file: super::SinkFile<'_>,
     ) -> Result<super::runtime_ingest::Tags, super::HandoffError> {

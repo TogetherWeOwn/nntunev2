@@ -17,6 +17,12 @@ STAGING_DATABASE = "nntunev2_staging"
 PRODUCTION_DATABASE = "nntunev2_production"
 # Roles are cluster-wide, so production keeps its own dedicated logins.
 ROLE = re.compile(r"\bnntune_ingest_session_(?:auth|writer)\b")
+# Receipts of the earlier staged bundles, whose SQL is this schema without the part etag; they upgrade in place.
+PRE_ETAG = ("60f60adad09d012026589a5ba7478c94be9a38b8b233fc7a9f399c5feaf72b1d",
+            "9a4e234d111a1c1572ca0943cc07fb422a2af6e04ffd1cf5e6d3ddcfac46bf0c",
+            "fd8efa3f609f452ce3f0641261992a599ba2d05411995e4f2a7d6bb215334954")
+ETAG = ('ALTER TABLE public.ingest_session_part_checksums ADD COLUMN etag TEXT COLLATE "C" '
+        "CHECK (octet_length(etag) BETWEEN 1 AND 1024)")
 
 
 def compose(trusted_root, data_root, *, database, production_oid=None):
@@ -72,13 +78,23 @@ BEGIN
            = 'programmatic-ingest {digest}' THEN
         RAISE EXCEPTION '{migrator.ALREADY_SAME}';
     END IF;
-    IF pg_catalog.to_regclass('{TABLE}') IS NOT NULL
-       OR pg_catalog.to_regclass('public.ingest_session_part_checksums') IS NOT NULL THEN
+    IF pg_catalog.to_regclass('{TABLE}') IS NULL
+       AND pg_catalog.to_regclass('public.ingest_session_part_checksums') IS NULL THEN
+        EXECUTE $programmatic_bundle${body}$programmatic_bundle$;
+    ELSIF pg_catalog.obj_description(pg_catalog.to_regclass('{TABLE}'), 'pg_class')
+              IN ({", ".join(f"'programmatic-ingest {receipt}'" for receipt in PRE_ETAG)}) THEN
+        -- App migration 0109 adds the same column where it runs first.
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
+                       WHERE attrelid = 'public.ingest_session_part_checksums'::regclass
+                         AND attname = 'etag' AND NOT attisdropped) THEN
+            EXECUTE '{ETAG}';
+        END IF;
+        EXECUTE pg_catalog.format('GRANT UPDATE (etag) ON public.ingest_session_part_checksums TO %I', writer);
+    ELSE
         RAISE EXCEPTION 'programmatic schema exists without a matching receipt';
     END IF;
 END
 $overlay$;
-{body}
 COMMENT ON TABLE {TABLE} IS 'programmatic-ingest {digest}';
 COMMIT;
 """, digest

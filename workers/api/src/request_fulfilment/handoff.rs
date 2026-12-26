@@ -1,11 +1,21 @@
-use futures_util::Stream;
+use std::collections::BTreeMap;
+
+use futures_util::{Stream, StreamExt};
 use nntune_music_source::transport::HttpRequest;
 use nntune_music_source::{MusicSourceConfig, SignedLink};
 use sha2::{Digest, Sha256};
 
-use super::pull::{check_size, hex, refuse};
+use nntune_core::flac_import::FlacImporter;
+
+use super::import::Decoded;
+use super::placement::Reference;
+use super::pull::{check_size, hex, refuse, verify_flac_stream};
+use super::stored_import::{self, decoded, delivered, Imported};
 use super::{download_request, held_to, verify_stream, VerifiedFile};
-use super::{FileProgress, HandoffError, IngestHandoff, IngestStatus, PulledFile};
+use super::{
+    Checked, Entry, FileProgress, HandoffError, IngestHandoff, IngestStatus, PulledFile, Released,
+    Staged, Target,
+};
 
 const LINK_REUSE_SECS: u64 = 120;
 
@@ -42,21 +52,52 @@ pub trait Regrant {
     reason = "single-threaded Workers runtime needs no Send bound"
 )]
 pub trait IngestSink {
-    async fn ingest<B: Stream<Item = Result<Vec<u8>, ()>>>(
+    /// Stores a decoded file, staged when it is a new import, until its
+    /// release. `open` downloads it again, held to the heard bytes, when its
+    /// stored FLAC has to be uploaded.
+    async fn ingest<B, O>(
         &self,
         ticket: &str,
         file: SinkFile<'_>,
-        verified: &VerifiedFile,
-        body: B,
-    ) -> Result<(), HandoffError>;
+        imported: &Imported,
+        open: O,
+    ) -> Result<Option<Staged>, HandoffError>
+    where
+        B: Stream<Item = Result<Vec<u8>, ()>>,
+        O: AsyncFn() -> Result<B, HandoffError>;
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError>;
     async fn serving(&self, file: SinkFile<'_>) -> Result<Option<String>, HandoffError>;
-    async fn adopt_twin(
+    async fn release(&self, release: &str, entries: &[Entry]) -> Result<(), HandoffError>;
+    /// The reference audio recorded at each position of a release.
+    async fn approved(&self, _release_mbid: &str) -> Result<Vec<Reference>, HandoffError> {
+        Ok(Vec::new())
+    }
+    async fn audio(&self, _ticket: &str) -> Result<Option<Decoded>, HandoffError> {
+        Ok(None)
+    }
+    async fn staged(&self, _import: &str) -> Result<Option<Decoded>, HandoffError> {
+        Ok(None)
+    }
+    async fn released(&self, _release: &str, _entries: &[Entry]) -> Result<Released, HandoffError> {
+        Ok(Released::Unproven)
+    }
+    async fn playing(
         &self,
-        ticket: &str,
-        file: SinkFile<'_>,
-        verified: &VerifiedFile,
-    ) -> Result<Option<String>, HandoffError>;
+        _wanted: &[(Target, Option<String>)],
+        _limit: usize,
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        Ok(Vec::new())
+    }
+    async fn positions(
+        &self,
+        _release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        Ok(None)
+    }
+    async fn unstage(&self, _tickets: &[String]) -> Result<(), HandoffError> {
+        Ok(())
+    }
+    async fn link_covers(&self, _entries: &[Entry]) {}
 }
 
 pub fn ticket_for(file: &PulledFile) -> String {
@@ -65,6 +106,14 @@ pub fn ticket_for(file: &PulledFile) -> String {
     h.update([0]);
     h.update(file.file.file_id.as_bytes());
     format!("rf-{}", &hex(&h.finalize())[..32])
+}
+
+fn sink_file(file: &PulledFile) -> SinkFile<'_> {
+    SinkFile {
+        request_id: &file.request_id,
+        file: &file.file,
+        release_mbid: file.release_mbid.as_deref(),
+    }
 }
 
 pub struct SourceHandoff<D, G, S, C> {
@@ -82,18 +131,63 @@ where
     S: IngestSink,
     C: Fn() -> u64,
 {
-    async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError> {
+    async fn check(&self, file: &PulledFile) -> Result<Option<VerifiedFile>, HandoffError> {
+        Ok(match self.check_heard(file).await? {
+            Checked::Heard(verified, ..) => Some(verified),
+            Checked::Serving(_) => None,
+        })
+    }
+
+    async fn check_heard(&self, file: &PulledFile) -> Result<Checked, HandoffError> {
         let ticket = ticket_for(file);
         if self.sink.status(&ticket).await?.is_some() {
-            return Ok(ticket);
+            return Ok(Checked::Serving(ticket));
         }
-        let meta = SinkFile {
-            request_id: &file.request_id,
-            file: &file.file,
-            release_mbid: file.release_mbid.as_deref(),
-        };
+        if let Some(serving) = self.sink.serving(sink_file(file)).await? {
+            return Ok(Checked::Serving(serving));
+        }
+        let declared = file.file.bytes.ok_or(refuse("file_size_unknown"))?;
+        check_size(declared)?;
+        let request = download_request(&self.config, &file.link, (self.now_unix)())?;
+        let mut importer = Some(FlacImporter::new());
+        let body = self.download.open(request).await?.inspect(|chunk| {
+            if let Ok(chunk) = chunk {
+                if importer.as_mut().is_some_and(|i| i.push(chunk).is_err()) {
+                    importer = None;
+                }
+            }
+        });
+        let verified = verify_flac_stream(body, declared, file.file.sha256.as_deref()).await?;
+        // A file the core import cannot read whole, comments included, shows
+        // nothing: no audio and no claims.
+        let import = importer.and_then(|i| i.finish().ok());
+        let delivered = import.as_ref().map(delivered).unwrap_or_default();
+        Ok(Checked::Heard(verified, delivered))
+    }
+
+    async fn approved(&self, release_mbid: &str) -> Result<Vec<Reference>, HandoffError> {
+        self.sink.approved(release_mbid).await
+    }
+
+    async fn audio(&self, ticket: &str) -> Result<Option<Decoded>, HandoffError> {
+        self.sink.audio(ticket).await
+    }
+
+    async fn staged(&self, import: &str) -> Result<Option<Decoded>, HandoffError> {
+        self.sink.staged(import).await
+    }
+
+    async fn submit(&self, file: &PulledFile) -> Result<(String, Option<Staged>), HandoffError> {
+        let ticket = ticket_for(file);
+        if self.sink.status(&ticket).await?.is_some() {
+            return Ok((ticket, None));
+        }
+        // Tags, codes and verified bytes travel with swapped audio: only a
+        // file proven to be the audio approved at its position publishes.
+        let proof = (file.file.proof.as_ref()).ok_or(refuse("fulfilment_proof_missing"))?;
+        let meta = sink_file(file);
         if let Some(serving) = self.sink.serving(meta).await? {
-            return Ok(serving);
+            return Ok((serving, None));
         }
         let declared = file.file.bytes.ok_or(refuse("file_size_unknown"))?;
         check_size(declared)?;
@@ -101,19 +195,72 @@ where
             let request = download_request(&self.config, link, (self.now_unix)());
             async move { self.download.open(request?).await }
         };
-        let first = open(&file.link).await?;
-        let verified = verify_stream(first, declared, file.file.sha256.as_deref()).await?;
-        if let Some(serving) = self.sink.adopt_twin(&ticket, meta, &verified).await? {
-            return Ok(serving);
-        }
-        let second = if file.link.is_usable((self.now_unix)() + LINK_REUSE_SECS) {
-            file.link.clone()
-        } else {
-            self.regrant.regrant(file, &self.now_unix).await?
+        let verified = match (file.file.checked, file.file.sha256.as_deref()) {
+            (true, Some(sha256)) => VerifiedFile {
+                bytes: declared,
+                sha256: sha256.to_owned(),
+            },
+            (_, declared_sha256) => {
+                let first = open(&file.link).await?;
+                verify_stream(first, declared, declared_sha256).await?
+            }
         };
-        let body = held_to(open(&second).await?, &verified);
-        self.sink.ingest(&ticket, meta, &verified, body).await?;
-        Ok(ticket)
+        // Every later download is held to the heard bytes.
+        let heard = async || {
+            let link = if file.link.is_usable((self.now_unix)() + LINK_REUSE_SECS) {
+                file.link.clone()
+            } else {
+                self.regrant.regrant(file, &self.now_unix).await?
+            };
+            Ok(held_to(open(&link).await?, &verified))
+        };
+        let import = stored_import::import(heard().await?, &verified).await?;
+        let at = file.file.disc_number.zip(file.file.track_number);
+        let release = file.release_mbid.as_deref().unwrap_or_default();
+        let audio = decoded(&import.audio);
+        if !proof.holds(release, at.unwrap_or_default(), Some(&audio)) {
+            return Err(refuse("fulfilment_proof_changed"));
+        }
+        let stored = stored_import::stored_digest(heard().await?, &import.storage).await?;
+        let imported = Imported {
+            received: verified.clone(),
+            import,
+            stored,
+            proof: file.file.proof.clone(),
+        };
+        let staged = self.sink.ingest(&ticket, meta, &imported, heard).await?;
+        Ok((ticket, staged))
+    }
+
+    async fn release(&self, release: &str, entries: &[Entry]) -> Result<(), HandoffError> {
+        self.sink.release(release, entries).await
+    }
+
+    async fn released(&self, release: &str, entries: &[Entry]) -> Result<Released, HandoffError> {
+        self.sink.released(release, entries).await
+    }
+
+    async fn playing(
+        &self,
+        wanted: &[(Target, Option<String>)],
+        limit: usize,
+    ) -> Result<Vec<Vec<String>>, HandoffError> {
+        self.sink.playing(wanted, limit).await
+    }
+
+    async fn positions(
+        &self,
+        release: &str,
+    ) -> Result<Option<BTreeMap<(u32, u32), String>>, HandoffError> {
+        self.sink.positions(release).await
+    }
+
+    async fn unstage(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.sink.unstage(tickets).await
+    }
+
+    async fn link_covers(&self, entries: &[Entry]) {
+        self.sink.link_covers(entries).await
     }
 
     async fn poll(&self, ticket: &str) -> Result<IngestStatus, HandoffError> {

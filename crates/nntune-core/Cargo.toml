@@ -11,6 +11,7 @@ rust-version = "1.89"
 default = ["native-tls"]
 native-tls = ["velmora/native-tls"]
 worker-transport = ["velmora/worker-transport"]
+fingerprint = ["dep:rusty-chromaprint"]
 
 [dependencies]
 # Same rev as velmora-test-nntp in crates/nntune-test-nntp/Cargo.toml; bump both together.
@@ -23,6 +24,7 @@ md5 = "=0.8.1"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hkdf = "0.13"
 zeroize = "1"
+rusty-chromaprint = { version = "=0.3.0", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

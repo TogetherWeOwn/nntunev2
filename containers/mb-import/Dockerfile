@@ -22,6 +22,7 @@ RUN cargo build --locked --release -p mb-import-validate
 FROM base AS runtime
 WORKDIR /job
 COPY containers/mb-import/import.sh /job/import.sh
+COPY containers/mb-import/placement.py /job/placement.py
 COPY containers/mb-import/etl.sh /job/etl.sh
 COPY containers/mb-import/etl.py /job/etl.py
 COPY containers/mb-import/load_extras.py /job/load_extras.py

@@ -1,0 +1,1437 @@
+{
+ "manifest": [
+  {
+   "file": "0002_auth_vault.sql",
+   "sha256": "e8833add4082e4e9951f63af28c37c0d82c50737a60dc572ce86334f565b8587"
+  },
+  {
+   "file": "0003_library.sql",
+   "sha256": "d0f04ec912e6e8de47a976d021f3ca3c02aee7f5a18d498cb75d6dff5a90e172"
+  },
+  {
+   "file": "0004_auth_challenge_purpose.sql",
+   "sha256": "835b78b01f0d181ea2e6e472bde00e33d19055fa12dfdefeb53782b515a3362e"
+  },
+  {
+   "file": "0005_atomic_rate_limits_and_leases.sql",
+   "sha256": "fb61dd289c72b159299e56d0b5a3bfb3734dc5516665a9225c0cce0ffd64bbce"
+  },
+  {
+   "file": "0006_account_deletion.sql",
+   "sha256": "6d222588102fbff8bd5096a42e669722262ba84014fc5865bfbf3b8c19894245"
+  },
+  {
+   "file": "0007_auth_challenge_user_fk.sql",
+   "sha256": "ce0350f7d08a251bbfab9a817d1c4c3dc72a7484cb2379869c5e6c11a0fb6791"
+  },
+  {
+   "file": "0008_auth_challenge_purpose_guard.sql",
+   "sha256": "35508144971de4bdf9919e28a6979963053fa7eb76956df1fd6e98dac004b595"
+  },
+  {
+   "file": "0009_metered_admission.sql",
+   "sha256": "e1f5d25c97c2eeb1e292a7761d34f9aaaed43133ddfb536e609a32f8e322f8d8"
+  },
+  {
+   "file": "0010_metered_admission_claim.sql",
+   "sha256": "007c434790b5d1433dd0e7f3787409afc9e802092b87aad86d7cd47d8dc87184"
+  },
+  {
+   "file": "0011_metered_admission_claim_epoch.sql",
+   "sha256": "50b645b72156218e83ce272c3fdfc97250df422563a2be0d30ad1ecfc72dea02"
+  },
+  {
+   "file": "0012_metered_admission_replay_window.sql",
+   "sha256": "6962f20adab4a64672f7c9a870d0e9e606ba8dc638a5b656e8720b0900134a4a"
+  },
+  {
+   "file": "0013_auth_challenge_reauth_purpose.sql",
+   "sha256": "848df4805ac18bc1312689f033c86e90417bd9d53bdbfbb0950813b00e9f0d64"
+  },
+  {
+   "file": "0015_kek_rotation.sql",
+   "sha256": "c12d9f869611df9d5a4203ba96089aea41c88e3c1e85714dfdcff2e9cf474529"
+  },
+  {
+   "file": "0018_qa_issued_codes.sql",
+   "sha256": "f87059e056224631b17463fd99d63cefb060f499c3e41738258e0e43a7244c68"
+  },
+  {
+   "file": "0019_native_rest_credentials.sql",
+   "sha256": "0784422be11365318a5c9bf8e66bda1f0f7e233d836a9e809182e28d87da4b56"
+  },
+  {
+   "file": "0020_stream_play_ledger.sql",
+   "sha256": "cd67e713c0da150acdcfa43a635a587818aaf6b8db4e7102040985291b6f8b4d"
+  },
+  {
+   "file": "0021_billing_schema.sql",
+   "sha256": "ad1e437bff738a7a737ab8cd323fd0a9ff1e74e7e6f08730f186e5b71ab444a1"
+  },
+  {
+   "file": "0022_library_artifacts.sql",
+   "sha256": "f28d63c5b585c98aecaa2949c962481a05abf93dff199388ce17f7190434a62a"
+  },
+  {
+   "file": "0023_subsonic_clients.sql",
+   "sha256": "38d6c4a05665d4a8149fced4aed3f9025626226d2a0843f39b5a7e052280df12"
+  },
+  {
+   "file": "0024_session_refresh_retry.sql",
+   "sha256": "d4fc42468d1260df227c5b4b0b4721165429fb51c13a0265d4fadcb9931dc47e"
+  },
+  {
+   "file": "0025_session_refresh_claim_clock.sql",
+   "sha256": "120a35f3515e0c48e1df882f1eed17bb5eed425d9d91bf5da8ec86ec1f9318af"
+  },
+  {
+   "file": "0026_plan_reseed_no_trial.sql",
+   "sha256": "b3668efdfd27bd81d9a9f86441c29925963943c30ed969303bd518af91f30b0c"
+  },
+  {
+   "file": "0027_track_sources_global.sql",
+   "sha256": "67ebbc16347589e856d68bcf17f939045b79de8fbc8ef0fc179b22ca70094ade"
+  },
+  {
+   "file": "0028_admin_foundation.sql",
+   "sha256": "20fafb4309a6829c07a679efd052000f7711398ff22bbe346203ba1522e68754"
+  },
+  {
+   "file": "0029_paid_invoice_history.sql",
+   "sha256": "ae1ff5ab6c7f4d060667aa1442d1a76dfa860bec0ddba86d83400462ee3131f8"
+  },
+  {
+   "file": "0031_meter_derivation_and_leases.sql",
+   "sha256": "0073041714e1a43d69f9dcb42483a3cc12baf6945326b8b20bac94047c85611a"
+  },
+  {
+   "file": "0032_ledger_seconds_floor.sql",
+   "sha256": "9b65ff220fd094c2217d5a2c40ec8316490be432a3a59d03afa6df7559d36a77"
+  },
+  {
+   "file": "0033_invite_codes.sql",
+   "sha256": "12c4331ee4a69688d12352699db634d46a11a4f68814b31a6db572ecdcf01cda"
+  },
+  {
+   "file": "0034_admin_ingest.sql",
+   "sha256": "1417321340620eafd178e94785b183c8d42f8f21034a872276c7d3760fc318bd"
+  },
+  {
+   "file": "0035_library_table.sql",
+   "sha256": "fcca71547ad14366c7ba7d37920fba476fa6237b40ee8986ecee3d19f604efc0"
+  },
+  {
+   "file": "0036_library_shared_owner.sql",
+   "sha256": "638249d6f8d40454e480f06f941b2b5f96f2309846f1df65277ff00d859a3b65"
+  },
+  {
+   "file": "0037_subsonic_credentials.sql",
+   "sha256": "e0d05ff850b376f07af53020c97d9128cc0ea915a029cf9009f5f16d6823fa1f"
+  },
+  {
+   "file": "0038_ingest_acceptance_order.sql",
+   "sha256": "f9d18a1c324f54c8110b88fb7f23fbdfeadc6485fe2d064eb8c563d1220b6187"
+  },
+  {
+   "file": "0039_ingest_audio_manifest.sql",
+   "sha256": "0a87c7d9bebe483cf7c82918fe0de49cfdb4d12cd81ccff9ea839d986c968ac8"
+  },
+  {
+   "file": "0040_ingest_audio_classifications.sql",
+   "sha256": "1b0d87756240e098c5902c4f8f2320a381bfceee60f42045d848bc81362ba5d2"
+  },
+  {
+   "file": "0041_account_taste_and_privacy.sql",
+   "sha256": "378c0932a25758f4b50282bab112220bc090a5b0ff01707a9b6e432adb40374e"
+  },
+  {
+   "file": "0042_storage_namespaces.sql",
+   "sha256": "40e243b952f7fc289f0167cb118a3fcc5ec3b17c1b74b62424a2abd3477a88ab"
+  },
+  {
+   "file": "0043_storage_object_intents.sql",
+   "sha256": "20aba6004de405fd9b3bd9c5c74e418d3f9ac0626058e5f4b6aac4218fa77787"
+  },
+  {
+   "file": "0044_storage_digest_map_intents.sql",
+   "sha256": "512933c73aca98b0d809f0780428f218d8951f5fe1d319815188df6f54cf4c5d"
+  },
+  {
+   "file": "0045_storage_plaintext_digest_claim_intents.sql",
+   "sha256": "72f290344655562f7fafef39d18c18f679e1b13635f0e622612afca57a76cf47"
+  },
+  {
+   "file": "0046_storage_digest_reservations.sql",
+   "sha256": "2c73d6cdb8e6f3b49ce510ead0dd0e45c01e55bc497d0677bfc444e55c46c53b"
+  },
+  {
+   "file": "0047_storage_digest_candidate_batch.sql",
+   "sha256": "d2be227b0921f715fceab9233314ca1a612a4c5342d8eeab4800aebfc24b9c26"
+  },
+  {
+   "file": "0048_legacy_vault_established.sql",
+   "sha256": "52736113f25cd0aa6a5af161f02f8f2fa546140da61f3dd5cf4560206a4a868d"
+  },
+  {
+   "file": "0049_reconcile_legacy_vault_cohort.sql",
+   "sha256": "3a3ef5862778cdf66e558cd23ca727d93384d3ddf0211c9c8f9bb08b56f4758b"
+  },
+  {
+   "file": "0050_refresh_legacy_vault_cohort.sql",
+   "sha256": "b4c11522e567f8db575936ebe61e1e02e5133b8ea6bf8c23f4c2190b7ba3d7ee"
+  },
+  {
+   "file": "0051_storage_object_envelope_intents.sql",
+   "sha256": "ff16b0766d071b944191190e1f237c40ce276bb421c0e0dcd29384c643deadeb"
+  },
+  {
+   "file": "0052_storage_digest_reference_admission.sql",
+   "sha256": "16a26d5f322ee3b651d44519b0d07adfff7f1e4adc47d14c8f83757fa9eb8676"
+  },
+  {
+   "file": "0053_purge_legacy_provider_credentials.sql",
+   "sha256": "ccd14876ce8ed7379c0a03ad1fb4404f12b32f0d31cb470b6b9f1817c8b0e0ca"
+  },
+  {
+   "file": "0054_listen_history.sql",
+   "sha256": "27d43e70497bb7ab5b65218b2c56a50580ce3ecb7517a1d0d8afd2e582755f6e"
+  },
+  {
+   "file": "0055_storage_digest_inventory_intents.sql",
+   "sha256": "b6bf4b124a926002dbf59e4a77a9df48594cc7b99074c4f2167d80743153713c"
+  },
+  {
+   "file": "0056_subsonic_measurement_auth.sql",
+   "sha256": "1658162dd6ff7f15b8f4f6c3708f26fbc5a42b6fa4b19a687cdce0133be84424"
+  },
+  {
+   "file": "0057_invite_windows.sql",
+   "sha256": "a2a640bb557386b65f237083f9921503af999b987f34e0b488a13205cd5b9dff"
+  },
+  {
+   "file": "0058_playback_continuation_deadline.sql",
+   "sha256": "567a3838e2efdd1af0e45ffb17d52f41a47d03a0f7928f80d5c34db872d9d119"
+  },
+  {
+   "file": "0059_paid_invoice_covered_periods.sql",
+   "sha256": "cb8b5ff85c2d2ef3cf732f74e8a9baf3e9da143d76aa0c87045972695f8a1923"
+  },
+  {
+   "file": "0060_invite_expiry_observation.sql",
+   "sha256": "3740b481e83ae13387f8e8169c2ad0f0c5b37e0c34f8a5182f3faa5d21897f00"
+  },
+  {
+   "file": "0061_invite_issuer_restriction.sql",
+   "sha256": "5b37d57a74e1f9c3b0e134aac28059a73e0f879d0aa5e97597ae79bc1db813b0"
+  },
+  {
+   "file": "0062_ingest_sessions.sql",
+   "sha256": "00ef502288181c1a18b77a0974d8b3a900fdfa49efce8907ce38d70353121ff3"
+  },
+  {
+   "file": "0063_browser_playback_receipt.sql",
+   "sha256": "cbf0c5796654ac439698a32e6b399f1fde1faffb4f032c535a688a0138d0c73b"
+  },
+  {
+   "file": "0066_track_requests.sql",
+   "sha256": "f4e64fdec9533c607e9fe572d6dd9e3adeba102f88da0f942e0b81d6e17b1722"
+  },
+  {
+   "file": "0067_playback_lease_slots.sql",
+   "sha256": "e6c4ca4e123a7583450a614fa594be2162dfd90dcf6e6dfc76e62f51c6efcc97"
+  },
+  {
+   "file": "0068_request_fulfilment.sql",
+   "sha256": "802c4dadd3183f1b17d340f1dd6771c67919fb671f119a7ed73415ca5e7a9815"
+  },
+  {
+   "file": "0069_fulfilment_run_locks.sql",
+   "sha256": "574cb4179b005f319078abb81888a25b8ffcc30d383f47512e930318de853f1a"
+  },
+  {
+   "file": "0072_service_accounts.sql",
+   "sha256": "e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6"
+  },
+  {
+   "file": "0073_production_private_publication.sql",
+   "sha256": "97eb8c7ad6e2695a4423e66dbf660c3bb2374ce8174f4b538b48661164af86dc"
+  },
+  {
+   "file": "0074_lrclib_lyrics.sql",
+   "sha256": "2417b128eb11d6f393dde815b93d982a27d713fc9c87ba8cc0630b766dac24eb"
+  },
+  {
+   "file": "0075_request_quota_unlimited.sql",
+   "sha256": "55f1ed13c47ee976c4ddfb450f9e815ce6bb5302c6ce04984a614265d38dc6c8"
+  },
+  {
+   "file": "0076_production_playback_lock_execute.sql",
+   "sha256": "5af4ce0f91878c6de19fedf9126ac72f612d608eb2961fcfe28bd5e4011dff68"
+  },
+  {
+   "file": "0082_hide_owner_probe_plays.sql",
+   "sha256": "a8b8d12058e33d04045737a4e9fef4599671510cdb0decb784ac2e2868f8aca8"
+  },
+  {
+   "file": "0084_member_settings.sql",
+   "sha256": "8bf55d858519a0691a745d8845f06d57f33837cfa54fcdedbb105a50a499884b"
+  },
+  {
+   "file": "0085_member_settings_runtime_grant.sql",
+   "sha256": "1fec3bfb0d245b77ab6d71eb26b00ca2c2ddea1beb9198ea00a5a943facdbbdc"
+  },
+  {
+   "file": "0089_member_library_items.sql",
+   "sha256": "209e902a07e1dd2e1531080643310ab8636e111d1c78302096a8ec45e05a52ce"
+  },
+  {
+   "file": "0090_lyrics_search_index.sql",
+   "sha256": "000d28f637764780c235856b4680269d6f2996e59912c102a219cdfa6399ae1c"
+  },
+  {
+   "file": "0092_member_hidden.sql",
+   "sha256": "aed94475eefe71b032cbe6472650f84fe3e17606bc187619aabaf7c98b4ce93d"
+  },
+  {
+   "file": "0093_member_devices.sql",
+   "sha256": "de81563fa333edee18f1036684c8b253674a15908bc5f09d963d28268c14aeb0"
+  },
+  {
+   "file": "0094_lyrics_index_by_recording.sql",
+   "sha256": "8b9d93e5e5cdc57a21e0a8b79c99fbd9396458b4a548ef33a189632bd354940c"
+  },
+  {
+   "file": "0095_member_playlists.sql",
+   "sha256": "f107c934aa4f0c7dffc4f1a5329672bf06b8ff4da5daa9201868f6661a405454"
+  },
+  {
+   "file": "0096_account_settings_and_taste_exclusions.sql",
+   "sha256": "9fa0543f451873116da8d0692c5991dd4453be1cf9cf429e6fca57f6e8296af4"
+  },
+  {
+   "file": "0098_member_autoplay.sql",
+   "sha256": "f2f0a7424e6ead5a7c0b1c3cadd4fd2e4701bead11241d884a0eaba83a1f824f"
+  },
+  {
+   "file": "0099_radio_track_features.sql",
+   "sha256": "1853c4097c0fe3c9d2d60ecc018374ac7cfce10ed7699922fa982a24719959e1"
+  },
+  {
+   "file": "0101_api_playback_approvals.sql",
+   "sha256": "46e39bd7fa2ec07d810f4e43e4f04c1afb2dc0b0e6e933881a7adeb5a3db9f46"
+  },
+  {
+   "file": "0102_session_device_binding.sql",
+   "sha256": "5def696dbc70e98ee0f2e4f6353269f611f68726047e31d9cb87f221ad680cfd"
+  },
+  {
+   "file": "0103_play_signals.sql",
+   "sha256": "76b5b59c8ebcafa9a7769b71e9ee2f3fd61b53af35d6eb5db8b245398290d7c2"
+  },
+  {
+   "file": "0104_recording_explicit.sql",
+   "sha256": "25e3cf2537e26e1dc19db6e8f83749529ba95f90c53de81c023c4181157ff272"
+  },
+  {
+   "file": "0106_catalogue_source_job_index.sql",
+   "sha256": "4cc98f467cb0ee9f6acd5178385e01a41d0074ace445526664bc74559ef4ce02"
+  },
+  {
+   "file": "0107_owner_plans.sql",
+   "sha256": "02e5e7f6c96c4bee0bc0766373ac9c61587092457fed59369b954d6f6405d2ff"
+  },
+  {
+   "file": "0108_track_request_release.sql",
+   "sha256": "70d5d4a3eaef8ea5580baff61a4cfee89af3a1d516404cd7a29a6b9b7a089783"
+  },
+  {
+   "file": "0109_ingest_part_receipt.sql",
+   "sha256": "28c36e9e017e8932061653c0e4690b1ac42580a25e25424313fbff26931d4355"
+  },
+  {
+   "file": "0110_flac_import_identity.sql",
+   "sha256": "c80f2f6d8e068d3ec27d4d432c44a453a2be3af3971666e2d797e61705f713b8"
+  },
+  {
+   "file": "0111_member_device_queue.sql",
+   "sha256": "e8b30b9eb44f62214f9ab9b762776dc98354ff8078d51b36e82951e82946760b"
+  },
+  {
+   "file": "0116_member_playlist_import.sql",
+   "sha256": "09f1f2a4d15190821ec7d1d43f9e3e9593c5ebf32c815ecb6e1f082907c5af95"
+  },
+  {
+   "file": "0117_member_handoffs.sql",
+   "sha256": "91e063b0e3d1ab7a13fa77ee6ccdf31ea44b4a7ae6379a71d2c0fc0dd701d081"
+  },
+  {
+   "file": "0118_liked_song_edition.sql",
+   "sha256": "2d885b30c3ba6fbf26431026e053460b34bb85cb0a32995d92655eef203eed77"
+  },
+  {
+   "file": "0121_track_request_place.sql",
+   "sha256": "5ae5ac8de0f7522c9fa25663abdcccd6c30988b11d9956a09634ad986e6d724d"
+  },
+  {
+   "file": "0122_flac_import_staging.sql",
+   "sha256": "99246aef023278a75da39bce93988d90253c39b8410b0c4e4bf70b93bb179c12"
+  },
+  {
+   "file": "0123_publication_receipts.sql",
+   "sha256": "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"
+  },
+  {
+   "file": "0124_validate_edition_checks.sql",
+   "sha256": "5c46565d1c01d958d5edd7ae9b2729cfc8fae6f482bc89d4b63296618b6f17d7"
+  }
+ ],
+ "objects": {
+  "function public.admit_storage_digest_delete(p_environment uuid, p_library uuid, p_digest bytea, p_bytes bigint, p_object uuid, p_generation uuid, p_root_version uuid)": [
+   {
+    "migration": "0052_storage_digest_reference_admission.sql",
+    "sha256": "1a56e3368ad7c9b340eb81aed9df4ce8c951da3e3ecf833d5597974ff938f334"
+   }
+  ],
+  "function public.attach_storage_digest_reference(p_environment uuid, p_library uuid, p_digest bytea, p_bytes bigint, p_object uuid, p_generation uuid, p_root_version uuid, p_reference uuid, p_authorized_until timestamp with time zone)": [
+   {
+    "migration": "0052_storage_digest_reference_admission.sql",
+    "sha256": "9a2c8d3c6cf27dde9013a123e35022ab26608104a37de8fc260ea2e121d6bd98"
+   }
+  ],
+  "function public.auth_challenges_purpose_immutable()": [
+   {
+    "migration": "0008_auth_challenge_purpose_guard.sql",
+    "sha256": "63b7ae91e21a75b4dce64c90c3dd96887f6bd0ec4e7b5c8251e65814be156306"
+   }
+  ],
+  "function public.check_storage_digest_inventory_intent()": [
+   {
+    "migration": "0055_storage_digest_inventory_intents.sql",
+    "sha256": "7f769a44c4666631900713248a0ba57b6e1f7024cad0e5f312c187d37528108f"
+   }
+  ],
+  "function public.check_storage_object_envelope_intent()": [
+   {
+    "migration": "0051_storage_object_envelope_intents.sql",
+    "sha256": "11e4675f59a4bf0a805c6b668168802716cd4f8225b4b4bf82f9c78e8b75817a"
+   }
+  ],
+  "function public.flac_decoded_object_retire_only()": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "1c70e35159e41eb5f3d6f4f1578f0fba8e4da56928ee5d72167f37afcbced3b2"
+   }
+  ],
+  "function public.flac_import_authorize(p_principal text, p_environment uuid, p_library uuid)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "86a7b59bbf17f4d714e7f83c65e2318426b653e728ba85754ab81bf663ec3d91"
+   }
+  ],
+  "function public.flac_import_link_artwork(p_principal text, p_import uuid, p_picture_type smallint, p_authorized_until timestamp with time zone)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "2642dde009c868e9616d125dabeb47253b45ca461b2c3d6a08749ba949d86df6"
+   }
+  ],
+  "function public.flac_import_publish(p_principal text, p_import uuid, p_track uuid, p_authorized_until timestamp with time zone)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "b6959bd55f3d7a21a332c1cc2298e1e16215a564f34e0c9c4edd4b5e4c558426"
+   },
+   {
+    "migration": "0122_flac_import_staging.sql",
+    "sha256": "5878e5249bdb792f65a807b8ad4cd10e6de020793287977cb13e9a2808aa0a39"
+   }
+  ],
+  "function public.flac_import_record(p_principal text, p_environment uuid, p_library uuid, p_import uuid, p_job text, p_release uuid, p_medium integer, p_track integer, p_recording uuid, p_received_sha256 bytea, p_received_bytes bigint, p_source jsonb, p_metadata jsonb, p_declared_md5 bytea, p_rejected_reason text, p_stored_sha256 bytea, p_stored_bytes bigint, p_decoded_sha256 bytea, p_sample_rate integer, p_bits_per_sample smallint, p_channel_count smallint, p_channel_mask integer, p_sample_count bigint, p_fingerprint_version text, p_fingerprint bytea)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "d5cc5531ce768361b1f7ec1075ae8f56666ee5de177c95b8a321da11b9b7c6ef"
+   }
+  ],
+  "function public.flac_import_record_picture(p_principal text, p_import uuid, p_picture_type smallint, p_image_sha256 bytea, p_image_bytes bigint)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "16657d3420aed778e082476db44254027e75a2f5d682929a4330ad5f84218ac6"
+   }
+  ],
+  "function public.flac_import_rows_immutable()": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "0dc978e39172e8e6e232514074fa713b5fcaa36dcb28c0b6a941015cae4f50fc"
+   }
+  ],
+  "function public.flac_import_selects(imp public.flac_imports, t public.tracks)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "0cc39cd5c6cdfb3842710ac1510126542b3bafe31347b8b05fe5c424151c0286"
+   }
+  ],
+  "function public.flac_import_unlink(p_principal text, p_environment uuid, p_library uuid, p_reference uuid)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "e9e704fced05200af0c8847a9e827d8d8b9c780602eb2304fd5cd6e4f239f1fc"
+   },
+   {
+    "migration": "0122_flac_import_staging.sql",
+    "sha256": "8844bc3ea4ee1c4f9b07a217ea39a69de6ebe1b9c6ff6b8328ab69a9664bbfc3"
+   }
+  ],
+  "function public.flac_import_upload_completed()": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "7e246d59b29e938bdd32522e1bae11990d363fb9970a7147766ae5ae87691384"
+   }
+  ],
+  "function public.flac_import_verified(p_principal text, p_import uuid)": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "286fa6a27086990788ce04f75176fdbbd500afad628d61a6f6995390ae28b68f"
+   }
+  ],
+  "function public.guard_ingest_audio_classifications()": [
+   {
+    "migration": "0040_ingest_audio_classifications.sql",
+    "sha256": "104f901d71f358587f198b16b039f01959cab48fa5a1f087f8f786e9e7391250"
+   }
+  ],
+  "function public.guard_ingest_audio_manifest()": [
+   {
+    "migration": "0039_ingest_audio_manifest.sql",
+    "sha256": "6a27c73fb175882b1e44a89a0ae2535529a9167e7018f5489702989733e80341"
+   }
+  ],
+  "function public.lock_storage_digest_winner(p_environment uuid, p_library uuid, p_digest bytea, p_bytes bigint, p_object uuid, p_generation uuid, p_root_version uuid)": [
+   {
+    "migration": "0052_storage_digest_reference_admission.sql",
+    "sha256": "24818d42363b66a1bd52af81c5be55475ae2118decc4cb39aa65e6953dd1e3a8"
+   }
+  ],
+  "function public.release_storage_digest(p_object uuid, p_generation bigint)": [
+   {
+    "migration": "0046_storage_digest_reservations.sql",
+    "sha256": "f89bd311d674f782c7a95a3420e95762dbcdb9f811b1afefaeaa3fbdf291067f"
+   }
+  ],
+  "function public.reserve_storage_digest(p_object uuid, p_seconds integer)": [
+   {
+    "migration": "0046_storage_digest_reservations.sql",
+    "sha256": "0fc0da86a089838ba579a93434d29eb721de23efcce7626b6db0efc658c80307"
+   }
+  ],
+  "function public.storage_digest_reservation_guard()": [
+   {
+    "migration": "0046_storage_digest_reservations.sql",
+    "sha256": "4e16b98539cab4a4d09f30bbf8ece5925cfe211699dbc211f45a653d84f7a1af"
+   }
+  ],
+  "function public.storage_digest_winner_retirement_guard()": [
+   {
+    "migration": "0052_storage_digest_reference_admission.sql",
+    "sha256": "5a1bc8a1485f209f7069db43f7bee7331ea4a1aa079e2694243034ce1ff5df72"
+   }
+  ],
+  "function public.storage_is_uuid_v4(v uuid)": [
+   {
+    "migration": "0043_storage_object_intents.sql",
+    "sha256": "6e1c97093ea77fd7fabeccecb2d462bfb0c11e9924cf00fc16b2f606b2b891f8"
+   }
+  ],
+  "function public.storage_namespace_immutable()": [
+   {
+    "migration": "0042_storage_namespaces.sql",
+    "sha256": "f12a14b8af632e5410560a190413beeeddaa834025427946fc1d0ffb68f22c90"
+   }
+  ],
+  "function public.storage_object_intent_append_only()": [
+   {
+    "migration": "0043_storage_object_intents.sql",
+    "sha256": "ff259d99e0dbd03f6bb54c7e0a1693fb54c29b517fbb35f0cd42ccd330fa986e"
+   }
+  ],
+  "function public.store_storage_digest_candidate(p_environment uuid, p_library uuid, p_object uuid, p_map uuid, p_generation bigint, p_hashes bytea[])": [
+   {
+    "migration": "0047_storage_digest_candidate_batch.sql",
+    "sha256": "196bb24317d0477f68856436b5210669f8cc4a9586cf850f528365ddd835e3bd"
+   }
+  ],
+  "schema subsonic_measurement": [
+   {
+    "migration": "0056_subsonic_measurement_auth.sql",
+    "sha256": "df0ad6e43880f09c90ebf95f19110178aba6890df0010ebda7485029e2b543b4"
+   }
+  ],
+  "sequence public.audit_log_id_seq": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "a8fd4a62fb509181cb66da4ca2ad6c0b8a8449f4939c0db94bf8ec666f2c4a0b"
+   }
+  ],
+  "sequence public.genres_id_seq": [
+   {
+    "migration": "0003_library.sql",
+    "sha256": "a8fd4a62fb509181cb66da4ca2ad6c0b8a8449f4939c0db94bf8ec666f2c4a0b"
+   }
+  ],
+  "sequence public.listen_events_id_seq": [
+   {
+    "migration": "0054_listen_history.sql",
+    "sha256": "a8fd4a62fb509181cb66da4ca2ad6c0b8a8449f4939c0db94bf8ec666f2c4a0b"
+   }
+  ],
+  "sequence public.playlists_id_seq": [
+   {
+    "migration": "0003_library.sql",
+    "sha256": "a8fd4a62fb509181cb66da4ca2ad6c0b8a8449f4939c0db94bf8ec666f2c4a0b"
+   }
+  ],
+  "sequence public.stream_play_ledger_id_seq": [
+   {
+    "migration": "0020_stream_play_ledger.sql",
+    "sha256": "a8fd4a62fb509181cb66da4ca2ad6c0b8a8449f4939c0db94bf8ec666f2c4a0b"
+   }
+  ],
+  "sequence public.usage_ledger_id_seq": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "a8fd4a62fb509181cb66da4ca2ad6c0b8a8449f4939c0db94bf8ec666f2c4a0b"
+   },
+   {
+    "migration": "0026_plan_reseed_no_trial.sql",
+    "sha256": null
+   }
+  ],
+  "table public.account_taste": [
+   {
+    "migration": "0041_account_taste_and_privacy.sql",
+    "sha256": "c6ae5a7be88c230799b5795c4b43f7ab66e33c9862afe117043fe39c88430c0f"
+   },
+   {
+    "migration": "0118_liked_song_edition.sql",
+    "sha256": "d7e3091dda376274589730740fadd80beca914c89f17b27cddddb05e8e74d3b2"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
+    "sha256": "37fee6eeb3cee211b7877dd388916a09de949ebcc7a89f3664d75acb9ebc2f9e"
+   }
+  ],
+  "table public.api_playback_approvals": [
+   {
+    "migration": "0101_api_playback_approvals.sql",
+    "sha256": "ecbb3b87c75041ee8c252123dea8899b08de7be7992ae802279394d6d78866f9"
+   }
+  ],
+  "table public.app_settings": [
+   {
+    "migration": "0028_admin_foundation.sql",
+    "sha256": "800ef3ed67f916bea23b1946eccce748e7e46bedde9a5b2fafceaf2877af2013"
+   }
+  ],
+  "table public.audit_log": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "4070877e81e196de45c39ef6d189929a47e4ccc1efb4a012e036aae33852e9e3"
+   },
+   {
+    "migration": "0028_admin_foundation.sql",
+    "sha256": "6581167ed26d38a30982aa546b30b13e6be895f89d962ff2649757f167588da3"
+   }
+  ],
+  "table public.auth_challenges": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "0a5d7751c93792a7b10c48ab44b925e5e5896bd813f275034413737ecb616da2"
+   },
+   {
+    "migration": "0004_auth_challenge_purpose.sql",
+    "sha256": "a7570e3c70179267f0fefbf1cbfad8a1fbef0e3016af6efee81b49e202dc1013"
+   },
+   {
+    "migration": "0005_atomic_rate_limits_and_leases.sql",
+    "sha256": "9b330d25f8c3f80e411b081164c2b908ddca13dbd5002cae6bb23914130a4f7f"
+   },
+   {
+    "migration": "0007_auth_challenge_user_fk.sql",
+    "sha256": "cd3666b35af7a4aaa98aab0581b9b11bfb96bf20669df48930031667efe2e0b1"
+   },
+   {
+    "migration": "0008_auth_challenge_purpose_guard.sql",
+    "sha256": "aa31c74260e70499c042d7c1127eadccfb635089fa4c3c388822f5183b57277b"
+   },
+   {
+    "migration": "0013_auth_challenge_reauth_purpose.sql",
+    "sha256": "2376a8be296c365e5bfbb469cb8d16c8cc6ee5999779fa9ebed01332c6fe3a24"
+   }
+  ],
+  "table public.auth_rate_limit_slots": [
+   {
+    "migration": "0005_atomic_rate_limits_and_leases.sql",
+    "sha256": "78d0b5a5b1c2e3a2bbcbd929c457194599714da2224113f0ba5e9e126d459931"
+   }
+  ],
+  "table public.billing_accounts": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "31de5d33a9cf06c4ee3954961c718e15ab2289d7a71ae91a9bb05201a6f2e45c"
+   },
+   {
+    "migration": "0026_plan_reseed_no_trial.sql",
+    "sha256": "b9062eea1091e435471a833139411f8669426b14b171086b2f671dfeeee1ddb9"
+   }
+  ],
+  "table public.billing_operations": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "cb4bed717f8e19f32bb8ce197c89e9e322d9bd57ed34b6c81d527f60ba6cf0b9"
+   }
+  ],
+  "table public.billing_webhook_events": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "f38007110e723a8fecadd332493edd5b8bc7f10fb4fb3c7d83af50fade54a39d"
+   }
+  ],
+  "table public.cache_objects": [
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "6fc001aa3cf0b8121b2621133d9abce952b30274dd4abbf2050a523a179ad7e6"
+   }
+  ],
+  "table public.delete_operations": [
+   {
+    "migration": "0006_account_deletion.sql",
+    "sha256": "ef563a6e064036d280100ddb87f95cc8501aeeea654e25aad2fe0cc55fd3936f"
+   }
+  ],
+  "table public.device_commands": [
+   {
+    "migration": "0093_member_devices.sql",
+    "sha256": "bc3bbce1c4b2385665bfed9419fbe2217b347c287133e0e4f048488f2b5dbf0d"
+   },
+   {
+    "migration": "0111_member_device_queue.sql",
+    "sha256": "b056b207ada796e4ed83218939f851b33c4cde9e864bb6ba9e63228ad890c310"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
+    "sha256": "516eb36bf2f895d0390b79b083c7b4beeb21ff490139c72078e3b916b400eafd"
+   }
+  ],
+  "table public.flac_decoded_objects": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "851eb66751c61f3bac80e63c4643ac4958d0cfd2fc4613619ee218de58d1c78c"
+   }
+  ],
+  "table public.flac_import_pictures": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "65b52263b6e81fc0d5574f3141917600aaf34d8faa07341ca9946195cb9bd06a"
+   }
+  ],
+  "table public.flac_import_tracks": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "a7c888c7dd70fa2a8f7fc5a491af8ab35e75a2a186ea85e0b8b9d3a6109df49f"
+   }
+  ],
+  "table public.flac_import_uploads": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "3477d386eee17e3a18c78f2b2db162e7c45a65427a3468d99ce55628702dc5fa"
+   }
+  ],
+  "table public.flac_imports": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "06975319f944e6ddd796800f69ffd097831c999bbe279936e3b0285c63ef3e6b"
+   }
+  ],
+  "table public.flac_release_artwork": [
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "4fb1b165148430f0927fe7db0e65ad1b5878833593e571c5ada7fb7cd74e5434"
+   }
+  ],
+  "table public.fulfilment_job_requests": [
+   {
+    "migration": "0068_request_fulfilment.sql",
+    "sha256": "6dda7769f738516ee99c928473b1ef65f7bf3153327c625a31e4b91a7a67beba"
+   }
+  ],
+  "table public.fulfilment_jobs": [
+   {
+    "migration": "0068_request_fulfilment.sql",
+    "sha256": "3f631553dbb87c4e64402a269ad96085ba46ff5edf196fe273a32286f3852550"
+   }
+  ],
+  "table public.fulfilment_run_locks": [
+   {
+    "migration": "0069_fulfilment_run_locks.sql",
+    "sha256": "10757ebca11092b5cf7136e31a586443bebf1fd0fb13fc577c7c3e1692a87197"
+   }
+  ],
+  "table public.genres": [
+   {
+    "migration": "0003_library.sql",
+    "sha256": "164e751f8a8e01bcebcbec2bf496645db7ed27f277008e243b9bf1e48981856f"
+   }
+  ],
+  "table public.ingest_jobs": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "fa62f6200525e66fd8b66b69a5c170485b2a34bbdb2d137f1d37ffa2e2f1f394"
+   },
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "11d3595abeb9f6b4d0c1268aaed98676a11ac69c98dac64af141e5414ff21952"
+   },
+   {
+    "migration": "0034_admin_ingest.sql",
+    "sha256": "1450c431ea147d4705869fbe64eda68c496774c77a4b120ff31fed93c931f528"
+   },
+   {
+    "migration": "0038_ingest_acceptance_order.sql",
+    "sha256": "53b12dfdeb87a71919101fe33698d2b2d389510fc8e30644cd20a6477da99793"
+   }
+  ],
+  "table public.ingest_originals": [
+   {
+    "migration": "0034_admin_ingest.sql",
+    "sha256": "50f9a76b118b957731bda59624b99ea355831b99dd92f3cf8f5e251371a5f239"
+   },
+   {
+    "migration": "0039_ingest_audio_manifest.sql",
+    "sha256": "f534db01bf008179467a57642cef6c2dc122d4864a15875406635205e2aa1bbc"
+   },
+   {
+    "migration": "0040_ingest_audio_classifications.sql",
+    "sha256": "8304f84411122293800ea54f1dd12454f4da7b06e4df9c8a3b92e02f45ce560b"
+   }
+  ],
+  "table public.ingest_session_cleanup_intents": [
+   {
+    "migration": "0062_ingest_sessions.sql",
+    "sha256": "33fb9f892678942caa830b810d3a1fdaf960f1b23527b327e29bd945dded88c8"
+   }
+  ],
+  "table public.ingest_session_reservations": [
+   {
+    "migration": "0062_ingest_sessions.sql",
+    "sha256": "43f3ddedb67e2eab3784ee5bd5712552c5b2af1c46a8a956cb38b64ea05d0a96"
+   },
+   {
+    "migration": "0110_flac_import_identity.sql",
+    "sha256": "d2c45e541a3969ef81a2d4d8810fb5fdfcc78e8cb3d94dbf0b767ca7c5f5c251"
+   }
+  ],
+  "table public.invite_codes": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "47955a644b484e0771867a0abbc8fdcab2153db2f0142dea7d66c4bdbc0005be"
+   },
+   {
+    "migration": "0033_invite_codes.sql",
+    "sha256": "8ad08d935cff61fe21bf00613b8017bac66d5ce7bb4c47cd58201163ff2965c3"
+   },
+   {
+    "migration": "0057_invite_windows.sql",
+    "sha256": "4b0b928f0820d11a2b34cd99dca8d6f88adc7512d530af8f54ceb7bb64dee77c"
+   },
+   {
+    "migration": "0060_invite_expiry_observation.sql",
+    "sha256": "521a37b80de9288fc8d145b6c8bc6be936a7c66e33983c36e45b62ce09785400"
+   }
+  ],
+  "table public.invite_windows": [
+   {
+    "migration": "0057_invite_windows.sql",
+    "sha256": "38de2efe78f00fb224979134ca27d437c0743cb3bde90dd6b81b5f36adeb7897"
+   }
+  ],
+  "table public.library": [
+   {
+    "migration": "0035_library_table.sql",
+    "sha256": "1e5a7680a6c2a9b2f537f5f8e2fdc500401cb7dcf0c1820ee93b43bbd5845683"
+   },
+   {
+    "migration": "0036_library_shared_owner.sql",
+    "sha256": "5d26b7325f94daa8a2cacf3a9cb703a03246dab073b5e22d45e014e32cf0ad31"
+   }
+  ],
+  "table public.listen_events": [
+   {
+    "migration": "0054_listen_history.sql",
+    "sha256": "3ec08fa96c100ec23ca68887012a3fad1ed05be492424d0258f224df7928d39a"
+   }
+  ],
+  "table public.lrclib_pacing": [
+   {
+    "migration": "0074_lrclib_lyrics.sql",
+    "sha256": "3452ad0caaa3b6d850d33a7d7cee5b2efd21085d76f9f60794c4b1160b0b4704"
+   }
+  ],
+  "table public.lrclib_takedowns": [
+   {
+    "migration": "0074_lrclib_lyrics.sql",
+    "sha256": "44b60d3fe3713ed77a065fd9c8cd528779053a731037afabb346090ad944e898"
+   }
+  ],
+  "table public.magic_link_tokens": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "85ffad5700ed3e95ae828ec1eb65814dcc523dde8f8f74620b4db7d1971d09a5"
+   }
+  ],
+  "table public.member_devices": [
+   {
+    "migration": "0093_member_devices.sql",
+    "sha256": "b5b5a932f7edc2670ab38d750844cf39ae659b04defd3358e7a8d09498b140c7"
+   },
+   {
+    "migration": "0111_member_device_queue.sql",
+    "sha256": "feea4829980ba6323a9acd03e6d55cf08d7e6ac0d599a6466fc594834094dd09"
+   },
+   {
+    "migration": "0117_member_handoffs.sql",
+    "sha256": "462260a5175c8be8d9228e9d02ef2ec84695ff90c56f5ecd0dec71710a58020f"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
+    "sha256": "efd4ed33b8754f39f0a7962c628d5b0d2df6277a546aa69471f1d78e79d8bc08"
+   }
+  ],
+  "table public.member_handoffs": [
+   {
+    "migration": "0117_member_handoffs.sql",
+    "sha256": "7d533c441b83072067ddedadc1bb707eed771c691c857c8357662a35c14626fe"
+   }
+  ],
+  "table public.member_hidden": [
+   {
+    "migration": "0092_member_hidden.sql",
+    "sha256": "c293ca0f18773b801b10c3c94f33a7d451bf93d7343d4c58f3b84fd2bac1984c"
+   }
+  ],
+  "table public.member_library_items": [
+   {
+    "migration": "0089_member_library_items.sql",
+    "sha256": "da7f59f261bd5d7c81cdfdee6bca926550fc08fb8ac05b9b156b4a7b3a635394"
+   }
+  ],
+  "table public.member_playlist_folders": [
+   {
+    "migration": "0095_member_playlists.sql",
+    "sha256": "30aada7eaa20c8c375eade109a22ae1e47e9b2da7c8f15da6a2357d5228c5fa5"
+   }
+  ],
+  "table public.member_playlist_slots": [
+   {
+    "migration": "0116_member_playlist_import.sql",
+    "sha256": "bbc7bd9c7063d0eca6f7db7e0d0bcae1fa0789497b905f196439b51645ea4cc8"
+   }
+  ],
+  "table public.member_playlist_tracks": [
+   {
+    "migration": "0095_member_playlists.sql",
+    "sha256": "e9c8f980809fe6c6af39da20caab39614bb6997b4081652acbd84a088ab955d4"
+   },
+   {
+    "migration": "0116_member_playlist_import.sql",
+    "sha256": "4d16edcd2970b9979fd6302aba5cffde7c3ea918a0e01d4bf4a2789e8c6a9936"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
+    "sha256": "08132e40a598df5ccc921e4838dc36d499f2746a325a60c9e54cb1103cbd90da"
+   }
+  ],
+  "table public.member_playlists": [
+   {
+    "migration": "0095_member_playlists.sql",
+    "sha256": "606fd2b20b0df51366b1f87469150c07a0d6b165d42e3a15e7f7d86e33382464"
+   }
+  ],
+  "table public.member_settings": [
+   {
+    "migration": "0084_member_settings.sql",
+    "sha256": "dabf219dcdcce5d01e5acaa60f1e4fff2d4f54df808892f9e6b8d10add373f89"
+   },
+   {
+    "migration": "0096_account_settings_and_taste_exclusions.sql",
+    "sha256": "d9103f6383c34434ca869fba6f6cac582e75637a83c53ca416bd4b1752f9a9f9"
+   },
+   {
+    "migration": "0098_member_autoplay.sql",
+    "sha256": "09c41748581db04bef3cf699767e0f90d02f4af096880855f779a59be23af228"
+   }
+  ],
+  "table public.metered_admission": [
+   {
+    "migration": "0009_metered_admission.sql",
+    "sha256": "406f12f1cd08ced273d4f33b09a3f2ec82b2d53db784394c8f1485d1061be49b"
+   },
+   {
+    "migration": "0010_metered_admission_claim.sql",
+    "sha256": "a589c919c8c6d057da3e7e02d9b4f65097e4f7e4f2c3f06b52a91303f3e7ea25"
+   },
+   {
+    "migration": "0011_metered_admission_claim_epoch.sql",
+    "sha256": "cd5c9b42d457a064758e2826e63504b205635516c41f789f022458f4b3c90ff7"
+   },
+   {
+    "migration": "0012_metered_admission_replay_window.sql",
+    "sha256": "f39cdb89fe05dff287d19bcb8a11b00462924e57a2fa4dc72f26e570d568d68e"
+   }
+  ],
+  "table public.native_rest_credentials": [
+   {
+    "migration": "0019_native_rest_credentials.sql",
+    "sha256": "4f2d6e5258c60e801cfd265e0cce18425694b4fd66f98e7d107e44772fc7263d"
+   }
+  ],
+  "table public.nntune_publication_receipts_v1": [
+   {
+    "migration": "0123_publication_receipts.sql",
+    "sha256": "2eed120b50fa4ef8799c965bd31716fa6a481b7b45cff57bc965bb2426af0219"
+   }
+  ],
+  "table public.paid_invoice_history": [
+   {
+    "migration": "0029_paid_invoice_history.sql",
+    "sha256": "978aae0302b270cd04781699c9235b76ca0ebc5ecd7602734341e8bf50ceb484"
+   },
+   {
+    "migration": "0059_paid_invoice_covered_periods.sql",
+    "sha256": "8157f11fbacc9170ce77b5197c97b8633fb2072e3923ba20f9c1667cddf51b35"
+   }
+  ],
+  "table public.plan_assignments": [
+   {
+    "migration": "0107_owner_plans.sql",
+    "sha256": "f637d8e7533ac915584600db6917ffcf7665bcd48f6d2ae4c54a6d0b7100e307"
+   }
+  ],
+  "table public.plan_features": [
+   {
+    "migration": "0066_track_requests.sql",
+    "sha256": "5545200f445eaf649f8ae0dce9a256c4b9bcdb3de3fea26d3d4497e5139b238f"
+   },
+   {
+    "migration": "0075_request_quota_unlimited.sql",
+    "sha256": "53858c57146c49b33542ed05a61991b75ca8ab8fceb0a72371a7ed91cbc1cdb1"
+   }
+  ],
+  "table public.plan_prices": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "5af903cbe1404de1d5e916db52dc1522e356ded2bbb892a2407e437ec9ed289d"
+   }
+  ],
+  "table public.plans": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "06bc3d439d07b7a1eb6cb559c40e8c1a7a1909ca7d30dbf0f5d50e5c066b66aa"
+   },
+   {
+    "migration": "0026_plan_reseed_no_trial.sql",
+    "sha256": "3573b30eda9097e2b7eadef4225f4fcbddb97e066f3ff7b3ec18cd10cfc63ba9"
+   },
+   {
+    "migration": "0107_owner_plans.sql",
+    "sha256": "45fb1db33ad4f2e2aed1b109d13f3be36059746b8904826d2feec9ef1435795c"
+   }
+  ],
+  "table public.play_signals": [
+   {
+    "migration": "0103_play_signals.sql",
+    "sha256": "477208b0bcf60da401f138b65a3bc9ee3b972d8b08c36b75822a7e8431a7f793"
+   }
+  ],
+  "table public.playback_lease_slots": [
+   {
+    "migration": "0067_playback_lease_slots.sql",
+    "sha256": "140f41ffd7f7f982a15067208b4f59e1facc63f0976226d4003f4e8e58919d7f"
+   },
+   {
+    "migration": "0072_service_accounts.sql",
+    "sha256": "24c8dcc940e4db0f7061380ec238810e23698f13b92c3e5fa62629ce3394c8f2"
+   }
+  ],
+  "table public.playback_leases": [
+   {
+    "migration": "0031_meter_derivation_and_leases.sql",
+    "sha256": "778479539652a5c0aef44202ff15511580b6e1e80972e0751e193ebdeaec0fff"
+   },
+   {
+    "migration": "0058_playback_continuation_deadline.sql",
+    "sha256": "63a9224397f6afa38210a867faea7774a5a9bbf5a8c8354df588d15a0cfc343a"
+   },
+   {
+    "migration": "0063_browser_playback_receipt.sql",
+    "sha256": "4cb2250ee6c60f88ba1193f7d73d844307e76dc14c73bb8ef872d0b29b96c0d9"
+   }
+  ],
+  "table public.playlists": [
+   {
+    "migration": "0003_library.sql",
+    "sha256": "955104142cce7f21cc15a46f564147dee3e287be7ee7fb25a1113b7d02856ce3"
+   }
+  ],
+  "table public.private_plays": [
+   {
+    "migration": "0041_account_taste_and_privacy.sql",
+    "sha256": "94d94725a6433c4d60886678fd943250ffc9fb66563368016d3c79649faea777"
+   }
+  ],
+  "table public.private_sessions": [
+   {
+    "migration": "0041_account_taste_and_privacy.sql",
+    "sha256": "7f7f4d5d95f715a47816d7fea67af0f05f9b3ccf5fec11b07054e909af3d758b"
+   }
+  ],
+  "table public.provider_vaults": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "94077b1712a34801a54669918efa73896152a6442d821d6a129e15c5940c0fce"
+   },
+   {
+    "migration": "0015_kek_rotation.sql",
+    "sha256": "d8f7fd2c388b6cfb05bfe88d9e7dc8d8635646404cb998cc27c910fbb044acea"
+   },
+   {
+    "migration": "0053_purge_legacy_provider_credentials.sql",
+    "sha256": null
+   }
+  ],
+  "table public.providers": [
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "e12bfe462dbbdfd82d3e773fdeb9e6d998cd7ec3fb733b84a22d6413fe443de8"
+   },
+   {
+    "migration": "0053_purge_legacy_provider_credentials.sql",
+    "sha256": null
+   }
+  ],
+  "table public.qa_issued_codes": [
+   {
+    "migration": "0018_qa_issued_codes.sql",
+    "sha256": "d8747edb2cdc4d986ce26e58f8130b95f007730d5232c9651391f59194a8d707"
+   }
+  ],
+  "table public.radio_track_features": [
+   {
+    "migration": "0099_radio_track_features.sql",
+    "sha256": "6a91675c70c8d56353eb41ba24aab453521291ed98fb62b320814b90893c2c4a"
+   }
+  ],
+  "table public.recording_explicit": [
+   {
+    "migration": "0104_recording_explicit.sql",
+    "sha256": "96df6120d8de9a8235da78e80a153086adf4472a60b407cfa14e5cf6f905d653"
+   }
+  ],
+  "table public.service_accounts": [
+   {
+    "migration": "0072_service_accounts.sql",
+    "sha256": "79aaaf73083011fa9721aff10a1eef25b72e37aa5ecc964831b827bb318ae57f"
+   }
+  ],
+  "table public.sessions": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "b0c8948ad171abda5011dc2b7ba4db3e611d67d68b908a4fcba147dea5af5854"
+   },
+   {
+    "migration": "0024_session_refresh_retry.sql",
+    "sha256": "f51031bb04ceff8857c6fcfc731a57a38cd3821631fabd093d8f653969a721c4"
+   },
+   {
+    "migration": "0025_session_refresh_claim_clock.sql",
+    "sha256": "d268926383eb7ceffae56d8d2beb30698b6e52da59c8689c5ad67fad2f2ba198"
+   },
+   {
+    "migration": "0102_session_device_binding.sql",
+    "sha256": "83e26254b5bd6ca7c708420da451f83d60ad2437217752172f9bbac4b8a78c08"
+   }
+  ],
+  "table public.storage_digest_inventory_intents": [
+   {
+    "migration": "0055_storage_digest_inventory_intents.sql",
+    "sha256": "12277f839a8afe3bbf7ab24225128815501850f9bfe5b0eae28c59e43cb906e8"
+   }
+  ],
+  "table public.storage_digest_map_intents": [
+   {
+    "migration": "0044_storage_digest_map_intents.sql",
+    "sha256": "d1a40abf52c850dcf09d97b2f453e264eaef1116c27fc96a4336c63261335166"
+   }
+  ],
+  "table public.storage_digest_map_page_intents": [
+   {
+    "migration": "0044_storage_digest_map_intents.sql",
+    "sha256": "76c325db2c66ec068ed7b6feab7d9a5233f2117633208fe41716e59fcd1367ed"
+   }
+  ],
+  "table public.storage_digest_reservations": [
+   {
+    "migration": "0046_storage_digest_reservations.sql",
+    "sha256": "b85feda1f8ae5445a3ed8834b8e0cb0ec549510766f5281050f983902b178bf4"
+   }
+  ],
+  "table public.storage_environments": [
+   {
+    "migration": "0042_storage_namespaces.sql",
+    "sha256": "52a9e37f61d4b81c965e20a9acb24e3e26b80a74ff134bd583f0808e3d4ed257"
+   }
+  ],
+  "table public.storage_library_namespaces": [
+   {
+    "migration": "0042_storage_namespaces.sql",
+    "sha256": "2e8bd2abdf43e8774028b1f3645f4eaf63d547fd0b6e6cfaa5564e8c2432ae83"
+   },
+   {
+    "migration": "0043_storage_object_intents.sql",
+    "sha256": "a6e3c19b78de847732f0e2e63b04821a8691b04eb41d2f2e0a2d4f9a08081d4f"
+   }
+  ],
+  "table public.storage_object_envelope_intents": [
+   {
+    "migration": "0051_storage_object_envelope_intents.sql",
+    "sha256": "4f33cb8955b5bb8cdb2ec86ac9083f23ddfd7cb431b738776c47dc1b78be9132"
+   }
+  ],
+  "table public.storage_object_intents": [
+   {
+    "migration": "0043_storage_object_intents.sql",
+    "sha256": "5587444866e2313dc7d449e0d3ee0bdf3c5d507951df0ce4d8ee421dcf32928c"
+   },
+   {
+    "migration": "0044_storage_digest_map_intents.sql",
+    "sha256": "3d478bb0b5fbe6882e17d6b44e31b4a96e5a19cf509cbec1336ba60980c4dfd6"
+   }
+  ],
+  "table public.storage_plaintext_digest_claim_intents": [
+   {
+    "migration": "0045_storage_plaintext_digest_claim_intents.sql",
+    "sha256": "1c988507ccde441fd6566795d794302e83df10b6505fa87f22e2b1b435965aca"
+   }
+  ],
+  "table public.storage_validated_digest_references": [
+   {
+    "migration": "0052_storage_digest_reference_admission.sql",
+    "sha256": "a5b10b8ad8bc4211f94e903d51f258626780d4c4696a3bf2be7025ec2b99d82c"
+   }
+  ],
+  "table public.storage_validated_digest_winners": [
+   {
+    "migration": "0052_storage_digest_reference_admission.sql",
+    "sha256": "9cb7f2973692dff44e355a6fa4824393adafbbb160b744f2f17ba62a515b214d"
+   }
+  ],
+  "table public.stream_play_ledger": [
+   {
+    "migration": "0020_stream_play_ledger.sql",
+    "sha256": "d25b58e7744f3eaaae60e7bb98b003eb21a0dd311b08eb77e009fd7a78eb1518"
+   },
+   {
+    "migration": "0031_meter_derivation_and_leases.sql",
+    "sha256": "4232b0751869d0e89fe250ae584fe079e5e24687a3ed2d46a2cf3b77e3cacaf4"
+   },
+   {
+    "migration": "0032_ledger_seconds_floor.sql",
+    "sha256": "807a6a9fcdeb37a87562a186d7a1ccb818ef2940a769e53f15fdc613bc16c746"
+   }
+  ],
+  "table public.subscriptions": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "3424fbeb07f251610cb7ea42ebe203b047a994821075045d88d099e1d4c81aba"
+   },
+   {
+    "migration": "0026_plan_reseed_no_trial.sql",
+    "sha256": "63cb6577a5004e991a887bd72bfece8f78924f826dccb9ad9a06485b7e5b3017"
+   }
+  ],
+  "table public.subsonic_clients": [
+   {
+    "migration": "0023_subsonic_clients.sql",
+    "sha256": "ccc3f5c5f6c8f6e995a95792a84a271557500b456b3227f7e8e3f02c933ec766"
+   }
+  ],
+  "table public.subsonic_credentials": [
+   {
+    "migration": "0037_subsonic_credentials.sql",
+    "sha256": "facfc3a1149623544010715a9e8ea37a15482f524c0eae2b6c54e8c65d1b989d"
+   }
+  ],
+  "table public.taste_exclusions": [
+   {
+    "migration": "0096_account_settings_and_taste_exclusions.sql",
+    "sha256": "b3ad65ec2c7b3ef3b34a9b29c527d4f749138046bcdd5de93ea3f9630fcf729a"
+   }
+  ],
+  "table public.track_lyrics": [
+   {
+    "migration": "0074_lrclib_lyrics.sql",
+    "sha256": "4d2b4bdb6cf963f0f64f8e9bb2c58ce243f36247d16b7a891d037547bfc712ce"
+   }
+  ],
+  "table public.track_lyrics_index": [
+   {
+    "migration": "0090_lyrics_search_index.sql",
+    "sha256": "1d0f06e43b92b17e3977dbc30c4376207b23d8ad267d9be4f1739e318777402b"
+   },
+   {
+    "migration": "0094_lyrics_index_by_recording.sql",
+    "sha256": "394749a12ada58765973adfb9047f234f81029aed53b383be29f8b2982c0ec4f"
+   }
+  ],
+  "table public.track_lyrics_takedowns": [
+   {
+    "migration": "0074_lrclib_lyrics.sql",
+    "sha256": "9fa57243b5fa49e56734772f11dd87b5d14e311524cde16523839f8ea53eeda4"
+   }
+  ],
+  "table public.track_media": [
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "f596da7fd6e611d1f8bd10db4b63320d3939b682e74a46341c3790ff315b7216"
+   }
+  ],
+  "table public.track_request_notices": [
+   {
+    "migration": "0068_request_fulfilment.sql",
+    "sha256": "b968884e59cc68497b9461b0849d6bd71d4a611984964d0abf96902c1234a278"
+   }
+  ],
+  "table public.track_request_supporters": [
+   {
+    "migration": "0066_track_requests.sql",
+    "sha256": "2c596eaadae82552037de411039cd66920aa9a187617e9ef59e4a3f48e7bbd4b"
+   },
+   {
+    "migration": "0108_track_request_release.sql",
+    "sha256": "b67cf3f40d6eb80051f38aedc47c410b948c83cbf4a1e28a75d0a67d9c71eee1"
+   },
+   {
+    "migration": "0121_track_request_place.sql",
+    "sha256": "57bebf246dd877168095fec383311974eb599737ee6579c2703fb1ade50bbb7e"
+   },
+   {
+    "migration": "0124_validate_edition_checks.sql",
+    "sha256": "9c9c74edb4596cf675211f4c0a0094a9f4bfe85d80aa7edbf2289098f641e5aa"
+   }
+  ],
+  "table public.track_requests": [
+   {
+    "migration": "0066_track_requests.sql",
+    "sha256": "f5dd1524653eaafe0fd0d5dd2aee1197423d3e383e7e21df20df397ce0aea89a"
+   }
+  ],
+  "table public.track_sources": [
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "39b7b9967673c2a41356d0379cba46ff1544007885c8422b86d4cc64df17d1fc"
+   },
+   {
+    "migration": "0027_track_sources_global.sql",
+    "sha256": "ffd66e5b1156d2034857e8e65c85500d48cb4c1565a18c05212d8d7cb3989ca5"
+   }
+  ],
+  "table public.tracks": [
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "528be33b53f077ed0ae3f7d750881735bf6ae75ff2683c75eeeede8f86c6d0ca"
+   }
+  ],
+  "table public.usage_ledger": [
+   {
+    "migration": "0021_billing_schema.sql",
+    "sha256": "b435270c90b0e8f500251c294935d3c5702cb417372b75ac528d46af9432fc88"
+   },
+   {
+    "migration": "0026_plan_reseed_no_trial.sql",
+    "sha256": null
+   }
+  ],
+  "table public.user_cache_grants": [
+   {
+    "migration": "0022_library_artifacts.sql",
+    "sha256": "f8135c1f901d02d3655035e4b546406b48a23a1eefe06ee069fda949f5947098"
+   },
+   {
+    "migration": "0053_purge_legacy_provider_credentials.sql",
+    "sha256": null
+   }
+  ],
+  "table public.users": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "74382b68719b33cab17f1d26ae228190d4ac7e4bae4c45dc2b5a33b088fb70b7"
+   },
+   {
+    "migration": "0006_account_deletion.sql",
+    "sha256": "716599309763f9c79b68848ab5dff6916740ccc4ede7b96f1ddc1e3ad8166dd3"
+   },
+   {
+    "migration": "0028_admin_foundation.sql",
+    "sha256": "04686afad51fdbc1baf1361bd0b637ae2e440ddfdb93b48a878638f9745a83da"
+   },
+   {
+    "migration": "0033_invite_codes.sql",
+    "sha256": "6c700cbcaa5fc0777f30044a511a43e4f3e8bf849948f8c2ba20dae095c2c95d"
+   },
+   {
+    "migration": "0048_legacy_vault_established.sql",
+    "sha256": "e2c38a777d3559e544b76a6bccb180dccaf80cc0c85277e50a83d363b6b94723"
+   },
+   {
+    "migration": "0061_invite_issuer_restriction.sql",
+    "sha256": "2a94a3fa8c3ad2fe6b0b8478c58fd6969bdd6af500169f9cc08847a6be057647"
+   }
+  ],
+  "table public.vault_test_leases": [
+   {
+    "migration": "0005_atomic_rate_limits_and_leases.sql",
+    "sha256": "e3fb91afb53ea9ffbb6d6cc38b205db151945e38199d0e43e3b4b2eaaece214f"
+   },
+   {
+    "migration": "0053_purge_legacy_provider_credentials.sql",
+    "sha256": null
+   }
+  ],
+  "table public.webauthn_credentials": [
+   {
+    "migration": "0002_auth_vault.sql",
+    "sha256": "c2a5c849ce1a7392083d3b039358c4e3eca29732a327818965d7fb363122b712"
+   }
+  ],
+  "table subsonic_measurement.fixture": [
+   {
+    "migration": "0056_subsonic_measurement_auth.sql",
+    "sha256": "b00aeb7b6c7557af14e423708ab46b8176c229ed7529545ee94f0ab709ec5dcd"
+   }
+  ],
+  "view public.member_playlist_entries": [
+   {
+    "migration": "0116_member_playlist_import.sql",
+    "sha256": "1295e1576843c4fa392ab6d268c51405deaf1ccab59d017eb4934250ff445a2c"
+   }
+  ],
+  "view subsonic_measurement.subsonic_credentials": [
+   {
+    "migration": "0056_subsonic_measurement_auth.sql",
+    "sha256": "4bba264e5061c66588d9152b18901fe29b384a6eeb4fce0cf95497b49020a4ec"
+   }
+  ],
+  "view subsonic_measurement.users": [
+   {
+    "migration": "0056_subsonic_measurement_auth.sql",
+    "sha256": "6bb2e4d02fe24a6a1e86bdd8c98c7c6c8c86476052bb3c0fe967335d243ed476"
+   }
+  ]
+ },
+ "digest": "70d61d02af8b7837ca3acca9f8b38620a39b5402a535adb8b3744d61bf7597b6"
+}

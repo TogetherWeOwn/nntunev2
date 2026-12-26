@@ -55,6 +55,58 @@ fn set<'a>(titles: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     titles.into_iter().map(str::to_owned).collect()
 }
 
+/// The mirror as it was before 0105, whatever this database has applied: no edition titles
+/// and no index of them (both come back with the transaction's rollback). Locks first, so
+/// tests seeding beside this one wait instead of deadlocking.
+async fn before_titles(tx: &Transaction<'_>) {
+    tx.batch_execute(
+        "LOCK TABLE public.mb_track IN ACCESS EXCLUSIVE MODE;
+         DROP VIEW IF EXISTS public.mb_search_edition;
+         ALTER TABLE public.mb_track DROP COLUMN IF EXISTS title;",
+    )
+    .await
+    .unwrap();
+}
+
+/// After migration 0105: the column, empty.
+const TITLES: &str = "ALTER TABLE public.mb_track ADD COLUMN IF NOT EXISTS title text";
+/// The edition index waiting for a mirror migration.
+const EDITION_INDEX: &str = include_str!("../../tests/fixtures/mb_search_edition.sql");
+
+/// An album `name` of `releases` releases (MBIDs `md5(name || 'release' || n)`), each holding
+/// the song "`name` Song" at 1-1; the first holds it again at 2-1.
+async fn seed_group(tx: &Transaction<'_>, name: &str, releases: i32) {
+    for sql in [
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5($1 || 'artist')::uuid, $1 || ' Band')",
+        "INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5($1 || 'group')::uuid, $1, md5($1 || 'artist')::uuid)",
+        "INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5($1 || 'release' || n)::uuid, md5($1 || 'artist')::uuid, $1, 2001,
+                  md5($1 || 'group')::uuid FROM generate_series(1, $2) n",
+        "INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5($1 || 'song')::uuid, md5($1 || 'release1')::uuid, $1 || ' Song')",
+        "INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5($1 || 'release' || n)::uuid, md5($1 || 'song')::uuid, 1, 1 FROM generate_series(1, $2) n
+           UNION ALL SELECT md5($1 || 'release1')::uuid, md5($1 || 'song')::uuid, 2, 1",
+    ] {
+        match sql.contains("$2") {
+            true => tx.execute(sql, &[&name, &releases]).await.unwrap(),
+            false => tx.execute(sql, &[&name]).await.unwrap(),
+        };
+    }
+}
+
+async fn release(tx: &Transaction<'_>, name: &str, n: i32) -> String {
+    let row = tx
+        .query_one(
+            "SELECT md5($1 || 'release' || $2)::uuid::text",
+            &[&name, &n.to_string()],
+        )
+        .await
+        .unwrap();
+    row.get(0)
+}
+
 #[tokio::test]
 async fn tag_new_finds_only_releases_of_this_calendar_year() {
     let mut client = connect().await;
@@ -142,4 +194,526 @@ async fn punctuation_matches_its_own_spellings_and_no_other_character() {
         set(found.albums.iter().map(|a| &*a.title)),
         set(["Qqqqa-b", "Qqqqa‐b"])
     );
+}
+
+#[tokio::test]
+async fn a_track_row_shows_the_title_its_release_prints() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    before_titles(&tx).await;
+    (tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await)
+        .unwrap();
+    seed(&tx, &[("Zzqt Song", 0)]).await;
+    let row = async |q: &str| {
+        let found = search(&tx, q).await;
+        (found.tracks.iter())
+            .map(|t| format!("{} {} {:?}", t.title, t.mbid, t.release_mbid))
+            .collect::<Vec<_>>()
+    };
+    let typed = async |q: &str| {
+        let query = parse_suggest_query(&format!("q={}", q.replace(' ', "+"))).unwrap();
+        let found = suggest_mirror(&tx, &query).await.unwrap();
+        (found.iter())
+            .filter(|s| s.kind == Kind::Track)
+            .map(|s| format!("{} {}", s.title, s.mbid))
+            .collect::<Vec<_>>()
+    };
+    let (absent, absent_typed) = (row("zzqt song").await, typed("zzqt so").await);
+    assert_eq!(absent.len(), 1);
+    assert!(absent[0].starts_with("Zzqt Song "));
+
+    // The mirror gains the column (rolled back with the transaction), empty at first.
+    tx.batch_execute(TITLES).await.unwrap();
+    assert_eq!(row("zzqt song").await, absent);
+    assert_eq!(typed("zzqt so").await, absent_typed);
+
+    // The row's release prints its own title; another edition's does not show.
+    let shown: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE title = 'Zzqt Song'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.batch_execute(&format!(
+        "UPDATE public.mb_track SET title = 'Zzqt Song (Peel Session)' WHERE release_mbid = '{shown}';
+         UPDATE public.mb_track SET title = 'Zzqt Song (Demo)'
+           WHERE recording_mbid = (SELECT recording_mbid FROM public.mb_track WHERE release_mbid = '{shown}')
+             AND release_mbid <> '{shown}';"
+    ))
+    .await
+    .unwrap();
+    let titled = row("zzqt song").await;
+    assert_eq!(
+        titled,
+        [absent[0].replacen("Zzqt Song ", "Zzqt Song (Peel Session) ", 1)]
+    );
+    assert!(titled[0].ends_with(&format!("Some(\"{shown}\")")));
+    assert_eq!(
+        typed("zzqt so").await,
+        [absent_typed[0].replacen("Zzqt Song ", "Zzqt Song (Peel Session) ", 1)]
+    );
+    // An edition's own words are not searchable until the mirror indexes them.
+    assert_eq!(row("peel session").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_edition_is_found_by_its_own_words_only_where_the_mirror_indexes_them() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    before_titles(&tx).await;
+    (tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await)
+        .unwrap();
+    // Zzqe has the five releases search needs; Xxkj, with three, is never searched.
+    seed_group(&tx, "Zzqe", 5).await;
+    seed_group(&tx, "Xxkj", 3).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let [first, peel, clean] = [1, 3, 4].map(|n| release(&tx, "Zzqe", n));
+    let (first, peel, clean) = (first.await, peel.await, clean.await);
+    let small = release(&tx, "Xxkj", 1).await;
+    let rows = async |q: &str| {
+        let found = search(&tx, q).await;
+        (found.tracks.iter())
+            .map(|t| {
+                let at = t
+                    .position
+                    .map(|(d, n)| format!(" {d}-{n}"))
+                    .unwrap_or_default();
+                format!(
+                    "{} {}{at}",
+                    t.title,
+                    t.release_mbid.as_deref().unwrap_or("-")
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let typed = async |q: &str| {
+        let query = parse_suggest_query(&format!("q={}", q.replace(' ', "+"))).unwrap();
+        let found = suggest_mirror(&tx, &query).await.unwrap();
+        (found.iter())
+            .filter(|s| s.kind == Kind::Track)
+            // A suggestion names its release through its art.
+            .map(|s| format!("{} {}", s.title, s.art_url.as_deref().unwrap_or("-")))
+            .collect::<Vec<_>>()
+    };
+    let art = |release: &str| format!("/v1/releases/{release}/art");
+    let song = vec![format!("Zzqe Song {first}")];
+    let typed_song = vec![format!("Zzqe Song {}", art(&first))];
+    let nothing = Vec::<String>::new();
+    let ordinary = async || {
+        assert_eq!(rows("zzqe song").await, song);
+        assert_eq!(typed("zzqe so").await, typed_song);
+        assert_eq!(rows("xxkj song").await, nothing);
+        assert_eq!(typed("xxkj so").await, nothing);
+    };
+    let editions = [
+        (
+            "peel session",
+            format!("Zzqe Song (Peel Session) {peel} 1-1"),
+        ),
+        (
+            "zzqe peel session",
+            format!("Zzqe Song (Peel Session) {peel} 1-1"),
+        ),
+        ("song reprise", format!("Zzqe Song (Reprise) {first} 2-1")),
+        ("song clean", format!("Zzqe Song (Clean) {clean} 1-1")),
+    ];
+    let unfound = async || {
+        for (q, _) in &editions {
+            assert_eq!(rows(q).await, nothing, "{q}");
+        }
+        assert_eq!(typed("zzqe song (p").await, nothing);
+    };
+    let found = async || {
+        for (q, want) in &editions {
+            assert_eq!(rows(q).await, std::slice::from_ref(want), "{q}");
+        }
+        let want = format!("Zzqe Song (Peel Session) {}", art(&peel));
+        assert_eq!(typed("zzqe song (p").await, [want]);
+    };
+    let name = |release: &str, disc: i32, title: &str| {
+        format!(
+            "UPDATE public.mb_track SET title = '{title}' WHERE release_mbid = '{release}' AND medium_no = {disc};"
+        )
+    };
+    let publish = [
+        name(&peel, 1, "Zzqe Song (Peel Session)"),
+        name(&first, 2, "Zzqe Song (Reprise)"),
+        name(&clean, 1, "Zzqe Song (Clean)"),
+        name(&small, 1, "Xxkj Song (Peel Session)"),
+    ]
+    .concat();
+
+    // Before 0105, with it empty, and with titles the mirror cannot search yet.
+    ordinary().await;
+    unfound().await;
+    tx.batch_execute(TITLES).await.unwrap();
+    ordinary().await;
+    tx.batch_execute(&publish).await.unwrap();
+    ordinary().await;
+    unfound().await;
+
+    // Indexed: each edition is found by its own words, on its own release and position. The
+    // song's own name still finds the song, and the small album stays unsearched.
+    tx.batch_execute(EDITION_INDEX).await.unwrap();
+    ordinary().await;
+    found().await;
+    // Every word counts: Xxkj's own Peel Session is never searched, and Zzqe's lacks "xxkj".
+    assert_eq!(rows("xxkj peel session").await, nothing);
+
+    // Rolling back the title load clears the titles; going forward again publishes them again.
+    tx.batch_execute("UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL")
+        .await
+        .unwrap();
+    ordinary().await;
+    unfound().await;
+    tx.batch_execute(&publish).await.unwrap();
+    found().await;
+    // A corrected title is found by its new words, not its old ones, though it keeps "session".
+    tx.batch_execute(&name(&clean, 1, "Zzqe Song (Radio Clean)"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows("song radio clean").await,
+        [format!("Zzqe Song (Radio Clean) {clean} 1-1")]
+    );
+    tx.batch_execute(&name(&peel, 1, "Zzqe Song (Maida Vale Session)"))
+        .await
+        .unwrap();
+    assert_eq!(rows("peel session").await, nothing);
+    assert_eq!(
+        rows("maida vale session").await,
+        [format!("Zzqe Song (Maida Vale Session) {peel} 1-1")]
+    );
+
+    // Dropping the index takes edition words back out of search; nothing else changes.
+    tx.batch_execute("DROP VIEW public.mb_search_edition")
+        .await
+        .unwrap();
+    ordinary().await;
+    unfound().await;
+}
+
+#[tokio::test]
+async fn an_edition_title_is_shown_and_searched_only_while_the_mirror_confirms_it() {
+    use crate::catalogue::checkpoints::{unreadable, STEPS};
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    before_titles(&tx).await;
+    (tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await)
+        .unwrap();
+    seed_group(&tx, "Zzqw", 5).await;
+    let [first, peel] = [1, 3].map(|n| release(&tx, "Zzqw", n));
+    let (first, peel) = (first.await, peel.await);
+    tx.batch_execute(&format!(
+        "{TITLES};
+         UPDATE public.mb_track SET title = 'Zzqw Song (Single)' WHERE release_mbid = '{first}' AND medium_no = 1;
+         UPDATE public.mb_track SET title = 'Zzqw Song (Peel Session)' WHERE release_mbid = '{peel}';
+         SELECT public.mb_refresh_search();
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let rows = async |q: &str| {
+        let found = search(&tx, q).await;
+        (found.tracks.iter())
+            .map(|t| format!("{} {}", t.title, t.release_mbid.as_deref().unwrap_or("-")))
+            .collect::<Vec<_>>()
+    };
+    let typed = async |q: &str| {
+        let query = parse_suggest_query(&format!("q={}", q.replace(' ', "+"))).unwrap();
+        let found = suggest_mirror(&tx, &query).await.unwrap();
+        (found.iter())
+            .filter(|s| s.kind == Kind::Track)
+            .map(|s| format!("{} {}", s.title, s.art_url.as_deref().unwrap_or("-")))
+            .collect::<Vec<_>>()
+    };
+    let art = |release: &str| format!("/v1/releases/{release}/art");
+    // What each read shows with the titles confirmed, then without them: the song, by the title
+    // its first release prints or its own, and the Peel Session by its words, or nothing.
+    let read = async || {
+        [
+            rows("zzqw song").await,
+            typed("zzqw so").await,
+            rows("peel session").await,
+            typed("zzqw song (p").await,
+        ]
+    };
+    let confirmed = [
+        vec![format!("Zzqw Song (Single) {first}")],
+        vec![format!("Zzqw Song (Single) {}", art(&first))],
+        vec![format!("Zzqw Song (Peel Session) {peel}")],
+        vec![format!("Zzqw Song (Peel Session) {}", art(&peel))],
+    ];
+    let recorded = [
+        vec![format!("Zzqw Song {first}")],
+        vec![format!("Zzqw Song {}", art(&first))],
+        Vec::new(),
+        Vec::new(),
+    ];
+    let mut wrong = Vec::new();
+    for (step, sql, shown) in STEPS {
+        tx.batch_execute(sql).await.unwrap();
+        let want = if shown { &confirmed } else { &recorded };
+        let got = read().await;
+        if &got != want {
+            wrong.push(format!("{step}: {got:?}"));
+        }
+    }
+    tx.batch_execute(&unreadable("nntune_titles_search", "public, "))
+        .await
+        .unwrap();
+    let got = read().await;
+    if got != recorded {
+        wrong.push(format!("unreadable: {got:?}"));
+    }
+    tx.batch_execute("RESET ROLE").await.unwrap();
+    assert_eq!(read().await, confirmed, "readable again");
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// An album with one release is found like any other: searched and typed with missing music
+/// shown, and while it is playable with missing music hidden, once, under its own release group.
+#[tokio::test]
+async fn an_album_of_one_release_is_found_like_any_other() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    for (name, releases) in [("Qqhl Harbour", 1), ("Qqhl Paper", 2)] {
+        seed_group(&tx, name, releases).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let id = |name: &str, kind: &str| {
+        let sql = "SELECT md5($1 || $2)::uuid::text";
+        let (name, kind) = (name.to_owned(), kind.to_owned());
+        let tx = &tx;
+        async move {
+            tx.query_one(sql, &[&name, &kind])
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        }
+    };
+    let albums = |found: &SearchResults| -> Vec<(String, String)> {
+        (found.albums.iter())
+            .map(|a| (a.title.clone(), a.mbid.clone()))
+            .collect()
+    };
+    let harbour = ("Qqhl Harbour".to_owned(), id("Qqhl Harbour", "group").await);
+    let paper = ("Qqhl Paper".to_owned(), id("Qqhl Paper", "group").await);
+
+    assert_eq!(
+        albums(&search(&tx, "qqhl").await),
+        [paper.clone(), harbour.clone()]
+    );
+    assert_eq!(
+        albums(&search(&tx, "Qqhl Harbour").await),
+        vec![harbour.clone()]
+    );
+
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let typed = parse_suggest_query("q=qqhl").unwrap();
+    let suggested: Vec<_> = (suggest_mirror(&tx, &typed).await.unwrap().into_iter())
+        .filter(|s| s.kind == Kind::Album)
+        .map(|s| (s.title, s.mbid))
+        .collect();
+    assert_eq!(suggested, [paper.clone(), harbour.clone()]);
+
+    let song = id("Qqhl Harbour", "song").await;
+    let query = parse_search_query("q=qqhl&playable=1").unwrap();
+    let playable = search_mirror(&tx, &query, Some(&[song])).await.unwrap();
+    assert_eq!(albums(&playable), [harbour]);
+}
+
+/// An album of one release is found the ways one of several releases is: by its title and its artist
+/// in either order, the artist's last word half typed, and by an `artist:`, `album:`, `label:` or `genre:` tag,
+/// each once, and in the window the handler reads with missing music hidden.
+#[tokio::test]
+async fn an_album_of_one_release_is_found_by_its_artist_too() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('zqar')::uuid, 'Zqar Hits');
+         INSERT INTO public.mb_label (mbid, name) VALUES (md5('zqlabel')::uuid, 'Zqlabel Records');
+         INSERT INTO public.mb_genre (mbid, name) VALUES (md5('zqgenre')::uuid, 'zqgenre');
+         INSERT INTO public.mb_artist_genre (artist_mbid, genre_mbid) VALUES (md5('zqar')::uuid, md5('zqgenre')::uuid);
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           SELECT md5(t)::uuid, t, md5('zqar')::uuid FROM unnest(ARRAY['Zqworld Vud', 'Zqworld Two']) t;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5(t || n)::uuid, md5('zqar')::uuid, t, 2001, md5(t)::uuid
+           FROM unnest(ARRAY['Zqworld Vud', 'Zqworld Two'], ARRAY[1, 2]) v (t, releases),
+                generate_series(1, releases) n;
+         INSERT INTO public.mb_release_label (release_mbid, label_mbid)
+           SELECT mbid, md5('zqlabel')::uuid FROM public.mb_release WHERE artist_mbid = md5('zqar')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let ours = |found: &SearchResults| -> Vec<String> {
+        (found.albums.iter())
+            .filter(|a| a.title.starts_with("Zqworld"))
+            .map(|a| a.title.clone())
+            .collect()
+    };
+    // Each album is found by its own title and artist as the other is; a tag lists just what it names. Once each.
+    let (vud, two) = ("Zqworld Vud", "Zqworld Two");
+    let mut wrong = Vec::new();
+    for (q, want) in [
+        ("Zqworld Vud Zqar Hits", vec![vud]),
+        ("Zqar Hits Zqworld Vud", vec![vud]),
+        ("Zqworld Two Zqar Hits", vec![two]),
+        ("Zqar Hits Zqworld Two", vec![two]),
+        ("Zqworld Vud Zqar Hi", vec![vud]),
+        ("Zqworld Two Zqar Hi", vec![two]),
+        ("artist:\"Zqar Hits\"", vec![two, vud]),
+        ("zqworld artist:zqar", vec![two, vud]),
+        ("album:\"Zqworld Vud\"", vec![vud]),
+        ("label:\"Zqlabel Records\"", vec![two, vud]),
+        ("genre:zqgenre", vec![two, vud]),
+    ] {
+        let got = ours(&search(&tx, q).await);
+        let mut once = got.clone();
+        once.sort();
+        once.dedup();
+        let fits = match q.contains(':') {
+            true => once == want,
+            false => want.iter().all(|w| got.contains(&w.to_string())),
+        };
+        if !fits || once.len() != got.len() {
+            wrong.push(format!("{q}: {got:?}"));
+        }
+    }
+    // With missing music hidden the handler reads a wider window, unrestricted, and keeps what plays.
+    let query = parse_search_query("q=Zqworld+Vud+Zqar+Hits&playable=1").unwrap();
+    let window = SearchQuery {
+        limit: PLAYABLE_WINDOW,
+        ..query
+    };
+    let hidden = ours(&search_mirror(&tx, &window, None).await.unwrap());
+    if hidden.iter().filter(|t| *t == vud).count() != 1 {
+        wrong.push(format!("hidden window: {hidden:?}"));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// An album of one release by an artist whose name thirty others share, with a title forty other albums share,
+/// is found by its exact title with that name, in either order and with the name half typed, as an album of two
+/// releases by the same artist is, and search still answers while the mirror lacks the view of such albums, also
+/// when the view goes after search has looked for it. A failure of the search's own still stands then.
+#[tokio::test]
+async fn an_album_of_one_release_is_found_past_twenty_namesakes() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(
+        "INSERT INTO public.mb_artist (mbid, name)
+           SELECT md5('zqcrowd' || n)::uuid, 'Zqcrowd' FROM generate_series(1, 30) n;
+         INSERT INTO public.mb_artist (mbid, name)
+           SELECT md5('zqother' || n)::uuid, 'Zqother ' || n FROM generate_series(1, 40) n;
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           SELECT md5('zqother-group' || n)::uuid, 'Zqlone Harbour', md5('zqother' || n)::uuid FROM generate_series(1, 40) n;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('zqother-release' || n)::uuid, md5('zqother' || n)::uuid, 'Zqlone Harbour', 2001,
+                  md5('zqother-group' || n)::uuid FROM generate_series(1, 40) n;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('zqcrowd-ours')::uuid, 'Zqcrowd');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           SELECT md5(t)::uuid, t, md5('zqcrowd-ours')::uuid FROM unnest(ARRAY['Zqlone Harbour', 'Zqpair Harbour']) t;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5(t || n)::uuid, md5('zqcrowd-ours')::uuid, t, 2001, md5(t)::uuid
+           FROM unnest(ARRAY['Zqlone Harbour', 'Zqpair Harbour'], ARRAY[1, 2]) v (t, releases),
+                generate_series(1, releases) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let mut wrong = Vec::new();
+    for title in ["Zqlone Harbour", "Zqpair Harbour"] {
+        for q in [
+            format!("{title} Zqcrowd"),
+            format!("Zqcrowd {title}"),
+            format!("{title} Zqcro"),
+        ] {
+            let found = search(&tx, &q).await;
+            let hits = (found.albums.iter())
+                .filter(|a| a.title == title && a.artist.as_deref() == Some("Zqcrowd"))
+                .count();
+            if hits != 1 {
+                wrong.push(format!("{q}: {hits}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    // Before the mirror applies 0115, or once a rollback has dropped its view, search still answers.
+    tx.batch_execute("DROP MATERIALIZED VIEW public.mb_search_album_pair")
+        .await
+        .unwrap();
+    let found = search(&tx, "Zqpair Harbour Zqcrowd").await;
+    assert!(found.albums.iter().any(|a| a.title == "Zqpair Harbour"));
+    // As when a rollback drops the view between the look at the mirror and the album statement.
+    let raw = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", "Zqpair Harbour Zqcrowd")
+        .finish();
+    let query = parse_search_query(&raw).unwrap();
+    let seen = (Editions::read(&tx).await.unwrap(), Pairs::Read);
+    let found = search_as(&tx, &query, None, seen).await.unwrap();
+    assert!(found.albums.iter().any(|a| a.title == "Zqpair Harbour"));
+    tx.rollback().await.unwrap();
+
+    // The view is gone again, but the album statement times out waiting on another session's lock
+    // first. That session lets go as soon as the statement gives up, so a second search would answer.
+    // Albums alone, from a view refreshed without reading the locked table.
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute("REFRESH MATERIALIZED VIEW public.mb_search_album")
+        .await
+        .unwrap();
+    let query = SearchQuery {
+        artists: false,
+        tracks: false,
+        ..query
+    };
+    let mut other = connect().await;
+    let lock = other.transaction().await.unwrap();
+    lock.batch_execute("LOCK TABLE public.mb_release_label IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    tx.batch_execute(
+        "SET LOCAL statement_timeout = 300;
+         DROP MATERIALIZED VIEW public.mb_search_album_pair",
+    )
+    .await
+    .unwrap();
+    let pid: i32 = tx
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let seen = (Editions::read(&tx).await.unwrap(), Pairs::Read);
+    // Watched from a session of its own: a transaction keeps its first look at pg_stat_activity.
+    let watch = connect().await;
+    let let_go = async move {
+        let waiting = "SELECT query_start::text FROM pg_stat_activity
+                       WHERE pid = $1 AND wait_event_type = 'Lock'";
+        let mut first: Option<String> = None;
+        for _ in 0..3000 {
+            let now = watch.query_opt(waiting, &[&pid]).await.unwrap();
+            let now = now.map(|row| row.get::<_, String>(0));
+            if first.is_some() && now != first {
+                return lock.rollback().await.unwrap();
+            }
+            first = first.or(now);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the album statement never waited on the lock");
+    };
+    let (found, ()) = tokio::join!(search_as(&tx, &query, None, seen), let_go);
+    assert!(found.is_err());
 }

@@ -25,6 +25,13 @@ mod search_playable {
         Ok(client)
     }
 
+    /// The listening policy that admits `MEMBER` by invite.
+    fn policy() -> Option<crate::private_listening::PrivateListening> {
+        crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ))
+    }
+
     /// A stable synthetic identifier: `kind` says what it names, `n` which one.
     fn uid(kind: u32, n: u32) -> String {
         format!("{:08x}-0000-4000-8000-{n:012x}", 0x5eed_0000 + kind)
@@ -292,9 +299,7 @@ mod search_playable {
         seed(&db).await;
 
         let mut h = harness();
-        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
-            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
-        ));
+        h.config.private_listening = policy();
         let store = crate::worker_entry::search_store_for_postgres_test(
             connect_search,
             (scope(1), scope(2), scope(3), BUCKET, scope(4)),
@@ -399,4 +404,93 @@ mod search_playable {
         }
     }
 
+    /// The app and the mirror share one database session, as when requests hold all the others.
+    /// A request that reads on a second one waits for itself until it times out.
+    #[tokio::test]
+    async fn a_music_request_answers_on_the_only_free_session_and_waits_for_a_publication() {
+        let mut db = connect_search().await.unwrap();
+        seed(&db).await;
+        let clear = "DELETE FROM track_requests WHERE target_mbid LIKE '5eed%'";
+        db.batch_execute(clear).await.unwrap();
+
+        let mut h = harness();
+        h.config.private_listening = policy();
+        h.config.track_requests = true;
+        let session = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            move || {
+                let session = session.clone();
+                async move {
+                    let held = session.acquire_owned().await.map_err(|_| StoreError)?;
+                    let url = std::env::var("NNTUNE_TEST_DATABASE_URL").unwrap();
+                    let (client, connection) =
+                        tokio_postgres::connect(&url, NoTls).await.map_err(|_| StoreError)?;
+                    tokio::spawn(async move {
+                        let _ = connection.await;
+                        drop(held);
+                    });
+                    Ok(client)
+                }
+            },
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let owner = cookie_of(&ctx.start_session(OWNER).await.unwrap());
+        let send = async |method: &str, path: &str, body: String, binding: Option<&str>| {
+            let request = Request {
+                method: method.into(),
+                path: path.into(),
+                cookie: Some(owner.clone()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: body.into_bytes(),
+            };
+            handle_with_session_binding(&ctx, &request, binding).await
+        };
+        let session = send("GET", "/v1/me/likes/session", String::new(), None).await;
+        let session: Value = serde_json::from_str(&session.body).unwrap();
+        let binding = session["session_binding"].as_str();
+        let ask = async |kind: &str, mbid: String| {
+            let body = serde_json::json!({"kind": kind, "mbid": mbid}).to_string();
+            send("POST", "/v1/track-requests", body, binding).await.status
+        };
+
+        // Release 10 plays. Release 11 holds the same song, but nothing is published under it.
+        assert_eq!(ask("recording", uid(RECORDING, 20)).await, 201);
+        assert_eq!(ask("release", uid(RELEASE, 20)).await, 201);
+        assert_eq!(ask("release", uid(RELEASE, 11)).await, 201);
+        assert_eq!(ask("recording", uid(RECORDING, 10)).await, 409);
+        assert_eq!(ask("release", uid(RELEASE, 10)).await, 409);
+
+        // What plays is read under the target's lock, so a request that waited for a publication
+        // sees it.
+        let mut published = Catalogue(vec!["SET LOCAL session_replication_role = replica".into()]);
+        published.published(90, 20, 21);
+        let publication = db.transaction().await.unwrap();
+        let waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+        publication
+            .execute(crate::track_requests::TARGET_LOCK_SQL, &[&"release", &uid(RELEASE, 21)])
+            .await
+            .unwrap();
+        let publish = async {
+            while publication.query_one(waiting, &[]).await.unwrap().get::<_, i64>(0) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            publication.batch_execute(&published.0.join(";\n")).await.unwrap();
+            publication.commit().await.unwrap();
+        };
+        let (status, ()) = tokio::join!(ask("release", uid(RELEASE, 21)), publish);
+        assert_eq!(status, 409);
+        db.batch_execute(clear).await.unwrap();
+    }
 }

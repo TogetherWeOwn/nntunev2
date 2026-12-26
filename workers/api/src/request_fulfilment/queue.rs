@@ -47,6 +47,8 @@ pub async fn enqueue_request<D: FulfilmentDeps>(
         updated_at: now,
         version: 0,
         last_error: None,
+        releasing: None,
+        settle: None,
         requeues: 0,
     };
     Ok(if deps.store().insert(&job).await? {

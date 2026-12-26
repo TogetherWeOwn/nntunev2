@@ -3,6 +3,8 @@
 use wasm_bindgen::{prelude::*, JsCast};
 use worker::web_sys;
 
+#[path = "fulfilment_import_wasm.rs"]
+mod fulfilment_import;
 #[path = "programmatic_completion_wasm.rs"]
 mod programmatic_completion;
 

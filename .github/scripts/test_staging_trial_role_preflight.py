@@ -158,6 +158,21 @@ class TrialRolePreflightTests(unittest.TestCase):
         self.assertEqual((code, stages, error), (1, [], "Trial role lifecycle refused"))
         psql.assert_not_called()
 
+    def test_database_cases_refuse_off_the_disposable_runner_before_psql(self):
+        refusal = "SystemExit: requires the disposable GitHub-hosted PostgreSQL service"
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True), patch("subprocess.run") as psql:
+            with self.assertRaisesRegex(SystemExit, "disposable GitHub-hosted PostgreSQL"):
+                with scratch_database(ADMIN, preflight.DATABASE):
+                    pass
+            for case in (TrialBindingIdentityTests("test_disposable_binding_identity_query"),
+                         TrialRolePreflightTests("test_isolation")):
+                with self.subTest(case=case.id()):
+                    result = unittest.TestResult()
+                    case.run(result)
+                    self.assertEqual(len(result.errors), 1)
+                    self.assertIn(refusal, result.errors[0][1])
+        psql.assert_not_called()
+
     def test_isolation(self):
         with scratch_database(ADMIN, preflight.DATABASE) as db:
             run_psql(db, f"""

@@ -61,6 +61,7 @@ impl MbRepo for CapRepo {
     async fn release_recordings(
         &self,
         _release_mbid: &str,
+        _titles: nntune_mb::TrackTitles,
     ) -> Result<Option<Vec<Recording>>, RepoError> {
         *self.recordings_calls.borrow_mut() += 1;
         Ok(self.recordings.clone())

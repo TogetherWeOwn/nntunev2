@@ -100,6 +100,10 @@ describe('search and release reads', () => {
 		expect(JSON.parse(String(calls[0].init.body))).toEqual({ query: 'album' });
 		expect(bindingOf(calls[0])).toBe(BINDING);
 		await expectInvalid(client(200, { releases: [{ ...hit, year: '1999' }] }).api.searchTrackRequestReleases('abc', signal()), 200);
+		const named = { ...hit, disambiguation: 'clean' };
+		await expect(client(200, { releases: [named, { ...hit, disambiguation: null }] }).api.searchTrackRequestReleases('abc', signal()))
+			.resolves.toEqual([named, hit]);
+		await expectInvalid(client(200, { releases: [{ ...hit, disambiguation: 7 }] }).api.searchTrackRequestReleases('abc', signal()), 200);
 	});
 
 	it('mirrors the Worker query rule before any request', () => {
@@ -159,6 +163,35 @@ describe('createTrackRequest', () => {
 		expect(bindingOf(calls[0])).toBe(BINDING);
 		await expect(client(200, { ...created, outcome: 'joined' }).api.createTrackRequest('recording', RECORDING, signal()))
 			.resolves.toMatchObject({ outcome: 'joined' });
+	});
+
+	it('sends the release a song was picked on and needs it echoed back', async () => {
+		const onRelease = { ...created, release_mbid: RELEASE };
+		const { api, calls } = client(201, onRelease);
+		await expect(api.createTrackRequest('recording', RECORDING, signal(), RELEASE.toUpperCase())).resolves.toEqual(created);
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'recording', mbid: RECORDING, release_mbid: RELEASE });
+		await expectInvalid(client(201, created).api.createTrackRequest('recording', RECORDING, signal(), RELEASE), 201);
+	});
+
+	it('only acknowledges the exact disc and track the recipient asked for', async () => {
+		const place = { medium_no: 2, track_no: 1 };
+		const reply = { ...created, release_mbid: RELEASE, place };
+		const { api, calls } = client(201, reply);
+		await api.createTrackRequest('recording', RECORDING, signal(), RELEASE, place);
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'recording', mbid: RECORDING, release_mbid: RELEASE, place });
+		for (const other of [null, { medium_no: 1, track_no: 1 }, { medium_no: 2, track_no: 2 }]) {
+			await expectInvalid(client(201, { ...reply, place: other }).api.createTrackRequest('recording', RECORDING, signal(), RELEASE, place), 201);
+		}
+	});
+
+	it.each([
+		['a search row key', 'recording', `${RECORDING}:1`, null],
+		['a release on an album request', 'release', RELEASE, RELEASE],
+		['a malformed release', 'recording', RECORDING, 'single']
+	] as const)('refuses %s before sending anything', async (_name, kind, mbid, release) => {
+		const { api, fetchFn } = client(201, created);
+		await expect(api.createTrackRequest(kind, mbid, signal(), release)).rejects.toThrow('Invalid track request target');
+		expect(fetchFn).not.toHaveBeenCalled();
 	});
 
 	it('refuses to send without the summary binding', async () => {

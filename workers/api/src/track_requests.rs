@@ -2,10 +2,17 @@ use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
-use crate::catalogue::{display_title, display_title_join, recording_artist_join};
+use crate::catalogue::{
+    display_title, display_title_join, recording_artist_join, track_title, Playable,
+};
 use crate::handlers::StoreError;
+use crate::member_playlists::Place;
 use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
+use crate::private_catalogue_playable::playable_tracks;
+use crate::private_listening::PrivateListening;
+use crate::private_playback::browser::BrowserScope;
+use crate::request_fulfilment::{IMPORTS_PAUSED, RECHECKED};
 
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
 pub const MAX_MONTHLY_QUOTA: i32 = 10_000;
@@ -98,11 +105,11 @@ pub struct PlanFeatureRow {
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Allowance {
     Unlimited,
     OwnerOnly,
-    Monthly { plan_id: &'static str, limit: u32 },
+    Monthly { plan_id: String, limit: u32 },
     Service { limit: u32 },
 }
 
@@ -121,7 +128,7 @@ pub fn allowance(
         .iter()
         .find(|row| row.plan_id == effective.plan.as_str())?;
     row.enabled.then(|| Allowance::Monthly {
-        plan_id: effective.plan.as_str(),
+        plan_id: effective.plan.as_str().to_string(),
         limit: limit_of(row.monthly_quota),
     })
 }
@@ -254,8 +261,55 @@ fn bounded_text(raw: String) -> String {
 pub struct RequestTarget {
     pub kind: TargetKind,
     pub mbid: String,
+    /// The release a member picked this recording on; only a recording target carries one.
+    pub release_mbid: Option<String>,
+    pub place: Option<Place>,
+    /// Only for comparing a legacy, unplaced supporter with an exact retry.
+    pub(crate) unique_place: Option<Place>,
     pub title: String,
     pub artist_name: Option<String>,
+}
+
+/// What the listener must already play for a request to be refused, resolved from the mirror
+/// before the request's transaction opens.
+pub struct Playing<'a> {
+    pub policy: &'a PrivateListening,
+    /// The recording at each position. A repeat is listed once for each.
+    pub positions: Vec<String>,
+}
+
+impl Playing<'_> {
+    pub(crate) fn recordings(&self) -> Vec<&str> {
+        let mut asked: Vec<&str> = self.positions.iter().map(String::as_str).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        asked
+    }
+
+    /// A recording plays from any copy unless the member picked it on a release, a release only
+    /// when each of its positions has a copy published under that release. Another edition, or
+    /// part of this one, is not this release.
+    pub(crate) fn plays(&self, target: &RequestTarget, playable: &Playable) -> bool {
+        let release = match target.kind {
+            TargetKind::Release => Some(target.mbid.as_str()),
+            TargetKind::Recording => target.release_mbid.as_deref(),
+        };
+        if let Some(place) = target.place {
+            return playable.copies(&target.mbid).iter().any(|copy| {
+                copy.release.as_deref() == release
+                    && copy.position == Some((place.medium_no, place.track_no))
+            });
+        }
+        let asked = self.recordings();
+        // A recording a release holds twice needs a copy at each position.
+        let filled = |recording: &&str| {
+            let copies = playable.copies(recording).iter();
+            let on_release =
+                copies.filter(|a| release.is_none() || a.release.as_deref() == release);
+            on_release.count() >= self.positions.iter().filter(|p| p == recording).count()
+        };
+        !asked.is_empty() && asked.iter().all(filled)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,6 +366,10 @@ pub struct TargetState {
     pub request_id: Option<String>,
     pub request_status: Option<String>,
     pub supporting: bool,
+    #[serde(skip)]
+    pub(crate) requested_release: Option<String>,
+    #[serde(skip)]
+    pub(crate) requested_place: Option<Place>,
     pub open_request: bool,
 }
 
@@ -319,12 +377,15 @@ pub struct TargetState {
 pub struct ReleaseHit {
     pub mbid: String,
     pub title: String,
+    pub disambiguation: Option<String>,
     pub artist_name: Option<String>,
     pub year: Option<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseTrackHit {
+    #[serde(skip)]
+    pub(crate) unique_on_release: bool,
     pub recording_mbid: String,
     pub title: String,
     pub duration_ms: Option<i32>,
@@ -332,15 +393,15 @@ pub struct ReleaseTrackHit {
     pub track_no: i16,
 }
 
-fn u64_of(value: i64) -> Result<u64, StoreError> {
+pub(crate) fn u64_of(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError)
 }
 
-fn i64_of(value: u64) -> Result<i64, StoreError> {
+pub(crate) fn i64_of(value: u64) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError)
 }
 
-fn get<'a, T: tokio_postgres::types::FromSql<'a>>(
+pub(crate) fn get<'a, T: tokio_postgres::types::FromSql<'a>>(
     row: &'a Row,
     name: &str,
 ) -> Result<T, StoreError> {
@@ -372,6 +433,8 @@ pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRo
         .collect()
 }
 
+/// What counts against a member's quota: each request they made or joined in
+/// the window, unless it was declined, which gives the unit back.
 const USAGE_SQL: &str = "SELECT count(*) AS used FROM track_request_supporters s \
      JOIN track_requests r ON r.id = s.request_id \
      WHERE s.user_id = $1 AND s.requested_at >= $2 AND s.requested_at < $3 \
@@ -414,9 +477,12 @@ fn request_row(row: &Row) -> Result<TrackRequestRow, StoreError> {
 }
 
 const MEMBER_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
-     r.status, r.created_at, r.resolved_at, r.revision, \
-     (SELECT count(*) FROM track_request_supporters c WHERE c.request_id = r.id) AS supporters \
-     FROM track_request_supporters s JOIN track_requests r ON r.id = s.request_id \
+     CASE WHEN n.user_id IS NOT NULL THEN 'fulfilled' ELSE r.status END AS status,
+     r.created_at, coalesce(n.created_at, r.resolved_at) AS resolved_at, r.revision,
+     (SELECT count(*) FROM track_request_supporters c WHERE c.request_id = r.id) AS supporters
+     FROM track_request_supporters s JOIN track_requests r ON r.id = s.request_id
+     LEFT JOIN track_request_notices n ON n.request_id = r.id AND n.user_id = s.user_id
+       AND r.resolved_by IS NULL
      WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id ASC LIMIT $2";
 
 pub async fn member_requests_on(
@@ -433,22 +499,37 @@ pub async fn member_requests_on(
     rows.iter().map(request_row).collect()
 }
 
+// A job the cron asks the source about again (`$2`, the reasons in
+// `RECHECKED`) is not stuck: another member can still join it and is notified
+// when the album arrives.
 const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests m \
      JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-     WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review')) AS stuck";
+     WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review') \
+       AND (j.job->'state'->>'reason' = ANY($2::text[])) IS NOT TRUE) AS stuck";
 
-const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, j.state \
-     FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-     WHERE m.request_id IN (SELECT request_id FROM track_request_supporters \
-       WHERE user_id = $1 ORDER BY requested_at DESC, request_id LIMIT $2)";
+// A scheduled retry (`$3`) or paused pull (`$4`) stays queued.
+// A manually reopened delivery follows its own status until an owner resolves it.
+const MEMBER_JOB_STATES_SQL: &str = "SELECT r.id,
+       CASE WHEN j.job->'state'->>'reason' = ANY($3::text[]) OR j.job->>'last_error' = $4
+              OR (s.release_mbid IS NOT NULL AND j.state = 'playable')
+            THEN 'waiting' ELSE j.state END
+     FROM (SELECT * FROM track_request_supporters WHERE user_id = $1
+           ORDER BY requested_at DESC, request_id LIMIT $2) s
+     JOIN track_requests r ON r.id = s.request_id
+     JOIN fulfilment_job_requests m ON m.request_id = coalesce(r.id || '.' || s.release_mbid, r.id)
+     JOIN fulfilment_jobs j ON j.request_id = m.job_id
+     WHERE NOT (r.status = 'open' AND r.resolved_by IS NOT NULL)";
 
 pub async fn member_job_states_on(
     client: &impl PgQuery,
     user_id: &str,
 ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    let rechecked: &[&str] = &RECHECKED;
     let params = [
         (&user_id as _, Type::TEXT),
         (&MEMBER_LIST_MAX as _, Type::INT8),
+        (&rechecked as _, Type::TEXT_ARRAY),
+        (&IMPORTS_PAUSED as _, Type::TEXT),
     ];
     let rows = client
         .query_typed(MEMBER_JOB_STATES_SQL, &params)
@@ -469,6 +550,7 @@ pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
         ("fulfilled", _) | (_, Some("playable")) => "ready",
         ("declined", _) | (_, Some("failed" | "needs_review")) => "not_found",
         (_, Some("fetching" | "pulling" | "ingesting")) => "fetching",
+        (_, Some("waiting")) => "queued",
         _ => "queued",
     }
 }
@@ -478,7 +560,7 @@ const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
      GROUP BY r.id \
      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
-       count(s.user_id) DESC, r.created_at DESC, r.id ASC LIMIT $1";
+       count(s.user_id) DESC, r.created_at ASC, r.id ASC LIMIT $1";
 
 pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequestRow>, StoreError> {
     let rows = client
@@ -488,12 +570,73 @@ pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequest
     rows.iter().map(request_row).collect()
 }
 
-const SWEEP_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
+/// The exact target a request names is complete and playable: fulfilment made that target playable.
+/// A release gets there only complete; another edition is another target.
+macro_rules! playable_exact {
+    ($kind:literal, $mbid:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM fulfilment_jobs j WHERE j.state = 'playable' \
+               AND j.target_kind = ",
+            $kind,
+            " AND lower(j.target_mbid) = ",
+            $mbid,
+            ")"
+        )
+    };
+}
+
+/// The target's audio is in the shared library.
+macro_rules! in_library {
+    ($kind:literal, $mbid:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND ((",
+            $kind,
+            " = 'release' AND lower(l.release_mbid) = ",
+            $mbid,
+            ") OR (",
+            $kind,
+            " = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
+              WHERE lower(m) = ",
+            $mbid,
+            "))))"
+        )
+    };
+}
+
+/// The target's audio is here: in the shared library, or made playable by fulfilment.
+macro_rules! delivered {
+    ($kind:literal, $mbid:literal) => {
+        concat!(
+            "(",
+            in_library!($kind, $mbid),
+            " OR ",
+            playable_exact!($kind, $mbid),
+            ")"
+        )
+    };
+}
+
+// Only an owner can resolve a reopened delivery (`resolved_by` on an open row).
+// Fulfilment completes playable jobs and notifies each listener once.
+// A read must never complete one silently.
+const SWEEP_SQL: &str = concat!(
+    "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
      resolved_by = NULL, revision = r.revision + 1 \
-     WHERE r.status = 'open' AND EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND \
-       ((r.target_kind = 'release' AND lower(l.release_mbid) = r.target_mbid) OR \
-        (r.target_kind = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
-          WHERE lower(m) = r.target_mbid))))";
+     WHERE r.status = 'open' AND r.resolved_by IS NULL AND ",
+    in_library!("r.target_kind", "r.target_mbid"),
+    "
+           AND NOT EXISTS (SELECT FROM track_request_supporters s
+             WHERE s.request_id = r.id AND s.release_mbid IS NOT NULL)"
+);
+
+const REOPEN_SQL: &str = concat!(
+    "UPDATE track_requests r SET status = 'open', resolved_at = NULL, \
+     resolved_by = CASE WHEN ",
+    delivered!("$2", "$3"),
+    " THEN $4 END, revision = r.revision + 1 \
+     WHERE r.id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
+       WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')"
+);
 
 pub async fn member_sweep_on(
     client: &mut impl PgConnect,
@@ -540,16 +683,25 @@ pub async fn sweep_fulfilled_on(
     }
 }
 
-const AVAILABLE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM library l \
+const AVAILABLE_SQL: &str = concat!(
+    "SELECT EXISTS (SELECT 1 FROM library l \
      WHERE (l.user_id IS NULL OR l.user_id = $1) AND \
        (($3 = 'release' AND lower(l.release_mbid) = $2) OR ($3 = 'recording' AND \
          EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2)))) \
-     AS available";
+     OR ",
+    playable_exact!("$3", "$2"),
+    " AS available"
+);
 
-const TARGET_LOCK_SQL: &str =
+/// Held while a request for this kind and mbid is created, from before `playing` is read until
+/// the request commits. An owner album waits on it before reading the requests it completes.
+pub(crate) const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('track_request:' || $1 || ':' || $2))";
 
-pub async fn create_on(
+/// `playing` is checked on this transaction. While requests hold their connections, a read on
+/// another one could wait for the pool until every one of them times out.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_on(
     client: &mut impl PgConnect,
     user_id: &str,
     target: &RequestTarget,
@@ -557,6 +709,7 @@ pub async fn create_on(
     _month: (u64, u64),
     now: u64,
     new_id: &str,
+    playing: Option<(&Playing<'_>, BrowserScope<'_>)>,
 ) -> Result<CreateOutcome, StoreError> {
     let kind = target.kind.as_str();
     let tx = client.transaction().await.map_err(|_| StoreError)?;
@@ -614,7 +767,7 @@ pub async fn create_on(
             let id: String = get(&row, "id")?;
             let supporters = tx
                 .query_typed(
-                    "SELECT user_id FROM track_request_supporters WHERE request_id = $1 \
+                    "SELECT user_id, release_mbid, medium_no, track_no FROM track_request_supporters WHERE request_id = $1 \
                      FOR KEY SHARE",
                     &[(&id, Type::TEXT)],
                 )
@@ -631,25 +784,52 @@ pub async fn create_on(
             } else {
                 let mut supporting = false;
                 for row in &supporters {
-                    supporting |= get::<String>(row, "user_id")? == user_id;
+                    if get::<String>(row, "user_id")? != user_id {
+                        continue;
+                    }
+                    // One supporter per recording. A different edition cannot be
+                    // acknowledged as the existing choice or silently replace it.
+                    if target.release_mbid.is_some()
+                        && get::<Option<String>>(row, "release_mbid")? != target.release_mbid
+                    {
+                        return Ok(CreateOutcome::SharedRequest);
+                    }
+                    // An old request without a position can only match the sole occurrence.
+                    if target.release_mbid.is_some()
+                        && supporter_place(row)?.or(target.unique_place)
+                            != target.place.or(target.unique_place)
+                    {
+                        return Ok(CreateOutcome::SharedRequest);
+                    }
+                    supporting = true;
                 }
                 Some((id, supporting, supporters.len()))
             }
         }
     };
-    let available = tx
-        .query_typed_one(
-            AVAILABLE_SQL,
-            &[
-                (&user_id, Type::TEXT),
-                (&target.mbid, Type::TEXT),
-                (&kind, Type::TEXT),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    if get::<bool>(&available, "available")? {
-        return Ok(CreateOutcome::AlreadyAvailable);
+    // The recording-level library and job rows say nothing about a particular position.
+    if target.place.is_none() {
+        let available = tx
+            .query_typed_one(
+                AVAILABLE_SQL,
+                &[
+                    (&user_id, Type::TEXT),
+                    (&target.mbid, Type::TEXT),
+                    (&kind, Type::TEXT),
+                ],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if get::<bool>(&available, "available")? {
+            return Ok(CreateOutcome::AlreadyAvailable);
+        }
+    }
+    if let Some((playing, scope)) = playing {
+        let (policy, asked) = (playing.policy, playing.recordings());
+        let found = playable_tracks(&tx, user_id, policy, scope, &asked).await?;
+        if playing.plays(target, &found.into_iter().collect()) {
+            return Ok(CreateOutcome::AlreadyAvailable);
+        }
     }
     if allowance == Allowance::OwnerOnly
         && open
@@ -662,8 +842,10 @@ pub async fn create_on(
         return Ok(CreateOutcome::AlreadySupporting(id.clone()));
     }
     if let Some((id, false, _)) = &open {
+        let rechecked: &[&str] = &RECHECKED;
+        let params = [(id as _, Type::TEXT), (&rechecked as _, Type::TEXT_ARRAY)];
         let stuck = tx
-            .query_typed_one(STUCK_JOB_SQL, &[(id, Type::TEXT)])
+            .query_typed_one(STUCK_JOB_SQL, &params)
             .await
             .map_err(|_| StoreError)?;
         if get::<bool>(&stuck, "stuck")? {
@@ -752,8 +934,16 @@ pub async fn create_on(
         }
     };
     tx.execute_typed(
-        "INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES ($1, $2, $3)",
-        &[(&id, Type::TEXT), (&user_id, Type::TEXT), (&at, Type::INT8)],
+        "INSERT INTO track_request_supporters (request_id, user_id, requested_at, release_mbid, medium_no, track_no) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        &[
+            (&id, Type::TEXT),
+            (&user_id, Type::TEXT),
+            (&at, Type::INT8),
+            (&target.release_mbid, Type::TEXT),
+            (&target.place.map(|p| p.medium_no), Type::INT2),
+            (&target.place.map(|p| p.track_no), Type::INT2),
+        ],
     )
     .await
     .map_err(|_| StoreError)?;
@@ -791,7 +981,19 @@ pub async fn decline_sole_on(
         .map_err(|_| StoreError)
 }
 
-const TARGET_STATES_SQL: &str = "WITH wanted AS (\
+fn supporter_place(row: &Row) -> Result<Option<Place>, StoreError> {
+    match (get(row, "medium_no")?, get(row, "track_no")?) {
+        (Some(medium_no), Some(track_no)) => Ok(Some(Place {
+            medium_no,
+            track_no,
+        })),
+        (None, None) => Ok(None),
+        _ => Err(StoreError),
+    }
+}
+
+const TARGET_STATES_SQL: &str = concat!(
+    "WITH wanted AS (\
        SELECT * FROM unnest($2::text[], $3::text[]) AS w (mbid, kind)), \
      lib AS MATERIALIZED (\
        SELECT lower(l.release_mbid) AS release_mbid, \
@@ -801,18 +1003,25 @@ const TARGET_STATES_SQL: &str = "WITH wanted AS (\
            unnest(l.recording_mbids) AS m WHERE lower(m) = ANY ($2::text[])))) \
      SELECT w.mbid, w.kind, \
        EXISTS (SELECT 1 FROM lib WHERE (w.kind = 'release' AND lib.release_mbid = w.mbid) \
-         OR (w.kind = 'recording' AND w.mbid = ANY (lib.recording_mbids))) AS available, \
-       r.id AS request_id, r.status AS request_status, \
+         OR (w.kind = 'recording' AND w.mbid = ANY (lib.recording_mbids))) OR ",
+    playable_exact!("w.kind", "w.mbid"),
+    " AS available, \
+       r.id AS request_id, r.status AS request_status, r.release_mbid, r.medium_no, r.track_no, \
        COALESCE(r.status = 'open', FALSE) AS supporting, \
        EXISTS (SELECT 1 FROM track_requests o JOIN track_request_supporters os \
          ON os.request_id = o.id WHERE o.target_kind = w.kind AND o.target_mbid = w.mbid \
            AND o.status = 'open') AS open_request \
      FROM wanted w LEFT JOIN LATERAL (\
-       SELECT t.id, t.status FROM track_requests t \
+       SELECT t.id, CASE WHEN n.user_id IS NOT NULL THEN 'fulfilled' ELSE t.status END AS status,
+              s.release_mbid, s.medium_no, s.track_no
+       FROM track_requests t
        JOIN track_request_supporters s ON s.request_id = t.id AND s.user_id = $1 \
+       LEFT JOIN track_request_notices n ON n.request_id = t.id AND n.user_id = s.user_id
+         AND t.resolved_by IS NULL
        WHERE t.target_kind = w.kind AND t.target_mbid = w.mbid \
        ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id ASC \
-       LIMIT 1) r ON TRUE";
+       LIMIT 1) r ON TRUE"
+);
 
 pub async fn target_states_on(
     client: &impl PgQuery,
@@ -841,13 +1050,18 @@ pub async fn target_states_on(
                 request_id: get(row, "request_id")?,
                 request_status: get(row, "request_status")?,
                 supporting: get(row, "supporting")?,
+                requested_release: get(row, "release_mbid")?,
+                requested_place: supporter_place(row)?,
                 open_request: get(row, "open_request")?,
             })
         })
         .collect()
 }
 
-async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, StoreError> {
+pub(crate) async fn actor_is_admin(
+    tx: &impl PgQuery,
+    actor_user_id: &str,
+) -> Result<bool, StoreError> {
     tx.query_typed(
         "SELECT pg_advisory_xact_lock(hashtext('admin_writes'))",
         &[],
@@ -868,7 +1082,7 @@ async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, 
     Ok(crate::admin::is_admin_role(Some(&role)) && !get::<bool>(&actor, "deleting")?)
 }
 
-async fn audit(
+pub(crate) async fn audit(
     tx: &impl PgQuery,
     actor_user_id: &str,
     action: &str,
@@ -976,13 +1190,12 @@ pub async fn admin_set_status_on(
     let updated = match status {
         RequestStatus::Open => {
             tx.execute_typed(
-                "UPDATE track_requests SET status = 'open', resolved_at = NULL, resolved_by = NULL, \
-                 revision = revision + 1 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
-                   WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')",
+                REOPEN_SQL,
                 &[
                     (&request_id, Type::TEXT),
                     (&kind, Type::TEXT),
                     (&mbid, Type::TEXT),
+                    (&actor_user_id, Type::TEXT),
                 ],
             )
             .await
@@ -990,7 +1203,12 @@ pub async fn admin_set_status_on(
         RequestStatus::Fulfilled | RequestStatus::Declined => {
             tx.execute_typed(
                 "UPDATE track_requests SET status = $2, resolved_at = $3, resolved_by = $4, \
-                 revision = revision + 1 WHERE id = $1",
+                 revision = revision + 1 WHERE id = $1
+                 AND ($2 <> 'fulfilled' OR NOT EXISTS (
+                     SELECT FROM track_request_supporters s WHERE s.request_id = $1
+                       AND s.release_mbid IS NOT NULL AND NOT EXISTS (
+                         SELECT FROM track_request_notices n
+                         WHERE n.request_id = s.request_id AND n.user_id = s.user_id)))",
                 &[
                     (&request_id, Type::TEXT),
                     (&status.as_str(), Type::TEXT),
@@ -1122,7 +1340,8 @@ const SEARCH_SQL: &str = "WITH hits AS (\
        UNION \
        (SELECT r.mbid FROM mb_artist a JOIN mb_release r ON r.artist_mbid = a.mbid \
         WHERE a.name ILIKE $1 LIMIT $3)) \
-     SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
+     SELECT r.mbid::text AS mbid, r.title, to_jsonb(r) ->> 'disambiguation' AS disambiguation, \
+       a.name AS artist_name, r.year \
      FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
@@ -1131,6 +1350,7 @@ fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
     Ok(ReleaseHit {
         mbid: get(row, "mbid")?,
         title: get(row, "title")?,
+        disambiguation: get(row, "disambiguation")?,
         artist_name: get(row, "artist_name")?,
         year: get(row, "year")?,
     })
@@ -1161,15 +1381,17 @@ pub async fn search_releases_on(
     hits
 }
 
-const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
+const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, \
+     to_jsonb(r) ->> 'disambiguation' AS disambiguation, a.name AS artist_name, r.year \
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = $1::text::uuid";
 
+/// A release's tracks as a member picks among them: each with the title this release prints.
 const RELEASE_TRACKS_SQL: &str = concat!(
     "SELECT t.recording_mbid::text AS recording_mbid, ",
-    display_title!(),
+    track_title!(),
     " AS title, \
-     rec.duration_ms, t.medium_no, t.track_no \
+     rec.duration_ms, t.medium_no, t.track_no, count(*) OVER (PARTITION BY t.recording_mbid) = 1 AS unique_on_release \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
     display_title_join!(),
     " WHERE t.release_mbid = $1::text::uuid \
@@ -1190,9 +1412,11 @@ pub async fn release_on(
     else {
         return Ok(None);
     };
+    static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let titles = crate::catalogue::track_titles(mirror).await;
     let tracks = mirror
         .query_typed(
-            RELEASE_TRACKS_SQL,
+            titles.shown(&RECORDED, RELEASE_TRACKS_SQL),
             &[(&mbid, Type::TEXT), (&RELEASE_TRACKS_MAX, Type::INT8)],
         )
         .await
@@ -1201,6 +1425,7 @@ pub async fn release_on(
         .iter()
         .map(|row| {
             Ok(ReleaseTrackHit {
+                unique_on_release: get(row, "unique_on_release")?,
                 recording_mbid: get(row, "recording_mbid")?,
                 title: get(row, "title")?,
                 duration_ms: get(row, "duration_ms")?,
@@ -1224,13 +1449,89 @@ fn recording_target_sql() -> &'static str {
     )
 }
 
+// Count before filtering by place. A legacy release-only selection must have exactly one match.
+const ON_RELEASE_SQL: &str = "SELECT medium_no, track_no, appearances = 1 AS unique_place \
+     FROM (SELECT medium_no, track_no, count(*) OVER () AS appearances FROM mb_track \
+           WHERE release_mbid = $1::text::uuid AND recording_mbid = $2::text::uuid) occurrences \
+     WHERE ($3::smallint IS NULL AND appearances = 1) OR (medium_no = $3 AND track_no = $4)";
+
+/// A recording asked for on a release must be one of that release's tracks. An id MusicBrainz
+/// merged away is asked for as the one it merged into, while the mirror vouches for its
+/// redirects; otherwise, and when the survivor is gone, it finds nothing.
 pub async fn resolve_target_on(
     mirror: &impl PgQuery,
     kind: TargetKind,
     mbid: &str,
+    release_mbid: Option<&str>,
 ) -> Result<Option<RequestTarget>, StoreError> {
+    resolve_selection_on(mirror, kind, mbid, release_mbid, None).await
+}
+
+pub async fn resolve_selection_on(
+    mirror: &impl PgQuery,
+    kind: TargetKind,
+    mbid: &str,
+    release_mbid: Option<&str>,
+    place: Option<Place>,
+) -> Result<Option<RequestTarget>, StoreError> {
+    let selected = (mbid, release_mbid);
+    if place.is_some_and(|p| release_mbid.is_none() || p.medium_no < 0 || p.track_no < 0) {
+        return Ok(None);
+    }
+    use crate::catalogue::{current, Entity};
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return Ok(None);
+    }
+    if release_mbid.is_some_and(|release| {
+        kind != TargetKind::Recording || !crate::catalogue::is_catalogue_mbid(release)
+    }) {
+        return Ok(None);
+    }
+    let entity = match kind {
+        TargetKind::Recording => Entity::Recording,
+        TargetKind::Release => Entity::Release,
+    };
+    let current_mbid = current(mirror, entity, mbid).await;
+    let Some(mbid) = current_mbid.map_err(|_| StoreError)? else {
+        return Ok(None);
+    };
+    let release_mbid = match release_mbid {
+        Some(release) => {
+            let current_release = current(mirror, Entity::Release, release).await;
+            let Some(release) = current_release.map_err(|_| StoreError)? else {
+                return Ok(None);
+            };
+            Some(release)
+        }
+        None => None,
+    };
+    // A placed request identifies the original tuple. A redirect is a stale link.
+    if place.is_some() && selected != (mbid.as_str(), release_mbid.as_deref()) {
+        return Ok(None);
+    }
+    let mut unique_place = None;
+    if let Some(release) = &release_mbid {
+        let Some(row) = mirror
+            .query_typed_opt(
+                ON_RELEASE_SQL,
+                &[
+                    (&release, Type::TEXT),
+                    (&mbid, Type::TEXT),
+                    (&place.map(|p| p.medium_no), Type::INT2),
+                    (&place.map(|p| p.track_no), Type::INT2),
+                ],
+            )
+            .await
+            .map_err(|_| StoreError)?
+        else {
+            return Ok(None);
+        };
+        if get::<bool>(&row, "unique_place")? {
+            unique_place = Some(Place {
+                medium_no: get(&row, "medium_no")?,
+                track_no: get(&row, "track_no")?,
+            });
+        }
     }
     let sql = match kind {
         TargetKind::Recording => recording_target_sql(),
@@ -1250,7 +1551,10 @@ pub async fn resolve_target_on(
     }
     Ok(Some(RequestTarget {
         kind,
-        mbid: mbid.to_string(),
+        mbid,
+        release_mbid,
+        place,
+        unique_place,
         title: bounded_text(title),
         artist_name: artist_name.map(bounded_text),
     }))
@@ -1311,7 +1615,7 @@ mod tests {
         assert_eq!(
             allowance(false, &plan(PlanId::Plus, true), &rows),
             Some(Allowance::Monthly {
-                plan_id: "plus",
+                plan_id: "plus".into(),
                 limit: 5
             })
         );
@@ -1321,7 +1625,7 @@ mod tests {
         assert_eq!(
             allowance(false, &plan(PlanId::Max, true), &rows),
             Some(Allowance::Monthly {
-                plan_id: "max",
+                plan_id: "max".into(),
                 limit: 0
             })
         );
@@ -1331,7 +1635,7 @@ mod tests {
         assert_eq!(
             allowance(false, &plan(PlanId::Plus, true), &unlimited),
             Some(Allowance::Monthly {
-                plan_id: "plus",
+                plan_id: "plus".into(),
                 limit: UNLIMITED
             })
         );

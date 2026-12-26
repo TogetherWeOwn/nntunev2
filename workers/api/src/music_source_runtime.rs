@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
@@ -5,6 +6,7 @@ use futures_util::{Stream, StreamExt};
 use nntune_music_source::client::MAX_RESPONSE_BYTES;
 use nntune_music_source::transport::{HttpRequest, HttpResponse, Method, TransportError};
 use nntune_music_source::{HttpMusicSource, HttpTransport, MusicSourceConfig};
+use worker::wasm_bindgen::JsCast;
 
 pub const FLAG_VAR: &str = "REQUEST_FULFILMENT_ENABLED";
 pub const BASE_URL_SECRET: &str = "MUSIC_SOURCE_BASE_URL";
@@ -54,11 +56,121 @@ pub fn source_config_from_env(env: &worker::Env) -> Result<MusicSourceConfig, So
     source_config(flag.as_deref(), base_url.as_deref(), api_key.as_deref())
 }
 
+/// The app's only way to a private source Worker. Nothing else reaches it: its origin is logical.
+pub const SOURCE_BINDING: &str = "SONARI";
+
+/// Where source requests go: public fetch, or a preview's private source Worker through
+/// `SOURCE_BINDING`, under a `.invalid` origin that DNS never answers.
+#[derive(Clone)]
+pub enum SourceRoute {
+    Public,
+    Bound {
+        origin: String,
+        service: worker::worker_sys::Fetcher,
+    },
+}
+
+/// A `.invalid` base must be exactly `https://<site>-sonari.invalid` for this preview's own site,
+/// with the binding present; the binding without that base is refused too. `Some` names the origin.
+pub fn private_origin(
+    base_url: &str,
+    site_origin: Option<&str>,
+    bound: bool,
+) -> Result<Option<String>, SourceUnavailable> {
+    let base = url::Url::parse(base_url).map_err(|_| SourceUnavailable::InvalidConfig)?;
+    let host = base.host_str().unwrap_or_default();
+    if !host.ends_with(".invalid") {
+        return match bound {
+            true => Err(SourceUnavailable::InvalidConfig),
+            false => Ok(None),
+        };
+    }
+    let site = site_origin
+        .and_then(|origin| url::Url::parse(origin).ok())
+        .and_then(|origin| {
+            Some(
+                origin
+                    .host_str()?
+                    .split('.')
+                    .next()?
+                    .strip_suffix("-web")?
+                    .to_owned(),
+            )
+        });
+    let exact = base.port().is_none()
+        && base.path() == "/"
+        && base_url == base.origin().ascii_serialization();
+    match (site, exact, bound) {
+        (Some(site), true, true) if host == format!("{site}-sonari.invalid") => {
+            Ok(Some(base_url.to_owned()))
+        }
+        (_, _, false) => Err(SourceUnavailable::Unconfigured),
+        _ => Err(SourceUnavailable::InvalidConfig),
+    }
+}
+
+impl SourceRoute {
+    pub fn from_env(
+        env: &worker::Env,
+        config: &MusicSourceConfig,
+    ) -> Result<Self, SourceUnavailable> {
+        let service = env.service(SOURCE_BINDING).ok();
+        let site = env.var("TEST_SITE_ORIGIN").ok().map(|v| v.to_string());
+        Ok(
+            match private_origin(config.base_url(), site.as_deref(), service.is_some())? {
+                None => Self::Public,
+                Some(origin) => Self::Bound {
+                    origin,
+                    service: service.ok_or(SourceUnavailable::Unconfigured)?.into_rpc(),
+                },
+            },
+        )
+    }
+
+    /// Sends through the route. A bound route refuses any other origin instead of fetching it.
+    pub(crate) async fn send(
+        &self,
+        req: worker::Request,
+        signal: &worker::AbortSignal,
+    ) -> Result<worker::Response, ()> {
+        let (origin, service) = match self {
+            Self::Public => {
+                return worker::Fetch::Request(req)
+                    .send_with_signal(signal)
+                    .await
+                    .map_err(|_| ())
+            }
+            Self::Bound { origin, service } => (origin, service),
+        };
+        let url = req.url().map_err(|_| ())?;
+        if url.origin().ascii_serialization() != *origin {
+            return Err(());
+        }
+        let init = worker::web_sys::RequestInit::new();
+        init.set_signal(Some(signal.deref()));
+        let promise = service
+            .fetch_with_init(req.inner(), &init)
+            .map_err(|_| ())?;
+        let response = worker::js_sys::futures::JsFuture::from(promise)
+            .await
+            .map_err(|_| ())?;
+        let response: worker::web_sys::Response = response.dyn_into().map_err(|_| ())?;
+        Ok(response.into())
+    }
+}
+
+/// The music source, on its route. Wiring::from_env and any probe share this one constructor.
 pub fn music_source(
     env: &worker::Env,
-) -> Result<HttpMusicSource<WorkerTransport>, SourceUnavailable> {
-    source_config_from_env(env).map(|config| HttpMusicSource::new(config, WorkerTransport))
+) -> Result<HttpMusicSource<SourceTransport>, SourceUnavailable> {
+    let config = source_config_from_env(env)?;
+    let route = SourceRoute::from_env(env, &config)?;
+    Ok(HttpMusicSource::new(config, SourceTransport(route)))
 }
+
+/// The music source client's transport: `WorkerTransport`'s behaviour on the source's route.
+#[derive(Clone)]
+pub struct SourceTransport(pub SourceRoute);
 
 pub struct WorkerTransport;
 
@@ -72,7 +184,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
+async fn fetch(request: HttpRequest, route: &SourceRoute) -> Result<HttpResponse, TransportError> {
     let headers = worker::Headers::new();
     for (name, value) in &request.headers {
         headers
@@ -96,8 +208,8 @@ async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
     let controller = worker::AbortController::default();
     let signal = controller.signal();
     let _abort = AbortOnDrop(Some(controller));
-    let mut response = worker::Fetch::Request(req)
-        .send_with_signal(&signal)
+    let mut response = route
+        .send(req, &signal)
         .await
         .map_err(|_| TransportError::Network)?;
     let headers = response.headers().entries().collect();
@@ -131,17 +243,39 @@ where
     Ok(body)
 }
 
+async fn send_within(
+    request: HttpRequest,
+    timeout_ms: u32,
+    route: &SourceRoute,
+) -> Result<HttpResponse, TransportError> {
+    let deadline = worker::Delay::from(Duration::from_millis(timeout_ms.into()));
+    match select(Box::pin(deadline), Box::pin(fetch(request, route))).await {
+        Either::Left(_) => Err(TransportError::Timeout),
+        Either::Right((result, _)) => result,
+    }
+}
+
 impl HttpTransport for WorkerTransport {
     async fn send(
         &self,
         request: HttpRequest,
         timeout_ms: u32,
     ) -> Result<HttpResponse, TransportError> {
-        let deadline = worker::Delay::from(Duration::from_millis(timeout_ms.into()));
-        match select(Box::pin(deadline), Box::pin(fetch(request))).await {
-            Either::Left(_) => Err(TransportError::Timeout),
-            Either::Right((result, _)) => result,
-        }
+        send_within(request, timeout_ms, &SourceRoute::Public).await
+    }
+
+    async fn sleep_ms(&self, ms: u32) {
+        worker::Delay::from(Duration::from_millis(ms.into())).await;
+    }
+}
+
+impl HttpTransport for SourceTransport {
+    async fn send(
+        &self,
+        request: HttpRequest,
+        timeout_ms: u32,
+    ) -> Result<HttpResponse, TransportError> {
+        send_within(request, timeout_ms, &self.0).await
     }
 
     async fn sleep_ms(&self, ms: u32) {
@@ -196,6 +330,52 @@ mod tests {
             source_config(Some("1"), Some("http://source.example.com"), Some("k")).unwrap_err(),
             SourceUnavailable::InvalidConfig
         );
+    }
+
+    #[test]
+    fn only_this_previews_bound_sonari_origin_is_private() {
+        use SourceUnavailable::{InvalidConfig, Unconfigured};
+        let site = Some("https://ts-nntunev2-pr7-web.example.workers.dev");
+        let own = "https://ts-nntunev2-pr7-sonari.invalid";
+        assert_eq!(private_origin(own, site, true), Ok(Some(own.to_owned())));
+        assert_eq!(private_origin(URL, None, false), Ok(None));
+        assert_eq!(private_origin(URL, site, false), Ok(None));
+        for (base, site, bound, refusal) in [
+            (own, site, false, Unconfigured),
+            (URL, site, true, InvalidConfig),
+            (own, None, true, InvalidConfig),
+            (
+                "https://ts-nntunev2-pr8-sonari.invalid",
+                site,
+                true,
+                InvalidConfig,
+            ),
+            (
+                "https://ts-nntunev2-pr7-sonari.invalid/v1",
+                site,
+                true,
+                InvalidConfig,
+            ),
+            (
+                "https://ts-nntunev2-pr7-sonari.invalid:8443",
+                site,
+                true,
+                InvalidConfig,
+            ),
+            ("https://other.invalid", site, true, InvalidConfig),
+            (
+                own,
+                Some("https://ts-nntunev2-pr7-stream.example.workers.dev"),
+                true,
+                InvalidConfig,
+            ),
+        ] {
+            assert_eq!(
+                private_origin(base, site, bound),
+                Err(refusal),
+                "{base} {site:?} {bound}"
+            );
+        }
     }
 
     #[test]

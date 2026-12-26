@@ -1647,10 +1647,12 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
             .iter()
             .map(version)
             .collect();
+        // Two releases alike in title, year and songs are still two editions.
         assert_eq!(
             versions,
             [
-                (2000.into(), serde_json::json!(["DE", "US"]), 1.into()),
+                (2000.into(), serde_json::json!(["DE"]), 1.into()),
+                (2000.into(), serde_json::json!(["US"]), 1.into()),
                 (2008.into(), serde_json::json!([]), 1.into()),
                 (2020.into(), serde_json::json!([]), 2.into()),
             ],
@@ -1745,6 +1747,7 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
         let audio = Audio {
             release: release.map(str::to_owned),
             track_id: None,
+            position: None,
         };
         let playable = Playable::from_iter([(recording.to_owned(), audio)]);
         cards(Some(&playable))
@@ -1776,7 +1779,7 @@ async fn share_card_reads_one_mirror_row_per_kind() {
                  ('{RELEASE}', 'Album (Deluxe)', 2005, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{EARLY}', 'Album', 1999, '{SNAPSHOT_ARTIST}', '{GROUP}');
              INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234), ('{LORN}', 'Loose', 1);
-             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1);"
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1), ('{RELEASE}', '{RECORDING}', 2, 1), ('{EARLY}', '{LORN}', 1, 2);"
         ))
         .await
         .unwrap();
@@ -1788,10 +1791,29 @@ async fn share_card_reads_one_mirror_row_per_kind() {
             .unwrap()
             .map(|share| serde_json::to_value(share).unwrap())
     };
+    for id in [
+        RECORDING.to_string(),
+        format!("{RECORDING}?release={RELEASE}"),
+        format!("{RECORDING}?release={EARLY}&disc=1&track=2"),
+        format!("{RECORDING}?release={GROUP}&disc=1&track=1"),
+    ] {
+        assert!(read("track", &id).await.is_none(), "{id}");
+    }
+    let repeat = read(
+        "track",
+        &format!("{RECORDING}?release={RELEASE}&disc=2&track=1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeat["place"]["medium_no"], 2);
+    assert_eq!(repeat["album"], "Album (Deluxe)");
     assert_eq!(
-        read("track", RECORDING).await.unwrap(),
+        read("track", &format!("{RECORDING}?release={EARLY}"))
+            .await
+            .unwrap(),
         serde_json::json!({
             "kind": "track", "mbid": RECORDING, "title": "Song", "artist": "Artist",
+            "release_mbid": EARLY, "place": {"medium_no":1, "track_no":1},
             "album": "Album", "year": 1999, "art_url": format!("/v1/art/release/{EARLY}/500"),
         })
     );
@@ -1809,12 +1831,9 @@ async fn share_card_reads_one_mirror_row_per_kind() {
             "album": null, "year": null, "art_url": format!("/v1/art/artist/{SNAPSHOT_ARTIST}/500"),
         })
     );
-    let loose = read("track", LORN).await.unwrap();
-    assert_eq!(
-        (&loose["artist"], &loose["album"]),
-        (&serde_json::Value::Null, &serde_json::Value::Null)
-    );
-    assert_eq!(loose["art_url"], "/v1/art/placeholder");
+    let unique = read("track", LORN).await.unwrap();
+    assert_eq!(unique["release_mbid"], EARLY);
+    assert_eq!(unique["place"]["track_no"], 2);
     assert!(read("track", GROUP).await.is_none());
     assert!(read("album", RECORDING).await.is_none());
     assert!(read("artist", RECORDING).await.is_none());
@@ -1924,7 +1943,12 @@ fn keyset_ids(n: u32) -> (String, String) {
 
 /// Temp tables are per-session, so every read reseeds new connections.
 async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
+    keyset_store_with(rows, "").await
+}
+
+async fn keyset_store_with(rows: &[(&str, u32, u32)], mirror_sql: &str) -> impl Store {
     let (app, mirror) = (client(false).await, mirror_client().await);
+    mirror.batch_execute(mirror_sql).await.unwrap();
     for (owner, position, recording) in rows {
         let release = keyset_ids(*position).0;
         let recording = keyset_ids(*recording).1;
@@ -2032,6 +2056,32 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
         .await
         .unwrap();
     assert_eq!(absent, None);
+    // An id MusicBrainz merged away reads as the recording it merged into, one hop only, while
+    // the mirror vouches for its redirects (`filled_sequence`); without them it reads as absent, as above.
+    let (merged, onward) = (keyset_ids(98).1, keyset_ids(97).1);
+    let (old, older) = (merged.clone(), onward.clone());
+    let redirects = move |filled: &str| {
+        format!(
+            "CREATE TEMP TABLE mb_recording_redirect (old_mbid uuid PRIMARY KEY, recording_mbid uuid NOT NULL);
+             INSERT INTO mb_recording_redirect VALUES ('{old}', '{}'), ('{older}', '{old}');
+             CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint, filled_sequence bigint);
+             INSERT INTO mb_cc0_refresh_state VALUES (true, 7, {filled});",
+            keyset_ids(12).1
+        )
+    };
+    let read = |mbid: String, filled: &'static str| {
+        let redirects = redirects(filled);
+        let rows = &rows;
+        async move {
+            let store = keyset_store_with(rows, &redirects).await;
+            let found = store.mirror_track(&mbid).await.unwrap();
+            found.map(|row| (row.recording_mbid, row.release_mbid))
+        }
+    };
+    let survivor = (keyset_ids(12).1, keyset_ids(12).0);
+    assert_eq!(read(merged.clone(), "7").await, Some(survivor));
+    assert_eq!(read(onward, "7").await, None);
+    assert_eq!(read(merged, "NULL").await, None);
 }
 
 async fn credits_mirror() -> Client {

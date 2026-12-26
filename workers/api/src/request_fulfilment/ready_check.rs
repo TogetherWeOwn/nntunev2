@@ -39,23 +39,34 @@ impl Gap {
     }
 }
 
-fn title_key(title: &str) -> String {
-    title.trim().to_lowercase()
+/// The listed tracks the page does not show playable at their own disc and track.
+pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track> {
+    let shown = page["tracks"].as_array().map_or(&[][..], Vec::as_slice);
+    let on_page = |want: &Track| {
+        shown.iter().any(|track| {
+            track["available"] == true
+                && track["medium_no"] == want.disc
+                && track["track_no"] == want.number
+                && track["mbid"] == want.mbid.as_str()
+        })
+    };
+    expected.iter().filter(|track| !on_page(track)).collect()
 }
 
-pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track> {
-    let shown = page["tracks"].as_array().into_iter().flatten();
-    let shown: Vec<(&str, String)> = shown
-        .filter(|track| track["available"] == true)
-        .filter_map(|track| Some((track["mbid"].as_str()?, title_key(track["title"].as_str()?))))
-        .collect();
-    expected
-        .iter()
-        .filter(|track| {
-            let title = title_key(&track.title);
-            !shown.iter().any(|(m, t)| *m == track.mbid || *t == title)
-        })
-        .collect()
+fn song_plays(
+    playable: &Playable,
+    recording: &str,
+    release: Option<&str>,
+    position: Option<(i16, i16)>,
+) -> bool {
+    match release {
+        None => playable.contains(recording),
+        Some(release) => playable.copies(recording).iter().any(|copy| {
+            copy.release.as_deref() == Some(release)
+                && position.is_none_or(|at| copy.position == Some(at))
+                && copy.track_id.is_some()
+        }),
+    }
 }
 
 fn loggable(value: &str) -> bool {
@@ -115,6 +126,9 @@ pub(super) struct Request {
     pub kind: String,
     pub mbid: String,
     pub title: String,
+    /// The release a supporter chose for a recording, and their place on it.
+    pub release: Option<String>,
+    pub position: Option<(i16, i16)>,
 }
 
 pub(super) struct Release {
@@ -214,7 +228,8 @@ async fn settle(
             });
             off_page(tracks, &page)
         } else {
-            let gone = |t: &&Track| !playable.contains(&t.mbid);
+            let release = r.release.as_deref();
+            let gone = |t: &&Track| !song_plays(&playable, &t.mbid, release, r.position);
             tracks.iter().filter(gone).collect()
         };
         if !missing.is_empty() || tracks.is_empty() {
@@ -264,7 +279,7 @@ async fn settle(
             };
             (track, gap)
         });
-        let (level, event, fields) = Short {
+        let (level, event, mut fields) = Short {
             request: &r.id,
             kind: &r.kind,
             mbid: &r.mbid,
@@ -273,6 +288,9 @@ async fn settle(
             missing: missing.collect(),
         }
         .event();
+        if let Some(release) = &r.release {
+            fields["release_mbid"] = json!(release);
+        }
         totals.errors += usize::from(level == Level::Error);
         deps.emit(level, event, fields);
     }
@@ -286,7 +304,7 @@ pub(crate) use run::{on_the_hour, run};
 mod run {
     use std::time::Duration;
 
-    use futures_util::future::{select, try_join3, Either};
+    use futures_util::future::{join, select, try_join, Either};
     use futures_util::lock::Mutex;
     use serde_json::{json, Value};
     use tokio_postgres::types::Type;
@@ -296,7 +314,9 @@ mod run {
     use super::super::runtime::fulfilment_store;
     use super::super::PgFulfilmentStore;
     use super::{Deps, Reasons, Release, Request, Totals, Track};
-    use crate::catalogue::{release_tracks_statement, Playable, CATALOGUE_RELEASE_TRACKS_MAX};
+    use crate::catalogue::{
+        release_tracks_statement, track_titles, Playable, CATALOGUE_RELEASE_TRACKS_MAX,
+    };
     use crate::catalogue_detail::{self, Kind};
     use crate::ingest_session_stage_policy::worker::secret;
     use crate::logging::{Level, LogRecord, Worker};
@@ -307,12 +327,17 @@ mod run {
     const RECHECK_TIMEOUT_SECS: u64 = 15;
     const MIRROR_STATEMENT_MS: u64 = 5_000;
 
-    const READY_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title \
-         FROM track_requests r WHERE r.status = 'fulfilled' OR EXISTS (\
-           SELECT FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-           WHERE m.request_id = r.id AND j.state = 'playable') \
-         ORDER BY (SELECT count(*) FROM track_request_supporters s WHERE s.request_id = r.id) DESC, \
-           r.created_at, r.id";
+    // A shared recording may have several ready releases and others still
+    // pending. Audit each delivered choice, including partial settlements.
+    const READY_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, s.release_mbid,
+           (to_jsonb(s)->>'medium_no')::smallint, (to_jsonb(s)->>'track_no')::smallint
+         FROM track_requests r JOIN track_request_supporters s ON s.request_id = r.id
+         LEFT JOIN track_request_notices n ON n.request_id = r.id AND n.user_id = s.user_id
+         WHERE r.status = 'fulfilled' OR (r.status = 'open' AND r.resolved_by IS NULL
+           AND (n.user_id IS NOT NULL OR (s.release_mbid IS NULL AND EXISTS (
+             SELECT FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id
+             WHERE m.request_id = r.id AND j.state = 'playable'))))
+         GROUP BY r.id, s.release_mbid, 6, 7 ORDER BY count(*) DESC, r.created_at, r.id";
 
     const REASONS_SQL: &str = "SELECT lower(target_mbid), \
            CASE WHEN bool_or(state NOT IN ('needs_review', 'playable', 'failed')) THEN 'fetch_pending' \
@@ -428,9 +453,11 @@ mod run {
             let tx = mirror.read_only_snapshot().await.map_err(|_| "mirror")?;
             let limit = i64::from(CATALOGUE_RELEASE_TRACKS_MAX);
             let params = [(&mbid as _, Type::TEXT), (&limit as _, Type::INT8)];
-            let ((), rows, page) = try_join3(
-                tx.set_local_statement_timeout(MIRROR_STATEMENT_MS),
-                tx.query_typed(release_tracks_statement(), &params),
+            let limited = tx.set_local_statement_timeout(MIRROR_STATEMENT_MS);
+            let (limited, titles) = join(limited, track_titles(&tx)).await;
+            limited.map_err(|_| "mirror")?;
+            let (rows, page) = try_join(
+                tx.query_typed(release_tracks_statement(titles), &params),
                 catalogue_detail::read(&tx, Kind::ReleaseGroup, mbid, None),
             )
             .await
@@ -483,6 +510,8 @@ mod run {
                 kind: row.get(1),
                 mbid: row.get(2),
                 title: row.get(3),
+                release: row.get(4),
+                position: row.get::<_, Option<i16>>(5).zip(row.get(6)),
             })
             .collect();
         let now = unix_now()?;
@@ -517,23 +546,85 @@ mod tests {
     }
 
     #[test]
-    fn a_track_matches_the_page_by_recording_or_title_only_when_playable() {
+    fn a_ready_song_must_play_on_its_selected_release() {
+        let copy = crate::catalogue::Audio {
+            release: Some("hours".into()),
+            track_id: Some("creek-1".into()),
+            position: Some((1, 1)),
+        };
+        let playable = [("creek".to_owned(), copy)].into_iter().collect();
+        let plays = |release, at| song_plays(&playable, "creek", release, at);
+        assert!(plays(None, None));
+        assert!(plays(Some("hours"), Some((1, 1))));
+        assert!(!plays(Some("hours"), Some((1, 2))));
+        assert!(!plays(Some("boats"), None));
+    }
+
+    #[test]
+    fn a_position_is_filled_only_by_its_own_playable_recording() {
         let expected = [
             track(1, "same", "Renamed on the page"),
-            track(2, "other-edition", " Busy Woman "),
+            track(2, "clean", " Busy Woman "),
             track(3, "silent", "Silent"),
             track(4, "absent", "Bad Reviews"),
         ];
         let page = json!({"tracks": [
-            {"mbid": "same", "title": "One", "available": true},
-            {"mbid": "sibling", "title": "BUSY WOMAN", "available": true},
-            {"mbid": "silent", "title": "Silent", "available": false},
+            {"medium_no": 1, "track_no": 1, "mbid": "same", "title": "One", "available": true},
+            {"medium_no": 1, "track_no": 2, "mbid": "explicit", "title": "BUSY WOMAN", "available": true},
+            {"medium_no": 1, "track_no": 3, "mbid": "silent", "title": "Silent", "available": false},
         ]});
         let missing: Vec<&str> = off_page(&expected, &page)
             .iter()
             .map(|t| t.mbid.as_str())
             .collect();
-        assert_eq!(missing, ["silent", "absent"]);
+        assert_eq!(missing, ["clean", "silent", "absent"]);
+    }
+
+    #[test]
+    fn every_listed_disc_and_track_needs_its_own_recording_shown_there() {
+        let at = |disc, mbid: &str| Track {
+            disc,
+            number: 1,
+            mbid: mbid.into(),
+            title: "Intro".into(),
+        };
+        let row = |disc, mbid: &str| json!({"medium_no": disc, "track_no": 1, "mbid": mbid, "title": "Intro", "available": true});
+        for (case, second, shown, gaps) in [
+            (
+                "same title missing B",
+                "B",
+                vec![row(1, "A")],
+                vec![(2, "B")],
+            ),
+            (
+                "repeat missing disc 2",
+                "A",
+                vec![row(1, "A")],
+                vec![(2, "A")],
+            ),
+            (
+                "swapped A and B",
+                "B",
+                vec![row(1, "B"), row(2, "A")],
+                vec![(1, "A"), (2, "B")],
+            ),
+            ("valid repeat", "A", vec![row(1, "A"), row(2, "A")], vec![]),
+            (
+                "A and B in place",
+                "B",
+                vec![row(1, "A"), row(2, "B")],
+                vec![],
+            ),
+            ("nothing shown", "B", vec![], vec![(1, "A"), (2, "B")]),
+        ] {
+            let expected = [at(1, "A"), at(2, second)];
+            let page = json!({ "tracks": shown });
+            let missing: Vec<(i16, &str)> = off_page(&expected, &page)
+                .iter()
+                .map(|t| (t.disc, t.mbid.as_str()))
+                .collect();
+            assert_eq!(missing, gaps, "{case}");
+        }
     }
 
     #[test]

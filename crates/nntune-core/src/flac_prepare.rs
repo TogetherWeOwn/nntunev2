@@ -1,55 +1,24 @@
 use std::ops::Range;
 
-use crate::flac_preamble::FlacPreamble;
-
-const MAX_COMMENT_BYTES: usize = 64 * 1024;
+pub(crate) const CHANNEL_MASK: &str = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK";
 const MAX_SEEK_POINTS: usize = 65_536;
-const CHANNEL_MASK: &str = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK";
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum PrepareError {
-    Preamble,
-    Tags,
-    FrameGeometry,
-    SeekLimit,
-}
-
-pub(crate) struct FrameSpan {
-    pub(crate) first_sample: u64,
-    pub(crate) samples: u16,
-    pub(crate) bytes: Range<usize>,
-}
-
+#[derive(Debug)]
 struct SeekPoint {
     sample: u64,
     offset: u64,
     samples: u16,
 }
 
-pub(crate) struct PreparedFlac<'a> {
-    preamble: Vec<u8>,
-    audio: &'a [u8],
-    seek: FlacSeekIndex,
-}
-
 /// Sparse, whole-frame seek geometry for one exact FLAC plaintext layout.
 /// This does not authenticate bytes or authorize a storage read.
+#[derive(Debug)]
 pub struct FlacSeekIndex {
     points: Vec<SeekPoint>,
     audio_start: u64,
     audio_len: u64,
     sample_rate: u32,
     total_samples: u64,
-}
-
-impl PreparedFlac<'_> {
-    pub(crate) fn parts(&self) -> (&[u8], &[u8]) {
-        (&self.preamble, self.audio)
-    }
-
-    pub(crate) fn plaintext_range(&self, millis: Range<u64>) -> Option<Range<u64>> {
-        self.seek.plaintext_range(millis)
-    }
 }
 
 impl FlacSeekIndex {
@@ -135,64 +104,35 @@ impl FlacSeekIndex {
     }
 }
 
-pub(crate) fn prepare<'a>(
-    input: &'a [u8],
-    tags: &[(&str, &str)],
-    validated_frames: impl IntoIterator<Item = FrameSpan>,
-) -> Result<PreparedFlac<'a>, PrepareError> {
-    let mut source = FlacPreamble::default();
-    let (info, audio) = source
-        .push(input)
-        .map_err(|()| PrepareError::Preamble)?
-        .ok_or(PrepareError::Preamble)?;
-    let mut seek = FlacSeekIndex::new(info.sample_rate, 0);
-    for frame in validated_frames {
-        if frame.bytes.start as u64 != seek.audio_len
-            || frame.bytes.end <= frame.bytes.start
-            || frame.bytes.end > audio.len()
-            || !source
-                .frame_sizes()
-                .contains(&((frame.bytes.end - frame.bytes.start) as u64))
-            || frame.first_sample != seek.total_samples
-            || frame.samples == 0
-            || frame.samples > info.max_block
-            // RFC 9639 §8.2 exempts the final frame from the minimum.
-            || (frame.samples < info.min_block && frame.bytes.end < audio.len())
-        {
-            return Err(PrepareError::FrameGeometry);
-        }
-        seek.record_frame(frame.samples, frame.bytes.end as u64)
-            .map_err(|()| PrepareError::SeekLimit)?;
-        if seek.total_samples >= 1 << 36 {
-            return Err(PrepareError::FrameGeometry);
-        }
+/// The minimal stored FLAC preamble: the source STREAMINFO, the source
+/// channel mask when it declared one, and a seek table for this exact layout.
+/// Moves `seek` to address the stored file, whose audio follows unchanged.
+pub(crate) fn stored_preamble(
+    stream_info: &[u8; 34],
+    channel_mask: Option<u32>,
+    seek: &mut FlacSeekIndex,
+) -> Vec<u8> {
+    let mut out = b"fLaC".to_vec();
+    block_header(&mut out, 0, stream_info.len());
+    out.extend_from_slice(stream_info);
+    if let Some(mask) = channel_mask {
+        const VENDOR: &[u8] = b"NNTune";
+        let field = format!("{CHANNEL_MASK}=0x{mask:x}");
+        block_header(&mut out, 4, 12 + VENDOR.len() + field.len());
+        out.extend_from_slice(&(VENDOR.len() as u32).to_le_bytes());
+        out.extend_from_slice(VENDOR);
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        out.extend_from_slice(field.as_bytes());
     }
-    if seek.points.is_empty()
-        || seek.audio_len != audio.len() as u64
-        || (info.total_samples != 0 && info.total_samples != seek.total_samples)
-    {
-        return Err(PrepareError::FrameGeometry);
-    }
-
-    let mask = source_channel_mask(&input[42..input.len() - audio.len()], info.channels)
-        .ok_or(PrepareError::Preamble)?;
-    let comments = vorbis_comments(tags, mask)?;
-    let mut preamble = input[..42].to_vec();
-    preamble[4] = 0;
-    block_header(&mut preamble, 4, comments.len());
-    preamble.extend_from_slice(&comments);
-    block_header(&mut preamble, 0x80 | 3, seek.points.len() * 18);
+    block_header(&mut out, 0x80 | 3, seek.points.len() * 18);
     for point in &seek.points {
-        preamble.extend_from_slice(&point.sample.to_be_bytes());
-        preamble.extend_from_slice(&point.offset.to_be_bytes());
-        preamble.extend_from_slice(&point.samples.to_be_bytes());
+        out.extend_from_slice(&point.sample.to_be_bytes());
+        out.extend_from_slice(&point.offset.to_be_bytes());
+        out.extend_from_slice(&point.samples.to_be_bytes());
     }
-    seek.audio_start = preamble.len() as u64;
-    Ok(PreparedFlac {
-        preamble,
-        audio,
-        seek,
-    })
+    seek.audio_start = out.len() as u64;
+    out
 }
 
 fn block_header(out: &mut Vec<u8>, flags: u8, len: usize) {
@@ -200,98 +140,8 @@ fn block_header(out: &mut Vec<u8>, flags: u8, len: usize) {
     out.extend_from_slice(&(len as u32).to_be_bytes()[1..]);
 }
 
-fn take_vorbis_field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let (len, rest) = bytes.split_first_chunk::<4>()?;
-    let (field, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
-    *bytes = rest;
-    Some(field)
-}
-
-fn source_channel_mask(mut blocks: &[u8], channels: u8) -> Option<Option<u32>> {
-    let mut mask = None;
-    let mut seen_comment = false;
-    while let Some(([kind, a, b, c], rest)) = blocks.split_first_chunk::<4>() {
-        let (mut payload, rest) =
-            rest.split_at_checked(u32::from_be_bytes([0, *a, *b, *c]) as usize)?;
-        blocks = rest;
-        if kind & 127 != 4 {
-            continue;
-        }
-        if seen_comment {
-            return None;
-        }
-        seen_comment = true;
-        take_vorbis_field(&mut payload)?;
-        let (count, mut fields) = payload.split_first_chunk::<4>()?;
-        for _ in 0..u32::from_le_bytes(*count) {
-            let field = take_vorbis_field(&mut fields)?;
-            let mut parts = field.splitn(2, |&byte| byte == b'=');
-            if !parts.next()?.eq_ignore_ascii_case(CHANNEL_MASK.as_bytes()) {
-                continue;
-            }
-            let (prefix, hex) = parts.next()?.split_at_checked(2)?;
-            if !prefix.eq_ignore_ascii_case(b"0x") || !hex.first()?.is_ascii_hexdigit() {
-                return None;
-            }
-            let value = u32::from_str_radix(str::from_utf8(hex).ok()?, 16).ok()?;
-            if value >= 1 << 18
-                || value.count_ones() > u32::from(channels)
-                || mask.replace(value).is_some()
-            {
-                return None;
-            }
-        }
-        if !fields.is_empty() {
-            return None;
-        }
-    }
-    Some(mask)
-}
-
-fn vorbis_comments(tags: &[(&str, &str)], mask: Option<u32>) -> Result<Vec<u8>, PrepareError> {
-    const VENDOR: &[u8] = b"NNTune";
-    let count = tags.len() + usize::from(mask.is_some());
-    if count > 256
-        || tags
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case(CHANNEL_MASK))
-    {
-        return Err(PrepareError::Tags);
-    }
-    let mut out = (VENDOR.len() as u32).to_le_bytes().to_vec();
-    out.extend_from_slice(VENDOR);
-    out.extend_from_slice(&(count as u32).to_le_bytes());
-    let layout = mask.map(|value| format!("0x{value:x}"));
-    for (key, value) in tags
-        .iter()
-        .copied()
-        .chain(layout.as_deref().map(|value| (CHANNEL_MASK, value)))
-    {
-        let size = key.len().saturating_add(value.len()).saturating_add(1);
-        if size.saturating_add(4) > MAX_COMMENT_BYTES - out.len()
-            || key.is_empty()
-            || !key.bytes().all(|b| (0x20..=0x7d).contains(&b) && b != b'=')
-            || ["METADATA_BLOCK_PICTURE", "COVERART", "COVERARTMIME"]
-                .iter()
-                .any(|art_key| key.eq_ignore_ascii_case(art_key))
-            || value.contains('\0')
-        {
-            return Err(PrepareError::Tags);
-        }
-        out.extend_from_slice(&(size as u32).to_le_bytes());
-        out.extend_from_slice(key.as_bytes());
-        out.push(b'=');
-        out.extend_from_slice(value.as_bytes());
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
-#[path = "flac_prepare_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-mod boundary_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -305,39 +155,5 @@ mod boundary_tests {
         }
         assert_eq!(seek.record_frame(5, u64::MAX), Ok(()));
         assert_eq!(seek.plaintext_range(5_000..10_000), Some(53..u64::MAX));
-    }
-
-    fn input(comments: &[&[u8]]) -> Vec<u8> {
-        let mut bytes = b"fLaC\x80\0\0\x22\0\x10\0\x10\0\0\x0b\0\0\x0b".to_vec();
-        bytes.extend_from_slice(&((44_100_u64 << 44) | (7 << 36) | 16).to_be_bytes());
-        bytes.extend_from_slice(&[0; 16]);
-        for (index, payload) in comments.iter().enumerate() {
-            bytes[4] = 0;
-            let last = u8::from(index + 1 == comments.len()) << 7;
-            block_header(&mut bytes, last | 4, payload.len());
-            bytes.extend_from_slice(payload);
-        }
-        bytes.extend_from_slice(&[255, 248, 105, 2, 0, 15, 183, 0, 42, 122, 221]);
-        bytes
-    }
-
-    const FRAME: FrameSpan = FrameSpan {
-        first_sample: 0,
-        samples: 16,
-        bytes: 0..11,
-    };
-
-    #[test]
-    fn refuses_frame_spans_outside_declared_byte_bounds() {
-        assert!(prepare(&input(&[]), &[], [FRAME]).is_ok());
-        for (min, max) in [(12, 0), (0, 10)] {
-            let mut bytes = input(&[]);
-            bytes[14] = min;
-            bytes[17] = max;
-            assert_eq!(
-                prepare(&bytes, &[], [FRAME]).err(),
-                Some(PrepareError::FrameGeometry)
-            );
-        }
     }
 }

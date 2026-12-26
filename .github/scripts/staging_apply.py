@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Agent-dispatchable staging migration apply driver."""
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
+import time
 import urllib.parse
+import uuid
 from pathlib import Path
 
 import migration_history
@@ -137,8 +142,332 @@ def apply_overlay(args):
         raise StagingApplyError("overlay apply failed; details redacted") from None
 
 
+PSQL = ["psql", "--no-psqlrc", "--no-password", "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1"]
+# The staging CLI logs in only through an install reservation: a pooler entry for the staging database capped at one
+# server session, in session mode, that the pooler keeps connected as the staging migrator. Reading the pooler's own
+# console takes no PostgreSQL connection slot, so the CLI decides before any login; using the held session opens
+# none, and a second launch, a retry or an aborted run cannot add one. Without that held session it defers.
+RESERVATION_ENV = "PLANETSCALE_MIGRATOR_RESERVATION_URL_STAGING"
+CONSOLE_PSQL = ["psql", "--no-psqlrc", "--no-password", "--quiet", "--no-align", "--pset", "footer=off",
+                "--set", "ON_ERROR_STOP=1"]
+CONSOLE_SQL = "SHOW DATABASES;\n\\echo\nSHOW USERS;\n\\echo\nSHOW CONFIG;\n\\echo\nSHOW SERVERS;\n"
+# The staging installer's own lock, distinct from the runner's apply_migration.ADVISORY_LOCK_KEY. The CLI's one
+# connection takes it without waiting and holds it for the whole run, so two staging installs, from this line or
+# another, never interleave a ledger read with each other's writes. Every read and write checks it is still held.
+INSTALL_LOCK_KEY = 7271902
+ADMIT_SQL = f"SELECT pg_backend_pid()::text || '|' || pg_try_advisory_lock({INSTALL_LOCK_KEY})::text;"
+LOCK_HELD = ("EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND granted "
+             "AND pid = pg_catalog.pg_backend_pid() AND database = (SELECT oid FROM pg_catalog.pg_database "
+             f"WHERE datname = pg_catalog.current_database()) AND classid = 0 AND objid = {INSTALL_LOCK_KEY} "
+             "AND objsubid = 1)")
+LOCK_LOST = "staging-apply: this session does not hold the install lock"
+LOCK_GUARD = f"DO $lock$ BEGIN IF NOT {LOCK_HELD} THEN RAISE EXCEPTION '{LOCK_LOST}'; END IF; END $lock$;\n"
+
+LEDGER_SQL = r"""BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL row_security = off;{local}
+SELECT to_regclass('public.schema_migrations') IS NOT NULL AS has_ledger \gset
+\if :has_ledger
+SELECT json_build_object('database', current_database(), 'rows', COALESCE(
+    (SELECT json_agg(json_build_array(file, sha256)) FROM public.schema_migrations), '[]'::json){install});
+\else
+SELECT json_build_object('database', current_database(), 'rows', '[]'::json{install});
+\endif
+COMMIT;
+"""
+# Read only by the staging CLI: whether its connection holds the install lock, and up to five schema objects no
+# migration of an empty ledger could have made (extension members and the ledger table itself excluded).
+INSTALL_FACTS = r""",
+    'locked', """ + LOCK_HELD + r""",
+    'untracked', (SELECT COALESCE(json_agg(name ORDER BY name), '[]'::json) FROM (
+        SELECT format('%I.%I', n.nspname, o.name) AS name
+        FROM (SELECT 'pg_class'::regclass, oid, relnamespace, relname FROM pg_class
+                WHERE relkind IN ('r', 'p', 'v', 'm', 'f', 'S', 'c')
+                  AND oid IS DISTINCT FROM to_regclass('public.schema_migrations')
+              UNION ALL SELECT 'pg_proc'::regclass, oid, pronamespace, proname FROM pg_proc
+              UNION ALL SELECT 'pg_type'::regclass, oid, typnamespace, typname FROM pg_type WHERE typrelid = 0
+             ) AS o (catalog, oid, namespace, name)
+        JOIN pg_namespace n ON n.oid = o.namespace
+        WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = o.catalog AND d.objid = o.oid
+                          AND d.deptype IN ('e', 'i'))
+        ORDER BY 1 LIMIT 5) AS found)"""
+LATER_RECORDED = "staging-apply: a later app migration is recorded"
+SCHEMA_CHANGED = "staging-apply: schema drift from the recorded prefix"
+
+
+class SessionEnded(Exception):
+    def __init__(self, lines, timed_out=False):
+        super().__init__("psql session ended")
+        self.text, self.timed_out = "\n".join(lines), timed_out
+
+
+class Session:
+    """The staging CLI's one connection: a psql fed through a pipe that takes the install lock, reads and writes. It
+    stops at the first error, which ends the connection, so the server rolls back what was open and drops the lock."""
+
+    def __init__(self, child):
+        self.mark, self.steps = f"staging-apply-{uuid.uuid4().hex}", 0
+        self.proc = subprocess.Popen(PSQL, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     env=child)
+        self.lines = queue.Queue()
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        for raw in self.proc.stdout:
+            self.lines.put(raw.decode("utf-8", "replace").rstrip("\n"))
+        self.lines.put(None)
+
+    def run(self, sql, timeout=180):
+        """Send one step and return the lines it printed; SessionEnded carries them if the session ends first."""
+        self.steps += 1
+        done, out = f"{self.mark}-{self.steps}", []
+        try:
+            self.proc.stdin.write(f"{sql}\nSELECT '{done}';\n".encode())
+            self.proc.stdin.flush()
+        except OSError:
+            pass  # psql has exited; its output says why
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(deadline - time.monotonic(), 0))
+            except queue.Empty:
+                self.close()
+                raise SessionEnded(out, timed_out=True) from None
+            if line is None:
+                raise SessionEnded(out)
+            if line == done:
+                return out
+            out.append(line)
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+
+
+def ended(exc, step):
+    """Why the session ended at `step`, in a fixed vocabulary: never its output, which can carry hosts and values."""
+    from apply_migration import (ALREADY_DIFFERENT, ALREADY_SAME, CONFLICTING_HISTORY, MISSING_PRIOR, WRONG_DATABASE,
+                                 psql_failure_class)
+    text = exc.text
+    if exc.timed_out:
+        return f"{step} did not finish in time; its outcome is unknown; re-run the install, which reads the ledger first"
+    if changed := re.search(re.escape(SCHEMA_CHANGED) + r" \((.*)\)\s*$", text, re.M):
+        return f"the schema changed while {step} waited ({changed.group(1)}); refused before writing it"
+    for marker, reason in ((LOCK_LOST, "this run no longer holds the staging install lock"),
+                           (LATER_RECORDED, "a later app migration was recorded while it waited"),
+                           (ALREADY_SAME, "another writer recorded it while it waited"),
+                           (ALREADY_DIFFERENT, "another writer recorded it with a different sha256"),
+                           (CONFLICTING_HISTORY, "the recorded history conflicts with the manifest"),
+                           (MISSING_PRIOR, "an earlier app migration is not recorded"),
+                           (WRONG_DATABASE, "the connected database is not the expected one")):
+        if marker in text:
+            return f"{reason}; refused before writing {step}"
+    failure = psql_failure_class(text)
+    if failure.startswith("connect-"):
+        return f"could not connect to the staging database [{failure}]; nothing was written; retry later"
+    return (f"psql stopped at {step} [{failure}]; database output redacted; its outcome may be unknown; re-run the "
+            "install, which reads the ledger first")
+
+
+def write_precondition(expected, pins, recorded):
+    """Checked inside the runner's write transaction, under its lock, so what another session commits while this write
+    waits is seen before it: this session still holds the install lock, no later app migration recorded, and the schema
+    exactly what a clean install of the first `recorded` app migrations holds."""
+    from apply_migration import pairs_of
+    from staging_app_schema import FACTS, expected as state
+
+    later = [pair for file, sha, aliases in expected[recorded + 1:] for pair in ((file, sha), *aliases)]
+    pinned = quote_literal(json.dumps(sorted(pins["objects"])))
+    want = quote_literal(json.dumps(state(pins, recorded), sort_keys=True))
+    return f"""SET LOCAL search_path = pg_catalog;
+{LOCK_GUARD}DO $staging$
+DECLARE
+    live jsonb := {FACTS}::jsonb;
+    changed text;
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.schema_migrations WHERE {pairs_of(later)}) THEN
+        RAISE EXCEPTION '{LATER_RECORDED}';
+    END IF;
+    SELECT string_agg(name, ', ' ORDER BY name) INTO changed FROM (
+        SELECT name FROM jsonb_array_elements_text({pinned}::jsonb) AS name
+        WHERE live ->> name IS DISTINCT FROM {want}::jsonb ->> name ORDER BY name LIMIT 5) AS drifted;
+    IF changed IS NOT NULL THEN
+        RAISE EXCEPTION '{SCHEMA_CHANGED} (%)', changed;
+    END IF;
+END
+$staging$;
+SET LOCAL search_path = public, pg_catalog;"""
+
+
+def check_prefix(payload, expected, expected_database, pins=None):
+    """Count the app migrations the ledger records, refusing unless they are exactly the manifest's first ones.
+
+    With pins (the staging CLI), also refuse unless the reading connection holds the install lock, refuse an empty
+    ledger over a schema that already holds objects, and refuse a schema that is not the one a clean install of the
+    recorded migrations has: idempotent migrations would keep objects of another shape, and a finished ledger would
+    vouch for a schema that was rolled back."""
+    from staging_api_schema_gate import compare
+
+    try:
+        database, rows = payload["database"], [tuple(row) for row in payload["rows"]]
+        locked, untracked, schema = (True, [], {}) if pins is None else (
+            payload["locked"], [str(n) for n in payload["untracked"]], payload["schema"])
+        if not isinstance(schema, dict):
+            raise TypeError
+    except (KeyError, TypeError, ValueError):
+        raise StagingApplyError("ledger read failed; details redacted") from None
+    if database != expected_database:
+        raise StagingApplyError("connected database does not match the expected database")
+    if locked is not True:
+        raise StagingApplyError("this run does not hold the staging install lock; retry the install")
+    if len(rows) > len(expected) or not compare(expected[:len(rows)], rows):
+        raise StagingApplyError("the recorded ledger is not a checksum-valid prefix of the app manifest; "
+                                "reconcile it before applying")
+    if not rows and untracked:
+        raise StagingApplyError("the ledger is empty but the database already holds schema objects "
+                                f"({', '.join(untracked)}); reconcile it before applying")
+    if pins is not None:
+        from staging_app_schema import drift
+        if changed := drift(pins, len(rows), schema):
+            raise StagingApplyError(f"the schema is not what a clean install of the {len(rows)} recorded app migrations "
+                                    f"holds ({', '.join(changed[:5])}); reconcile it before applying")
+    return len(rows)
+
+
+def recorded_prefix(expected, child, expected_database):
+    """Production's read: the ledger alone, in a psql session of its own."""
+    result = subprocess.run(PSQL, input=LEDGER_SQL.format(install="", local=""), text=True, capture_output=True,
+                            timeout=60, env=child)
+    try:
+        if result.returncode != 0:
+            raise ValueError
+        payload = migration_history.decode_json(result.stdout)
+    except (migration_history.HistoryError, ValueError):
+        raise StagingApplyError("ledger read failed; details redacted") from None
+    return check_prefix(payload, expected, expected_database)
+
+
+def session_prefix(session, expected, expected_database, pins):
+    """The staging CLI's read on its own connection: ledger, lock and schema in one snapshot."""
+    from staging_app_schema import FACTS
+
+    install = INSTALL_FACTS + ",\n    'schema', " + FACTS
+    try:
+        lines = session.run(LEDGER_SQL.format(install=install, local="\nSET LOCAL search_path = pg_catalog;"),
+                            timeout=120)
+        payload = migration_history.decode_json("\n".join(lines))
+    except (SessionEnded, migration_history.HistoryError, ValueError) as exc:
+        if isinstance(exc, SessionEnded) and not exc.timed_out:
+            from apply_migration import psql_failure_class
+            if (failure := psql_failure_class(exc.text)).startswith("connect-"):
+                raise StagingApplyError(f"could not connect to the staging database [{failure}]; nothing was "
+                                        "written; retry later") from None
+        raise StagingApplyError("ledger read failed; details redacted") from None
+    return check_prefix(payload, expected, expected_database, pins)
+
+
+def reserved_backend(database_url, console_url):
+    """Before any PostgreSQL login: the pid of the one session the pooler holds for this install, read from the pooler's
+    console. Defers unless the console reports the staging database capped at one server session, session pooling for
+    the migrator, and that one session idle and logged in as the migrator."""
+    from apply_migration import ApplyError, connection_env
+
+    def deferred(why):
+        return StagingApplyError(f"deferred before any database login: {why}; nothing was written; retry later")
+
+    if not console_url:
+        raise deferred(f"no install reservation is configured ({RESERVATION_ENV})")
+    try:
+        console = connection_env(normalize_url(console_url, "pgbouncer"))
+    except (ApplyError, StagingApplyError):
+        raise deferred("the install reservation URL is malformed") from None
+    target = connection_env(database_url)
+    if (console["PGHOST"], console["PGPORT"]) != (target["PGHOST"], target["PGPORT"]):
+        raise deferred("the staging migrator URL does not reach the reservation's pooler")
+    del console["PGOPTIONS"]
+    try:
+        result = subprocess.run(CONSOLE_PSQL, input=CONSOLE_SQL, env=console, text=True, capture_output=True, timeout=30)
+        databases, users, config, servers = ([dict(zip(head.split("|"), row.split("|"))) for row in rows]
+                                             for head, *rows in map(str.splitlines, result.stdout.split("\n\n")))
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        result = None
+    if result is None or result.returncode != 0:
+        raise deferred("the reservation's pooler did not answer")
+    database, user = target["PGDATABASE"], target["PGUSER"]
+    entry = next((row for row in databases if row.get("name") == database), {})
+    mode = (next((row.get("pool_mode") for row in users if row.get("name") == user), "") or entry.get("pool_mode")
+            or next((row.get("value") for row in config if row.get("key") == "pool_mode"), ""))
+    held = [row for row in servers if row.get("database") == database]
+    if entry.get("database") != database or entry.get("max_connections") != "1":
+        raise deferred("the pooler does not cap the staging database at one server session")
+    if mode != "session":
+        raise deferred("the pooler does not keep each client on one server session")
+    if (len(held) != 1 or held[0].get("user") != user or held[0].get("state") not in ("idle", "used")
+            or held[0].get("close_needed") != "0" or not held[0].get("remote_pid", "").isdigit()):
+        raise deferred("the pooler holds no idle session reserved for the staging migrator")
+    return int(held[0]["remote_pid"])
+
+
+def admit(session, reserved):
+    """The run's first step on its one connection: it is on the reserved session and takes the install lock without
+    waiting, so a deferral frees the reservation at once."""
+    try:
+        pid, locked = (session.run(ADMIT_SQL, timeout=60) or [""])[0].split("|")
+    except SessionEnded as exc:
+        raise StagingApplyError(ended(exc, "the install lock")) from None
+    except ValueError:
+        raise StagingApplyError("the install lock read failed; nothing was written; retry later") from None
+    if pid != str(reserved):
+        raise StagingApplyError("deferred: the pooler gave this run a session other than the reserved one; nothing "
+                                "was written; retry later")
+    if locked != "true":
+        raise StagingApplyError("deferred: another install holds the staging install lock; nothing was written; "
+                                "retry later")
+
+
+def install(session, files, expected, position, pins, data_root, applied_by, expected_database, progress_path, done):
+    """The staging CLI's install on its one connection, which holds the install lock: read, apply what is pending, read
+    again."""
+    import apply_migration
+
+    manifest = Path(data_root) / "migrations/manifest.toml"
+    recorded = session_prefix(session, expected, expected_database, pins)
+    for filename in files:
+        if position[filename] < recorded:
+            print(f"apply-migration: {filename} already recorded; nothing applied")
+            continue
+        if position[filename] > recorded:
+            raise StagingApplyError("an earlier app migration is not recorded; apply migrations in manifest order")
+        with open(progress_path, "w") as handle:
+            handle.write(filename)
+        try:
+            sql, _name, _sha, target = apply_migration.compose(
+                Path(data_root) / "migrations" / filename, manifest, applied_by,
+                expect_database=expected_database, precondition=write_precondition(expected, pins, recorded))
+        except apply_migration.ApplyError as exc:
+            print(f"apply-migration: {exc}", file=sys.stderr)
+            raise StagingApplyError(f"apply refused on the first failure at migrations/{filename}") from None
+        try:
+            session.run(f"BEGIN;\n{LOCK_GUARD}{apply_migration.ddl_sql(expected_database)}COMMIT;")
+            session.run(f"BEGIN;\n{sql}COMMIT;")
+        except SessionEnded as exc:
+            print(f"apply-migration: {ended(exc, f'migrations/{filename}')}", file=sys.stderr)
+            raise StagingApplyError(f"apply refused on the first failure at migrations/{filename}") from None
+        print(f"apply-migration: {filename} ({target}) recorded for {applied_by}")
+        done.append(filename)
+        recorded += 1
+    session_prefix(session, expected, expected_database, pins)
+
+
 def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
-                expected_database, environ=None):
+                expected_database, environ=None, exclusive=False):
+    from staging_api_schema_gate import GateError, load_expected
+
     trusted_root = str(Path(trusted_root).resolve())
     data_root = str(Path(data_root).resolve())
     source = _env(environ)
@@ -152,12 +481,48 @@ def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
     script = trusted_script_path(trusted_root)
     if not Path(script).is_file():
         raise StagingApplyError("trusted apply_migration.py is missing")
+    try:
+        expected = load_expected(Path(data_root) / "migrations/manifest.toml")
+    except GateError as exc:
+        raise StagingApplyError(f"invalid migration manifest: {exc}") from None
+    position = {name: index for index, entry in enumerate(e for e in entries if e.get("target") == "app")
+                for name in entry_names(entry)}
+    for filename in files:
+        if not FILE_RE.fullmatch(filename):
+            raise StagingApplyError("manifest carries a malformed migration filename")
     done = []
     progress_path = source.get("APPLY_PROGRESS", ".apply-progress")
     try:
+        if exclusive:
+            from staging_app_schema import PINS, covers
+            try:
+                pins = migration_history.decode_json(trusted_script_path(trusted_root, PINS).read_text())
+            except (OSError, ValueError):
+                pins = None
+            if not covers(pins, [(file, sha) for file, sha, _aliases in expected]):
+                raise StagingApplyError(f"{TRUSTED_DIRNAME}/{PINS} is not the generated pins of this exact manifest; "
+                                        "regenerate it with staging_app_schema.py")
+            from apply_migration import connection_env
+            reserved = reserved_backend(database_url, source.get(RESERVATION_ENV, ""))
+            session = Session(connection_env(database_url))
+            try:
+                admit(session, reserved)
+                install(session, files, expected, position, pins, data_root, applied_by, expected_database,
+                        progress_path, done)
+            finally:
+                session.close()
+            return done
+        # Production passes exclusive=False: its deploys are serialised by the workflow and it reads its own ledger.
+        reader = evidence_child_env(database_url, expected_database)
+        recorded = 0
         for filename in files:
-            if not FILE_RE.fullmatch(filename):
-                raise StagingApplyError("manifest carries a malformed migration filename")
+            # Read the ledger again before every write that could add a row, so a history another
+            # writer changed since the last read is refused before this run builds on it.
+            if position[filename] >= recorded:
+                recorded = recorded_prefix(expected, reader, expected_database)
+                if position[filename] > recorded:
+                    raise StagingApplyError("an earlier app migration is not recorded; "
+                                            "apply migrations in manifest order")
             with open(progress_path, "w") as handle:
                 handle.write(filename)
             # -E -s ignores PYTHONPATH and the user site-packages but
@@ -179,6 +544,7 @@ def apply_files(trusted_root, data_root, migration_file, applied_by, mode,
                 raise StagingApplyError(
                     f"apply refused on the first failure at migrations/{filename}")
             done.append(filename)
+        recorded_prefix(expected, reader, expected_database)
     finally:
         output_path = source.get("GITHUB_OUTPUT")
         if output_path:
@@ -508,7 +874,7 @@ def main(argv=None):
             apply_overlay(args)
         elif args.phase == "apply":
             apply_files(args.trusted_root, args.data_root, args.file,
-                        args.applied_by, args.mode, args.expect_database)
+                        args.applied_by, args.mode, args.expect_database, exclusive=True)
         elif args.phase == "evidence":
             run_evidence(args.data_root, args.file, args.applied_files,
                          args.apply_outcome, args.expect_database)

@@ -1,12 +1,13 @@
-use futures_util::future::{try_join3, try_join4};
+use futures_util::future::{try_join, try_join3, try_join4};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{
+    error::SqlState,
     types::{ToSql, Type},
     Error, Row,
 };
 
 use crate::{
-    catalogue::release_art_path,
+    catalogue::{release_art_path, TrackTitles},
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
     postgres::PgQuery,
@@ -178,6 +179,9 @@ pub struct TrackHit {
     pub track_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit: Option<bool>,
+    /// Disc and track on `release_mbid` of a row found by that edition's own title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<(i16, i16)>,
 }
 
 impl Credited for TrackHit {
@@ -192,6 +196,13 @@ impl Credited for TrackHit {
 
 impl TrackHit {
     pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
+        // A row found by an edition's title plays that edition's copy at that position or nothing.
+        if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
+            let copy = playable.exact(&self.mbid, release, Some(at));
+            self.available = copy.is_some();
+            self.track_id = copy.and_then(|a| a.track_id.clone());
+            return;
+        }
         self.available = playable.contains(&self.mbid);
         self.track_id = playable.track_id(&self.mbid, self.release_mbid.as_deref());
     }
@@ -283,11 +294,97 @@ enum Kind {
 }
 
 impl Kind {
-    fn statement(self) -> &'static str {
+    fn statement(self, editions: Editions, pairs: Pairs) -> &'static str {
+        static TRACKS: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
+        static ALBUMS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         match self {
             Self::Artists => ARTISTS_SQL,
-            Self::Albums => ALBUMS_SQL,
-            Self::Tracks => TRACKS_SQL,
+            Self::Albums if pairs == Pairs::Read => ALBUMS_SQL,
+            Self::Albums => ALBUMS.get_or_init(|| crate::catalogue::cut(ALBUMS_SQL, "pairs")),
+            Self::Tracks => editions.statement(&TRACKS, TRACKS_SQL),
+        }
+    }
+}
+
+/// What a track read takes of edition titles: it searches them where the mirror indexes them
+/// (`mb_search_edition`, tests/fixtures/mb_search_edition.sql) and the API may read that, and
+/// shows the title a row's release prints, both only while the mirror vouches for its titles
+/// ([`TrackTitles`]). Asked on every read the cache misses, so a change is followed at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Editions {
+    Searched,
+    Shown,
+    Hidden,
+}
+
+impl Editions {
+    pub(crate) async fn read(db: &impl PgQuery) -> Result<Self, StoreError> {
+        if crate::catalogue::track_titles(db).await == TrackTitles::Recorded {
+            return Ok(Self::Hidden);
+        }
+        let sql = "SELECT coalesce(has_table_privilege(to_regclass('public.mb_search_edition'), 'SELECT'), false)";
+        let indexed: bool = (db.query_typed_one(sql, &[]).await)
+            .and_then(|row| row.try_get(0))
+            .map_err(|_| StoreError)?;
+        Ok(if indexed { Self::Searched } else { Self::Shown })
+    }
+
+    /// `sql` as it reads: whole, without the arm between its `editions` markers, or without
+    /// everything between its `titles` markers, that arm included.
+    pub(crate) fn statement(
+        self,
+        cells: &'static [std::sync::OnceLock<String>; 2],
+        sql: &'static str,
+    ) -> &'static str {
+        match self {
+            Self::Searched => sql,
+            Self::Shown => cells[0].get_or_init(|| crate::catalogue::cut(sql, "editions")),
+            Self::Hidden => TrackTitles::Recorded.shown(&cells[1], sql),
+        }
+    }
+}
+
+/// Whether album search reads 0115's `mb_search_album_pair`: only once the mirror has it and the
+/// API may read it. The deploy ships the API on merge and the mirror applies its own migrations
+/// later, or drops the view first in a rollback. Asked on every read the cache misses, and again
+/// when a search finds it withdrawn ([`search_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pairs {
+    Read,
+    Cut,
+}
+
+impl Pairs {
+    async fn read(db: &impl PgQuery) -> Result<Self, StoreError> {
+        let sql = "SELECT coalesce(has_table_privilege(to_regclass('public.mb_search_album_pair'), 'SELECT'), false)";
+        let readable: bool = (db.query_typed_one(sql, &[]).await)
+            .and_then(|row| row.try_get(0))
+            .map_err(|_| StoreError)?;
+        Ok(if readable { Self::Read } else { Self::Cut })
+    }
+}
+
+/// Why a search statement failed: the mirror withdrew a view that [`Editions`] or [`Pairs`] found
+/// (dropped it, or took the API's right to read it), or anything else, a timeout or cancellation
+/// included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    Withdrawn,
+    Other,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        let withdrawn = error.as_db_error().is_some_and(|db| {
+            [SqlState::UNDEFINED_TABLE, SqlState::INSUFFICIENT_PRIVILEGE].contains(db.code())
+                && ["mb_search_album_pair", "mb_search_edition"]
+                    .iter()
+                    .any(|view| db.message().contains(view))
+        });
+        if withdrawn {
+            Self::Withdrawn
+        } else {
+            Self::Other
         }
     }
 }
@@ -299,15 +396,15 @@ fn contains(value: &str) -> String {
 async fn run<T>(
     db: &impl PgQuery,
     wanted: bool,
-    kind: Kind,
+    (kind, editions, pairs): (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, Error>,
-) -> Result<Vec<T>, StoreError> {
+) -> Result<Vec<T>, Failure> {
     if !wanted {
         return Ok(Vec::new());
     }
-    let bound = i64::try_from(query.limit).map_err(|_| StoreError)?;
+    let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
     let pattern = like_pattern(&query.text);
     let filters = &query.filters;
     let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
@@ -377,13 +474,10 @@ async fn run<T>(
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
-    db.query_typed(kind.statement(), &params)
-        .await
-        .map_err(|_| StoreError)?
-        .iter()
-        .map(hit)
-        .collect::<Result<_, _>>()
-        .map_err(|_| StoreError)
+    let rows = db
+        .query_typed(kind.statement(editions, pairs), &params)
+        .await?;
+    Ok(rows.iter().map(hit).collect::<Result<_, _>>()?)
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {
@@ -412,6 +506,8 @@ pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
     let release_mbid: Option<String> = row.try_get("release_mbid")?;
     let artist_mbid: Option<String> = row.try_get("artist_mbid")?;
     let artist: Option<String> = row.try_get("artist")?;
+    // Only tracks.sql reads positions; the other statements sharing this have no such columns.
+    let at = |name| row.try_get::<_, Option<i16>>(name).ok().flatten();
     let Credit {
         artists,
         artist_credit,
@@ -431,6 +527,7 @@ pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
         available: false,
         track_id: None,
         explicit: None,
+        position: at("medium_no").zip(at("track_no")),
     })
 }
 
@@ -447,7 +544,7 @@ pub(crate) async fn recordings(
         .map_err(|_| StoreError)
 }
 
-async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreError> {
+async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), Failure> {
     let Some(floor) = floor else {
         return Ok(());
     };
@@ -455,7 +552,7 @@ async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreE
     db.query_typed(set, &[(&floor, Type::TEXT)])
         .await
         .map(drop)
-        .map_err(|_| StoreError)
+        .map_err(Failure::from)
 }
 
 pub(crate) async fn search_mirror(
@@ -470,7 +567,47 @@ pub(crate) async fn search_mirror(
         Some(recordings) => Some(Only::read(db, recordings).await?),
         None => None,
     };
-    let keep = |pick: fn(&Only) -> &[String]| only.as_ref().map(pick);
+    let seen = try_join(Editions::read(db), Pairs::read(db)).await?;
+    search_as(db, query, only.as_ref(), seen).await
+}
+
+/// A view or its grant can disappear after inspection. Return to the savepoint
+/// and retry once only if that failure coincides with a changed mirror.
+/// Propagate timeouts, cancellations and unrelated errors immediately.
+async fn search_as(
+    db: &impl PgQuery,
+    query: &SearchQuery,
+    only: Option<&Only>,
+    seen: (Editions, Pairs),
+) -> Result<SearchResults, StoreError> {
+    // Polled first, so the savepoint goes ahead of the search's statements on the connection.
+    let savepoint = async {
+        (db.execute_typed("SAVEPOINT search", &[]).await)
+            .map(drop)
+            .map_err(Failure::from)
+    };
+    match try_join(savepoint, search_once(db, query, only, seen)).await {
+        Ok(((), found)) => return Ok(found),
+        Err(Failure::Other) => return Err(StoreError),
+        Err(Failure::Withdrawn) => {}
+    }
+    (db.execute_typed("ROLLBACK TO SAVEPOINT search", &[]).await).map_err(|_| StoreError)?;
+    let now = try_join(Editions::read(db), Pairs::read(db)).await?;
+    if now == seen {
+        return Err(StoreError);
+    }
+    search_once(db, query, only, now)
+        .await
+        .map_err(|_| StoreError)
+}
+
+async fn search_once(
+    db: &impl PgQuery,
+    query: &SearchQuery,
+    only: Option<&Only>,
+    (editions, pairs): (Editions, Pairs),
+) -> Result<SearchResults, Failure> {
+    let keep = |pick: fn(&Only) -> &[String]| only.map(pick);
     let (artists_only, albums_only, tracks_only) = (
         keep(|o| &o.artists),
         keep(|o| &o.groups),
@@ -486,13 +623,27 @@ pub(crate) async fn search_mirror(
         run(
             db,
             wants_artists,
-            Kind::Artists,
+            (Kind::Artists, editions, pairs),
             query,
             artists_only,
             artist,
         ),
-        run(db, wants_albums, Kind::Albums, query, albums_only, album),
-        run(db, wants_tracks, Kind::Tracks, query, tracks_only, track),
+        run(
+            db,
+            wants_albums,
+            (Kind::Albums, editions, pairs),
+            query,
+            albums_only,
+            album,
+        ),
+        run(
+            db,
+            wants_tracks,
+            (Kind::Tracks, editions, pairs),
+            query,
+            tracks_only,
+            track,
+        ),
     )
     .await?;
     let mut results = SearchResults {
@@ -506,8 +657,22 @@ pub(crate) async fn search_mirror(
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
-            run(db, short_albums, Kind::Albums, query, albums_only, album),
-            run(db, short_tracks, Kind::Tracks, query, tracks_only, track),
+            run(
+                db,
+                short_albums,
+                (Kind::Albums, editions, pairs),
+                query,
+                albums_only,
+                album,
+            ),
+            run(
+                db,
+                short_tracks,
+                (Kind::Tracks, editions, pairs),
+                query,
+                tracks_only,
+                track,
+            ),
         )
         .await?;
         if short_albums {

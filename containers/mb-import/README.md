@@ -17,11 +17,278 @@ Container image for the two batch jobs behind `nntunev2-mb`
 authorizes signed hourly packets for the private non-commercial launch.
 The [Live Data Feed job](#live-data-feed-replay) uses a separate entry point.
 
+## Publication during catalogue changes
+
+**Stop before import, replay, replacement or restore unless the coordinator
+below is in service.** This tree supplies only the writer. It cannot close
+admission in a separate application database on its own. There is no
+production coordinator here. Never install the disposable test fixture to
+enable a job. Neither stopping a timer nor changing a grant proves that a
+publication has finished.
+
+### Required application contract
+
+All publishers, including automatic and manual imports, recovery jobs and
+every way of turning publication back on, must share one coordinator. It
+owns a permanent, logged single row in `public.nntune_placement_gate_v1`
+on the authoritative writable mirror. The only key is `singleton=true`.
+The required non-null fields are `installed boolean`, `offline boolean`
+and `in_flight bigint` (nonnegative). Only the writer, and the coordinator
+for one reference replacement (a `reference:` operation it settles itself),
+set or clear `writer uuid` and `operation text`, always together. After a
+restart or restore, only the Operator reopens such a hold, and only by
+[these steps](../../docs/track-requests.md#reopening-the-gate-after-a-restart-or-restore).
+Start offline and uninstalled.
+Keep the existing reader read-only. The coordinator needs its own trusted
+path to the primary and the logged `public.nntune_placement_claims_v1`
+[ledger](tests/placement_fixture.sql). Keep the claim UUID and publisher
+immutable. A publisher identifies exactly one application environment.
+Only attest `installed` after fencing old binaries, verifying transaction
+evidence for each publisher and reconciling all earlier work.
+
+1. Before the final placement read, commit a unique, single-use publication
+   claim and increment `in_flight` in the same durable transaction. Update
+   the singleton only where `installed AND NOT offline AND writer IS NULL
+   AND operation IS NULL`. Require exactly one row and a confirmed commit.
+   On refusal, missing state or uncertainty, publish nothing.
+2. Inside the application visibility transaction obtain
+   `pg_current_xact_id()`, the primary's start as
+   `(extract(epoch FROM pg_postmaster_start_time())*1000000)::bigint` and
+   `current_setting('cluster_name')`. In one statement, durably set the
+   claim's `app_xid`, `app_started_us` and `app_incarnation` to these
+   values only if both `app_xid` and `retired_at` are null. The
+   [binding](tests/placement_claim_binding.sql) refuses a bind without
+   the start and any later change to a bound or retired claim, and lets
+   no login set `created_at`.
+   Require exactly one row and a confirmed bind commit. Abort on refusal
+   or uncertainty. Only then reread the authoritative release, medium,
+   position and recording and verify the source for every chosen track.
+   Reject a stale selection without visibility, settlement or notice. Keep
+   the original request available for a matching retry. Commit a matching
+   publication and its notification intent once against the original.
+   In that same transaction, after the bind, insert the claim's row in the
+   [receipt table](tests/publication_receipts.sql). A transaction number
+   survives a restore and is reused after it, so only this row proves that
+   the claim's publication committed.
+3. Keep a bound claim through the application's actual commit or abort.
+   It has ended only when its transaction committed with the claim's exact
+   receipt, or aborted with no receipt naming the claim or the transaction.
+   An abort leaves no row, so the writer accepts one only for a claim
+   bound under the pinned start while that start still reports its pinned
+   `lifetime`, or under an earlier start that the pins list in `continues`
+   with a transaction below that start's recorded end. A crash inside a
+   start can lose an acknowledged asynchronous commit and reuse its
+   number, so after one an abort proves nothing. A claim bound before the
+   binding existed, or under any other start, stays open whatever its
+   age. Any other ending keeps the claim open. An asynchronous commit is
+   visible before it is durable, so retire only once the application has
+   flushed its WAL past every outcome read, with no crash since. A
+   transaction's status is current, but its receipt is read in the
+   statement's snapshot, so read a commit that snapshot does not show
+   again rather than count its receipt missing. Retire only a still-open
+   row with the observed claim, transaction and start.
+   Decrement the counter in the same commit, once per row actually
+   retired. If the writer retired it first, do nothing. Never rebind or reuse the claim. An unbound claim
+   can be cancelled by setting `retired_at` while `app_xid IS NULL`. This
+   prevents a delayed bind.
+4. An enable operation must verify the current target and maintenance run,
+   then conditionally clear only `offline` on the same row with `installed`,
+   both writer fields null, `in_flight=0` and no open claims. Serialize this check with
+   maintenance changes and reject stale approvals. A deployment, retry or
+   grant must never reset ownership, bypass admission or reuse an earlier
+   verification.
+
+### Interrupted publication
+
+The writer closes admission durably and reconciles open claims without
+waiting for another release. A competing drain must retry. An identical
+retry after interruption can take ownership and fence the earlier writer.
+Keep admission closed until the switch or rollback has been confirmed.
+
+### Restricted writer rehearsal
+
+For a private rehearsal on two primaries, the [writer](placement.py)
+can check the application directly through a separate read-only psql
+session. Keep the existing catalogue reader read-only. The writer
+requires the same logged gate, ledger and application protocol above.
+No extension, remote SQL login on the mirror or control-file access is
+required. Do not mix this mode with the SQL fixtures below.
+
+**Before admitting a publisher**, pin both direct routes outside the
+two databases. Set `MB_PLACEMENT_AUTHORITY` to an operator-controlled
+JSON file that the writer can read but cannot change. Its `mirror` and
+`application` objects each have these fields.
+
+| Field | Required value |
+| --- | --- |
+| `host`, `port` | Direct endpoint or private socket directory and integer server port |
+| `database`, `database_oid` | Expected database name and integer OID |
+| `login`, `login_oid` | Dedicated login and integer role OID |
+| `incarnation` | Independent 32-character lower-case hex value that the launcher sets as `cluster_name` for this launch only, outside the data directory |
+| `started_us` | Postmaster start time in integer microseconds since the Unix epoch |
+| `lifetime` | Application only, optional: `pg_stat_checkpointer.stats_reset` in integer microseconds since the Unix epoch, read after the start began (PostgreSQL 17 or later). It must be earlier than `started_us`. A crash reinitialization changes it. Without it, or once it changes, no abort under the pinned start counts |
+
+Upgrade the writer before adding `lifetime`, because an earlier writer
+refuses pins that carry it. An earlier writer counts an abort under the
+pinned start after a crash, so do not roll back to one while such claims
+are open.
+
+The top-level `publishers` array lists one to 128 application
+environment IDs on that one application primary, each as 32 lower-case
+hex characters. The mirror route must match the writer's explicit
+`PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`. Use direct, uncached
+connections. TCP requires verified TLS. The disposable test uses
+isolated Unix sockets. The application session receives no mirror
+credentials. There is no hosted authentication or deployment wiring here.
+
+The application login needs only the environment ID column on
+`public.storage_environments`, the receipt table and ordinary transaction
+status reads.
+The replay login needs its existing catalogue rights, temporary tables,
+read access to the gate and claims, and updates to the owner, operation,
+count and retirement timestamp. Keep login and identity configuration
+outside the replay role's control. Use one application connection per
+drain and one mirror session while waiting. Budget separately for
+competing jobs and for the subsequent apply and verification connections.
+
+Every batch checks the pinned application identity and transaction
+outcomes together. Retirement compares the claim, publisher, observed
+transaction and its start again. A bind that wins the race forces another check.
+Timeout, cancellation and uncertain outcomes leave the writer hold in
+place once acquired. Retry the identical operation after restoring proof.
+
+**Stop on any loss of continuity.** Fence every old job and publisher
+independently before changing a route or pin. A copied database, matching
+environment ID or matching transaction number cannot prove that a
+publisher used this primary. After a restart, require independent
+confirmation of the same original instance and complete transaction
+history before renewing the start time. If the route can silently switch,
+the primary can be restored in place, or that proof is unavailable,
+keep admission closed. Never generate a new pin from the suspect target.
+
+### SQL coordinator fixtures
+
+Without the direct authority file the coordinator must supply both
+functions before the writer starts. They receive no claim IDs, so they
+cannot check receipts and cannot tell a restored history apart. Use them
+only for loopback tests.
+
+- `public.nntune_placement_ready_v2(uuid,text[],xid8[])` receives a fresh
+  drain ID and aligned arrays of publishers and application transaction
+  IDs. Return true only if **every** pair is verified on the application
+  primary that bound it and every transaction has committed or aborted.
+  A running transaction requires a fresh check. Leave admission closed
+  on missing history, uncertain identity, timeout or loss of contact.
+  The age of a claim never proves completion.
+- `public.nntune_placement_disconnect_v2(uuid)` closes only that drain's
+  connections on success, error or cancellation. Use a dedicated writer
+  session. After interruption retry with a new drain ID and fresh checks.
+  Never carry a result or connection over to another attempt.
+
+The [single-instance fixture](tests/placement_local.sql) works only when
+both databases share one PostgreSQL instance. Never use the mirror's
+transaction history for a separate application primary. An unrelated
+transaction on the mirror can have the same number.
+
+The [two-primary coordinator](placement_primary.sql) is for isolated
+loopback tests. Run `bash containers/mb-import/tests/test_placement_primary.sh`
+on Linux with PostgreSQL 18, dblink and user namespaces. It starts and
+removes both primaries and also exercises the restricted writer.
+`bash containers/mb-import/tests/test_placement_claim_binding.sh` checks
+the binding on a populated ledger, its restricted logins, reversal with
+[placement_claim_binding_revert.sql](tests/placement_claim_binding_revert.sql)
+and reapply.
+The SQL coordinator holds the registrations fixed
+during the drain, reuses one connection per application primary and
+checks up to 128 bindings per read-only transaction. Checks back off
+from 50 to 250 ms within the writer's 15-second drain timeout. Budget
+for the remote statement to finish on cancellation. A blocked lock
+wait is limited to 250 ms and a remote statement to two seconds.
+
+Before admitting a publisher, pin its application environment, system
+identifier, timeline, database name and OID, server start time and port
+from the trusted application connection. Keep that mapping fixed for the
+life of the claims. The coordinator checks the identity and reads the
+transaction status in one read-only query on the application primary.
+After a restart, independently verify continuity of the original primary
+and its history before renewing the start time. Never repoint outstanding
+claims to a replacement, a clone or an earlier backup. Keep publication
+closed when that continuity is uncertain.
+
+Launch every start with its own `cluster_name`, set by the launcher
+outside the data directory, so two starts never share an identity and a
+restored copy cannot bring one back. Neither launch in this repository
+does that. We do not launch the hosted application primary, so nothing
+we control makes its `cluster_name` unique per start. The
+[self-hosted trial](../../ops/staging-trial-pg/compose.yml) sets none,
+and without one no publisher can bind a claim and the writer refuses its
+pins. Neither can carry an aborted claim over a restart.
+
+To carry aborted claims over a restart, read the running start's
+`cluster_name`, start time, system identifier and
+`pg_current_wal_insert_lsn()` from that primary, stop it cleanly and
+record its `pg_controldata` outside the data directory. The record names
+its start. Add only that start to the application pin's `continues`, as
+`[incarnation, started_us, end]` with the record's `NextXID` as `end`
+(`epoch * 4294967296 + xid`). Do so only when the record says `shut down`
+at or after the WAL position read before the stop, the
+`pg_stat_checkpointer.stats_reset` read before the stop is still the
+stopped start's pinned `lifetime`, and the new start reports that
+checkpoint, redo location, timeline and system identifier under an
+incarnation of its own. A byte copy of the stopped primary holds
+the same transactions below `end`, so it is equivalent. The writer
+accepts an abort under that start only below `end`, so a later start's
+work never passes as the earlier start's, even when a stored record
+matches a copy. After a crash or any restore there is no such record, so
+the claims of the old start stay open and keep the writer held. A
+backend crash inside one start keeps the start time but can lose its
+acknowledged asynchronous commits. It changes `stats_reset`, so aborts
+bound before it stay open and that start is never added to `continues`.
+
+The disposable clusters share a local test login. This test provisions
+no hosted connection. Do not install the fixture on a service or give a
+mirror reader application access.
+
+Retry the same writer after restoring proof. Stop on any mismatch between
+the counter and open ledger. Do not repair by zeroing the count. Retirement
+only permits a catalogue change. It never completes a request or sends a
+notice. The application must recover that intent from its own durable state.
+
+### Writer recovery and cutover
+
+[The writer](placement.py) commits a unique owner before waiting up to 15
+seconds for earlier claims to finish. A drain timeout leaves catalogue rows
+and cursors unchanged. Each transaction that can change a placement locks
+and rechecks the owner through commit. A retry of the same operation
+takes a fresh owner, so late commands from an earlier process cannot write
+or reopen. A different operation must wait for recovery.
+
+- For replay and snapshot deltas, keep the exact source and outbox or spool.
+  Retry after resolving the cause of a failure. A committed result is
+  recoverable only at the matching operation, sequence, schema and digest.
+  A rollback leaves the writer closed for an identical retry. Never clear a
+  claim because a client timed out. Stop on diverging checkpoints.
+- Full imports require an offline target throughout. Use the same immutable
+  files, table selection and seed to resume. Each chunk commits separately.
+  The last step releases only writer ownership. Keep the target offline
+  until the complete catalogue, source checkpoint, links and title evidence
+  have been verified. An earlier title checkpoint cannot confirm a new
+  dump. Revalidate or clear titles before use. A changed batch cannot
+  resume an interrupted one. If recovery is impossible, retain the failed
+  target and rebuild separately.
+- Before a database restore, binding switch, manual repair or code backout,
+  independently close publication across **both** targets and drain all
+  claims. Keep this hold outside anything being restored. Fence old jobs,
+  verify the settled mirror and source together, reconcile outstanding
+  work and verify the active binding before reopening. Never trust a
+  restored copy of the gate as proof. Keep publication closed if reverting
+  to a writer that lacks this protocol.
+
 ## Jobs
 
 | Job | Trigger | Script | SLO |
 |---|---|---|---|
-| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. (Sources: `import.sh:27` (`MB_IMPORT_CHUNK_LINES`, default 2000); `:46-74` (all-file and sequence admission); `:186-187` (SHA-256 `dump_id` + cursor insert); `:188-346` (alias-aware whole-file dupe refusal); `:347-360` (cursor read/ahead/complete); `:406-430` (per-chunk dupe check); `:507-536` (one-transaction chunk); `:543-557` (`DUMP_SEQ` forward-only seed); `Dockerfile:48-49` (scheduler overrides default CMD).) |
+| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; after completion a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. See [import admission](#import-admission) and [writer recovery](#writer-recovery-and-cutover). |
 | Replication | retired (no schedule) | `replicate.sh` refuses every invocation | Hourly Live Data Feed packets carry the NC licence variant and never enter the CC0-only mirror; product reads come from the twice-weekly CC0 core dumps via the initial-import job above. The retired script exits 2 **before** reading secrets, touching the network, or writing any state, preserving the old pending-apply refusal signal for callers that branch on it. The per-packet SLO contract in ADR 0007 (each applied packet within 2 h of publication, evidence in `mb_replication_packet.lag_secs`) stands for whenever packet application returns under a CC0-compatible feed. (Sources: `replicate.sh:1-7` (retirement, exit 2, no state); `docs/adr/0007-mb-mirror.md:24-26` (SLO); `migrations/0017_mb_replication_packet_ledger.sql`; `migrations/0001_mb_mirror.sql:57-65` (state columns).) |
 
 ## Initial dump ETL
@@ -222,31 +489,31 @@ the Dockerfile's test stage runs them during the normal image build without
 shipping fixtures in the runtime image. (Sources: `etl.sh:1-14`;
 `etl.py` `validate_timestamp` (`DUMP_TS` validation), `main` (temp SQLite projection; immutable
 snapshot + atomic `curated` symlink swap, previous snapshots retained);
-`tests/test_etl.sh`; `Dockerfile:9-17,40-41`;
+`tests/test_etl.sh`; `Dockerfile:7-15,34-36`;
 `.github/workflows/ci.yml:502-513`.)
 
 ### Import admission
 
 The importer resolves the supplied directory to its physical published target
-once (`import.sh:23`). All required-file checks, counts, hashes and chunk
+once (`import.sh:24`). All required-file checks, counts, hashes and chunk
 reads use that target; an atomic replacement of `curated` affects only the
 next run. Ordinary directories (including paths with spaces) also work.
 Keep the selected directory and its files immutable and retained until the
 run finishes; this does not protect against in-place edits or deletion.
 
 Before any database mutation (including cursor creation), all ten TSVs must
-be regular, readable and nonempty (`import.sh:46-59`). A missing, unreadable
+be regular, readable and nonempty (`import.sh:47-65`). A missing, unreadable
 or empty later file therefore leaves entities, cursors, DLQ and replication
 state untouched. This is admission, **not whole-import atomicity**: subsequent
 row validation, duplicate detection or runtime failures can still leave earlier
 chunks committed, with existing resume/DLQ and final-track-prune semantics.
 
 Optional `DUMP_SEQ` must contain only ASCII decimal digits and fit PostgreSQL
-`INTEGER`, **0..2147483647** (`import.sh:61-74`). Leading zeros are normalized
+`INTEGER`, **0..2147483647** (`import.sh:67-80`). Leading zeros are normalized
 before a bounded range check, so arbitrarily long digit strings cannot wrap
 Bash arithmetic. Invalid input is refused before writes. Unset or empty leaves
 replication state alone; zero, equal and older sequences never seed backwards.
-A valid forward sequence seeds only after every table finishes (`import.sh:548-562`).
+A valid forward sequence seeds only after every table finishes (`import.sh:567-581`).
 
 The ETL's positional mapping follows the official
 [MusicBrainz `CreateTables.sql`](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateTables.sql)
@@ -283,7 +550,7 @@ field order; use an extract from the matching schema revision. Derivations:
   validator's normalized IDs while the DLQ keeps the exact original dump
   bytes. (Sources: `etl.py` `main`
   (canonical recording, membership rows); `migrations/0016_mb_track.sql`;
-  `import.sh:436-448` (FK specs);
+  `import.sh:454-466` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
   pinned GIDs (`ALLOWLISTED_LINKS` in `etl.py`: artist `youtube` / `youtube music` / `free streaming` /
@@ -316,7 +583,7 @@ field order; use an extract from the matching schema revision. Derivations:
   snapshots curated before the W6b slice lack the six newer files: re-run
   the ETL for such a dump instead of pointing the new `import.sh` at it
   (the import refuses the incomplete curated set before any database write).
-  (Sources: `import.sh:46-59` (all ten files preflighted).)
+  (Sources: `import.sh:47-65` (all ten files preflighted).)
 
 ## Operator queries
 
@@ -341,7 +608,7 @@ check every parent) — as `fk_missing_artist` / `fk_missing_release_group` /
 aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:60-76`
 (reason codes), `:229-239` (`bad_escape` rule);
 `crates/mb-import-validate/src/main.rs:115` (`invalid_encoding` on
-non-UTF-8 bytes); `import.sh:435-510`
+non-UTF-8 bytes); `import.sh:453-528`
 (FK orphan split); `migrations/0014_mb_import_resume_dlq.sql`;
 `migrations/0001_mb_mirror.sql:57-65`.)
 
@@ -401,10 +668,10 @@ Small Rust work goes through the bounded pool
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
 export, with cleanup verified.
 
-(Sources: `Dockerfile:19-25` (validator stage), `:21-38` (runtime stage);
+(Sources: `Dockerfile:17-20` (validator stage), `:22-40` (runtime stage);
 `.github/workflows/ci.yml` job `mb-import`.)
 
-The runtime stage runs the jobs as the non-root `postgres` user (`Dockerfile:43-46`).
+The runtime stage runs the jobs as the non-root `postgres` user (`Dockerfile:38-40`).
 
 The `mb-import-etl` Actions job runs the mock-only admission suite
 (`tests/test_input_admission.sh`) using Bash, Python 3 and standard shell
@@ -431,10 +698,10 @@ The Docker build and import test suite run in the GitHub Actions
 [`mb-import` job](../../.github/workflows/ci.yml). The validator's unit tests run in the workflow's
 `rust-test` workspace job.
 
-The suite truncates all ten mirror tables, so `ALLOW_TEST_TRUNCATE=1` is
+The suite truncates 16 mirror tables and `mb_import_dlq`, so `ALLOW_TEST_TRUNCATE=1` is
 mandatory and the target must be the loopback `nntune_mb_import_scratch`
 database — never staging or production. (Sources: `test-import.sh:2-6`
-(refusal guard), `:22-28` (scratch target), `:43-47` (truncate + state reset).) Heavy work uses guarded Boat, never a raw-host fallback. This does not
+(refusal guard), `:22-28` (scratch target), `:61-66` (truncate + state reset).) Heavy work uses guarded Boat, never a raw-host fallback. This does not
 authorize database access or bypass scratch-target guards.
 
 ## Secrets
@@ -447,19 +714,18 @@ its argv (argv hygiene is pinned by `tests/test_argv_hygiene.sh`, which
 also pins that the retired `replicate.sh` spawns no child at all). Do not
 run the scripts under `bash -x` / `SHELLOPTS=xtrace`: tracing expands the
 `: "${DATABASE_URL:?...}"` presence check and `pg-env.sh`'s `eval`,
-printing the secret to stderr. (Sources: `import.sh:2,23-24,77-79`;
+printing the secret to stderr. (Sources: `import.sh:2,24-25,82-85`;
 `replicate.sh:1-7` (retired, reads nothing); `pg-env.sh:1-6,258-266`;
 `tests/test_argv_hygiene.sh`.)
 
 ## Rollback
 
-Entity tables are additive forward-only upserts, so rollback is "stop the
-job, keep serving the previous packet" (`mb_import_state.last_packet`
-shows the last good one). Exception: `mb_track` prunes positions the
-newest dump no longer lists — but only inside the final chunk's
-transaction together with the cursor advance, so an interrupted import
-leaves rows at worst stale, never truncated. Once the last `mb_track`
-chunk commits, the prune is final: an older dump cannot restore it (the
+Stop the job and keep the replacement offline under the
+[publication hold](#writer-recovery-and-cutover). Stopping cannot undo
+committed chunks. Even with an unchanged `mb_import_state.last_packet`,
+a partial import can mix old and new positions. The final track chunk
+prunes removed positions in the transaction that advances its cursor.
+Once the last `mb_track` chunk commits, an older dump cannot restore it (the
 forward-only guard skips its updates and the prune deletes any
 older-timestamp rows it inserts), so recovery is a corrected dump stamped
 with a newer `DUMP_TS`, or a database restore. A position whose
@@ -468,9 +734,9 @@ old row, leaving a visible gap rather than a stale recording. No
 data-destroying migrations in this path; 0014/0016 swap constraints in
 place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
 tables the same way (extending the cursor/DLQ `table_name` checks in
-place). (Sources: `import.sh:178-182`
-(prune, DLQ gap), `:511-541` (single transaction, forward-only
-guard, final-chunk prune); `test-import.sh:512-524` (older dump leaves rows alone);
+place). (Sources: `import.sh:196-201`
+(prune, DLQ gap), `:536-557` (single transaction, forward-only
+guard, final-chunk prune); `test-import.sh:540-547` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)
@@ -794,6 +1060,76 @@ barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
 rerun both steps with a newer dump. Rollback is to stop running the loader and
 ship a forward migration dropping the table.
 
+## Release disambiguations (0112)
+
+0112 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
+release to tell it from the album's other editions, such as "clean". The album
+page and the request search show it beside the title, so a listener can tell
+two editions with the same title, year and songs apart. The mirror's import and
+replay upsert only the columns they list, so they keep it; a release they add
+has none until the next load. `release_disambiguation_load.py` fills it from the
+CC0 core dump's `release.comment`, and nothing else writes it.
+
+```
+python3 release_disambiguation_load.py extract mbdump.tar.bz2 disambiguations.tsv
+python3 release_disambiguation_load.py load disambiguations.tsv
+```
+
+`extract` reads the dump as the barcode loader does and keeps every release with
+a disambiguation, still COPY-escaped. `load` applies the whole file in one
+transaction: it sets those values and clears any the file no longer has, so a
+rerun with a newer dump also removes stale names. It refuses an empty file.
+Album pages are cached under the mirror checkpoint, so a loaded name shows there
+after the next replay moves it, or within the hour a cached page lives.
+Credentials come from the `PG*` environment; run it as the table owner.
+Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0112 and
+after a rollback. Rollback is `UPDATE public.mb_release SET disambiguation =
+NULL`, or a forward migration dropping the column.
+
+## Release group title prefix (0113)
+
+0113 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
+each release group's title, lowercased. `mb_search_album` (0077) keeps only
+groups with two or more releases, so an album of one release had no search
+result. Album search and typeahead now also read the first 300 groups whose
+title starts with the text from this index, check each one's releases, and
+leave the groups the view holds to the view. Apply it through the protected
+mirror modes like `0080`; the plain `CREATE INDEX` blocks replay writes, not
+reads. It needs no grant, job change or refresh. Rollback: deploy the API from
+before this change first, then a forward migration drops the index. An API
+that expects the index without it scans every release group on each search.
+
+## Artist and title indexes (0114)
+
+0114 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
+artist's name, lowercased, with the artist's id, and
+`mb_release_group_artist_title_idx` on each release group's artist and the
+first 200 characters of its title, lowercased. Album search reads them to find
+an album of one release by an artist the search names with its title: the
+first 20 artists with that name, or a name starting with the text's last
+words, then each one's first 20 groups whose title starts with the rest. Apply
+it through the protected mirror modes like `0080`; each plain `CREATE INDEX`
+blocks replay writes, not reads. It needs no grant, job change or refresh.
+Rollback: deploy the API from before this change first, then a forward
+migration drops the indexes. An API that expects them without them scans
+mb_artist and mb_release_group on each search of several words.
+
+## Album pair view (0115)
+
+0115 creates `mb_search_album_pair`: each album of one release whose exact
+title more than 20 release groups share and whose artist's exact name more than
+20 artists share, keyed by both, lowercased to 200 characters. Those are the
+albums 0114's two bounded reads can both miss, so album search reads this view
+for them with one index range. Unlike 0077's views it is created `WITH DATA`,
+because search reads it from the first deploy; on a synthetic mirror of 3.6M
+release groups and 2M artists it held 287k rows (32 MB) and built in 4 to 8 s,
+well inside the tracked runner's 90 s limit. It copies `mb_search_album`'s
+`SELECT` grants and adds itself, last, to `mb_refresh_search()`, so the daily
+refresh keeps it current and no grant or job change follows. Apply it through
+the protected mirror modes like `0081`. Rollback: deploy the API from before
+this change first, then a forward migration drops the view and restores
+0083's `mb_refresh_search()`.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
@@ -904,7 +1240,8 @@ a backfilled link from the store while its mirror row stays. To undo a
 backfill, restore the pre-backfill provider backup and the matching source
 store together.
 
-To pause replay, disable and stop its timer. To restore the catalogue, restore
+To pause replay, disable and stop its timer. Before restoring, enforce the
+[independent publication hold](#writer-recovery-and-cutover). Restore
 a provider backup together with a copy of the source store at the same
 checkpoint, and restart replay only through the protected `plan` and `apply`.
 Dispatch `rollback` first. Move the current store aside rather than deleting
@@ -919,10 +1256,11 @@ checkpoint, so matching checkpoints do not show which side of them a backup or
 store copy comes from, and replay does not reliably catch a pair from opposite
 sides. An `unchecked` store with unnamed tracks over a mirror with titles stops
 at its first cycle (`track_titles_unnamed`), and a store reading `none` becomes
-one when replay upgrades it. A `published` store over a mirror without titles
-stops only when a packet changes a track the store titles, and a `backfilled`
-store over a mirror whose links differ from its own only when a packet changes
-a link they differ on (`mirror_replay_failed`, SQLSTATE `P0001`). An `untitled`
+one when replay upgrades it. For a `published` store missing expected titles
+on the mirror, a granted recheck refuses the mismatch. Ordinary replay can
+continue until a packet changes a track the store titles. A `backfilled`
+store over a mirror whose links differ from its own stops only when a packet
+changes a link they differ on (`mirror_replay_failed`, SQLSTATE `P0001`). An `untitled`
 store with unnamed tracks over a mirror with titles stops the same way only when
 a packet changes more than the title of a track the mirror titles, such as its
 recording. A packet that only renames such a track replays without error and
@@ -948,7 +1286,7 @@ On the restored mirror, after any pending migration:
 
 ```sql
 BEGIN READ ONLY;
-SELECT sequence FROM public.mb_cc0_refresh_state;
+SELECT sequence, titles_sequence FROM public.mb_cc0_refresh_state;
 SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL);
 ROLLBACK;
 ```
@@ -999,10 +1337,10 @@ EOF
   `plan` accepts a mirror one packet behind while the store still holds that
   packet, but the gap can hide the same mismatches as a matching checkpoint.
 - Stop if the restored store is `published` and the mirror holds no titles.
-  Replay stops only at a packet that changes a titled row, with the store a
-  packet ahead. `apply` refuses with `first_cycle_failed` only if that packet
-  comes in its first cycle; otherwise a later run fails, or none does and the
-  titles stay missing.
+  If `titles_sequence` is missing or differs from `sequence`, readers use
+  recording titles and `plan` requests a recheck of the publication. Even
+  equal sequences cannot prove two backups belong together. Without a
+  recheck, a missing title may cause a failure long after `apply` or none at all.
 - Stop unless the link comparison prints `"links": "match"`, or `"legacy"` for
   a `legacy` store. `differ` means the mirror lacks, adds or changes a link row
   the store projects, even where both hold `wikidata` and `image` links.
@@ -1012,7 +1350,7 @@ EOF
   changes one fails as above, if one ever does. A `legacy` store is safe over a
   mirror with or without the backfilled links: its first cycle runs the
   backfill and checks the links the mirror already holds.
-- A current store that is `published` means the edition's titles were on. If
+- A current `published` store records that titles were released. If
   the restored store is `unnamed`, run `titles` on it before `plan`, as
   [track titles](#track-titles-0105) describes, with an export whose sequence
   lies between the store's `since` and `checkpoint` (a store with `none` takes
@@ -1059,7 +1397,7 @@ Set var `MB_MIRROR_SSH_HOST`, secret `MB_MIRROR_SSH_KEY` and the verified
 
 Dispatch `mb-mirror-release.yml` in `plan` mode on current main. It refuses
 while a mirror migration on main is unapplied, and lists any track titles the
-store has not published; `apply` then needs a `titles` approval and a capacity
+store needs to publish or recheck. `apply` then needs a `titles` approval and a capacity
 report for exactly those rows, and only its first cycle may publish them
 ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). Apply with
 that SHA and digest after qualification. Enablement requires
@@ -1133,9 +1471,24 @@ checkpoint row confirms the titles
 from `track.name`, the import and validator carry it as optional text, and
 replay re-projects every track of a renamed recording. The column is nullable
 with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
-applying it again changes nothing. Apply it through the protected mirror modes
-before installing the job code; they refuse a mirror whose schema differs from
-the reviewed pins. Old code ignores the column.
+applying it again changes nothing.
+
+Apply all pending mirror migrations through the protected mirror modes before
+installing this job. 0119 adds `revision` and `titles_sequence` to the checkpoint.
+The latter starts NULL even for a store that already says `published`. For
+such a pair, stop replay and [check the pair](#live-data-feed-replay),
+including checkpoint equality and projected links. Skip the export and run `plan`. Follow the
+same title approval, capacity and `apply` steps as for first publication.
+The granted cycle compares the complete set of differing titles by release,
+medium, position and recording under lock. A missing, extra or changed title
+aborts the recheck. Leave the timer off and recover a matching pair. A match
+confirms the current sequence without rewriting tracks.
+
+Readers can use track titles only while `titles_sequence` equals `sequence`.
+A packet carries that confirmation forward only from a confirmed checkpoint
+and a published store. Otherwise it clears confirmation. The revision changes
+with each packet, title publication, confirmation, withdrawal or link backfill
+so cached reads also change when the sequence stays put.
 
 A source store starts without track names, because `prepare` must still
 produce the file pinned by `BASELINE_FILE_SHA`. On its first run this code
@@ -1148,9 +1501,9 @@ no release shows a mix of track and recording titles. That only matches a
 mirror with no titles, so before the first packet the job checks whether
 `mb_track` holds any and records the answer in `track_title.state`, whether or
 not `titles` has run. On a mirror upgraded in place the check scans `mb_track`
-once. A mirror without the column
-fails it (`mirror_replay_failed`, SQLSTATE `42703`), so nothing replays before
-0105; apply 0105 and the next run continues.
+once. A mirror missing the checkpoint columns fails the checkpoint read
+(`mirror_replay_failed`, SQLSTATE `42703`). Complete the mirror migrations
+before retrying.
 
 To finish the upgrade, fetch a full export whose `REPLICATION_SEQUENCE` lies
 between `since` and the store's sequence. A store prepared from the Rank 157
@@ -1169,13 +1522,13 @@ Titles then publish only in the first cycle of a protected `apply`, which
 grants that cycle exactly the rows its `titles` approval and capacity report
 name ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)). That
 cycle publishes every title in one transaction guarded by the checkpoint and
-reports `titled`. Every other run, including a timer or service started by
+reports `titled` for a nonempty set. Every other run, including a timer or service started by
 hand, holds them back and replays as usual, except over a mirror this ETL
 imported (below). The granted cycle writes only the
 titles: the link backfill, packets and the search views wait for the next run. A
 title the mirror already holds
-must match, or the run stops. The job marks the titles unchecked before it
-sends them, and the next run checks the mirror again. If the publish never
+must match, or the run stops. For first publication the job marks the titles
+unchecked before it sends them, and the next run checks the mirror again. If the publish never
 committed, the mirror holds no titles and replay continues as usual. If it
 committed, every run stops with `track_titles_unchecked` before it stages a
 packet until an `apply` retries it, which changes no rows, or `titles-clear`
@@ -1239,8 +1592,10 @@ Otherwise start from another.
    only what is left, or just the seed. After a refused first migration, such
    as `runner_refused_0001_mb_mirror.sql` without `CREATE`, fix its cause and
    plan again on the same database.
-3. Run `import.sh` with the pinned export only after the seed. The import
-   changes the cursor digest, so every mode but `rollback` refuses
+3. After the seed, verify the [coordinator](#required-application-contract)
+   and the offline target before running `import.sh` with the pinned export.
+   Stop if coordinator provisioning conflicts with bootstrap object checks.
+   The import changes the cursor digest, so every mode but `rollback` refuses
    `unexpected_mirror_database` until a reviewed change pins the imported
    mirror's digest as `CURSOR_SHA`.
 4. Move the old store aside and `prepare` a new one from the 190836 archive.
@@ -1251,7 +1606,8 @@ Otherwise start from another.
    wrote, then `plan` and `apply`. Otherwise decide from the release history as
    replay describes, or stop.
 
-To roll back, dispatch `rollback`, put the kept store back and revert the
+To roll back, first [hold publication](#writer-recovery-and-cutover).
+Dispatch `rollback`, put the kept store back and revert the
 pinning changes on `main`; the kept mirror then continues through `plan` and
 `apply`.
 
@@ -1297,9 +1653,11 @@ clears every title, and any `titles_sequence` that tells readers to trust them, 
 one transaction guarded by the checkpoint. It refuses while
 the store holds a packet the mirror lacks (`checkpoints_differ`), because the
 previous code would publish it, titles included. A retry keeps the first backup
-and finishes the step. The previous code never writes titles, so a title left in
-place would stay on a track it moves to another recording. Then reinstall the
-previous job code. The schema stays at the 0105 pin.
+and finishes the step. Verify the mirror holds no titles and
+`titles_sequence` is NULL before reverting the replay job alone. Keep the
+current release command, grants, receipts, schema and pins through 0119.
+The previous writer cannot maintain confirmation. Leave titles off while
+it runs.
 
 To go forward again, reinstall this code. The upgrade records a new `since`,
 and replay continues because the cleared mirror holds no titles. Once the store

@@ -14,6 +14,7 @@ cursor advance, one transaction per chunk, poison rows to mb_import_dlq.
 A rerun resumes from mb_import_cursor and inserts zero dupes. See
 containers/mb-import/README.md for the curated TSV contract and how to
 project it from official mbdump/ extracts.
+Requires an offline target with the publication interlock installed.
 Requires: psql, python3, sha256sum and mb-validate on PATH
 (MB_VALIDATE_BIN overrides), DATABASE_URL in env (never as argv).
 USAGE
@@ -98,6 +99,18 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# Bind resume to this full set, including the optional cursor seed. The
+# published directory stays immutable throughout import.
+declare -A hashes
+for table in "${tables[@]}"; do
+  hashes[$table]="$(sha256sum < "$dump_dir/mbdump-$table.tsv" | cut -d ' ' -f 1)"
+  printf '%s %s\n' "$table" "${hashes[$table]}" >> "$work/batch"
+done
+printf 'sequence %s\n' "${DUMP_SEQ:-}" >> "$work/batch"
+python3 -B "$script_dir/placement.py" "$work" "$(sha256sum < "$work/batch" | cut -d ' ' -f 1)"
+placement_guard="$(cat "$work/guard.sql")"
+psql -Xq -v ON_ERROR_STOP=1 < "$work/close.sql"
 
 refuse_all_poison_dump() {
   local table="$1" dump_id="$2" total="$3" poison_n
@@ -192,8 +205,8 @@ for table in "${tables[@]}"; do
     echo "import: refusing empty $table dump; replication state remains unchanged" >&2
     exit 1
   fi
-  dump_id="$(sha256sum "$tsv" | cut -d ' ' -f 1)"
-  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO mb_import_cursor (table_name, dump_id, lines_done) VALUES ('$table', '$dump_id', 0) ON CONFLICT (table_name, dump_id) DO NOTHING;" >/dev/null
+  dump_id="${hashes[$table]}"
+  psql -X -v ON_ERROR_STOP=1 -c "BEGIN; $placement_guard INSERT INTO mb_import_cursor (table_name, dump_id, lines_done) VALUES ('$table', '$dump_id', 0) ON CONFLICT (table_name, dump_id) DO NOTHING; COMMIT;" >/dev/null
   if ! python3 - "$table" "$tsv" <<'EOF' | sort -T "$work" >"$work/mbids.sorted"; then
 import sys
 table, path = sys.argv[1], sys.argv[2]
@@ -522,6 +535,7 @@ EOF
     fi
     advanced="$(psql -q -v ON_ERROR_STOP=1 -tAX <<SQL
 BEGIN;
+$placement_guard
 $chunk_guard_sql
 CREATE TEMP TABLE stage (LIKE mb_${table}) ON COMMIT DROP;
 \copy stage ($columns, line_no) FROM '$work/valid.tsv' WITH (FORMAT text)
@@ -559,11 +573,12 @@ if [[ -n "${DUMP_SEQ:-}" ]]; then
   if (( 10#$DUMP_SEQ <= 10#$current_last_packet )); then
     echo "import: DUMP_SEQ=$DUMP_SEQ <= current last_packet=$current_last_packet; leaving state untouched (older dump never rewinds the replication cursor)" >&2
   else
-    psql -X -v ON_ERROR_STOP=1 -c "UPDATE mb_import_state SET last_packet = $DUMP_SEQ, updated_at = now() WHERE id = 1 AND last_packet < $DUMP_SEQ;"
+    psql -X -v ON_ERROR_STOP=1 -c "BEGIN; $placement_guard UPDATE mb_import_state SET last_packet = $DUMP_SEQ, updated_at = now() WHERE id = 1 AND last_packet < $DUMP_SEQ; COMMIT;"
     echo "import: seeded mb_import_state.last_packet=$DUMP_SEQ"
   fi
 else
   echo "import: DUMP_SEQ unset; leaving mb_import_state untouched" >&2
 fi
 
+psql -Xq -v ON_ERROR_STOP=1 < "$work/finish.sql"
 echo "import: done"

@@ -578,3 +578,12 @@ async fn write(
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[path = "member_playlists_postgres_tests.rs"]
 mod postgres_tests;
+
+/// Disc and track number on a release. A row keeps one only when its release lists its
+/// recording more than once: there the edition alone does not say which audio was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub medium_no: i16,
+    pub track_no: i16,
+}

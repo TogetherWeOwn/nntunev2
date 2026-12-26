@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -49,6 +50,12 @@ MIRROR_FILES = [
     ("0097_mb_release_label_by_label.sql", "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"),
     ("0100_mb_credit_and_year_indexes.sql", "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"),
     ("0105_mb_track_title.sql", "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"),
+    ("0112_mb_release_disambiguation.sql", "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"),
+    ("0113_mb_release_group_title_prefix.sql", "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"),
+    ("0114_mb_artist_title_indexes.sql", "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"),
+    ("0115_mb_search_album_pair.sql", "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"),
+    ("0119_mb_title_confirmation.sql", "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"),
+    ("0120_mb_search_edition.sql", "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"),
 ]
 
 ADVISORY_KEY = 7271901
@@ -150,17 +157,24 @@ def fresh_database(env, name):
 
 class Files:
 
-    def __init__(self, root, files):
+    def __init__(self, root, files, together=False):
+        """One manifest per file, or with `together` one listing them all, for a case that records each file
+        over the ones before it: the runner refuses a ledger holding rows its manifest does not list."""
         self.root = pathlib.Path(root)
         self.manifests = {}
+        entries = {}
         for index, (name, body) in enumerate(files.items()):
             data = body if isinstance(body, bytes) else body.encode("utf-8")
             (self.root / name).write_bytes(data)
-            manifest = (f'[[migration]]\nfile = "{name}"\ntarget = "app"\n'
-                        f'sha256 = "{hashlib.sha256(data).hexdigest()}"\n')
+            entries[name] = (f'[[migration]]\nfile = "{name}"\ntarget = "app"\n'
+                             f'sha256 = "{hashlib.sha256(data).hexdigest()}"\n')
             path = self.root / f"manifest-{index}.toml"
-            path.write_text(manifest, encoding="utf-8")
+            path.write_text(entries[name], encoding="utf-8")
             self.manifests[name] = path
+        if together:
+            path = self.root / "manifest-all.toml"
+            path.write_text("".join(entries[name] for name in sorted(entries)), encoding="utf-8")
+            self.manifests = dict.fromkeys(self.manifests, path)
         self.manifest = next(iter(self.manifests.values()))
 
     def argv(self, name, database, record_only=False, manifest=None,
@@ -440,7 +454,7 @@ def case_controlled_session(env):
             tempfile.TemporaryDirectory() as tmp:
         database = "nntune_rt_session"
         files = Files(tmp, {"0002_probe.sql": body, "0003_probe.sql": body + "-- b\n",
-                            "0004_probe.sql": "CREATE TABLE session_probe_cli (id int);\n"})
+                            "0004_probe.sql": "CREATE TABLE session_probe_cli (id int);\n"}, together=True)
 
         with spying() as spy:
             rc, _out, _err = inproc(url, files.argv("0002_probe.sql", database),
@@ -548,7 +562,7 @@ def case_application_namespace(env):
             "0003_namespace.sql": (
                 "CREATE TABLE public.namespace_recorded (id pg_catalog.int4);\n"
                 "INSERT INTO public.namespace_recorded VALUES (7);\n"),
-        })
+        }, together=True)
         hostile = {"PGOPTIONS": HOSTILE_PGOPTIONS}
         with spying() as spy:
             rc, out, _err = inproc(
@@ -765,7 +779,7 @@ def case_wrappers(env):
     with fresh_database(env, "nntune_rt_wrap") as (wenv, url), \
             tempfile.TemporaryDirectory() as tmp:
         database = "nntune_rt_wrap"
-        files = Files(tmp, {**rejected, **safe})
+        files = Files(tmp, {**rejected, **safe}, together=True)
 
         for name in rejected:
             rc, _out, _err = inproc(url, files.argv(name, database))
@@ -837,9 +851,118 @@ def case_noop_acl(env):
     log("noop-rerun-pins-write-grants-keeps-reads")
 
 
+def case_history_from_another_line(env):
+    """A recorded row the manifest does not list stops the write under the runner's lock, even a retry's; a listed
+    row of the other target does not."""
+    first, second = [e["file"] for e in _am().load_manifest(REAL_MANIFEST) if e["target"] == "app"][:2]
+    database = "nntune_rt_lines"
+    with fresh_database(env, database) as (lenv, url):
+        def apply(name, by="line-a"):
+            return cli(url, ["--file", str(REPO_ROOT / "migrations" / name), "--manifest", str(REAL_MANIFEST),
+                             "--applied-by", by, "--expect-database", database])
+
+        assert apply(first).returncode == 0
+        _base().run_psql(lenv, "INSERT INTO public.schema_migrations (file, sha256, applied_by) VALUES "
+                               f"('{MIRROR_FILES[0][0]}', '{MIRROR_FILES[0][1]}', 'mirror'), "
+                               f"('0003_another_line.sql', '{'0' * 64}', 'another line');")
+        before = receipt_rows(lenv), catalog_fingerprint(lenv)
+        for name in (second, first):
+            proc = apply(name)
+            assert proc.returncode == 1 and "conflicts with the manifest" in proc.stderr, (name, proc.stderr)
+            assert (receipt_rows(lenv), catalog_fingerprint(lenv)) == before, name
+        _base().run_psql(lenv, "DELETE FROM public.schema_migrations WHERE file = '0003_another_line.sql';")
+        assert apply(second).returncode == 0
+        assert "already recorded" in apply(second, "retry").stdout
+    log("history-from-another-line-stops-the-write")
+
+
+def case_app_schema_pins(env):
+    import staging_app_schema
+
+    pinned = json.loads((pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS)).read_text())
+    with fresh_database(env, "nntune_rt_app_pins") as (_penv, url):
+        made = staging_app_schema.generate(REAL_MANIFEST, _am().connection_env(url), "nntune_rt_app_pins")
+    assert made == pinned, ("staging_app_schema.json is not a clean install's schema; regenerate it with "
+                            "staging_app_schema.py on an empty PostgreSQL 18 database (see its docstring)")
+    log("app-schema-pins-match-a-clean-install")
+
+
+def case_staging_write_rechecks(env):
+    """The staging CLI's write re-checks, under the runner's lock, what another session committed while it waited: a
+    later app migration's row, or a change to the recorded prefix's schema, refuses that write, as does a session that
+    does not hold the install lock. The install then runs on its one connection to the pinned final state."""
+    import staging_app_schema
+    import staging_apply
+    from staging_api_schema_gate import load_expected
+
+    expected = load_expected(REAL_MANIFEST)
+    files = [file for file, _sha, _aliases in expected]
+    position = {file: index for index, file in enumerate(files)}
+    pins = json.loads(pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS).read_text())
+    database, key = "nntune_rt_staging", _am().ADVISORY_LOCK_KEY
+    waiters = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 "
+               f"AND objid = {key} AND objsubid = 1 AND NOT granted;")
+    with fresh_database(env, database) as (senv, url), tempfile.TemporaryDirectory() as tmp:
+        def install(last):
+            done, err = [], io.StringIO()
+            session = staging_apply.Session(_am().connection_env(url))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                try:
+                    session.run(staging_apply.ADMIT_SQL)
+                    staging_apply.install(session, files[:position[last] + 1], expected, position, pins, REPO_ROOT,
+                                          "runtime", database, str(pathlib.Path(tmp) / "progress"), done)
+                except staging_apply.StagingApplyError as exc:
+                    return done, f"{exc}; {err.getvalue()}"
+                finally:
+                    session.close()
+            return done, ""
+
+        def meanwhile(change):
+            """Install the next file while another session holds the runner's lock, commits `change` and lets go."""
+            gate = subprocess.Popen(_base().ARGS, stdin=subprocess.PIPE, text=True, env=senv)
+            gate.stdin.write(f"SELECT pg_advisory_lock({key});\n")
+            gate.stdin.flush()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                deadline = time.monotonic() + 60
+                while _base().scalar(senv, f"SELECT count(*) FROM pg_locks WHERE objid = {key} AND granted;") != "1":
+                    assert time.monotonic() < deadline, "the gate never took the runner's lock"
+                    time.sleep(0.05)
+                result = pool.submit(install, files[3])
+                while _base().scalar(senv, waiters) == "0":
+                    assert time.monotonic() < deadline, "the install never waited on the runner's lock"
+                    time.sleep(0.05)
+                gate.stdin.write(f"{change}\nSELECT pg_advisory_unlock({key});\n")
+                gate.stdin.close()
+                assert gate.wait(timeout=60) == 0
+                return result.result(timeout=120)
+
+        assert install(files[2]) == (files[:3], "")
+        # The next file's write, run on a session that does not hold the install lock, refuses and writes nothing.
+        sql, *_ = _am().compose(REPO_ROOT / "migrations" / files[3], REAL_MANIFEST, "runtime", expect_database=database,
+                                precondition=staging_apply.write_precondition(expected, pins, 3))
+        unlocked = subprocess.run(_base().ARGS, input=f"BEGIN;\n{sql}COMMIT;", env=_am().connection_env(url), text=True,
+                                  capture_output=True, timeout=60)
+        assert unlocked.returncode != 0 and staging_apply.LOCK_LOST in unlocked.stderr, unlocked.stderr[-300:]
+        later = expected[4]
+        done, refusal = meanwhile("INSERT INTO public.schema_migrations (file, sha256, applied_by) "
+                                  f"VALUES ('{later[0]}', '{later[1]}', 'another writer');")
+        assert not done and "a later app migration was recorded while it waited" in refusal, refusal
+        _base().run_psql(senv, f"DELETE FROM public.schema_migrations WHERE file = '{later[0]}';")
+        done, refusal = meanwhile("ALTER TABLE public.users ADD COLUMN runtime_extra int;")
+        assert not done and "the schema changed while" in refusal and "table public.users" in refusal, refusal
+        _base().run_psql(senv, "ALTER TABLE public.users DROP COLUMN runtime_extra;")
+        assert _base().recorded_files(senv) == ",".join(sorted(files[:3])), "nothing was written over either change"
+        done, refusal = install(files[-1])
+        assert done == files[3:] and not refusal, refusal
+        assert not staging_app_schema.drift(pins, len(files), staging_app_schema.read(_am().connection_env(url)))
+    log("staging-write-rechecks-what-commits-while-it-waits")
+
+
 def run(env, test_env):
     assert test_env.get("PGDATABASE") != env.get("PGDATABASE")
-    for case in (case_mirror_manifest, case_concurrent, case_injected_failures,
+    for case in (case_history_from_another_line, case_app_schema_pins, case_staging_write_rechecks,
+                 case_mirror_manifest, case_concurrent,
+                 case_injected_failures,
                  case_controlled_session, case_application_namespace,
                  case_wrong_expected_database,
                  case_timeout_and_unknown_commit, case_wrappers, case_noop_acl):

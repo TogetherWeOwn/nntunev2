@@ -1,21 +1,6 @@
-//! Wire contract v2 and the validated domain types built from it.
-//!
-//! Auth: `Authorization: Bearer <key>` on every `/v1` call, including the
-//! download of a signed file URL, whose signature is bound to that key.
-//!
-//! - `GET  /v1/match?isrc=X` | `?upc=X` | `?artist=A&title=T` (+ `limit`)
-//!   → 200 [`WireMatch`]; `duration` is in seconds.
-//! - `POST /v1/jobs` [`WireJobStart`] → 202 [`WireJob`]. There is no
-//!   idempotency key, so a start is sent once and never retried inline.
-//! - `GET  /v1/jobs/{id}` → 200 [`WireJob`]; status `queued` | `running`
-//!   | `done` | `partial` | `failed` (the last three are terminal).
-//! - `GET  /v1/jobs/{id}/files` → 200 [`crate::link::WireFileList`]: each
-//!   stored file with a short-lived signed URL (one expiry for the job).
-//! - Errors `{"error": code}`: 400 bad query or body, 401/403 bad key, 404
-//!   unknown job or catalogue entity, 422 unplayable job plan, 429
-//!   `jobs_in_flight_limit` + `Retry-After` at the key's job cap.
-//! - An optional `callback_url` requests a signed completion notice. Polling
-//!   remains authoritative for job state and files.
+//! Music source wire contract v2. Every call, including a signed download, requires the same key.
+//! Job starts have no idempotency key and must never be retried inline.
+//! Polling is authoritative even when a signed callback arrives. Cancellation ends the job.
 
 use serde::{Deserialize, Serialize};
 
@@ -195,6 +180,8 @@ pub struct FetchJob {
 pub enum JobState {
     Queued,
     Running,
+    /// Cancellation ends the attempt even if some tracks finished.
+    Cancelled,
     Completed {
         files: Vec<JobFile>,
     },
@@ -210,6 +197,7 @@ impl std::fmt::Debug for JobState {
         match self {
             Self::Queued => f.write_str("Queued"),
             Self::Running => f.write_str("Running"),
+            Self::Cancelled => f.write_str("Cancelled"),
             Self::Completed { files } => f.debug_struct("Completed").field("files", files).finish(),
             Self::Failed { .. } => f.write_str("Failed { reason: <redacted> }"),
         }
@@ -318,6 +306,7 @@ impl TryFrom<WireJob> for FetchJob {
         let state = match w.status.as_str() {
             "queued" => JobState::Queued,
             "running" => JobState::Running,
+            "cancelled" => JobState::Cancelled,
             "done" | "partial" => {
                 let done = w.tracks.into_iter().filter(|t| t.status == "done");
                 let files: Vec<JobFile> = done.map(JobFile::try_from).collect::<Result<_, _>>()?;
@@ -415,7 +404,8 @@ mod tests {
         let err = MusicSourceError::BadResponse("finished job has no files");
         assert_eq!(job("partial", failed), Err(err));
         assert_eq!(job("queued", "").unwrap().state, JobState::Queued);
-        assert!(job("cancelled", "").is_err());
+        assert_eq!(job("cancelled", done).unwrap().state, JobState::Cancelled);
+        assert!(job("canceled", "").is_err());
 
         let fail = job("failed", failed).unwrap();
         let reason = "no luck sig=zzz".to_owned();

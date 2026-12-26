@@ -157,10 +157,10 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("a.privilege_type OPERATOR(pg_catalog.=) ANY", ddl)
         self.assertIn("OPERATOR(pg_catalog.||)", ddl)
         identity = [("0002_alpha.sql", "a" * 64), ("0001_old.sql", "a" * 64)]
-        sql = apply_migration.guard_sql(identity, "nntune_apply_test", [identity])
+        sql = apply_migration.guard_sql(identity, "nntune_apply_test", [identity], known=identity)
         self.assertIn("pg_catalog.current_database() OPERATOR(pg_catalog.<>)", sql)
-        self.assertEqual(sql.count("sha256 OPERATOR(pg_catalog.=)"), 12)
-        self.assertEqual(sql.count("file OPERATOR(pg_catalog.=)"), 16)
+        self.assertEqual(sql.count("sha256 OPERATOR(pg_catalog.=)"), 14)
+        self.assertEqual(sql.count("file OPERATOR(pg_catalog.=)"), 18)
         self.assertIn("SELECT pg_catalog.count(*)", sql)
         self.assertNotIn(" IN (", sql)
         self.assertIn("::pg_catalog.timestamptz", apply_migration.insert_sql(
@@ -345,9 +345,8 @@ class ComposeTests(unittest.TestCase):
                          f'sha256 = "{sha}"\n')
         (self.root / "manifest.toml").write_text(manifest, encoding="utf-8")
         sql, *_ = self.compose("0003_beta.sql")
-        self.assertIn(apply_migration.MISSING_PRIOR, sql)
+        self.assertEqual(sql.count(apply_migration.MISSING_PRIOR), 1)
         self.assertIn("'0002_alpha.sql'", sql)
-        self.assertNotIn("'0001_mirror_first.sql'", sql)
         sql, *_ = self.compose("0002_alpha.sql")
         self.assertNotIn(apply_migration.MISSING_PRIOR, sql)
 

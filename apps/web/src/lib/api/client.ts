@@ -54,6 +54,8 @@ export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
 export const INDEXER_AUTH_EXPIRED_CODE = 'indexer_auth_expired';
 
 export const API_REQUEST_TIMEOUT_MS = 30_000;
+/** One album track is up to 64 MiB, so its upload gets more than an ordinary call. */
+const ALBUM_TRACK_TIMEOUT_MS = 10 * 60_000;
 
 export interface MagicLinkResult {
 	ok: true;
@@ -300,6 +302,8 @@ export interface IssuedInvite {
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
+type Place = { medium_no: number; track_no: number };
+const ADMIN_ALBUMS = '/v1/admin/albums';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
@@ -369,7 +373,9 @@ export type TrackRequestState = {
 	open_request: boolean;
 	requesters?: number;
 };
-export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };
+export type TrackRequestReleaseHit = { mbid: string; title: string; disambiguation?: string; artist_name: string | null; year: number | null };
+/** A release's title with what MusicBrainz calls it to tell it from the album's other editions, as "Small Hours (clean)". */
+export const editionTitle = (title: string, disambiguation?: string) => (disambiguation ? `${title} (${disambiguation})` : title);
 export type TrackRequestTrack = TrackRequestState & {
 	recording_mbid: string;
 	title: string;
@@ -464,9 +470,11 @@ function toTrackRequestState(value: Record<string, unknown>): TrackRequestState 
 
 function toReleaseHit(value: unknown): TrackRequestReleaseHit | null {
 	const row = value as Partial<TrackRequestReleaseHit> | null;
-	if (row == null || !isTrackRequestMbid(row.mbid) || !isText(row.title) || !isNullableText(row.artist_name) ||
+	const disambiguation = row?.disambiguation ?? null;
+	if (row == null || !isTrackRequestMbid(row.mbid) || !isText(row.title) || !isNullableText(disambiguation) || !isNullableText(row.artist_name) ||
 		(row.year !== null && !isSmallInt(row.year))) return null;
-	return { mbid: row.mbid, title: row.title, artist_name: row.artist_name, year: row.year };
+	const name = disambiguation?.trim();
+	return { mbid: row.mbid, title: row.title, ...(name && { disambiguation: name }), artist_name: row.artist_name, year: row.year };
 }
 
 function toReleaseTrack(value: unknown): TrackRequestTrack | null {
@@ -1002,16 +1010,22 @@ export class ApiClient {
 		return { release: { ...hit, ...state }, tracks };
 	}
 
-	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
-		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
-		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(
+	/** `release` is the release a song was picked on; only a recording request names one. */
+	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal, release?: string | null, place?: Place): Promise<CreatedTrackRequest> {
+		if ((place && (!release || !isCount(place.medium_no) || !isCount(place.track_no) || place.medium_no > 32767 || place.track_no > 32767)) ||
+			!isKind(kind) || !isTrackRequestMbid(mbid) || (release && (kind !== 'recording' || !isTrackRequestMbid(release))))
+			throw new TypeError('Invalid track request target');
+		const release_mbid = release ? release.toLowerCase() : null;
+		const { data, status } = await this.requestWithStatus<(Partial<CreatedTrackRequest> & { release_mbid?: unknown; place?: Place | null }) | null>(
 			TRACK_REQUESTS, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid }) }
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid, ...(release_mbid && { release_mbid }), place }) }
 		);
 		const outcome = data?.outcome;
 		if (!isTrackRequestId(data?.id) || (status === 201 ? outcome !== 'created'
 			: status !== 200 || (outcome !== 'joined' && outcome !== 'already_requested')) ||
-			data.kind !== kind || data.mbid !== mbid.toLowerCase() || !isText(data.title) || !isNullableText(data.artist_name))
+			data.kind !== kind || data.mbid !== mbid.toLowerCase() || (data.release_mbid ?? null) !== release_mbid ||
+			data.place?.medium_no !== place?.medium_no || data.place?.track_no !== place?.track_no ||
+			!isText(data.title) || !isNullableText(data.artist_name))
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };
@@ -1072,6 +1086,27 @@ export class ApiClient {
 			!isEpoch(start) || !isEpoch(end) || end <= start)
 			throw invalidTrackRequests(status);
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
+	}
+
+	/** The body is validated by `readHeldTrack`, kept out of this shared bundle. */
+	async identifyAlbum(body: { files: unknown[]; releases: string[] }, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/identify`, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+			headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+	}
+
+	async putAlbumTrack(release: string, at: { disc: number; track: number }, file: Blob, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/tracks/${at.disc}/${at.track}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+			headers: { 'content-type': 'audio/flac' }, body: file }, ALBUM_TRACK_TIMEOUT_MS);
+	}
+
+	async completeAlbum(release: string, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/complete`, { method: 'POST', cache: 'no-store', redirect: 'error', signal });
+	}
+
+	private async albumCall(path: string, init: RequestInit, timeoutMs?: number): Promise<unknown> {
+		const { data, status } = await this.requestWithStatus<unknown>(path, init, { timeoutMs });
+		if (status !== 200) throw new ApiError(status, 'request_failed', 'Invalid album response', null, false);
+		return data;
 	}
 
 	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
@@ -1229,7 +1264,8 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, binary, timeoutMs = API_REQUEST_TIMEOUT_MS }:
+			{ expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean; timeoutMs?: number } = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1275,9 +1311,9 @@ export class ApiClient {
 		let requestId: string | undefined;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			controller.abort(new DOMException(`request timed out after ${API_REQUEST_TIMEOUT_MS}ms`, 'TimeoutError'));
+			controller.abort(new DOMException(`request timed out after ${timeoutMs}ms`, 'TimeoutError'));
 			bodyDeadline.abort(controller.signal.reason);
-		}, API_REQUEST_TIMEOUT_MS);
+		}, timeoutMs);
 		try {
 			assertCurrent();
 			const signal = controller.signal;
@@ -1327,6 +1363,7 @@ export class ApiClient {
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				failure.body = body;
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
 				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
 				const wait = response.headers.get('retry-after');

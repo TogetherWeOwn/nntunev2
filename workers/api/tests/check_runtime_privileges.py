@@ -38,6 +38,7 @@ WRITER_ONLY = {
     "function attach_storage_digest_reference",
     "function store_storage_digest_candidate",
     "table catalogue_s3_sources",
+    "table nntune_publication_receipts_v1",
     "table private_library_admissions",
     "table storage_s3_locator_intents",
 }
@@ -74,6 +75,12 @@ LOOKUPS = (
 # only the first thing it misses, so what else the statement may read there is up to the schemas the login can use.
 MISSING = ("42P01", "3F000")
 MIRROR_SCHEMAS = ("public", PACKED)
+# The API asks has_table_privilege before each of these reads and skips it on a no, so production does not fail here.
+# Each entry is one statement and its exact error, written as in UNPLANNED, and excuses it once. A copy, an edit or
+# another read of the same table fails. Once a migration grants the table, the entry fails too: remove it.
+ASKED_FIRST = {
+    ("catalogue.rs:d375d28e", "permission denied for table mb_recording_redirect"),
+}
 # What this check cannot plan: the exact error, why, and each statement as its file and a digest of its text.
 # Editing the statement or getting another error ends the exception. Nothing listed here is checked.
 UNPLANNED = (
@@ -82,10 +89,10 @@ UNPLANNED = (
      catalogue_charts.rs:60f7770d handlers.rs:c8b98ad2 handlers.rs:086d9c6e magic_redemption.rs:3b01c039
      private_browser_receipt.rs:12cd8ad7 request_fulfilment/mirror.rs:abd36f24
      request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:0f77b136
-     request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:26f6afd7
+     request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:2811c3d0
      request_fulfilment/postgres.rs:12ba4ce8 request_fulfilment/postgres.rs:23669f63
-     session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec worker_entry.rs:b362e119 worker_entry.rs:0598b604
-     worker_entry.rs:f81d6b84
+     request_fulfilment/postgres.rs:5b59c8b0 session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec
+     worker_entry.rs:b362e119 worker_entry.rs:0598b604 worker_entry.rs:f81d6b84
      """),
     ('syntax error at or near "%"', "Only the billing deadline test compiles this, as several statements or a pattern.",
      """
@@ -116,10 +123,36 @@ UNPLANNED = (
      private_playlists.rs:140940dc private_playlists.rs:51e5bcf8 private_playlists.rs:8c5d6851
      private_playlists.rs:7f538b1d
      """),
+    ('relation "mb_release_redirect" does not exist', "No migration creates it yet. The API asks before it reads it.",
+     "catalogue.rs:03055885"),
+    ('relation "mb_release_group_redirect" does not exist',
+     "No migration creates it yet. The API asks before it reads it.",
+     "catalogue.rs:e3edcdc5"),
+    ('relation "public.nntune_placement_gate_v1" does not exist', "The mirror's operators create it, not a migration.",
+     """
+     request_fulfilment/placement_gate.rs:df856325 request_fulfilment/placement_gate.rs:d355c7a0
+     request_fulfilment/placement_gate.rs:2908715d request_fulfilment/placement_gate.rs:be9dde5f
+     request_fulfilment/placement_gate.rs:f579167f
+     """),
+    ('relation "public.nntune_placement_claims_v1" does not exist', "The mirror's operators create it, not a migration.",
+     """
+     request_fulfilment/placement_gate.rs:e0b90942 request_fulfilment/placement_gate.rs:434a022a
+     request_fulfilment/placement_gate.rs:7b540fad
+     """),
+    ('relation "public.request_fulfilment_references" does not exist',
+     "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
+     """
+     request_fulfilment/import_store.rs:cfad23b2 request_fulfilment/publication.rs:0e3e49c8
+     """),
+    ('relation "public.request_fulfilment_decoded" does not exist',
+     "scripts/request_fulfilment_import_grants.sql creates it, not a migration.",
+     """
+     request_fulfilment/import_store.rs:d8c20adb request_fulfilment/publication.rs:ee2b53fa
+     """),
     ('relation "public.ingest_session_completion_claims" does not exist', "No migration creates it yet.",
      """
      ingest_session_complete.rs:cdaab26e ingest_session_complete.rs:6696e630 ingest_session_complete.rs:add55f41
-     ingest_session_complete.rs:2af48862 ingest_session_complete.rs:83545291 ingest_session_complete.rs:0320ac89
+     ingest_session_complete.rs:2af48862 ingest_session_complete.rs:e5a3a36a ingest_session_complete.rs:0320ac89
      ingest_session_complete.rs:93ee8c1f
      """),
     ('relation "public.ingest_session_part_checksums" does not exist', "No migration creates it yet.",
@@ -375,7 +408,7 @@ def check(app, mirror):
     found = list(statements())
     results = zip(found, plan(app, ROLE, found), plan(mirror, MIRROR_ROLE, found), strict=True)
     expected = {(name, error) for error, _, names in UNPLANNED for name in names.split()}
-    failures, refused, planned, on_mirror, writers, listed = [], set(), 0, 0, 0, 0
+    failures, refused, asked, planned, on_mirror, writers, listed = [], set(), set(ASKED_FIRST), 0, 0, 0, 0
     for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
         denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
         elsewhere = code in MISSING
@@ -395,6 +428,8 @@ def check(app, mirror):
                 )
         elif elsewhere and mirror_code == "00000":
             on_mirror += 1
+        elif elsewhere and (identity(file, sql), message) in asked:
+            asked.remove((identity(file, sql), message))
         elif elsewhere and mirror_code == "42501":
             failures.append(
                 f"{denied}the API's mirror login has no privilege for "
@@ -425,14 +460,17 @@ def check(app, mirror):
             )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
+    for name, error in sorted(asked):
+        failures.append(f"{name} no longer gets \"{error}\" as the API's mirror login; remove it from ASKED_FIRST.")
     for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
         if count < least:
             failures.append(f"Planned {count} statements on the {name} database, expected at least {least}.")
     return failures, (
         f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, of "
-        f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run (WRITER_ONLY) "
-        f"and {listed} listed in UNPLANNED. {len(MIRROR_INFERRED)} of the mirror login's grants are inferred, and "
-        f"those on {PACKED} are made up here to run its {len(LOOKUPS)} lookups. None was read from the live mirror."
+        f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run (WRITER_ONLY), "
+        f"{len(ASKED_FIRST - asked)} that the API skips when refused (ASKED_FIRST) and {listed} listed in UNPLANNED. "
+        f"{len(MIRROR_INFERRED)} of the mirror login's grants are inferred, and those on {PACKED} are made up here to "
+        f"run its {len(LOOKUPS)} lookups. None was read from the live mirror."
     )
 
 

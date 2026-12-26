@@ -64,6 +64,8 @@ fn releases(mbids: &[&str]) -> Vec<Request> {
         kind: "release".into(),
         mbid: (*mbid).to_owned(),
         title: "Album".into(),
+        release: None,
+        position: None,
     };
     mbids.iter().map(request).collect()
 }

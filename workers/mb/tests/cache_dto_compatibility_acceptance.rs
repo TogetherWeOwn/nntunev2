@@ -134,7 +134,11 @@ impl MbRepo for FakeRepo {
         }
     }
 
-    async fn release_recordings(&self, mbid: &str) -> Result<Option<Vec<Recording>>, RepoError> {
+    async fn release_recordings(
+        &self,
+        mbid: &str,
+        _titles: nntune_mb::TrackTitles,
+    ) -> Result<Option<Vec<Recording>>, RepoError> {
         self.calls
             .borrow_mut()
             .push(Call::Recordings(mbid.to_owned()));

@@ -13,7 +13,8 @@ pub(crate) const CATALOGUE_MAX: usize = 40_000;
 const PLAYABLE: &str = concat!(
     "WITH access(allowed) AS (",
     include_str!("private_listening_access.sql"),
-    ") SELECT t.mbid::text AS mbid, t.release_id::text AS release_mbid, t.id::text AS track_id\n",
+    ") SELECT t.mbid::text AS mbid, t.release_id::text AS release_mbid, t.id::text AS track_id,\n\
+     t.medium_no::smallint AS medium_no, t.track_no::smallint AS track_no\n",
     include_str!("private_catalogue_published_from.sql"),
     include_str!("private_catalogue_playable.sql"),
     include_str!("private_catalogue_published_rule.sql"),
@@ -166,9 +167,14 @@ async fn read(
     rows.iter()
         .map(|row| {
             let get = |column| row.try_get(column).map_err(|_| StoreError);
+            let at = |column| {
+                row.try_get::<_, Option<i16>>(column)
+                    .map_err(|_| StoreError)
+            };
             let audio = Audio {
                 release: get("release_mbid")?,
                 track_id: get("track_id")?,
+                position: at("medium_no")?.zip(at("track_no")?),
             };
             Ok((get("mbid")?.unwrap_or_default(), audio))
         })

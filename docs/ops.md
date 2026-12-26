@@ -364,9 +364,11 @@ nothing is retried once a migration has started.
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
 `.github/scripts/request_fulfilment_database.py`. It only adds grants: removing one
-from the script does not revoke it in production. It runs after the Workers ship, so
-a refusal (writer role, database or object ownership not matching) fails the deploy
-run without holding back the code.
+from the script does not revoke it in production. The rights for
+[new imports](track-requests.md#pausing-new-imports) are the exception: each run
+withdraws them unless `REQUEST_FULFILMENT_PRODUCTION_IMPORTS` is `true`. It runs
+after the Workers ship, so a refusal (writer role, database or object ownership not
+matching) fails the deploy run without holding back the code.
 
 `production_migrate.py` applies through `.github/scripts/apply_migration.py`,
 which verifies the file bytes against `migrations/manifest.toml` and writes a
@@ -1097,11 +1099,11 @@ There is no staging environment. Label a same-repository PR `preview:site`
 and deploy its head to a disposable workers.dev site,
 `ts-nntunev2-pr<N>` — the `staging` Environment now exists only to hold the
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
-Every push to the PR while the label is on redeploys the same site, except that
-a site whose first deploy failed before its app Worker was uploaded is removed
-and built again. Each site gets its own disposable PlanetScale database and
-runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
-secrets.
+Pushes reuse the labeled site unless setup failed before app upload, which triggers a rebuild.
+Each site has its own PlanetScale database, runtime login, Hyperdrive, R2 bucket, queue, KV and Worker secrets.
+Reuse requires a verified app ledger. An app-only site with no mirror objects can add the pinned
+mirror atomically. Non-additive upgrades need a fresh site. Reconcile unexpected receipts
+before proceeding. Never relabel them.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately
@@ -1197,6 +1199,8 @@ deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
+Before reverting past one fulfilment job per edition,
+[switch fulfilment off and verify it stopped](track-requests.md#going-back-to-an-older-build).
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1233,7 +1237,7 @@ protection is a main-only branch policy. By purpose — read
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
 | MusicBrainz mirror | secrets `MB_MIRROR_SSH_KEY` and `MB_MIRROR_SSH_KNOWN_HOSTS`, var `MB_MIRROR_SSH_HOST`, read only by `mb-mirror-release.yml` ([mirror releases](#musicbrainz-mirror-releases)) |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); live request fulfilment goes off only when its var is set to `false` in this Environment, not deleted ([going back](track-requests.md#going-back-to-an-older-build)); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.

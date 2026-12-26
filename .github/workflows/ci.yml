@@ -373,6 +373,12 @@ jobs:
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
+      - name: Test rollback staging
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test_stage_rollback.py -v 2>&1 | tee "$RUNNER_TEMP/stage-rollback-test.log"
+          grep -E '^Ran 6 tests in ' "$RUNNER_TEMP/stage-rollback-test.log"
+          grep -Fx OK "$RUNNER_TEMP/stage-rollback-test.log"
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -612,6 +618,8 @@ jobs:
         run: python3 containers/mb-import/tests/test_recording_display_title_load.py
       - name: Run mb-import release barcode loader tests
         run: python3 containers/mb-import/tests/test_release_barcode_load.py
+      - name: Run mb-import release disambiguation extraction tests
+        run: python3 containers/mb-import/tests/test_release_disambiguation_load.py ExtractTest
       - name: Run offline MusicBrainz source projection tests
         run: python3 -B containers/mb-import/tests/test_live_source.py
       - name: Run offline MusicBrainz checkpoint tests
@@ -718,6 +726,20 @@ jobs:
         run: bash workers/api/tests/storage_digest_reservation_race.sh
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove new FLAC import identity across sessions, rollback and runtime grants
+        if: matrix.leg == 'schema'
+        run: |
+          set -euo pipefail
+          bash workers/api/tests/flac_import_identity_proof.sh
+          bash workers/api/tests/flac_import_staging_proof.sh
+          bash workers/api/tests/publication_receipts_proof.sh
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove request fulfilment's new-import grants deploy, withdraw and persist
+        if: matrix.leg == 'schema'
+        run: bash workers/api/tests/request_fulfilment_import_grants_proof.sh
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise exact staging schema SQL and verdict mutants on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_api_schema_postgres.py
@@ -739,6 +761,9 @@ jobs:
       - name: Rehearse the protected private trial schema on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_schema_postgres.py
+      - name: Rehearse the programmatic ingest schema upgrade on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        run: python3 .github/scripts/test_staging_programmatic_schema_postgres.py
       - name: Rehearse production publication and lyrics schema grants
         if: matrix.leg == 'schema'
         run: |
@@ -838,15 +863,21 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_order_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
-            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_release_hold_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_manual_album_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_reopen_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py track_requests::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py popular_feed_history::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::mirror_postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::position_postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::release_postgres_tests::
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -914,6 +945,7 @@ jobs:
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::unmounted_history_receiver_writes_through_pg_store
           python3 workers/api/tests/run_postgres_tests.py lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill
           python3 workers/api/tests/run_postgres_tests.py catalogue_search::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py catalogue_detail::editions_postgres_tests::
       - name: Exercise production session retry adapter under PostgreSQL contention
         if: matrix.leg == 'retry'
         run: |
@@ -1237,6 +1269,15 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP SCHEMA mb_pruned CASCADE'
           assert_refused -d postgres
           assert_refused -d postgres -v compact_expected_checkpoint="101|31|$snapshot_sha256"
+      - name: Prove release disambiguation loads in a separate scratch database
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: nntune_mb_disambiguation_ci
+        run: |
+          createdb "$PGDATABASE"
+          python3 -B containers/mb-import/tests/test_release_disambiguation_load.py -v LoadTest
       - name: Prove the extra-table loader on a disposable mirror
         env:
           MB_EXTRAS_TEST_POSTGRES: disposable-ci
@@ -1246,12 +1287,19 @@ jobs:
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: python3 -B containers/mb-import/tests/test_staging_replay_deploy.py MirrorPostgresTest
+      # The local publisher checks the address seen by PostgreSQL. A forwarded port is not loopback there.
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
-          MB_REFRESH_TEST_POSTGRES: disposable-ci
+          POSTGRES_CONTAINER: ${{ steps.postgres.outputs.container }}
         run: >-
-          python3 -B containers/mb-import/tests/test_live_replay.py
+          docker run --pull=never --rm --network "container:$POSTGRES_CONTAINER"
+          -e MB_REFRESH_TEST_POSTGRES=disposable-ci
+          -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci
+          python3 -B /src/containers/mb-import/tests/test_live_replay.py -v
+          ReplayTest.test_postgres_waits_for_publication_and_blocks_new_admission
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_recheck_requires_a_matching_publication
+          ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
           ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
           ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles
@@ -1956,10 +2004,13 @@ jobs:
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntunev2_production TEMPLATE nntune_ci' \
             -c "SELECT oid FROM pg_catalog.pg_database WHERE datname = 'nntunev2_production'")
           export PROGRAMMATIC_PRODUCTION_OID
-          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
+          # Unoptimized catalogue handlers nearly fill the default 1 MiB stack. The release build uses far less and keeps that default.
+          RUSTFLAGS="-C link-arg=-zstack-size=2097152" RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --lib --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/upload-caller-js" "$RUNNER_TEMP/upload-caller-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
-            timeout -k 5s 45s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
+            timeout -k 5s 240s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
+          FULFILMENT_IMPORT_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
+            timeout -k 5s 300s node --test workers/api/tests/fixtures/fulfilment_import_wasm.cjs
       - name: Exercise ingest queue and signed S3 completion in a synthetic WASM runtime
         if: matrix.leg == 's3'
         env:

@@ -23,6 +23,12 @@ GRANT SELECT (id, kind, used, redeemed_at, expires_at, revoked_at, issued_by, re
     ON public.invite_codes TO __FULFILMENT_ROLE__;
 DO $admissions$
 BEGIN
+    -- Earlier schemas have no position to check. Never grant the whole supporter row.
+    IF EXISTS (SELECT FROM pg_catalog.pg_attribute
+               WHERE attrelid = 'public.track_request_supporters'::regclass
+                 AND attname = 'medium_no' AND NOT attisdropped) THEN
+        GRANT SELECT (release_mbid, medium_no, track_no) ON public.track_request_supporters TO __FULFILMENT_ROLE__;
+    END IF;
     IF to_regclass('public.private_library_admissions') IS NOT NULL THEN
         GRANT SELECT, INSERT, UPDATE (accepted_seq, object_id) ON public.private_library_admissions
             TO __FULFILMENT_ROLE__;
