@@ -286,21 +286,28 @@ fn guarded_article_case(name: &str, case: impl FnOnce()) {
 }
 
 #[cfg(target_os = "linux")]
-fn short_line_article(one_byte_over: bool) -> Peer {
-    Peer::start(GREETING.to_vec(), move |stream| {
+fn short_line_article(remaining: usize, tail: &'static [u8]) -> Result<Vec<u8>, NntpError> {
+    let peer = Peer::start(GREETING.to_vec(), move |stream| {
         stream.write_all(STATUS)?;
         let mut line = b"..".to_vec();
         line.extend(std::iter::repeat_n(b'a', 1022));
         line.extend_from_slice(b"\r\n");
         let block = line.repeat(64);
-        for _ in 0..1024 {
+        for _ in 1..1024 {
             stream.write_all(&block)?;
         }
-        if one_byte_over {
-            stream.write_all(b"\r\n")?;
-        }
+        let last_block = block.strip_suffix(b"\r\n").unwrap();
+        stream.write_all(&last_block[..last_block.len() - remaining])?;
+        stream.write_all(b"\r\n")?;
+        stream.write_all(tail)?;
         stream.write_all(b".\r\n")
-    })
+    });
+    let mut client = NntpClient::connect_with_timeouts(
+        &peer.addr,
+        UpstreamTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)),
+    )
+    .expect("greeting");
+    client.article(ID)
 }
 
 #[cfg(target_os = "linux")]
@@ -309,13 +316,7 @@ fn many_short_body_lines_at_exact_article_cap_return_every_unstuffed_byte() {
     guarded_article_case(
         "many_short_body_lines_at_exact_article_cap_return_every_unstuffed_byte",
         || {
-            let peer = short_line_article(false);
-            let mut client = NntpClient::connect_with_timeouts(
-                &peer.addr,
-                UpstreamTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)),
-            )
-            .expect("greeting");
-            let body = client.article(ID).expect("exact 64 MiB article");
+            let body = short_line_article(0, b"").expect("exact 64 MiB article");
             assert_eq!(
                 body.len(),
                 ARTICLE_BYTES,
@@ -336,45 +337,48 @@ fn many_short_body_lines_one_byte_over_article_cap_refuse() {
     guarded_article_case(
         "many_short_body_lines_one_byte_over_article_cap_refuse",
         || {
-            let peer = short_line_article(true);
-            let mut client = NntpClient::connect_with_timeouts(
-                &peer.addr,
-                UpstreamTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)),
-            )
-            .expect("greeting");
-            // Do not use expect_err: its Debug of an accidental Ok(Vec) would dump
-            // 64 MiB into the assertion log instead of reporting the missing bound.
-            let result = client.article(ID);
-            let error = match result {
-                Err(error) => error,
-                Ok(_) => panic!("many short BODY lines at 64 MiB + 1: oversized input was accepted instead of refused"),
-            };
-            assert!(
-                matches!(error, NntpError::ArticleTooLarge),
-                "many short BODY lines at 64 MiB + 1: expected the dedicated article-cap refusal, got {error:?}"
-            );
-            assert!(
-                !error.is_provider_failure(),
-                "many short BODY lines at 64 MiB + 1: an oversize article must not indict the provider"
-            );
-            assert_eq!(error.code(), "request_failed", "not an auth-expiry signal");
-            let diagnostic = format!("{error:?}");
-            assert!(
-                diagnostic.len() <= DIAGNOSTIC_BYTES,
-                "diagnostic retained {} bytes; bound is {DIAGNOSTIC_BYTES}",
-                diagnostic.len()
-            );
-            for wrong_reason in [
-                "eof",
-                "timed out",
-                "temporarily unavailable",
-                "would block",
-                "deadline",
-            ] {
+            for (remaining, tail) in [(0, b"\r\n".as_slice()), (2, b"..x\r\n")] {
+                let error = match short_line_article(remaining, tail) {
+                    Err(error) => error,
+                    Ok(body) => panic!(
+                        "with {remaining} bytes left, accepted {} bytes at cap + 1",
+                        body.len()
+                    ),
+                };
+                assert_eq!(
+                    error,
+                    NntpError::ArticleTooLarge,
+                    "expected size refusal with {remaining} bytes left"
+                );
+                assert!(
+                    !error.is_provider_failure(),
+                    "an oversize article must not indict the provider"
+                );
+                assert_eq!(error.code(), "request_failed", "not an auth-expiry signal");
+                let diagnostic = format!("{error:?}");
+                assert!(
+                    diagnostic.len() <= DIAGNOSTIC_BYTES,
+                    "diagnostic retained {} bytes; bound is {DIAGNOSTIC_BYTES}",
+                    diagnostic.len()
+                );
                 let lower = diagnostic.to_ascii_lowercase();
-                assert!(!lower.contains(wrong_reason),
-                    "many short BODY lines at 64 MiB + 1: expected byte-ceiling refusal, not EOF or a time-budget failure: {lower}");
+                for wrong_reason in [
+                    "eof",
+                    "timed out",
+                    "temporarily unavailable",
+                    "would block",
+                    "deadline",
+                ] {
+                    assert!(
+                        !lower.contains(wrong_reason),
+                        "expected size refusal, not EOF or a time-budget failure: {lower}"
+                    );
+                }
             }
+            let body =
+                short_line_article(2, b"..\r\n").expect("unstuffed dot and LF fit in two bytes");
+            assert_eq!(body.len(), ARTICLE_BYTES);
+            assert!(body.ends_with(b"\n.\n"));
         },
     );
 }
