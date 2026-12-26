@@ -138,6 +138,30 @@ async fn history_reader_decodes_metered_public_owner_rows() {
         if rows.len() != 50 || rows[0].play_id != "p54" || rows[49].play_id != "p05" {
             return Err("history order or cap incorrect".into());
         }
+        if rows.iter().any(|row| row.recording_mbid.is_some()) {
+            return Err("a job id has no recording".into());
+        }
+        let ids = db.query_one("SELECT gen_random_uuid()::text, gen_random_uuid()::text, gen_random_uuid()::text", &[]).await.map_err(|e| e.to_string())?;
+        let (release, recording, unmatched): (String, String, String) = (ids.get(0), ids.get(1), ids.get(2));
+        let mut published = Vec::new();
+        for (number, mbid) in [(1_i32, Some(&recording)), (2, None)] {
+            let id: String = db.query_one(
+                "INSERT INTO public.tracks (release_id, mbid, title, medium_no, track_no) VALUES ($1::text::uuid, $2::text::uuid, 'Synthetic', 1, $3) RETURNING id::text",
+                &[&release, &mbid, &number],
+            ).await.map_err(|e| e.to_string())?.get(0);
+            published.push(id);
+        }
+        for (track, at) in published.iter().chain([&unmatched]).zip([1002_i64, 1001, 1000]) {
+            let key = format!("play:{owner}:{track}:published");
+            db.execute(insert, &[&key, &owner, track, &1_i32, &1_i64, &at]).await.map_err(|e| e.to_string())?;
+        }
+        let store = catalogue_store_for_postgres_test(private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)));
+        let rows = store.history_list(&owner).await.map_err(|_| "published read failed")?;
+        db.execute("DELETE FROM public.tracks WHERE release_id = $1::text::uuid", &[&release]).await.map_err(|e| e.to_string())?;
+        let found: Vec<_> = rows[..3].iter().map(|row| (&row.track_id, row.recording_mbid.as_ref())).collect();
+        if found != [(&published[0], Some(&recording)), (&published[1], None), (&unmatched, None)] {
+            return Err(format!("wrong recordings for published songs: {found:?}"));
+        }
         db.execute("DELETE FROM public.users WHERE id = $1", &[&owner]).await.map_err(|e| e.to_string())?;
         let store = catalogue_store_for_postgres_test(private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)));
         if !store.history_list(&owner).await.map_err(|_| "deleted read failed")?.is_empty() {

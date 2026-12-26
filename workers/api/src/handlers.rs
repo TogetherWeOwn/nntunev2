@@ -2676,12 +2676,16 @@ where
             let items: Vec<_> = rows
                 .iter()
                 .map(|row| {
-                    serde_json::json!({
+                    let mut item = serde_json::json!({
                         "play_id": row.play_id,
                         "track_id": row.track_id,
                         "played_at": row.played_at,
                         "stream_seconds": row.stream_seconds,
-                    })
+                    });
+                    if let Some(mbid) = &row.recording_mbid {
+                        item["recording_mbid"] = mbid.as_str().into();
+                    }
+                    item
                 })
                 .collect();
             json_response(200, serde_json::json!({"items": items}))
@@ -13456,6 +13460,7 @@ pub(crate) mod tests {
                         crate::preference_rows::HistoryDbRow {
                             play_id,
                             track_id: window.track_id.clone(),
+                            recording_mbid: None,
                             played_at: i64::try_from(window.recorded_at).ok()?,
                             stream_seconds: i64::try_from(window.stream_seconds).ok()?,
                         },
