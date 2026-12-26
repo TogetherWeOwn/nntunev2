@@ -48,16 +48,24 @@ fn json_log_keeps_exactly_its_legacy_keys() {
 
 #[test]
 fn raw_user_id_never_leaves_the_event() {
-    let event = hit();
-    assert_eq!(event.user_hash, hash_user("user-1"));
-    assert_eq!(event.user_hash.len(), 64);
+    use nntune_stream::trace::REDACTED;
+
+    let collision = CacheObserveEvent::new("user-2", "user-2", CacheStatus::Hit, 12, 40_000, None);
     assert_ne!(hash_user("user-1"), hash_user("user-2"));
-    let debug = format!("{event:?}");
-    let blobs = event.analytics_blobs().join("\n");
-    for rendering in [debug, blobs, event.to_json_log()] {
-        assert!(
-            !rendering.contains("user-1"),
-            "raw user id leaked into {rendering}"
-        );
+    for (event, user_id, expected_request_id) in [
+        (hit(), "user-1", "req-001"),
+        (collision, "user-2", REDACTED),
+    ] {
+        let expected_hash = hash_user(user_id);
+        assert_eq!(event.user_hash, expected_hash);
+        assert_eq!(event.user_hash.len(), 64);
+        let blobs = event.analytics_blobs();
+        assert_eq!(blobs, ["hit", &expected_hash, expected_request_id, ""]);
+        for rendering in [format!("{event:?}"), blobs.join("\n"), event.to_json_log()] {
+            assert!(
+                !rendering.contains(user_id),
+                "raw user id leaked into {rendering}"
+            );
+        }
     }
 }
