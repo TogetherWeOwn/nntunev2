@@ -121,6 +121,18 @@ describe('injected track and queue Like controls', () => {
 		await controls(track.id)!.toggle();
 		expect(fetchFn).toHaveBeenNthCalledWith(2, path, expect.objectContaining({ method: 'DELETE' }));
 		expectLikeButtons(controls, false, false);
+
+		const confirmedId = 'abcd0000-0000-4000-8000-000000000001';
+		const requestId = confirmedId.toUpperCase();
+		const alias = ownership();
+		alias.owner.liked = (id) => id === requestId ? true : undefined;
+		alias.fetchFn.mockResolvedValueOnce(Response.json({ target_id: confirmedId, liked: false }));
+		const aliasControls = createTrackLikeControls(() => alias.owner);
+		await aliasControls(requestId)!.toggle();
+		expect(alias.fetchFn).toHaveBeenCalledExactlyOnceWith(`${baseUrl}/v1/me/likes/track/${requestId}`, expect.objectContaining({
+			method: 'DELETE', headers: expect.objectContaining({ 'x-nntune-session-binding': alias.owner.binding })
+		}));
+		expect(alias.owner.confirm).toHaveBeenCalledExactlyOnceWith(requestId, confirmedId, false);
 	});
 
 	it.each([
