@@ -17,6 +17,7 @@ DECLARE
     renewed_idle timestamptz;
     lease_id uuid := gen_random_uuid();
     next_lease CONSTANT uuid := gen_random_uuid();
+    fault text;
 BEGIN
     SELECT * INTO STRICT f FROM digest_lookup_fixture WHERE n=1;
     PERFORM pg_temp.reserve_session(f.environment_id, f.library_id, owner, 'checkpoint', fp, sid);
@@ -27,6 +28,19 @@ BEGIN
        EXISTS (SELECT FROM pg_temp.acquire_write_lease(f.environment_id, f.library_id, 'session-other', sid, fp, gen, 0, 0, lease_id)) THEN
         RAISE EXCEPTION 'unleased progress or foreign lease was accepted';
     END IF;
+    FOREACH fault IN ARRAY ARRAY['environment','library','fingerprint'] LOOP
+        IF EXISTS (SELECT FROM pg_temp.acquire_write_lease(
+            CASE WHEN fault='environment' THEN gen_random_uuid() ELSE f.environment_id END,
+            CASE WHEN fault='library' THEN gen_random_uuid() ELSE f.library_id END, owner, sid,
+            CASE WHEN fault='fingerprint' THEN decode(repeat('ed', 32), 'hex') ELSE fp END, gen, 0, 0, lease_id)) THEN
+            RAISE EXCEPTION 'mismatched % acquired a lease', fault;
+        END IF;
+        IF NOT EXISTS (SELECT FROM public.ingest_session_reservations WHERE id=sid AND write_lease_id IS NULL
+                       AND checkpoint_revision=0 AND checkpoint_offset=0
+                       AND idle_deadline=original_idle AND absolute_deadline=original_absolute) THEN
+            RAISE EXCEPTION 'mismatched % changed the reservation', fault;
+        END IF;
+    END LOOP;
     BEGIN
         UPDATE public.ingest_session_reservations SET idle_deadline='-infinity' WHERE id=sid;
         IF EXISTS (SELECT FROM pg_temp.acquire_write_lease(f.environment_id, f.library_id, owner, sid, fp, gen, 0, 0, lease_id)) THEN
