@@ -24,7 +24,7 @@ function handlerSet() {
 	};
 }
 
-function nullRejectingSession(attempts: Action[], failingAction: Action | null) {
+function nullRejectingSession(attempts: string[], failingAction: Action | null) {
 	const handlers = new Map<string, (() => void) | null>();
 	let stored: unknown = null;
 	const session: MediaSessionLike = {
@@ -36,7 +36,7 @@ function nullRejectingSession(attempts: Action[], failingAction: Action | null) 
 			stored = value;
 		},
 		setActionHandler(action, handler) {
-			attempts.push(action as Action);
+			attempts.push(action);
 			if (action === failingAction) throw new Error(`unsupported: ${action}`);
 			handlers.set(action, handler);
 		}
@@ -97,5 +97,42 @@ describe('mediaSession teardown metadata-setter isolation', () => {
 		expect(handlers.get('nexttrack')).toBeNull();
 		expect(handlers.get('play')).toBeNull();
 		expect(handlers.get('pause')).toBeNull();
+	});
+
+	it('keeps controls after metadata fallback fails but clears them on an empty queue', () => {
+		const attempts: string[] = [];
+		const { session, handlers } = nullRejectingSession(attempts, 'previoustrack');
+		const metadata = vi.spyOn(session, 'metadata', 'set');
+		const options = {
+			session,
+			MetadataCtor: class {
+				constructor() {
+					throw new Error('invalid metadata');
+				}
+			},
+			baseUrl: BASE
+		};
+		const controls = {
+			...handlerSet(),
+			onSeekTo: vi.fn(),
+			onSeekForward: vi.fn(),
+			onSeekBackward: vi.fn()
+		};
+		const supported = ['nexttrack', 'play', 'pause', 'seekto', 'seekforward', 'seekbackward'];
+
+		expect(applyMediaSession(DEMO_TRACKS[1]!, controls, options)).toBe(true);
+		expect(metadata).toHaveBeenCalledWith(null);
+		for (const action of supported) {
+			expect(handlers.get(action), action).toBeTypeOf('function');
+		}
+
+		metadata.mockClear();
+		attempts.length = 0;
+		expect(applyMediaSession(null, controls, options)).toBe(true);
+		expect(metadata).toHaveBeenCalledWith(null);
+		expect(attempts).toContain('previoustrack');
+		for (const action of supported) {
+			expect(handlers.get(action), action).toBeNull();
+		}
 	});
 });
