@@ -6,8 +6,13 @@ import { about } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('$app/navigation', () => ({ goto: async () => {} }));
 
-/** How long a wait in this file can take. The default second is too short on a busy machine. A wait ends as soon as its check passes, so only a real fault takes this long. */
-const WAIT_MS = 30_000;
+/**
+ * How long a wait in this file can take. The default second is too short on a busy machine,
+ * and it must stay below the store's 15 s recheck (`RECHECK_MS`) so a missed `storage` event
+ * in a tab that already shows a doubt still fails instead of passing on the recheck.
+ * A wait ends as soon as its check passes, so only a real fault takes this long.
+ */
+const WAIT_MS = 12_000;
 const { waitFor } = vi;
 vi.waitFor = (check, options = WAIT_MS) => waitFor(check, options);
 // Longer than a wait, so that a failed one says what it was for.
