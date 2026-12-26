@@ -215,6 +215,28 @@ pub(crate) async fn service_streams(
     Ok(Some(u32::try_from(streams).map_err(|_| StoreError)?))
 }
 
+/// Frees the streams held by library plays of a service key that can no longer play:
+/// their grants stopped resolving with the key.
+pub(crate) async fn free_refused_key_leases(
+    db: &impl PgQuery,
+    user: &str,
+) -> Result<(), StoreError> {
+    let free = |table: &str| {
+        format!("UPDATE public.{table} l SET expires_at = 0 WHERE l.user_id = $1 AND l.expires_at > 0 AND l.browser_receipt->>'play' = l.play_id AND (l.browser_receipt->>'epoch')::bigint = l.epoch AND l.browser_receipt->>'service_credential' IS NOT NULL AND NOT EXISTS (SELECT FROM public.native_rest_credentials c WHERE c.id = l.browser_receipt->>'service_credential' AND c.user_id = $1 AND c.revoked_at IS NULL AND c.expires_at >= extract(epoch FROM statement_timestamp()) AND $2 = ANY (c.scopes))")
+    };
+    let (zero, extra) = (free("playback_leases"), free("playback_lease_slots"));
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] = [
+        (&user, Type::TEXT),
+        (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
+    ];
+    let (zero, extra) = futures_util::future::join(
+        db.execute_typed(&zero, &params),
+        db.execute_typed(&extra, &params),
+    )
+    .await;
+    zero.and(extra).map(|_| ()).map_err(|_| StoreError)
+}
+
 // tokio-postgres sends a dropped transaction's ROLLBACK without waiting, and the next
 // transaction on this connection would queue behind the account fence it still holds.
 pub(crate) async fn refuse<R>(
@@ -600,28 +622,14 @@ impl PrivatePlayback<'_> {
                 .as_ref()
                 .map(|(track, _)| track.as_str())
                 .unwrap_or(&requested);
-            let revoke = |table: &str| {
-                format!("UPDATE public.{table} l SET expires_at = 0 WHERE l.user_id = $1 AND l.expires_at > 0 AND l.browser_receipt->>'play' = l.play_id AND (l.browser_receipt->>'epoch')::bigint = l.epoch AND l.browser_receipt->>'service_credential' IS NOT NULL AND NOT EXISTS (SELECT FROM public.native_rest_credentials c WHERE c.id = l.browser_receipt->>'service_credential' AND c.user_id = $1 AND c.revoked_at IS NULL AND c.expires_at >= extract(epoch FROM statement_timestamp()) AND $2 = ANY (c.scopes))")
-            };
-            let (revoke_zero, revoke_extra) =
-                (revoke("playback_leases"), revoke("playback_lease_slots"));
-            let revoke_params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] = [
-                (&user, Type::TEXT),
-                (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
-            ];
-            let (
-                (authorized, streams, publication),
-                (revoked_zero, revoked_extra, sealed),
-                (slots, private),
-            ) = join3(
+            let ((authorized, streams, publication), (freed, sealed), (slots, private)) = join3(
                 join3(
                     caller.authorized(&tx, policy, user, track),
                     service_streams(&tx, user, true),
                     lookup_scoped(&tx, track, scope.publication, None, None),
                 ),
-                join3(
-                    tx.execute_typed(&revoke_zero, &revoke_params),
-                    tx.execute_typed(&revoke_extra, &revoke_params),
+                join(
+                    free_refused_key_leases(&tx, user),
                     seal_lapsed_leases(&tx, user, start),
                 ),
                 join(
@@ -642,8 +650,7 @@ impl PrivatePlayback<'_> {
             let Some((music, row)) = publication? else {
                 return refuse(tx, ServiceOpen::Refused).await;
             };
-            revoked_zero.map_err(|_| StoreError)?;
-            revoked_extra.map_err(|_| StoreError)?;
+            freed?;
             sealed?;
             let slots = slots?;
             let private: bool = private

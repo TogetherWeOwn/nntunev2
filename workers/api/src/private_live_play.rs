@@ -2,7 +2,9 @@ use super::*;
 use crate::{
     ledger::is_valid_key_field,
     play_grant::{issue_live_at, LiveGrant, MAX_GRANT_TTL},
-    private_playback::browser::{refuse, service_streams, ServiceOpen, PREFIX},
+    private_playback::browser::{
+        free_refused_key_leases, refuse, service_streams, ServiceOpen, PREFIX,
+    },
     request_fulfilment::LIVE_PRIORITY,
     worker_entry::{
         acquire_chosen_lease_slot, lock_playback_account, query_playback_lease_slots,
@@ -68,11 +70,13 @@ impl PrivatePlayback<'_> {
                 return refuse(tx, ServiceOpen::Refused).await;
             };
             let source_job_id: String = job.try_get(0).map_err(|_| StoreError)?;
-            let (sealed, slots) = futures_util::future::join(
+            let (freed, sealed, slots) = futures_util::future::join3(
+                free_refused_key_leases(&tx, user),
                 seal_lapsed_leases(&tx, user, start),
                 query_playback_lease_slots(&tx, user),
             )
             .await;
+            freed?;
             sealed?;
             let slots = slots?;
             let mut play = random_id::<16>().map_err(|_| StoreError)?;
