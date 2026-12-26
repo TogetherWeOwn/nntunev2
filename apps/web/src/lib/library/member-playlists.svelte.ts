@@ -1,21 +1,39 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
+	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
-import { pushToast } from '../shell/toasts.js';
+import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
+import { hasUnsent } from './cache.js';
+import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
+import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
+/**
+ * How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell.
+ * `sending` runs before the edit goes out, `answered` once the server has said whether it saved it.
+ */
+type Check = {
+	saved: (found: PlaylistDetail | null) => boolean; unsure: string;
+	sending?: (api: PlaylistClient) => Promise<void>; answered?: (saved: boolean) => void;
+};
+
+/** What the list and a read of one playlist both say. `folder_id` is left out, because either can still name a folder that is being deleted. */
+const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'] as const;
 
 const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
 const now = () => Math.floor(Date.now() / 1000);
+const missing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
+/** How soon the list is read again while a change of visibility can still land, and at most how much later than the last time. */
+const RECHECK_MS = 15_000, MAX_RECHECK_MS = 300_000;
+const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && !missing(cause);
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
@@ -27,44 +45,288 @@ function createMemberPlaylists() {
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
-	let importing = false;
-	const lanes = new Map<string, Promise<unknown>>();
+	const lanes = new Map<string, Promise<void>>();
+	let edits: Promise<void> | undefined;
+	/** How many replies this tab has taken in, and which of them was the last list and the last about each playlist. */
+	let replies = 0, listed = 0;
+	const told = new Map<string, number>();
+	/** Playlists that two replies call private and public, until another one settles it. */
+	let disputed = $state.raw<ReadonlySet<string>>(new Set());
+	/** The edits on their way that change who can open a playlist, or delete it. */
+	let waiting = $state.raw<readonly { id: string; says: PlaylistSummary['pending'] }[]>([]);
+	/**
+	 * By `about` a playlist: whether the server last said it is public, then each change to that without an answer.
+	 * Any of those can still land, also after a later one, so Private or Public is certain only while they all agree.
+	 */
+	let access = $state.raw<ReadonlyMap<string, PlaylistAccess>>(new Map());
+	/** Those that the browser had no room for. */
+	let unstored: ReadonlySet<string> = new Set();
+	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
+	/** Per Daylist slot: takes back the message that its save failed. */
+	const unsaved = new Map<string, () => void>();
+	/** Per Daylist slot: which reply last said something about its playlist, or that a save of it may have been made. */
+	const slots = new Map<string, number>();
+	/** Per Daylist slot: which reply last proved what the server has in it. */
+	const proofs = new Map<string, number>();
+	/** Slots in which any playlist is in doubt: a save may have replaced it, and the server could not be asked since. */
+	let unsettled = $state.raw<ReadonlySet<string>>(new Set());
+	/** Playlists known only from a read of their own. */
+	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
+	const rows = $derived(playlists.map((row) => {
+		const mine = waiting.filter(({ id }) => id === row.id).map(({ says }) => says);
+		const pending = mine.find((says) => says === 'Deleting…') ?? mine.at(-1)
+			?? (disputed.has(row.id) || access.get(about(row.id))?.flat().includes(!row.is_public) ? 'Visibility unknown' : undefined);
+		return pending ? { ...row, pending } : row;
+	}));
 
-	const account = observeAccountSession(() => {
+	function forget() {
 		epoch++;
 		playlists = [];
 		folders = [];
 		status = 'idle';
-		loading = refreshing = undefined;
+		loading = refreshing = edits = undefined;
+		lanes.clear();
+		told.clear();
+		disputed = new Set();
+		waiting = [];
+		access = new Map();
+		unstored = new Set();
+		unlisted = new Set();
+		slots.clear();
+		proofs.clear();
+		unsettled = new Set();
+		clearTimeout(recheck);
+		recheckAfter = RECHECK_MS;
 		tracks = new Map();
+		playlistDialogs.close();
+		clearToasts();
+	}
+	const account = observeAccountSession(forget);
+
+	// Another tab stores a change of visibility before it is sent and once it is answered. It is an edit like any other: a read under way can predate it.
+	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key }) => {
+		if (!isAccessKey(key)) return;
+		edits = Promise.resolve(edits);
+		recall();
+		if (status === 'ready') void refresh();
 	});
 
-	async function client() {
+	/** False once the account that started the work has gone. */
+	function current(at: number) {
 		account.prepare();
+		return at === epoch;
+	}
+
+	/** An edit gives the epoch it was asked for in, and goes out only for the sign-in of that moment. */
+	async function client(at?: number) {
+		account.prepare();
+		const asked = at === undefined ? undefined : heldAccountSession()?.generation ?? generation();
+		at ??= epoch;
 		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
+		// Until this store has read something, nothing else tells it of another sign-in.
+		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
+		if (!owner || at !== epoch) throw new Error('No account session');
+		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+
+	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
+
+	/** Takes up what was left without an answer before a reload, before another sign-in, or in another tab. */
+	function recall() {
+		const next = new Map([...storedAccess(), ...[...access].filter(([key]) => unstored.has(key))]);
+		if (JSON.stringify([...next]) === JSON.stringify([...access])) return;
+		// Another tab got its answer, and only a read tells what it was.
+		disputed = new Set([...disputed, ...playlists.map(({ id }) => id).filter((id) => access.has(about(id)) && !next.has(about(id)))]);
+		access = next;
+	}
+
+	/** `by` is the mark of the sign-in that sends a new change. */
+	function note(id: string, said: boolean, sent: readonly SentAccess[], by = '') {
+		recall();
+		const next = new Map(access), key = about(id);
+		if (sent.length) next.set(key, [said, ...sent]);
+		else next.delete(key);
+		access = next;
+		unstored = new Set([...unstored, key].filter((one) => !storeAccess(one, access.get(one) ?? [said], by)));
+	}
+
+	/** Compares a playlist the server returned with its last word. If one unanswered edit asked for that, it has landed. If several did, any of them can still land. */
+	function heard(playlist: PlaylistSummary): boolean {
+		const { id, is_public } = playlist, [said, ...before] = access.get(about(id)) ?? [is_public], asked = (one: SentAccess) => one[1] === is_public;
+		if (said === is_public) return false;
+		recall();
+		const [, ...sent] = access.get(about(id)) ?? [said];
+		note(id, is_public, sent.filter(asked).length > 1 ? sent : sent.filter((one) => !asked(one)));
+		patchRow(id, { is_public });
+		told.set(id, ++replies);
+		return before.some(asked);
 	}
 
 	function fail(cause: unknown, message: string) {
 		if (cause instanceof DOMException && cause.name === 'AbortError') return;
 		const requestId = cause instanceof ApiError && cause.status < 500 ? cause.requestId : undefined;
-		pushToast(message, { requestId });
+		return pushToast(message, { requestId });
 	}
 
-	function apply({ playlists: rows, folders: groups }: PlaylistLibrary) {
-		playlists = rows;
-		folders = groups;
+	/** `takeBack` removes the message that says so, once the Daylist is saved after all. */
+	function notSaved(daylist: string, takeBack: () => void) {
+		turnedUp(daylist);
+		unsaved.set(daylist, takeBack);
+	}
+
+	function turnedUp(daylist: string | undefined) {
+		if (!daylist) return;
+		unsaved.get(daylist)?.();
+		unsaved.delete(daylist);
+	}
+
+	const inSlot = (slot: string | undefined) => slot ? playlists.find(({ daylist }) => daylist === slot) : undefined;
+	const tell = (slot: string | undefined) => void (slot && slots.set(slot, ++replies));
+	const toldOf = (slot: string | undefined, since: number) => !!slot && (slots.get(slot) ?? 0) > since;
+	const proven = (slot: string, since: number) => Math.max(proofs.get(slot) ?? 0, listed) > since;
+
+	function settle(slot: string | undefined) {
+		if (!slot) return;
+		proofs.set(slot, ++replies);
+		unsettled = new Set([...unsettled].filter((other) => other !== slot));
+	}
+
+	/** The server may have another playlist in this slot from now on, so what it was asked before proves nothing. */
+	function shake(slot: string) {
+		tell(slot);
+		playlists.forEach(({ id, daylist }) => daylist === slot && told.set(id, ++replies));
+		return replies;
+	}
+
+	/** The server keeps one playlist per slot, so when it has this one, the others of that slot are gone. */
+	function replaceOthers({ id, daylist }: PlaylistSummary) {
+		if (daylist) playlists = playlists.filter((row) => row.id === id || row.daylist !== daylist);
+		tell(daylist);
+	}
+
+	/** Keeps the folder of a row the list has: a reply can still name one that is being deleted. */
+	function put(id: string, playlist: PlaylistSummary | null) {
+		const row = playlists.find((row) => row.id === id);
+		if (playlist) {
+			replaceOthers(playlist);
+			settle(playlist.daylist);
+		} else tell(row?.daylist);
+		if (!playlist) playlists = playlists.filter((other) => other !== row);
+		else if (row) patchRow(id, { ...playlist, folder_id: row.folder_id });
+		else {
+			playlists = [playlist, ...playlists];
+			unlisted = new Set(unlisted).add(id);
+		}
+		turnedUp(playlist?.daylist);
+	}
+
+	/** True if a reply says something else about a playlist than the last one. Who can open it is then in doubt until another reply settles it. */
+	function disagrees(id: string, found: PlaylistSummary | null = null): boolean {
+		const row = playlists.find((row) => row.id === id);
+		if (!row || !found) return !row !== !found;
+		if (row.is_public !== found.is_public) disputed = new Set(disputed).add(id);
+		return COMPARED.some((key) => row[key] !== found[key]);
+	}
+
+	/**
+	 * A reply that overlaps an edit can predate it, so read once the last edit has settled. One that another reply overtook can be the older or the newer
+	 * of the two, whichever was asked for first, so if they disagree it is asked for again.
+	 */
+	async function settled<T>(last: () => Promise<void> | undefined, read: () => Promise<T>, overtaken: (found: T, since: number) => boolean, signal?: AbortSignal): Promise<T> {
+		const cancelled = signal && new Promise<never>((_, reject) => {
+			signal.throwIfAborted();
+			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+		});
+		for (;;) {
+			const edit = last();
+			await (cancelled ? Promise.race([edit, cancelled]) : edit);
+			const since = replies, found = await read();
+			if (last() === edit && !overtaken(found, since)) return found;
+		}
+	}
+
+	/** Reads one playlist of this member. `null`: the server does not have it. It waits for the edits to that one only, so not for a save under way. */
+	const ask = (api: PlaylistClient, id: string, signal?: AbortSignal) => settled(() => lanes.get(id), () => api.readPlaylist(id, signal).catch((cause) => {
+		if (missing(cause)) return null;
+		throw cause;
+	}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)) || (toldOf(found?.daylist, since) && inSlot(found?.daylist)?.id !== id), signal);
+
+	/** `slot` is what the save asked for: an older API does not say it in its answer. It is `proof` if nothing else was learned while it was under way. */
+	function take(row: PlaylistSummary, slot: string | undefined, proof = true) {
+		replaceOthers(row);
+		playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
+		unlisted = new Set([...unlisted].filter((id) => id !== row.id));
+		tell(slot);
+		if (proof) settle(slot);
+		turnedUp(slot);
+		return row;
+	}
+
+	/**
+	 * Which playlist a slot has when two answers about it disagree. The server can take saves in either order, with a deletion in between, so the order tells nothing.
+	 * Only a playlist that the server says it has is an answer: that one is gone does not mean that the other is there.
+	 */
+	async function settleSlot(row: PlaylistSummary, slot: string, at: number): Promise<PlaylistSummary | undefined> {
+		/** `undefined`: no answer. */
+		const has = (id: string) => client(at).then((api) => ask(api, id)).then((found) => !!found, () => undefined);
+		const drop = (id: string) => {
+			told.set(id, ++replies);
+			put(id, null);
+		};
+		const shown = inSlot(slot), agreed = shown?.id === row.id;
+		if (agreed && !unsettled.has(slot)) return take(row, slot, false);
+		const since = shake(slot), other = agreed ? undefined : shown;
+		const here = await has(row.id), there = here || !other ? undefined : await has(other.id);
+		if (!current(at)) return;
+		if (here) return take(row, slot);
+		if (other && there === false) drop(other.id);
+		if (here === false || there) drop(row.id);
+		if (there) settle(slot);
+		const kept = inSlot(slot);
+		if (proven(slot, since)) return kept;
+		if (here === undefined && kept?.id !== row.id) playlists = [row, ...playlists];
+		if (here === undefined || kept) unsettled = new Set(unsettled).add(slot);
+	}
+
+	/** While a change can still land, the list is read again, less and less often. */
+	function watch() {
+		clearTimeout(recheck);
+		if (!rows.some(({ pending }) => pending === 'Visibility unknown')) recheckAfter = RECHECK_MS;
+		else {
+			recheck = setTimeout(() => void refresh(), recheckAfter);
+			recheckAfter = Math.min(2 * recheckAfter, MAX_RECHECK_MS);
+		}
+	}
+
+	async function readLibrary(at: number): Promise<void> {
+		const api = await client();
+		const library = await settled(() => edits, () => api.listPlaylists(), (found, since) => [...told]
+			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
+		if (at !== epoch) return;
+		({ playlists, folders } = library);
+		unlisted = new Set();
+		unsettled = new Set();
+		playlists.forEach(({ daylist }) => turnedUp(daylist));
+		listed = ++replies;
+		// Another tab can have stored a change since this one asked.
+		recall();
+		disputed = new Set();
+		playlists.forEach(heard);
+		// Only a list from after the end of a sign-in has all that it could change.
+		if (await settleAccess(playlists.map(({ id }) => id), (by) => api.isSignInOver(by)) && at === epoch) return readLibrary(at);
 	}
 
 	function refresh(): Promise<void> {
 		const at = epoch;
 		return (refreshing ??= (async () => {
 			try {
-				const library = await (await client()).listPlaylists();
-				if (at === epoch) apply(library);
+				await readLibrary(at);
 			} catch {} finally {
-				if (at === epoch) refreshing = undefined;
+				if (at === epoch) {
+					refreshing = undefined;
+					watch();
+				}
 			}
 		})());
 	}
@@ -76,10 +338,10 @@ function createMemberPlaylists() {
 		await (loading ??= (async () => {
 			status = 'loading';
 			try {
-				const library = await (await client()).listPlaylists();
+				await readLibrary(at);
 				if (at !== epoch) return;
-				apply(library);
 				status = 'ready';
+				watch();
 				void importLegacy();
 			} catch {
 				if (at !== epoch) return;
@@ -90,15 +352,26 @@ function createMemberPlaylists() {
 	}
 
 	async function importLegacy() {
-		if (importing || status !== 'ready') return;
-		importing = true;
+		if (status !== 'ready') return;
 		const at = epoch;
 		try {
+			const { confirmSignIn, ensureLibraryScope, forget, lockOwn, openOwn } = await import('./scope.js');
+			if (hasUnsent()) await ensureLibraryScope();
 			saved.sync();
 			await saved.settled();
+			// A playlist that went to another account cannot be taken back, so a tab that cannot prove whose it is keeps it.
+			const { signIn, key, legacyPlaylists: own } = saved, owner = await account.capture();
+			if (!current(at) || !owner || !signIn || !key || !(own.length || hasUnsent())) return;
+			// Until the server answers, only this browser can have them, and by then someone else can be signed in here. So they are locked first.
+			const open = own.filter(({ locked }) => !locked);
+			if (open.length) {
+				await lockOwn(owner, key, signIn, open);
+				saved.locked(open.map(({ id }) => id));
+			}
+			const opened = await openOwn(owner), playlists = [...new Map([...opened.flatMap((parcel) => parcel.playlists), ...own].map((playlist) => [playlist.id, playlist])).values()];
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
-			for (const { id, title, trackIds } of saved.legacyPlaylists) {
+			for (const { id, title, trackIds } of playlists) {
 				const row = { local_id: id, name: cleanName(title) || 'My playlist', track_mbids: [...new Set(trackIds.filter(isMbid))] };
 				const bytes = JSON.stringify(row).length;
 				if (!parts.length || size + bytes > 200_000) {
@@ -108,39 +381,105 @@ function createMemberPlaylists() {
 				parts[parts.length - 1]!.push(row);
 				size += bytes;
 			}
+			// The proof can be from before the cookie of someone else came. It can also come later, so each upload names whose it is and the server refuses it.
+			if (!parts.length || await confirmSignIn() !== signIn || !current(at)) return;
 			for (const part of parts) {
-				await (await client()).importPlaylists(part);
-				if (at !== epoch) return;
-				saved.dropLegacy(part.map(({ local_id }) => local_id));
+				await write((api) => api.importPlaylists(part, signIn));
+				if (!current(at)) return;
+				const ids = part.map(({ local_id }) => local_id);
+				await forget(signIn, ids, opened);
+				saved.dropLegacy(ids);
 			}
-			if (parts.length) await refresh();
-		} catch {} finally {
-			importing = false;
-		}
+			await refresh();
+		} catch {}
 	}
 
-	function write<T>(id: string, work: () => Promise<T>): Promise<T> {
-		const run = (lanes.get(id) ?? Promise.resolve()).catch(() => undefined).then(work);
-		lanes.set(id, run);
-		void run.catch(() => undefined).finally(() => { if (lanes.get(id) === run) lanes.delete(id); });
+	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
+	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
+		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
+		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
+		const done = run.then(() => {}, () => {});
+		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
+		if (lane && lane !== id) lanes.set(lane, done);
+		edits = done.then(() => others);
 		return run;
 	}
 
 	const patchRow = (id: string, change: Partial<PlaylistSummary>) =>
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
-	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, lane?: string): Promise<boolean> {
-		const at = epoch;
-		show();
+	/** Reads the library again after a failed edit, because the server may have made it. */
+	async function recover(at: number, cause: unknown, message: string, id?: string, daylist?: string) {
+		if (!current(at)) return;
+		const takeBack = fail(cause, message);
+		if (daylist && takeBack) notSaved(daylist, takeBack);
+		if (id) dropTracks(id);
+		await refresh();
+	}
+
+	/** True for an edit to a row this library does not have: the account before had it, or another device deleted it. */
+	function gone(id: string, message: string) {
+		if ([...playlists, ...folders].some((row) => row.id === id)) return false;
+		if (status === 'ready') {
+			dropTracks(id);
+			pushToast(message);
+		}
+		return true;
+	}
+
+	/** Takes back the bare reference that every 5xx reply shows, until it is known whether the edit failed. */
+	function hideReference(reference: string | undefined) {
+		onToasts((toasts) => toasts.forEach(({ id, message, requestId }) => {
+			if (reference && !message && requestId === reference) dismissToast(id);
+		}))();
+	}
+
+	/** Shows the edit at once. One with `says` changes who has access, so it shows only that until the server confirms it. */
+	async function change(
+		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
+		{ lane, says, check }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check } = {}
+	): Promise<boolean> {
+		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
+		if (gone(id, message) || (says && last?.says === says)) return false;
+		const at = epoch, ask = { id, says };
+		let notice = message;
+		const settle = () => (waiting = waiting.filter((other) => other !== ask));
+		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */
+		const verified = async (api: PlaylistClient) => {
+			await check?.sending?.(api);
+			const answered = (saved: boolean) => current(at) && check?.answered?.(saved);
+			try {
+				await send(api);
+				answered(true);
+			} catch (cause) {
+				if (refused(cause)) answered(false);
+				if (!check || refused(cause)) throw cause;
+				const reference = cause instanceof ApiError ? cause.requestId : undefined;
+				hideReference(reference);
+				const found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
+				if (found !== undefined && check.saved(found)) return;
+				// The old state proves nothing while the write can still finish.
+				if (found === undefined || !missing(cause)) notice = check.unsure;
+				else answered(false);
+				if (current(at)) showRequestReference(reference);
+				throw cause;
+			}
+		};
+		if (says) waiting = [...waiting, ask];
+		else show();
 		try {
-			const api = await client();
-			await (lane ? write(lane, () => send(api)) : send(api));
+			await write(verified, id, lane);
+			if (!current(at)) return false;
+			if (says) {
+				await show();
+				if (!current(at)) return false;
+				settle();
+			}
+			await after?.();
 			return true;
 		} catch (cause) {
-			if (at !== epoch) return false;
-			fail(cause, message);
-			if (lane) dropTracks(lane);
-			await refresh();
+			if (current(at)) settle();
+			await recover(at, cause, notice, id);
 			return false;
 		}
 	}
@@ -162,10 +501,16 @@ function createMemberPlaylists() {
 	}
 
 	return {
-		get playlists() { return playlists; },
+		get playlists() { return rows; },
 		get folders() { return folders; },
 		get status() { return status; },
-		get: (id: string) => playlists.find((row) => row.id === id),
+		get: (id: string) => rows.find((row) => row.id === id),
+		isListed: (id: string) => !unlisted.has(id),
+		isUnsettled: (slot: string) => unsettled.has(slot),
+		/** Reads the list again if this slot is still in doubt. Until there is a first list, `load` does that. */
+		recheck: (slot: string) => void (status === 'ready' && unsettled.has(slot) && refresh()),
+		/** Says that a save of this slot was never sent. */
+		notSent: (slot: string) => notSaved(slot, pushToast('We couldn’t make that playlist. Try again.')),
 		freeName,
 		load,
 		client,
@@ -173,44 +518,69 @@ function createMemberPlaylists() {
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
-			const at = epoch;
-			const api = await client();
-			try {
-				const playlist = await api.readPlaylist(id, signal);
-				if (at === epoch) {
-					setTracks(id, playlist.track_mbids);
-					if (!playlists.some((row) => row.id === id)) playlists = [playlist, ...playlists];
-				}
+			const api = await client(), at = epoch;
+			const playlist = await ask(api, id, signal);
+			if (at !== epoch) throw new Error('No account session');
+			// Another tab can have stored a change since this one asked.
+			recall();
+			told.set(id, ++replies);
+			agreed(id);
+			put(id, playlist);
+			if (playlist) {
+				setTracks(id, playlist.track_mbids);
+				heard(playlist);
+				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
-			} catch (cause) {
-				if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
 			}
 			try {
 				return { own: false, playlist: await api.readPublicPlaylist(id, signal) };
 			} catch (cause) {
-				if (cause instanceof ApiError && cause.status === 404) return null;
+				if (missing(cause)) return null;
 				throw cause;
 			}
 		},
 
 		async recommendations(id: string, signal?: AbortSignal): Promise<ListedTrack[]> {
-			const body = await (await client()).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
+			const body = await (await client(epoch)).playlistRecommendations(id, 20, signal) as { tracks?: unknown } | null;
 			return parseTracks(body?.tracks);
 		},
 
-		async create(options: { name?: string; tracks?: readonly string[]; folder?: string } = {}): Promise<PlaylistSummary | undefined> {
-			const at = epoch;
+		/** A playlist already saved from the `daylist` slot comes back as it is, with its own songs. `done` runs only while the account that asked is still signed in. */
+		async create(options: { name?: string; tracks?: readonly string[]; folder?: string; daylist?: string } = {}, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
+			if (options.folder && gone(options.folder, 'We couldn’t make that playlist.')) return;
+			const at = epoch, since = replies, slot = options.daylist;
 			try {
 				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
-				const row = await (await client()).createPlaylist({
-					name: options.name ?? newName(), ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
-				});
-				if (at !== epoch) return;
-				playlists = [row, ...playlists];
-				setTracks(row.id, track_mbids);
+				const name = options.name ?? newName();
+				const made = await write((api) => api.createPlaylist({
+					name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
+				}, slot));
+				if (!current(at)) return;
+				const row = slot && toldOf(slot, since) ? await settleSlot(made, slot, at) : take(made, slot);
+				if (!row || !current(at)) return;
+				if (!slot) setTracks(row.id, track_mbids);
+				done?.(row);
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t make that playlist.');
+				let message = 'We couldn’t make that playlist.';
+				if (slot && current(at)) {
+					// Its answer can be lost after the server has saved. One that was refused changed nothing.
+					const lost = !refused(cause), contested = lost && toldOf(slot, since), failed = lost ? shake(slot) : replies;
+					await refresh();
+					const opened = current(at) ? inSlot(slot) : undefined;
+					if (opened && listed <= failed && (contested || unlisted.has(opened.id))) await this.read(opened.id).catch(() => {});
+					// A newer save can have been answered during that read.
+					const kept = current(at) ? inSlot(slot) : undefined, known = proven(slot, failed);
+					if (kept && (known || !(contested || unlisted.has(kept.id) || unsettled.has(slot)))) {
+						done?.(kept);
+						return kept;
+					}
+					if (lost && !known && current(at)) {
+						unsettled = new Set(unsettled).add(slot);
+						if (contested) message = 'We couldn’t check whether that playlist was saved.';
+					}
+				}
+				await recover(at, cause, message, undefined, slot);
 			}
 		},
 
@@ -218,25 +588,75 @@ function createMemberPlaylists() {
 			const name = patch.name === undefined ? undefined : cleanName(patch.name);
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
-			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next));
+			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
+			let signIn: string | undefined;
+			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch;
+			if (is_public === undefined) return change(message, show, send, id);
+			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
+				// Another tab can have stored a change since this one last looked.
+				recall();
+				return access.get(about(id)) ?? [playlists.find((row) => row.id === id)?.is_public ?? is_public];
+			};
+			// Who can open it does not depend on the other edits, so it does not wait for them.
+			return change(message, show, send, id, () => {
+				if (access.get(about(id))?.flat().includes(!is_public)) pushToast('That change was saved, but an earlier one could still undo it.');
+			}, {
+				lane: `access ${id}`, says: is_public ? 'Making public…' : 'Making private…',
+				check: {
+					saved: (found) => !!found && current(at) && heard(found) && found.is_public === is_public,
+					unsure: 'We couldn’t check whether that change was saved.',
+					async sending(api) {
+						// What it leaves without an answer is told by what became of its sign-in, so without that it is not sent.
+						const { confirmSignIn, signInMark } = await import('./scope.js');
+						signIn = await confirmSignIn();
+						if (!signIn) throw new Error('No account session');
+						const by = await signInMark(signIn);
+						// This one is to be the last word, so an earlier sign-in that could still change it ends now. What it has changed by then is read first.
+						if (access.has(about(id))) {
+							await settleAccess([id], (by) => api.isSignInOver(by, true));
+							const found = await api.readPlaylist(id).catch(() => null);
+							if (found && current(at)) heard(found);
+						}
+						if (!current(at)) return;
+						const [said, ...sent] = known();
+						note(id, said, [...sent, [ask, is_public]], by);
+					},
+					answered(saved) {
+						const [said, ...sent] = known();
+						note(id, saved ? is_public : said, sent.filter(([name]) => name !== ask));
+						if (saved) agreed(id);
+					}
+				}
+			});
 		},
 
-		remove(id: string) {
-			return change('We couldn’t delete that playlist.', () => {
+		remove(id: string, done?: () => unknown): Promise<boolean> {
+			const at = epoch;
+			return change('We couldn’t delete that playlist.', async () => {
+				await done?.();
+				if (!current(at)) return;
+				tell(playlists.find((row) => row.id === id)?.daylist);
 				playlists = playlists.filter((row) => row.id !== id);
 				dropTracks(id);
-			}, (api) => api.deletePlaylist(id));
+			}, (api) => api.deletePlaylist(id), id, undefined, {
+				lane: `copy ${id}`, says: 'Deleting…',
+				check: { saved: (found) => !found, unsure: 'We couldn’t check whether that playlist was deleted.' }
+			});
 		},
 
-		async duplicate(id: string): Promise<PlaylistSummary | undefined> {
+		async duplicate(id: string, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
+			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
-				const row = await (await client()).duplicatePlaylist(id);
-				if (at !== epoch) return;
+				const made = write((api) => api.duplicatePlaylist(id), id);
+				lanes.set(`copy ${id}`, lanes.get(id)!);
+				const row = await made;
+				if (!current(at)) return;
 				playlists = [row, ...playlists];
+				done?.(row);
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t duplicate that playlist.');
+				await recover(at, cause, 'We couldn’t duplicate that playlist.');
 			}
 		},
 
@@ -252,17 +672,15 @@ function createMemberPlaylists() {
 				pushToast(`Already in ${nameOf(id)}`);
 				return true;
 			}
-			const sent = await change('We couldn’t add that song.', () => {
+			return change('We couldn’t add that song.', () => {
 				if (have) {
 					setTracks(id, [...have, ...fresh]);
 					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
 				}
-			}, (api) => api.addPlaylistTracks(id, fresh), id);
-			if (sent) {
+			}, (api) => api.addPlaylistTracks(id, fresh), id, () => {
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
-			}
-			return sent;
+			});
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {
@@ -277,10 +695,8 @@ function createMemberPlaylists() {
 			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => api.reorderPlaylistTracks(id, order), id);
 		},
 
-		async setCover(id: string, cover: Blob | null) {
-			const done = await change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id);
-			if (done) await refresh();
-			return done;
+		setCover(id: string, cover: Blob | null) {
+			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh);
 		},
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {
@@ -288,12 +704,12 @@ function createMemberPlaylists() {
 			if (!clean) return;
 			const at = epoch;
 			try {
-				const row = await (await client()).createPlaylistFolder(clean);
+				const row = await write((api) => api.createPlaylistFolder(clean));
 				if (at !== epoch) return;
 				folders = [...folders, row];
 				return row;
 			} catch (cause) {
-				fail(cause, 'We couldn’t make that folder.');
+				await recover(at, cause, 'We couldn’t make that folder.');
 			}
 		},
 
@@ -301,16 +717,14 @@ function createMemberPlaylists() {
 			const clean = cleanName(name);
 			if (!clean) return Promise.resolve(false);
 			return change('We couldn’t rename that folder.', () => (folders = folders.map((row) => (row.id === id ? { ...row, name: clean } : row))),
-				(api) => api.renamePlaylistFolder(id, clean));
+				(api) => api.renamePlaylistFolder(id, clean), id);
 		},
 
-		async deleteFolder(id: string) {
-			const done = await change('We couldn’t delete that folder.', () => {
+		deleteFolder(id: string) {
+			return change('We couldn’t delete that folder.', () => {
 				folders = folders.filter((row) => row.id !== id);
 				playlists = playlists.map((row) => (row.folder_id === id ? { ...row, folder_id: null } : row));
-			}, (api) => api.deletePlaylistFolder(id));
-			if (done) await refresh();
-			return done;
+			}, (api) => api.deletePlaylistFolder(id), id, refresh);
 		}
 	};
 }

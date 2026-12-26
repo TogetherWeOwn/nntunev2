@@ -1,6 +1,6 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { API_REQUEST_TIMEOUT_MS, ApiClient } from './api/client.js';
-import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence, currentListener } from './auth-fence.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { API_REQUEST_TIMEOUT_MS, ApiClient, holdOwner } from './api/client.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, captureAuthFence, currentListener, subscribeAuthFenceInvalidation } from './auth-fence.js';
 import { createBrowserPlaybackGrant } from './player/browserPlaybackGrant.js';
 import { createPlayerController } from './player/controller.svelte.js';
 import { createQueue } from './player/queue.js';
@@ -60,6 +60,142 @@ it('shares the read lock, queues logout and recovers after storage errors', asyn
 	expect(read()).not.toBe(initial);
 	expect(await first!.run(() => true)).toBeUndefined();
 });
+it.each([['once', 1, 1], ['every time', Infinity, 0]])('starts a write at most once when the caches are listed too late %s', async (_, late, runs) => {
+	setup();
+	const owner = (await captureAuthFence())!, list = caches.keys.bind(caches), write = vi.fn(async () => 'saved');
+	vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		if (late-- > 0) await new Promise((resolve) => setTimeout(resolve, 700));
+		return list();
+	});
+	const sent = await holdOwner(owner, write);
+	expect(await sent?.reply).toBe(runs ? 'saved' : undefined);
+	expect(write).toHaveBeenCalledTimes(runs);
+	expect(owner.isCurrent()).toBe(true);
+});
+it('never starts a write again after it failed, and none for an account that left while the caches were listed', async () => {
+	const { write: store } = setup();
+	const owner = (await captureAuthFence())!, lost = vi.fn(async () => { throw new Error('lost'); });
+	const sent = await holdOwner(owner, lost);
+	await expect(sent?.reply).rejects.toThrow('lost');
+	expect(lost).toHaveBeenCalledOnce();
+	const listed = Promise.withResolvers<string[]>(), write = vi.fn();
+	vi.spyOn(caches, 'keys').mockReturnValueOnce(listed.promise);
+	const pending = holdOwner(owner, write);
+	store(AUTH_GENERATION_KEY, 'next-account');
+	listed.resolve([]);
+	expect(await pending).toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+});
+it.each([['in time', 0], ['late', 700]])('lets go of an account once the caches tell, even %s, that another sign-in is under way', async (_, wait) => {
+	setup();
+	const owner = (await captureAuthFence())!, write = vi.fn(), list = caches.keys.bind(caches);
+	await caches.open('nntune.auth.pending.v1.unlocked.other');
+	vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+		return list();
+	});
+	expect(await owner.run(write)).toBeUndefined();
+	await vi.waitFor(() => expect(owner.signal.aborted).toBe(true));
+	expect(owner.isCurrent()).toBe(false);
+	expect(await captureAuthFence()).toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+});
+it('keeps the next account when the caches tell late about the sign-in that began it', async () => {
+	const { write: store } = setup();
+	const owner = (await captureAuthFence())!, listed = Promise.withResolvers<string[]>();
+	vi.spyOn(caches, 'keys').mockReturnValueOnce(listed.promise);
+	expect(await owner.run(() => true)).toBeUndefined();
+	store(AUTH_GENERATION_KEY, 'next-account');
+	const next = (await captureAuthFence())!;
+	listed.resolve(['nntune.auth.pending.v1.other']);
+	await listed.promise;
+	expect(await next.run(() => true)).toBe(true);
+	expect(next.signal.aborted).toBe(false);
+});
+/** A sign-in in another tab whose storage took nothing, so only the caches know of it. */
+async function signInUnstored({ setItem, removeItem, write, remove }: ReturnType<typeof setup>, also?: 'also') {
+	const left = also ? await caches.keys() : [];
+	setItem.mockImplementation(fail(full));
+	removeItem.mockImplementation(fail(full));
+	await (await startWriter())();
+	expect(await caches.keys()).toEqual([...left, expect.stringMatching(/^nntune\.auth\.pending\.v1\.[\w-]{36}$/)]);
+	return () => { setItem.mockImplementation(write); removeItem.mockImplementation(remove); };
+}
+async function otherTab() {
+	vi.resetModules();
+	return import('./auth-fence.js');
+}
+it.each(['this tab', 'another tab'])('knows the account again once storage works after a sign-in it refused, found by %s', async (finder) => {
+	const browser = setup(), before = (await captureAuthFence())!, heard = vi.fn();
+	const repaired = await signInUnstored(browser);
+	expect(await captureAuthFence()).toBeUndefined();
+	expect(await caches.keys()).toHaveLength(1);
+	repaired();
+	subscribeAuthFenceInvalidation(heard, signal());
+	const tab = finder === 'this tab' ? { captureAuthFence } : await otherTab();
+	const next = (await tab.captureAuthFence())!;
+	expect(await next.run(() => true)).toBe(true);
+	expect(next.generation).not.toBe(before.generation);
+	expect(await caches.keys()).toEqual([]);
+	expect(await before.run(() => true)).toBeUndefined();
+	expect(before.isCurrent()).toBe(false);
+	expect(heard).toHaveBeenCalledTimes(finder === 'this tab' ? 1 : 0);
+	expect((await captureAuthFence())?.generation).toBe(next.generation);
+});
+it('knows the account again when storage took only the sign of a sign-in, and nothing before or after', async () => {
+	const { setItem, removeItem, write, remove, read } = setup();
+	write(AUTH_GENERATION_KEY, 'before');
+	setItem.mockImplementation((key, value) => { if (key === AUTH_GENERATION_KEY) throw full(); write(key, value); });
+	removeItem.mockImplementation(fail(full));
+	await (await startWriter())();
+	expect(Object.keys(window.localStorage)).toContainEqual(expect.stringMatching(/^nntune\.auth\.pending\./));
+	expect(await captureAuthFence()).toBeUndefined();
+	setItem.mockImplementation(write);
+	removeItem.mockImplementation(remove);
+	expect((await captureAuthFence())?.generation).toBe(read());
+	expect(read()).not.toBe('before');
+	expect(Object.keys(window.localStorage)).not.toContainEqual(expect.stringMatching(/^nntune\.auth\.pending\./));
+});
+it('ends the session of a tab that never heard of the refused sign-in, also once its sign is gone', async () => {
+	const browser = setup(), stale = (await captureAuthFence())!, write = vi.fn();
+	(await signInUnstored(browser))();
+	expect(stale.isCurrent()).toBe(true);
+	expect(await (await otherTab()).captureAuthFence()).toBeDefined();
+	expect(await caches.keys()).toEqual([]);
+	expect(stale.isCurrent()).toBe(false);
+	expect(await holdOwner(stale, write)).toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+});
+it('leaves the sign of a refused sign-in alone while storage only seems to work, for a read-only look and during the next sign-in', async () => {
+	const browser = setup();
+	browser.write(AUTH_GENERATION_KEY, 'before');
+	const repaired = await signInUnstored(browser);
+	browser.setItem.mockImplementation(() => {});
+	expect(await captureAuthFence()).toBeUndefined();
+	repaired();
+	expect(await captureAuthFence({ readOnly: true })).toBeUndefined();
+	expect(browser.read()).toBe('before');
+	const finish = await startWriter(), during = browser.read(), waiting = captureAuthFence();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(browser.read()).toBe(during);
+	expect(await caches.keys()).toHaveLength(1);
+	await finish();
+	await waiting;
+	expect((await captureAuthFence())?.isCurrent()).toBe(true);
+	expect(await caches.keys()).toEqual([]);
+});
+it.each(['is refused', 'never ends'])('changes the generation once when removing the sign of a refused sign-in %s', async (what) => {
+	const browser = setup();
+	(await signInUnstored(browser))();
+	const remove = vi.spyOn(caches, 'delete').mockImplementation(() => what === 'is refused' ? Promise.reject(denied()) : new Promise(() => {}));
+	expect(await captureAuthFence()).toBeUndefined();
+	const replaced = browser.read();
+	expect(await captureAuthFence()).toBeUndefined();
+	expect(browser.read()).toBe(replaced);
+	expect((await navigator.locks.query()).held).toEqual([]);
+	remove.mockRestore();
+	expect((await captureAuthFence())?.generation).toBe(replaced);
+});
 it('knows the listener at a press before any session is captured, and after a missed switch', async () => {
 	const { write } = setup();
 	const first = currentListener();
@@ -72,14 +208,235 @@ it('knows the listener at a press before any session is captured, and after a mi
 	await navigator.locks.request(AUTH_LOCK, () => write(AUTH_GENERATION_KEY, 'third listener'));
 	expect(second.isCurrent()).toBe(false);
 });
-it('gives a press made during a sign-in to the listener it signs in, and to no later one', async () => {
+it('gives a press made during a sign-in to nobody, also once that is over, and tells that one was under way', async () => {
 	const { write } = setup();
 	write(AUTH_GENERATION_KEY, 'earlier listener');
 	const finish = await startWriter(), pressed = currentListener();
 	await finish();
-	await navigator.locks.request(AUTH_LOCK, () => expect(pressed.isCurrent()).toBe(true));
+	expect(await navigator.locks.request(AUTH_LOCK, () => pressed.isCurrent())).toBe(false);
+	expect(await pressed.interrupted).toBe(true);
+	const next = currentListener();
+	expect(await next.interrupted).toBe(false);
+	expect(next.isCurrent()).toBe(true);
 	await (await startWriter())();
-	expect(pressed.isCurrent()).toBe(false);
+	expect(next.isCurrent()).toBe(false);
+});
+/** A tab of its own, with a store that saves. `saves` says whose cookie each one had. */
+async function savingTab() {
+	vi.resetModules();
+	const fence = await import('./auth-fence.js'), { bindPress } = await import('./api/client.js'), { openedBy } = await import('./interactions/opened-by.js'), { onToasts } = await import('./shell/toasts.js');
+	const saves: string[] = [], account = fence.observeAccountSession(() => {}), cookie = { of: 'A' };
+	let said: string[] = [];
+	onToasts((toasts) => { said = toasts.map(({ message }) => message); });
+	const press = () => {
+		const bound = bindPress(account);
+		return { bound, done: bound.send(async () => { saves.push(cookie.of); }).then(() => true, () => false) };
+	};
+	/** Opens a menu now. What it returns presses its only item. */
+	const open = () => {
+		const run = openedBy();
+		let sent: Promise<boolean> | undefined;
+		const item = () => { sent = press().done; };
+		return async () => {
+			const same = await run(item);
+			// Before round 20 the menu ran the item itself.
+			if (same && !sent) item();
+			return { same, saved: await sent };
+		};
+	};
+	return { fence, saves, account, cookie, press, open, said: () => said };
+}
+type Tab = Awaited<ReturnType<typeof savingTab>>;
+async function signInB(browser: ReturnType<typeof setup>, tab: Tab, stored: boolean) {
+	if (stored) await (await startWriter())();
+	else (await signInUnstored(browser, 'also'))();
+	tab.cookie.of = 'B';
+}
+/** Lets B sign in, all the way, just before the page's `n`th question about the account from now on. False once there are fewer. */
+function switchBefore(n: number, signIn: () => Promise<void>) {
+	const real = navigator.locks.request.bind(navigator.locks) as (...args: unknown[]) => Promise<unknown>;
+	const state = { switched: false };
+	let asked = 0;
+	vi.spyOn(navigator.locks, 'request').mockImplementation((async (...args: unknown[]) => {
+		if (!state.switched && ++asked === n) {
+			state.switched = true;
+			await signIn();
+		}
+		return real(...args);
+	}) as typeof navigator.locks.request);
+	return state;
+}
+const presses = {
+	'a direct button, before the page has a session': async (tab: Tab) => { const { done } = tab.press(); return done; },
+	'a direct button on what the page shows of A': async (tab: Tab) => { await tab.account.capture(); return tab.press().done; },
+	'a menu': async (tab: Tab) => { await tab.account.capture(); return (await tab.open()()).saved; },
+	'a menu, after a sign-in of A that storage refused': async (tab: Tab, browser: ReturnType<typeof setup>) => {
+		await tab.account.capture();
+		(await signInUnstored(browser))();
+		return (await tab.open()()).saved;
+	}
+};
+describe.each(Object.entries(presses))('a press of A on %s', (_, pressed) => {
+	it('is saved for A', async () => {
+		const browser = setup(), tab = await savingTab();
+		expect(await pressed(tab, browser)).toBe(true);
+		expect(tab.saves).toEqual(['A']);
+	});
+	it.each([['works', true], ['refused it', false]])('is never saved for B, whichever of its waits B signs in at (storage %s)', async (_, stored) => {
+		let waits = 0;
+		for (let n = 1, switched = true; switched && n < 20; n++) {
+			const browser = setup(), tab = await savingTab();
+			// Only what comes after the press counts.
+			const ready = tab.press, armed = { switched: false };
+			let state = armed;
+			const arm = () => { state = switchBefore(n, () => signInB(browser, tab, stored)); };
+			if (pressed === presses['a direct button, before the page has a session']) arm();
+			else if (pressed === presses['a direct button on what the page shows of A']) tab.press = () => { arm(); return ready(); };
+			else { const open = tab.open; tab.open = () => { const press = open(); return async () => { await new Promise((resolve) => setTimeout(resolve, 20)); arm(); return press(); }; }; }
+			await pressed(tab, browser);
+			expect(tab.saves, `B signs in at wait ${n}`).not.toContain('B');
+			({ switched } = state);
+			if (switched) waits = n;
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		}
+		expect(waits).toBeGreaterThan(0);
+		expect(waits).toBeLessThan(19);
+	});
+});
+it.each(['shows what was the earlier listener’s', 'shows nothing yet'])('sends a direct press made during a sign-in for nobody, says so, and sends the next one (the page %s)', async (view) => {
+	setup();
+	const tab = await savingTab();
+	if (view !== 'shows nothing yet') await tab.account.capture();
+	const finish = await startWriter(), { bound, done } = tab.press();
+	await finish();
+	tab.cookie.of = 'B';
+	expect(await done).toBe(false);
+	expect(await bound.tells()).toBe(true);
+	expect(tab.saves).toEqual([]);
+	expect(await tab.press().done).toBe(true);
+	expect(tab.saves).toEqual(['B']);
+});
+it('sends a direct press on what an earlier listener left on the page for nobody, says so, and sends the next one', async () => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	await signInB(browser, tab, true);
+	const { bound, done } = tab.press();
+	expect(await done).toBe(false);
+	expect(await bound.tells()).toBe(true);
+	expect(await tab.press().done).toBe(true);
+	expect(tab.saves).toEqual(['B']);
+});
+it('says nothing of a press that waited while its listener left', async () => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	const { bound } = tab.press();
+	await signInB(browser, tab, true);
+	expect(await bound.tells()).toBe(false);
+});
+it.each([['works', true], ['refused the sign-in', false]])('runs the next listener’s own menu on the first press, on a page that missed the switch to them (storage %s)', async (_, stored) => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	await signInB(browser, tab, stored);
+	expect(await tab.open()()).toEqual({ same: true, saved: true });
+	expect(tab.saves).toEqual(['B']);
+});
+it('runs a menu that was open while this tab gave its own refused sign-in a number', async () => {
+	const browser = setup(), tab = await savingTab();
+	(await signInUnstored(browser))();
+	const press = tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(await tab.fence.captureAuthFence()).toBeDefined();
+	expect(await caches.keys()).toEqual([]);
+	expect(await press()).toEqual({ same: true, saved: true });
+});
+/** What another tab writes to storage arrives here only after that tab has let the lock go. */
+function lateStorage(browser: ReturnType<typeof setup>) {
+	const storage = window.localStorage, real = storage.getItem, seen = browser.read();
+	let arrived = false;
+	Object.assign(storage, { getItem: (key: string) => key === AUTH_GENERATION_KEY && !arrived ? seen : real(key) });
+	return () => { arrived = true; };
+}
+it.each([
+	['before the page has a session', false, 'button'], ['on what the page shows of A', true, 'button'],
+	['in a menu opened before', true, 'menu before'], ['in a menu opened then', true, 'menu then']
+] as const)('does not send a press made during a sign-in %s, when storage tells of its end later than the lock', async (_, session, what) => {
+	const browser = setup(), tab = await savingTab();
+	if (session) await tab.account.capture();
+	const early = what === 'menu before' && tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const finish = await startWriter(), arrive = lateStorage(browser);
+	const done = what === 'button' ? tab.press().done : (early || tab.open())().then(({ saved }) => !!saved);
+	const listener = tab.fence.currentListener();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await finish();
+	tab.cookie.of = 'B';
+	setTimeout(arrive, 60);
+	expect(await done).toBe(false);
+	expect(tab.saves).toEqual([]);
+	expect(await listener.interrupted).toBe(true);
+	expect(listener.isCurrent()).toBe(false);
+	// The page can find out by now.
+	expect((await tab.fence.captureAuthFence())?.generation).toBe(browser.read());
+});
+it.each(['opened', 'pressed'])('does not run a menu %s during a sign-in, finds out who is signed in, and tells only who opened it then', async (what) => {
+	setup();
+	const tab = await savingTab();
+	await tab.account.capture();
+	const early = what === 'pressed' && tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const finish = await startWriter(), press = early || tab.open(), done = what === 'pressed' && press();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await finish();
+	tab.cookie.of = 'B';
+	expect((await (done || press())).same).toBe(false);
+	expect(tab.said()).toEqual(what === 'opened' ? ['We couldn’t do that. Try again.'] : []);
+	expect(tab.fence.heldAccountSession()?.isCurrent()).toBe(true);
+	expect(tab.saves).toEqual([]);
+});
+it.each(['quick', 'slow'])('finds out who is signed in, and says nothing to them, when a menu of A is pressed during a sign-in that storage refuses (the caches are %s)', async (speed) => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	const press = tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	browser.setItem.mockImplementation(fail(full));
+	browser.removeItem.mockImplementation(fail(full));
+	const finish = await startWriter(), list = caches.keys.bind(caches);
+	if (speed === 'slow') vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		return list();
+	});
+	// The page still holds the session of A, and nothing in storage has changed.
+	expect(tab.fence.heldAccountSession()?.isCurrent()).toBe(true);
+	const done = press();
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	await finish();
+	tab.cookie.of = 'B';
+	expect((await done).same).toBe(false);
+	expect(tab.fence.heldAccountSession()).toBeUndefined();
+	expect(tab.said()).toEqual([]);
+	expect(tab.saves).toEqual([]);
+});
+it('finds out who is signed in when another tab takes the lock while a menu of A lists slow caches', async () => {
+	const browser = setup(), tab = await savingTab();
+	await tab.account.capture();
+	const press = tab.open();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await signInB(browser, tab, false);
+	const list = caches.keys.bind(caches);
+	vi.spyOn(caches, 'keys').mockImplementation(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		return list();
+	});
+	const done = press();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	// B's tab puts its session in order. It waits for the list of A's tab, and is then served before A's tab asks again.
+	const order = navigator.locks.request(AUTH_LOCK, () => new Promise((resolve) => setTimeout(resolve, 100)));
+	expect((await done).same).toBe(false);
+	await order;
+	expect(tab.fence.heldAccountSession()).toBeUndefined();
+	expect(tab.said()).toEqual([]);
+	expect(tab.saves).toEqual([]);
 });
 it.each([null, '', 'established'])('captures read-only only with an established generation (%s)', async (id) => {
 	const { setItem, removeItem, write } = setup();

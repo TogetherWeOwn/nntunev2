@@ -7,6 +7,7 @@ import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
+import type { AccountSession } from '../auth-fence.js';
 import { creditFields, playId } from './play.js';
 
 export function catalogueRow(track: CatalogueTrack, index: number, { album = true } = {}): TrackRow {
@@ -41,8 +42,8 @@ export const trackShareTarget = (track: CatalogueTrack): ShareTarget => ({
 	...(track.artist && { subtitle: track.artist }), ...(track.art_url && { artUrl: track.art_url })
 });
 
-export function shareTrack(track: CatalogueTrack | undefined): void {
-	if (track) openShare(trackShareTarget(track));
+export function shareTrack(track: CatalogueTrack | undefined, asker?: AccountSession): void {
+	if (track) openShare(trackShareTarget(track), { asker });
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
