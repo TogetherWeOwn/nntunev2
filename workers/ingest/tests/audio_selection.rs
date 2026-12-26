@@ -118,15 +118,21 @@ async fn exhaustion_preserves_selection_without_more_io_or_partial_hints() {
 #[tokio::test]
 async fn oversize_chunks_and_transport_failures_refuse_the_whole_extraction() {
     let plan = plan(&["a.flac"]);
-    for chunks in [
-        vec![Ok(vec![0; MAX_TAG_PREFIX_BYTES + 1])],
-        vec![Ok(flac()), Err(())],
+    for (chunks, expected) in [
+        (vec![Ok(vec![0; MAX_TAG_PREFIX_BYTES])], Ok(1)),
+        (
+            vec![Ok(vec![0; MAX_TAG_PREFIX_BYTES + 1])],
+            Err(SelectionError::Bounds),
+        ),
+        (vec![Ok(flac())], Ok(1)),
+        (vec![Ok(flac()), Err(())], Err(SelectionError::Transport)),
     ] {
         let mut reader = Reader {
             calls: vec![],
             chunks,
         };
-        assert!(extract_hints(&plan, &mut reader).await.is_err());
+        let result = extract_hints(&plan, &mut reader).await;
+        assert_eq!(result.map(|entries| entries.len()), expected);
     }
 }
 
