@@ -1,8 +1,8 @@
 import { playQueue } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
-import { addTrack, currentTrack, type Track } from '../player/queue.js';
-import { hidden } from '../settings/hidden.svelte.js';
+import { appendTracks, currentTrack, dedupeTracks, type Track } from '../player/queue.js';
+import { isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { artAt } from './art.js';
 import type { TrackRow } from '../ui/track-table.js';
@@ -22,21 +22,23 @@ export function playableRow(player: Player, row: TrackRow): Track {
 	return { ...queuedRow(row), streamUrl: player.queue.sourceForQueuedPlay(row.id)?.streamUrl ?? '' };
 }
 
-const unique = (rows: readonly TrackRow[]) => [...new Map(rows.filter((row) => row.playable).map((row) => [row.id, row])).values()];
+const unique = (rows: readonly TrackRow[]) => dedupeTracks(rows.filter((row) => row.playable).map(queuedRow));
 
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: string): Promise<void> {
 	const playable = unique(rows);
-	const start = playable.find((row) => row.id === startId) ?? playable.find((row) => !hidden.isBlocked(row)) ?? playable[0];
-	if (start) await playQueue(player, playable.map(queuedRow), start.id);
+	const start = playable.find((track) => track.id === startId) ?? playable.find((track) => !isQueueTrackBlocked(track)) ?? playable[0];
+	if (start) await playQueue(player, playable, start.id);
 }
 
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {
-	const playable = unique(rows);
-	player.queue.adoptCatalogueTracks(playable.map((row) => row.id));
-	const before = player.queue.snapshot.tracks.length;
-	const next = playable.reduce((queue, row) => addTrack(queue, playableRow(player, row)), player.queue.snapshot);
-	if (next.tracks.length === before || !player.replaceQueue(next)) return void pushToast('Already in your queue.');
-	const added = next.tracks.length - before;
+	const playableRows = rows.filter((row) => row.playable);
+	player.queue.adoptCatalogueTracks(playableRows.map((row) => row.id));
+	const playable = dedupeTracks(playableRows.map((row) => playableRow(player, row)));
+	const before = player.queue.snapshot;
+	const next = appendTracks(before, playable);
+	const added = next.tracks.length - before.tracks.length;
+	const committed = next === before || (added === 0 && typeof player.enrichQueue === 'function' ? player.enrichQueue(next) : player.replaceQueue(next));
+	if (!committed || added === 0) return void pushToast('Already in your queue.');
 	pushToast(added === 1 ? 'Added to queue.' : `Added ${added} songs to queue.`);
 }
 

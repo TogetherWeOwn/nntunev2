@@ -12,7 +12,7 @@ export interface QueuedPlaySource {
 	isCurrent: () => boolean;
 }
 
-export type QueueCommitKind = 'replace' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
+export type QueueCommitKind = 'replace' | 'enrich' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
 
 export function createQueueController(initial: QueueState) {
 	let snapshot = initial;
@@ -49,7 +49,7 @@ export function createQueueController(initial: QueueState) {
 			const queueChanged = kind !== 'replace' || next !== snapshot;
 			if (!queueChanged && !withLibrary) return operation;
 			const receipt = ++operation;
-			if (queueChanged) revision.revoke();
+			if (queueChanged && kind !== 'enrich') revision.revoke();
 			return receipt;
 		},
 		prepareLibrary(items: readonly { id: string; streamUrl?: unknown }[]) {
@@ -69,7 +69,9 @@ export function createQueueController(initial: QueueState) {
 		},
 		adoptCatalogueTracks(ids: readonly PlayId[]): void {
 			if (!alive || purging) return;
-			librarySources = new Map([...librarySources, ...ids.filter((id) => !librarySources.has(id)).map((id) => [id, new Set([''])] as const)]);
+			const added = ids.filter((id) => !librarySources.has(id));
+			if (!added.length) return;
+			librarySources = new Map([...librarySources, ...added.map((id) => [id, new Set([''])] as const)]);
 		},
 		hasLibraryTrack(id: PlayId): boolean {
 			return alive && librarySources.has(id);
