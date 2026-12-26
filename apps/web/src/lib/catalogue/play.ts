@@ -3,6 +3,7 @@ import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
+import { pushToast } from '../shell/toasts.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 import type { PlayId } from './ids.js';
@@ -40,6 +41,20 @@ export const claimPlay = latest();
 
 /** A hidden list that is slow or down holds up Play for this long at most. */
 const HIDDEN_WAIT_MS = 2_000;
+
+export async function resumeTrack(player: Player, asker?: AccountSession): Promise<void> {
+	const isLatest = claimPlay();
+	if (player.needsBrowserSession) {
+		const revision = player.queue.revision, intent = player.media.playIntent;
+		if (!await bindBrowserSession(player, asker)) return;
+		if (!isLatest() || !player.queue.isCurrent(revision) || intent !== player.media.playIntent) return;
+		if (player.needsBrowserSession) {
+			pushToast('We couldn’t verify your playback session. Try Play again.');
+			return;
+		}
+	}
+	return player.media.playCurrent();
+}
 
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
 export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {

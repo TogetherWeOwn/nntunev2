@@ -21,7 +21,7 @@
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
-	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from './play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, resumeTrack, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
 	import { albumRows, shareTrack } from './track-rows.js';
@@ -131,7 +131,7 @@
 		<ActionRow
 			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${album.title}` : 'Nothing to play yet'}
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
-			onplay={() => act((session) => (inAlbum ? player.media.playCurrent() : playAll(player, order, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onplay={() => act((session) => (inAlbum ? resumeTrack(player, session) : playAll(player, order, undefined, session)))} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => act((session) => playAll(player, shuffled(open), undefined, session))}
 			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
 			onsave={() => saved.toggle({ kind: 'album', id: pageId(album), title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}

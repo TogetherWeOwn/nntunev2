@@ -4,7 +4,7 @@ import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import { hidden } from '../settings/hidden.svelte.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
+import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks, resumeTrack } from './play.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
@@ -102,6 +102,32 @@ describe('after another listener signs in', () => {
 		onTestFinished(() => player.destroy());
 		return { player, queued: () => player.queue.snapshot.tracks.map(({ id }) => id) };
 	};
+
+	it('resumes the selected song after its queue-time session read failed', async () => {
+		const { player } = open(), { account } = listener();
+		session.read = async () => { throw new Error('Offline'); };
+		await enqueueTracks(player as never, [row('a', true)], undefined, account);
+		expect(player.queue.snapshot.tracks[0]?.id).toBe('a');
+		expect(player.selection.streamUrl).toBe('');
+		session.read = async () => binding;
+		await resumeTrack(player as never, account);
+		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
+	});
+
+	it('keeps Pause in effect when the session retry succeeds', async () => {
+		const { player } = open(), { account } = listener();
+		session.read = async () => null;
+		await enqueueTracks(player as never, [row('a', true)], undefined, account);
+		const reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const pending = resumeTrack(player as never, account);
+		player.media.pauseCurrent();
+		reply.resolve(binding);
+		await pending;
+		expect(player.selection.streamUrl).toBe('');
+		await resumeTrack(player as never, account);
+		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
+	});
 
 	it.each(actions)('%s takes the new listener’s songs and none of the earlier one’s', async (_, press) => {
 		const { player, queued } = open(), a = listener(), b = listener();
