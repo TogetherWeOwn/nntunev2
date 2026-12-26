@@ -71,7 +71,12 @@ describe('release dates', () => {
 		const base = { mbid: 'x', title: 'T', type: 'Album', artist_mbid: null, release_mbid: null, art_url: null, available: true };
 		expect(releaseLine({ ...base, artist: 'Aurora', year: 2025, release_date: null })).toBe('Aurora · 2025');
 		expect(releaseLine({ ...base, artist: null, year: null, release_date: null })).toBe('');
-		expect(releaseLine({ ...base, artist: 'Aurora', year: 2026, release_date: '2026-12-05' })).toMatch(/^Aurora · .*2026/);
+		const december = { ...base, artist: 'Aurora', year: 2026 };
+		const date = new Date('2026-12-05T00:00:00Z');
+		const month = date.toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+		const day = date.toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+		expect(releaseLine({ ...december, release_date: '2026-12' })).toBe(`Aurora · ${month}`);
+		expect(releaseLine({ ...december, release_date: '2026-12-05' })).toBe(`Aurora · ${day}`);
 	});
 
 	it('picks the newest dated album, first listed on a tie', () => {
