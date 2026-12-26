@@ -96,6 +96,17 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { track_mbids });
 	}
 
+	async enhancePlaylistTracks(id: string, track_mbids: readonly string[], request_key: string): Promise<PlaylistDetail & { added_mbids: string[] }> {
+		const body = await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { track_mbids, request_key });
+		const added = record(body)?.added_mbids;
+		if (!Array.isArray(added) || !added.every(text)) throw invalidPlaylists(200);
+		return { ...toPlaylistDetail(body, 200), added_mbids: added };
+	}
+
+	async undoPlaylistEnhance(id: string, request_key: string): Promise<void> {
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'DELETE', { request_key });
+	}
+
 	async removePlaylistTrack(id: string, mbid: string): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(mbid)}`, 'DELETE');
 	}

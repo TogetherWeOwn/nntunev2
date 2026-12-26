@@ -29,9 +29,12 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	let importing = false;
 	const lanes = new Map<string, Promise<unknown>>();
+	// Keep an uncertain add's key and suggestions until its reply is recovered.
+	const enhancements = new Map<string, { key: string; tracks?: readonly string[]; busy: boolean; api: PlaylistClient }>();
 
 	const account = observeAccountSession(() => {
 		epoch++;
+		enhancements.clear();
 		playlists = [];
 		folders = [];
 		status = 'idle';
@@ -263,6 +266,57 @@ function createMemberPlaylists() {
 				void refresh();
 			}
 			return sent;
+		},
+
+		async enhanceTracks(id: string, suggest: () => Promise<readonly string[]>) {
+			const at = epoch;
+			let batch = enhancements.get(id);
+			if (batch?.busy) return;
+			if (!batch) {
+				const api = await client();
+				if (at !== epoch || enhancements.has(id)) return;
+				batch = { key: crypto.randomUUID(), busy: false, api };
+				enhancements.set(id, batch);
+			}
+			batch.busy = true;
+			try {
+				batch.tracks ??= await suggest();
+				if (at !== epoch) return;
+				if (!batch.tracks.length) {
+					enhancements.delete(id);
+					pushToast('We have no new songs to suggest for this playlist yet.');
+					return;
+				}
+				const { api, key, tracks: suggestions } = batch;
+				const result = await write(id, () => api.enhancePlaylistTracks(id, suggestions, key));
+				if (at !== epoch) return;
+				enhancements.delete(id);
+				setTracks(id, result.track_mbids);
+				patchRow(id, result);
+				return {
+					added: result.added_mbids,
+					tracks: result.track_mbids,
+					undo: async () => {
+						if (at !== epoch) return;
+						try {
+							await write(id, () => api.undoPlaylistEnhance(id, key));
+							const current = await api.readPlaylist(id);
+							if (at === epoch) {
+								setTracks(id, current.track_mbids);
+								patchRow(id, current);
+							}
+						} catch (cause) {
+							if (at === epoch) fail(cause, 'We couldn’t undo Enhance. Try again.');
+						}
+					}
+				};
+			} catch (cause) {
+				// Recommendation failures have not sent a mutation and can start over.
+				if (!batch.tracks && enhancements.get(id) === batch) enhancements.delete(id);
+				if (at === epoch) fail(cause, 'We couldn’t enhance this playlist. Try again.');
+			} finally {
+				batch.busy = false;
+			}
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {

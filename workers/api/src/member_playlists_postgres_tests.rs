@@ -457,3 +457,89 @@ async fn a_deleting_account_writes_no_playlist() {
         .collect();
     assert_eq!(names, ["Kept"]);
 }
+
+#[tokio::test]
+async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
+    let mut db = connect().await;
+    let suffix: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let user = format!("enhance-{suffix}");
+    seed_owner(&db, &user).await;
+    let playlist = done(&mut db, &user, new_playlist("Mix", mbids(0..12))).await;
+    let id = playlist["id"].as_str().unwrap();
+    let key = "00000000-0000-4000-8000-000000000001";
+
+    // Another device adds one suggestion while Enhance is held.
+    done(&mut db, &user, Command::AddTracks(id, vec![mbid(12)])).await;
+    let first = done(
+        &mut db,
+        &user,
+        Command::Enhance(id, key.into(), mbids(12..22)),
+    )
+    .await;
+    assert_eq!(tracks(&first).len(), 22);
+    let inserted: Vec<String> = serde_json::from_value(first["added_mbids"].clone()).unwrap();
+    assert_eq!(inserted.len(), 9);
+    assert!(!inserted.contains(&mbid(12)));
+
+    // A retry with different suggestions still consumes only the original batch.
+    let retry = done(
+        &mut db,
+        &user,
+        Command::Enhance(id, key.into(), mbids(22..32)),
+    )
+    .await;
+    assert_eq!(tracks(&retry), tracks(&first));
+    assert_eq!(retry["added_mbids"], first["added_mbids"]);
+
+    // Removing and manually re-adding a batch song creates a new insertion.
+    done(&mut db, &user, Command::RemoveTrack(id, mbid(13))).await;
+    done(&mut db, &user, Command::AddTracks(id, vec![mbid(13)])).await;
+    done(&mut db, &user, Command::UndoEnhance(id, key.into())).await;
+    let after = done(&mut db, &user, Command::Read(id)).await;
+    assert_eq!(tracks(&after), mbids(0..14));
+    done(&mut db, &user, Command::UndoEnhance(id, key.into())).await;
+    let late = done(
+        &mut db,
+        &user,
+        Command::Enhance(id, key.into(), mbids(12..22)),
+    )
+    .await;
+    assert_eq!(tracks(&late), tracks(&after));
+
+    // Receipts are scoped to a playlist and its owner.
+    let other_user = format!("enhance-other-{suffix}");
+    seed_owner(&db, &other_user).await;
+    assert!(is(
+        run(&mut db, &other_user, Command::UndoEnhance(id, key.into())).await,
+        "not_found"
+    ));
+    assert!(is(
+        run(
+            &mut db,
+            &other_user,
+            Command::Enhance(id, key.into(), mbids(22..32))
+        )
+        .await,
+        "not_found"
+    ));
+    let other = done(&mut db, &user, new_playlist("Other", vec![])).await;
+    let other_id = other["id"].as_str().unwrap();
+    let new = done(
+        &mut db,
+        &user,
+        Command::Enhance(other_id, key.into(), mbids(22..32)),
+    )
+    .await;
+    assert_eq!(tracks(&new).len(), 10);
+
+    db.execute(
+        "DELETE FROM public.users WHERE id = ANY($1)",
+        &[&vec![user, other_user]],
+    )
+    .await
+    .unwrap();
+}

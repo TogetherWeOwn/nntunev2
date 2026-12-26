@@ -51,6 +51,23 @@ struct TracksBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AddTracksBody {
+    track_mbids: Vec<String>,
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndoEnhanceBody {
+    request_key: String,
+}
+
+fn batch_key(key: &str) -> bool {
+    key.len() == 36 && crate::catalogue::is_catalogue_mbid(key)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImportBody {
     playlists: Vec<ImportItem>,
 }
@@ -194,7 +211,31 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
         }
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
         ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
-        ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
+        ("POST", Tracks(id)) => {
+            let body: AddTracksBody = json_body(req)?;
+            let Some(mut tracks) = lower_mbids(body.track_mbids) else {
+                return invalid("invalid track_mbids");
+            };
+            match body.request_key {
+                Some(key) if batch_key(&key) && tracks.len() <= 10 => {
+                    let mut seen = HashSet::new();
+                    tracks.retain(|m| seen.insert(m.clone()));
+                    (200, Command::Enhance(id, key.to_ascii_lowercase(), tracks))
+                }
+                Some(_) => return invalid("invalid enhance batch"),
+                None => (200, Command::AddTracks(id, tracks)),
+            }
+        }
+        ("DELETE", Tracks(id)) => {
+            let body: UndoEnhanceBody = json_body(req)?;
+            if !batch_key(&body.request_key) {
+                return invalid("invalid request_key");
+            }
+            (
+                204,
+                Command::UndoEnhance(id, body.request_key.to_ascii_lowercase()),
+            )
+        }
         ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
             (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))

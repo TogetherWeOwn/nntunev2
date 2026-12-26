@@ -118,3 +118,43 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(bodyOf(1)).toEqual({ name: 'Liked Songs 3', track_mbids: [MBID(2), MBID(1)] });
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
+
+it('retries an uncertain Enhance with the same key and suggestions, then undoes by key', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const suggest = vi.fn(async () => [MBID(2), MBID(3)]);
+	fetchMock.mockRejectedValueOnce(new Error('timed out'));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+	const original = bodyOf(1);
+	expect(original.track_mbids).toEqual([MBID(2), MBID(3)]);
+	expect(original.request_key).toMatch(/^[a-f0-9-]{36}$/);
+	fetchMock.mockResolvedValueOnce(Response.json({
+		...row('a', 'Mix', { track_count: 3 }), track_mbids: [MBID(1), MBID(2), MBID(3)], added_mbids: [MBID(3)]
+	}));
+	const result = await store.enhanceTracks('a', suggest);
+	expect(suggest).toHaveBeenCalledTimes(1);
+	expect(bodyOf(2)).toEqual(original);
+	expect(result?.added).toEqual([MBID(3)]);
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2), MBID(3)]);
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+		.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix', { track_count: 2 }), track_mbids: [MBID(1), MBID(2)] }));
+	expect(result).toBeDefined();
+	await result!.undo();
+	expect(calls().slice(3)).toEqual(['DELETE /v1/me/playlists/a/tracks', 'GET /v1/me/playlists/a']);
+	expect(bodyOf(3)).toEqual({ request_key: original.request_key });
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
+});
+
+it('keeps only one Enhance in flight while recommendations are pending', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let release!: (tracks: string[]) => void;
+	const suggest = vi.fn(() => new Promise<string[]>((resolve) => { release = resolve; }));
+	const pending = store.enhanceTracks('a', suggest);
+	await vi.waitFor(() => expect(suggest).toHaveBeenCalledTimes(1));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+	fetchMock.mockResolvedValueOnce(Response.json({
+		...row('a', 'Mix', { track_count: 1 }), track_mbids: [MBID(1)], added_mbids: [MBID(1)]
+	}));
+	release([MBID(1)]);
+	expect((await pending)?.added).toEqual([MBID(1)]);
+	expect(calls().filter((call) => call.startsWith('POST'))).toHaveLength(1);
+});
