@@ -5,7 +5,7 @@
 	onMount(() => {
 		try {
 			if (window.localStorage.getItem('nntune.auth.pending-signout.v1')) {
-				void import('#lib/shell/resume-sign-out.js').then((m) => m.resumePendingSignOut(), () => {});
+				void import('#lib/shell/member-shell.js').catch(() => {});
 			}
 		} catch {}
 	});

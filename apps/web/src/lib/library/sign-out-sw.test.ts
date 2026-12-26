@@ -173,8 +173,7 @@ describe('sign-out-sw.js', () => {
 			fromGen: 'gen-a',
 			nextGen: 'gen-b'
 		}, 'tab-1');
-		await sw.drain();
-		expect(arm.reply()).toEqual({ armed: true, hasOther: true });
+		await vi.waitFor(() => expect(arm.reply()).toEqual({ armed: true, hasOther: true }));
 		expect(sw.fetchMock).not.toHaveBeenCalled();
 
 		watch.release();
@@ -216,8 +215,7 @@ describe('sign-out-sw.js', () => {
 			fromGen: 'gen-a',
 			nextGen: 'gen-b'
 		}, 'tab-only');
-		await sw.drain();
-		expect(arm.reply()).toEqual({ armed: true, hasOther: false });
+		await vi.waitFor(() => expect(arm.reply()).toEqual({ armed: true, hasOther: false }));
 		sw.sendMessage({ type: 'cancel', id: 'only' });
 		watch.release();
 		await sw.drain();
