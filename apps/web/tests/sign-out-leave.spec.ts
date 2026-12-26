@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { chromium, expect, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { chromium, expect, firefox, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { tracks } from './fixtures/catalogue-mocks.js';
 import { PlaylistApi } from './fixtures/playlist-mocks.js';
 
@@ -262,5 +262,121 @@ for (const button of buttons) test(`${button}: Back after leaving sends no secon
 		await expect(rows(page)).toHaveCount(0);
 	} finally {
 		await browser.close();
+	}
+});
+
+test.describe('Firefox', () => {
+	const CLOSE_RUNS = 10;
+
+	for (const button of buttons) {
+		const { press, sent } = BUTTONS[button];
+
+		test(`${button}: closing the only tab while edits wait signs out without reopening (${CLOSE_RUNS} runs)`, async ({ baseURL }) => {
+			test.setTimeout(180_000);
+			const browser = await firefox.launch();
+			const failures: string[] = [];
+			try {
+				for (let run = 0; run < CLOSE_RUNS; run++) {
+					const runSite = await new Site().open(baseURL);
+					const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+					try {
+						const page = await edit(context, runSite, button, 2, 1500);
+						page.on('dialog', (dialog) => void dialog.accept());
+						await press(page);
+						await sleep(run % 2 === 0 ? 250 : 300);
+						if (runSite.outs.length !== 0) {
+							failures.push(`run ${run}: sign-out left early (${JSON.stringify(runSite.outs)})`);
+							continue;
+						}
+						const closeOptions = run % 2 === 0 ? { runBeforeUnload: true } : undefined;
+						await Promise.all([page.waitForEvent('close'), page.close(closeOptions)]);
+						let signedOut = false;
+						try {
+							await expect.poll(() => runSite.outs, { timeout: 10_000 }).toEqual([sent]);
+							signedOut = true;
+						} catch {
+							failures.push(`run ${run}: no sign-out after close (got ${JSON.stringify(runSite.outs)})`);
+						}
+						if (signedOut) {
+							await sleep(500);
+							if (runSite.outs.length !== 1 || runSite.outs[0] !== sent) {
+								failures.push(`run ${run}: unexpected sign-out count (${JSON.stringify(runSite.outs)})`);
+							}
+							if (run === 0) {
+								const again = await context.newPage();
+								await again.goto(`${runSite.origin}/playlist/road`);
+								await expect(again.getByText('Sign in to see this playlist.')).toBeVisible();
+							}
+						}
+					} catch (error) {
+						failures.push(`run ${run}: ${error instanceof Error ? error.message : String(error)}`);
+					} finally {
+						await context.close().catch(() => {});
+						runSite.close();
+					}
+				}
+				console.log(`Firefox ${button}: ${CLOSE_RUNS - failures.length}/${CLOSE_RUNS} signed out without reopen${failures.length ? ` — ${failures.join('; ')}` : ''}`);
+				expect(failures).toEqual([]);
+			} finally {
+				await browser.close();
+			}
+		});
+
+		for (const how of ['reloads', 'opens another site'] as const) {
+			test(`${button}: a member who ${how} while edits wait is signed out, once`, async ({ site }) => {
+				test.setTimeout(60_000);
+				const browser = await firefox.launch();
+				try {
+					const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+					const page = await edit(context, site, button, 2, 1500);
+					page.on('dialog', (dialog) => void dialog.accept());
+					await press(page);
+					await sleep(300);
+					expect(site.outs, 'the sign-out still waits').toEqual([]);
+					await LEAVES[how]!(page, site);
+					await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+					await sleep(1000);
+					expect(site.outs).toEqual([sent]);
+				} finally {
+					await browser.close();
+				}
+			});
+		}
+
+		test(`${button}: someone else who signs in during the wait stays signed in when the tab closes`, async ({ site }) => {
+			test.setTimeout(60_000);
+			const browser = await firefox.launch();
+			try {
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				const other = await context.newPage();
+				await other.goto(`${site.origin}/auth/magic?token=b`);
+				await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+				const page = await edit(context, site, button, 1, 4000);
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await other.getByRole('button', { name: /sign in with this link/i }).click();
+				await other.waitForURL('**/library');
+				await Promise.all([page.waitForEvent('close'), page.close()]);
+				await sleep(3000);
+				expect([site.outs, site.signedIn.has('B')]).toEqual([[], true]);
+			} finally {
+				await browser.close();
+			}
+		});
+
+		test(`${button}: all of three edits are stored when each answer takes 400 ms`, async ({ site }) => {
+			test.setTimeout(60_000);
+			const browser = await firefox.launch();
+			try {
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				const page = await edit(context, site, button, 3, 400);
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await page.waitForURL('**/login');
+				expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+			} finally {
+				await browser.close();
+			}
+		});
 	}
 });
