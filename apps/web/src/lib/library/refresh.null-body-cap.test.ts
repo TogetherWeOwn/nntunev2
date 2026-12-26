@@ -42,9 +42,13 @@ describe('library refresh null-body cap', () => {
 	}
 
 	it('rejects a null-body payload of cap + 1 bytes', async () => {
+		let authoritative: boolean | undefined;
 		const refresher = createLibraryRefresher({
 			sessionStorage: () => null,
 			invalidateLibraryCache: () => {},
+			onStateChange(state, update) {
+				if (!state.loading) authoritative = update.authoritative;
+			},
 			timeoutMs: SLOW_TIMEOUT_MS
 		});
 
@@ -53,6 +57,14 @@ describe('library refresh null-body cap', () => {
 		expect(refresher.state.items.map((i) => i.id)).toEqual([]);
 		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
 		expect(refresher.state.loading).toBe(false);
+		expect(authoritative).toBe(false);
+
+		await refresher.refresh(nullBodyFetch(payloadOfBytes(CAP, 'exact')));
+
+		expect(refresher.state.items.map((i) => i.id)).toEqual(['exact']);
+		expect(refresher.state.loadError).toBeNull();
+		expect(refresher.state.loading).toBe(false);
+		expect(authoritative).toBe(true);
 	});
 
 	it('counts UTF-8 bytes, not characters, on the json-only path', async () => {

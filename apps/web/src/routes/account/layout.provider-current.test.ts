@@ -33,8 +33,10 @@ describe('account navigation without Provider', () => {
 	}
 
 	it('does not mark anything current for a similarly prefixed unknown route', () => {
-		nav.pathname = '/account/other';
-		const body = render(AccountLayout, { props: { children } as never }).body;
-		expect(body).not.toContain('aria-current');
+		for (const pathname of ['/account/other', '/account/billing-history']) {
+			nav.pathname = pathname;
+			const body = render(AccountLayout, { props: { children } as never }).body;
+			expect(body, pathname).not.toContain('aria-current');
+		}
 	});
 });

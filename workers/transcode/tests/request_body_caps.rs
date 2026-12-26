@@ -48,10 +48,12 @@ fn exact_cap_body_parses() {
 
 #[test]
 fn field_boundaries_reject() {
-    assert!(parse_request(&body_with_user("")).is_err());
-    assert!(parse_request(&body_with_user(&"u".repeat(129))).is_err());
-    assert!(parse_request(&body_with_user("user:01")).is_err());
-    assert!(parse_request(&body_with_user("user\0")).is_err());
+    let invalid = Err(ApiFault::new(400, "invalid_request"));
+    assert_eq!(parse_request(&body_with_user("")), invalid);
+    assert!(parse_request(&body_with_user("u")).is_ok());
+    assert_eq!(parse_request(&body_with_user(&"u".repeat(129))), invalid);
+    assert_eq!(parse_request(&body_with_user("user:01")), invalid);
+    assert_eq!(parse_request(&body_with_user("user\0")), invalid);
     assert!(parse_request(&body_with_user(&"u".repeat(128))).is_ok());
     let job_body = |job_id: &str| {
         serde_json::to_vec(&serde_json::json!({
@@ -65,9 +67,9 @@ fn field_boundaries_reject() {
         }))
         .unwrap()
     };
-    assert!(parse_request(&job_body("")).is_err());
-    assert!(parse_request(&job_body(&"j".repeat(65))).is_err());
-    assert!(parse_request(&job_body("job 01")).is_err());
+    assert_eq!(parse_request(&job_body("")), invalid);
+    assert_eq!(parse_request(&job_body(&"j".repeat(65))), invalid);
+    assert_eq!(parse_request(&job_body("job 01")), invalid);
     assert!(parse_request(&job_body(&"j".repeat(64))).is_ok());
     let key_body = |key: &str| {
         serde_json::to_vec(&serde_json::json!({
@@ -81,9 +83,12 @@ fn field_boundaries_reject() {
         }))
         .unwrap()
     };
-    assert!(parse_request(&key_body("")).is_err());
-    assert!(parse_request(&key_body(&format!("ingest:{}", "k".repeat(762)))).is_err());
-    assert!(parse_request(&key_body("upload:user_01:abc")).is_err());
-    assert!(parse_request(&key_body("ingest:user\0:abc")).is_err());
+    assert_eq!(parse_request(&key_body("")), invalid);
+    assert_eq!(
+        parse_request(&key_body(&format!("ingest:{}", "k".repeat(762)))),
+        invalid
+    );
+    assert_eq!(parse_request(&key_body("upload:user_01:abc")), invalid);
+    assert_eq!(parse_request(&key_body("ingest:user\0:abc")), invalid);
     assert!(parse_request(&key_body(&format!("ingest:{}", "k".repeat(761)))).is_ok());
 }

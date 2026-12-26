@@ -132,7 +132,10 @@ describe('remove/clear focus recovery — component markup contract', () => {
 	});
 
 	it('QF-U04 Clear queue stays a native button, enabled exactly when rows survive', () => {
-		for (const value of [state(TRACKS, 0), createQueue([])]) {
+		const after = removeTrack(state(TRACKS, 2), 2);
+		expect(after.tracks).toEqual([MANGO, APPLE]);
+
+		for (const value of [state(TRACKS, 0), after, createQueue([])]) {
 			const body = renderQueue(value);
 			const clear = buttons(body).filter((button) => button.label === 'Clear queue');
 			expect(clear).toHaveLength(1);

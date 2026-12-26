@@ -64,7 +64,9 @@ async fn deadline_overrides_can_only_shorten_the_pool_budget() {
     for budget in [POOL_BODY_DEADLINE_MS, POOL_PROBE_DEADLINE_MS] {
         assert_eq!(bounded_deadline_ms(0, budget), None);
         assert_eq!(bounded_deadline_ms(1, budget), Some(1));
+        assert_eq!(bounded_deadline_ms(budget - 1, budget), Some(budget - 1));
         assert_eq!(bounded_deadline_ms(budget, budget), Some(budget));
+        assert_eq!(bounded_deadline_ms(budget + 1, budget), Some(budget));
         assert_eq!(bounded_deadline_ms(u64::MAX, budget), Some(budget));
     }
     assert_eq!(

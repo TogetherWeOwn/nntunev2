@@ -11,6 +11,7 @@ use nntune_core::digest_readback::{
 use nntune_core::digest_verifier::PageError;
 use nntune_core::media::{FileKey, PLAIN_CHUNK_SIZE};
 use nntune_core::media_envelope::EnvelopeContext;
+use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 
 fn id(byte: u8) -> [u8; 16] {
@@ -23,9 +24,10 @@ fn id(byte: u8) -> [u8; 16] {
 #[test]
 fn committed_manifest_rejects_inconsistent_enrollment() {
     let identities = [id(1), id(2), id(3), id(4), id(5)];
+    let plaintext = b"a";
     let mut enrollment = DigestEnrollment::new(1, identities, id(6)).unwrap();
     let header = enrollment.header().to_bytes();
-    enrollment.seal_chunk(b"a").unwrap();
+    enrollment.seal_chunk(plaintext).unwrap();
     let origin = enrollment.finish().unwrap();
     let rows = origin
         .candidate_page_hashes(&identities, 1, &id(6), &header)
@@ -44,7 +46,7 @@ fn committed_manifest_rejects_inconsistent_enrollment() {
         reference_id: id(8),
         root_version_id: id(7),
         plaintext_len: 1,
-        plaintext_sha256: *origin.plaintext_sha256(),
+        plaintext_sha256: Sha256::digest(plaintext).into(),
         map_id: id(6),
         media_version: "media-v1",
         page_versions: &["page-v1".into()],
@@ -54,6 +56,14 @@ fn committed_manifest_rejects_inconsistent_enrollment() {
     let manifests = [PlaybackManifest::Stored(&stored), (&origin).into()];
     for manifest in manifests {
         assert!(manifest.matches(&pins, &context));
+        for offset in 0..pins.plaintext_sha256.len() {
+            let mut wrong_pins = DigestReadSnapshot { ..pins };
+            wrong_pins.plaintext_sha256[offset] ^= 1;
+            assert!(
+                !manifest.matches(&wrong_pins, &context),
+                "accepted a changed digest at byte {offset}"
+            );
+        }
         let wrong_length = EnvelopeContext {
             plaintext_len: 2,
             ..context

@@ -144,8 +144,22 @@ mod file_intake {
 
 #[test]
 fn empty_track_is_refused_at_dispatch_and_probe_intake() {
-    assert!(build_upload_dispatch("user_01", "<nzb/>").is_err());
-    assert!(build_upload_dispatch("user_01", "<nzb><file><segments/></file></nzb>").is_err());
-    assert!(build_probe_request(&job(), 0, &[]).is_err());
-    assert!(build_probe_request_with_ranges(&job(), 0, &[]).is_err());
+    for document in ["<nzb/>", "<nzb><file><segments/></file></nzb>"] {
+        assert_eq!(
+            build_upload_dispatch("user_01", document),
+            Err("nzb has no files or segments to probe"),
+            "{document}"
+        );
+    }
+
+    let id = "a@b";
+    let msg = build_upload_dispatch("user_01", &xml(id)).expect("one segment");
+    let empty_batch = Err("probe batch must be 1..=500 segments");
+    assert_eq!(build_probe_request(&msg, 0, &[]), empty_batch);
+    assert_eq!(build_probe_request_with_ranges(&msg, 0, &[]), empty_batch);
+
+    let plain = build_probe_request(&msg, 0, &[id]).unwrap();
+    let ranged = build_probe_request_with_ranges(&msg, 0, &[(id, Some(42))]).unwrap();
+    assert_eq!(plain.segment_ids, [id]);
+    assert_eq!(ranged.segment_ids, [id]);
 }

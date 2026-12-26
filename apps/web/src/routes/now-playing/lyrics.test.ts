@@ -62,18 +62,21 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 	const html = body(
 		supplied('first', 'Paper moon', '', '<em>Blue signal\nNorth window</em>', 'Last mirror')
 	);
-	const [, attributes = '', content = ''] = [...html.matchAll(/<details\b([^>]*)>(.*?)<\/details>/gs)]
-		.find(([, , panel]) => lyricSummary.test(panel)) ?? [];
+	const panels = [...html.matchAll(/<details\b([^>]*)>(.*?)<\/details>/gs)]
+		.filter(([, , panel]) => lyricSummary.test(panel));
+	expect(panels).toHaveLength(1);
+	const [, attributes, content] = panels[0];
 	expect(attributes).not.toMatch(/\sopen\b/);
-	expect(content).toMatch(lyricSummary);
 	const list = content.match(/<ol\b[^>]*>(.*?)<\/ol>/s)?.[1] ?? '';
-	expect(Array.from(list.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs), ([, text]) => text)).toEqual([
+	const lines = [...list.matchAll(/<li\b([^>]*)>(.*?)<\/li>/gs)];
+	expect(lines.map(([, , text]) => text)).toEqual([
 		'Paper moon',
 		expect.stringMatching(/^&lt;em(?:>|&gt;)Blue signal\nNorth window&lt;\/em(?:>|&gt;)$/),
 		'Last mirror'
 	]);
 	expect(html).not.toContain('<em>');
-	expect(list).toMatch(/<li\b[^>]*aria-current="true"[^>]*>Paper moon<\/li>/);
+	const current = lines.filter(([, attrs]) => /\saria-current="true"/.test(attrs));
+	expect(current.map(([, , text]) => text)).toEqual(['Paper moon']);
 });
 
 it('drops stale text when the queue advances or clears and accepts the new selected result', () => {

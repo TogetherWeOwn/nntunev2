@@ -221,7 +221,9 @@ describe('lyrics resolution', () => {
 		const provider = vi.fn<ExactLyricsProvider>().mockResolvedValueOnce(match)
 			.mockResolvedValue({ kind: 'not-found' });
 		const resolve = createLyricsResolver(provider, () => 0);
-		expect(await resolve({}, track)).not.toBeNull();
+		expect(await resolve({}, track)).toEqual({
+			source: 'lrclib', attributionId: 'lrclib', cues: [{ atMs: 1000, text: 'Fixture cue' }]
+		});
 		for (let i = 0; i < 128; i++) await resolve({}, { ...track, durationSeconds: i + 200 });
 		expect(await resolve({}, { ...track, durationSeconds: 327 })).toBeNull();
 		expect(provider).toHaveBeenCalledTimes(129);

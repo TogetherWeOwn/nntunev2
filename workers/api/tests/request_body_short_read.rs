@@ -61,4 +61,15 @@ fn declared_length_with_short_prefix_is_transport_failure() {
         CollectedBody::TransportFailure,
         "a stream ending short of the declared length drops the prefix whole"
     );
+
+    for (declared, expected) in [
+        (1, CollectedBody::TransportFailure),
+        (0, CollectedBody::Complete(Vec::new())),
+    ] {
+        assert_eq!(
+            collect(Some(declared), FakeStream::of_chunks(vec![])),
+            expected,
+            "stream ended before the first chunk with Content-Length {declared}"
+        );
+    }
 }

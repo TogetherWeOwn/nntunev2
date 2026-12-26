@@ -60,6 +60,18 @@ fn joins_shared_etl_goldens_in_decoded_order() {
     );
     let second = lookup(LABELS, EDGES, &SECOND.to_uppercase()).unwrap();
     assert_eq!(second.as_slice(), &results[2..3]);
+
+    let extra = format!("{SECOND}\t{QUARTZ}\t az-2 \t{TS}\n");
+    let edges = [extra.as_bytes(), EDGES].concat();
+    let expanded = lookup(LABELS, &edges, SECOND).unwrap();
+    assert_eq!(
+        expanded
+            .iter()
+            .map(|edge| (edge.label.mbid.as_str(), edge.catalogue_number.as_str()))
+            .collect::<Vec<_>>(),
+        [(QUARTZ, " QZ-1 "), (QUARTZ, " az-2 ")]
+    );
+
     assert!(lookup(LABELS, EDGES, MISSING).unwrap().is_empty());
     assert!(lookup(LABELS, b"", FIRST).unwrap().is_empty());
 }

@@ -24,8 +24,12 @@ describe('settings About error state (invalid inventory)', () => {
 	it('renders an announced error instead of a partial list', () => {
 		const rendered = render(Settings);
 		const about = rendered.body.slice(rendered.body.indexOf('id="about-nntune"'));
-		expect(about).toContain('role="alert"');
-		expect(about).toContain('Attribution data is unavailable.');
+		const section = about.slice(0, about.indexOf('</section>'));
+		const alerts = section.matchAll(/<(\w+)\b[^>]*\srole="alert"[^>]*>([\s\S]*?)<\/\1>/g);
+		const messages = Array.from(alerts, ([, , content]) =>
+			content.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()
+		);
+		expect(messages).toEqual(['Attribution data is unavailable.']);
 		expect(about).not.toContain('data-attribution-id=');
 		expect(rendered.head).not.toContain('nntune-attribution-inventory');
 		expect(rendered.body).not.toContain('nntune-attribution-inventory');

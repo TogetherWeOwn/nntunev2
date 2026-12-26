@@ -10,16 +10,19 @@ import {
 } from './artwork.js';
 
 describe('resolveArtwork', () => {
-	it('passes a usable R2 url through with its alt text', () => {
-		const resolved = resolveArtwork('https://r2.example.com/art/abc.jpg', {
-			alt: 'Blue Train cover'
-		});
-		expect(resolved).toEqual({
-			src: 'https://r2.example.com/art/abc.jpg',
-			alt: 'Blue Train cover',
-			isFallback: false
-		});
-	});
+	it.each(['https://r2.example.com/art/abc.jpg', ' https://r2.example.com/art/abc.jpg '])(
+		'passes a usable R2 url through with its alt text: %j',
+		(src) => {
+			const resolved = resolveArtwork(src, {
+				alt: 'Blue Train cover'
+			});
+			expect(resolved).toEqual({
+				src: 'https://r2.example.com/art/abc.jpg',
+				alt: 'Blue Train cover',
+				isFallback: false
+			});
+		}
+	);
 
 	it.each([null, undefined, '', '   '])('falls back for missing art %p', (src) => {
 		const resolved = resolveArtwork(src, { alt: 'Kind of Blue' });

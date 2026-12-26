@@ -74,14 +74,34 @@ fn requests_carry_the_key_and_base_url() {
 
 #[test]
 fn transient_failures_retry_with_backoff_then_give_up() {
-    let s = script(vec![
-        Err(TransportError::Timeout),
-        reply(503, ""),
-        reply(502, ""),
-    ]);
+    use crate::{MusicSource, SearchQuery};
+
+    let failures = || {
+        script(vec![
+            Err(TransportError::Timeout),
+            reply(503, ""),
+            reply(502, ""),
+        ])
+    };
+    let s = failures();
     assert_eq!(get(&s), Err(MusicSourceError::Server { status: 502 }));
     assert_eq!(s.sent.borrow().len(), 3);
     assert_eq!(*s.slept.borrow(), vec![500, 1_000]);
+
+    let s = failures();
+    let query = SearchQuery::artist_title("AC/DC", "Thunder").unwrap();
+    let err = run(client(&s).search(&query)).unwrap_err();
+    assert_eq!(err, MusicSourceError::Server { status: 502 });
+    assert_eq!(*s.slept.borrow(), vec![500, 1_000]);
+    let sent = s.sent.borrow();
+    assert_eq!(sent.len(), 3);
+    for request in sent.iter() {
+        assert_eq!(request.method, Method::Get);
+        assert_eq!(
+            request.url,
+            "https://music.example.com/api/v1/match?artist=AC%2FDC&title=Thunder&limit=50"
+        );
+    }
 
     let big = "x".repeat(MAX_RESPONSE_BYTES + 1);
     let s = script(vec![reply(503, &big), reply(429, &big)]);

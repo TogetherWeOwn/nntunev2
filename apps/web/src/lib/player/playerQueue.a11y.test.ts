@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
-import {
-	
-	createQueue,
-	
-	type QueueState,
-	type Track
-} from './queue.js';
+import { createQueue, removeTrack, type QueueState, type Track } from './queue.js';
 
 function track(id: string, title: string): Track {
 	return {
@@ -65,5 +59,17 @@ describe('PlayerQueue queue list accessible name', () => {
 			(ariaLabel !== undefined && ariaLabel.length > 0) || labelledByTarget,
 			`queue list has no accessible name: ${tag}`
 		).toBe(true);
+	});
+
+	it('keeps the panel list named Playback queue when the last track is removed', () => {
+		const single = createQueue([FIRST]);
+		for (const { state, currentItems } of [
+			{ state: single, currentItems: 1 },
+			{ state: removeTrack(single, 0), currentItems: 0 }
+		]) {
+			const body = render(PlayerQueue, { props: { state, panel: true } }).body;
+			expect(body.match(/<li\b[^>]*\saria-current="true"/g) ?? []).toHaveLength(currentItems);
+			expect(queueListTag(body)).toMatch(/\saria-label="Playback queue"/);
+		}
 	});
 });

@@ -186,7 +186,7 @@ fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
     );
     let prefix_cache_empty = cache.get_track("track-a").is_none();
 
-    let (_plain, mut segments, server) = fixture_track("cover-duplicate", 80_000, 20_000);
+    let (plain, mut segments, server) = fixture_track("cover-duplicate", 80_000, 20_000);
     segments[1] = segments[0].clone();
     let mut pool: StreamPool = Pool::new(4);
     let mut cache = ContentCache::new();
@@ -206,11 +206,15 @@ fn duplicate_interior_article_is_rejected_on_prefix_and_covering_paths() {
     };
     let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("covering play");
     let mut stream: PlayStream = resp.stream;
-    assert!(
-        stream.next().is_some(),
-        "covering article serves initial bytes"
-    );
-    while stream.next().is_some() {}
+    let mut body = stream
+        .next()
+        .expect("covering article serves initial bytes");
+    for chunk in stream.by_ref() {
+        body.extend_from_slice(&chunk);
+    }
+    let expected = &plain[45_000..60_000];
+    assert_eq!(body.len(), expected.len());
+    assert_eq!(body, expected);
     let covering_stream_bad_part = matches!(
         stream.error(),
         Some(PlayError::Decode(yenc::YencError::BadPart))

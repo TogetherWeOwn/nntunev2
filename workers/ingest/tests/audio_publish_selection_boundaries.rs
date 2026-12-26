@@ -130,21 +130,24 @@ fn zero_duration_and_blank_fingerprints_cannot_collapse_tracks() {
 fn publication_refuses_local_positions_or_duplicates_that_disagree_with_the_manifest() {
     let input = manifest([json!({"track_no": 1}), json!({"track_no": 2})], true);
     let checkpoint = classify_entries(&input, &[None, None]).unwrap();
-    assert_eq!(
-        prepare_publication(&input, &checkpoint)
-            .unwrap()
-            .entries()
-            .len(),
-        2
-    );
-    for (track_no, duplicate_of) in [(3, None), (1, Some(1))] {
+    let plan = prepare_publication(&input, &checkpoint).unwrap();
+    let positions: Vec<_> = plan
+        .entries()
+        .iter()
+        .map(|entry| (entry.audio_ordinal, entry.medium_no, entry.track_no))
+        .collect();
+    assert_eq!(positions, [(1, 1, 1), (2, 1, 2)]);
+
+    for (medium_no, track_no, duplicate_of) in [(1, 3, None), (1, 1, Some(1)), (2, 2, None)] {
         let mut record = serde_json::to_value(&checkpoint).unwrap();
+        record["entries"][1]["medium_no"] = json!(medium_no);
         record["entries"][1]["track_no"] = json!(track_no);
         record["entries"][1]["duplicate_of"] = json!(duplicate_of);
         let inconsistent = ClassificationCheckpoint::parse(&record.to_string()).unwrap();
         assert_eq!(
             prepare_publication(&input, &inconsistent),
-            Err(PublicationError::Positions)
+            Err(PublicationError::Positions),
+            "medium {medium_no}, track {track_no}, duplicate_of {duplicate_of:?}"
         );
     }
 }
