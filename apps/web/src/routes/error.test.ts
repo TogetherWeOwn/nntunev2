@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { render } from 'svelte/server';
+import { describe, expect, it, vi } from 'vitest';
+import ErrorPage from './+error.svelte';
+
+vi.mock('$app/state', () => ({ page: { status: 404, error: null } }));
 
 const sources = import.meta.glob('./+error.svelte', {
 	query: '?raw',
@@ -19,12 +23,19 @@ function readErrorPage(): string {
 
 describe('branded error page (unknown routes)', () => {
 	it('renders a branded 404 with a safe-navigation CTA, not SvelteKit chrome', () => {
-		const source = readErrorPage();
+		const { body } = render(ErrorPage);
+		const links = [...body.matchAll(/<a\b[^>]*\shref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)].map(
+			([, href, content]) => ({
+				label: content.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(),
+				href
+			})
+		);
 
-		expect(source).toMatch(/NNTune/);
-		expect(source).toMatch(/<h1[^>]*>[\s\S]*?404[\s\S]*?<\/h1>/i);
-		expect(source).toMatch(/nt-(wrap|button)|var\(--nt-/);
-		expect(source).toMatch(/href="\/(library|login)"/);
+		expect(body).toMatch(/NNTune/);
+		expect(body).toMatch(/<h1[^>]*>[\s\S]*?404[\s\S]*?<\/h1>/i);
+		expect(body).toMatch(/nt-(wrap|button)|var\(--nt-/);
+		expect(links).toContainEqual({ label: 'Back to your library', href: '/library' });
+		expect(links).toContainEqual({ label: 'Sign in', href: '/login' });
 	});
 
 	it('never renders a stack trace or default SvelteKit chrome', () => {
