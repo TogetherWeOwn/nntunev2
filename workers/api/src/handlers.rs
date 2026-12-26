@@ -9476,7 +9476,9 @@ where
     let checkout = event.event_type == "checkout.session.completed";
     let renewal = event.event_type == "invoice.paid";
     let bound_update = ctx.cfg.paid_billing_enabled()
-        && (renewal || event.event_type == "customer.subscription.updated");
+        && (renewal
+            || event.event_type == "customer.subscription.updated"
+            || event.event_type == "customer.subscription.deleted");
     if ctx.cfg.paid_billing_enabled()
         && (ctx.cfg.stripe_mode_mismatch(event.livemode) || !(checkout || bound_update))
     {
@@ -16538,6 +16540,107 @@ pub(crate) mod tests {
         assert_eq!(response.status, 402);
         let refusal: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(refusal["reason"], "lapsed");
+    }
+
+    #[test]
+    fn subscription_ended_at_stripe_frees_the_slot_and_closes_access() {
+        use serde_json::{json, Value};
+
+        let paid_end = BILLING_NOW + BILLING_PERIOD;
+        for (case, scheduled, ended_at) in [
+            ("canceled at the period end", true, paid_end),
+            ("ended by support mid-period", false, BILLING_NOW + 60),
+        ] {
+            let mut h = stripe_harness();
+            h.config = h.config.with_play_grant_secret(PLAY_SECRET.to_vec());
+            h.config.invites_required = true;
+            h.config.paid_invite_billing = true;
+            seed_billing_user(&h, "u1");
+            h.store.plans.borrow_mut().push(PlanRow {
+                id: PLAN_PLUS.into(),
+                price_cents: 800,
+                stream_hours_month: 100,
+                max_concurrent_streams: 1,
+            });
+            h.store.plan_caps_rows.borrow_mut().insert(
+                PLAN_PLUS.into(),
+                crate::plan_limits::caps_from_plan_row(100, 1),
+            );
+            deliver_first_period(&h, "evt_first_period");
+            let mut ctx = h.ctx();
+            let cookie = cookie_of(&block_on(ctx.start_session("u1")).unwrap());
+            let play = br#"{"track_id":"track-9","session_id":"tab-a"}"#;
+            let before = h.call_full(
+                "POST",
+                "/v1/plays",
+                Some(String::from_utf8(play.to_vec()).unwrap()),
+                Some(cookie),
+                Some(ORIGIN),
+            );
+            assert_eq!(before.status, 200, "{case}: {}", before.body);
+
+            {
+                let mut remote = h.stripe.subscriptions.borrow_mut();
+                let remote = remote.get_mut("sub_test_1").unwrap();
+                remote.status = "canceled".into();
+                remote.cancel_at_period_end = scheduled;
+            }
+            ctx.now = ended_at as u64;
+            let body = paid_invite_event_body(
+                "evt_ended",
+                "customer.subscription.deleted",
+                ended_at,
+                json!({
+                    "id": "sub_test_1", "object": "subscription", "livemode": false,
+                    "customer": "cus_test_1", "status": "canceled",
+                }),
+            );
+            webhook_ok(&block_on(handle(
+                &ctx,
+                &Request {
+                    method: "POST".into(),
+                    path: BILLING_WEBHOOK_PATH.into(),
+                    cookie: None,
+                    origin: None,
+                    authorization: None,
+                    stripe_signature: Some(sign(&body, ended_at)),
+                    body,
+                },
+            )));
+
+            let cookie = cookie_of(&block_on(ctx.start_session("u1")).unwrap());
+            let call = |method: &str, path: &str, body: &[u8]| {
+                let reply = block_on(handle(
+                    &ctx,
+                    &Request {
+                        method: method.into(),
+                        path: path.into(),
+                        cookie: Some(cookie.clone()),
+                        origin: Some(ORIGIN.into()),
+                        authorization: None,
+                        stripe_signature: None,
+                        body: body.to_vec(),
+                    },
+                ));
+                let body: Value = serde_json::from_str(&reply.body).unwrap();
+                (reply.status, body)
+            };
+            let (status, refusal) = call("POST", "/v1/plays", play);
+            assert_eq!(status, 402, "{case}: {refusal}");
+            assert_eq!(refusal["reason"], "lapsed", "{case}");
+            let (_, account) = call("GET", "/v1/me/subscription", b"");
+            assert_eq!(account["state"], "lapsed", "{case}");
+            let (_, plans) = call("GET", "/v1/plans", b"");
+            assert_eq!(plans["plans"][0]["selectable"], true, "{case}");
+            let (status, checkout) = call(
+                "POST",
+                paid_invite_billing::CHECKOUT,
+                br#"{"planId":"plus"}"#,
+            );
+            assert_eq!(status, 200, "{case}: {checkout}");
+            assert_eq!(h.store.invoice_history.borrow().len(), 1, "{case}");
+            assert!(h.stripe.canceled.borrow().is_empty(), "{case}");
+        }
     }
 
     #[test]

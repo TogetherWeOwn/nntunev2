@@ -164,7 +164,7 @@ at the handoff.
    `NNTUNE_PLAN_PRICES_SEED=1 python3 .github/scripts/plan_prices_seed.py < evidence.json > seed.sql`
    with `psql -X -f seed.sql` (it refuses repoints, a second selectable price and
    plan drift, and rolls back on any refusal). Admit only `POST /v1/billing/webhook` via the Access exception.
-   Use a `2024-12-18.acacia` test destination for the three events below.
+   Use a `2024-12-18.acacia` test destination for the four events below.
    Verify the portal and that destination offline: capture
    `GET /v1/billing_portal/configurations/{id}` and `GET /v1/webhook_endpoints/{id}` with the same
    staging test key, outside the repo, wrapped as `{environment, expected_portal, portal, webhook}`
@@ -173,9 +173,9 @@ at the handoff.
    `NNTUNE_STRIPE_CONFIG_VERIFY=1 python3 -I -B .github/scripts/stripe_portal_webhook_verify.py < config-evidence.json`.
    It refuses unless the portal is the configured active test one, with subscription changes disabled
    and cancellation at period end, and the destination is enabled at the staging
-   `/v1/billing/webhook` URL with exactly `checkout.session.completed`, `invoice.paid` and
-   `customer.subscription.updated`. It makes no network call, prints a result code only, and refuses
-   evidence containing any secret field.
+   `/v1/billing/webhook` URL with exactly `checkout.session.completed`, `invoice.paid`,
+   `customer.subscription.updated` and `customer.subscription.deleted`. It makes no network call,
+   prints a result code only, and refuses evidence containing any secret field.
    Check invalid signatures and checkout refusal without a portal.
 3. Deliver `checkout.session.completed` after checkout. Verify a replay
    preserves the subscription and invoice history. Confirm coverage and portal
