@@ -7,10 +7,8 @@ vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.te
 vi.mock('$app/navigation', () => ({ goto: async () => {} }));
 
 /**
- * How long a wait in this file can take. The default second is too short on a busy machine,
- * and it must stay below the store's 15 s recheck (`RECHECK_MS`) so a missed `storage` event
- * in a tab that already shows a doubt still fails instead of passing on the recheck.
- * A wait ends as soon as its check passes, so only a real fault takes this long.
+ * How long a wait in this file can take: over the default second, for a busy machine, and under `RECHECK_MS` (15 s),
+ * whose re-read would hide a missed `storage` event. A wait ends as soon as its check passes.
  */
 const WAIT_MS = 12_000;
 const { waitFor } = vi;
