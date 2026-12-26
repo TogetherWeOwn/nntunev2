@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
@@ -12,7 +14,7 @@ use crate::postgres::{PgConnect, PgQuery};
 use crate::private_catalogue_playable::playable_tracks;
 use crate::private_listening::PrivateListening;
 use crate::private_playback::browser::BrowserScope;
-use crate::request_fulfilment::{IMPORTS_PAUSED, RECHECKED};
+use crate::request_fulfilment::{published, IMPORTS_PAUSED, RECHECKED};
 
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
 pub const MAX_MONTHLY_QUOTA: i32 = 10_000;
@@ -339,6 +341,38 @@ pub struct TrackRequestRow {
     pub revision: u64,
 }
 
+/// A request as the owner's queue lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdminRequestRow {
+    #[serde(flatten)]
+    pub request: TrackRequestRow,
+    /// Reopened by hand, so no publication closes it.
+    pub reopened: bool,
+    /// What an open song request still waits for. A release request names its own edition.
+    pub wanted: Vec<WantedChoice>,
+}
+
+/// One edition and position still waited for. It never says who chose it, or how many did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WantedChoice {
+    /// None when no edition was chosen, so any with the song will do.
+    pub release_mbid: Option<String>,
+    /// None when no position was stored with the choice.
+    pub place: Option<Place>,
+    /// Its music is already published, so nothing is left to upload for it.
+    pub published: bool,
+    /// None when no edition was chosen, or the mirror can't name it.
+    pub edition: Option<EditionName>,
+}
+
+/// What tells an edition from the album's others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EditionName {
+    pub title: String,
+    pub disambiguation: Option<String>,
+    pub year: Option<i16>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusOutcome {
     Applied { previous: RequestStatus },
@@ -554,18 +588,87 @@ pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
 }
 
 const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
-     r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters \
+     r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters, \
+     (r.status = 'open' AND r.resolved_by IS NOT NULL) AS reopened \
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
      GROUP BY r.id \
      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
        count(s.user_id) DESC, r.created_at ASC, r.id ASC LIMIT $1";
 
-pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequestRow>, StoreError> {
+macro_rules! wanted_published {
+    () => {
+        concat!(
+            "CASE WHEN s.release_mbid IS NOT NULL THEN ",
+            published!(),
+            " ELSE EXISTS (\
+               SELECT FROM public.tracks t JOIN public.catalogue_s3_sources src ON src.track_id = t.id \
+               WHERE src.accepted_seq > 0 AND t.mbid = r.target_mbid::uuid) END"
+        )
+    };
+}
+
+// A supporter's notice is their choice's receipt, except on a request reopened by hand.
+// Fulfilment and the member's own list read it the same way.
+const WANTED_SQL: &str = concat!(
+    "SELECT r.id AS request_id, s.release_mbid, s.medium_no, s.track_no, ",
+    wanted_published!(),
+    " AS published \
+         FROM (SELECT s.request_id, s.release_mbid, s.medium_no, s.track_no, \
+                 count(*) AS supporters, min(s.requested_at) AS first_asked \
+               FROM track_requests r JOIN track_request_supporters s ON s.request_id = r.id \
+               JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
+               WHERE r.id = ANY($1) AND r.status = 'open' AND r.target_kind = 'recording' \
+                 AND (r.resolved_by IS NOT NULL OR NOT EXISTS (SELECT FROM track_request_notices n \
+                   WHERE n.request_id = s.request_id AND n.user_id = s.user_id)) \
+               GROUP BY s.request_id, s.release_mbid, s.medium_no, s.track_no) s \
+         JOIN track_requests r ON r.id = s.request_id \
+         ORDER BY s.supporters DESC, s.first_asked, s.release_mbid, s.medium_no, s.track_no"
+);
+
+pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<AdminRequestRow>, StoreError> {
     let rows = client
         .query_typed(ADMIN_LIST_SQL, &[(&ADMIN_LIST_MAX, Type::INT8)])
         .await
         .map_err(|_| StoreError)?;
-    rows.iter().map(request_row).collect()
+    let mut queue = rows
+        .iter()
+        .map(|row| {
+            Ok(AdminRequestRow {
+                request: request_row(row)?,
+                reopened: get(row, "reopened")?,
+                wanted: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    // The publication overlay is absent in installations without imports.
+    let overlay = client
+        .query_typed_one(
+            "SELECT to_regclass('public.catalogue_s3_sources') IS NOT NULL AS present",
+            &[],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let ids: Vec<&str> = queue.iter().map(|row| row.request.id.as_str()).collect();
+    let wanted = if get(&overlay, "present")? {
+        WANTED_SQL.into()
+    } else {
+        WANTED_SQL.replace(wanted_published!(), "FALSE")
+    };
+    let choices = client
+        .query_typed(&wanted, &[(&ids, Type::TEXT_ARRAY)])
+        .await
+        .map_err(|_| StoreError)?;
+    for choice in &choices {
+        let id: String = get(choice, "request_id")?;
+        let row = queue.iter_mut().find(|row| row.request.id == id);
+        row.ok_or(StoreError)?.wanted.push(WantedChoice {
+            release_mbid: get(choice, "release_mbid")?,
+            place: supporter_place(choice)?,
+            published: get(choice, "published")?,
+            edition: None,
+        });
+    }
+    Ok(queue)
 }
 
 /// The exact target a request names is complete and playable: fulfilment made that target playable.
@@ -1112,7 +1215,7 @@ pub async fn admin_queue_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
     now: u64,
-) -> Result<Option<Vec<TrackRequestRow>>, StoreError> {
+) -> Result<Option<Vec<AdminRequestRow>>, StoreError> {
     let tx = client.transaction().await.map_err(|_| StoreError)?;
     if !actor_is_admin(&tx, actor_user_id).await? {
         return Ok(None);
@@ -1383,6 +1486,36 @@ const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, \
      to_jsonb(r) ->> 'disambiguation' AS disambiguation, a.name AS artist_name, r.year \
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = $1::text::uuid";
+
+const EDITION_NAMES_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, \
+     to_jsonb(r) ->> 'disambiguation' AS disambiguation, r.year \
+     FROM mb_release r WHERE r.mbid = ANY($1::text[]::uuid[])";
+
+/// The editions among these releases that the mirror can name.
+pub async fn edition_names_on(
+    mirror: &impl PgQuery,
+    releases: &[String],
+) -> Result<HashMap<String, EditionName>, StoreError> {
+    let known: Vec<&str> = releases
+        .iter()
+        .map(String::as_str)
+        .filter(|id| crate::catalogue::is_catalogue_mbid(id))
+        .collect();
+    let rows = mirror
+        .query_typed(EDITION_NAMES_SQL, &[(&known, Type::TEXT_ARRAY)])
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            let name = EditionName {
+                title: get(row, "title")?,
+                disambiguation: get(row, "disambiguation")?,
+                year: get(row, "year")?,
+            };
+            Ok((get(row, "mbid")?, name))
+        })
+        .collect()
+}
 
 /// A release's tracks as a member picks among them: each with the title this release prints.
 const RELEASE_TRACKS_SQL: &str = concat!(
@@ -1666,6 +1799,7 @@ mod tests {
             SEARCH_SQL,
             RELEASE_SQL,
             RELEASE_TRACKS_SQL,
+            EDITION_NAMES_SQL,
             recording_target_sql(),
         ] {
             for (at, _) in sql.match_indices("mb_") {

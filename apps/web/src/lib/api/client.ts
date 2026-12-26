@@ -375,7 +375,7 @@ export type TrackRequestState = {
 };
 export type TrackRequestReleaseHit = { mbid: string; title: string; disambiguation?: string; artist_name: string | null; year: number | null };
 /** A release's title with what MusicBrainz calls it to tell it from the album's other editions, as "Small Hours (clean)". */
-export const editionTitle = (title: string, disambiguation?: string) => (disambiguation ? `${title} (${disambiguation})` : title);
+export const editionTitle = (title: string, disambiguation?: string | null) => (disambiguation ? `${title} (${disambiguation})` : title);
 export type TrackRequestTrack = TrackRequestState & {
 	recording_mbid: string;
 	title: string;
@@ -393,7 +393,18 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
-export type AdminTrackRequest = TrackRequest & { revision: number };
+/**
+ * One edition and position a song request still waits for. A null `release_mbid` means no edition was chosen, and a null
+ * `place` that none was stored. `published` says its music is already here. `edition` is null when it can't be named.
+ */
+export type WantedChoice = {
+	release_mbid: string | null;
+	place: { medium_no: number; track_no: number } | null;
+	published: boolean;
+	edition: { title: string; disambiguation: string | null; year: number | null } | null;
+};
+/** `reopened` says an owner put it back by hand, so no publication closes it. Only an open song request has `wanted`. */
+export type AdminTrackRequest = TrackRequest & { revision: number; reopened: boolean; wanted: WantedChoice[] };
 export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
 export type TrackRequestUsage = { user_id: string; used: number; limit: number | null; period_start: number; period_end: number };
 
@@ -436,9 +447,24 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	} };
 }
 
+function toWantedChoice(value: unknown): WantedChoice | null {
+	const row = value as Partial<WantedChoice> | null;
+	if (row == null || typeof row.published !== 'boolean' || (row.release_mbid !== null && !isTrackRequestMbid(row.release_mbid))) return null;
+	const { release_mbid, published, place, edition } = row;
+	if (place === undefined || (place && (!release_mbid || !isSmallInt(place.medium_no) || !isSmallInt(place.track_no)))) return null;
+	if (edition === undefined || (edition && (!isText(edition.title) || !isNullableText(edition.disambiguation) ||
+		(edition.year !== null && !Number.isInteger(edition.year))))) return null;
+	return { release_mbid, published, place: place && { medium_no: place.medium_no, track_no: place.track_no },
+		edition: edition && { title: edition.title, disambiguation: edition.disambiguation, year: edition.year } };
+}
+
 function toAdminTrackRequest(value: unknown): AdminTrackRequest | null {
-	const row = toTrackRequest(value), revision = (value as { revision?: unknown } | null)?.revision;
-	return row && isCount(revision) ? { ...row, revision } : null;
+	const row = toTrackRequest(value);
+	if (!row) return null;
+	const { revision, reopened, wanted } = value as { revision?: unknown; reopened?: unknown; wanted?: unknown };
+	if (!isCount(revision) || typeof reopened !== 'boolean' || !Array.isArray(wanted)) return null;
+	const choices = wanted.map(toWantedChoice);
+	return choices.every((choice) => choice !== null) ? { ...row, revision, reopened, wanted: choices } : null;
 }
 
 function toTrackRequestList<T extends TrackRequest>(value: unknown, max: number, parse: (row: unknown) => T | null): T[] | null {

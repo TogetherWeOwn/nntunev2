@@ -559,6 +559,7 @@ macro_rules! published {
            (t.medium_no, t.track_no) = ((to_jsonb(s)->>'medium_no')::int, (to_jsonb(s)->>'track_no')::int)))"
     };
 }
+pub(crate) use published;
 
 const NOTICE_SQL: &str = concat!(
     "INSERT INTO track_request_notices (request_id, user_id, created_at)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestLibraryHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
+import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestLibraryHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel, wantedLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -114,5 +114,19 @@ describe('requestChip', () => {
 		expect(requestLibraryHref({ ...row, status: 'fulfilled' })).toBe('/library?album=Low+Tide');
 		expect(requestLibraryHref(row)).toBeNull();
 		expect(requestLibraryHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
+	});
+});
+
+describe('wantedLabel', () => {
+	const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21', place = { medium_no: 2, track_no: 1 };
+	const edition = { title: 'Night Edition', disambiguation: 'deluxe', year: 2024 };
+	it.each([
+		[{ release_mbid: RELEASE, place, published: false, edition }, 'Night Edition (deluxe), 2024 · disc 2 track 1'],
+		[{ release_mbid: RELEASE, place, published: true, edition: { title: 'Night Edition', disambiguation: null, year: null } },
+			'Night Edition · disc 2 track 1 · already published'],
+		[{ release_mbid: RELEASE, place: null, published: false, edition: null }, `Edition ${RELEASE} (name unavailable) · any position (none recorded)`],
+		[{ release_mbid: null, place: null, published: false, edition: null }, 'Any edition (none chosen)']
+	])('names what is known of a choice and nothing it can’t', (choice, label) => {
+		expect(wantedLabel(choice)).toBe(label);
 	});
 });

@@ -116,7 +116,7 @@ the API cannot check that:
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows), each with its `revision`, and `session_binding` |
+| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows), each with its `revision`, and `session_binding`. An open song request lists in `wanted` each edition and position a supporter still waits for, once, without saying who or how many chose it. A null `release_mbid` means no edition was chosen, a null `place` that none was recorded, and a null `edition` that the mirror can't name it. `published` marks a choice whose music is already here, so only the fulfilment rule or an admin is left to act. `reopened` marks a request only an admin can close |
 | `PUT /v1/admin/track-requests/{id}` `{status, expected_status, expected_revision}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` or the revision is not `expected_revision` |
 | `GET /v1/admin/plan-features` | Every plan's `track_requests` switch, quota and `revision`, with `session_binding` |
 | `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000 per billing period, or `-1` for unlimited; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
@@ -352,6 +352,8 @@ its samples in the layout of an import's `decoded_sha256`.
 `POST /v1/admin/albums/identify` nominates positions whose references have
 the same samples. The client ranks editions by how many positions the files
 fill, counting each file and position once. A tie requires an explicit choice.
+From a song request, up to eight editions its supporters still wait for are
+listed even when no file matches them. The request never selects one.
 The client compares tags with the listing, including its barcode and ISRCs.
 Tags can flag a discrepancy for the owner but never place a file or prove it.
 The upload must match the reference samples at the confirmed release, disc

@@ -1,6 +1,6 @@
-import type {
-	CreatedTrackRequest, RequestFulfilment, RequestProgress, TrackRequest, TrackRequestQuota, TrackRequestRelease, TrackRequestState,
-	TrackRequestStatus
+import {
+	editionTitle, type CreatedTrackRequest, type RequestFulfilment, type RequestProgress, type TrackRequest, type TrackRequestQuota,
+	type TrackRequestRelease, type TrackRequestState, type TrackRequestStatus, type WantedChoice
 } from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
 import { artUrl } from './library/art.js';
@@ -81,6 +81,17 @@ export const TRACK_REQUEST_FULFILMENT_LABELS: Record<RequestFulfilment['state'],
 	fetching: 'Fetching', pulling: 'Downloading', ingesting: 'Adding to library',
 	failed: 'Failed', playable: 'Available'
 };
+
+export const placeLabel = (place: WantedChoice['place']) =>
+	place ? `disc ${place.medium_no} track ${place.track_no}` : 'any position (none recorded)';
+
+/** A choice as the owner reads it: which edition, where on it, and whether anything is left to upload. */
+export function wantedLabel({ release_mbid, place, published, edition }: WantedChoice): string {
+	const parts = !release_mbid ? ['Any edition (none chosen)']
+		: [edition ? [editionTitle(edition.title, edition.disambiguation), edition.year].filter(Boolean).join(', ')
+			: `Edition ${release_mbid} (name unavailable)`, placeLabel(place)];
+	return [...parts, ...(published ? ['already published'] : [])].join(' · ');
+}
 
 export type RequestTone = 'queued' | 'progress' | 'available' | 'declined' | 'failed';
 

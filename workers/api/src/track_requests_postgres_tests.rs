@@ -658,6 +658,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let status = |id: &str| {
         queue
             .iter()
+            .map(|row| &row.request)
             .find(|row| row.id == id)
             .map(|row| (row.status.clone(), row.resolved_at, row.revision))
             .unwrap()
@@ -666,7 +667,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     assert_eq!(status("req-r"), ("fulfilled".into(), Some(NOW + 5), 1));
     assert_eq!(status("req-b2"), ("open".into(), None, 0));
     assert_eq!(status("req-b").2, 3);
-    assert_eq!(queue[0].id, "req-b2", "open rows sort first");
+    assert_eq!(queue[0].request.id, "req-b2", "open rows sort first");
 
     assert_eq!(
         admin_set_plan_feature_on(
@@ -927,9 +928,9 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap()
         .into_iter()
-        .find(|row| row.id == "req-a")
+        .find(|row| row.request.id == "req-a")
         .unwrap();
-    assert_eq!(a.supporters, 1);
+    assert_eq!(a.request.supporters, 1);
 
     client
         .batch_execute(&format!(
@@ -941,7 +942,8 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap()
         .unwrap();
-    let b2 = queue.iter().find(|row| row.id == "req-b2").unwrap();
+    let rows = queue.iter().map(|row| &row.request);
+    let b2 = rows.into_iter().find(|row| row.id == "req-b2").unwrap();
     assert_eq!(
         (b2.status.as_str(), b2.resolved_at),
         ("fulfilled", Some(NOW + 7))
@@ -1449,7 +1451,7 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
         .await
         .unwrap()
         .into_iter()
-        .map(|row| row.id)
+        .map(|row| row.request.id)
         .collect();
     assert_eq!(order, ["ord-two", "ord-old", "ord-mid", "ord-new"]);
 
@@ -1641,6 +1643,83 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
         .unwrap();
     assert_eq!(saved[0].requested_release.as_deref(), Some(RELEASE));
     assert_eq!(saved[0].requested_place, None);
+
+    // The owner's queue lists each choice still waited for once, the most wanted first. A member
+    // who never chose an edition reads as that, and one leaving wants nothing.
+    const GONE_RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000003";
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES \
+               ('tr-same', 'tr-same@example.test', 1), ('tr-gone', 'tr-gone@example.test', 1), \
+               ('tr-legacy', 'tr-legacy@example.test', 1);
+             INSERT INTO track_request_supporters \
+               (request_id, user_id, requested_at, release_mbid, medium_no, track_no) VALUES \
+               ('ord-song', 'tr-same', {NOW} + 1, '{OTHER_RELEASE}', 2, 1), \
+               ('ord-song', 'tr-gone', {NOW} + 2, '{GONE_RELEASE}', 1, 4), \
+               ('ord-song', 'tr-legacy', {NOW} + 3, NULL, NULL, NULL), \
+               ('ord-song', '{DELETING}', 1, '{RELEASE}', 1, 2);"
+        ))
+        .await
+        .unwrap();
+    let song = async || {
+        let queue = admin_requests_on(&client).await.unwrap();
+        let row = queue.into_iter().find(|row| row.request.id == "ord-song");
+        let row = row.unwrap();
+        let wanted: Vec<_> = row
+            .wanted
+            .into_iter()
+            .map(|c| (c.release_mbid, c.place, c.published))
+            .collect();
+        (row.reopened, wanted)
+    };
+    let want = |release: Option<&str>, place| (release.map(str::to_string), place, false);
+    let everyone = [
+        want(Some(OTHER_RELEASE), second),
+        want(Some(RELEASE), first),
+        want(Some(RELEASE), None),
+        want(
+            Some(GONE_RELEASE),
+            Some(Place {
+                medium_no: 1,
+                track_no: 4,
+            }),
+        ),
+        want(None, None),
+    ];
+    assert_eq!(song().await, (false, everyone.to_vec()));
+    client
+        .batch_execute(&format!(
+            "INSERT INTO track_request_notices (request_id, user_id, created_at) VALUES \
+               ('ord-song', '{ADMIN}', 1), ('ord-song', '{MEMBER}', 1);"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        song().await,
+        (false, [2, 0, 3, 4].map(|i| everyone[i].clone()).to_vec()),
+        "a choice two members made waits until both have it, and then counts one of them"
+    );
+    let resolve = async |sql: &str| {
+        let sql = format!("UPDATE track_requests SET {sql} WHERE id = 'ord-song'");
+        client.batch_execute(&sql).await.unwrap();
+    };
+    resolve(&format!("resolved_by = '{ADMIN}'")).await;
+    assert_eq!(song().await, (true, everyone.to_vec()), "reopened by hand");
+    resolve(&format!("status = 'fulfilled', resolved_at = {NOW}")).await;
+    assert_eq!(
+        song().await,
+        (false, vec![]),
+        "a closed request wants nothing"
+    );
+
+    let releases = [OTHER_RELEASE, GONE_RELEASE, "not-an-id"].map(str::to_string);
+    let names = edition_names_on(&client, &releases).await.unwrap();
+    let single = EditionName {
+        title: "Fixture Single".into(),
+        disambiguation: None,
+        year: Some(2002),
+    };
+    assert_eq!(names, HashMap::from([(OTHER_RELEASE.to_string(), single)]));
 }
 
 /// Follow a merged ID by one hop only while `filled_sequence` matches the
