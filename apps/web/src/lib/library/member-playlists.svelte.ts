@@ -80,10 +80,18 @@ function createMemberPlaylists() {
 		const at = epoch;
 		await (loading ??= (async () => {
 			status = 'loading';
+			const priorPlaylists = playlists;
+			const priorFolders = folders;
 			try {
 				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
-				apply(library);
+				// The response may predate items saved while this request was in flight.
+				const added = <T extends { id: string }>(current: T[], before: T[], incoming: T[]) =>
+					current.filter((row) => !before.some(({ id }) => id === row.id) && !incoming.some(({ id }) => id === row.id));
+				apply({
+					playlists: [...added(playlists, priorPlaylists, library.playlists), ...library.playlists],
+					folders: [...library.folders, ...added(folders, priorFolders, library.folders)]
+				});
 				status = 'ready';
 				void importLegacy();
 			} catch {
@@ -145,15 +153,19 @@ function createMemberPlaylists() {
 			if (at !== epoch) return false;
 			if ((confirm || uncertain) && !refused(cause)) {
 				if (cause instanceof DOMException && cause.name === 'AbortError') return false;
-				try {
-					if (confirm && await confirm(await client())) {
-						if (at !== epoch) return false;
-						await refresh();
-						return true;
-					}
-				} catch {}
+				let confirmedNotSaved = false;
+				if (confirm) {
+					try {
+						if (await confirm(await client())) {
+							if (at !== epoch) return false;
+							await refresh();
+							return true;
+						}
+						confirmedNotSaved = true;
+					} catch {}
+				}
 				if (at !== epoch) return false;
-				fail(cause, uncertain ?? unconfirmed);
+				fail(cause, confirmedNotSaved ? message : (uncertain ?? unconfirmed));
 			} else fail(cause, message);
 			if (lane) dropTracks(lane);
 			await refresh();
