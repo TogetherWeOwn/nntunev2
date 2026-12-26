@@ -10,7 +10,7 @@ export interface PlaylistSummary {
 	/** Set only in this browser: what to say in place of Private or Public while that is not certain. */
 	pending?: 'Making private…' | 'Making public…' | 'Deleting…' | 'Visibility unknown';
 }
-/** Disc and track number on a release, kept when the release lists a song more than once. */
+/** Disc and track number identifying a particular choice on a release. */
 export interface Place { medium_no: number; track_no: number }
 /** One position in a playlist. `id` is the recording for a song added once, else the row's own id. */
 export interface PlaylistEntry {

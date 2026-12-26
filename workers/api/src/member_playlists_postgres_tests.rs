@@ -1178,6 +1178,53 @@ async fn an_imported_row_keeps_the_place_it_chose_through_edits_and_copies() {
 }
 
 #[tokio::test]
+async fn same_titled_recordings_on_one_release_offer_their_own_disc_and_track() {
+    use crate::playlist_import::{choices, on_releases, Match, Names, Row};
+    let mut db = connect().await;
+    let tx = db.transaction().await.unwrap();
+    // Recording IDs sort in reverse disc order. The position must come from the track list.
+    let [artist, group, live, second, first] = [41, 42, 43, 44, 45].map(mbid);
+    tx.batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', 'Quartet');
+         INSERT INTO mb_release_group (mbid, artist_mbid, name, type) VALUES ('{group}', '{artist}', 'Live', 'Album');
+         INSERT INTO mb_release (mbid, title, artist_mbid, release_group_mbid) VALUES ('{live}', 'Live', '{artist}', '{group}');
+         INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{first}', 'Intro', 60000), ('{second}', 'Intro', 120000);
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+           ('{live}', '{first}', 1, 1), ('{live}', '{second}', 2, 1);"
+    ))
+    .await
+    .unwrap();
+    let names = Names {
+        artist: "Quartet".into(),
+        album: "Live".into(),
+        title: "Intro".into(),
+    };
+    let mut found = choices(&tx, &[names]).await.unwrap();
+    let row = Row::from(found.pop().unwrap());
+    assert_eq!(row.r#match, Match::Uncertain);
+    assert_eq!(row.choices.len(), 2);
+    for (recording, disc) in [(first, 1), (second, 2)] {
+        let choice = row
+            .choices
+            .iter()
+            .find(|c| c.track_mbid == recording)
+            .unwrap();
+        assert_eq!(choice.disc_count, 2);
+        assert_eq!(choice.release_mbid, live);
+        assert_eq!(
+            choice.place,
+            Some(Place {
+                medium_no: disc,
+                track_no: 1
+            })
+        );
+        assert!(on_releases(&tx, &[(recording, live.clone(), choice.place)])
+            .await
+            .unwrap());
+    }
+}
+
+#[tokio::test]
 async fn a_song_a_release_lists_twice_is_a_choice_at_each_place() {
     use crate::playlist_import::{choices, on_releases, Match, Names, Row};
     let db = connect().await;

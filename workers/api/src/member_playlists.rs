@@ -39,8 +39,7 @@ impl From<String> for NewSong {
     }
 }
 
-/// Disc and track number on a release. A row keeps one only when its release lists its
-/// recording more than once: there the edition alone does not say which audio was chosen.
+/// Disc and track number identifying a particular choice on a release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
