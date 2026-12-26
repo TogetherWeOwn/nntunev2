@@ -1187,8 +1187,8 @@ playable-only filtering cannot be checked on a preview.
 
 ## Production deploys
 
-Every merge to `main` deploys production, unless it changes only test files or the
-deploy workflow (`paths-ignore` in that workflow). There is no gate, no board
+Every merge to `main` deploys production, unless it changes only the files
+in the deploy workflow's `paths-ignore`, mainly tests. There is no gate, no board
 approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
 builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
