@@ -24,11 +24,18 @@ describe('demo audio route', () => {
 
 		expect(response.status).toBe(206);
 		expect(response.headers.get('content-range')).toBe(`bytes 0-99/${MEDIA_BYTES}`);
+		expect(response.headers.get('content-length')).toBe('100');
 		const body = await response.arrayBuffer();
 		expect(body.byteLength).toBe(100);
 		const decoder = new TextDecoder();
 		expect(decoder.decode(body.slice(0, 4))).toBe('RIFF');
 		expect(decoder.decode(body.slice(8, 12))).toBe('WAVE');
+
+		const fullResponse = await getAudio();
+		expect(fullResponse.status).toBe(200);
+		expect(fullResponse.headers.get('content-length')).toBe(String(MEDIA_BYTES));
+		const fullBody = await fullResponse.arrayBuffer();
+		expect(new Uint8Array(body)).toEqual(new Uint8Array(fullBody, 0, 100));
 	});
 
 	const defaultHash = 'c950476bd1f6006e970593a4e8e54af0878482159baff6418c5a3efd90aad729';
