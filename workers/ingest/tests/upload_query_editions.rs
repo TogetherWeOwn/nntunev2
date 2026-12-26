@@ -124,22 +124,29 @@ fn empty_and_identity_free_subjects_derive_no_query() {
 
 #[test]
 fn live_subject_picks_the_live_release_not_the_studio_one() {
-    let query = derive_upload_query(&subjects(
-        r#"Artist - Album (Live) [01/05] - "01.flac" yEnc (1/3)"#,
-    ))
-    .expect("live subject must derive a query");
-    let hits = vec![studio_hit(), live_hit()];
-    assert_eq!(
-        pick_release_mbid(&query, &hits).as_deref(),
-        Some(LIVE),
-        "query {query:?} must select the live release, never the studio one"
-    );
-    let hits_rev = vec![live_hit(), studio_hit()];
-    assert_eq!(
-        pick_release_mbid(&query, &hits_rev).as_deref(),
-        Some(LIVE),
-        "the live pick must not depend on wire order"
-    );
+    for (subject, expected_query, expected_mbid) in [
+        (
+            r#"Artist - Album (Live) [01/05] - "01.flac" yEnc (1/3)"#,
+            "Artist - Album (Live)",
+            Some(LIVE),
+        ),
+        (
+            r#"Artist - Album (Live 1997/98) [01/05] - "01.flac" yEnc (1/3)"#,
+            "Artist - Album (Live 1997/98)",
+            None,
+        ),
+    ] {
+        let query =
+            derive_upload_query(&subjects(subject)).expect("live subject must derive a query");
+        for hits in [[studio_hit(), live_hit()], [live_hit(), studio_hit()]] {
+            assert_eq!(
+                pick_release_mbid(&query, &hits).as_deref(),
+                expected_mbid,
+                "subject {subject:?} produced query {query:?}"
+            );
+        }
+        assert_eq!(query, expected_query, "subject {subject:?}");
+    }
 }
 
 #[test]
