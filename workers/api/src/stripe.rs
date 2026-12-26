@@ -157,6 +157,19 @@ pub fn retrieve_checkout_session_request(session_id: &str) -> StripeRequest {
     }
 }
 
+// Newest first. Stripe caps a list page at 100 sessions.
+pub fn list_checkout_sessions_request(customer_id: &str) -> StripeRequest {
+    StripeRequest {
+        method: "GET",
+        path: format!(
+            "/v1/checkout/sessions?{}",
+            form_encode(&[("customer", customer_id), ("limit", "100")])
+        ),
+        idempotency_key: None,
+        body: String::new(),
+    }
+}
+
 pub fn expire_checkout_session_request(session_id: &str) -> StripeRequest {
     StripeRequest {
         method: "POST",
@@ -304,6 +317,12 @@ pub struct CheckoutSession {
     pub client_reference_id: Option<String>,
     #[serde(default)]
     pub livemode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CheckoutSessionList {
+    pub data: Vec<CheckoutSession>,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -543,6 +562,10 @@ pub trait StripeTransport {
         &self,
         session_id: String,
     ) -> Pin<Box<dyn Future<Output = StripeResult<CheckoutSession>> + '_>>;
+    fn list_checkout_sessions(
+        &self,
+        customer_id: String,
+    ) -> Pin<Box<dyn Future<Output = StripeResult<CheckoutSessionList>> + '_>>;
     fn expire_checkout_session(
         &self,
         session_id: String,
@@ -590,6 +613,12 @@ impl StripeTransport for NoStripeTransport {
         &self,
         _session_id: String,
     ) -> Pin<Box<dyn Future<Output = StripeResult<CheckoutSession>> + '_>> {
+        Box::pin(async { Err(StripeError::transport()) })
+    }
+    fn list_checkout_sessions(
+        &self,
+        _customer_id: String,
+    ) -> Pin<Box<dyn Future<Output = StripeResult<CheckoutSessionList>> + '_>> {
         Box::pin(async { Err(StripeError::transport()) })
     }
     fn expire_checkout_session(
@@ -815,6 +844,15 @@ mod tests {
             "seam is opt-in only: {}",
             without_clock.body
         );
+    }
+
+    #[test]
+    fn checkout_session_list_reads_one_customer() {
+        let req = list_checkout_sessions_request("cus_1");
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/v1/checkout/sessions?customer=cus_1&limit=100");
+        assert_eq!(req.idempotency_key, None);
+        assert!(req.body.is_empty());
     }
 
     #[test]
