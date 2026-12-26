@@ -172,14 +172,16 @@ const PIN_MS = 6_000;
 const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
 	let loaded: DevicesApi | undefined;
-	const load = async () => (loaded ??= (await import('./devicesApi.js')).createDevicesApi(client));
+	let loading: Promise<DevicesApi> | undefined;
+	const load = () => (loading ??= import('./devicesApi.js').then((mod) => (loaded = mod.createDevicesApi(client))));
 	return {
 		get: client.get.bind(client),
 		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
 		requestHandoff: async (deviceId, body) => (await load()).requestHandoff(deviceId, body),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
-		forgetDevice: async (deviceId, visit) => loaded?.forgetDevice(deviceId, visit)
+		forgetDevice: async (deviceId, visit) => loaded ? loaded.forgetDevice(deviceId, visit)
+			: loading ? (await loading).forgetDevice(deviceId, visit) : undefined
 	};
 };
 
@@ -832,9 +834,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		window.addEventListener('pageshow', back);
 		// Another device may have started while nothing could reach this one, and what it had buffered plays on.
 		window.addEventListener('online', online);
-		const unclaim = player.reclaimWith(reclaim);
+		const unclaim = player.reclaimWith(reclaim, () => alone() && !yielded && !unsure() && !away && !returned);
 		kick(0);
 		return () => {
+			const live = !away && !stopped && session.owner.isCurrent();
 			unclaim();
 			document.removeEventListener('visibilitychange', wake);
 			window.removeEventListener('pagehide', leave);
@@ -857,6 +860,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			known.clear();
 			request?.abort();
 			request = undefined;
+			if (live) void client.forgetDevice(session.id, visit++).catch(() => undefined);
 			again = answer = false;
 			seen = heard = startBy = failures = 0;
 			delivered = undefined;

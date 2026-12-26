@@ -32,6 +32,7 @@ async function limit(owner, devices) {
 /** The owner changes a plan on the admin page, and two browsers of one listener follow it without a new deploy. */
 export default async function devices({ origin, check, device }) {
   const [owner, first, second] = await Promise.all([device(), device(), device()]);
+  let solo;
   try {
     await signIn(owner, origin, 'owner');
     await owner.goto(`${origin}/admin/invite-policy`);
@@ -74,8 +75,75 @@ export default async function devices({ origin, check, device }) {
     await player(second, 'Play').click();
     await moved(second, first);
     check('play-moves-it-back-after-a-pause', true);
+
+    // Single-device checks: SPA navigation to /pricing, sign-out/sign-in, and offline resume of a loaded paused song.
+    expect(await first.evaluate(() => fetch('/v1/session/revoke-all', {
+      method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}'
+    }).then((r) => r.status))).toBe(200);
+    await Promise.all([first, second].map((page) => page.context().close()));
+    solo = await device();
+    await solo.addInitScript(() => {
+      window.previewAudio = new Set();
+      const { play } = HTMLMediaElement.prototype;
+      HTMLMediaElement.prototype.play = function () { window.previewAudio.add(this); return play.call(this); };
+    });
+    await signIn(solo, origin, 'walk');
+    const aloneSync = solo.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/v1/me/devices/sync') || !response.ok()) return false;
+      const body = await response.json().catch(() => null);
+      return Array.isArray(body?.devices) && body.devices.filter((d) => !d.is_self).length === 0;
+    }, { timeout: 25_000 });
+    await solo.goto(origin + TEST_TONES_PATH);
+    await aloneSync;
+    await expect(song(solo, 'Tone A')).toBeEnabled();
+
+    await song(solo, 'Tone A').click();
+    await sounding(solo);
+    await solo.getByRole('button', { name: 'Account menu', exact: true }).click();
+    await solo.getByRole('menuitem', { name: 'Account', exact: true }).click();
+    const pricingLink = solo.getByRole('link', { name: 'Compare all plans', exact: true });
+    await expect(pricingLink).toBeVisible();
+    const removed = solo.waitForResponse((response) =>
+      response.request().method() === 'DELETE' && /\/v1\/me\/devices\/[^/]+$/.test(new URL(response.url()).pathname));
+    await pricingLink.click();
+    expect((await removed).status()).toBe(204);
+    await expect(solo).toHaveURL(`${origin}/pricing`);
+    await solo.goBack();
+    await expect(solo).toHaveURL(`${origin}/account/billing`);
+    await solo.goBack();
+    await expect(solo).toHaveURL(origin + TEST_TONES_PATH);
+    await expect(song(solo, 'Tone B')).toBeEnabled();
+    await song(solo, 'Tone B').click();
+    await expect.poll(() => sounds(solo), { timeout: 12_000 }).toBe(1);
+    await expect(solo.getByText(/Moving playback|Waiting for/)).toHaveCount(0);
+    check('pricing-navigation-frees-device', true);
+
+    await solo.getByRole('button', { name: 'Account menu', exact: true }).click();
+    await solo.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await expect(solo).toHaveURL(`${origin}/login`);
+    await signIn(solo, origin, 'walk');
+    await solo.goto(origin + TEST_TONES_PATH);
+    await expect(song(solo, 'Tone A')).toBeEnabled();
+    await song(solo, 'Tone A').click();
+    await expect.poll(() => sounds(solo), { timeout: 12_000 }).toBe(1);
+    await expect(solo.getByText(/Moving playback|Waiting for/)).toHaveCount(0);
+    check('sign-out-frees-device', true);
+
+    await player(solo, 'Pause').click();
+    await expect.poll(() => sounds(solo), { timeout: 12_000 }).toBe(0);
+    try {
+      await solo.context().setOffline(true);
+      await player(solo, 'Play').click();
+      await expect.poll(() => sounds(solo), { timeout: 12_000 }).toBe(1);
+      await expect(solo.getByText('Could not start playback.')).toHaveCount(0);
+    } finally {
+      await solo.context().setOffline(false).catch(() => {});
+    }
+    check('offline-resume-plays-loaded-song', true);
+
     await limit(owner, Number(before));
   } finally {
-    await Promise.all([owner, first, second].map((page) => page.context().close()));
+    await Promise.all([owner, first, second, solo].filter(Boolean).map((page) =>
+      page.context().isClosed() ? Promise.resolve() : page.context().close()));
   }
 }

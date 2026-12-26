@@ -36,7 +36,8 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		dispose: () => lifetime.abort(),
 		async open(
 			{ trackId, playId, autoAdvance, beside }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
-			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void, onMissing?: () => void
+			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void, onMissing?: () => void,
+			onOffline?: () => void
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
 			const ownsAccount = () => !signal.aborted && owner.isCurrent();
@@ -48,7 +49,10 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			try {
 				const dispatched = await owner.run(() => current() && {
 					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
-						if (playId && current() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) onMissing?.();
+						if (playId && current()) {
+							if (error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) onMissing?.();
+							else if (!(error instanceof ApiError) && !signal.aborted && (error as { name?: unknown } | null)?.name !== 'AbortError') onOffline?.();
+						}
 						return undefined;
 					})
 				});

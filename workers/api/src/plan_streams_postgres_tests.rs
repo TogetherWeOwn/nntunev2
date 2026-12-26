@@ -956,4 +956,118 @@ mod plan_streams {
             assert!(rig.streams(grant).await);
         }
     }
+
+    /// Signing out revokes the browser's auth session before its page can send DELETE, so logout and revoke-all
+    /// clear the matching browser devices, away entries, and lease places server-side without touching other sessions
+    /// or service-account streams.
+    #[tokio::test]
+    async fn a_session_that_signs_out_leaves_its_devices_and_places() {
+        let rig = rig().await;
+        let devices = async || -> Vec<String> {
+            rig.db
+                .query(
+                    "SELECT device_id FROM public.member_devices WHERE user_id = $1 ORDER BY 1",
+                    &[&MEMBER],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect()
+        };
+        let away = async || -> Vec<String> {
+            rig.db
+                .query(
+                    "SELECT device_id FROM public.member_away WHERE user_id = $1 ORDER BY 1",
+                    &[&MEMBER],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect()
+        };
+        let logout = async |who: &Browser| {
+            let (status, reply) = rig.send(who, "/v1/session/logout", json!({})).await;
+            assert_eq!(status, 200, "{reply}");
+        };
+        let room = async |who: &Browser, tab: &str, n: usize| {
+            let body = json!({"track_id": song(n), "session_id": tab, "check": true});
+            rig.send(who, "/v1/plays", body).await.1["room"]
+                .as_bool()
+                .unwrap()
+        };
+
+        // Limit 1: logging out clears laptop's device row, away row, and lease place so the next sign-in plays at once.
+        let first = rig.browser(MEMBER).await;
+        rig.play(&first, "laptop", 0, None).await.unwrap();
+        rig.sync(&first, "laptop", Some(0), false, 0).await;
+        assert_eq!(devices().await, ["laptop"]);
+        logout(&first).await;
+        assert_eq!(devices().await, Vec::<String>::new());
+        assert_eq!(away().await, Vec::<String>::new());
+        let second = rig.browser(MEMBER).await;
+        assert_eq!(
+            rig.send(
+                &second,
+                "/v1/plays",
+                json!({"track_id": song(1), "session_id": "laptop-2", "check": true})
+            )
+            .await
+            .0,
+            200
+        );
+        let next = rig.play(&second, "laptop-2", 1, None).await.unwrap();
+        assert!(rig.reads(&second, "laptop-2", 1, &next).await);
+        logout(&second).await;
+
+        // Limit 2: logging out session A frees laptop only; session B's phone keeps its row and stream.
+        rig.db
+            .execute(
+                "UPDATE public.plans SET max_concurrent_streams = 2 WHERE id = 'plus'",
+                &[],
+            )
+            .await
+            .unwrap();
+        let a = rig.browser(MEMBER).await;
+        let b = rig.browser(MEMBER).await;
+        let c = rig.browser(MEMBER).await;
+        rig.play(&a, "laptop", 0, None).await.unwrap();
+        rig.sync(&a, "laptop", Some(0), false, 0).await;
+        rig.later(MEMBER, 1).await;
+        let phone = rig.play(&b, "phone", 1, None).await.unwrap();
+        rig.sync(&b, "phone", Some(1), false, 0).await;
+        assert!(!room(&c, "tablet", 2).await, "both places are taken");
+        logout(&a).await;
+        assert_eq!(devices().await, ["phone"]);
+        assert!(rig.reads(&b, "phone", 1, &phone).await);
+        assert!(
+            room(&c, "tablet", 2).await,
+            "laptop's logout frees its place"
+        );
+        let tablet = rig.play(&c, "tablet", 2, None).await.unwrap();
+        rig.sync(&c, "tablet", Some(2), false, 0).await;
+        assert!(rig.reads(&b, "phone", 1, &phone).await);
+        assert!(rig.reads(&c, "tablet", 2, &tablet).await);
+
+        // Revoke-all clears all browser devices, away rows, and browser lease places without touching service streams.
+        let (bot_status, bot_reply) = rig.guild("guild-1", 0).await;
+        assert_eq!(bot_status, 200, "{bot_reply}");
+        let bot_grant = bot_reply["grant"].clone();
+        rig.db
+            .execute(
+                "INSERT INTO public.member_away (user_id, device_id, label, kind, visit, seen_at)
+                 VALUES ($1, 'old-away', 'old-away', 'desktop', 0, now())",
+                &[&MEMBER],
+            )
+            .await
+            .unwrap();
+        let (status, reply) = rig.send(&c, "/v1/session/revoke-all", json!({})).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(devices().await, Vec::<String>::new());
+        assert_eq!(away().await, Vec::<String>::new());
+        let d = rig.browser(MEMBER).await;
+        assert!(room(&d, "fresh", 3).await);
+        assert!(rig.streams(&bot_grant).await);
+    }
 }

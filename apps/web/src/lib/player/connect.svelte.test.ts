@@ -24,6 +24,7 @@ function connected(bound = true) {
 	if (!bound) fixture.player.registerDevice(fixture.account, binding);
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
+	const deletes: { device: string; body: Record<string, any> }[] = [];
 	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
 	let seq = 0;
 	const fetchFn: typeof fetch = async (input, init) => {
@@ -40,6 +41,8 @@ function connected(bound = true) {
 		if (command) { sent.push({ device: command[1]!, body }); return Response.json({ ok: true }, { status: 202 }); }
 		const handoff = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
 		if (handoff) { sent.push({ device: handoff[1]!, body: { kind: 'handoff', ...body } }); return Response.json({ seq: ++seq }); }
+		const removal = init?.method === 'DELETE' && /^\/v1\/me\/devices\/([^/]+)$/.exec(path);
+		if (removal) { deletes.push({ device: removal[1]!, body }); return new Response(null, { status: 204 }); }
 		const track = /^\/v1\/tracks\/(.+)$/.exec(path);
 		if (track) return [P1, P2].includes(track[1]!) ? new Response(null, { status: 404 }) : Response.json({ ...catalogue(track[1]!), ...(track[1] === M1 && { track_id: P1 }) });
 		return new Response(null, { status: 404 });
@@ -51,7 +54,7 @@ function connected(bound = true) {
 	const end = connect.start(fixture.player.device!);
 	onTestFinished(end);
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-	return { ...fixture, connect, syncs, sent, reply, tick, end };
+	return { ...fixture, connect, syncs, sent, deletes, reply, tick, end };
 }
 
 test('it reports this player, then polls at the pace the server asks for', async () => {
@@ -371,4 +374,29 @@ test('a transfer to a tab that has only registered binds its playback session an
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
 	expect(player.device?.id).toBe(id);
+});
+
+test('unmounting a connected page signs it off while the session is current', async () => {
+	const { player, deletes, tick, end } = connected();
+	await tick(1);
+	end();
+	await vi.waitFor(() => expect(deletes).toEqual([{ device: player.device!.id, body: { visit: 0 } }]));
+});
+
+test('unmounting after pagehide does not sign off twice', async () => {
+	const { player, deletes, tick, end } = connected();
+	await tick(1);
+	window.dispatchEvent(new Event('pagehide'));
+	end();
+	await tick(1);
+	expect(deletes).toEqual([{ device: player.device!.id, body: { visit: 0 } }]);
+});
+
+test('unmounting after auth retirement does not send a sign-off', async () => {
+	const { lifetime, deletes, tick, end } = connected();
+	await tick(1);
+	lifetime.abort();
+	end();
+	await tick(1);
+	expect(deletes).toEqual([]);
 });

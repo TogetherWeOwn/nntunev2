@@ -474,6 +474,15 @@ account's devices. There is no push channel: each player polls.
   is a new device, can start without stopping another one. The play stays
   valid, because the page can come back. A page that went away without a
   sign-off takes its place until 45 s after its last start or renewal.
+  Leaving the player shell inside the app (for example navigating to `/pricing`)
+  sends the same sign-off as closing the page. Signing out
+  (`POST /v1/session/logout` or `/v1/session/revoke-all`) clears the matching
+  auth session's browser devices, away entries, and lease places on the server,
+  leaving other auth sessions and service-account streams untouched.
+  A lone paused browser with an already-loaded non-protected song can also
+  resume locally when `POST /v1/plays` cannot reach the network, and re-checks
+  against other devices once back online; HTTP refusals, protected playback,
+  and devices beside another page still stay paused.
 
 A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
 The selected entry must resolve in its own slot. A later entry cannot take

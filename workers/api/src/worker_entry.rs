@@ -5903,6 +5903,28 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_remove_session(
+        &self,
+        user_id: &str,
+        account_session: Option<&str>,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                db.execute_typed(
+                    crate::member_devices::REMOVE_SESSION_SQL,
+                    &[(&user_id, Type::TEXT), (&account_session, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn device_stop_others(
         &self,
         user_id: &str,

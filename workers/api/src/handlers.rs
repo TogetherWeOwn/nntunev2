@@ -847,6 +847,15 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn device_remove_session(
+        &self,
+        _user_id: &str,
+        _account_session: Option<&str>,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Ok(()) }
+    }
+
     fn device_stop_others(
         &self,
         _user_id: &str,
@@ -4949,21 +4958,23 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    match ctx
+    let revoked = match ctx
         .store
         .revoke_single_session(&claims.session_id, &claims.user_id)
         .await
     {
-        Ok(true) => {}
-        Ok(false) => {
-            let mut resp = json_response(200, serde_json::json!({"ok": true}));
-            resp.set_cookie = Some(session::clear_cookie_header());
-            return resp;
-        }
+        Ok(revoked) => revoked,
         Err(_) => return internal(),
-    }
-    ctx.audit(&claims.user_id, session::LOGOUT_AUDIT_ACTION, true)
+    };
+    #[cfg(not(feature = "browser-playback-worker"))]
+    let _ = ctx
+        .store
+        .device_remove_session(&claims.user_id, Some(&claims.session_id))
         .await;
+    if revoked {
+        ctx.audit(&claims.user_id, session::LOGOUT_AUDIT_ACTION, true)
+            .await;
+    }
     let mut resp = json_response(200, serde_json::json!({"ok": true}));
     resp.set_cookie = Some(session::clear_cookie_header());
     resp
@@ -4988,6 +4999,8 @@ where
         Ok(revoked) => revoked,
         Err(_) => return internal(),
     };
+    #[cfg(not(feature = "browser-playback-worker"))]
+    let _ = ctx.store.device_remove_session(&claims.user_id, None).await;
     ctx.audit(&claims.user_id, "session.revoke_all", true).await;
     if revoked_native > 0 {
         ctx.audit(&claims.user_id, "native_credentials_revoked_all", true)

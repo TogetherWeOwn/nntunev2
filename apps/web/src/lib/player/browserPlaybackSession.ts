@@ -103,11 +103,11 @@ export function createBrowserPlaybackSession(
 			});
 		},
 		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void, autoAdvance?: boolean, onMissing?: () => void, beside?: boolean) {
+			onDiscarded?: () => void, autoAdvance?: boolean, onMissing?: () => void, beside?: boolean, onOffline?: () => void) {
 			return serialize(() => grant.open({ trackId, playId, autoAdvance, beside }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
-			}, publish, onDiscarded, onMissing));
+			}, publish, onDiscarded, onMissing, onOffline));
 		},
 		/**
 		 * Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there.
