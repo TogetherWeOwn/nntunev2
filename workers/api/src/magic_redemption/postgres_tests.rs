@@ -173,6 +173,7 @@ impl Fixture {
                 issued_at: now,
                 expires_at: now + 900,
                 used: true,
+                return_path: None,
             },
             session: SessionRecord {
                 id: "session".into(),

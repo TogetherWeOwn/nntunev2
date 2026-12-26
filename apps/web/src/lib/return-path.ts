@@ -2,8 +2,10 @@ const SITE = 'https://nntune.com';
 // Not `isGuestRoute`: its list would be added to the code that every page loads.
 const NO_MEMBER_PAGE = /^\/($|(login|signup|auth|api|v1)(\/|$))/;
 const KEY = 'nntune:return-path';
-// Longer than an email link lives, so asking for a second link still ends on the same page.
-const KEPT_FOR_MS = 60 * 60 * 1000;
+// Matches the 15-minute email-link lifetime so retry hints clear with expired links.
+const HINT_TTL_MS = 15 * 60 * 1000;
+
+type StoredHint = { path: string | null; until: number; ambiguous?: boolean };
 
 /** The sign-in page, told which page to open afterwards. */
 export function signInHref({ pathname, search }: Pick<URL, 'pathname' | 'search'>): string {
@@ -24,30 +26,50 @@ export function askedPath(): string | null {
 	return returnPath(new URLSearchParams(window.location.search).get('next'));
 }
 
-/** Keeps `path` for an email link opened in another tab of this browser. Says whether it was kept. */
-export function keepReturnPath(path: string | null): boolean {
+function readRawHint(): StoredHint | null {
 	try {
-		localStorage.removeItem(KEY);
-		if (path === null) return false;
-		localStorage.setItem(KEY, JSON.stringify({ path, until: Date.now() + KEPT_FOR_MS }));
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-export function readReturnPath(): string | null {
-	try {
-		const kept = JSON.parse(localStorage.getItem(KEY) ?? 'null') as { path?: unknown; until?: unknown } | null;
-		if (typeof kept?.path !== 'string' || typeof kept.until !== 'number' || kept.until <= Date.now()) return null;
-		return returnPath(kept.path);
+		const raw = JSON.parse(localStorage.getItem(KEY) ?? 'null') as {
+			path?: unknown;
+			until?: unknown;
+			ambiguous?: unknown;
+		} | null;
+		if (typeof raw?.until !== 'number' || raw.until <= Date.now()) return null;
+		if (raw.ambiguous === true) return { path: null, until: raw.until, ambiguous: true };
+		if (raw.path === null) return { path: null, until: raw.until };
+		if (typeof raw.path !== 'string') return null;
+		const path = returnPath(raw.path);
+		return path === null ? null : { path, until: raw.until };
 	} catch {
 		return null;
 	}
 }
 
-export function takeReturnPath(): string | null {
-	const path = readReturnPath();
-	keepReturnPath(null);
-	return path;
+/** Records a retry hint for `/auth/magic`'s "request a new one" link. Never used to choose where a link lands. */
+export function noteReturnHint(path: string | null): void {
+	const normalized = path === null ? null : returnPath(path);
+	try {
+		const prev = readRawHint();
+		const until = Math.max(prev?.until ?? 0, Date.now() + HINT_TTL_MS);
+		const value: StoredHint =
+			prev !== null && (prev.ambiguous || prev.path !== normalized)
+				? { path: null, until, ambiguous: true }
+				: { path: normalized, until };
+		localStorage.setItem(KEY, JSON.stringify(value));
+	} catch {
+		// Storage may be unavailable; the link itself still carries its return path.
+	}
+}
+
+export function readReturnHint(): string | null {
+	const prev = readRawHint();
+	if (!prev || prev.ambiguous || prev.path === null) return null;
+	return returnPath(prev.path);
+}
+
+export function clearReturnHint(): void {
+	try {
+		localStorage.removeItem(KEY);
+	} catch {
+		// Ignore blocked storage.
+	}
 }

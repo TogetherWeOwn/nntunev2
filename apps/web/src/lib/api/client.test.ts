@@ -230,8 +230,8 @@ describe('ApiClient', () => {
 			}) as unknown as typeof fetch;
 			const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
 			if (route.web === 'requestMagicLink') {
-				const email = route.input as { email: string };
-				await client.requestMagicLink(email.email);
+				const input = route.input as { email: string; returnPath?: string };
+				await client.requestMagicLink(input.email, undefined, input.returnPath);
 			} else if (route.web === 'finishMagicLink') {
 				const token = route.input as { token: string };
 				await client.finishMagicLink(token.token);

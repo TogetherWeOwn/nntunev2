@@ -180,6 +180,7 @@ impl Fixture {
             issued_at: NOW - 10,
             expires_at: NOW + 300,
             used: false,
+            return_path: None,
         };
         let issuer = format!("{prefix}-issuer");
         let issuer_email = format!("{issuer}@example.test");

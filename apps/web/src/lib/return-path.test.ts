@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { keepReturnPath, readReturnPath, returnPath, signInHref, takeReturnPath } from './return-path.js';
+import { clearReturnHint, noteReturnHint, readReturnHint, returnPath, signInHref } from './return-path.js';
 
 function stubStorage() {
 	const entries = new Map<string, string>();
@@ -35,39 +35,59 @@ it.each(['/', '/login', '/login?next=%2Flibrary', '/signup', '/auth/magic?token=
 	(next) => expect(returnPath(next)).toBeNull()
 );
 
-it('keeps one page for one use', () => {
-	expect(keepReturnPath('/track/a')).toBe(true);
-	expect(keepReturnPath('/track/b')).toBe(true);
-	expect(readReturnPath()).toBe('/track/b');
-	expect(takeReturnPath()).toBe('/track/b');
-	expect(takeReturnPath()).toBeNull();
-});
-
-it('drops an earlier page when the next link is asked for without one', () => {
-	keepReturnPath('/playlist/earlier');
-	expect(keepReturnPath(null)).toBe(false);
-	expect(takeReturnPath()).toBeNull();
-});
-
-it('forgets the page after an hour', () => {
+it('keeps a single retry hint and refreshes when the same page is requested again', () => {
 	vi.useFakeTimers();
-	keepReturnPath('/track/a');
-	vi.advanceTimersByTime(59 * 60_000);
-	expect(readReturnPath()).toBe('/track/a');
-	vi.advanceTimersByTime(60_000);
-	expect(takeReturnPath()).toBeNull();
+	noteReturnHint('/track/a');
+	vi.advanceTimersByTime(10 * 60_000);
+	noteReturnHint('/track/a');
+	vi.advanceTimersByTime(10 * 60_000);
+	expect(readReturnHint()).toBe('/track/a');
+	clearReturnHint();
+	expect(readReturnHint()).toBeNull();
 });
 
-it('checks what it reads back, and promises nothing where storage is blocked', () => {
+it('clears the retry hint once two different pages are requested within 15 minutes', () => {
+	vi.useFakeTimers();
+	noteReturnHint('/track/a');
+	noteReturnHint('/browse/charts/songs?period=day');
+	expect(readReturnHint()).toBeNull();
+	// A third request within the same window stays ambiguous.
+	noteReturnHint('/track/c');
+	expect(readReturnHint()).toBeNull();
+	// After the window expires, a fresh single request works again.
+	vi.advanceTimersByTime(15 * 60_000);
+	noteReturnHint('/track/d');
+	expect(readReturnHint()).toBe('/track/d');
+});
+
+it('marks the retry hint ambiguous when a bare sign-in follows a page sign-in', () => {
+	noteReturnHint('/playlist/earlier');
+	noteReturnHint(null);
+	expect(readReturnHint()).toBeNull();
+	noteReturnHint('/playlist/later');
+	expect(readReturnHint()).toBeNull();
+});
+
+it('expires the retry hint after 15 minutes', () => {
+	vi.useFakeTimers();
+	noteReturnHint('/track/a');
+	vi.advanceTimersByTime(14 * 60_000);
+	expect(readReturnHint()).toBe('/track/a');
+	vi.advanceTimersByTime(60_000);
+	expect(readReturnHint()).toBeNull();
+});
+
+it('checks what it reads back, and ignores blocked storage', () => {
 	const entries = stubStorage();
-	keepReturnPath('/track/a');
+	noteReturnHint('/track/a');
 	const [key] = entries.keys();
 	for (const kept of ['not json', '[]', '"x"', JSON.stringify({ path: '//evil.example', until: Date.now() + 1000 }), JSON.stringify({ path: '/track/a' })]) {
 		entries.set(key!, kept);
-		expect(readReturnPath(), kept).toBeNull();
+		expect(readReturnHint(), kept).toBeNull();
 	}
 	const denied = () => { throw new DOMException('Denied', 'SecurityError'); };
 	vi.stubGlobal('localStorage', { getItem: denied, setItem: denied, removeItem: denied });
-	expect(keepReturnPath('/track/a')).toBe(false);
-	expect(takeReturnPath()).toBeNull();
+	expect(() => noteReturnHint('/track/a')).not.toThrow();
+	expect(readReturnHint()).toBeNull();
+	expect(() => clearReturnHint()).not.toThrow();
 });

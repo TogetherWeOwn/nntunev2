@@ -58,6 +58,7 @@ export const API_REQUEST_TIMEOUT_MS = 30_000;
 export interface MagicLinkResult {
 	ok: true;
 	email?: string;
+	return_path?: string;
 }
 
 interface RegisterFinishResponse extends MagicLinkResult {
@@ -765,9 +766,10 @@ export class ApiClient {
 		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`);
 	}
 
-	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
+	async requestMagicLink(email: string, signal?: AbortSignal, returnPath?: string | null): Promise<MagicLinkResult> {
+		const body = returnPath ? { email, return_path: returnPath } : { email };
 		return this.withSigninChallenge((turnstile_token) =>
-			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
+			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { ...body, turnstile_token }, signal));
 	}
 
 	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {

@@ -9,7 +9,7 @@
 		readSignedInEmail,
 		stashSignedInEmail
 	} from '#lib/signed-in-email.js';
-	import { readReturnPath, signInHref, takeReturnPath } from '#lib/return-path.js';
+	import { clearReturnHint, readReturnHint, returnPath, signInHref } from '#lib/return-path.js';
 
 	const lifetime = new AbortController();
 	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal: lifetime.signal });
@@ -43,7 +43,7 @@
 			token = captured;
 			status = 'confirm';
 		}
-		const kept = readReturnPath();
+		const kept = readReturnHint();
 		if (kept !== null) signInPage = signInHref(new URL(kept, window.location.origin));
 		return () => {
 			mounted = false;
@@ -63,7 +63,8 @@
 				stashSignedInEmail(result.email);
 			}
 			await purge;
-			if (mounted) window.location.href = takeReturnPath() ?? '/library';
+			clearReturnHint();
+			if (mounted) window.location.href = returnPath(result.return_path ?? null) ?? '/library';
 		} catch (error) {
 			if (!mounted) return;
 			if (error instanceof ApiError && error.paywall) {

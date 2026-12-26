@@ -536,3 +536,8 @@ sha256 = "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"
 file = "0106_catalogue_source_job_index.sql"
 target = "app"
 sha256 = "4cc98f467cb0ee9f6acd5178385e01a41d0074ace445526664bc74559ef4ce02"
+
+[[migration]]
+file = "0107_magic_link_return_path.sql"
+target = "app"
+sha256 = "9f27f77bb6d889a76082da6c05d6a07762e2df8711fcec67373696e2d1894a28"

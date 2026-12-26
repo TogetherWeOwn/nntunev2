@@ -147,7 +147,7 @@
 			</button>
 		</form>
 		{#if status === 'sent'}
-			<p role="status">Check your inbox for a sign-in link.{#if returns} Open it in this browser and we will bring you back.{/if}</p>
+			<p role="status">Check your inbox for a sign-in link.{#if returns} Open it and we will bring you back.{/if}</p>
 		{:else if status === 'error'}
 			<p role="alert">Something went wrong. Try again.</p>
 		{/if}
