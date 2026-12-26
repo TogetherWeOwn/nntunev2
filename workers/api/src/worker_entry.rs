@@ -4836,21 +4836,29 @@ impl Store for PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
         recordings: &[&str],
+        releases: &[&str],
     ) -> Result<crate::catalogue::Playable, StoreError> {
+        use crate::private_catalogue_playable::playable_tracks;
         Self::bounded(
             async {
                 let Some(settings) = self.browser_settings() else {
                     return Ok(Default::default());
                 };
-                let db = self.connect().await?;
-                let found = crate::private_catalogue_playable::playable_tracks(
-                    &db,
-                    user_id,
-                    policy,
-                    settings.scope(),
-                    recordings,
-                )
-                .await?;
+                let (mut db, scope) = (self.connect().await?, settings.scope());
+                // PostgreSQL has no reason to compile a read this short.
+                if releases.is_empty() && recordings.len() <= 500 {
+                    let found =
+                        playable_tracks(&db, user_id, policy, scope, recordings, releases).await?;
+                    return Ok(found.into_iter().collect());
+                }
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+                let found =
+                    playable_tracks(&tx, user_id, policy, scope, recordings, releases).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
                 Ok(found.into_iter().collect())
             },
             TOTAL_TIMEOUT_MS,
@@ -4873,6 +4881,7 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
+                tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
                 let all = crate::private_catalogue_playable::every_playable(
                     &tx,
                     user_id,
@@ -7896,7 +7905,7 @@ impl Store for PgStore {
         only: Option<&crate::catalogue::Playable>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
         let slug = match kind {
-            crate::catalogue_detail::Kind::Artist => "artist-page",
+            crate::catalogue_detail::Kind::Artist => "artist-page-v2",
             crate::catalogue_detail::Kind::ReleaseGroup => "release-group-page",
         };
         let key = mirror_page_key(self.env.as_ref(), slug, mbid).filter(|_| only.is_none());
@@ -7909,6 +7918,7 @@ impl Store for PgStore {
                     tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                         .await
                         .map_err(|_| StoreError)?;
+                    tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
                     crate::catalogue_detail::read(&tx, kind, mbid, only)
                         .await
                         .map_err(|_| {
@@ -7923,18 +7933,30 @@ impl Store for PgStore {
         .await
     }
 
-    async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-recordings", mbid);
+    async fn artist_list(
+        &self,
+        list: crate::catalogue_detail::ArtistList,
+        mbid: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        // The lists that sort or look past every song, and the page can do without
+        // them.
+        let budget = match list {
+            crate::catalogue_detail::ArtistList::SharedSongs
+            | crate::catalogue_detail::ArtistList::SongPage(_)
+            | crate::catalogue_detail::ArtistList::SongBlock(_) => COVER_READ_MS,
+            _ => TOTAL_TIMEOUT_MS,
+        };
+        let key = mirror_page_key(self.env.as_ref(), list.slug(), mbid);
         let found = Self::bounded(
             async {
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
                     let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    tx.set_local_statement_timeout(budget)
                         .await
                         .map_err(|_| StoreError)?;
-                    crate::catalogue_detail::artist_recordings(&tx, mbid)
+                    crate::catalogue_detail::artist_list(&tx, list, mbid)
                         .await
                         .map(Some)
                         .map_err(|_| {
@@ -11312,6 +11334,7 @@ pub(crate) async fn owner_playable(
         &policy,
         settings.scope(),
         recordings,
+        &[],
     )
     .await?;
     Ok(found.into_iter().collect())

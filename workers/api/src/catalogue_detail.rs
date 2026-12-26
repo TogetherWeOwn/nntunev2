@@ -18,6 +18,7 @@ use crate::{
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
     postgres::PgQuery,
+    private_catalogue_playable::CATALOGUE_MAX,
 };
 
 const TOP_TRACKS: usize = 10;
@@ -25,39 +26,7 @@ const TOP_TRACKS: usize = 10;
 pub(crate) const ARTIST_SQL: &str =
     "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
-const ARTIST_ALBUMS_SQL: &str =
-    "WITH grp AS (SELECT g.mbid, g.name, g.\"type\", g.artist_mbid, h.year \
-       FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
-           rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
-         WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
-           AND ($2::text[] IS NULL OR r.release_group_mbid IN (SELECT r2.release_group_mbid \
-             FROM mb_track t JOIN mb_release r2 ON r2.mbid = t.release_mbid \
-             WHERE t.recording_mbid = ANY($2::text[]::uuid[]))) \
-         GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
-       JOIN mb_release_group g ON g.mbid = h.gid WHERE g.\"type\" IS NOT NULL \
-       ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 200), \
-     rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.title, r.year, \
-         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS rec \
-       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-       WHERE r.release_group_mbid IN (SELECT mbid FROM grp) \
-       GROUP BY r.release_group_mbid, r.mbid, r.title, r.year), \
-     ed AS (SELECT gid, rec, min(mbid::text) AS release_mbid, min(year) AS year, \
-         (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
-         array_agg(mbid::text) AS releases, min(min(year)) OVER (PARTITION BY gid) AS first_year, \
-         row_number() OVER (PARTITION BY gid ORDER BY min(year) ASC NULLS LAST, min(mbid::text)) = 1 AS original \
-       FROM rel GROUP BY gid, rec, COALESCE(year::text, mbid::text)) \
-     SELECT grp.mbid::text AS mbid, ed.title, grp.\"type\" AS type, ed.year, \
-       grp.artist_mbid::text AS artist_mbid, a.name AS artist, ed.release_mbid, \
-       cardinality(ed.rec) AS track_count, COALESCE(ed.year > ed.first_year, false) AS reissue, ed.original, \
-       CASE WHEN $2::text[] IS NOT NULL THEN ed.releases END AS releases, \
-       CASE WHEN $2::text[] IS NOT NULL THEN ed.rec::text[] END AS recordings, \
-       CASE WHEN $2::text[] IS NOT NULL AND row_number() OVER (PARTITION BY ed.gid \
-           ORDER BY ed.year ASC NULLS LAST, ed.release_mbid ASC) = 1 \
-         THEN (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = ed.gid) END AS album \
-     FROM ed JOIN grp ON grp.mbid = ed.gid LEFT JOIN mb_artist a ON a.mbid = grp.artist_mbid \
-     WHERE $2::text[] IS NULL OR ed.rec && $2::text[]::uuid[] \
-     ORDER BY grp.year DESC NULLS LAST, grp.name ASC, grp.mbid ASC, \
-       ed.year ASC NULLS LAST, ed.release_mbid ASC LIMIT 500";
+const ARTIST_ALBUMS_SQL: &str = include_str!("artist_albums.sql");
 pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
          row_number() OVER (PARTITION BY COALESCE(release_group_mbid, mbid) \
            ORDER BY year ASC NULLS LAST, mbid ASC) AS n \
@@ -70,7 +39,96 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
 const ARTIST_RECORDINGS_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
      FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-     WHERE r.artist_mbid = $1::text::uuid LIMIT 50000";
+     WHERE r.artist_mbid = $1::text::uuid LIMIT $2";
+const ARTIST_RELEASES_SQL: &str = "SELECT mbid::text AS mbid FROM mb_release \
+     WHERE artist_mbid = $1::text::uuid LIMIT $2";
+const ARTIST_SHARED_RECORDINGS_SQL: &str = "SELECT DISTINCT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid AND EXISTS ( \
+       SELECT FROM mb_track o JOIN mb_release s ON s.mbid = o.release_mbid \
+       WHERE o.recording_mbid = t.recording_mbid AND s.artist_mbid IS DISTINCT FROM r.artist_mbid) \
+     LIMIT $2";
+
+// More than $4 rows are too many to sort for one page, and then this finds none.
+const ARTIST_SONG_PAGE_SQL: &str = "WITH songs AS MATERIALIZED (SELECT t.recording_mbid \
+       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+       WHERE r.artist_mbid = $1::text::uuid LIMIT $4 + 1) \
+     SELECT recording_mbid::text AS mbid FROM songs WHERE (SELECT count(*) FROM songs) <= $4 \
+     GROUP BY recording_mbid ORDER BY recording_mbid LIMIT $2 OFFSET $3";
+
+// Blocks go by release, so each reads only its own share of the rows and sorts none.
+const ARTIST_SONG_BLOCK_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid AND uuid_hash(r.mbid) & ($4::int8 - 1) = $3::int8 LIMIT $2";
+
+/// A list of what an artist has out, for finding what a member holds of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtistList {
+    /// The songs on their releases.
+    Songs,
+    /// One of the `SONG_PAGES` pages of all their songs, for an artist with more than
+    /// `Songs` holds.
+    SongPage(usize),
+    /// The songs on one of `SONG_BLOCKS` shares of their releases, for an artist with
+    /// too many songs for `SongPage`.
+    SongBlock(usize),
+    Releases,
+    /// Their songs that are also on another artist's release. A copy of any other
+    /// song can only be on one of their own releases, or on one the mirror doesn't know.
+    SharedSongs,
+}
+
+impl ArtistList {
+    pub(crate) fn slug(self) -> &'static str {
+        match self {
+            Self::Songs => "artist-recordings",
+            Self::SongPage(page) => SONG_PAGE_SLUGS[page],
+            Self::SongBlock(block) => SONG_BLOCK_SLUGS[block],
+            Self::Releases => "artist-releases",
+            Self::SharedSongs => "artist-shared-recordings",
+        }
+    }
+
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Songs => ARTIST_RECORDINGS_SQL,
+            Self::SongPage(_) => ARTIST_SONG_PAGE_SQL,
+            Self::SongBlock(_) => ARTIST_SONG_BLOCK_SQL,
+            Self::Releases => ARTIST_RELEASES_SQL,
+            Self::SharedSongs => ARTIST_SHARED_RECORDINGS_SQL,
+        }
+    }
+}
+
+/// A list this long is cut short: the artist has more.
+pub(crate) const ARTIST_RECORDINGS_MAX: usize = 50_000;
+const SONG_PAGE_SLUGS: [&str; SONG_PAGES] = [
+    "artist-songs-1",
+    "artist-songs-2",
+    "artist-songs-3",
+    "artist-songs-4",
+];
+pub(crate) const SONG_PAGES: usize = 4;
+const SONG_BLOCK_SLUGS: [&str; SONG_BLOCKS] = [
+    "artist-song-block-1",
+    "artist-song-block-2",
+    "artist-song-block-3",
+    "artist-song-block-4",
+    "artist-song-block-5",
+    "artist-song-block-6",
+    "artist-song-block-7",
+    "artist-song-block-8",
+    "artist-song-block-9",
+    "artist-song-block-10",
+    "artist-song-block-11",
+    "artist-song-block-12",
+    "artist-song-block-13",
+    "artist-song-block-14",
+    "artist-song-block-15",
+    "artist-song-block-16",
+];
+/// A power of two, for the mask that picks a block.
+pub(crate) const SONG_BLOCKS: usize = 16;
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
@@ -224,7 +282,27 @@ fn candidate(
     }
 }
 
+impl ArtistAlbum {
+    fn same_card(&self, other: &Self) -> bool {
+        self.hit.mbid == other.hit.mbid
+            && self.original == other.original
+            && (self.original || self.hit.title.to_lowercase() == other.hit.title.to_lowercase())
+    }
+}
+
 impl ArtistPage {
+    /// The shared page can't know what a caller plays, so it can screen out a
+    /// playable release or show a pressing that doesn't play.
+    pub fn keep_playable(&mut self, playable: Vec<ArtistAlbum>) {
+        for card in playable {
+            match self.albums.iter_mut().find(|shown| shown.same_card(&card)) {
+                Some(shown) => *shown = card,
+                None => self.albums.push(card),
+            }
+        }
+        self.albums.sort_by_key(|card| Reverse(card.hit.year));
+    }
+
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
         tracks.iter_mut().for_each(|t| t.set_playable(available));
@@ -497,12 +575,44 @@ impl Page {
 
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = match self {
-            Self::Artist(page) => page.candidates.iter().map(|t| t.mbid.as_str()).collect(),
+            Self::Artist(page) => {
+                let candidates = page.candidates.iter().map(|t| &t.mbid);
+                candidates.chain(&page.pool).map(String::as_str).collect()
+            }
             Self::Album(page) => page.track_mbids().collect(),
         };
         mbids.sort_unstable();
         mbids.dedup();
         mbids
+    }
+
+    /// The releases whose own copies the page's songs should play.
+    pub fn releases(&self) -> Vec<&str> {
+        match self {
+            Self::Artist(page) => (page.candidates.iter())
+                .filter_map(|t| t.release_mbid.as_deref())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect(),
+            Self::Album(page) => {
+                let opened = page.requested.as_ref().and_then(|release| {
+                    (page.editions.iter()).find(|e| e.releases.contains(release))
+                });
+                let copies = page
+                    .editions
+                    .iter()
+                    .map(|e| e.releases.len() * e.tracks.len());
+                let editions = match opened {
+                    // One read can't hold every edition's copies, so the opened one's come first.
+                    Some(opened) if copies.sum::<usize>() > CATALOGUE_MAX => {
+                        std::slice::from_ref(opened)
+                    }
+                    _ => &page.editions,
+                };
+                let releases = editions.iter().flat_map(|e| &e.releases);
+                releases.map(String::as_str).collect()
+            }
+        }
     }
 
     pub fn untitled(&self, available: &Playable) -> Vec<String> {
@@ -624,9 +734,27 @@ pub(crate) async fn read(
     })
 }
 
-pub(crate) async fn artist_recordings(db: &impl PgQuery, mbid: &str) -> Result<Vec<String>, Error> {
+pub(crate) async fn artist_list(
+    db: &impl PgQuery,
+    list: ArtistList,
+    mbid: &str,
+) -> Result<Vec<String>, Error> {
+    let most = ARTIST_RECORDINGS_MAX as i64;
+    let (skip, limit) = match list {
+        ArtistList::SongPage(page) => (page as i64 * most, SONG_PAGES as i64 * most),
+        ArtistList::SongBlock(block) => (block as i64, SONG_BLOCKS as i64),
+        _ => (0, 0),
+    };
     let rows = db
-        .query_typed(ARTIST_RECORDINGS_SQL, &[param(&mbid)])
+        .query_typed(
+            list.sql(),
+            &[
+                param(&mbid),
+                (&most, Type::INT8),
+                (&skip, Type::INT8),
+                (&limit, Type::INT8),
+            ],
+        )
         .await?;
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }
@@ -641,11 +769,29 @@ async fn artist_page(
         return Ok(None);
     };
     let artist = artist(row)?;
-    let scope: Option<Vec<&str>> = only.map(|p| p.recordings().map(String::as_str).collect());
+    let (scope, sources) = match only {
+        Some(playable) => {
+            let (recordings, releases): (Vec<_>, Vec<_>) = playable
+                .recordings()
+                .flat_map(|id| {
+                    playable
+                        .copies(id)
+                        .iter()
+                        .map(move |copy| (id.as_str(), copy.release.as_deref()))
+                })
+                .unzip();
+            (Some(recordings), Some(releases))
+        }
+        None => (None, None),
+    };
     let albums = db
         .query_typed(
             ARTIST_ALBUMS_SQL,
-            &[param(mbid), (&scope, Type::TEXT_ARRAY)],
+            &[
+                param(mbid),
+                (&scope, Type::TEXT_ARRAY),
+                (&sources, Type::TEXT_ARRAY),
+            ],
         )
         .await?;
     let tracks = match scope {
@@ -686,35 +832,24 @@ async fn artist_page(
             pool
         }
     };
-    let mut cards = Vec::with_capacity(albums.len());
-    // Sent on each album's first edition.
-    let mut group = HashSet::new();
-    for row in &albums {
-        if let Some(only) = only {
-            if let Some(releases) = row.try_get::<_, Option<Vec<String>>>("album")? {
-                group = releases.into_iter().collect();
-            }
-            let releases: Vec<String> = row.try_get("releases")?;
-            let recordings: Vec<String> = row.try_get("recordings")?;
-            let plays = |r: &String| edition_audio(&releases, &group, only, r).is_some();
-            if !recordings.iter().any(plays) {
-                continue;
-            }
-        }
-        let mut hit = album(row)?;
-        let release_mbid: String = row.try_get("release_mbid")?;
-        hit.art_url = release_art_path(&release_mbid).unwrap_or(hit.art_url);
-        cards.push(ArtistAlbum {
-            hit,
-            track_count: row.try_get("track_count")?,
-            reissue: row.try_get("reissue")?,
-            original: row.try_get("original")?,
-            release_mbid,
-        });
-    }
+    let albums = albums
+        .iter()
+        .map(|row| {
+            let mut hit = album(row)?;
+            let release_mbid: String = row.try_get("release_mbid")?;
+            hit.art_url = release_art_path(&release_mbid).unwrap_or(hit.art_url);
+            Ok(ArtistAlbum {
+                hit,
+                track_count: row.try_get("track_count")?,
+                reissue: row.try_get("reissue")?,
+                original: row.try_get("original")?,
+                release_mbid,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
     Ok(Some(ArtistPage {
         artist,
-        albums: cards,
+        albums,
         candidates,
         pool,
     }))

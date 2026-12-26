@@ -30,6 +30,11 @@ mod search_playable {
         format!("{:08x}-0000-4000-8000-{n:012x}", 0x5eed_0000 + kind)
     }
 
+    /// `uid` for a number PostgreSQL works out.
+    fn uid_sql(kind: u32, n: &str) -> String {
+        format!("('{:08x}-0000-4000-8000-' || lpad(to_hex({n}), 12, '0'))::uuid", 0x5eed_0000 + kind)
+    }
+
     const ARTIST: u32 = 1;
     const GROUP: u32 = 2;
     const RELEASE: u32 = 3;
@@ -90,59 +95,54 @@ mod search_playable {
             ));
         }
 
-        /// A published private copy of `recording` on `release`: the full publication chain the
-        /// playable lookup joins.
+        /// A published private copy of `recording` on `release`.
         fn published(&mut self, n: u32, recording: u32, release: u32) {
-            let (track, object, generation, map) = (
-                uid(TRACK, n),
-                uid(OBJECT, n),
-                uid(GENERATION, n),
-                uid(MAP, n),
-            );
-            let (environment, library, provider, root) = (
-                uid(SCOPE, 1),
-                uid(SCOPE, 2),
-                uid(SCOPE, 3),
-                uid(SCOPE, 4),
-            );
+            let (recording, release) = (uid(RECORDING, recording), uid(RELEASE, release));
+            self.copies(n, n, &format!("'{recording}'"), &format!("'{release}'"));
+        }
+
+        /// Copies `from` to `to`, with the full publication chain the playable lookup joins. `recording`
+        /// and `release` are SQL over the copy's number `n`.
+        fn copies(&mut self, from: u32, to: u32, recording: &str, release: &str) {
+            let [track, object, generation, map] = [TRACK, OBJECT, GENERATION, MAP].map(|kind| uid_sql(kind, "n"));
+            let [environment, library, provider, root] = [1, 2, 3, 4].map(|n| format!("'{}'::uuid", uid(SCOPE, n)));
+            let each = format!("FROM generate_series({from}, {to}) n");
             self.0.extend([
                 format!(
                     "INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no, duration_ms)
-                     VALUES ('{track}', '{}', '{}', 'Published {n}', 1, {n}, 180000)",
-                    uid(RECORDING, recording),
-                    uid(RELEASE, release)
+                     SELECT {track}, {recording}, {release}, 'Published ' || n, n / 30000 + 1, n % 30000 + 1, 180000 {each}"
                 ),
                 format!(
                     "INSERT INTO storage_object_intents (object_id, generation_id, environment_id, library_id,
                        provider_configuration_version_id, plaintext_bytes, envelope_bytes, header_tag)
-                     VALUES ('{object}', '{generation}', '{environment}', '{library}', '{provider}', 1000, 1064,
-                       decode(repeat('00', 48), 'hex'))"
+                     SELECT {object}, {generation}, {environment}, {library}, {provider}, 1000, 1064,
+                       decode(repeat('00', 48), 'hex') {each}"
                 ),
                 format!(
                     "INSERT INTO storage_digest_map_intents (map_id, object_id, environment_id, library_id, plaintext_bytes)
-                     VALUES ('{map}', '{object}', '{environment}', '{library}', 1000)"
+                     SELECT {map}, {object}, {environment}, {library}, 1000 {each}"
                 ),
                 format!(
                     "INSERT INTO storage_digest_inventory_intents (map_id, media_version, page_versions)
-                     VALUES ('{map}', 'v1', ARRAY['p1'])"
+                     SELECT {map}, 'v1', ARRAY['p1'] {each}"
                 ),
                 format!(
                     "INSERT INTO storage_validated_digest_winners (object_id, environment_id, library_id,
                        plaintext_bytes, plaintext_sha256, root_version_id, retain_until)
-                     VALUES ('{object}', '{environment}', '{library}', 1000,
-                       decode(lpad(to_hex({n}), 64, '0'), 'hex'), '{root}', now() + interval '1 day')"
+                     SELECT {object}, {environment}, {library}, 1000, decode(lpad(to_hex(n), 64, '0'), 'hex'), {root},
+                       now() + interval '1 day' {each}"
                 ),
                 format!(
                     "INSERT INTO storage_validated_digest_references (environment_id, library_id, reference_id, object_id)
-                     VALUES ('{environment}', '{library}', '{track}', '{object}')"
+                     SELECT {environment}, {library}, {track}, {object} {each}"
                 ),
                 format!(
                     "INSERT INTO storage_s3_locator_intents (object_id, root_version_id, s3_bucket, s3_key, s3_version_id)
-                     VALUES ('{object}', '{root}', '{BUCKET}',
-                       'media/' || encode(uuid_send('{object}'::uuid), 'hex') || '/' || encode(uuid_send('{generation}'::uuid), 'hex'), 'v1')"
+                     SELECT {object}, {root}, '{BUCKET}', 'media/' || encode(uuid_send({object}), 'hex') || '/' ||
+                       encode(uuid_send({generation}), 'hex'), 'v1' {each}"
                 ),
                 format!(
-                    "INSERT INTO catalogue_s3_sources (track_id, accepted_seq, object_id) VALUES ('{track}', 1, '{object}')"
+                    "INSERT INTO catalogue_s3_sources (track_id, accepted_seq, object_id) SELECT {track}, 1, {object} {each}"
                 ),
             ]);
         }
@@ -219,7 +219,11 @@ mod search_playable {
         DELETE FROM storage_object_intents WHERE object_id::text LIKE '5eed%';
         DELETE FROM storage_library_namespaces WHERE id::text LIKE '5eed%';
         DELETE FROM tracks WHERE id::text LIKE '5eed%';
+        DELETE FROM stream_play_ledger WHERE track_id LIKE '5eed%';
         DELETE FROM mb_track WHERE release_mbid::text LIKE '5eed%';
+        DELETE FROM mb_release_barcode WHERE release_mbid::text LIKE '5eed%';
+        DELETE FROM mb_release_info WHERE release_mbid::text LIKE '5eed%';
+        DELETE FROM mb_release_group_info WHERE release_group_mbid::text LIKE '5eed%';
         DELETE FROM mb_recording WHERE mbid::text LIKE '5eed%';
         DELETE FROM mb_release WHERE mbid::text LIKE '5eed%';
         DELETE FROM mb_release_group WHERE mbid::text LIKE '5eed%';
@@ -399,4 +403,711 @@ mod search_playable {
         }
     }
 
+    const NINE: u32 = 400;
+    const BUSY: u32 = 500;
+    const STUDIO: u32 = 500;
+    const CONCERTS: u32 = 510;
+    const DEMOS: [u32; 5] = [501, 502, 503, 504, 505];
+    /// Never published, so no page may offer it as playable.
+    const UNHELD: u32 = DEMOS[2];
+
+    /// `NINE` has one release of each kind the archive screen drops or splits. `BUSY` has 51,000
+    /// rows of worldwide concerts, a studio album from 1991, and demos added before and after them.
+    fn artists() -> Catalogue {
+        const DEMO: u32 = 512;
+        const LIVE: u32 = 32;
+        let mut c = Catalogue(Vec::new());
+        let release = |c: &mut Catalogue, artist, group, n, title: &str, year, worldwide: bool, songs: &[u32]| {
+            c.release(n, artist, Some(group), year);
+            c.0.push(format!("UPDATE mb_release SET title = '{title}' WHERE mbid = '{}'", uid(RELEASE, n)));
+            if worldwide {
+                c.0.push(format!("INSERT INTO mb_release_barcode VALUES ('{}', '00000000000000')", uid(RELEASE, n)));
+                c.0.push(format!("INSERT INTO mb_release_info (release_mbid, country) VALUES ('{}', 'XW')", uid(RELEASE, n)));
+            }
+            for (at, song) in (1..).zip(songs) {
+                c.on(n, *song, at);
+            }
+        };
+        let group = |c: &mut Catalogue, artist, n, name: &str, kind: &str, secondary| {
+            c.group(n, name, artist);
+            c.0.push(format!("UPDATE mb_release_group SET type = '{kind}' WHERE mbid = '{}'", uid(GROUP, n)));
+            c.0.push(format!("INSERT INTO mb_release_group_info VALUES ('{}', NULL, NULL, {secondary})", uid(GROUP, n)));
+        };
+        c.artist(NINE, "Nine Cases");
+        for (n, name, kind, secondary) in [
+            (401, "Studio", "Album", 0), (402, "Demo Tape", "Album", DEMO), (403, "Live Night", "Album", LIVE),
+            (404, "Odd Release", "Other", 0), (405, "Worldwide", "Single", 0), (406, "Self Released", "Album", 0),
+        ] {
+            group(&mut c, NINE, n, name, kind, secondary);
+        }
+        for song in [401, 402, 403, 404, 421, 431, 441, 451, 461] {
+            c.recording(song, &format!("Song {song}"), 411);
+        }
+        for (g, n, title, year, worldwide, songs) in [
+            (401, 411, "Studio", 1991, true, &[401, 402][..]), (401, 412, "Studio", 1991, true, &[401, 402]),
+            (401, 413, "Studio", 2009, true, &[401, 402]), (401, 414, "Studio (Deluxe Edition)", 2011, true, &[401, 402, 403]),
+            (401, 415, "Studio (Tour Edition)", 2012, false, &[401, 402, 404]), (402, 421, "Demo Tape", 1990, false, &[421]),
+            (403, 431, "Live Night", 2001, false, &[431]), (404, 441, "Odd Release", 2005, true, &[441]),
+            (405, 451, "Worldwide", 2015, true, &[451]), (406, 461, "Self Released", 2003, false, &[461]),
+        ] {
+            release(&mut c, NINE, g, n, title, year, worldwide, songs);
+        }
+        c.artist(BUSY, "Busy Artist");
+        let demo = |c: &mut Catalogue, n: u32| {
+            let title = format!("Demo {n}");
+            group(c, BUSY, n, &title, "Album", DEMO);
+            c.recording(n, &title, n);
+            c.release(n, BUSY, Some(n), 2024);
+            c.on(n, n, 1);
+        };
+        demo(&mut c, DEMOS[0]);
+        demo(&mut c, DEMOS[1]);
+        group(&mut c, BUSY, STUDIO, "Studio 1991", "Album", 0);
+        c.recording(STUDIO, "Studio Song", STUDIO);
+        release(&mut c, BUSY, STUDIO, STUDIO, "Studio 1991", 1991, true, &[STUDIO]);
+        let (artist, g, r) = (uid(ARTIST, BUSY), uid_sql(GROUP, "10000 + n"), uid_sql(RELEASE, "10000 + n"));
+        let song = uid_sql(RECORDING, "100000 + n * 100 + t");
+        let concerts = format!("FROM generate_series(1, {CONCERTS}) n");
+        c.0.extend([
+            format!("INSERT INTO mb_release_group (mbid, name, artist_mbid, type) SELECT {g}, 'Concert ' || n, '{artist}', 'Album' {concerts}"),
+            format!("INSERT INTO mb_release_group_info SELECT {g}, NULL, NULL, {LIVE} {concerts}"),
+            format!("INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, release_group_mbid)
+                     SELECT {r}, '{artist}', 'Concert ' || n, 'Album', 2021, {g} {concerts}"),
+            format!("INSERT INTO mb_release_info (release_mbid, country) SELECT {r}, 'XW' {concerts}"),
+            format!("INSERT INTO mb_release_barcode SELECT {r}, '00000000000000' {concerts}"),
+            format!("INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) SELECT {song}, {r}, 'Live', 1 {concerts}, generate_series(0, 99) t"),
+            format!("INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) SELECT {r}, {song}, 1, t + 1 {concerts}, generate_series(0, 99) t"),
+        ]);
+        for n in &DEMOS[2..] {
+            demo(&mut c, *n);
+        }
+        c
+    }
+
+    #[tokio::test]
+    async fn an_artist_page_keeps_every_release_a_member_can_play_past_the_song_list_limit() {
+        // Song, the release it was published under.
+        const CASES: [(&str, u32, u32); 9] = [
+            ("only on the deluxe", 403, 414), ("shared, held on the deluxe", 401, 414), ("shared, held on the original", 401, 411),
+            ("shared, held on the remaster", 401, 413), ("unlabelled tour edition", 404, 415), ("demo", 421, 421),
+            ("live without a barcode", 431, 431), ("type Other", 441, 441), ("no barcode or country", 461, 461),
+        ];
+        let db = connect_search().await.unwrap();
+        seed(&db).await;
+        let mut c = artists();
+        c.0.insert(0, "SET session_replication_role = replica".into());
+        for (n, (_, song, release)) in (1000..).zip(CASES) {
+            c.published(n, song, release);
+        }
+        let held = [STUDIO, DEMOS[0], DEMOS[1], DEMOS[3], DEMOS[4]];
+        for n in held {
+            c.published(n, n, n);
+        }
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+
+        // Two demos lie past the song list's limit and off the page's own songs, and two inside it.
+        let busy = uid(ARTIST, BUSY);
+        let listed = crate::catalogue_detail::artist_list(&db, crate::catalogue_detail::ArtistList::Songs, &busy).await.unwrap();
+        assert_eq!(listed.len(), 50_000);
+        assert_eq!(held.map(|n| listed.contains(&uid(RECORDING, n))), [true, true, true, false, false]);
+        let page = crate::catalogue_detail::read(&db, crate::catalogue_detail::Kind::Artist, &busy, None);
+        let page = page.await.unwrap().unwrap();
+        assert!(DEMOS.iter().all(|n| !page.recordings().contains(&uid(RECORDING, *n).as_str())));
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect_search,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let get_as = async |cookie: &str, path: &str| {
+            let request = Request {
+                method: "GET".into(),
+                path: path.into(),
+                cookie: Some(cookie.into()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            };
+            let started = Instant::now();
+            let response = handle(&ctx, &request).await;
+            eprintln!("{:>6.1} ms  {path}", started.elapsed().as_secs_f64() * 1000.0);
+            response
+        };
+        let get = async |path: &str| -> Value {
+            let response = get_as(&member, path).await;
+            assert_eq!(response.status, 200, "{path}: {}", response.body);
+            serde_json::from_str(&response.body).unwrap()
+        };
+        let releases = |body: &Value| -> Vec<String> {
+            let cards = body["albums"].as_array().unwrap().iter();
+            cards.map(|card| card["release_mbid"].as_str().unwrap().to_owned()).collect()
+        };
+        let playing = |body: &Value| -> Vec<String> {
+            let songs = body["top_tracks"].as_array().unwrap().iter();
+            let songs = songs.filter(|t| t["track_id"].is_string()).map(|t| t["mbid"].as_str().unwrap().to_owned());
+            sorted(songs.collect())
+        };
+        let cards = async |artist: u32, query: &str| {
+            releases(&get(&format!("/v1/artists/{}{query}", uid(ARTIST, artist))).await)
+        };
+        let mut wrong = Vec::new();
+
+        let kept = sorted(held.map(|n| uid(RELEASE, n)).into());
+        let hidden = sorted(cards(BUSY, "?playable=1").await);
+        if hidden != kept {
+            wrong.push(format!("busy, hidden: {hidden:?}"));
+        }
+        let shown = cards(BUSY, "").await;
+        let lost: Vec<_> = kept.iter().filter(|release| !shown.contains(release)).collect();
+        if !lost.is_empty() || shown.contains(&uid(RELEASE, UNHELD)) || shown.len() != 504 {
+            wrong.push(format!("busy, shown: {} cards, lost {lost:?}", shown.len()));
+        }
+        let top = get(&format!("/v1/artists/{busy}?playable=1")).await;
+        let songs = playing(&top);
+        let kept_songs = sorted(held.map(|n| uid(RECORDING, n)).into());
+        if songs != kept_songs {
+            wrong.push(format!("busy, top songs: {songs:?}"));
+        }
+
+        // More playable releases than the shared page has room for.
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        for n in 1..=CONCERTS {
+            c.published(2000 + n, 100_000 + n * 100, 10_000 + n);
+        }
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        let concerts = (1..=CONCERTS).map(|n| uid(RELEASE, 10_000 + n));
+        let every = sorted(kept.iter().cloned().chain(concerts).collect());
+        for query in ["?playable=1", ""] {
+            let shown = sorted(cards(BUSY, query).await);
+            if shown != every {
+                wrong.push(format!("busy, {} playable{query}: {} cards", every.len(), shown.len()));
+            }
+        }
+
+        let publish = async |only: Option<u32>| {
+            let only = only.map_or("NULL".into(), |n| format!("'{}'", uid(TRACK, n)));
+            db.batch_execute(&format!(
+                "UPDATE catalogue_s3_sources SET accepted_seq = CASE WHEN track_id = {only}::uuid THEN 1 ELSE 0 END"
+            ))
+            .await
+            .unwrap();
+        };
+        publish(None).await;
+        assert_eq!(cards(NINE, "?playable=1").await, Vec::<String>::new());
+        let screened = cards(NINE, "").await;
+        for (n, (case, _, release)) in (1000..).zip(CASES) {
+            publish(Some(n)).await;
+            let release = uid(RELEASE, release);
+            let hidden = cards(NINE, "?playable=1").await;
+            if hidden != [release.clone()] {
+                wrong.push(format!("{case}, hidden: {hidden:?}"));
+            }
+            let shown = cards(NINE, "").await;
+            let added: Vec<_> = shown.iter().filter(|card| !screened.contains(card) && **card != release).collect();
+            if !shown.contains(&release) || !added.is_empty() {
+                wrong.push(format!("{case}, shown: {shown:?}"));
+            }
+            for query in ["?playable=1", ""] {
+                let album = get(&format!("/v1/release-groups/{release}{query}")).await;
+                let plays = album["tracks"].as_array().unwrap().iter().filter(|t| t["track_id"] == uid(TRACK, n)).count();
+                if album["album"]["release_mbid"] != release || plays != 1 {
+                    wrong.push(format!("{case}, opened{query}: {album}"));
+                }
+            }
+        }
+
+        // Unrelated copies around the most that one read returns. The unheld demo has a
+        // copy too, in someone else's library, and one more demo is held only on another artist's release.
+        const UNRELATED: u32 = 900_000;
+        const GUEST: u32 = 506;
+        const COMPILATION: u32 = 520;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into(), "UPDATE catalogue_s3_sources SET accepted_seq = 0".into()]);
+        c.artist(COMPILATION, "Other Artist");
+        for (n, artist) in [(COMPILATION, COMPILATION), (GUEST, BUSY)] {
+            c.group(n, &format!("Release {n}"), artist);
+            c.release(n, artist, Some(n), 2024);
+            c.on(n, GUEST, 1);
+        }
+        c.recording(GUEST, "Guest Song", GUEST);
+        c.published(GUEST, GUEST, COMPILATION);
+        c.published(UNHELD, UNHELD, UNHELD);
+        c.0.push(format!("INSERT INTO storage_library_namespaces (id, environment_id, owner_id) VALUES ('{}', '{}', '{OUTSIDER}')", uid(SCOPE, 9), uid(SCOPE, 1)));
+        c.0.push(format!("UPDATE storage_validated_digest_winners SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, UNHELD)));
+        c.0.push(format!("UPDATE storage_validated_digest_references SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, UNHELD)));
+        c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = 1 WHERE track_id IN ('{}')", held.map(|n| uid(TRACK, n)).join("', '")));
+        let (mut kept, mut kept_songs, mut every) = (kept, kept_songs, every);
+        kept.push(uid(RELEASE, GUEST));
+        kept_songs.push(uid(RECORDING, GUEST));
+        every.push(uid(RELEASE, GUEST));
+        let (kept_songs, every) = (sorted(kept_songs), sorted(every));
+        c.copies(UNRELATED, UNRELATED + 39_992, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "n"));
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+        let outsider = cookie_of(&ctx.start_session(OUTSIDER).await.unwrap());
+        for size in 39_999..=40_001 {
+            if size > 39_999 {
+                let mut c = Catalogue(Vec::new());
+                c.copies(UNRELATED + size, UNRELATED + size, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "n"));
+                db.batch_execute(&c.0.join(";\n")).await.unwrap();
+            }
+            let count = "SELECT count(*) FROM catalogue_s3_sources s JOIN storage_validated_digest_winners w USING (object_id)
+                         WHERE accepted_seq > 0 AND library_id = $1::text::uuid";
+            let copies: i64 = db.query_one(count, &[&uid(SCOPE, 2)]).await.unwrap().get(0);
+            assert_eq!(copies, i64::from(size));
+            for query in ["?playable=1", ""] {
+                let body = get(&format!("/v1/artists/{busy}{query}")).await;
+                let shown = sorted(releases(&body));
+                let lost = kept.iter().filter(|release| !shown.contains(release)).count();
+                let extra = if query.is_empty() { shown.contains(&uid(RELEASE, UNHELD)) } else { shown.len() > kept.len() };
+                if lost > 0 || extra {
+                    wrong.push(format!("{size} copies{query}: lost {lost} of {}, extra {extra}", kept.len()));
+                }
+                if !query.is_empty() && playing(&body) != kept_songs {
+                    wrong.push(format!("{size} copies{query}, top songs: {:?}", playing(&body)));
+                }
+            }
+            // Listening access is still needed, whatever the size of the library.
+            for query in ["?playable=1", ""] {
+                let refused = get_as(&outsider, &format!("/v1/artists/{busy}{query}")).await;
+                assert_eq!(refused.status, 403, "{}", refused.body);
+            }
+        }
+
+        // Every one of the artist's 51,000 live songs as well, so even their own copies pass the limit. Three
+        // members played the last song of the first concert.
+        let live = 100_100;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into(),
+            format!("DELETE FROM tracks WHERE id >= {} AND id <= {}", uid_sql(TRACK, "2000"), uid_sql(TRACK, "2999"))]);
+        c.copies(live, live + CONCERTS * 100 - 1, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "10000 + (n - 100000) / 100"));
+        for user in [MEMBER, OUTSIDER, OWNER] {
+            c.0.push(format!(
+                "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at)
+                 VALUES ('{user}-5eed', '{user}', '{}', '1970-01', 60, 2880000, 1000)", uid(TRACK, live + 99)));
+        }
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+        for query in ["?playable=1", ""] {
+            let body = get(&format!("/v1/artists/{busy}{query}")).await;
+            if body["artist"]["monthly_listeners"] != 5 {
+                wrong.push(format!("every song held{query}: {} listeners", body["artist"]["monthly_listeners"]));
+            }
+            // The studio album from 1991 leads, then the first concert.
+            let first = sorted([STUDIO].into_iter().chain(live..live + 9).map(|n| uid(RECORDING, n)).collect());
+            if !query.is_empty() && playing(&body) != first {
+                wrong.push(format!("every song held{query}, top songs: {:?}", playing(&body)));
+            }
+            let shown = sorted(releases(&body));
+            if shown != every {
+                wrong.push(format!("every song held{query}: {} of {} cards", shown.len(), every.len()));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    }
+
+    const SETS: u32 = 700;
+    const HIT_ARTIST: u32 = 701;
+    /// A copy in the member's library is numbered from here, clear of the shared fixtures.
+    const COPIES: u32 = 150_000 * 21;
+
+    /// More copies of a page's own songs than one read returns: `SETS` has the same 21 songs on 2,001 releases, the
+    /// lowest identifier last on each. `HIT_ARTIST` has a single, an album and its deluxe, and the hit is the first
+    /// song of up to 80,001 releases by nobody the mirror knows. `BUSY` has the hit too, and songs past its song list
+    /// held on such a release only.
+    #[tokio::test]
+    async fn an_artist_page_keeps_its_songs_and_releases_when_their_copies_pass_one_read() {
+        const SET_COUNT: u32 = 2_001;
+        const SET_RELEASE: u32 = 700_000;
+        const SONG: u32 = 710_000;
+        let db = connect_search().await.unwrap();
+        seed(&db).await;
+        let mut c = artists();
+        c.0.insert(0, "SET session_replication_role = replica".into());
+        c.artist(SETS, "Box Sets");
+        let sets = format!("FROM generate_series(1, {SET_COUNT}) n");
+        let (group, release) = (uid_sql(GROUP, "700000 + n"), uid_sql(RELEASE, "700000 + n"));
+        c.0.extend([
+            format!("INSERT INTO mb_release_group (mbid, name, artist_mbid, type) SELECT {group}, 'Set ' || n, '{}', 'Album' {sets}", uid(ARTIST, SETS)),
+            format!("INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, release_group_mbid)
+                     SELECT {release}, '{}', 'Set ' || n, 'Album', 2000, {group} {sets}", uid(ARTIST, SETS)),
+        ]);
+        for track in 1..=21 {
+            c.recording(SONG + 21 - track, &format!("Set Song {track}"), SET_RELEASE + 1);
+        }
+        c.0.push(format!("INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+                          SELECT {release}, {}, 1, t {sets}, generate_series(1, 21) t", uid_sql(RECORDING, "710021 - t")));
+        const HIT: u32 = 720_000;
+        const B_SIDE: u32 = 720_001;
+        const SINGLE: u32 = 720_000;
+        const ALBUM: u32 = 720_001;
+        const DELUXE: u32 = 720_002;
+        c.artist(HIT_ARTIST, "Hit Artist");
+        for (n, songs) in [(SINGLE, &[HIT][..]), (ALBUM, &[HIT, B_SIDE])] {
+            c.group(n, &format!("Release {n}"), HIT_ARTIST);
+            c.release(n, HIT_ARTIST, Some(n), 2001);
+            for (at, song) in (1..).zip(songs) {
+                c.on(n, *song, at);
+            }
+        }
+        c.recording(HIT, "Hit", SINGLE);
+        c.recording(B_SIDE, "B-side", ALBUM);
+        c.release(DELUXE, HIT_ARTIST, Some(ALBUM), 2003);
+        c.on(DELUXE, B_SIDE, 1);
+        c.0.push(format!("UPDATE mb_release SET title = 'Deluxe Edition' WHERE mbid = '{}'", uid(RELEASE, DELUXE)));
+        // The studio album opens with the hit too.
+        c.on(STUDIO, HIT, 2);
+        c.on(STUDIO, B_SIDE, 3);
+
+        // Set copies are numbered by release, then track. The last release's were accepted first.
+        c.copies(COPIES + 21, COPIES + 21 * SET_COUNT + 20, &uid_sql(RECORDING, "710000 + 20 - n % 21"), &uid_sql(RELEASE, &format!("700000 + (n - {COPIES}) / 21")));
+        let number = |id: &str| format!("('x' || right({id}::text, 8))::bit(32)::int");
+        let copies = |id: &str| format!("{id} >= '{}' AND {id} <= '{}'", uid(TRACK, COPIES), uid(TRACK, COPIES + 50_000));
+        c.0.push(format!("UPDATE tracks SET medium_no = 1, track_no = {} % 21 + 1 WHERE {}", number("id"), copies("id")));
+        c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = {} - {} WHERE {}", COPIES + 50_000, number("track_id"), copies("track_id")));
+        for user in [MEMBER, OUTSIDER, OWNER] {
+            c.0.push(format!(
+                "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at)
+                 VALUES ('{user}-5eed', '{user}', '{}', '1970-01', 60, 2880000, 1000)", uid(TRACK, COPIES + 21 + 20)));
+        }
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect_search,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let outsider = cookie_of(&ctx.start_session(OUTSIDER).await.unwrap());
+        let get_as = async |cookie: &str, path: &str| {
+            let request = Request {
+                method: "GET".into(),
+                path: path.into(),
+                cookie: Some(cookie.into()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            };
+            let started = Instant::now();
+            let response = handle(&ctx, &request).await;
+            eprintln!("{:>6.1} ms  {path}", started.elapsed().as_secs_f64() * 1000.0);
+            response
+        };
+        let get = async |path: &str| -> Value {
+            let response = get_as(&member, path).await;
+            assert_eq!(response.status, 200, "{path}: {}", response.body);
+            serde_json::from_str(&response.body).unwrap()
+        };
+        let cards = |body: &Value| -> Vec<String> {
+            let cards = body["albums"].as_array().unwrap().iter();
+            sorted(cards.map(|card| card["release_mbid"].as_str().unwrap().to_owned()).collect())
+        };
+        // The songs that play, with the copy each one plays.
+        let playing = |songs: &Value| -> Vec<(String, String)> {
+            let text = |song: &Value, key: &str| song[key].as_str().unwrap_or_default().to_owned();
+            let songs = songs.as_array().unwrap().iter().map(|song| (text(song, "mbid"), text(song, "track_id")));
+            songs.filter(|(_, copy)| !copy.is_empty()).collect()
+        };
+        let artist = |n: u32, query: &str| format!("/v1/artists/{}{query}", uid(ARTIST, n));
+        let mut wrong = Vec::new();
+
+        let sets: Vec<_> = (1..=SET_COUNT).map(|n| uid(RELEASE, SET_RELEASE + n)).collect();
+        for query in ["?playable=1", ""] {
+            let body = get(&artist(SETS, query)).await;
+            if cards(&body) != sets {
+                wrong.push(format!("sets{query}: {} of {} cards", cards(&body).len(), sets.len()));
+            }
+            // With missing music hidden the lowest identifier leads, which is track 21. Each song plays the copy on the
+            // release its row names.
+            let tracks: Vec<u32> = if query.is_empty() { (1..=10).collect() } else { (12..=21).rev().collect() };
+            let expected: Vec<_> = tracks.iter().map(|at| (uid(RECORDING, SONG + 21 - at), uid(TRACK, COPIES + 21 + at - 1))).collect();
+            if playing(&body["top_tracks"]) != expected {
+                wrong.push(format!("sets{query}, top songs: {:?}", playing(&body["top_tracks"])));
+            }
+            let plays = &body["top_tracks"][0]["plays"];
+            if (!query.is_empty() && *plays != 5) || body["artist"]["monthly_listeners"] != 5 {
+                wrong.push(format!("sets{query}: {plays} plays, {} listeners", body["artist"]["monthly_listeners"]));
+            }
+            let album = get(&format!("/v1/release-groups/{}{query}", sets[0])).await;
+            let every: Vec<_> = (1..=21).map(|at| (uid(RECORDING, SONG + 21 - at), uid(TRACK, COPIES + 21 + at - 1))).collect();
+            if playing(&album["tracks"]) != every || album["tracks"][20]["plays"] != 5 {
+                wrong.push(format!("sets{query}, opened: {:?}, {} plays", playing(&album["tracks"]), album["tracks"][20]["plays"]));
+            }
+        }
+
+        let songs: Vec<_> = (0..21).map(|n| uid(RECORDING, SONG + n)).collect();
+        let songs: Vec<_> = songs.iter().map(String::as_str).collect();
+        let policy = h.config.private_listening.as_ref().unwrap();
+        let found = store.browser_playable_tracks(MEMBER, policy, &songs, &[]).await.unwrap();
+        assert_eq!(found.len(), 40_001);
+        // An artist with too many songs to list is asked for by release.
+        let found = store.browser_playable_tracks(MEMBER, policy, &[], &[&sets[0]]).await.unwrap();
+        assert_eq!(found.len(), 21);
+
+        // As releases of one album, the opened edition's copies come before its siblings'.
+        db.batch_execute(&format!("UPDATE mb_release SET release_group_mbid = '{}', year = CASE mbid WHEN '{}' THEN 1999 ELSE 2000 END WHERE artist_mbid = '{}'",
+            uid(GROUP, SET_RELEASE + 3), sets[1], uid(ARTIST, SETS))).await.unwrap();
+        for query in ["?playable=1", ""] {
+            let edition = get(&format!("/v1/release-groups/{}{query}", sets[1])).await;
+            let every: Vec<_> = (1..=21).map(|at| (uid(RECORDING, SONG + 21 - at), uid(TRACK, COPIES + 42 + at - 1))).collect();
+            if edition["album"]["release_mbid"] != sets[1] || playing(&edition["tracks"]) != every {
+                wrong.push(format!("one album{query}, opened: {} of 21 songs play on {}", playing(&edition["tracks"]).len(), edition["album"]["release_mbid"]));
+            }
+            let album = get(&format!("/v1/release-groups/{}{query}", uid(GROUP, SET_RELEASE + 3))).await;
+            if playing(&album["tracks"]).len() != 21 {
+                wrong.push(format!("one album{query}: {} of 21 songs play", playing(&album["tracks"]).len()));
+            }
+        }
+
+        // The hit is the first song of so many other releases that those alone fill one read.
+        const STRANGER: u32 = 4_000_000;
+        const OWN: u32 = 5_000_000;
+        // They sort before the artists' own releases.
+        let strange_release = uid_sql(RELEASE, "n - 3900000");
+        let mut c = Catalogue(vec![
+            "SET session_replication_role = replica".into(),
+            "UPDATE catalogue_s3_sources SET accepted_seq = 0".into(),
+        ]);
+        c.copies(STRANGER, STRANGER + 39_998, &format!("'{}'", uid(RECORDING, HIT)), &strange_release);
+        let held = [STUDIO, DEMOS[0], DEMOS[1], DEMOS[3]];
+        for (n, (song, release)) in (OWN..).zip([(HIT, SINGLE), (HIT, ALBUM), (B_SIDE, ALBUM), (HIT, STUDIO), (B_SIDE, STUDIO), (B_SIDE, DELUXE)].into_iter().chain(held.map(|n| (n, n)))) {
+            c.published(n, song, release);
+        }
+        // Someone else's copy, and one that isn't published.
+        const LOST: u32 = 6_000_000;
+        for (n, song) in [(LOST, UNHELD), (LOST + 1, DEMOS[4])] {
+            c.published(n, song, song);
+        }
+        c.0.push(format!("INSERT INTO storage_library_namespaces (id, environment_id, owner_id) VALUES ('{}', '{}', '{OUTSIDER}')", uid(SCOPE, 9), uid(SCOPE, 1)));
+        c.0.push(format!("UPDATE storage_validated_digest_winners SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, LOST)));
+        c.0.push(format!("UPDATE storage_validated_digest_references SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, LOST)));
+        c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = 0 WHERE track_id = '{}'", uid(TRACK, LOST + 1)));
+        c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = 2 WHERE track_id >= '{}' AND track_id <= '{}'", uid(TRACK, OWN), uid(TRACK, OWN + 99)));
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+        let mut kept: Vec<_> = held.map(|n| uid(RELEASE, n)).into();
+        let mut kept_songs: Vec<_> = held.into_iter().chain([HIT, B_SIDE]).map(|n| uid(RECORDING, n)).collect();
+        let mut strangers = 39_999;
+        for (at, more) in [0, 1, 1, 40_000].into_iter().enumerate() {
+            let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+            if at == 3 {
+                // Two songs past the list, one on each page of the artist's songs, have their only copy on a release
+                // the mirror doesn't know.
+                for (n, song, release) in [(2, DEMOS[4], DEMOS[4]), (3, 151_099, 10_510)] {
+                    c.published(LOST + n, song, 9_999_997 + n);
+                    kept.push(uid(RELEASE, release));
+                    kept_songs.push(uid(RECORDING, song));
+                }
+            }
+            if more > 0 {
+                c.copies(STRANGER + strangers, STRANGER + strangers + more - 1, &format!("'{}'", uid(RECORDING, HIT)), &strange_release);
+                strangers += more;
+            }
+            db.batch_execute(&c.0.join(";\n")).await.unwrap();
+            for query in ["?playable=1", ""] {
+                let body = get(&artist(HIT_ARTIST, query)).await;
+                let both = [(uid(RECORDING, HIT), uid(TRACK, OWN)), (uid(RECORDING, B_SIDE), uid(TRACK, OWN + 2))];
+                if cards(&body) != [SINGLE, ALBUM, DELUXE].map(|n| uid(RELEASE, n)) || playing(&body["top_tracks"]) != both {
+                    wrong.push(format!("hit on {strangers} others{query}: {:?}, {:?}", cards(&body), playing(&body["top_tracks"])));
+                }
+                let body = get(&artist(BUSY, query)).await;
+                let shown = cards(&body);
+                let lost = kept.iter().filter(|release| !shown.contains(release)).count();
+                let extra = if query.is_empty() { shown.contains(&uid(RELEASE, UNHELD)) } else { shown.len() > kept.len() };
+                if lost > 0 || extra {
+                    wrong.push(format!("busy, hit on {strangers} others{query}: lost {lost} of {}, extra {extra}", kept.len()));
+                }
+                let songs = sorted(playing(&body["top_tracks"]).into_iter().map(|(song, _)| song).collect());
+                let missing = kept_songs.iter().filter(|song| !songs.contains(song)).count();
+                if !query.is_empty() && (missing > 0 || songs.len() > kept_songs.len()) {
+                    wrong.push(format!("busy, hit on {strangers} others{query}: {missing} top songs lost of {}", kept_songs.len()));
+                }
+                if query.is_empty() && ![STUDIO, HIT, B_SIDE].iter().all(|n| songs.contains(&uid(RECORDING, *n))) {
+                    wrong.push(format!("busy, hit on {strangers} others, shown: top songs {songs:?}"));
+                }
+                for n in [HIT_ARTIST, BUSY] {
+                    assert_eq!(get_as(&outsider, &artist(n, query)).await.status, 403);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    const HUGE: u32 = 800;
+    const SMALL: u32 = 850;
+
+    /// `HUGE` has 250,000 rows, too many for any list of their songs. `SMALL` has the same few
+    /// other releases, numbered 50 later. The member holds two songs of each on releases the
+    /// mirror doesn't know: a demo, and a song on an album and its deluxe.
+    #[tokio::test]
+    async fn an_artist_page_keeps_songs_held_only_on_unknown_releases_past_every_song_list() {
+        use crate::catalogue_detail::{artist_list, ArtistList, Kind, SONG_BLOCKS};
+        const CONCERTS: u32 = 2_500;
+        const FIRST: u32 = 2_000_000;
+        const COPY: u32 = 8_000_000;
+        const UNKNOWN: u32 = 9_000_000;
+        // Added to an artist's number: releases, their albums, and songs.
+        const DEMO: u32 = 1;
+        const ALBUM: u32 = 2;
+        const DELUXE: u32 = 3;
+        const OWN: u32 = 4;
+        const OTHERS: u32 = 5;
+        const UNPUBLISHED: u32 = 6;
+        const DEEP_CUT: u32 = ALBUM;
+        const BONUS: u32 = DELUXE;
+        let db = connect_search().await.unwrap();
+        seed(&db).await;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        let (huge, g, r) = (uid(ARTIST, HUGE), uid_sql(GROUP, &format!("{FIRST} + n")), uid_sql(RELEASE, &format!("{FIRST} + n")));
+        let song = uid_sql(RECORDING, &format!("{FIRST} + n * 100 + t"));
+        let concerts = format!("FROM generate_series(1, {CONCERTS}) n");
+        c.0.extend([
+            format!("INSERT INTO storage_library_namespaces (id, environment_id, owner_id) VALUES ('{}', '{}', '{OUTSIDER}')", uid(SCOPE, 9), uid(SCOPE, 1)),
+            format!("INSERT INTO mb_release_group (mbid, name, artist_mbid, type) SELECT {g}, 'Concert ' || n, '{huge}', 'Album' {concerts}"),
+            format!("INSERT INTO mb_release (mbid, artist_mbid, title, release_type, year, release_group_mbid)
+                     SELECT {r}, '{huge}', 'Concert ' || n, 'Album', 2021, {g} {concerts}"),
+            format!("INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) SELECT {song}, {r}, 'Live', 1 {concerts}, generate_series(0, 99) t"),
+            format!("INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) SELECT {r}, {song}, 1, t + 1 {concerts}, generate_series(0, 99) t"),
+        ]);
+        // Added last, so past the first 50,000 songs.
+        for artist in [HUGE, SMALL] {
+            c.artist(artist, &format!("Artist {artist}"));
+            for n in [DEMO, ALBUM, OWN, OTHERS, UNPUBLISHED] {
+                c.group(artist + n, &format!("Album {n}"), artist);
+                // A demo, so with missing music shown it has a card only if it plays.
+                c.0.push(format!("INSERT INTO mb_release_group_info VALUES ('{}', NULL, NULL, 512)", uid(GROUP, artist + n)));
+                c.release(artist + n, artist, Some(artist + n), 2024);
+                c.recording(artist + n, &format!("Song {n}"), artist + n);
+                c.on(artist + n, artist + n, 1);
+            }
+            c.release(artist + DELUXE, artist, Some(artist + ALBUM), 2025);
+            c.0.push(format!("UPDATE mb_release SET title = 'Deluxe Edition' WHERE mbid = '{}'", uid(RELEASE, artist + DELUXE)));
+            c.recording(artist + BONUS, "Bonus", artist + DELUXE);
+            c.on(artist + DELUXE, artist + DEEP_CUT, 1);
+            c.on(artist + DELUXE, artist + BONUS, 2);
+            for n in [DEMO, DEEP_CUT, OTHERS, UNPUBLISHED] {
+                c.published(COPY + artist + n, artist + n, UNKNOWN + artist + n);
+            }
+            c.published(COPY + artist + OWN, artist + OWN, artist + OWN);
+            for table in ["winners", "references"] {
+                c.0.push(format!("UPDATE storage_validated_digest_{table} SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, COPY + artist + OTHERS)));
+            }
+            c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = 0 WHERE track_id = '{}'", uid(TRACK, COPY + artist + UNPUBLISHED)));
+        }
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+
+        // No list of their songs leads to the two, and neither does the page.
+        let kept = [DEMO, DEEP_CUT].map(|n| uid(RECORDING, HUGE + n));
+        assert_eq!(artist_list(&db, ArtistList::SongPage(0), &huge).await.unwrap(), [""; 0]);
+        let page = crate::catalogue_detail::read(&db, Kind::Artist, &huge, None).await.unwrap().unwrap();
+        for list in [ArtistList::Songs, ArtistList::SharedSongs] {
+            let songs = artist_list(&db, list, &huge).await.unwrap();
+            assert!(kept.iter().all(|song| !songs.contains(song) && !page.recordings().contains(&song.as_str())), "{list:?}");
+        }
+        // The blocks hold every row once.
+        let mut rows = Vec::new();
+        for block in 0..SONG_BLOCKS {
+            let songs = artist_list(&db, ArtistList::SongBlock(block), &huge).await.unwrap();
+            assert!((8_000..25_000).contains(&songs.len()), "block {block}: {}", songs.len());
+            rows.extend(songs);
+        }
+        assert_eq!(rows.len(), 250_007);
+        assert!(kept.iter().all(|song| rows.contains(song)));
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect_search,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let outsider = cookie_of(&ctx.start_session(OUTSIDER).await.unwrap());
+        let get = async |cookie: &str, path: &str| {
+            let request = Request {
+                method: "GET".into(),
+                path: path.into(),
+                cookie: Some(cookie.into()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            };
+            let started = Instant::now();
+            let response = handle(&ctx, &request).await;
+            eprintln!("{:>6.1} ms  {path}", started.elapsed().as_secs_f64() * 1000.0);
+            response
+        };
+        // What a page adds to the artist's number for each card, and each song that plays with
+        // the copy it plays.
+        let shown = async |artist: u32, query: &str| -> (Vec<u32>, Vec<(u32, u32)>) {
+            let response = get(&member, &format!("/v1/artists/{}{query}", uid(ARTIST, artist))).await;
+            assert_eq!(response.status, 200, "{}", response.body);
+            let body: Value = serde_json::from_str(&response.body).unwrap();
+            let number = |id: &Value| u32::from_str_radix(&id.as_str().unwrap()[28..], 16).unwrap();
+            let cards = body["albums"].as_array().unwrap().iter().map(|card| number(&card["release_mbid"]));
+            let songs = body["top_tracks"].as_array().unwrap().iter().filter(|song| song["track_id"].is_string());
+            let mut cards: Vec<_> = cards.filter(|n| *n < FIRST).map(|n| n - artist).collect();
+            let mut songs: Vec<_> = songs.map(|song| (number(&song["mbid"]) - artist, number(&song["track_id"]) - COPY - artist)).collect();
+            cards.sort();
+            songs.sort();
+            (cards, songs)
+        };
+        let held = [DEMO, DEEP_CUT, OWN].map(|n| (n, n));
+        let (cards, songs) = shown(SMALL, "?playable=1").await;
+        assert_eq!((cards.clone(), songs), (vec![DEMO, ALBUM, DELUXE, OWN], held.into()));
+        assert_eq!(shown(HUGE, "?playable=1").await, (cards.clone(), held.into()));
+        // With missing music shown, a page has room for only some of the artist's songs.
+        assert_eq!(shown(HUGE, "").await.0, cards);
+        for query in ["?playable=1", ""] {
+            assert_eq!(get(&outsider, &format!("/v1/artists/{huge}{query}")).await.status, 403);
+        }
+    }
 }

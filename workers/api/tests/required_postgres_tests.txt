@@ -41,6 +41,9 @@ api lib handlers::tests::private_playlist_postgres::owned_library_playlist_reloa
 api lib handlers::tests::private_playlist_postgres::owner_scope_and_fences_via_route
 api lib handlers::tests::private_playlist_postgres::postgres_store_rehearsal
 api lib handlers::tests::private_playlist_postgres::repeated_entries_read
+api lib handlers::tests::search_playable::an_artist_page_keeps_every_release_a_member_can_play_past_the_song_list_limit
+api lib handlers::tests::search_playable::an_artist_page_keeps_its_songs_and_releases_when_their_copies_pass_one_read
+api lib handlers::tests::search_playable::an_artist_page_keeps_songs_held_only_on_unknown_releases_past_every_song_list
 api lib handlers::tests::search_playable::playable_search_and_typeahead_use_real_sql_for_an_eligible_member
 api lib handlers::tests::unmounted_history_receiver_writes_through_pg_store
 api lib ingest_session_caller::postgres_tests::scoped_writer_commits_and_replays_exact_upload

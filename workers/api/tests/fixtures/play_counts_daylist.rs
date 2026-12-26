@@ -74,6 +74,126 @@ fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
     assert!(body["artist"].get("monthly_listeners").is_none());
 }
 
+#[test]
+fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() {
+    const ARTIST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+    let (h, cookie, _) = counts_harness();
+    h.store.browser_playable.borrow_mut().push((recording(1), crate::catalogue::Audio { release: Some("held".into()), track_id: Some("track-1".into()) }));
+    h.store.play_counts.replace(Some(crate::play_counts::Plays {
+        tracks: [("track-1".to_owned(), 7)].into(),
+        monthly_listeners: Some(5),
+    }));
+    // Pages as the cache stores them.
+    let cached = |release: &str, year: i16, songs: &[usize]| -> crate::catalogue_detail::Page {
+        let tracks: Vec<_> = songs.iter().map(|&n| serde_json::json!([recording(n), release, year])).collect();
+        let card = serde_json::json!({
+            "mbid": format!("group of {release}"), "title": release, "year": year, "art_url": "",
+            "release_mbid": release, "track_count": 1, "original": true,
+        });
+        serde_json::from_value(serde_json::json!({ "Artist": {
+            "artist": { "mbid": ARTIST, "name": "Artist" }, "albums": [card], "tracks": tracks, "pool": null,
+        } })).unwrap()
+    };
+    h.store.detail_page.replace(Some(cached("missing", 2015, &[2, 1])));
+    h.store.playable_page.replace(Some(cached("held", 1990, &[1])));
+    let check = |case: &str, query: &str, cards: &[&str]| {
+        let response = routed_get(&h, &cookie, &format!("/v1/artists/{ARTIST}{query}"));
+        assert_eq!(response.status, 200, "{case}: {}", response.body);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let song = &body["top_tracks"][0];
+        assert_eq!((song["mbid"].as_str(), song["track_id"].as_str(), song["plays"].as_i64()), (Some(recording(1).as_str()), Some("track-1"), Some(7)), "{case}");
+        assert_eq!(body["artist"]["monthly_listeners"], 5, "{case}");
+        let shown: Vec<_> = body["albums"].as_array().unwrap().iter().map(|card| card["release_mbid"].as_str().unwrap()).collect();
+        assert_eq!(shown, cards, "{case}");
+    };
+    let list = |songs: Vec<String>| h.store.artist_recordings.borrow_mut().insert(ARTIST.into(), songs);
+    list(vec![recording(1), recording(2)]);
+    check("missing music hidden", "?playable=1", &["held"]);
+    check("missing music shown", "", &["missing", "held"]);
+    // How many times the member's copies are read. A list at its limit lacks songs, so then the
+    // artist's other lists are asked about too.
+    let reads = |list_len: usize, query: &str, cards: &[&str]| -> usize {
+        list((100..100 + list_len).map(recording).collect());
+        h.store.playable_reads.borrow_mut().clear();
+        check(&format!("{list_len} songs listed{query}"), query, cards);
+        h.store.playable_reads.borrow().len()
+    };
+    for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
+        assert_eq!(reads(50_000, query, cards), 1);
+    }
+    assert_eq!(reads(49_999, "", &["missing", "held"]), 1);
+    // More copies than one read returns, so the artist's releases are asked for as well, then
+    // the page's own songs.
+    let elsewhere = |n| (recording(1), crate::catalogue::Audio { release: Some(format!("elsewhere {n}")), track_id: Some(format!("copy-{n}")) });
+    h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
+    assert_eq!(reads(49_999, "", &["missing", "held"]), 3);
+    // If one of those fails, the page shows what the reads before it found. Without the first,
+    // it has no cards of the member's own, but its songs still play.
+    for (failed, cards) in [(&[1][..], &["missing", "held"][..]), (&[2], &["missing", "held"]), (&[1, 2], &["missing", "held"]), (&[0], &["missing"]), (&[0, 2], &["missing"])] {
+        h.store.failed_playable_reads.replace(failed.to_vec());
+        assert_eq!(reads(49_999, "", cards), 3, "{failed:?}");
+    }
+    // With missing music hidden the page can't stand without the member's songs, and neither
+    // page can without any read.
+    for (failed, query) in [(&[0][..], "?playable=1"), (&[0, 1], "")] {
+        h.store.failed_playable_reads.replace(failed.to_vec());
+        h.store.playable_reads.borrow_mut().clear();
+        assert_eq!(routed_get(&h, &cookie, &format!("/v1/artists/{ARTIST}{query}")).status, 503, "{failed:?}{query}");
+    }
+    h.store.failed_playable_reads.borrow_mut().clear();
+    h.store.browser_playable.borrow_mut().truncate(1);
+    // The copy is found by its release, or as a song that another artist's release has too.
+    for (list, found) in [(ArtistList::Releases, "held".to_owned()), (ArtistList::SharedSongs, recording(1))] {
+        h.store.artist_lists.replace([(list, vec![found])].into());
+        assert_eq!(reads(50_000, "?playable=1", &["held"]), 1, "{list:?}");
+    }
+    // Or in the pages of all the artist's songs. An artist with too many has none, and the
+    // list of shared songs can time out. The songs their page shows are still checked.
+    let full = || (100..50_100).map(recording).collect::<Vec<_>>();
+    let page = ArtistList::SongPage;
+    for (case, lists) in [
+        ("first page", vec![(page(0), vec![recording(1)])]),
+        ("second page", vec![(page(0), full()), (page(1), vec![recording(1)])]),
+        ("past the last page", (0..4).map(|n| (page(n), full())).chain([(ArtistList::SharedSongs, vec![recording(1)])]).collect()),
+        ("too many songs", vec![(page(0), vec![]), (ArtistList::Releases, vec!["other".into()])]),
+        ("no list", vec![]),
+    ] {
+        h.store.artist_lists.replace(lists.into_iter().collect());
+        for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
+            assert_eq!(reads(50_000, query, cards), 1, "{case}{query}");
+        }
+    }
+    // With too many songs, a song held only on a release the mirror doesn't know is in one of
+    // the blocks. They are asked one at a time, and end at one that fails or is cut short.
+    let block = |n| (ArtistList::SongBlock(n), vec![recording(60_000 + n)]);
+    let last = |n, songs: Vec<String>| (ArtistList::SongBlock(n), songs);
+    for (case, blocks, count) in [
+        ("last block", (0..15).map(block).chain([last(15, vec![recording(1)])]).collect::<Vec<_>>(), 17),
+        ("a block fails", vec![block(0), last(1, vec![recording(1)]), block(3)], 3),
+        ("a block is cut short", vec![last(0, full().into_iter().skip(1).chain([recording(1)]).collect()), block(1)], 2),
+    ] {
+        h.store.artist_lists.replace(blocks.into_iter().chain([(page(0), vec![])]).collect());
+        for (query, cards) in [("?playable=1", &["held"][..]), ("", &["missing", "held"])] {
+            assert_eq!(reads(50_000, query, cards), count, "{case}{query}");
+        }
+    }
+    // One that can't be asked leaves the songs before it, and a full answer needs no more.
+    h.store.artist_lists.replace([(page(0), vec![]), (ArtistList::SharedSongs, vec![recording(1)]), block(0), block(1)].into());
+    h.store.failed_playable_reads.replace(vec![1]);
+    assert_eq!(reads(50_000, "?playable=1", &["held"]), 2);
+    h.store.failed_playable_reads.borrow_mut().clear();
+    h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
+    assert_eq!(reads(50_000, "", &["missing", "held"]), 2);
+    h.store.browser_playable.borrow_mut().truncate(1);
+    // The list is cached apart from the page.
+    list(vec![recording(9)]);
+    check("the list lacks the song", "", &["missing", "held"]);
+    h.store.artist_failures.borrow_mut().insert(ARTIST.into());
+    check("the list cannot be read", "", &["missing", "held"]);
+    h.store.playable_page_fails.set(true);
+    check("the playable cards cannot be read", "", &["missing"]);
+}
+
 fn seed_daylist(h: &Harness, listened: std::ops::RangeInclusive<usize>) {
     for n in listened {
         let artist = format!("cccccccc-0000-4000-8000-{:012}", n.min(10).div_ceil(2));
