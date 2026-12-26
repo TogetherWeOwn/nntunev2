@@ -143,12 +143,16 @@ test('releases and artists need the session library to fill artwork; any release
     connectionString = `${database}?sslmode=disable`;
   }
   const calls = [];
+  let colours = null;
   class Fetcher {
     async fetch(input, init) {
       assert.equal(init, undefined);
       const { pathname, search } = new URL(input);
       calls.push([pathname.toLowerCase(), search]);
       if (search.includes('credit=1')) return Response.json({ license: 'CC BY 4.0' });
+      if (pathname === '/internal/art/colors') {
+        return colours ? Response.json(colours) : new Response(null, { status: 503 });
+      }
       if (pathname.startsWith('/internal/art/release-group/')) return new Response(null, { status: 404 });
       return new Response('fixture image', { headers: { 'content-type': 'image/png' } });
     }
@@ -160,7 +164,8 @@ test('releases and artists need the session library to fill artwork; any release
     VAULT_KEK_VERSION: '1', ART_ENABLED: '1', ART_PUBLIC_ORIGIN: publicOrigin,
     HYPERDRIVE: new Hyperdrive(), MB_DB: new Hyperdrive(), ART_MB: new Fetcher(),
   };
-  const art = (path) => dispatch(new Request(origin + '/v1/' + path, { headers: { cookie } }), env);
+  const art = (path, bindings = env) =>
+    dispatch(new Request(origin + '/v1/' + path, { headers: { cookie } }), bindings);
   for (const path of [`releases/${id(21)}/art`, `artists/${id(23)}/image`]) {
     assert.equal((await art(path)).status, 200, 'catalogue art is not member-scoped');
   }
@@ -182,6 +187,29 @@ test('releases and artists need the session library to fill artwork; any release
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
     [`/internal/art/release-group/${id(22)}`, '?size=500'],
   ]);
+  calls.length = 0;
+  const { ART_ENABLED: _, ...artOff } = env;
+  const read = async (path, bindings) => {
+    const response = await art(path, bindings);
+    assert.equal(response.status, 200, path);
+    const body = await response.json();
+    const row = body.release ?? body.find(({ mbid }) => mbid === id(11));
+    return [row.title, row.art_url, row.cover_dominant_color];
+  };
+  const reads = ['releases', `releases/${id(11)}`];
+  for (const path of reads) {
+    assert.deepEqual(await read(path, artOff), ['Fixture Release', `/v1/releases/${id(11)}/art`, null]);
+  }
+  assert.deepEqual(calls, [], 'artwork off: no colour read');
+  const artUrl = `${publicOrigin}/v1/art/release/${id(11)}/500`;
+  for (const path of reads) {
+    colours = null;
+    assert.deepEqual(await read(path), ['Fixture Release', artUrl, null], 'a failed colour read leaves the field null');
+    colours = { [id(11)]: '#2080c0' };
+    assert.deepEqual(await read(path), ['Fixture Release', artUrl, '#2080c0']);
+  }
+  assert.deepEqual(calls, Array(4).fill(['/internal/art/colors', `?release=${id(11)}`]));
+  assert.equal((await art(`releases/${id(11)}/art`)).status, 200, 'the instance still serves after catalogue reads');
 });
 
 test('production programmatic routes require the arm, production bucket and both exact origins', async () => {
