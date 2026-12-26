@@ -16,7 +16,7 @@
 	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack, type CatalogueTrack } from './client.js';
-	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
+	import { enqueueNext, enqueueTracks, playId, playTracks, resumeTrack } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 	import { openAtSharedTime } from './shared-time.js';
@@ -93,7 +93,7 @@
 		<ActionRow
 			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
 			lead={track.available ? undefined : requestSong}
-			onplay={() => act((session) => (current ? player.media.playCurrent() : playTracks(player, [track], track, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onplay={() => act((session) => (current ? resumeTrack(player, session) : playTracks(player, [track], track, undefined, session)))} onpause={() => player.media.pauseCurrent()}
 			menu={[
 				...(track.available ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, [track], undefined, session)) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),

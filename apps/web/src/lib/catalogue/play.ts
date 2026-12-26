@@ -41,6 +41,10 @@ export const claimPlay = latest();
 /** A hidden list that is slow or down holds up Play for this long at most. */
 const HIDDEN_WAIT_MS = 2_000;
 
+export function resumeTrack(player: Player, _asker?: AccountSession): Promise<void> {
+	return player.media.playCurrent();
+}
+
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
 export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
 	if (!tracks.some((track) => track.available)) return;
