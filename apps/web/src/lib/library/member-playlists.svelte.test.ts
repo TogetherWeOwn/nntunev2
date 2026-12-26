@@ -248,6 +248,136 @@ it('sends no sign-out on pagehide while an auth transition marker is pending', a
 	expect(writes()).not.toContain(LOGOUT);
 });
 
+const signOutWithSw = async (statusReply = true) => {
+	const messages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }> = [];
+	const swState = {
+		heldWatchLock: false,
+		watchLockReleased: false,
+		statusReply
+	};
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true });
+			else if (data.type === 'status') ports?.[0]?.postMessage({ ok: swState.statusReply });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	const registration = { active: worker, waiting: null, installing: null };
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				if (name.startsWith('nntune.signout.watch.')) {
+					swState.heldWatchLock = true;
+					try {
+						return await cb({ name, mode: 'exclusive' });
+					} finally {
+						swState.heldWatchLock = false;
+						swState.watchLockReleased = true;
+					}
+				}
+				return cb({ name, mode: 'shared' });
+			}
+		},
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => registration),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const harness = await signOutAfterEdits();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	await turn();
+	return { ...harness, messages, swState, worker };
+};
+
+it('arms the service worker watchdog while holding the watch lock until normal completion cancels it', async () => {
+	const { out, sent, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	expect(arm).toMatchObject({
+		type: 'arm',
+		base: 'https://api.example.test',
+		path: '/v1/session/logout',
+		fromGen: 'first',
+		nextGen: expect.any(String),
+		lock: expect.stringMatching(/^nntune\.signout\.watch\./)
+	});
+	expect(swState.heldWatchLock).toBe(true);
+	expect(writes()).toEqual([REMOVED[0]]);
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	expect(swState.watchLockReleased).toBe(true);
+	expect(writes()).toEqual([...REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('releases the watch lock without a duplicate tab fetch on pagehide and checks SW status on pageshow', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw(true);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swState.watchLockReleased).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(messages.some((msg) => msg.type === 'status' && msg.id === arm.id)).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/login');
+	answer(0);
+});
+
+it('reloads instead of redirecting on pageshow when another account signed in after SW pagehide', async () => {
+	const { out, answer, writes, swState } = await signOutWithSw(true);
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swState.watchLockReleased).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	switchAccount(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(reload).toHaveBeenCalledOnce();
+	expect(window.location.href).toBe('/library');
+	answer(0);
+});
+
+it('cancels the armed service worker watch when another account signs in during the wait', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true));
+	expect(swState.watchLockReleased).toBe(true);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
+it('cancels the armed service worker watch on pagehide while an auth transition marker is pending', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	kept.set(`${PENDING_PREFIX}pending-2`, '');
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	expect(swState.watchLockReleased).toBe(true);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe('first');
+	expect(writes()).not.toContain(LOGOUT);
+	kept.delete(`${PENDING_PREFIX}pending-2`);
+	switchAccount(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};

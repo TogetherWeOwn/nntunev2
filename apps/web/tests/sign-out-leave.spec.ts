@@ -313,6 +313,17 @@ test.describe('Firefox', () => {
 					try {
 						const page = await edit(context, runSite, button, 2, 1500);
 						page.on('dialog', (dialog) => void dialog.accept());
+						if (run === 0) {
+							const swInfo = await page.evaluate(async () => {
+								try {
+									const reg = await navigator.serviceWorker?.getRegistration('/');
+									return `${reg?.active?.state ?? reg?.installing?.state ?? 'none'} (${reg?.active?.scriptURL ?? 'no-active'})`;
+								} catch (error) {
+									return `error:${error instanceof Error ? error.name : String(error)}`;
+								}
+							});
+							console.log(`Firefox ${button} run 0 sw: ${swInfo}`);
+						}
 						await press(page);
 						await sleep(run % 2 === 0 ? 250 : 300);
 						if (runSite.outs.length !== 0) {

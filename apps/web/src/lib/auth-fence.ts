@@ -28,6 +28,7 @@ export const PENDING_PREFIX = 'nntune.auth.pending.v1.';
 /** Of a sign-in without the lock. The lock cannot tell when that one is over, so nobody else takes its marker away. */
 const UNLOCKED_PREFIX = `${PENDING_PREFIX}unlocked.`;
 const CACHES_MS = 500;
+const SIGN_OUT_SW_ACK_MS = 50;
 let localEpoch = 0, pending = 0;
 function withStorage<T>(read: (storage: Storage) => T, fallback: T): T {
 	try { return read(window.localStorage); } catch { return fallback; }
@@ -41,6 +42,57 @@ const invalidation = new EventTarget();
 function endSessions() {
 	retireAccountSession();
 	invalidation.dispatchEvent(new Event('invalidate'));
+}
+
+if (typeof window !== 'undefined') {
+	globalThis.navigator?.serviceWorker?.addEventListener?.('message', (event: MessageEvent) => {
+		const data = event.data as { type?: unknown; fromGen?: unknown; nextGen?: unknown } | null;
+		if (data?.type !== 'signed-out' || typeof data.fromGen !== 'string' || typeof data.nextGen !== 'string') return;
+		if (generation() !== data.fromGen) return;
+		withStorage((storage) => {
+			if (storage.getItem(AUTH_GENERATION_KEY) === data.fromGen) {
+				storage.setItem(AUTH_GENERATION_KEY, data.nextGen);
+			}
+		}, undefined);
+		endSessions();
+	});
+}
+
+async function notifySignOutWorkerAuthMutation(): Promise<void> {
+	const sw = globalThis.navigator?.serviceWorker;
+	if (!sw) return;
+	const notify = (worker: ServiceWorker | null | undefined) => new Promise<void>((resolve) => {
+		if (!worker) { resolve(); return; }
+		if (typeof MessageChannel === 'undefined') {
+			try { worker.postMessage({ type: 'auth-mutation' }); } catch {}
+			resolve();
+			return;
+		}
+		let settled = false;
+		const channel = new MessageChannel();
+		const finish = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			try { channel.port1.close(); } catch {}
+			resolve();
+		};
+		const timer = setTimeout(finish, SIGN_OUT_SW_ACK_MS);
+		channel.port1.onmessage = finish;
+		try {
+			worker.postMessage({ type: 'auth-mutation' }, [channel.port2]);
+		} catch {
+			finish();
+		}
+	});
+	try {
+		if (sw.controller) {
+			await notify(sw.controller);
+			return;
+		}
+		const reg = await inTime(sw.getRegistration?.('/') ?? Promise.resolve(undefined));
+		await notify(reg?.active ?? reg?.waiting);
+	} catch {}
 }
 
 export function subscribeAuthFenceInvalidation(clear: () => void, signal: AbortSignal) {
@@ -275,6 +327,11 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 		try {
 			signal.throwIfAborted();
 			assertIntent();
+			if (globalThis.navigator?.serviceWorker) {
+				await notifySignOutWorkerAuthMutation();
+				signal.throwIfAborted();
+				assertIntent();
+			}
 			if (!invalidateGeneration() && locked) {
 				if (revocation) throw stale;
 				clear = await markBeforeDispatch(signal, true);
@@ -289,6 +346,7 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 	};
 	try {
 		endSessions();
+		try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'auth-mutation' }); } catch {}
 		const locks = globalThis.navigator?.locks;
 		if (revocation) {
 			if (!locks) throw stale;
