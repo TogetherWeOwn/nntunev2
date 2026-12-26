@@ -45,8 +45,9 @@ const HIDDEN_WAIT_MS = 2_000;
 export async function resumeTrack(player: Player, asker?: AccountSession): Promise<void> {
 	const isLatest = claimPlay();
 	if (player.needsBrowserSession) {
-		const revision = player.queue.revision;
-		if (!await bindBrowserSession(player, asker) || !isLatest() || !player.queue.isCurrent(revision)) return;
+		const revision = player.queue.revision, intent = player.media.playIntent;
+		if (!await bindBrowserSession(player, asker)) return;
+		if (!isLatest() || !player.queue.isCurrent(revision) || intent !== player.media.playIntent) return;
 		if (player.needsBrowserSession) {
 			pushToast('We couldn’t verify your playback session. Try Play again.');
 			return;
