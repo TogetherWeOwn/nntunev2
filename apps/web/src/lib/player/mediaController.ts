@@ -40,6 +40,11 @@ export type MediaSelection = {
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
 const PREVIOUS_RESTART_SECONDS = 3;
+const CALLBACK_ERROR_NAMES = new Set([
+	'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError',
+	'DOMException', 'AbortError', 'TimeoutError'
+]);
+
 // Native played snapshots are static and normalized (ordered, disjoint, non-touching ranges).
 function playedNewTail(before: TimeRanges, after: TimeRanges, end: number, duration: number): boolean {
 	for (let i = 0, j = 0; i < (after?.length ?? 0); i++) {
@@ -322,18 +327,19 @@ export function createMediaController(
 			return;
 		}
 		if (queue.snapshot !== base) return;
-		if (origin === 'system') navigateQueue((state) => nextTrack(state, skip));
+		if (origin === 'system') navigateQueue(nextTrack);
 		else selection.commit(next);
 	}
 
-	function navigateQueue(step: (state: QueueState) => QueueState): void {
+	function navigateQueue(step: typeof nextTrack): void {
 		if (!selection) return;
 		const base = queue.snapshot;
-		const next = step(base);
+		const sourceFor = (track: Track) => queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
+		const next = step(base, (track) => skip?.(track) || (!selection.prepare && sourceFor(track)?.streamUrl === ''));
 		if (next === base) return;
 		const target = currentTrack(next);
 		if (!target) return;
-		const source = queue.sourceForQueuedPlay(target.id, resolveStreamUrl(target) || undefined);
+		const source = sourceFor(target);
 		if (selection.prepare && source?.isCurrent()) return void selection.commit(next);
 		if (!source?.streamUrl || !source.isCurrent()) return;
 		if (target.streamUrl === source.streamUrl) selection.commit(next);
@@ -347,7 +353,7 @@ export function createMediaController(
 	function previousFromTransport(): void {
 		transition.settle();
 		const transport = selection?.prepare ? transportTarget() : undefined;
-		if (!transport) return navigateQueue((state) => previousTrack(state, skip));
+		if (!transport) return navigateQueue(previousTrack);
 		const base = queue.snapshot;
 		const { audio, matches } = transport;
 		const sameQueue = () => queue.snapshot === base;
@@ -355,7 +361,7 @@ export function createMediaController(
 		const playing = !audio.paused && !audio.ended && !audio.error;
 		const position = audio.currentTime;
 		if (!matches(sameQueue)) return;
-		if (!playing) return navigateQueue((state) => previousTrack(state, skip));
+		if (!playing) return navigateQueue(previousTrack);
 		if (position >= PREVIOUS_RESTART_SECONDS) return restart();
 		if (grantBusy()) return;
 		const previous = previousTrack(base, skip);
@@ -885,7 +891,11 @@ export function createMediaController(
 	}
 
 	const reportCallbackError = (error: unknown): void => {
-		console.error('media controller callback failed', error instanceof Error ? error.name : 'unknown');
+		let name = 'unknown';
+		try {
+			if (error instanceof Error) name = error.name;
+		} catch {}
+		console.error('media controller callback failed', CALLBACK_ERROR_NAMES.has(name) ? name : 'unknown');
 	};
 
 	return {

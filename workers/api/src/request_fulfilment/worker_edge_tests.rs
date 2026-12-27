@@ -313,7 +313,10 @@ fn a_tick_pulls_pairs_until_its_window_closes_and_an_oversized_album_fails() {
     let d = album_deps();
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
-    let files = (1..=100).map(|n| file(&format!("f{n}"), 1 + u32::from(n > 1)));
+    let files = (1..=100).map(|n| JobFile {
+        track_number: Some(n),
+        ..file(&format!("f{n}"), 1)
+    });
     complete(&d, "r1", files.collect());
     *d.clock.borrow_mut() = vec![POLL_SECS as u64 + 240];
     block_on(run_tick(&d, POLL_SECS)).unwrap();
