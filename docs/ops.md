@@ -1238,7 +1238,8 @@ site key and the secrets, so after one the bot needs the new header and a new ke
 
 ## Production deploys
 
-Every merge to `main` deploys production. There is no gate, no board
+Every merge to `main` deploys production, unless it changes only the files
+in the deploy workflow's `paths-ignore`, mainly tests. There is no gate, no board
 approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
 builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
