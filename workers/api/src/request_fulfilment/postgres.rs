@@ -328,7 +328,7 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
            AND (state <> 'playable' OR position('.' in request_id) = 0)
            AND split_part(request_id, '.', 1) IN (
              SELECT request_id FROM track_request_supporters WHERE user_id = $2
-             ORDER BY requested_at DESC, request_id LIMIT $1)"
+             ORDER BY requested_at DESC, request_id COLLATE \"C\" ASC LIMIT $1)"
     );
     let params: [Param<'_>; 2] = [
         (&crate::track_requests::MEMBER_LIST_MAX, Type::INT8),
@@ -338,8 +338,10 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
     db(serde_json::from_str(&progress))
 }
 
+/// Queues the owner's stopped request again. Like `insert`, it admits one live job per target,
+/// so it changes nothing while another job works on the same target.
 pub(crate) async fn retry_owner_request(
-    pg: &impl PgQuery,
+    client: &mut impl PgConnect,
     owner: &str,
     id: &str,
     version: u64,
@@ -347,6 +349,37 @@ pub(crate) async fn retry_owner_request(
 ) -> Res<bool> {
     let version = db(i64::try_from(version))?;
     let now = db(i64::try_from(now))?;
+    let tx = db(client.read_committed().await)?;
+    let lookup = format!(
+        "SELECT request_id, (job->'target')::text FROM fulfilment_jobs \
+         WHERE split_part(request_id, '.', 1) = $1 AND version = $3 AND {RETRYABLE} \
+           AND {OWNER_REQUEST}"
+    );
+    let Some(row) = db(tx
+        .query_typed_opt(
+            &lookup,
+            &[
+                (&id, Type::TEXT),
+                (&owner, Type::TEXT),
+                (&version, Type::INT8),
+            ],
+        )
+        .await)?
+    else {
+        return Ok(false);
+    };
+    let job_id: String = db(row.try_get(0))?;
+    let target: String = db(row.try_get(1))?;
+    db(tx
+        .execute_typed(TARGET_LOCK_SQL, &[(&target, Type::TEXT)])
+        .await)?;
+    let taken = format!(
+        "SELECT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} \
+           AND state NOT IN ('playable', 'failed') AND request_id <> $2)"
+    );
+    if one::<bool>(&tx, &taken, &[(&target, Type::TEXT), (&job_id, Type::TEXT)]).await? {
+        return Ok(false);
+    }
     let sql = format!(
         "WITH actor AS MATERIALIZED (
              SELECT id FROM users WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL
@@ -357,16 +390,18 @@ pub(crate) async fn retry_owner_request(
              'due_at', $4, 'updated_at', $4, 'created_at', $4,
              'version', version + 1, 'last_error', NULL::text
          )
-         WHERE split_part(request_id, '.', 1) = $1 AND version = $3 AND {RETRYABLE}
+         WHERE request_id = $1 AND version = $3 AND {RETRYABLE}
            AND EXISTS (SELECT FROM actor) AND {OWNER_REQUEST}"
     );
     let params: [Param<'_>; 4] = [
-        (&id, Type::TEXT),
+        (&job_id, Type::TEXT),
         (&owner, Type::TEXT),
         (&version, Type::INT8),
         (&now, Type::INT8),
     ];
-    Ok(db(pg.execute_typed(&sql, &params).await)? == 1)
+    let queued = db(tx.execute_typed(&sql, &params).await)? == 1;
+    db(tx.commit().await)?;
+    Ok(queued)
 }
 
 #[cfg(any(

@@ -360,6 +360,30 @@ impl<C: PgQuery> PgMirror<C> {
         let Some(list) = self.listing(&target, true).await? else {
             return Ok(None);
         };
+        let claimed: Vec<_> = files
+            .iter()
+            .filter_map(|f| {
+                let isrc = f.isrc.as_ref()?.as_str().to_owned();
+                let at = f.disc_number.zip(f.track_number)?;
+                let track = list
+                    .tracks
+                    .iter()
+                    .find(|t| (t.medium_no, t.track_no) == at)?;
+                Some(Code {
+                    claim: Claim::Isrc,
+                    code: isrc,
+                    of: track.recording_mbid.clone(),
+                })
+            })
+            .collect();
+        // Another album: it matches no position, so none of its files is taken in.
+        if !claimed.is_empty() && !self.misnamed(&claimed).await?.is_empty() {
+            return Ok(Some(AlbumMatch {
+                release_mbid: release.to_owned(),
+                positions: Vec::new(),
+                same_edition: false,
+            }));
+        }
         let expected: Vec<_> = (list.tracks.iter())
             .map(|t| (t.medium_no, t.track_no))
             .collect();
@@ -370,7 +394,7 @@ impl<C: PgQuery> PgMirror<C> {
         files_at.sort_unstable();
         // Positions only nominate the files: each must still be the exact
         // audio approved at its position before it publishes.
-        let whole = files_at == expected;
+        let whole = expected.len() <= 200 && files_at == expected;
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
             positions: expected,
