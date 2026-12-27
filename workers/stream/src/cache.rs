@@ -59,9 +59,18 @@ struct BlobEntry {
     data: Arc<[u8]>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PlayTime(Option<u64>);
+
+impl PlayTime {
+    pub(crate) fn at(seconds: u64) -> Self {
+        Self(Some(seconds))
+    }
+}
+
 struct TrackEntry {
     hash: String,
-    stored_at_secs: Option<u64>,
+    stored_at_secs: PlayTime,
     last_write_seq: u64,
 }
 
@@ -103,15 +112,25 @@ impl ContentCache {
     }
 
     pub fn put_track(&mut self, track_id: &str, plaintext: Vec<u8>) -> String {
-        self.put(track_id, plaintext, None)
+        self.put(track_id, plaintext, PlayTime(None))
     }
 
     pub fn put_track_at(&mut self, track_id: &str, plaintext: Vec<u8>, now_secs: u64) -> String {
-        self.put(track_id, plaintext, Some(now_secs))
+        self.put(track_id, plaintext, PlayTime::at(now_secs))
     }
 
-    fn put(&mut self, track_id: &str, plaintext: Vec<u8>, stored_at_secs: Option<u64>) -> String {
+    pub(crate) fn put(
+        &mut self,
+        track_id: &str,
+        plaintext: Vec<u8>,
+        stored_at_secs: PlayTime,
+    ) -> String {
         let hash = Self::hex_hash(&plaintext);
+        if self.index.get(track_id).is_some_and(|entry| {
+            entry.stored_at_secs.0.is_some() && entry.stored_at_secs >= stored_at_secs
+        }) {
+            return hash;
+        }
         self.revalidating.remove(track_id);
         if plaintext.len() > self.max_bytes {
             if let Some(old) = self.index.remove(track_id) {
@@ -184,7 +203,7 @@ impl ContentCache {
                 return None;
             }
         };
-        match stored_at_secs {
+        match stored_at_secs.0 {
             None => Some((data, CacheServe::Fresh { age_secs: 0 })),
             Some(stored) => {
                 let age = now_secs.saturating_sub(stored);

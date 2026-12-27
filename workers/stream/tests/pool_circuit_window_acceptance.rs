@@ -40,3 +40,23 @@ fn stale_failure_at_cooldown_expiry_still_allows_recovery_probe() {
     assert!(pool.record_probe_success_for(probe.id));
     assert_eq!(pool.circuit_state(), CircuitState::Closed);
 }
+
+#[test]
+fn a_failure_counts_once_for_a_live_lease_of_this_pool() {
+    let mut pool = Pool::<()>::new(4);
+    let mut other = Pool::<()>::new(1);
+    let foreign = other.try_acquire(Lane::Playback).unwrap();
+    let first = pool.try_acquire(Lane::Playback).unwrap();
+    let id = first.id;
+    pool.record_provider_error_for(id);
+    pool.record_provider_error_for(id);
+    pool.release(first, None);
+    pool.record_provider_error_for(id);
+    pool.record_provider_error_for(foreign.id);
+    let second = pool.try_acquire(Lane::Playback).unwrap();
+    pool.record_provider_error_for(second.id);
+    assert_eq!(pool.circuit_state(), CircuitState::Closed);
+    let third = pool.try_acquire(Lane::Playback).unwrap();
+    pool.record_provider_error_for(third.id);
+    assert_eq!(pool.circuit_state(), CircuitState::Open);
+}

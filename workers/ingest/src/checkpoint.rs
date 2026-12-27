@@ -7,7 +7,7 @@ use crate::queue::QueueMsg;
 use crate::retry::redrive_checkpoint;
 use crate::verify::{VerifyProgress, MAX_VERIFY_FILES};
 
-pub const STATE_KV_BINDING: &str = "INGEST_STATE";
+const STATE_KV_BINDING: &str = "INGEST_STATE";
 pub const CHECKPOINT_TTL_SECS: u64 = 60 * 60 * 24 * 30;
 /// Workers KV allows one write per second to the same key.
 pub const KV_SAME_KEY_WRITE_WINDOW_MS: u64 = 1_000;
@@ -115,14 +115,153 @@ fn validate_checkpoint(cp: &JobCheckpoint, job_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn get(env: &Env, job_id: &str) -> Result<Option<JobCheckpoint>> {
-    let key =
-        checkpoint_key(job_id).ok_or_else(|| worker::Error::RustError("invalid job id".into()))?;
-    let loaded = get_json(env, &key).await?;
-    if let Some(cp) = &loaded {
-        validate_checkpoint(cp, job_id)?;
+// The write ledger owns the pointer to immutable KV snapshots. Epoch zero
+// reads the original unversioned key. UPDATE RETURNING bypasses Hyperdrive's
+// SELECT cache without creating rows for unknown status requests.
+const READ_REVISION: &str = "UPDATE metered_admission SET state = state
+    WHERE job_id = $1 AND stage = 'write'
+    RETURNING claim_epoch, state = 'queued',
+        COALESCE(claimed_at <= now() - $2::bigint * interval '1 second', false)";
+
+const SAVE_REVISION: &str = "INSERT INTO metered_admission
+    (job_id, stage, claim_epoch, claimed_at)
+    VALUES ($1, 'write', txid_current(), CASE WHEN $3 THEN now() END)
+    ON CONFLICT (job_id, stage) DO UPDATE
+    SET claim_epoch = EXCLUDED.claim_epoch, claimed_at = EXCLUDED.claimed_at
+    WHERE metered_admission.claim_epoch = $2 AND (metered_admission.state = 'queued') = $4
+    RETURNING claim_epoch";
+
+const RECORD_WRITE: &str = "INSERT INTO metered_admission
+    (job_id, stage, state, queued_at) VALUES ($1, 'write', 'queued', now())
+    ON CONFLICT (job_id, stage) DO UPDATE SET state = 'queued', queued_at = now()
+    WHERE metered_admission.claim_epoch = $2 AND metered_admission.state = 'pending'";
+
+const RELEASE_WRITE: &str = "UPDATE metered_admission SET state = 'pending', queued_at = NULL
+    WHERE job_id = $1 AND stage = 'write' AND claim_epoch = $2 AND state = 'queued'";
+
+pub(crate) struct Revision {
+    job_id: String,
+    epoch: i64,
+    state: Option<JobState>,
+}
+
+pub(crate) struct WriteReceipt {
+    job_id: String,
+    epoch: i64,
+}
+
+pub(crate) struct WriteEvent(String);
+
+impl WriteEvent {
+    pub(crate) fn for_job(&self, job_id: &str) -> bool {
+        self.0 == job_id
     }
-    Ok(loaded)
+}
+
+impl Revision {
+    pub(crate) async fn commit_write(
+        &self,
+        tx: tokio_postgres::Transaction<'_>,
+        job_id: &str,
+    ) -> std::result::Result<Option<WriteReceipt>, tokio_postgres::Error> {
+        if self.job_id != job_id
+            || self.state != Some(JobState::Writing)
+            || tx.execute(RECORD_WRITE, &[&job_id, &self.epoch]).await? != 1
+        {
+            return Ok(None);
+        }
+        tx.commit().await?;
+        Ok(Some(WriteReceipt {
+            job_id: self.job_id.clone(),
+            epoch: self.epoch,
+        }))
+    }
+}
+
+impl WriteReceipt {
+    pub(crate) async fn deliver(
+        self,
+        client: &tokio_postgres::Client,
+        send: impl FnOnce(
+            crate::MeterStage,
+        ) -> std::result::Result<(), crate::metering::MeterWriteError>,
+    ) -> std::result::Result<(), ()> {
+        if send(crate::MeterStage::Write(WriteEvent(self.job_id.clone()))).is_ok() {
+            return Ok(());
+        }
+        let _ = bounded(async {
+            client
+                .execute(RELEASE_WRITE, &[&self.job_id, &self.epoch])
+                .await
+                .map_err(|_| unavailable())
+        })
+        .await;
+        Err(())
+    }
+}
+
+async fn connect(env: &Env) -> Result<tokio_postgres::Client> {
+    crate::library_db_client(env, &nntune_logging::resolve_trace_id(None))
+        .await
+        .map_err(|_| unavailable())
+}
+
+async fn bounded<T>(operation: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    crate::library::with_db_deadline(
+        operation,
+        worker::Delay::from(std::time::Duration::from_millis(
+            crate::library::LIBRARY_DB_DEADLINE_MS,
+        )),
+        unavailable,
+    )
+    .await
+}
+
+fn unavailable() -> worker::Error {
+    worker::Error::RustError("checkpoint unavailable".into())
+}
+
+fn restore(cp: &mut JobCheckpoint, written: bool) {
+    if written {
+        cp.state = JobState::Done;
+    }
+}
+
+pub async fn get(env: &Env, job_id: &str) -> Result<Option<JobCheckpoint>> {
+    Ok(read(env, job_id).await?.1)
+}
+
+pub(crate) async fn read(env: &Env, job_id: &str) -> Result<(Revision, Option<JobCheckpoint>)> {
+    let mut key =
+        checkpoint_key(job_id).ok_or_else(|| worker::Error::RustError("invalid job id".into()))?;
+    let row = bounded(async {
+        let client = connect(env).await?;
+        client
+            .query_opt(READ_REVISION, &[&job_id, &(CHECKPOINT_TTL_SECS as i64)])
+            .await
+            .map_err(|_| unavailable())
+    })
+    .await?;
+    let (epoch, written, expired) = row.map_or((0, false, false), |r| {
+        (r.get::<_, i64>(0), r.get::<_, bool>(1), r.get::<_, bool>(2))
+    });
+    if epoch != 0 {
+        key = format!("{key}:{epoch}");
+    }
+    let mut loaded: Option<JobCheckpoint> = get_json(env, &key).await?;
+    if let Some(cp) = &mut loaded {
+        validate_checkpoint(cp, job_id)?;
+        restore(cp, written);
+    } else if (epoch != 0 || written) && !expired {
+        // A newly published key may not be visible in this region yet.
+        return Err(unavailable());
+    }
+    let revision = Revision {
+        job_id: job_id.to_owned(),
+        epoch,
+        state: loaded.as_ref().map(|cp| cp.state),
+    };
+    Ok((revision, loaded))
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(env: &Env, key: &str) -> Result<Option<T>> {
@@ -144,17 +283,58 @@ fn decode_json<T: serde::de::DeserializeOwned>(text: Option<String>) -> Result<O
         .map_err(|_| worker::Error::RustError("invalid stored checkpoint".into()))
 }
 
-pub async fn put(env: &Env, checkpoint: &JobCheckpoint) -> Result<()> {
+#[derive(PartialEq, Eq)]
+pub(crate) enum Commit {
+    Saved,
+    Superseded,
+}
+
+pub(crate) async fn put(
+    env: &Env,
+    revision: &Revision,
+    checkpoint: &JobCheckpoint,
+) -> Result<Commit> {
     let key = checkpoint_key(&checkpoint.job_id)
         .ok_or_else(|| worker::Error::RustError("invalid job id".into()))?;
     validate_checkpoint(checkpoint, &checkpoint.job_id)?;
-    put_json(
-        env,
-        key,
-        &serde_json::to_string(checkpoint)?,
-        retention_ttl_secs(checkpoint),
-    )
-    .await
+    if revision.job_id != checkpoint.job_id
+        || revision.state == Some(JobState::Done)
+        || (revision.state == Some(JobState::Failed) && checkpoint.state != JobState::Queued)
+    {
+        return Err(unavailable());
+    }
+    let ttl = retention_ttl_secs(checkpoint);
+    let json = serde_json::to_string(checkpoint)?;
+    let commit = bounded(async {
+        let mut client = connect(env).await?;
+        let tx = client.transaction().await.map_err(|_| unavailable())?;
+        let row = tx
+            .query_opt(
+                SAVE_REVISION,
+                &[
+                    &revision.job_id,
+                    &revision.epoch,
+                    &ttl.is_some(),
+                    &(checkpoint.state == JobState::Done),
+                ],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        let Some(row) = row else {
+            return Ok(Commit::Superseded);
+        };
+        let epoch: i64 = row.get(0);
+        put_json(env, format!("{key}:{epoch}"), &json, ttl).await?;
+        tx.commit().await.map_err(|_| unavailable())?;
+        Ok(Commit::Saved)
+    })
+    .await?;
+    if commit == Commit::Saved {
+        // The release before this one reads a job under its plain key. With that
+        // written too, undoing this release needs no repair of open jobs.
+        let _ = put_json(env, key, &json, ttl).await;
+    }
+    Ok(commit)
 }
 
 pub fn retention_ttl_secs(checkpoint: &JobCheckpoint) -> Option<u64> {
@@ -392,8 +572,8 @@ mod tests {
             let (_, tail) = source.split_once(&format!("fn {signature}")).unwrap();
             tail.split_once("\n}\n").unwrap().0
         };
-        assert!(body("get(").contains("get_json(env, &key).await?"));
-        assert!(body("get(").contains("validate_checkpoint(cp, job_id)?"));
+        assert!(body("read(").contains("get_json(env, &key).await?"));
+        assert!(body("read(").contains("validate_checkpoint(cp, job_id)?"));
         assert!(body("get_json<").contains(".text()"));
         assert!(body("get_json<").contains("decode_json(text)"));
         assert!(body("put(").contains("validate_checkpoint(checkpoint, &checkpoint.job_id)?"));
@@ -403,6 +583,21 @@ mod tests {
 
     #[test]
     fn checkpoint_key_has_exactly_two_writers() {
+        fn check(dir: &std::path::Path) {
+            for entry in dir.read_dir().unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check(&path);
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && path != std::path::Path::new("src/checkpoint.rs")
+                {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    assert!(!source.contains("ingest:checkpoint:") && !source.contains("INGEST_STATE"),
+                        "{}: a raw KV write can replace Done. Use checkpoint::read and checkpoint::put with its Revision", path.display());
+                }
+            }
+        }
+        check(std::path::Path::new("src"));
         let put_call = ["checkpoint", "::put("].concat();
         let store_put = [".put", "(&key"].concat();
         assert_eq!(include_str!("checkpoint.rs").matches(&store_put).count(), 1);
@@ -411,7 +606,7 @@ mod tests {
             include_str!("queue_consumer.rs").matches(&put_call).count(),
             1
         );
-        let persist_call = ["!persist", "("].concat();
+        let persist_call = ["match persist", "("].concat();
         assert_eq!(
             include_str!("queue_consumer.rs")
                 .matches(&persist_call)
@@ -435,3 +630,6 @@ mod tests {
         assert!(verify_key("../secret").is_none());
     }
 }
+
+#[cfg(test)]
+mod replay_write;

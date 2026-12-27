@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -8,11 +9,32 @@ pub enum Lane {
     Ingest,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct LeaseId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ErrorEpoch(u64);
+
+#[derive(Clone, Default)]
+pub(crate) struct ErrorClock(Arc<AtomicU64>);
+
+impl ErrorClock {
+    pub(crate) fn read(&self) -> ErrorEpoch {
+        ErrorEpoch(self.0.load(Ordering::Acquire))
+    }
+}
+
+enum Outcome {
+    Failure,
+    ProbeResponse,
+    Success(ErrorEpoch),
+}
+
 #[derive(Debug)]
 pub struct Lease {
-    pub id: u64,
+    pub id: LeaseId,
     pub lane: Lane,
-    guard: Option<SlotGuard>,
+    guard: SlotGuard,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,30 +47,31 @@ pub struct OrphanedPlay {
 
 #[derive(Debug, Default)]
 struct SlotState {
-    in_use: u32,
-    probe_in_flight: Option<u64>,
+    active: HashMap<LeaseId, bool>,
+    probe_in_flight: Option<LeaseId>,
+}
+
+impl SlotState {
+    fn register(&mut self) -> LeaseId {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = LeaseId(NEXT.fetch_add(1, Ordering::Relaxed));
+        self.active.insert(id, true);
+        id
+    }
 }
 
 #[derive(Debug)]
 struct SlotGuard {
-    slots: Option<Arc<Mutex<SlotState>>>,
-    id: u64,
-}
-
-impl SlotGuard {
-    fn disarm(mut self) {
-        self.slots.take();
-    }
+    slots: Arc<Mutex<SlotState>>,
+    id: LeaseId,
 }
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        if let Some(slots) = self.slots.take() {
-            if let Ok(mut state) = slots.lock() {
-                state.in_use = state.in_use.saturating_sub(1);
-                if state.probe_in_flight == Some(self.id) {
-                    state.probe_in_flight = None;
-                }
+        if let Ok(mut state) = self.slots.lock() {
+            state.active.remove(&self.id);
+            if state.probe_in_flight == Some(self.id) {
+                state.probe_in_flight = None;
             }
         }
     }
@@ -85,9 +108,8 @@ pub struct Pool<C> {
     idle: Vec<C>,
     connects: u64,
     reuses: u64,
-    next_id: u64,
     consecutive_errors: u32,
-    provider_error_epoch: Arc<AtomicU64>,
+    provider_error_epoch: ErrorClock,
     window_start_ms: Option<u64>,
     quarantined_until_ms: Option<u64>,
     now_ms: u64,
@@ -102,9 +124,8 @@ impl<C> Pool<C> {
             idle: Vec::new(),
             connects: 0,
             reuses: 0,
-            next_id: 0,
             consecutive_errors: 0,
-            provider_error_epoch: Arc::new(AtomicU64::new(0)),
+            provider_error_epoch: ErrorClock::default(),
             window_start_ms: None,
             quarantined_until_ms: None,
             now_ms: 0,
@@ -112,7 +133,10 @@ impl<C> Pool<C> {
     }
 
     fn in_use_locked(&self) -> u32 {
-        self.slots.lock().map(|s| s.in_use).unwrap_or(u32::MAX)
+        self.slots
+            .lock()
+            .map(|s| s.active.len() as u32)
+            .unwrap_or(u32::MAX)
     }
 
     fn reserve(lane: Lane) -> u32 {
@@ -137,7 +161,7 @@ impl<C> Pool<C> {
             return false;
         }
         let reserve = if is_probe { 0 } else { Self::reserve(lane) };
-        state.in_use + reserve < self.capacity
+        state.active.len() as u32 + reserve < self.capacity
     }
 
     pub fn try_acquire(&mut self, lane: Lane) -> Result<Lease, PoolError> {
@@ -163,7 +187,7 @@ impl<C> Pool<C> {
             });
         }
         let reserve = if is_probe { 0 } else { Self::reserve(lane) };
-        if state.in_use + reserve >= self.capacity {
+        if state.active.len() as u32 + reserve >= self.capacity {
             return if is_probe {
                 Err(PoolError::Quarantined {
                     retry_after_ms: HALF_OPEN_PROBE_RETRY_MS,
@@ -172,17 +196,15 @@ impl<C> Pool<C> {
                 Err(PoolError::Exhausted)
             };
         }
-        let id = self.next_id;
+        let id = state.register();
         let lease = Lease {
             id,
             lane,
-            guard: Some(SlotGuard {
-                slots: Some(Arc::clone(&self.slots)),
+            guard: SlotGuard {
+                slots: Arc::clone(&self.slots),
                 id,
-            }),
+            },
         };
-        self.next_id += 1;
-        state.in_use += 1;
         if is_probe {
             state.probe_in_flight = Some(id);
         }
@@ -201,23 +223,11 @@ impl<C> Pool<C> {
         self.connects += 1;
     }
 
-    pub fn release(&mut self, mut lease: Lease, conn: Option<C>) {
-        if let Some(guard) = lease.guard.take() {
-            if !matches!(&guard.slots, Some(owner) if Arc::ptr_eq(owner, &self.slots)) {
-                return;
-            }
-            let id = guard.id;
-            guard.disarm();
-            if let Ok(mut state) = self.slots.lock() {
-                debug_assert!(state.in_use > 0, "released without a matching acquire");
-                state.in_use = state.in_use.saturating_sub(1);
-                if state.probe_in_flight == Some(id) {
-                    state.probe_in_flight = None;
-                }
-            } else {
-                return;
-            }
+    pub fn release(&mut self, lease: Lease, conn: Option<C>) {
+        if !Arc::ptr_eq(&lease.guard.slots, &self.slots) {
+            return;
         }
+        drop(lease);
         if let Some(conn) = conn {
             if (self.idle.len() as u32) < self.capacity {
                 self.idle.push(conn);
@@ -243,129 +253,95 @@ impl<C> Pool<C> {
     }
 
     pub fn record_provider_error(&mut self) {
-        self.advance_provider_error_epoch();
-        self.record_provider_error_state();
-    }
-
-    fn record_provider_error_state(&mut self) {
-        match self.circuit_state() {
-            CircuitState::HalfOpen => self.reopen_after_probe(),
-            CircuitState::Open => {}
-            CircuitState::Closed => self.record_failure_in_window(),
-        }
-    }
-
-    fn advance_provider_error_epoch(&self) {
-        self.provider_error_epoch.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub(crate) fn provider_error_epoch_source(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.provider_error_epoch)
-    }
-
-    pub(crate) fn provider_error_epoch(&self) -> u64 {
-        self.provider_error_epoch.load(Ordering::Acquire)
-    }
-
-    pub fn record_provider_error_for(&mut self, lease_id: u64) {
-        self.advance_provider_error_epoch();
-        if self.clear_probe(lease_id) {
-            self.reopen_after_probe();
-        } else if self.circuit_state() != CircuitState::HalfOpen || self.probe_in_flight().is_some()
-        {
-            self.record_provider_error_state();
-        }
-    }
-
-    pub fn record_non_provider_result_for(&mut self, lease_id: u64) -> bool {
-        if self.probe_in_flight() == Some(lease_id) {
-            self.record_success()
-        } else {
-            false
-        }
-    }
-
-    fn record_failure_in_window(&mut self) {
-        if let Some(start) = self.window_start_ms {
-            if self.now_ms.saturating_sub(start) > CIRCUIT_WINDOW_MS {
-                self.consecutive_errors = 0;
-                self.window_start_ms = None;
-            }
-        }
-        if self.consecutive_errors == 0 {
-            self.window_start_ms = Some(self.now_ms);
-        }
-        self.consecutive_errors = self.consecutive_errors.saturating_add(1);
-        if self.consecutive_errors >= CIRCUIT_FAILURE_THRESHOLD {
-            self.quarantined_until_ms = Some(self.now_ms.saturating_add(CIRCUIT_OPEN_MS));
-        }
-    }
-
-    fn reopen_after_probe(&mut self) {
-        self.consecutive_errors = self.consecutive_errors.max(CIRCUIT_FAILURE_THRESHOLD);
-        self.quarantined_until_ms = Some(self.now_ms.saturating_add(CIRCUIT_OPEN_MS));
-        if let Ok(mut state) = self.slots.lock() {
-            state.probe_in_flight = None;
-        }
-    }
-
-    fn clear_probe(&self, lease_id: u64) -> bool {
         let Ok(mut state) = self.slots.lock() else {
-            return false;
+            return;
         };
-        if state.probe_in_flight == Some(lease_id) {
-            state.probe_in_flight = None;
-            true
-        } else {
-            false
-        }
+        let guard = SlotGuard {
+            slots: Arc::clone(&self.slots),
+            id: state.register(),
+        };
+        drop(state);
+        self.record_provider_error_for(guard.id);
     }
 
-    fn probe_in_flight(&self) -> Option<u64> {
-        self.slots.lock().ok()?.probe_in_flight
+    pub(crate) fn provider_error_epoch_source(&self) -> ErrorClock {
+        self.provider_error_epoch.clone()
+    }
+
+    pub(crate) fn provider_error_epoch(&self) -> ErrorEpoch {
+        self.provider_error_epoch.read()
+    }
+
+    pub fn record_provider_error_for(&mut self, lease_id: LeaseId) {
+        self.settle(lease_id, Outcome::Failure);
+    }
+
+    pub fn record_probe_success_for(&mut self, lease_id: LeaseId) -> bool {
+        self.settle(lease_id, Outcome::ProbeResponse)
     }
 
     pub(crate) fn record_success_for_if_epoch_matches(
         &mut self,
-        lease_id: u64,
-        epoch: u64,
+        lease_id: LeaseId,
+        epoch: ErrorEpoch,
     ) -> bool {
-        if self.provider_error_epoch() == epoch {
-            self.record_success_for(lease_id)
-        } else {
-            false
-        }
+        self.settle(lease_id, Outcome::Success(epoch))
     }
 
-    pub fn record_success(&mut self) -> bool {
-        let cleared_quarantine = self.quarantined_until_ms.is_some();
+    fn settle(&mut self, id: LeaseId, outcome: Outcome) -> bool {
+        let Ok(mut state) = self.slots.lock() else {
+            return false;
+        };
+        if state.active.get(&id) != Some(&true) {
+            return false;
+        }
+        let probe = state.probe_in_flight;
+        match outcome {
+            Outcome::Failure => {
+                state.active.insert(id, false);
+                match self.circuit_state() {
+                    CircuitState::Open => return false,
+                    CircuitState::HalfOpen if probe.is_none() => return false,
+                    CircuitState::HalfOpen => state.probe_in_flight = None,
+                    CircuitState::Closed => {
+                        if self.window_start_ms.is_none_or(|start| {
+                            self.now_ms.saturating_sub(start) > CIRCUIT_WINDOW_MS
+                        }) {
+                            self.window_start_ms = Some(self.now_ms);
+                            self.consecutive_errors = 0;
+                        }
+                        self.consecutive_errors += 1;
+                    }
+                }
+                self.provider_error_epoch.0.fetch_add(1, Ordering::AcqRel);
+                if self.consecutive_errors >= CIRCUIT_FAILURE_THRESHOLD {
+                    self.quarantined_until_ms = Some(self.now_ms.saturating_add(CIRCUIT_OPEN_MS));
+                }
+                return false;
+            }
+            Outcome::ProbeResponse if probe != Some(id) => return false,
+            Outcome::Success(epoch) if epoch != self.provider_error_epoch() => return false,
+            _ => {}
+        }
+        let recovered = self.quarantined_until_ms.is_some();
+        if recovered {
+            if probe != Some(id) {
+                return false;
+            }
+            for (lease, active) in &mut state.active {
+                *active = *lease == id;
+            }
+            state.probe_in_flight = None;
+        }
         self.consecutive_errors = 0;
         self.window_start_ms = None;
         self.quarantined_until_ms = None;
-        if let Ok(mut state) = self.slots.lock() {
-            state.probe_in_flight = None;
-        }
-        cleared_quarantine
+        recovered
     }
 
-    pub fn record_success_for(&mut self, lease_id: u64) -> bool {
-        if self.probe_in_flight() == Some(lease_id) {
-            self.record_success()
-        } else if self.quarantined_until_ms.is_none() {
-            self.consecutive_errors = 0;
-            self.window_start_ms = None;
-            false
-        } else {
-            false
-        }
-    }
-
-    pub fn record_probe_success_for(&mut self, lease_id: u64) -> bool {
-        if self.probe_in_flight() == Some(lease_id) {
-            self.record_success()
-        } else {
-            false
-        }
+    #[cfg(test)]
+    fn record_success_for(&mut self, id: LeaseId) -> bool {
+        self.record_success_for_if_epoch_matches(id, self.provider_error_epoch())
     }
 
     pub fn advance(&mut self, ms: u64) {
@@ -562,7 +538,7 @@ mod tests {
         let next_probe = pool
             .try_acquire(Lane::Playback)
             .expect("dropping the probe clears its in-flight marker");
-        pool.record_success();
+        assert!(pool.record_probe_success_for(next_probe.id));
         pool.release(next_probe, None);
         pool.release(existing, None);
     }
@@ -591,7 +567,7 @@ mod tests {
         let probe = pool
             .try_acquire(Lane::Playback)
             .expect("probe runs once capacity is available");
-        pool.record_success();
+        assert!(pool.record_probe_success_for(probe.id));
         pool.release(probe, None);
     }
 
@@ -629,7 +605,9 @@ mod tests {
             pool.record_provider_error();
         }
         assert!(pool.quarantined());
-        pool.record_success();
+        pool.advance(super::CIRCUIT_OPEN_MS);
+        let probe = pool.try_acquire(Lane::Playback).expect("recovery probe");
+        assert!(pool.record_probe_success_for(probe.id));
         assert!(!pool.quarantined());
         assert_eq!(pool.circuit_state(), super::CircuitState::Closed);
         pool.try_acquire(Lane::Playback)
