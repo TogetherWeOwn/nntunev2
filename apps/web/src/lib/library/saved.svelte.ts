@@ -1,5 +1,7 @@
 import type { ApiClient, MemberLibrary, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, AUTH_LOCK, observeAccountSession } from '../auth-fence.js';
+import {
+	AUTH_GENERATION_KEY, AUTH_LOCK, currentListener, generation, heldAccountSession, isSameListener, observeAccountSession, signInMarks
+} from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
@@ -112,7 +114,17 @@ function importBatches<T>(rows: readonly T[]): T[][] {
 }
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
-const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
+
+/** Who made a change that no sign-in could be named for yet: the generation of that moment, and the marks of sign-ins that storage had refused by then. */
+type Maker = { from: string | null; marks?: string; known: Promise<void> };
+function makerNow(): Maker {
+	const maker: Maker = { from: currentListener().generation, known: signInMarks().then((marks) => void (maker.marks = marks)) };
+	return maker;
+}
+function stillHere({ from, marks }: Maker): boolean {
+	const session = heldAccountSession();
+	return from === generation() || (!!session && marks !== undefined && isSameListener(session, from, marks));
+}
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
@@ -121,7 +133,8 @@ function createSavedStore() {
 	/** The sign-in that what is loaded belongs to. */
 	let signIn: string | null = null;
 	let watching = false;
-	let unsavedGeneration: string | undefined;
+	/** Of the first change that waits for a key. */
+	let unsavedBy: Maker | undefined;
 	let hydratedKey: string | null = null;
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
@@ -130,11 +143,10 @@ function createSavedStore() {
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
-		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
-		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
+		const unsaved = adopt && !loadedKey && (!unsavedBy || stillHere(unsavedBy)) ? items : [];
 		loadedKey = currentKey();
 		signIn = loadedKey && libraryScopeBinding(browserStorage('session'));
-		if (loadedKey || !adopt) unsavedGeneration = undefined;
+		unsavedBy = undefined;
 		try {
 			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
 		} catch {
@@ -172,10 +184,9 @@ function createSavedStore() {
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
 		if (!loadedKey) {
-			return void ensureScope().then((generation) => {
-				unsavedGeneration ??= generation;
-				sync();
-			}, () => {});
+			// Someone else can sign in before the server says whose this is, so who made it is kept now.
+			const { known } = (unsavedBy ??= makerNow());
+			return void Promise.all([ensureScope(), known]).then(sync, () => {});
 		}
 		store();
 	}
