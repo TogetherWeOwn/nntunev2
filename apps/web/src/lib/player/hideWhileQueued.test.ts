@@ -180,6 +180,35 @@ describe('a song that waits for permission to play', () => {
 		expect(page.on()).toEqual(['visible', 'playing']);
 	});
 
+	it.each([
+		['Next', 'visible', 'Playing now.', 'Playing visible.'],
+		['Next', 'same', 'Playing now.', 'Playing now.'],
+		['the end of a song', 'visible', '', 'Playing visible.']
+	] as const)('reports no failure when a hidden song is refused after %s, and %s follows', async (from, follower, during, after) => {
+		const page = await listen(['now', 'song', follower]);
+		const first = page.hold();
+		if (from === 'Next') page.player.media.nextFromQueue('button');
+		else await page.finish();
+		await first.asked;
+		page.choose(HIDE_SONG);
+		const second = page.hold();
+		await first.reply(false);
+		await second.asked;
+		expect(page.player.queueAnnouncement.text).toBe(during);
+		if (follower === 'same') page.choose(HIDE_SONG, 'same');
+		await second.reply(follower !== 'same');
+		expect(page.player.queueAnnouncement.text).toBe(after);
+	});
+
+	it('still reports a refused song that nobody hid', async () => {
+		const page = await listen(['now', 'song', 'visible']);
+		const next = page.hold();
+		page.player.media.nextFromQueue('button');
+		await next.asked;
+		await next.reply(false);
+		expect({ on: page.on(), says: page.player.queueAnnouncement.text }).toEqual({ on: ['now', 'playing'], says: 'Could not start playback.' });
+	});
+
 	async function waiting(ids: string[], knows?: Known) {
 		const page = await listen(ids, knows), next = page.hold();
 		await page.finish();
