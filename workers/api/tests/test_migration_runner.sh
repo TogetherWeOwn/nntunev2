@@ -35,6 +35,10 @@ case " $* " in
   *' -1 -v purge_case=vault '*) reason='a vault owner lacks the account marker' ;;
   *' -1 -v purge_case=owner '*|*' -1 -v purge_case=owner_admin '*|*' -1 -v purge_case=owner_deleting '*)
     reason='provider owners would lose reaping protection' ;;
+  *hosted_ingest_session_fixture=true*'/storage_digest_claim_lookup.sql ')
+    printf '%s\n' 'ingest session cleanup intent assertions passed' 'ingest session status fixture passed' |
+      grep -Fxvf "$(dirname "$0")/omitted-marker"
+    exit 0 ;;
   *) exit 0 ;;
 esac
 printf 'ERROR: legacy provider purge refused: %s\n' "$reason" >&2
@@ -75,9 +79,17 @@ if run_hosted 'postgresql://example.invalid/nntune_ci' >"$dir/output" 2>&1; then
 fi
 grep -Fq 'disposable GitHub-hosted migration database required' "$dir/output"
 [[ ! -e "$dir/hosted-calls" ]]
+: >"$dir/omitted-marker"
 run_hosted 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci' >"$dir/output"
 grep -Fq 'nntune_ci?hostaddr=127.0.0.1' "$dir/hosted-calls"
 grep -Fq 'hosted_ingest_session_fixture=true' "$dir/hosted-calls"
+for marker in 'ingest session cleanup intent assertions passed' 'ingest session status fixture passed'; do
+  printf '%s\n' "$marker" >"$dir/omitted-marker"
+  if run_hosted 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci' >"$dir/output" 2>&1; then
+    printf 'hosted runner passed without the marker: %s\n' "$marker" >&2; exit 1
+  fi
+  grep -Fxq "missing completion marker: $marker" "$dir/output"
+done
 
 status=0
 env -i PATH="$dir:$PATH" DATABASE_URL=postgresql://scratch/db PSQL_LOG="$dir/calls" PSQL_EXIT=42 \

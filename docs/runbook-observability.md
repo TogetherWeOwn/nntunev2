@@ -37,7 +37,8 @@ deploy it proves the same bindings and telemetry, then checks that an unauthenti
 request returns 401 with an `x-request-id` that matches the JSON `request_id`, that the
 authenticated health check returns 204 with the new build, and that a send to a stranger
 is refused with 403 and its own reference (no mail leaves). A failed deploy or proof puts the
-previous version back at 100%. A push refuses while the repository bearer is empty, malformed or
+previous version back at 100%. If that restore fails or the runner disappears, follow
+[Recover the mail relay](mail-relay-recovery-runbook.md). A push refuses while the repository bearer is empty, malformed or
 not the relay's; only a manual dispatch with `bearerless=true` skips the authenticated 204 and 403
 checks, and then the 401 and its reference, the unchanged bindings and the rollback still apply. A live relay whose telemetry is not the reviewed full-rate setting is refused,
 not overwritten.

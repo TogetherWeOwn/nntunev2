@@ -241,6 +241,7 @@ impl<'a> ProgrammaticSink<'a> {
         let CreateResult::New(created) = created else {
             return Err(INGEST_UNAVAILABLE);
         };
+        let created = *created;
         let session = created.context.identities[3];
         let parts = PartScope {
             environment: scope.environment,

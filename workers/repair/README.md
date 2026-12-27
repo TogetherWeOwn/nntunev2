@@ -120,10 +120,7 @@ for `wasm32-unknown-unknown`. Every compiling invocation uses `--locked`;
 formatting is a separate `cargo fmt -- --check`. Review evidence is the
 exact-head Actions run, not a local transcript.
 
-Local runs are only for focused reproduction of one failing test or crate:
-small Rust work goes through the bounded pool
+Small Rust work goes through the bounded pool
 (`python3 scripts/cargo_cache.py run -- test ...`), and heavy focused work goes
 through the guarded `boat` PATH wrapper with `--no-env` and a source-only
-export, with cleanup verified. Do not run the full suite, a CI mirror, or an
-image build locally, including under Boat or a fallback; if no compliant path
-is available, defer to Actions.
+export, with cleanup verified.

@@ -6,7 +6,10 @@ use crate::{
     audio_producer::ProducerError,
 };
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait ManifestAcceptanceStore {
     async fn load(
         &self,

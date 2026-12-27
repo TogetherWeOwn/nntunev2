@@ -533,13 +533,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotIn("if", install)
         self.assertLess(workflow_steps.index(bootstrap), workflow_steps.index(install))
         self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", install["run"])
-        postgres = worker_job["services"]["postgres"]
-        self.assertEqual(
-            "${{ contains(fromJSON('[\"bundles\",\"s3\",\"boundary\",\"trial\"]'), matrix.leg)",
-            postgres["image"].split(" && ", 1)[0],
-        )
-        self.assertEqual(["5432:5432"], postgres["ports"])
-        self.assertEqual("nntune_ci", postgres["env"]["POSTGRES_DB"])
+        postgres = next(step for step in workflow_steps if step.get("uses") == "./.github/actions/postgres")
+        self.assertEqual("matrix.leg != 'ledger'", postgres["if"])
+        self.assertNotIn("with", postgres)
         for script, leg in (("private_trial_cleanup_runner.cjs", "trial"), ("owned_socket_worker_smoke.py", "boundary")):
             fixture = next(step for step in workflow_steps if script in step.get("run", ""))
             self.assertEqual(f"matrix.leg == '{leg}'", fixture["if"])
@@ -549,7 +545,20 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())
-        self.assertEqual(workflow[True], {"push": {"branches": ["main"]}, "workflow_dispatch": None})
+        ignored = [
+            "crates/*/tests/**",
+            "workers/*/tests/**",
+            "apps/web/src/**/*.test.ts",
+            ".github/workflows/deploy-production.yml",
+            ".github/scripts/check-nightly-release.cjs",
+            ".github/scripts/check-nightly-release.test.cjs",
+            ".github/scripts/test_worker_build_workflow.py",
+            ".github/workflows/release.yml",
+            "docs/operations/03_release.md",
+            "docs/ops.md",
+        ]
+        self.assertEqual(workflow[True], {"push": {"branches": ["main"], "paths-ignore": ignored},
+                                          "workflow_dispatch": None})
         for name, spec in workflow["jobs"].items():
             self.assertIn("github.ref == 'refs/heads/main'", spec["if"], name)
 

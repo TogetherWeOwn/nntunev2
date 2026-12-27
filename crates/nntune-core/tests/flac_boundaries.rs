@@ -30,23 +30,25 @@ async fn readback(
     plaintext: &[u8],
     collect_seek: bool,
 ) -> Result<Option<FlacSeekIndex>, EnrolledReadbackError> {
-    let mut enrollment = DigestEnrollment::new(plaintext.len() as u64, [ID; 5], ID).unwrap();
+    let mut enrollment =
+        DigestEnrollment::new(plaintext.len() as u64, [ID; 5], ID).expect("test fixture");
     let context = EnvelopeContext {
         identities: [ID; 6],
         plaintext_len: plaintext.len() as u64,
         header: enrollment.header().to_bytes(),
     };
     let root = [9; 32];
-    let record = wrap_scheme2(&root, &context, enrollment.key().expose_secret()).unwrap();
+    let record =
+        wrap_scheme2(&root, &context, enrollment.key().expose_secret()).expect("test fixture");
     let mut media = context.header.to_vec();
     let mut page = None;
     for part in plaintext.chunks(CHUNK_BYTES) {
-        let chunk = enrollment.seal_chunk(part).unwrap();
+        let chunk = enrollment.seal_chunk(part).expect("test fixture");
         media.extend_from_slice(&chunk.bytes);
         page = chunk.page;
     }
-    let page = page.unwrap();
-    let manifest = enrollment.finish().ok().unwrap();
+    let page = page.expect("test fixture");
+    let manifest = enrollment.finish().expect("test fixture");
     let media_key = format!("media/{COMPACT_ID}/{COMPACT_ID}");
     let page_key = format!("media-digests/{COMPACT_ID}/{COMPACT_ID}/{COMPACT_ID}/00000000");
     let pin = |object_key| ReadbackPin {

@@ -710,10 +710,10 @@ mod tests {
     #[test]
     fn tampered_payload_fails_signature() {
         let token = issue("user-1", "track-9", 1_700_000_000, SECRET);
-        let mut tampered = token.clone();
-        let dot = tampered.find('.').unwrap();
-        let bytes = unsafe { tampered.as_bytes_mut() };
+        let dot = token.find('.').unwrap();
+        let mut bytes = token.into_bytes();
         bytes[dot + 1] = if bytes[dot + 1] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(bytes).unwrap();
         assert_eq!(verify(&tampered, SECRET, 1), Err(GrantError::BadSignature));
     }
 

@@ -153,12 +153,13 @@ fn audio_ordinals_are_contiguous_and_selection_order_is_total() {
 fn release_groups_cannot_switch_artist_or_refer_to_a_different_group() {
     let mut value = input();
     value["entries"][1]["artist_group_ref"] = json!(2);
-    assert!(parse(&value).is_err());
-    value = input();
+    assert_eq!(parse(&value).unwrap_err(), ManifestError::Invalid);
+
     value["entries"][1]["release_group_ref"] = json!(2);
-    assert!(parse(&value).is_ok(), "one artist can span releases");
-    value["entries"][1]["artist_group_ref"] = json!(2);
     assert!(parse(&value).is_ok(), "independent artist/release groups");
+
+    value["entries"][1]["artist_group_ref"] = json!(1);
+    assert!(parse(&value).is_ok(), "one artist can span releases");
 }
 
 #[test]

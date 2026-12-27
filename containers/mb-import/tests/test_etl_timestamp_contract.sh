@@ -10,7 +10,7 @@ trap 'rm -rf "$temp_dir"' EXIT
 if [[ -n "${MB_VALIDATE_BIN:-}" ]]; then
   validate_bin="$MB_VALIDATE_BIN"
 else
-  host="$(rustc -vV | python3 -c 'import sys; print(next(line.split(": ", 1)[1].strip() for line in sys.stdin if line.startswith("host:")))')"
+  host="$(rustc --print host-tuple)"
   cargo build --quiet --locked --offline --manifest-path "$repo_dir/Cargo.toml" \
     -p mb-import-validate --bin mb-validate --target "$host"
   target_dir="$(cargo metadata --locked --offline --no-deps --format-version 1 \

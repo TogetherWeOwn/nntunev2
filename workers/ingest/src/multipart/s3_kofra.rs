@@ -1,5 +1,5 @@
 use super::*;
-use crate::multipart::{completed_media, s3_xml::Element, UploadTarget, S3_XML_NAMESPACE};
+use crate::multipart::{completed_media, s3_xml::Element, S3_XML_NAMESPACE};
 use quick_xml::escape::escape;
 
 impl S3CompletionSender {

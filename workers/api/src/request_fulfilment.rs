@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod dedupe_tests;
 mod deps;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
@@ -18,6 +20,8 @@ mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
 mod matching;
+#[cfg(test)]
+mod matching_connection_tests;
 #[cfg(test)]
 mod matching_tests;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
@@ -46,6 +50,8 @@ mod queue;
 mod queue_tests;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 pub(crate) mod ready_check;
+#[cfg(test)]
+mod ready_check_tests;
 mod regrant;
 mod review;
 #[cfg(test)]
@@ -317,6 +323,8 @@ pub struct FulfilmentJob {
     pub updated_at: i64,
     pub version: u64,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub requeues: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,6 +366,9 @@ pub fn auto_popular_request_id(target: &Target) -> String {
 const FOLLOW_UP: &str = "follow-up.";
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+const TRANSIENT: [&str; 2] = ["source_unavailable", "source_throttled"];
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
     let mbid = recording_mbid.to_ascii_lowercase();
     FulfilmentJob {
@@ -375,6 +386,7 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         updated_at: now,
         version: 0,
         last_error: None,
+        requeues: 0,
     }
 }
 

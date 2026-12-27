@@ -48,6 +48,15 @@ async function openScreens(
 	await page.goto(origin);
 }
 
+async function recordNavigationStarts(page: Page) {
+	const starts: string[] = [];
+	await page.exposeFunction('navigationStarted', (type: string) => { starts.push(type); });
+	await page.evaluate(() => {
+		window.navigation.addEventListener('navigate', ({ navigationType }) => window.navigationStarted(navigationType));
+	});
+	return starts;
+}
+
 for (const { name, width, height, colorScheme } of visualViewports) {
 	test(`admin upload at ${name}`, async ({ page, ingestOrigin }) => {
 		await page.setViewportSize({ width, height });
@@ -84,6 +93,7 @@ for (const [role, enabled] of [
 		await page.exposeFunction('queueFixture', () => { requests++; return queuePage([]); });
 		await openScreens(page, ingestOrigin, role, enabled);
 		await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+		const navigationStarts = await recordNavigationStarts(page);
 		await page.evaluate(async () => {
 			document.documentElement.dataset.fixtureDocument = 'original';
 			window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
@@ -94,6 +104,7 @@ for (const [role, enabled] of [
 		await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
 		await expect(page.getByRole('navigation', { name: 'Catalogue ingest' })).toHaveCount(0);
 		await expect(page.getByLabel('FLAC files')).toHaveCount(0);
+		expect(navigationStarts).toEqual([]);
 		expect(requests).toBe(0);
 	});
 }
@@ -462,10 +473,24 @@ test('a page hidden during detail aborts the old request and cached restore relo
 	await expect.poll(() => page.evaluate(() => window.detailAbortedAtReply)).toBe(true);
 	await expect(page.getByText('pending-review', { exact: false })).toHaveCount(0);
 
+	const navigationStarts = await recordNavigationStarts(page);
+	const documentRequested = Promise.withResolvers<void>();
+	const releaseDocument = Promise.withResolvers<void>();
+	await page.route('**/*', async (route) => {
+		if (route.request().isNavigationRequest()) {
+			documentRequested.resolve();
+			await releaseDocument.promise;
+		}
+		await route.fallback();
+	});
 	await page.evaluate(() => {
 		document.documentElement.dataset.fixtureDocument = 'original';
 		window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
 	});
+	await documentRequested.promise;
+	await expect.poll(() => navigationStarts).toEqual(['reload']);
+	expect(queueReads).toBe(1);
+	releaseDocument.resolve();
 	await expect(page.getByRole('heading', { name: 'Catalogue ingest' })).toBeVisible();
 	await expect(page.locator('html')).not.toHaveAttribute('data-fixture-document', 'original');
 	await expect(page.getByText('0 jobs on this page.')).toBeVisible();

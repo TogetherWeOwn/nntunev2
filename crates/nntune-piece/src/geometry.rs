@@ -20,7 +20,8 @@ impl PieceGeometry {
         let piece_bytes = (u128::from(plaintext_bytes) * u128::from(PIECE_MS)
             / u128::from(duration_ms))
         .clamp(1, u128::from(plaintext_bytes));
-        let piece_count = u32::try_from(u128::from(plaintext_bytes).div_ceil(piece_bytes))
+        // The player counts pieces from the duration alone, so this must too.
+        let piece_count = u32::try_from(duration_ms.div_ceil(PIECE_MS).min(plaintext_bytes))
             .map_err(|_| Error::BadGeometry)?;
         Ok(Self {
             plaintext_bytes,
@@ -34,18 +35,19 @@ impl PieceGeometry {
         self.piece_count
     }
 
-    /// The plaintext byte range of piece `n`: never empty, the last one short.
+    /// The plaintext byte range of piece `n`: never empty. The last one ends the
+    /// track, so it also holds the bytes that rounding left over.
     pub fn piece_range(&self, n: PieceIndex) -> Option<Range<u64>> {
         if n.0 >= self.piece_count {
             return None;
         }
         let start = u64::from(n.0) * self.piece_bytes;
-        Some(
-            start
-                ..start
-                    .saturating_add(self.piece_bytes)
-                    .min(self.plaintext_bytes),
-        )
+        let end = if n.0 + 1 == self.piece_count {
+            self.plaintext_bytes
+        } else {
+            start + self.piece_bytes
+        };
+        Some(start..end)
     }
 
     /// Milliseconds of listening clock a byte range costs, rounded up. The

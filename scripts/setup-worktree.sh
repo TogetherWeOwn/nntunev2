@@ -7,6 +7,7 @@ log="$marker_dir/setup.log"
 mkdir -p "$marker_dir"
 rm -f "$marker_dir/setup-done" "$marker_dir/setup-failed"
 echo "$$" >"$marker_dir/setup-running"
+hooks_report=
 
 finish() {
   local code=$?
@@ -20,6 +21,7 @@ finish() {
     } >"$marker_dir/setup-failed"
   fi
   rm -f "$marker_dir/setup-running"
+  if [ -n "$hooks_report" ]; then echo "$hooks_report" | tee -a "$log" >&2; fi
 }
 trap finish EXIT
 trap 'exit 1' INT TERM HUP
@@ -30,7 +32,7 @@ if [ -z "${T3CODE_PROJECT_ROOT:-}" ]; then
 fi
 
 cd "$worktree"
-git config core.hooksPath .githooks
+hooks_report=$(bash scripts/setup-hooks.sh 2>&1)
 { cargo fetch --locked && pnpm --dir apps/web install --frozen-lockfile; } 2>&1 | tee "$log"
 
 # shellcheck disable=SC2043

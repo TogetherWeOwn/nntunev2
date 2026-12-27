@@ -416,7 +416,10 @@ pub async fn run_verifying_step<B: BodySource, S: ScratchStore>(
             if adopted_spooled {
                 continue;
             }
-            #[allow(clippy::map_entry)]
+            #[allow(
+                clippy::map_entry,
+                reason = "entry borrow cannot be held across async scratch.head() calls"
+            )]
             if !progress.spool.contains_key(&idx) {
                 let mut adopted = Vec::new();
                 for n in 0..file.segment_ids.len() {
@@ -640,7 +643,10 @@ pub(crate) fn format_size_refused_event(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal async spool step passes explicit scratch, budget and deadline handles"
+)]
 async fn spool_one<B: BodySource, S: ScratchStore>(
     job_id: &str,
     round: u32,
@@ -906,7 +912,10 @@ fn feed_zeros_polled(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal logical stream decoder passes explicit segment, scratch and deadline handles"
+)]
 async fn stream_logical<S: ScratchStore>(
     segs: &[StagedSpoolSegment],
     total_segments: usize,
@@ -1158,7 +1167,10 @@ impl LogicalSink for BlockCounter<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal spooled verdict helper passes explicit recovery, scratch and deadline state"
+)]
 async fn judge_spooled<S: ScratchStore>(
     matched: Option<(&RecoverySet, &RecoveryFile)>,
     missing_segments: u32,
@@ -1332,8 +1344,14 @@ fn feed_par2_bytes(
 
 fn complete_packet_prefix(bytes: &[u8]) -> usize {
     let mut offset = 0usize;
-    while offset + 16 <= bytes.len() {
-        let len = u64::from_le_bytes(bytes[offset + 8..offset + 16].try_into().unwrap());
+    while let Some(header) = bytes
+        .get(offset..)
+        .and_then(|rest| rest.first_chunk::<16>())
+    {
+        let len = u64::from_le_bytes([
+            header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+            header[15],
+        ]);
         if len < 64 || len % 4 != 0 {
             break;
         }
@@ -1354,10 +1372,16 @@ fn complete_packet_prefix(bytes: &[u8]) -> usize {
 fn packets_within_bound(bytes: &[u8], max_packet: u64) -> bool {
     let mut offset = 0usize;
     while offset < bytes.len() {
-        if offset + 16 > bytes.len() {
+        let Some(header) = bytes
+            .get(offset..)
+            .and_then(|rest| rest.first_chunk::<16>())
+        else {
             return false;
-        }
-        let len = u64::from_le_bytes(bytes[offset + 8..offset + 16].try_into().unwrap());
+        };
+        let len = u64::from_le_bytes([
+            header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+            header[15],
+        ]);
         if len > max_packet || len < 64 || len % 4 != 0 {
             return false;
         }

@@ -59,7 +59,7 @@ pub fn s3_presign_part_test(credential_ms: u32, session_ms: u32, foreign: bool) 
         "FIXTUREACCESS".into(),
         "fixture-secret".into(),
     )
-    .unwrap();
+    .expect("test fixture");
     let context = EnvelopeContext {
         identities: [id(1), id(2), id(3), id(4), id(5), provider],
         plaintext_len: 1,
@@ -79,7 +79,7 @@ pub fn s3_presign_part_test(credential_ms: u32, session_ms: u32, foreign: bool) 
         millis,
     );
     serde_json::to_string(&result.map(|part| (part.url, part.ciphertext_bytes, part.expires_at)))
-        .unwrap()
+        .expect("test fixture")
 }
 
 #[wasm_bindgen]
@@ -268,16 +268,22 @@ async fn run(
     if mode.starts_with("sidecar") {
         let map_id = id(0xef);
         let mut enrollment =
-            DigestEnrollment::new(1, identities[1..].try_into().unwrap(), map_id).unwrap();
+            DigestEnrollment::new(1, identities[1..].try_into().expect("test fixture"), map_id)
+                .expect("test fixture");
         let context = EnvelopeContext {
             identities,
             plaintext_len: 1,
             header: enrollment.header().to_bytes(),
         };
-        let page = enrollment.seal_chunk(&[42]).unwrap().page.unwrap();
+        let page = enrollment
+            .seal_chunk(&[42])
+            .expect("test fixture")
+            .page
+            .expect("test fixture");
         let expected_page = hex::encode(&page);
-        let manifest = enrollment.finish().unwrap();
-        let put = SidecarPut::new(bucket, &context, &manifest, map_id, 0, &page).unwrap();
+        let manifest = enrollment.finish().expect("test fixture");
+        let put =
+            SidecarPut::new(bucket, &context, &manifest, map_id, 0, &page).expect("test fixture");
         let budget = if mode == "sidecar-expired" { 0 } else { 2000 };
         let completed = sender
             .put_sidecar(put, now() + Duration::from_millis(budget))
@@ -324,8 +330,12 @@ async fn run(
     };
     let plaintext_len = plaintext.len() as u64;
     let map_id = id(0xef);
-    let mut enrollment =
-        DigestEnrollment::new(plaintext_len, identities[1..].try_into().unwrap(), map_id).unwrap();
+    let mut enrollment = DigestEnrollment::new(
+        plaintext_len,
+        identities[1..].try_into().expect("test fixture"),
+        map_id,
+    )
+    .expect("test fixture");
     let header = enrollment.header();
     let mut context = EnvelopeContext {
         identities,
@@ -333,18 +343,22 @@ async fn run(
         header: header.to_bytes(),
     };
     let root = [17; 32];
-    let record =
-        readback.then(|| wrap_scheme2(&root, &context, enrollment.key().expose_secret()).unwrap());
+    let record = readback.then(|| {
+        wrap_scheme2(&root, &context, enrollment.key().expose_secret()).expect("test fixture")
+    });
     let sender = if kofra {
-        sender.with_media_address(record.as_ref().unwrap(), &Sha256::digest(plaintext).into())
+        sender.with_media_address(
+            record.as_ref().expect("test fixture"),
+            &Sha256::digest(plaintext).into(),
+        )
     } else {
         sender
     };
     let chunks: Vec<_> = plaintext
         .chunks(PLAIN_CHUNK_SIZE as usize)
-        .map(|chunk| enrollment.seal_chunk(chunk).unwrap())
+        .map(|chunk| enrollment.seal_chunk(chunk).expect("test fixture"))
         .collect();
-    let manifest = enrollment.finish().unwrap();
+    let manifest = enrollment.finish().expect("test fixture");
     let [environment, library, object, generation] =
         [1, 2, 0xab, 0xcd].map(|value| hex::encode(id(value)));
     let key = format!("media/{object}/{generation}");
@@ -410,7 +424,7 @@ async fn run(
     let configuration = initiated
         .as_ref()
         .map_or(configuration, |upload| upload.configuration());
-    let plan = Plan::new(target, header, plaintext_len).unwrap();
+    let plan = Plan::new(target, header, plaintext_len).expect("test fixture");
     let mut partition = plan.partition();
     let mut parts = Vec::new();
     let mut page = None;
@@ -422,7 +436,7 @@ async fn run(
                 bytes: sealed.bytes,
                 final_chunk: index + 1 == chunk_count,
             })
-            .unwrap();
+            .expect("test fixture");
         assert!(
             multipart_resume || part.is_none(),
             "expected a part only on finish"
@@ -433,7 +447,7 @@ async fn run(
             page = sealed.page;
         }
     }
-    parts.extend(partition.finish().unwrap());
+    parts.extend(partition.finish().expect("test fixture"));
     let binding = ResumeBinding {
         plan: if mode == "part-other" {
             Plan::new(
@@ -444,7 +458,7 @@ async fn run(
                 header,
                 plaintext_len,
             )
-            .unwrap()
+            .expect("test fixture")
         } else {
             plan
         },
@@ -515,7 +529,7 @@ async fn run(
         uploaded
     } else {
         part.verify_reply("\"fixture-etag\"".into(), checksum)
-            .unwrap()
+            .expect("test fixture")
     };
     let etag = receipt.etag.clone();
     let parts = [CheckpointPart {
@@ -533,7 +547,7 @@ async fn run(
             catalogue::prepare(
                 &context,
                 &manifest,
-                record.as_ref().unwrap(),
+                record.as_ref().expect("test fixture"),
                 map_id,
                 target,
             )
@@ -543,7 +557,8 @@ async fn run(
         None
     };
     let prepare = |receipt| {
-        SessionCompletion::prepare(binding, &context, vec![receipt], &checkpoint).unwrap()
+        SessionCompletion::prepare(binding, &context, vec![receipt], &checkpoint)
+            .expect("test fixture")
     };
     let dispatch_error = |error| JsValue::from_str(&format!("{error:?}"));
     let durable = initiated
@@ -560,7 +575,7 @@ async fn run(
         ) => {
             pending_publication
                 .as_ref()
-                .unwrap()
+                .expect("test fixture")
                 .assert_unpublished(target)
                 .await;
             // The synthetic origin confirms the upload and its part are still pending.
@@ -571,7 +586,9 @@ async fn run(
                     .as_bool(),
                 Some(true)
             );
-            let restored = part.verify_reply(etag.clone(), checksum).unwrap();
+            let restored = part
+                .verify_reply(etag.clone(), checksum)
+                .expect("test fixture");
             complete(prepare(restored)).await.map_err(dispatch_error)?
         }
         (result, _) => result.map_err(dispatch_error)?,
@@ -586,8 +603,9 @@ async fn run(
             .map_err(|error| JsValue::from_str(&format!("{error:?}")))?;
     }
     if let Some(record) = record {
-        let page = page.unwrap();
-        let put = SidecarPut::new(bucket, &context, &manifest, map_id, 0, &page).unwrap();
+        let page = page.expect("test fixture");
+        let put =
+            SidecarPut::new(bucket, &context, &manifest, map_id, 0, &page).expect("test fixture");
         let sidecars = [sender
             .put_sidecar(put, until)
             .await
@@ -601,7 +619,7 @@ async fn run(
             &completed,
             &sidecars,
         )
-        .unwrap();
+        .expect("test fixture");
         let envelope = EnrolledEnvelope {
             authorized_root: &root,
             context: &context,
@@ -631,6 +649,10 @@ async fn run(
     Ok(version.into())
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "wasm test fixture entrypoint threads JS callbacks for multipart resume scenarios"
+)]
 async fn resume_multipart<'a>(
     sender: &S3CompletionSender,
     binding: ResumeBinding<'a>,

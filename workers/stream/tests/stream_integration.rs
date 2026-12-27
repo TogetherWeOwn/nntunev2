@@ -270,7 +270,6 @@ fn drain_to_vec(mut stream: PlayStream) -> (Vec<u8>, PlayStream) {
     (body, stream)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn input<'a>(
     token: &'a str,
     track_id: &'a str,
@@ -411,7 +410,10 @@ fn miss_streams_segment_by_segment_and_hit_needs_no_dial() {
     stream
         .finalize(&mut pool, &mut cache, &mut meter)
         .expect("finalize");
-    println!("miss-path TTFB (dial + first segment + decode): {ttfb_miss:?}");
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "miss-path TTFB (dial + first segment + decode): {ttfb_miss:?}"
+    );
 
     let token2 = grant_for("track-a");
     let inp2 = input(&token2, "track-a", None, &server, &segments, None);
@@ -430,7 +432,10 @@ fn miss_streams_segment_by_segment_and_hit_needs_no_dial() {
         .finalize(&mut pool, &mut cache, &mut meter)
         .expect("hit finalize");
     assert_eq!((server.connects(), server.bodies()), (1, 3));
-    println!("hit-path TTFB (authorize+cache to first byte): {ttfb_hit:?}");
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "hit-path TTFB (authorize+cache to first byte): {ttfb_hit:?}"
+    );
     assert!(
         ttfb_hit < Duration::from_millis(100),
         "local hit TTFB budget: {ttfb_hit:?}"

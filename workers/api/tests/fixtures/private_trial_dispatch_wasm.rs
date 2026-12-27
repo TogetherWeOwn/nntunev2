@@ -11,7 +11,9 @@ pub async fn private_trial_dispatch_test(
     request: web_sys::Request,
     env: JsValue,
 ) -> Result<web_sys::Response, JsValue> {
-    crate::worker_entry::dispatch(request.into(), env.unchecked_into())
+    // No route under test here defers work, so the context is never called.
+    let context = worker::Context::new(JsValue::UNDEFINED.unchecked_into());
+    crate::worker_entry::dispatch(request.into(), env.unchecked_into(), &context)
         .await
         .map(Into::into)
         .map_err(|_| JsValue::from_str("private trial dispatch failed"))

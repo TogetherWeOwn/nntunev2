@@ -309,7 +309,9 @@ impl PrivateSource for Source {
         if self.corrupt_final_frame_once.replace(false) {
             assert!(!self.fixture.last.is_empty());
             assert_eq!(end, sealed_len);
-            *bytes.last_mut().unwrap() ^= 1;
+            if let Some(last) = bytes.last_mut() {
+                *last ^= 1;
+            }
         }
         if self.empty_media_once.replace(false) {
             // Return EOF on the first read with the same pinned response metadata.
@@ -359,7 +361,7 @@ impl PrivateSource for Source {
             .locator()
             .key()
             .strip_prefix("media/")
-            .unwrap();
+            .expect("fixture media key has media/ prefix");
         assert_eq!(
             pin.object_key,
             format!(

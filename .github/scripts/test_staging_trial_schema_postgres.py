@@ -10,7 +10,7 @@ import apply_migration as migrator
 import staging_apply
 import staging_trial_schema as trial
 from test_apply_migration_postgres import run_psql
-from test_ingest_session_migration_postgres import SEED, scratch_database
+from test_ingest_session_migration_postgres import SEED, require_disposable_runner, scratch_database
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,8 +187,7 @@ class TrialSchemaTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("requires the disposable GitHub-hosted PostgreSQL service")
+    require_disposable_runner()
     ENV = {
         "PATH": os.environ["PATH"], "PGHOSTADDR": "127.0.0.1", "PGPORT": "5432",
         "PGDATABASE": "nntune_ci", "PGUSER": "postgres", "PGPASSWORD": "ci-throwaway",

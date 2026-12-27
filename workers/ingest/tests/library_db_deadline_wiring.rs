@@ -91,7 +91,7 @@ fn admission(name: &str) -> &'static str {
     body(
         lib()
             .split_once("impl AdmissionLedger for PgAdmissionLedger")
-            .unwrap()
+            .expect("test fixture")
             .1,
         name,
     )
@@ -100,7 +100,7 @@ fn upsert() -> &'static str {
     body(
         production(include_str!("../src/queue_consumer.rs"))
             .split_once("impl MatchWriteRuntime for EdgeMatchWrite")
-            .unwrap()
+            .expect("test fixture")
             .1,
         "upsert",
     )
@@ -121,7 +121,7 @@ fn bounded<'a>(site: &str, source: &'a str, required: &[&str]) -> &'a str {
         args[..async_at].trim().is_empty(),
         "{site}: pass the DB operation first"
     );
-    let block_open = open + 1 + async_at + args[async_at..].find('{').unwrap();
+    let block_open = open + 1 + async_at + args[async_at..].find('{').expect("test fixture");
     let block_end = closing(&code, block_open, b'{', b'}');
     let operation = &source[block_open + 1..block_end];
     let operation_code = masked(operation, true);

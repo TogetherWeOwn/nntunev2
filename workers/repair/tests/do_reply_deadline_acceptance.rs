@@ -13,7 +13,7 @@ use nntune_repair::contract::{
 };
 
 fn drive<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let waker = futures_util::task::noop_waker();
     let mut cx = Context::from_waker(&waker);
     for _ in 0..100_000 {

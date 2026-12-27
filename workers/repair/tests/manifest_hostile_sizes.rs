@@ -25,7 +25,7 @@ fn manifest_json_for_sizes(sizes: &[u64]) -> Vec<u8> {
         "staging_id": "staging-0000000000000001",
         "files": files,
     }))
-    .unwrap()
+    .expect("manifest JSON serializes")
 }
 
 #[test]

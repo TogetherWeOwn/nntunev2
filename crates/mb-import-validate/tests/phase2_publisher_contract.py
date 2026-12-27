@@ -35,6 +35,9 @@ RETIRED = {
     "mbdump-recording_url.tsv",
     "mbdump-recording_music_video.tsv",
     "mbdump-recording_isrc.tsv",
+    "mbdump-recording_artist.tsv",
+    "mbdump-recording_redirect.tsv",
+    "mbdump-artist_redirect.tsv",
 }
 
 
@@ -105,6 +108,11 @@ class Phase2PublisherContract(unittest.TestCase):
         self.assertEqual(release_fields[1], b"11111111-1111-4111-8111-111111111111")
         self.assertEqual(release_fields[5], b"66666666-6666-4666-8666-666666666666")
 
+    def test_every_curated_table_is_published_or_retired(self) -> None:
+        curated = {path.name for path in EXPECTED.glob("mbdump-*.tsv")}
+        self.assertEqual(curated, PUBLISHED | RETIRED)
+        self.assertTrue(PUBLISHED.isdisjoint(RETIRED))
+
     def test_missing_extra_and_mutated_objects_refuse_admission(self) -> None:
         objects = inventory()
         raw, digest = canonical_manifest(objects)
@@ -113,10 +121,12 @@ class Phase2PublisherContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "closed publication set"):
             admit_bundle(missing, raw, digest)
 
-        extra = dict(objects)
-        extra["mbdump-url.tsv"] = (EXPECTED / "mbdump-url.tsv").read_bytes()
-        with self.assertRaisesRegex(ValueError, "closed publication set"):
-            admit_bundle(extra, raw, digest)
+        for name in sorted(RETIRED):
+            with self.subTest(retired=name):
+                extra = dict(objects)
+                extra[name] = (EXPECTED / name).read_bytes()
+                with self.assertRaisesRegex(ValueError, "closed publication set"):
+                    admit_bundle(extra, raw, digest)
 
         mutated = dict(objects)
         mutated["mbdump-work.tsv"] = b"0" + objects["mbdump-work.tsv"][1:]

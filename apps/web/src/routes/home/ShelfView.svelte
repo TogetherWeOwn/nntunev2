@@ -26,6 +26,7 @@
 		view = { kind: 'loading' };
 		try {
 			const owner = await account.capture();
+			if (signal.aborted) return;
 			if (!owner) return void (view = { kind: navigator.locks ? 'error' : 'unsupported' });
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal, session: { owner } });
 			const next: View = which === 'library'

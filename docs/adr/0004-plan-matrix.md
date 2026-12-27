@@ -12,7 +12,7 @@
   `x-plan-reset` headers (`retry-after` on 429) and an `upgrade_url: /pricing`
   body pointer. Pure decision in `workers/api/src/plan_limits.rs`; the DB wiring
   (subscriptions + usage reads) landed later in #914 and runs in the play path
-  (`issue_play_for_user` in `workers/api/src/handlers.rs`).
+  (`issue_play` in `workers/api/src/handlers.rs`).
 - **Revised:** 2026-12-05 — per-environment `plan_prices` rows come from the
   offline seed `.github/scripts/plan_prices_seed.py` (ADR 0005, price
   identity); staging/test mode only until live-mode admission lands.

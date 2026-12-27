@@ -558,8 +558,13 @@ impl Page {
                 })
             }
             Self::Album(page) => {
-                let (album, mut tracks, versions) = page.resolve(available);
-                tracks.retain(|t| t.available || !playable_only);
+                let (album, mut tracks, mut versions) = page.resolve(available);
+                if playable_only {
+                    tracks.retain(|t| t.available);
+                    versions.retain(|v| {
+                        v.playable_count > 0 || album.release_mbid.as_ref() == Some(&v.release_mbid)
+                    });
+                }
                 let tracks: Vec<_> = tracks
                     .into_iter()
                     .map(|t| Played {
@@ -1036,6 +1041,98 @@ mod tests {
         };
         assert_eq!(cover(Some(OPENED)), format!("/v1/releases/{OPENED}/art"));
         assert_eq!(cover(None), format!("/v1/releases/{OTHER}/art"));
+    }
+
+    #[test]
+    fn hiding_missing_music_also_hides_versions_with_nothing_to_play() {
+        const FIRST: &str = "2db7d61a-b687-4956-b67c-105a56011bef";
+        const DELUXE: &str = "1de625a1-55a5-4f8a-96f9-6d0a2a37ddcd";
+        const LIVE: &str = "088345b2-2604-344d-bf53-0fc1628629b8";
+        let page = |requested: Option<&str>| {
+            Page::Album(AlbumPage {
+                album: AlbumInfo {
+                    hit: AlbumHit {
+                        mbid: "group".into(),
+                        title: String::new(),
+                        r#type: None,
+                        year: None,
+                        artist_mbid: None,
+                        artist: None,
+                        art_url: String::new(),
+                    },
+                    release_mbid: None,
+                },
+                requested: requested.map(String::from),
+                editions: [(FIRST, "a"), (DELUXE, "b"), (LIVE, "c")]
+                    .map(|(release, recording)| Edition {
+                        releases: vec![release.into()],
+                        title: String::new(),
+                        year: None,
+                        countries: Vec::new(),
+                        tracks: [recording, "z"]
+                            .map(|mbid| AlbumTrack {
+                                mbid: mbid.into(),
+                                title: String::new(),
+                                medium_no: 1,
+                                track_no: 1,
+                                duration_ms: None,
+                                artist: None,
+                                artist_mbid: None,
+                                release_mbid: release.into(),
+                                available: false,
+                                track_id: None,
+                                other_version: false,
+                                explicit: None,
+                            })
+                            .into(),
+                    })
+                    .into(),
+                group: vec![FIRST.into(), DELUXE.into(), LIVE.into()],
+            })
+        };
+        // Only the first edition has anything to play, and only one of its two songs.
+        let available: Playable = [(
+            "a".to_owned(),
+            Audio {
+                release: Some(FIRST.into()),
+                track_id: None,
+            },
+        )]
+        .into_iter()
+        .collect();
+        let listed = |requested, playable_only, copies: &Playable| {
+            let rendered = page(requested).render(
+                copies,
+                &Default::default(),
+                playable_only,
+                &Default::default(),
+                &Default::default(),
+            );
+            let versions = rendered["versions"].as_array().cloned().unwrap_or_default();
+            let ids: Vec<String> = versions
+                .iter()
+                .map(|v| v["release_mbid"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            (ids, rendered["album"]["release_mbid"].clone())
+        };
+        assert_eq!(listed(None, false, &available).0, [FIRST, DELUXE, LIVE]);
+        assert_eq!(listed(None, true, &available).0, [FIRST]);
+        assert_eq!(
+            listed(Some(DELUXE), true, &available),
+            (vec![FIRST.to_owned(), DELUXE.to_owned()], DELUXE.into())
+        );
+        assert_eq!(
+            listed(Some(DELUXE), false, &available).0,
+            [FIRST, DELUXE, LIVE]
+        );
+        assert_eq!(
+            listed(None, true, &Playable::default()),
+            (vec![FIRST.to_owned()], FIRST.into())
+        );
+        assert_eq!(
+            listed(Some(LIVE), true, &Playable::default()),
+            (vec![LIVE.to_owned()], LIVE.into())
+        );
     }
 
     #[test]

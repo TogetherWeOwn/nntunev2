@@ -69,10 +69,10 @@ pub(super) async fn prepare(
             &map_id,
             &intent.header,
         )
-        .unwrap();
-    let offset = i64::try_from(intent.plaintext_len).unwrap();
-    let geometry = DigestGeometry::new(intent.plaintext_len).unwrap();
-    let sealed = i64::try_from(geometry.sealed_len()).unwrap();
+        .expect("test fixture");
+    let offset = i64::try_from(intent.plaintext_len).expect("test fixture");
+    let geometry = DigestGeometry::new(intent.plaintext_len).expect("test fixture");
+    let sealed = i64::try_from(geometry.sealed_len()).expect("test fixture");
     let scope = CompletionScope {
         environment,
         library,
@@ -92,18 +92,18 @@ pub(super) async fn prepare(
             include_str!("catalogue_upload_wasm.sql"),
         ))
         .await
-        .unwrap();
+        .expect("test fixture");
     writer
         .execute(
             "INSERT INTO public.storage_environments VALUES ($1::text::uuid)",
             &[&ids[1]],
         )
         .await
-        .unwrap();
+        .expect("test fixture");
     writer.execute(
         "INSERT INTO public.storage_library_namespaces VALUES ($1::text::uuid, $2::text::uuid, NULL)",
         &[&ids[2], &ids[1]],
-    ).await.unwrap();
+    ).await.expect("test fixture");
     writer
         .query_one(
             "SELECT pg_temp.prepare_catalogue_candidate($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -119,7 +119,7 @@ pub(super) async fn prepare(
             ],
         )
         .await
-        .unwrap();
+        .expect("test fixture");
     writer.execute(
         "INSERT INTO public.ingest_session_reservations
          (id, library_id, principal_id, idempotency_key, fingerprint, absolute_deadline,
@@ -130,15 +130,15 @@ pub(super) async fn prepare(
                  $5::text::uuid, 1, $6, $7::text::uuid, $5::text::uuid, $8::text::uuid, $9, $10)",
         &[&SESSION, &ids[2], &OWNER, &scope.fingerprint.as_slice(), &ids[4],
           &offset, &LEASE, &ids[3], &target.bucket, &target.upload_id],
-    ).await.unwrap();
+    ).await.expect("test fixture");
 
     let retain_until = i64::try_from(
         now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .expect("test fixture")
             .as_secs(),
     )
-    .unwrap()
+    .expect("test fixture")
         + 600;
     PendingPublication {
         writer,
@@ -156,7 +156,7 @@ impl PendingPublication {
                 self.retain_until
             ))
             .await
-            .unwrap()
+            .expect("test fixture")
             .is_none(),
             "failed completion recorded a durable outcome"
         );
@@ -174,7 +174,7 @@ impl PendingPublication {
                   &hex::encode(self.intent.map_id), &RELEASE],
             )
             .await
-            .unwrap();
+            .expect("test fixture");
         assert!(
             row.get::<_, bool>(0),
             "the exact upload must remain pending"
@@ -196,7 +196,7 @@ pub(super) async fn publish(
     } = pending;
     let [environment, library, object_id, _, configuration] = intent.identities;
     let bucket = verified.inventory().bucket();
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     stage_completion(
         &mut tx,
         &scope,
@@ -210,14 +210,14 @@ pub(super) async fn publish(
         retain_until,
     )
     .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    .expect("test fixture");
+    tx.commit().await.expect("test fixture");
 
     let mut outcomes = postgres::connect().await;
     let committed = read_completion(&mut outcomes, &scope, async |_, _| Ok(retain_until))
         .await
-        .unwrap()
-        .unwrap();
+        .expect("test fixture")
+        .expect("test fixture");
     assert!(verified.matches_committed_outcome(&committed));
     let seek = verified
         .flac_plaintext_range(&object.media, &object.plaintext_sha256, 5020..5021)
@@ -241,7 +241,7 @@ pub(super) async fn publish(
             ],
         )
         .await
-        .unwrap();
+        .expect("test fixture");
     let page_versions: Vec<_> = committed.page_versions.iter().map(String::as_str).collect();
     let upload = VerifiedUpload {
         scope,
@@ -269,8 +269,8 @@ pub(super) async fn publish(
             object: &object,
         }],
     };
-    let lookup = release_lookup(ALBUM).unwrap();
-    let mut tx = writer.transaction().await.unwrap();
+    let lookup = release_lookup(ALBUM).expect("test fixture");
+    let mut tx = writer.transaction().await.expect("test fixture");
     let occurrence = VerifiedOccurrence {
         job_id: job.job_id,
         owner_id: OWNER,
@@ -341,15 +341,16 @@ pub(super) async fn publish(
             &[&RELEASE],
         )
         .await
-        .unwrap()
+        .expect("test fixture")
         .get::<_, bool>(0));
-    let StageOutcome::Staged(tracks) = stage_upload(&mut tx, None).await.unwrap() else {
+    let StageOutcome::Staged(tracks) = stage_upload(&mut tx, None).await.expect("test fixture")
+    else {
         panic!("expected the committed FLAC to publish");
     };
     let [track] = tracks.as_slice() else {
         panic!("expected one canonical track");
     };
-    tx.commit().await.unwrap();
+    tx.commit().await.expect("test fixture");
 
     serde_json::json!({
         "track": track,

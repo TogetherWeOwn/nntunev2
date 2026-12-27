@@ -10,7 +10,8 @@ Cargo.lock
 !/workers/mb/Cargo.lock
 !/workers/repair/Cargo.lock
 !/workers/transcode/Cargo.lock
-.cargo/
+**/.cargo/*
+!/.cargo/config.toml
 
 /pkg/
 /wasm-pack.log

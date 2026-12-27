@@ -182,7 +182,10 @@ pub fn select_track_for_source_sql() -> &'static str {
     "SELECT id::text, release_id::text, medium_no, track_no, mbid::text FROM tracks WHERE release_id = $1::text::uuid AND medium_no = $2 AND track_no = $3"
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public source row builder takes explicit persisted column inputs"
+)]
 pub fn original_source_for_track(
     persisted_job_id: &str,
     release_id: &str,

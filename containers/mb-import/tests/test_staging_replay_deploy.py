@@ -1363,7 +1363,7 @@ class MirrorPostgresTest(unittest.TestCase):
     columns the next writer's migration adds (titles_sequence and revision)."""
 
     def setUp(self):
-        port = int(os.environ.get("MB_REFRESH_TEST_PORT", "5432"))
+        port = int(os.environ.get("PGPORT", "5432"))
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1", "PGPORT": str(port),
                  "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci", "PGPASSWORD": "synthetic-fixture-only"}
         self.env = admin

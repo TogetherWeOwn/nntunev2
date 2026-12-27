@@ -793,6 +793,7 @@ const CATALOGUE_FRESH_CASES = [
   'catalogue collections expose member-scoped array contracts for a fresh account',
   'Library renders the real API state for a fresh account',
   'admin-published rich catalogue is shared by two fresh accounts',
+  'Other versions follows the missing music setting across reloads without losing the opened edition',
 ] as const;
 const M1_NAMED_CASES = [
   ['ingest-play-meter.spec.ts', 'ingested track carries recording_mbids'],
@@ -825,7 +826,7 @@ test.describe('journey evidence gate (all-skipped must fail)', () => {
       ...CONFIGURED_JOURNEY_ENV, SHARED_CATALOGUE_PUBLISHED: 'true',
     });
     expect(result.status).toBe(0);
-    expect(result.summary).toContain('| 15 | 4 | 11 | 0 |');
+    expect(result.summary).toContain('| 16 | 5 | 11 | 0 |');
     for (const name of CATALOGUE_FRESH_CASES) {
       expect(result.summary).toContain(`catalogue.spec.ts: ${name} | passed |`);
     }
@@ -843,7 +844,7 @@ test.describe('journey evidence gate (all-skipped must fail)', () => {
     const xml = suiteXml(cases + parkedM1Cases());
     const result = runGateScript(xml, CONFIGURED_JOURNEY_ENV);
     expect(result.status).toBe(0);
-    expect(result.summary).toContain('| 15 | 3 | 12 | 0 |');
+    expect(result.summary).toContain('| 16 | 4 | 12 | 0 |');
     expect(result.summary).toContain(`${name} | skipped |`);
     expect(result.summary).not.toContain(`${name} | passed |`);
     expect(result.summary).toContain('PARKED: shared catalogue requires an admin-consumer publish');

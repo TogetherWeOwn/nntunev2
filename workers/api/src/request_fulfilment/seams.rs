@@ -17,7 +17,10 @@ pub struct AlbumMatch {
     pub same_edition: bool,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait Mirror {
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError>;
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError>;
@@ -73,7 +76,10 @@ pub struct HandoffError {
     pub code: &'static str,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait IngestHandoff {
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError>;
     async fn poll(&self, ticket: &str) -> Result<IngestStatus, HandoffError>;

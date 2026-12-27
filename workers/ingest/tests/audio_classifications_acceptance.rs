@@ -55,7 +55,7 @@ fn manifest_for(
     if frozen {
         value["effective_discs"] = json!(vec![1; titles.len()]);
     }
-    AcceptedAudioManifest::parse(&value.to_string()).unwrap()
+    AcceptedAudioManifest::parse(&value.to_string()).expect("test fixture")
 }
 
 fn manifest(titles: &[&str]) -> AcceptedAudioManifest {
@@ -66,7 +66,7 @@ fn checkpoint(
     manifest: &AcceptedAudioManifest,
     evidence: &[Option<MirrorEvidence>],
 ) -> nntune_ingest::audio_classifications::ClassificationCheckpoint {
-    classify_entries(manifest, evidence).unwrap()
+    classify_entries(manifest, evidence).expect("test fixture")
 }
 
 fn verified(recording: &str) -> MirrorEvidence {

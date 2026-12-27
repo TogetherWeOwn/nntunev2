@@ -173,13 +173,13 @@ pub fn run_repair(
         } else if stored_req.staging_id != req.staging_id && stored_req.files == req.files {
             let _ = fs::remove_file(&result_path);
             let _ = fs::remove_dir_all(dir.join("out"));
-            write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
+            write_atomic(&request_path, &json_bytes(req)?)?;
         } else {
             return Err(ApiError::new(409, "repair_manifest_conflict"));
         }
     } else {
         fs::create_dir_all(dir.join("in"))?;
-        write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
+        write_atomic(&request_path, &json_bytes(req)?)?;
     }
 
     // Materialise staged inputs under their real names in a fresh work
@@ -277,13 +277,12 @@ pub fn run_repair(
         }
     };
 
-    write_atomic(&result_path, &serde_json::to_vec(&result).unwrap())?;
-    eprintln!(
-        "repair job={} round={} status={:?} outputs={}",
-        req.job_id,
-        req.round,
-        result.status,
-        result.files.len()
+    write_atomic(&result_path, &json_bytes(&result)?)?;
+    let (job, round) = (&req.job_id, req.round);
+    let (status, outputs) = (result.status, result.files.len());
+    let _ = writeln!(
+        io::stderr(),
+        "repair job={job} round={round} status={status:?} outputs={outputs}"
     );
     Ok(result)
 }
@@ -562,7 +561,8 @@ fn respond_json(stream: &mut impl Write, status: u16, body: &[u8]) -> io::Result
 }
 
 fn respond_error(stream: &mut impl Write, err: &ApiError) -> io::Result<()> {
-    let body = serde_json::to_vec(&serde_json::json!({"error": err.code})).unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"error": err.code})).map_err(io::Error::other)?;
     respond_json(stream, err.status, &body)
 }
 
@@ -594,7 +594,7 @@ fn handle(stream: &mut std::net::TcpStream, config: &ServerConfig, gate: &RwLock
                     serde_json::from_slice(&body).map_err(|_| ApiError::invalid())?;
                 let _guard = gate.write().unwrap_or_else(|e| e.into_inner());
                 let result = run_repair(config, &job_req)?;
-                respond_json(stream, 200, &serde_json::to_vec(&result).unwrap())?;
+                respond_json(stream, 200, &json_bytes(&result)?)?;
             }
             ("POST", "/cleanup") => {
                 let body = read_json_body(stream, &req)?;
@@ -627,8 +627,7 @@ fn handle(stream: &mut std::net::TcpStream, config: &ServerConfig, gate: &RwLock
                     let mut reader = BodyReader::new(&mut *stream, &req)?;
                     store_input(config, &job, round, &key, &mut reader, req.content_length)?
                 };
-                let body =
-                    serde_json::to_vec(&serde_json::json!({"key": key, "size": size})).unwrap();
+                let body = json_bytes(&serde_json::json!({"key": key, "size": size}))?;
                 respond_json(stream, 201, &body)?;
             }
             ("GET", path) => {
@@ -669,4 +668,8 @@ pub fn serve(listener: TcpListener, config: Arc<ServerConfig>) -> io::Result<()>
         std::thread::spawn(move || handle(&mut stream, &config, &gate));
     }
     Ok(())
+}
+
+fn json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(value).map_err(|_| ApiError::new(500, "repair_unavailable"))
 }

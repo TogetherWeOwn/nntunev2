@@ -10,15 +10,18 @@ const SEARCHABLE_FROM = 8;
 
 export const playlistHref = (id: string) => `/playlist/${encodeURIComponent(id)}`;
 
+/** Opens a playlist once it is made, unless the member has gone to another page meanwhile. */
 export async function createPlaylistAndOpen(folder?: string) {
+	const { pathname } = window.location;
 	const row = await memberPlaylists.create({ folder });
-	if (row) await goto(playlistHref(row.id));
+	if (row && window.location.pathname === pathname) await goto(playlistHref(row.id));
 }
 
 export async function playlistFromLiked(ids: readonly string[]) {
+	const { pathname } = window.location;
 	await memberPlaylists.load();
 	const row = await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids });
-	if (row) await goto(playlistHref(row.id));
+	if (row && window.location.pathname === pathname) await goto(playlistHref(row.id));
 }
 
 export const createFolder = () =>

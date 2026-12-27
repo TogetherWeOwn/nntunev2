@@ -1,11 +1,13 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError, type HiddenArtist, type HiddenTrack } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
-import type { Track } from '../player/queue.js';
+import { observeAccountSession, signInSettled } from '../auth-fence.js';
+import type { RecordingId } from '../catalogue/ids.js';
+import { recordingOf, type Track } from '../player/queue.js';
 
-export type HideTarget = { recordingMbid?: string | null; artistMbid?: string | null };
+export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
+const SIGN_IN_TURNS = 3;
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function createHidden() {
@@ -33,12 +35,20 @@ function createHidden() {
 		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
+	/** Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
+	async function settledClient() {
+		for (let turn = 1; ; turn++) {
+			await signInSettled();
+			try { return await client(); } catch (cause) { if (turn === SIGN_IN_TURNS) throw cause; }
+		}
+	}
+
 	function load() {
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await (await client()).getHidden();
+				const list = await (await settledClient()).getHidden();
 				if (run !== epoch) return;
 				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
 				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);
@@ -95,8 +105,8 @@ function createHidden() {
 		isTrackHidden: (target: HideTarget) => has(tracks, target.recordingMbid),
 		isArtistHidden: (target: HideTarget) => has(artists, target.artistMbid),
 		isBlocked: (target: HideTarget) => has(tracks, target.recordingMbid) || has(artists, target.artistMbid),
-		hideTrack: (id: string, title: string, artist: string) => change('track', id, { id: id.toLowerCase(), title, artist }),
-		unhideTrack: (id: string) => change('track', id, null),
+		hideTrack: (id: RecordingId, title: string, artist: string) => change('track', id, { id: id.toLowerCase(), title, artist }),
+		unhideTrack: (id: RecordingId) => change('track', id, null),
 		hideArtist: (id: string, name: string) => change('artist', id, { id: id.toLowerCase(), name }),
 		unhideArtist: (id: string) => change('artist', id, null)
 	};
@@ -105,13 +115,45 @@ function createHidden() {
 
 export const hidden = createHidden();
 
-export const isQueueTrackBlocked = (track: Track) =>
-	hidden.isBlocked({ recordingMbid: track.recordingMbid ?? track.id, artistMbid: track.artistMbid });
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export const queueTrackMenuActions = (track: Track) =>
-	hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
+export const isQueueTrackBlocked = (track: Track) => {
+	const playId = track.id as string;
+	return hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid }) ||
+		(!sameId(recordingOf(track), playId) && hidden.isTrackHidden({ recordingMbid: playId }));
+};
 
-export function hiddenMenuActions(song: { recordingMbid?: string | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
+export function queueTrackHiddenIds(track: Track): RecordingId[] {
+	const recording = recordingOf(track);
+	const playId = track.id as string;
+	const ids: RecordingId[] = [];
+	if (MBID.test(recording) && hidden.isTrackHidden({ recordingMbid: recording })) ids.push(recording);
+	if (!sameId(recording, playId) && MBID.test(playId) && hidden.isTrackHidden({ recordingMbid: playId })) ids.push(playId);
+	return ids;
+}
+
+export function queueTrackHideTarget(track: Track): RecordingId {
+	return queueTrackHiddenIds(track)[0] ?? recordingOf(track);
+}
+
+export const queueTrackMenuActions = (
+	track: Track,
+	details?: { title?: string; artist?: string | null; artistMbid?: string | null }
+) => {
+	const title = details?.title ?? track.title;
+	const artist = details && 'artist' in details ? details.artist : (track.artistName ?? track.artist);
+	const artistMbid = details && 'artistMbid' in details ? details.artistMbid : track.artistMbid;
+	const hiddenIds = queueTrackHiddenIds(track);
+	if (hiddenIds.length > 0) {
+		return [
+			{ label: 'Show this song', run: () => { for (const id of hiddenIds) void hidden.unhideTrack(id); } },
+			...hiddenMenuActions({ title, artist, artistMbid })
+		];
+	}
+	return hiddenMenuActions({ recordingMbid: recordingOf(track), title, artist, artistMbid });
+};
+
+export function hiddenMenuActions(song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {
 	const recordingMbid = MBID.test(song.recordingMbid ?? '') ? song.recordingMbid : null;
 	const artistMbid = MBID.test(song.artistMbid ?? '') ? song.artistMbid : null;
 	const artist = song.artist?.trim() ?? '';

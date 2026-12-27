@@ -69,11 +69,21 @@ fn one_category_produces_one_cat_value_without_a_comma() {
 
 #[test]
 fn empty_category_list_omits_cat_entirely() {
-    let url = build_search_url(&params("kind", &[], 25, 0)).expect("no categories must build");
-    assert!(
-        decoded_values(&url, "cat").is_empty(),
-        "no cat parameter (not even an empty one) may ride the URL: {url}"
-    );
+    let cases: &[(&str, &[u32], &[&str])] = &[
+        ("kind", &[], &[]),
+        ("kind&cat=9999&cat=8888", &[], &[]),
+        ("kind&cat=9999&cat=8888", &[3000, 3040], &["3000,3040"]),
+    ];
+    for &(query, categories, expected_cat) in cases {
+        let url = build_search_url(&params(query, categories, 25, 0))
+            .expect("in-contract categories and query must build");
+        assert_eq!(
+            decoded_values(&url, "cat"),
+            expected_cat,
+            "only the category list may supply cat values; url: {url}"
+        );
+        assert_eq!(decoded_values(&url, "q"), [query], "url: {url}");
+    }
 }
 
 #[test]

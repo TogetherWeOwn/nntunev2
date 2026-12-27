@@ -115,6 +115,10 @@ impl SealedFixture {
         &self.origin
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "sealed fixture sender takes explicit writer, auth, storage, timing and callback handles"
+    )]
     pub(crate) async fn send<T>(
         &self,
         writer: &mut Client,

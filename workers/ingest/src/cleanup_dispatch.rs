@@ -121,7 +121,10 @@ async fn handoff<S: Future<Output = Result<(), ()>>, A: Future<Output = Result<b
 mod wasm_test {
     use super::{enqueue_claim, CleanupClaim, CleanupKind, Env};
     use std::future::ready;
-    use worker::wasm_bindgen::{self, prelude::*};
+    use worker::{
+        js_sys::Function,
+        wasm_bindgen::{self, prelude::*},
+    };
 
     #[wasm_bindgen]
     pub async fn cleanup_dispatch_test(
@@ -130,6 +133,7 @@ mod wasm_test {
         claim_id: String,
         terminal: bool,
         delay_seconds: i32,
+        ack: Function,
     ) -> Result<(), JsValue> {
         let kind = if terminal {
             CleanupKind::TerminalReconcile
@@ -138,9 +142,11 @@ mod wasm_test {
         };
         let claim = CleanupClaim::from_committed_row(session_id, kind, claim_id, delay_seconds)
             .ok_or_else(|| JsValue::from_str("invalid fixture claim"))?;
-        enqueue_claim(&env, claim, |_, _, _| ready(Ok(true)))
-            .await
-            .map_err(|error| JsValue::from_str(&format!("{error:?}")))
+        enqueue_claim(&env, claim, |_, _, _| {
+            ready(ack.call0(&JsValue::NULL).map(|_| true).map_err(|_| ()))
+        })
+        .await
+        .map_err(|error| JsValue::from_str(&format!("{error:?}")))
     }
 }
 

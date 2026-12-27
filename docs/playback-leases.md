@@ -9,10 +9,8 @@ play grant is minted.
 
 Headless playback is behind the API Worker's `HEADLESS_PLAYBACK` var, which
 is off by default. While it is off, the play routes accept only a session
-cookie, the end route does not exist, and a cookie renewal for a play that
-is no longer live may start a new play unless the session has a verified
-binding. Everything below about `ntk_` keys, ending a play and the `409` for
-stale renewals applies once it is on.
+cookie and the end route does not exist. Everything below about `ntk_` keys
+and ending a play applies once it is on.
 
 ## Authentication
 
@@ -51,9 +49,11 @@ Grants from `POST /v1/plays` stream through the stream Worker's
 to that URL, never to an origin you configured yourself. A `null`
 `stream_url` means this environment has no approved stream origin, so
 playback is unavailable. Tracks that are only in opt-in private
-music storage play only in the web player today. If a start succeeds but
-the stream request cannot serve the track, end the play to free its
-lease.
+music storage play only in the web player today, so while private playback
+is on, a new start for one answers `404` and takes no lease. Such a start
+answers `503` when the stream Worker cannot say whether it holds the track;
+retry it. Renewals are not checked. If a start succeeds but the stream
+request cannot serve the track, end the play to free its lease.
 
 ## Lifecycle
 

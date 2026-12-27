@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { SeekController, type SeekFetch } from './seekController.js';
+import { SeekController, type SeekFetch, type SeekResult } from './seekController.js';
 
 const CHUNK = 64;
 const MAX_BOUNDED_BYTES = 8 * CHUNK;
@@ -156,6 +156,83 @@ const rejectionCases: RejectionCase[] = [
 ];
 
 describe('SeekController rejected-response cleanup', () => {
+	it.each([
+		{ name: 'open-ended 200', end: undefined, delayDone: false },
+		{ name: 'finite 206', end: 0, delayDone: false },
+		{ name: '206 end-of-stream check', end: 0, delayDone: true }
+	])('times out before a delayed read returns for $name', async ({ end, delayDone }) => {
+		const response = end === undefined ? new Response(patternBytes(1)) : validRangeResponse(0, end);
+		const body = response.body!;
+		const reader = body.getReader();
+		const read = reader.read.bind(reader);
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		reader.read = async () => {
+			const chunk = await read();
+			if (chunk.done === delayDone) {
+				started.resolve();
+				await release.promise;
+			}
+			return chunk;
+		};
+		vi.spyOn(body, 'getReader').mockReturnValue(reader);
+		const controller = new SeekController('https://audio.example/track', async () => response, {
+			deadlineMs: 10
+		});
+
+		vi.useFakeTimers();
+		try {
+			const result = controller.seek(0, end).catch((error: DOMException) => error.name);
+			await started.promise;
+			await vi.advanceTimersByTimeAsync(10);
+			expect(await Promise.race([result, 'pending'])).toBe('TimeoutError');
+			expect(controller.pending).toBe(false);
+			expect(controller.completed).toBe(0);
+			expect(body.locked).toBe(false);
+		} finally {
+			release.resolve();
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(['abort', 'replacement'])(
+		'keeps the newest seek when %s starts another seek during stream cancellation',
+		async (mode) => {
+			const reading = Promise.withResolvers<void>();
+			let nested!: Promise<SeekResult>;
+			const stream = new ReadableStream<Uint8Array>(
+				{
+					pull() {
+						reading.resolve();
+					},
+					cancel() {
+						nested = controller.seek(2, 2);
+					}
+				},
+				{ highWaterMark: 0 }
+			);
+			const controller = new SeekController('https://audio.example/track', async (_, { headers }) => {
+				if (headers.range === 'bytes=0-') return new Response(stream);
+				return headers.range === 'bytes=2-2' ? validRangeResponse(2, 2) : validRangeResponse(3, 3);
+			});
+
+			const first = controller.seek(0);
+			await reading.promise;
+			if (mode === 'abort') controller.abort();
+			const other = controller.seek(3, 3);
+			const [older, latest] = mode === 'abort' ? [nested, other] : [other, nested];
+
+			await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+			await expect(older).rejects.toMatchObject({ name: 'AbortError' });
+			const result = await latest;
+			expect(result.generation).toBe(3);
+			expect(result.bytes).toEqual(patternBytes(1, mode === 'abort' ? 3 : 2));
+			expect(controller.aborted).toBe(2);
+			expect(controller.completed).toBe(1);
+			expect(controller.pending).toBe(false);
+		}
+	);
+
 	it.each(rejectionCases)(
 		'releases the unused body of a rejected response: $name',
 		async ({ seekArgs, makeResponse, errorPattern }) => {

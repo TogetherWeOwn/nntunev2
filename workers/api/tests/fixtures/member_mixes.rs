@@ -45,7 +45,7 @@ fn member_mixes_are_session_only_checked_and_never_cached() {
     assert_eq!(thin.status, 200, "{}", thin.body);
     let body: serde_json::Value = serde_json::from_str(&thin.body).unwrap();
     assert_eq!((body["mixes"].clone(), body["reason"].clone()), (serde_json::json!([]), "no_history".into()));
-    assert_eq!(*h.store.playable_asked.borrow(), vec![Some(crate::mixes::MAX_CANDIDATES)]);
+    assert_eq!(*h.store.playable_asked.borrow(), vec![crate::mixes::MAX_CANDIDATES]);
     // With Tailored recommendations off nothing is read for the mixes.
     h.store
         .member_settings

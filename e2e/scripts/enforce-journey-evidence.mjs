@@ -87,6 +87,7 @@ const CATALOGUE_CASES = [
   'catalogue aliases return the same library for each fresh account',
   'catalogue collections expose member-scoped array contracts for a fresh account',
   'Library renders the real API state for a fresh account',
+  'Other versions follows the missing music setting across reloads without losing the opened edition',
 ].map((match) => ({ file: 'catalogue.spec.ts', match }));
 const NAMED_JOURNEYS = [...CATALOGUE_CASES, ...ALLOWED_SKIPS];
 

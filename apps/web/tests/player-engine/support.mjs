@@ -130,7 +130,7 @@ export class Sealer {
 
 export function pieceSource({ sealer, file, durationMs, script = () => null, delayMs = 0 }) {
 	const pieceBytes = Math.floor((file.length * 10_000) / durationMs);
-	const count = Math.ceil(file.length / pieceBytes);
+	const count = Math.ceil(durationMs / 10_000);
 	const log = [];
 	const attempts = new Map();
 	const fetchPiece = async (n, signal) => {
@@ -148,7 +148,7 @@ export function pieceSource({ sealer, file, durationMs, script = () => null, del
 		const scripted = script(n, attempt);
 		if (scripted) return scripted;
 		if (n >= count) return { kind: 'not_found' };
-		const bytes = await sealer.seal(n, file.subarray(n * pieceBytes, Math.min(file.length, (n + 1) * pieceBytes)));
+		const bytes = await sealer.seal(n, file.subarray(n * pieceBytes, n + 1 === count ? file.length : (n + 1) * pieceBytes));
 		return { kind: 'piece', bytes };
 	};
 	return { fetchPiece, log, count };

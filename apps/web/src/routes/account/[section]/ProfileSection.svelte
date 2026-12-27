@@ -39,6 +39,7 @@
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
+		if (saving) return;
 		saving = true;
 		saved = false;
 		failure = null;

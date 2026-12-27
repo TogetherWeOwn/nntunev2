@@ -307,7 +307,11 @@ fn emit_meter_batch_for_issued_grant() {
     let auth =
         authorization_header(Some(meter_key.as_bytes()), now, &body).expect("sign stream batch");
     let body = std::str::from_utf8(&body).expect("JSON is UTF-8");
-    println!("STREAM_METER_BATCH {}", serde_json::json!([auth, body]));
+    std::io::Write::write_fmt(
+        &mut std::io::stdout().lock(),
+        format_args!("STREAM_METER_BATCH {}\n", serde_json::json!([auth, body])),
+    )
+    .expect("write stream meter batch");
 }
 
 fn grant_v2(play_id: &str) -> String {
