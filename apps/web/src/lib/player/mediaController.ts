@@ -322,14 +322,20 @@ export function createMediaController(
 		if (transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
 			transport.matches(() => queue.snapshot === base)) {
 			if (grantBusy()) return;
-			const target = currentTrack(next);
-			const source = target && queue.sourceForQueuedPlay(target.id);
-			if (source) void playSelected(next, next.currentIndex, source);
-			return;
+			void graph.wake();
+			return prepareNext(next);
 		}
 		if (queue.snapshot !== base) return;
 		if (origin === 'system') navigateQueue((state) => nextTrack(state, skip));
 		else selection.commit(next);
+	}
+
+	function prepareNext(next: QueueState): void {
+		const target = currentTrack(next);
+		const source = target && queue.sourceForQueuedPlay(target.id);
+		if (target && source) void preparePlay(target.id, source.isCurrent,
+			(grant) => playSelected(queue.snapshot, next.currentIndex, grant, '', grant),
+			{ nextIndex: next.currentIndex });
 	}
 
 	function navigateQueue(step: (state: QueueState) => QueueState): void {
@@ -436,19 +442,29 @@ export function createMediaController(
 	}
 
 	async function preparePlay(trackId: string, isEligible: () => boolean, publish: (source: BrowserPlaybackSource) => Promise<void>,
-		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory }:
-		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void } = {}) {
+		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory, nextIndex }:
+		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void; nextIndex?: number } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
 		const request = pendingGrant = { retry: retry === true, advisory: advisory !== undefined };
 		const revision = queue.revision, intent = playIntent, position = positionIntent, version = attachmentVersion;
 		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion;
+		// Enrichment keeps the request current even when it identifies a hidden song.
+		const skipped = () => nextIndex !== undefined && skip?.(queue.snapshot.tracks[nextIndex]!);
 		let playback: Promise<void> | undefined;
 		try {
-			const accepted = await selection.prepare(trackId, current, (grant) => { playback = publish(grant); }, {
+			const accepted = await selection.prepare(trackId, () => current() && !skipped(), (grant) => { playback = publish(grant); }, {
 				retry, autoAdvance, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
 			});
-			if (!accepted && current()) { if (advisory) advisory(); else selection.announce(failureMessage, true); }
+			if (!accepted && current()) {
+				if (skipped()) {
+					const live = queue.snapshot;
+					const next = nextTrack(live, skip);
+					if (next !== live) prepareNext(next);
+					return;
+				}
+				if (advisory) advisory(); else selection.announce(failureMessage, true);
+			}
 			await playback;
 		} finally { if (pendingGrant === request) pendingGrant = undefined; }
 	}
