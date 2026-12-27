@@ -1,5 +1,31 @@
 import type { PlayId, RecordingId } from '../catalogue/ids.js';
-import { MAX_SERIALIZED_CHARS } from './localStateBounds.js';
+import { MAX_OPAQUE_ID_CHARS, MAX_SERIALIZED_CHARS } from './localStateBounds.js';
+
+const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const enrichedTracks = new WeakSet<Track>();
+
+export function markTrackIdentity(track: Track): Track {
+	enrichedTracks.add(track);
+	return track;
+}
+
+export function withTrackStream(track: Track, streamUrl: string): Track {
+	if (track.streamUrl === streamUrl) return track;
+	const copy: Track = { ...track, streamUrl };
+	if (enrichedTracks.has(track)) enrichedTracks.add(copy);
+	return copy;
+}
+
+export function isIdentityEnrichment(before: QueueState, after: QueueState): boolean {
+	return before !== after &&
+		before.currentIndex === after.currentIndex &&
+		before.tracks.length === after.tracks.length &&
+		before.tracks.every((track, index) => {
+			const next = after.tracks[index]!;
+			return track.id === next.id && track.streamUrl === next.streamUrl;
+		});
+}
 
 export interface Track {
 	id: PlayId;
@@ -17,7 +43,8 @@ export interface Track {
 }
 
 /** A Library song, or a queue saved by an older version, has only `id`, which can be either. */
-export const recordingOf = (track: Track): RecordingId => track.recordingMbid ?? (track.id as string);
+export const recordingOf = (track: Track): RecordingId =>
+	track.recordingMbid?.trim() || (track.id as string);
 
 export type Suggestion = 'smart-shuffle' | 'autoplay';
 
@@ -113,25 +140,88 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 	return { ...state, currentIndex: index };
 }
 
-export function addTrack(state: QueueState, track: Track): QueueState {
-	if (state.tracks.some((t) => t.id === track.id)) return state;
+export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
+	const existingRecording = recordingOf(queued);
+	const incomingRecording = recordingOf(incoming);
+	const recording = sameId(existingRecording, queued.id) && !sameId(incomingRecording, existingRecording);
+	const artist = !queued.artistMbid?.trim() ? incoming.artistMbid?.trim() || undefined : undefined;
+	if (!recording && !artist) return queued;
+	const artistName = queued.artistName?.trim()
+		? queued.artistName
+		: incoming.artistName?.trim() || (!queued.artist.trim() ? incoming.artist.trim() : '');
+	const merged: Track = {
+		...queued,
+		...(recording && { recordingMbid: incomingRecording }),
+		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
+	};
+	enrichedTracks.add(merged);
+	return merged;
+}
+
+export function dedupeTracks(tracks: readonly Track[]): Track[] {
+	const byId = new Map<PlayId, Track>();
+	for (const track of tracks) {
+		if (!track.id) continue;
+		const prior = byId.get(track.id);
+		if (!prior) {
+			byId.set(track.id, track);
+			continue;
+		}
+		const merged = mergeTrackIdentity(prior, track);
+		const album = !merged.album && track.album ? track.album : undefined;
+		const artworkUrl = !merged.artworkUrl && track.artworkUrl ? track.artworkUrl : undefined;
+		const durationMs = !merged.durationMs && track.durationMs ? track.durationMs : undefined;
+		if (!album && !artworkUrl && !durationMs) {
+			byId.set(track.id, merged);
+			continue;
+		}
+		const combined: Track = {
+			...merged,
+			...(album && { album }),
+			...(artworkUrl && { artworkUrl }),
+			...(durationMs && { durationMs })
+		};
+		if (enrichedTracks.has(merged)) enrichedTracks.add(combined);
+		byId.set(track.id, combined);
+	}
+	return [...byId.values()];
+}
+
+export function appendTracks(state: QueueState, incoming: readonly Track[]): QueueState {
+	const tracks = [...state.tracks];
+	const indicesById = new Map<PlayId, number[]>();
+	for (const [index, track] of tracks.entries()) {
+		const slots = indicesById.get(track.id);
+		if (slots) slots.push(index);
+		else indicesById.set(track.id, [index]);
+	}
+	let changed = false;
+	for (const track of incoming) {
+		if (!track.id) continue;
+		const slots = indicesById.get(track.id);
+		if (slots) {
+			for (const slot of slots) {
+				const merged = mergeTrackIdentity(tracks[slot]!, track);
+				if (merged !== tracks[slot]) {
+					tracks[slot] = merged;
+					changed = true;
+				}
+			}
+			continue;
+		}
+		indicesById.set(track.id, [tracks.length]);
+		tracks.push(track);
+		changed = true;
+	}
+	if (!changed) return state;
 	return {
-		tracks: [...state.tracks, track],
+		tracks,
 		currentIndex: state.currentIndex < 0 ? 0 : state.currentIndex
 	};
 }
 
-/** `queued`, plus the recording and artist it lacks, so a hidden song that is queued again is still skipped. A recording equal to `id` may only be a play id. */
-function withIdentity(queued: Track, again: Track): Track {
-	const recording = recordingOf(queued) === (queued.id as string) && recordingOf(again) !== recordingOf(queued);
-	const artist = !queued.artistMbid && again.artistMbid;
-	if (!recording && !artist) return queued;
-	const artistName = queued.artistName ?? again.artistName;
-	return {
-		...queued,
-		...(recording && { recordingMbid: recordingOf(again) }),
-		...(artist && { artistMbid: artist, ...(artistName && { artistName }) })
-	};
+export function addTrack(state: QueueState, track: Track): QueueState {
+	return appendTracks(state, [track]);
 }
 
 export function insertTracks(
@@ -143,9 +233,9 @@ export function insertTracks(
 	if (beforeId !== null && !existing.has(beforeId)) return state;
 	const moving = new Map<string, Track>();
 	for (const track of incoming) {
-		if (!track.id || moving.has(track.id)) continue;
-		const queued = existing.get(track.id);
-		moving.set(track.id, queued ? withIdentity(queued, track) : track);
+		if (!track.id) continue;
+		const prior = moving.get(track.id) ?? existing.get(track.id);
+		moving.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
 	}
 	if (moving.size === 0 || (beforeId !== null && moving.has(beforeId))) return state;
 	const remaining = state.tracks.filter((track) => !moving.has(track.id));
@@ -162,11 +252,24 @@ export function insertTracks(
 }
 
 export function insertTracksNext(state: QueueState, incoming: readonly Track[]): QueueState {
-	const currentId = currentTrack(state)?.id;
+	const current = currentTrack(state);
+	const currentId = current?.id;
+	let base = state;
+	if (current) {
+		let updated = current;
+		for (const track of incoming) {
+			if (track.id === currentId) updated = mergeTrackIdentity(updated, track);
+		}
+		if (updated !== current) {
+			const tracks = [...state.tracks];
+			tracks[state.currentIndex] = updated;
+			base = { ...state, tracks };
+		}
+	}
 	const tracks = incoming.filter((track) => track.id !== currentId);
 	const moving = new Set(tracks.map((track) => track.id));
-	const next = state.tracks.slice(state.currentIndex + 1).find((track) => !moving.has(track.id));
-	return insertTracks(state, tracks, next?.id ?? null);
+	const next = base.tracks.slice(base.currentIndex + 1).find((track) => !moving.has(track.id));
+	return insertTracks(base, tracks, next?.id ?? null);
 }
 
 export function clearQueue(state: QueueState): QueueState {
@@ -289,10 +392,78 @@ export function formatQueueM3U(state: QueueState): string {
 	].join('\n');
 }
 
+type SavedIdentity = { recordingMbid?: RecordingId; artistMbid?: string; artistName?: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function savedIdentity(track: Track): SavedIdentity | null {
+	const recording = recordingOf(track);
+	const distinctRecording = !sameId(recording, track.id);
+	if (!distinctRecording && !enrichedTracks.has(track)) return null;
+	const recordingMbid = distinctRecording && MBID.test(recording) ? recording.toLowerCase() : undefined;
+	const artist = track.artistMbid?.trim();
+	const artistMbid = artist && MBID.test(artist) ? artist.toLowerCase() : undefined;
+	if (!recordingMbid && !artistMbid) return null;
+	const artistName = artistMbid ? track.artistName?.trim() : undefined;
+	return {
+		...(recordingMbid && { recordingMbid }),
+		...(artistMbid && { artistMbid }),
+		...(artistName && artistName.length <= MAX_OPAQUE_ID_CHARS && { artistName })
+	};
+}
+
+function decodeIdentities(raw: unknown, allowedIds: ReadonlySet<string>): Map<PlayId, SavedIdentity> | null {
+	if (raw === undefined) return new Map();
+	if (!isPlainObject(raw)) return null;
+	const entries = Object.entries(raw);
+	if (entries.length > allowedIds.size) return null;
+	const identities = new Map<PlayId, SavedIdentity>();
+	for (const [id, entry] of entries) {
+		if (!allowedIds.has(id) || !isPlainObject(entry)) return null;
+		let recordingMbid: RecordingId | undefined;
+		let artistMbid: string | undefined;
+		let artistName: string | undefined;
+		for (const [key, value] of Object.entries(entry)) {
+			if (key === 'recordingMbid') {
+				if (typeof value !== 'string' || !MBID.test(value)) return null;
+				recordingMbid = value.toLowerCase();
+			} else if (key === 'artistMbid') {
+				if (typeof value !== 'string' || !MBID.test(value)) return null;
+				artistMbid = value.toLowerCase();
+			} else if (key === 'artistName') {
+				if (typeof value !== 'string' || !value.trim() || value.length > MAX_OPAQUE_ID_CHARS) return null;
+				artistName = value.trim();
+			} else {
+				return null;
+			}
+		}
+		if (!recordingMbid && !artistMbid) return null;
+		if (artistName && !artistMbid) return null;
+		identities.set(id, {
+			...(recordingMbid && { recordingMbid }),
+			...(artistMbid && { artistMbid }),
+			...(artistName && { artistName })
+		});
+	}
+	return identities;
+}
+
 export function serializeQueue(state: QueueState): string {
+	const identities: Record<string, SavedIdentity> = Object.create(null);
+	let hasIdentities = false;
+	for (const track of state.tracks) {
+		const identity = savedIdentity(track);
+		if (identity) {
+			identities[track.id] = identity;
+			hasIdentities = true;
+		}
+	}
 	return JSON.stringify({
 		orderIds: state.tracks.map((t) => t.id),
-		currentId: currentTrack(state)?.id ?? null
+		currentId: currentTrack(state)?.id ?? null,
+		...(hasIdentities && { identities })
 	});
 }
 
@@ -305,20 +476,30 @@ export function decodeQueue(
 ): QueueState | null {
 	if (raw.length > MAX_SERIALIZED_CHARS) return null;
 	try {
-		const parsed = JSON.parse(raw) as { orderIds?: unknown; currentId?: unknown };
-		if (!Array.isArray(parsed.orderIds) || parsed.orderIds.length > catalogue.length ||
-			!parsed.orderIds.every((id) => typeof id === 'string') ||
-			(!allowInvalidCurrentId && parsed.currentId != null && typeof parsed.currentId !== 'string')) {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!isPlainObject(parsed)) return null;
+		const { orderIds, currentId, identities: rawIdentities } = parsed;
+		if (!Array.isArray(orderIds) || orderIds.length > catalogue.length ||
+			!orderIds.every((id): id is string => typeof id === 'string') ||
+			(!allowInvalidCurrentId && currentId != null && typeof currentId !== 'string')) {
 			return null;
 		}
-		if (parsed.orderIds.length === 0) return { tracks: [], currentIndex: -1 };
-		if (new Set(parsed.orderIds).size !== parsed.orderIds.length) return null;
-		const byId = new Map(catalogue.map((t) => [t.id, t]));
-		const tracks = parsed.orderIds.map((id) => byId.get(id as string));
+		const uniqueIds = new Set(orderIds);
+		if (uniqueIds.size !== orderIds.length) return null;
+		const identities = decodeIdentities(rawIdentities, uniqueIds);
+		if (!identities) return null;
+		if (orderIds.length === 0) return { tracks: [], currentIndex: -1 };
+		const byId = new Map(dedupeTracks(catalogue).map((t) => [t.id, t]));
+		const tracks = orderIds.map((id) => {
+			const track = byId.get(id);
+			if (!track) return undefined;
+			const identity = identities.get(id);
+			return identity ? mergeTrackIdentity(track, { ...track, ...identity }) : track;
+		});
 		if (tracks.some((t) => t === undefined)) return null;
 		const list = tracks as Track[];
 		const currentIndex =
-			typeof parsed.currentId === 'string' ? list.findIndex((t) => t.id === parsed.currentId) : -1;
+			typeof currentId === 'string' ? list.findIndex((t) => t.id === currentId) : -1;
 		return { tracks: list, currentIndex: currentIndex >= 0 ? currentIndex : 0 };
 	} catch {
 		return null;

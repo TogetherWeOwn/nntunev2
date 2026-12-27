@@ -178,6 +178,9 @@ pub(crate) async fn complete_and_publish(
             )
             .await
             .map_err(readback_error)?;
+        if ingest_session_complete::already_stored(writer, intent).await? {
+            return Err(Publish(Refused));
+        }
         let candidate = store_candidate(
             writer,
             auth,

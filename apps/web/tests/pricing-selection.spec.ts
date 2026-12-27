@@ -291,6 +291,25 @@ test('held checkout destination: success keeps the lock until navigation commits
 	]);
 });
 
+test('Back from checkout offers every plan again', async ({ page }) => {
+	// A 204 leaves this document in place, as it is when Back restores it.
+	await page.route('https://checkout.stripe.com/**', (route) => route.fulfill({ status: 204 }));
+	const stub = await stubCheckout(page, SUCCESS);
+	const buttons = paidPlanButtons(page);
+
+	await page.goto('/pricing');
+	await buttons.plus.click();
+	await expect(buttons.plus).toHaveText('Starting…');
+	await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+	await expectAllChoicesRestored(page);
+
+	await buttons.pro.click();
+	await expect.poll(() => stub.requests.map((request) => request.body)).toEqual([
+		{ planId: 'plus' },
+		{ planId: 'pro' }
+	]);
+});
+
 test('402 selection shows the paywall, no inline alert, and restores choices', async ({ page }) => {
 	const stub = await stubCheckout(page, {
 		status: 402,

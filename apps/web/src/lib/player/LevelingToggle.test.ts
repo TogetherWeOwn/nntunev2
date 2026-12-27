@@ -12,7 +12,7 @@ function toggleText(enabled: boolean): string {
 
 describe('LevelingToggle accessible contract', () => {
 	it('shows the on/off state as visible text', () => {
-		expect(toggleText(true)).toContain('Loudness leveling: On');
-		expect(toggleText(false)).toContain('Loudness leveling: Off');
+		expect(toggleText(true)).toBe('Loudness leveling: On');
+		expect(toggleText(false)).toBe('Loudness leveling: Off');
 	});
 });

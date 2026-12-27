@@ -88,17 +88,18 @@ describe('queue orientation — independent count and state contract', () => {
 	});
 
 	it('QO-U13 summary is outside the unchanged now-playing live region on append/reorder/remove', () => {
-		const before = renderQueue(state(TRACKS, 1));
+		const apple = { ...APPLE, artist: 'Orchard Band' };
+		const before = renderQueue(state([MANGO, apple, ZEBRA], 1));
 		const announcement = hook(before, 'now-playing');
 		expect(announcement).not.toBeNull();
-		expect(text(announcement)).toContain('Apple Cart');
-		for (const value of [
-			state([MANGO, APPLE, ZEBRA, KIWI], 1),
-			state([ZEBRA, MANGO, APPLE], 2),
-			state([APPLE, ZEBRA], 0)
+		expect(text(announcement)).toBe('Now playing: Apple Cart — Orchard Band');
+		for (const { value, expected } of [
+			{ value: state([MANGO, apple, ZEBRA, KIWI], 1), expected: 'Queue selection: Track 2 of 4, 2 upcoming' },
+			{ value: state([ZEBRA, MANGO, apple], 2), expected: 'Queue selection: Track 3 of 3, 0 upcoming' },
+			{ value: state([apple, ZEBRA], 0), expected: 'Queue selection: Track 1 of 2, 1 upcoming' }
 		]) {
 			const body = renderQueue(value);
-			summary(body);
+			expect(summary(body)).toBe(expected);
 			expect(text(hook(body, 'now-playing'))).toBe(text(announcement));
 			expect(announcement).not.toContain('queue-position');
 			expect(text(announcement)).not.toMatch(/upcoming|Track \d+ of|queue selection/i);
