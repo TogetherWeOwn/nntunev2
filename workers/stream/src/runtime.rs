@@ -37,6 +37,7 @@ const AUDIO_CACHE_BINDING: &str = "AUDIO_CACHE";
 pub(crate) const POOL_BINDING: &str = "NNTP_POOL";
 const POOL_DELIVERED_URL: &str = "https://nntp-pool/delivered";
 const POOL_ADMIT_URL: &str = "https://nntp-pool/admit";
+const PIECE_ROUTE: &str = "GET /piece/{track_id}/{n}";
 const POOL_PLAY_OPEN_URL: &str = "https://nntp-pool/play-open";
 pub(crate) const POOL_PIECE_URL: &str = "https://nntp-pool/piece";
 const OPEN_PLAYS_KEY: &str = "open_plays";
@@ -74,7 +75,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             ),
             PublicRoute::PlayOpen => (routes::INTERNAL_PLAY_OPEN_PATH, play_open(req, &env).await),
             PublicRoute::Piece { track_id, n } => (
-                "GET /piece/{track_id}/{n}",
+                PIECE_ROUTE,
                 piece_fetch(req, &env, &track_id, n, &trace_id).await,
             ),
             PublicRoute::NotFound => {
@@ -87,7 +88,18 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             }
         };
     let response = response.or_else(|_| api_error_response(&ApiError::internal_error(), None))?;
-    finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)
+    // A piece's only 429 is the listening clock pacing the player, not a client error.
+    let paced = route == PIECE_ROUTE && response.status_code() == 429;
+    let error_class = paced.then_some(clock::EXHAUSTED_CODE);
+    finish_worker_request!(
+        response,
+        Stream,
+        &trace_id,
+        route,
+        &build_sha,
+        start_ms,
+        error_class
+    )
 }
 
 async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response> {
