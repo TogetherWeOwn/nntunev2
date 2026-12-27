@@ -19,10 +19,14 @@ describe('current playback start outcomes', () => {
 	it('reports a start only after the current play resolves', async () => {
 		const pending = deferred();
 		const onPlaybackStarted = vi.fn();
-		const element = audio(() => pending.promise);
+		const playPrevious = vi.fn(() => Promise.resolve());
+		const playCurrent = vi.fn(() => pending.promise);
+		let element = audio(playPrevious);
 		const playback = createPlayback({
 			audio: () => element,
-			flush: () => Promise.resolve(),
+			flush: async () => {
+				element = audio(playCurrent);
+			},
 			onPlaybackStarted
 		});
 		const attempt = playback.play();
@@ -30,6 +34,8 @@ describe('current playback start outcomes', () => {
 		expect(onPlaybackStarted).not.toHaveBeenCalled();
 		pending.resolve();
 		await attempt;
+		expect(playPrevious).not.toHaveBeenCalled();
+		expect(playCurrent).toHaveBeenCalledTimes(1);
 		expect(onPlaybackStarted).toHaveBeenCalledTimes(1);
 	});
 

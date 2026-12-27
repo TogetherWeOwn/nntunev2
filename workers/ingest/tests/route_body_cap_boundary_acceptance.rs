@@ -77,6 +77,7 @@ fn search_cap_plus_one_fails_closed_413() {
 
 #[test]
 fn upload_exact_cap_passes_both_gates() {
+    assert_eq!(MAX_UPLOAD_BODY_BYTES, 13 * 1024 * 1024);
     assert!(gate_declared_len(Some(MAX_UPLOAD_BODY_BYTES), MAX_UPLOAD_BODY_BYTES).is_ok());
     assert!(gate_declared_len(None, MAX_UPLOAD_BODY_BYTES).is_ok());
     assert!(gate_push_chunk(MAX_UPLOAD_BODY_BYTES - 1, 1, MAX_UPLOAD_BODY_BYTES).is_ok());

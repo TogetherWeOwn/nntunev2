@@ -182,8 +182,25 @@ pub async fn main() {
     );
 }
 
+fn rust_sources(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("source directory must be readable") {
+        let entry = entry.expect("source entry must be readable");
+        let path = entry.path();
+        if entry.file_type().expect("source file type").is_dir() {
+            files.extend(rust_sources(&path));
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+    files
+}
+
 #[test]
 fn no_raw_console_anywhere_in_production() {
+    use nntune_ingest::admin_auto_publish::telemetry::matcher_diagnostic;
+    use nntune_ingest::catalogue_publication::PublicationError;
+
     const LIB_SINK: &str = "console_log!(\"{}\", record.to_json_line());";
     const VERIFY_SINK: &str = "worker::console_log!(\"{}\", line);";
     const CONSOLE_MACROS: &[&str] = &[
@@ -194,23 +211,21 @@ fn no_raw_console_anywhere_in_production() {
     ];
     let src_dir = manifest_dir().join("src");
     let mut violations: Vec<String> = Vec::new();
-    let mut scanned = 0usize;
-    let mut sinks = 0usize;
-    let entries = std::fs::read_dir(&src_dir).expect("src directory must be readable");
-    for entry in entries {
-        let path = entry.expect("src entry must be readable").path();
-        if path.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
+    let mut top_level_files = 0usize;
+    let mut sinks = Vec::new();
+    let sources = rust_sources(&src_dir);
+    for path in &sources {
         let name = path
-            .file_name()
-            .expect("source file must have a name")
-            .to_string_lossy()
-            .into_owned();
+            .strip_prefix(&src_dir)
+            .expect("source must be under src")
+            .to_str()
+            .expect("source path must be UTF-8");
         if name == "repair.rs" {
             continue;
         }
-        scanned += 1;
+        if path.parent() == Some(&src_dir) {
+            top_level_files += 1;
+        }
         let stripped = production(&format!("src/{name}"));
         for line in stripped.lines() {
             let trimmed = line.trim_start();
@@ -221,19 +236,21 @@ fn no_raw_console_anywhere_in_production() {
             let allowed = (name == "lib.rs" && shape == LIB_SINK)
                 || (name == "verify.rs" && shape == VERIFY_SINK);
             if allowed {
-                sinks += 1;
+                sinks.push(name);
             } else {
                 violations.push(format!("src/{name}: {shape}"));
             }
         }
     }
-    assert!(scanned >= 10, "scan must cover the crate sources");
+    assert!(top_level_files >= 10, "scan must cover the crate sources");
     assert!(
         production("src/lib.rs").contains("pub async fn main"),
         "lib.rs main() (after the test modules) must be part of the scan"
     );
+    sinks.sort_unstable();
     assert_eq!(
-        sinks, 2,
+        sinks,
+        ["lib.rs", "verify.rs"],
         "exactly the two structured sinks (lib.rs emit, verify helper) \
          may write to the console; a copy elsewhere must fail"
     );
@@ -242,6 +259,28 @@ fn no_raw_console_anywhere_in_production() {
         "production code must emit structured events, never raw console lines; found:\n{}",
         violations.join("\n")
     );
+
+    let trace = "0123456789abcdef0123456789abcdef";
+    for (failure, outcome, level) in [
+        (PublicationError::Refused, "refused", "warn"),
+        (PublicationError::Indeterminate, "indeterminate", "error"),
+    ] {
+        let line = matcher_diagnostic(&Err(failure), Some(trace), None, 123)
+            .expect("a missing build SHA must not suppress the diagnostic")
+            .to_json_line();
+        let record: serde_json::Value = serde_json::from_str(&line).expect("one JSON record");
+        assert_eq!(
+            record,
+            serde_json::json!({
+                "ts": "1970-01-01T00:00:00.123Z",
+                "worker": "ingest",
+                "event": "ingest.admin_match.attempted",
+                "level": level,
+                "trace_id": trace,
+                "fields": {"outcome": outcome, "build_sha": "unknown"}
+            })
+        );
+    }
 }
 
 const SITE_PINS: &[(&str, &str, &str, &str)] = &[

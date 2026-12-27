@@ -24,6 +24,44 @@ fn conflicting_packet_id_does_not_overwrite_the_recorded_packet() {
     assert_eq!(records[0].published_at, 1_000);
     assert_eq!(records[0].applied_at, 1_120);
     assert_eq!(records[0].lag_secs, 120);
+
+    for (incoming_sequence, expected) in [
+        (
+            5,
+            vec![
+                ("id-A", 5, 1_000, 1_120, 120),
+                ("id-C", 6, 1_100, 1_220, 120),
+            ],
+        ),
+        (
+            7,
+            vec![
+                ("id-A", 5, 1_000, 1_120, 120),
+                ("id-C", 6, 1_100, 1_220, 120),
+                ("id-B", 7, 2_000, 2_600, 600),
+            ],
+        ),
+    ] {
+        let mut ledger = PacketLedger::default();
+        record(&mut ledger, "id-C", 6, 1_100, 1_220);
+        record(&mut ledger, "id-A", 5, 1_000, 1_120);
+        record(&mut ledger, "id-B", incoming_sequence, 2_000, 2_600);
+
+        let records = ledger.records();
+        let actual: Vec<_> = records
+            .iter()
+            .map(|r| {
+                (
+                    r.packet_id.as_str(),
+                    r.sequence,
+                    r.published_at,
+                    r.applied_at,
+                    r.lag_secs,
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected, "incoming sequence {incoming_sequence}");
+    }
 }
 
 #[test]
