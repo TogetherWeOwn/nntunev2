@@ -853,10 +853,6 @@ export function createMediaController(
 		restart,
 		jump,
 		beginShareInput() { pendingShare.clear(); return ++positionIntent; },
-		capturePlaybackIntent() {
-			const revision = queue.revision, intent = playIntent;
-			return () => queue.isCurrent(revision) && playIntent === intent;
-		},
 		captureShareSeek,
 		clearShareSeek,
 		get pendingShareSeek() { return pendingShare.current; },

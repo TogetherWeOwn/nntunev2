@@ -26,7 +26,8 @@
 	const playing = $derived(player.transportStatus === 'playing' || player.transportStatus === 'starting');
 
 	let highlightId = $state<string | null>(null);
-	let pendingShare = $state.raw<{ intent: number; isCurrent: () => boolean; restoredQueue: boolean } | null>(null);
+	/** A link whose song is not in the list yet. Refresh looks for it again. */
+	let pendingShare = $state.raw<{ restoredQueue: boolean } | null>(null);
 	let handledSearch: string | null = null;
 	let entryUrl: URL | undefined;
 
@@ -66,26 +67,26 @@
 			highlightId = null;
 			return player.media.clearShareSeek();
 		}
-		const input = pendingShare ?? {
-			intent: player.media.beginShareInput(),
-			isCurrent: player.media.capturePlaybackIntent(),
-			restoredQueue
-		};
+		const late = pendingShare;
+		let intent = late ? null : player.media.beginShareInput();
 		const target = resolveShareTarget({ track: params.get('track'), t: params.get('t') }, listing.items.map((item) => item.id));
 		if (!target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1) {
-			pendingShare = input;
+			pendingShare = late ?? { restoredQueue };
 			highlightId = null;
 			return;
 		}
 		pendingShare = null;
-		if (player.claimShareEntry?.(input.restoredQueue) === false || !input.isCurrent()) return;
+		if (player.claimShareEntry?.(late?.restoredQueue ?? restoredQueue) === false) return;
 		const row = rows.find((candidate) => candidate.id === target.trackId);
 		if (!row || !player.queue.hasLibraryTrack(row.id) || !inputIsCurrent()) return;
 		highlightId = row.id;
+		// A song found by Refresh opens only in an empty player. Otherwise the list just marks it.
+		if (late && player.queue.snapshot.tracks.length > 0) return;
+		intent ??= player.media.beginShareInput();
 		player.media.clearShareSeek();
 		const appended = addTrack(player.queue.snapshot, playableRow(player, row));
 		if (!player.replaceQueue(selectTrack(appended, appended.tracks.findIndex((track) => track.id === row.id)))) return;
-		const trySeek = player.media.captureShareSeek(input.intent, target, inputIsCurrent);
+		const trySeek = player.media.captureShareSeek(intent, target, inputIsCurrent);
 		if (trySeek) void tick().then(trySeek);
 	}
 
