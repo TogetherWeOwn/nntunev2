@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { verifyArtistDiscography } from '../../../e2e/helpers/discography.js';
 import { installAccountLibrary } from './fixtures/account-library-mock.js';
 import { albums, artists, tracks } from './fixtures/catalogue-mocks.js';
 import { installSearchMocks } from './fixtures/search-mocks.js';
@@ -120,6 +121,71 @@ test('a pressing saved before stays one save on both surfaces', async ({ page })
 	await expect.poll(() => sent).toEqual([`DELETE ${original.release_mbid}`]);
 });
 
+for (const singleVersion of [false, true]) {
+	test(`a pressing saved before stays one save on a lone original${singleVersion ? ' with one version' : ''}`, async ({ page }) => {
+		const { sent } = await open(page, { library: [saveOf(original.release_mbid)] });
+		await page.route((url) => url.pathname === `/v1/artists/${artist.mbid}`, (route) =>
+			route.fulfill({ json: { artist, albums: [original], top_tracks: [] } })
+		);
+		if (singleVersion) {
+			await page.route('**/v1/release-groups/**', (route) => {
+				const { pathname } = new URL(route.request().url());
+				if (pathname.endsWith('/art')) return route.fallback();
+				const versions = [{ ...original, track_count: 2, playable_count: 1 }];
+				const rows = [0, 1].map((n) => ({ ...tracks[n]!, release_mbid: original.release_mbid, available: n === 0 }));
+				return route.fulfill({ json: { album: original, versions, tracks: rows } });
+			});
+		}
+		await page.goto(`/artist/${artist.mbid}`);
+		await expect(card(page, original.title)).toHaveAttribute(...pressed(true));
+		await page.getByRole('region', { name: 'Discography' }).getByRole('link', { name: original.title, exact: true }).click();
+		await expect(page).toHaveURL(`/album/${original.mbid}`);
+		await expect(heart(page)).toHaveAttribute(...pressed(true));
+		await heart(page).click();
+		await expect(heart(page)).toHaveAttribute(...pressed(false));
+		await page.goBack();
+		await expect(card(page, original.title)).toHaveAttribute(...pressed(false));
+		await expect.poll(() => sent).toEqual([`DELETE ${original.release_mbid}`]);
+		const ids = await page.evaluate(async () => (await (await fetch('/v1/me/library')).json()).items.map((x: { id: string }) => x.id));
+		expect(ids).toEqual([]);
+	});
+}
+
+for (const surface of ['card', 'page'] as const) {
+	test(`a lone original saved twice before is unsaved at once on its ${surface}`, async ({ page }) => {
+		const { sent } = await open(page, { library: [original.mbid, original.release_mbid].map(saveOf) });
+		await page.route((url) => url.pathname === `/v1/artists/${artist.mbid}`, (route) =>
+			route.fulfill({ json: { artist, albums: [original], top_tracks: [] } })
+		);
+		await page.goto(`/artist/${artist.mbid}`);
+		await expect(card(page, original.title)).toHaveAttribute(...pressed(true));
+		if (surface === 'page') {
+			await page.getByRole('region', { name: 'Discography' }).getByRole('link', { name: original.title, exact: true }).click();
+			await expect(page).toHaveURL(`/album/${original.mbid}`);
+		}
+		const control = surface === 'card' ? card(page, original.title) : heart(page);
+		await expect(control).toHaveAttribute(...pressed(true));
+		await control.click();
+		await expect(control).toHaveAttribute(...pressed(false));
+		await expect.poll(() => [...sent].sort()).toEqual([original.mbid, original.release_mbid].map((id) => `DELETE ${id}`).sort());
+	});
+}
+
+test('Save before the artist’s releases arrive keeps one save on a lone original with a saved pressing', async ({ page }) => {
+	const { sent } = await open(page, { library: [saveOf(original.release_mbid)] });
+	let release = () => {};
+	const hold = new Promise<void>((done) => (release = done));
+	await page.route((url) => url.pathname === `/v1/artists/${artist.mbid}`, async (route) => {
+		await hold;
+		return route.fulfill({ json: { artist, albums: [original], top_tracks: [] } });
+	});
+	await page.goto(`/album/${original.mbid}`);
+	await heart(page).click();
+	release();
+	await expect(heart(page)).toHaveAttribute(...pressed(true));
+	expect(sent).toEqual([]);
+});
+
 for (const before of ['unsaved', 'saved'] as const) for (const leave of [false, true]) {
 	test(`Save before the artist’s releases arrive keeps one save, album ${before}${leave ? ', even after leaving' : ''}`, async ({ page }) => {
 		const { sent, holdArtist } = await open(page, { library: before === 'saved' ? [saveOf(original.mbid)] : [] });
@@ -173,3 +239,39 @@ test('an album page still saves when its artist cannot be read', async ({ page }
 	await expect(heart(page)).toHaveAttribute(...pressed(true));
 	await expect.poll(() => sent).toEqual([`PUT ${deluxe.release_mbid}`]);
 });
+
+for (const dupType of ['EP', 'Single', 'Compilation'] as const) {
+	test(`live discography guard catches duplicate ${dupType} link`, async ({ page }) => {
+		const ep = { ...albums[1]!, mbid: '11111111-1111-4111-8111-111111111101', release_mbid: '22222222-2222-4222-8222-222222222201', title: 'Glass Harbor', type: 'EP', original: true };
+		const single = { ...albums[1]!, mbid: '11111111-1111-4111-8111-111111111102', release_mbid: '22222222-2222-4222-8222-222222222202', title: 'Signal Single', type: 'Single', original: true };
+		const compilation = { ...albums[1]!, mbid: '11111111-1111-4111-8111-111111111103', release_mbid: '22222222-2222-4222-8222-222222222203', title: 'Archive Comp', type: 'Compilation', original: true };
+		const targetTitle = dupType === 'EP' ? ep.title : dupType === 'Single' ? single.title : compilation.title;
+		await open(page);
+		await page.route((url) => url.pathname === `/v1/artists/${artist.mbid}`, (route) =>
+			route.fulfill({ json: { artist, albums: [original, ep, single, compilation], top_tracks: [] } })
+		);
+		const clean = await verifyArtistDiscography(page, `/artist/${artist.mbid}`, expect);
+		expect(clean).toHaveLength(4);
+		await page.addInitScript((dupTitle: string) => {
+			new MutationObserver(() => {
+				const albumLink = document.querySelector('main article a.title');
+				const other = [...document.querySelectorAll('main article a.title')].find((el) => el.textContent === dupTitle);
+				if (albumLink && other) other.setAttribute('href', albumLink.getAttribute('href')!);
+			}).observe(document, { childList: true, subtree: true });
+		}, targetTitle);
+		await expect(verifyArtistDiscography(page, `/artist/${artist.mbid}`, expect)).rejects.toThrow();
+	});
+}
+
+for (const show of [false, true]) {
+	test(`Latest release shows the first same-year release with missing music ${show ? 'shown' : 'hidden'}`, async ({ page }) => {
+		const dec = { ...original, mbid: '11111111-1111-4111-8111-111111111201', release_mbid: '22222222-2222-4222-8222-222222222201', title: 'Self Released', year: 2015, type: 'Album' };
+		const jan = { ...original, mbid: '11111111-1111-4111-8111-111111111202', release_mbid: '22222222-2222-4222-8222-222222222202', title: 'Worldwide', year: 2015, type: 'Single' };
+		await open(page, { show });
+		await page.route((url) => url.pathname === `/v1/artists/${artist.mbid}`, (route) =>
+			route.fulfill({ json: { artist, albums: [dec, jan], top_tracks: [] } })
+		);
+		await page.goto(`/artist/${artist.mbid}`);
+		await expect(page.getByRole('region', { name: 'Latest release' }).getByRole('link')).toHaveText('Self Released');
+	});
+}

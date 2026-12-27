@@ -208,6 +208,8 @@ pub struct ArtistAlbum {
     pub reissue: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original: bool,
+    #[serde(skip)]
+    pub issued: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,9 +222,17 @@ pub struct ArtistPage {
 }
 
 #[derive(Serialize, Deserialize)]
+struct StoredAlbum {
+    #[serde(flatten)]
+    album: ArtistAlbum,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct StoredArtist {
     artist: ArtistHit,
-    albums: Vec<ArtistAlbum>,
+    albums: Vec<StoredAlbum>,
     tracks: Vec<(String, String, Option<i16>)>,
     pool: Option<Vec<String>>,
 }
@@ -232,7 +242,14 @@ impl From<ArtistPage> for StoredArtist {
         let same = page.pool.iter().eq(page.candidates.iter().map(|t| &t.mbid));
         Self {
             artist: page.artist,
-            albums: page.albums,
+            albums: page
+                .albums
+                .into_iter()
+                .map(|mut album| {
+                    let issued = album.issued.take();
+                    StoredAlbum { album, issued }
+                })
+                .collect(),
             tracks: (page.candidates.into_iter())
                 .filter_map(|t| Some((t.mbid, t.release_mbid?, t.year)))
                 .collect(),
@@ -251,7 +268,14 @@ impl From<StoredArtist> for ArtistPage {
             .unwrap_or_else(|| candidates.iter().map(|t| t.mbid.clone()).collect());
         Self {
             artist: stored.artist,
-            albums: stored.albums,
+            albums: stored
+                .albums
+                .into_iter()
+                .map(|StoredAlbum { mut album, issued }| {
+                    album.issued = issued;
+                    album
+                })
+                .collect(),
             candidates,
             pool,
         }
@@ -300,7 +324,14 @@ impl ArtistPage {
                 None => self.albums.push(card),
             }
         }
-        self.albums.sort_by_key(|card| Reverse(card.hit.year));
+        self.albums.sort_by(|a, b| {
+            b.hit
+                .year
+                .cmp(&a.hit.year)
+                .then_with(|| b.issued.cmp(&a.issued))
+                .then_with(|| a.hit.title.cmp(&b.hit.title))
+                .then_with(|| a.release_mbid.cmp(&b.release_mbid))
+        });
     }
 
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
@@ -843,6 +874,7 @@ async fn artist_page(
                 track_count: row.try_get("track_count")?,
                 reissue: row.try_get("reissue")?,
                 original: row.try_get("original")?,
+                issued: row.try_get("issued")?,
                 release_mbid,
             })
         })
@@ -1010,6 +1042,7 @@ mod tests {
             track_count: 14,
             reissue,
             original: !reissue,
+            issued: Some("2008-05-01".into()),
         };
         let page = Page::Artist(ArtistPage {
             albums: vec![album(false), album(true)],
@@ -1359,5 +1392,73 @@ mod tests {
             ..page
         };
         assert_eq!(bare.shown_release(&Playable::default()), None);
+    }
+
+    #[test]
+    fn keep_playable_orders_same_year_cards_by_issued_date_without_exposing_it() {
+        let card =
+            |group: &str, release: &str, title: &str, year: Option<i16>, issued: Option<&str>| {
+                ArtistAlbum {
+                    hit: AlbumHit {
+                        mbid: group.into(),
+                        title: title.into(),
+                        r#type: Some("Album".into()),
+                        year,
+                        artist_mbid: None,
+                        artist: None,
+                        art_url: format!("/v1/releases/{release}/art"),
+                    },
+                    release_mbid: release.into(),
+                    track_count: 1,
+                    reissue: false,
+                    original: true,
+                    issued: issued.map(String::from),
+                }
+            };
+        let page = ArtistPage {
+            artist: ArtistHit {
+                mbid: "a".into(),
+                name: "Artist".into(),
+                r#type: None,
+                country: None,
+            },
+            albums: vec![
+                card("g1", "r1", "Worldwide", Some(2015), Some("2015-01-01")),
+                card("g3", "r3", "Undated", None, None),
+            ],
+            candidates: Vec::new(),
+            pool: Vec::new(),
+        };
+        // Round-trip through the cache representation to prove `issued` survives caching.
+        let cached = serde_json::to_string(&Page::Artist(page)).unwrap();
+        let Page::Artist(mut restored) = serde_json::from_str::<Page>(&cached).unwrap() else {
+            panic!("expected artist page");
+        };
+        restored.keep_playable(vec![card(
+            "g2",
+            "r2",
+            "Self Released",
+            Some(2015),
+            Some("2015-12-01"),
+        )]);
+        let titles: Vec<&str> = restored
+            .albums
+            .iter()
+            .map(|album| album.hit.title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["Self Released", "Worldwide", "Undated"]);
+
+        let rendered = Page::Artist(restored).render(
+            &Default::default(),
+            &Default::default(),
+            false,
+            &Default::default(),
+            &Default::default(),
+        );
+        assert!(rendered["albums"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|album| album.get("issued").is_none()));
     }
 }

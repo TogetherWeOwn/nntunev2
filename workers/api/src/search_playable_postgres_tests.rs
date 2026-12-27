@@ -1110,4 +1110,149 @@ mod search_playable {
             assert_eq!(get(&outsider, &format!("/v1/artists/{huge}{query}")).await.status, 403);
         }
     }
+
+    #[tokio::test]
+    async fn an_artist_page_orders_same_year_personal_releases_by_issue_date() {
+        let db = connect_search().await.unwrap();
+        seed(&db).await;
+        let mut c = artists();
+        c.0.insert(0, "SET session_replication_role = replica".into());
+        c.published(1111, 451, 451);
+        c.published(1112, 461, 461);
+        c.0.push(format!(
+            "UPDATE mb_release SET year = 2015 WHERE mbid = '{}'",
+            uid(RELEASE, 461)
+        ));
+        c.0.push(format!(
+            "UPDATE mb_release_group_info SET first_release_date = '2015-01-01' WHERE release_group_mbid = '{}'",
+            uid(GROUP, 405)
+        ));
+        c.0.push(format!(
+            "UPDATE mb_release_group_info SET first_release_date = '2015-12-01' WHERE release_group_mbid = '{}'",
+            uid(GROUP, 406)
+        ));
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+        db.batch_execute("ANALYZE").await.unwrap();
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect_search,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let nine = uid(ARTIST, NINE);
+        for query in ["?playable=1", ""] {
+            let response = handle(
+                &ctx,
+                &Request {
+                    method: "GET".into(),
+                    path: format!("/v1/artists/{nine}{query}"),
+                    cookie: Some(member.clone()),
+                    origin: Some(ORIGIN.into()),
+                    authorization: None,
+                    stripe_signature: None,
+                    body: Vec::new(),
+                },
+            )
+            .await;
+            assert_eq!(response.status, 200, "{query}: {}", response.body);
+            let body: Value = serde_json::from_str(&response.body).unwrap();
+            let albums = body["albums"].as_array().unwrap();
+            let same_year: Vec<&str> = albums
+                .iter()
+                .filter(|card| card["year"].as_i64() == Some(2015))
+                .map(|card| card["title"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                same_year,
+                vec!["Self Released", "Worldwide"],
+                "expected December 2015 personal release before January 2015 shared release for query {query:?}"
+            );
+            assert!(
+                albums.iter().all(|card| card.get("issued").is_none()),
+                "public artist album cards must not expose internal sort date"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn artist_list_transactions_disable_postgres_jit() {
+        use crate::catalogue_detail::{ArtistList, SONG_BLOCKS};
+        let db = connect_search().await.unwrap();
+        seed(&db).await;
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        c.artist(901, "JIT Check Artist");
+        c.artist(902, "JIT Other Artist");
+        c.group(901, "JIT Album", 901);
+        c.group(902, "JIT Comp", 902);
+        c.release(901, 901, Some(901), 2024);
+        c.release(902, 902, Some(902), 2024);
+        c.recording(901, "JIT Song", 901);
+        c.on(901, 901, 1);
+        c.on(902, 901, 1);
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+
+        async fn connect_requiring_jit_off() -> Result<Client, StoreError> {
+            let client = connect_search().await?;
+            client
+                .batch_execute(
+                    "SET jit = on; \
+                     CREATE TEMP VIEW mb_release AS \
+                     SELECT * FROM public.mb_release WHERE current_setting('jit') = 'off';",
+                )
+                .await
+                .map_err(|_| StoreError)?;
+            Ok(client)
+        }
+
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect_requiring_jit_off,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let artist = uid(ARTIST, 901);
+        let song = uid(RECORDING, 901);
+        let release = uid(RELEASE, 901);
+        for (list, expected) in [
+            (ArtistList::Songs, &song),
+            (ArtistList::SongPage(0), &song),
+            (ArtistList::Releases, &release),
+            (ArtistList::SharedSongs, &song),
+        ] {
+            let found = store.artist_list(list, &artist).await.unwrap();
+            assert_eq!(
+                found,
+                vec![expected.clone()],
+                "expected SET LOCAL jit = off for {list:?}"
+            );
+        }
+        let mut block_songs = Vec::new();
+        for block in 0..SONG_BLOCKS {
+            block_songs.extend(
+                store
+                    .artist_list(ArtistList::SongBlock(block), &artist)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            block_songs,
+            vec![song],
+            "expected SET LOCAL jit = off across SongBlock transactions"
+        );
+    }
 }

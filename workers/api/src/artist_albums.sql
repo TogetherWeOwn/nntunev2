@@ -76,6 +76,7 @@ SELECT k.gid::text AS mbid, CASE WHEN k.variant IS NULL THEN k.name ELSE k.title
             THEN 'Compilation' ELSE k.type END AS type,
        k.year, k.artist_mbid::text AS artist_mbid, a.name AS artist, k.mbid::text AS release_mbid,
        (SELECT count(*)::int FROM mb_track t WHERE t.release_mbid = k.mbid) AS track_count,
-       k.variant IS NOT NULL AND COALESCE(k.year > k.first_year, false) AS reissue, k.variant IS NULL AS original
+       k.variant IS NOT NULL AND COALESCE(k.year > k.first_year, false) AS reissue, k.variant IS NULL AS original,
+       to_char(k.issued, 'YYYY-MM-DD') AS issued
 FROM kept k LEFT JOIN mb_artist a ON a.mbid = k.artist_mbid
 ORDER BY k.year DESC NULLS LAST, k.issued DESC NULLS LAST, title, k.mbid

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { saveId } from '../catalogue/artist-view.svelte.js';
+import { saveId, saveIds } from '../catalogue/artist-view.svelte.js';
 import { parseArtist } from '../catalogue/client.js';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { clearToasts, readToasts } from '../shell/toasts.js';
@@ -240,6 +240,25 @@ describe('saved items on the account', () => {
 		expect(saved.list('album').map(item => item.id)).toEqual([uuid(3)]);
 		await vi.waitFor(() => expect(server.calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([
 			`PUT /v1/me/library/album/${uuid(3)}`, `DELETE /v1/me/library/album/${uuid(1)}`
+		]));
+	});
+
+	it('keeps an existing pressing save on a lone original and unsaves both ids when double-saved', async () => {
+		const { albums } = parseArtist({
+			artist: { mbid: uuid(4), name: 'Aurora' },
+			albums: [{ mbid: uuid(1), release_mbid: uuid(2), title: 'Glass', original: true }]
+		});
+		const lone = albums[0]!;
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'lone-original');
+		const server = accountServer([wire(2, 'Glass', 1)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(true));
+		expect(saveId(lone)).toBe(uuid(2));
+		expect(saveIds(lone)).toEqual({ id: uuid(2), alias: uuid(1) });
+		expect(saved.toggle({ ...album(uuid(2)), ...saveIds(lone) })).toBe(false);
+		expect(saved.list('album')).toEqual([]);
+		await vi.waitFor(() => expect(server.calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([
+			`DELETE /v1/me/library/album/${uuid(2)}`
 		]));
 	});
 

@@ -23,13 +23,17 @@ export const releaseFilters = [
 
 export const cardId = (album: CatalogueAlbum) => album.original && !album.hasSeparateEdition ? album.mbid : album.release_mbid ?? album.mbid;
 
-// The original represents the group's library entry even when its link pins a pressing.
+// The original represents the group's library entry even when its link or a prior save names a pressing.
 // One saved as that pressing keeps that entry.
 export const saveId = (album: CatalogueAlbum) => {
-	const id = cardId(album);
-	return album.original && (saved.has('album', album.mbid) || !saved.has('album', id)) ? album.mbid : id;
+	const pressing = album.release_mbid ?? album.mbid;
+	return album.original && (saved.has('album', album.mbid) || !saved.has('album', pressing)) ? album.mbid : pressing;
 };
-export const saveIds = (album: CatalogueAlbum) => ({ id: saveId(album), ...(album.original && { alias: cardId(album) }) });
+export const saveIds = (album: CatalogueAlbum) => {
+	const id = saveId(album);
+	const alias = album.original ? (id === album.mbid ? album.release_mbid : album.mbid) : null;
+	return { id, ...(alias && alias !== id && { alias }) };
+};
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;

@@ -55,7 +55,8 @@
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
-	const cardFor = (id: string, from: readonly CatalogueAlbum[]) => from.find((other) => cardId(other) === id);
+	const cardFor = (id: string, from: readonly CatalogueAlbum[]) =>
+		from.find((other) => cardId(other) === id) ?? from.find((other) => other.release_mbid === id);
 	// The artist page's card for this link and this page are one library entry.
 	const savedIds = (id: string, from: readonly CatalogueAlbum[]) => {
 		const card = cardFor(id, from);
@@ -70,7 +71,7 @@
 		const link = pageId(album);
 		const session = heldAccountSession();
 		const keep = !saved.has('album', savedId(link, cards));
-		const from = (link !== album.mbid && (await cardsRead)) || cards;
+		const from = (await cardsRead) || cards;
 		const ids = savedIds(link, from);
 		// Another account may have signed in while this waited.
 		if (!session?.isCurrent() || saved.has('album', ids.id) === keep) return;

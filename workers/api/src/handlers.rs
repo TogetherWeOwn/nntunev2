@@ -33827,6 +33827,7 @@ pub(crate) mod tests {
                         track_count: 1,
                         reissue: false,
                         original,
+                        issued: None,
                     })
                     .collect(),
                 candidates: Vec::new(),

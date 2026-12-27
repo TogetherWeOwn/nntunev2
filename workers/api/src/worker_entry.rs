@@ -7959,6 +7959,7 @@ impl Store for PgStore {
                     tx.set_local_statement_timeout(budget)
                         .await
                         .map_err(|_| StoreError)?;
+                    tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
                     crate::catalogue_detail::artist_list(&tx, list, mbid)
                         .await
                         .map(Some)
