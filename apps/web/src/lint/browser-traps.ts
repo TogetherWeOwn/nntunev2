@@ -87,7 +87,7 @@ function position(node: Node): { at: number; parts: { sign: number; node: Node }
 }
 
 /** `path`: the nodes from the scope down to the one that gives the value. */
-type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean; path: Node[] };
+type Value = { node: Node; test?: Node; declared?: boolean; adds?: boolean; retains?: boolean; path: Node[] };
 const LOOP = /^(For(In|Of)?|(Do)?While)Statement$/, EXIT = /^(Break|Return|Throw)Statement$/;
 const NONE: Node = { type: 'Literal', start: 0, end: 0, value: 0 }, ONE: Node = { ...NONE, value: 1 };
 
@@ -97,7 +97,7 @@ function valuesOf(scope: Node, name: string): Value[] {
 	const walk = (node: Node, above: Node[], test?: Node): void => {
 		const path = [...above, node];
 		if (node.type === 'VariableDeclarator' && node.id.name === name) values.push({ node: bare(node.init ?? NONE), declared: true, path });
-		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: !/^\|{0,2}=$/.test(node.operator), path });
+		if (node.type === 'AssignmentExpression' && node.left.name === name) values.push({ node: bare(node.right), test, adds: node.operator !== '=', retains: node.operator === '|=' || node.operator === '||=', path });
 		if (node.type === 'UpdateExpression' && node.argument.name === name) values.push({ node: ONE, test, adds: true, path });
 		for (const child of children(node)) walk(child, path, node.test && child !== node.test ? node.test : test);
 	};
@@ -105,12 +105,13 @@ function valuesOf(scope: Node, name: string): Value[] {
 	return values;
 }
 
-const count = (node: Node, is: (node: Node) => boolean): number => children(node).reduce((sum, child) => sum + count(child, is), Number(is(node)));
+const count = (node: Node, is: (node: Node, parent?: Node) => boolean, parent?: Node): number => children(node).reduce((sum, child) => sum + count(child, is, node), Number(is(node, parent)));
 
 /** False only for a function with one use: a call where it is written, or a call without arguments that is a statement next to its declaration. */
 function runsAgain(path: Node[], at: number): boolean {
 	const fn = path[at]!, parent = path[at - 1]!;
-	const uses = (name: string, within: Node) => count(within, (node) => node.type === 'Identifier' && node.name === name);
+	const uses = (name: string, within: Node) => count(within, (node, owner) =>
+		node.type === 'Identifier' && node.name === name && !(owner?.type === 'MemberExpression' && !owner.computed && owner.property === node));
 	if (fn.async || fn.generator || (fn.id && uses(fn.id.name, fn) > 1)) return true;
 	if (parent.callee === fn) return false;
 	const declared = parent.type === 'VariableDeclarator', name = (declared ? parent : fn).id?.name, block = path[at - (declared ? 3 : 1)];
@@ -149,8 +150,8 @@ function corrects(node: Node, scope: Node, near: (node: Node) => boolean): boole
 		if (node.type === 'CallExpression') return path(node.callee) === 'Number' && !!node.arguments[0] && isStep(node.arguments[0], seen);
 		if (node.type !== 'Identifier') return [0, 1, true, false].includes(node.value) || /^([!=]==?|[<>]=?)$/.test(node.operator);
 		if (seen.includes(node.name)) return true;
-		const values = valuesOf(scope, node.name), once = values.length === 2 && values[0]!.node.value === 0 && oncePerStart(values[1]!.path, values[0]!.path);
-		return !!values[0]?.declared && values.every((value) => isStep(value.node, [...seen, node.name]) && (!value.adds || once));
+		const values = valuesOf(scope, node.name), single = values.length === 2 && values[0]!.node.value === 0;
+		return !!values[0]?.declared && values.every((value) => isStep(value.node, [...seen, node.name]) && (!value.adds || (single && (value.retains || oncePerStart(value.path, values[0]!.path)))));
 	};
 	const decides = (node: Node, seen: string[] = []): boolean => {
 		if (near(node)) return true;
