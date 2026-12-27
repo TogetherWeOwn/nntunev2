@@ -50,8 +50,9 @@ describe('PlayerQueue now-playing hook', () => {
 	});
 
 	it('follows prev back to the first track', () => {
-		const back = previousTrack(nextTrack(createQueue(TRACKS)));
+		const tracks = [FIRST, { ...SECOND, artist: 'Apple Trio' }, THIRD];
+		const back = previousTrack(nextTrack(createQueue(tracks)));
 
-		expect(nowPlayingText(renderQueue(back))).toContain('Mango Season');
+		expect(nowPlayingText(renderQueue(back))).toBe('Now playing: Mango Season — Acceptance Band');
 	});
 });

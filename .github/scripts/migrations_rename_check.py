@@ -40,6 +40,16 @@ REVIEWED_UNAPPLIED = {
             target="app",
         ),
     ),
+    (1417703572, "TogetherWeOwn/nntunev2", 3379, "main", "feat/devices-per-plan-3281"): (
+        UnappliedRename(
+            reviewed_head="541cd79fb2a05168e01362d86e42563bb2df59cb",
+            accepted_base="f9913ac9139a13a0de9d0fcf1f40a64795155831",
+            old_path="migrations/0106_member_playback_handoff.sql",
+            new_path="migrations/0107_member_playback_handoff.sql",
+            sha256="db2179afb5f5b1cd1b28883b8bdf68b312a4a315c6700657def0039e6dee166f",
+            target="app",
+        ),
+    ),
 }
 
 

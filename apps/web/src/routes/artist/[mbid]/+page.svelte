@@ -11,7 +11,7 @@
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
-	import { enqueueTracks, playAll, playTracks } from '#lib/catalogue/play.js';
+	import { enqueueTracks, playAll, playSong, playTracks } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
 	import { saved } from '#lib/library/saved.svelte.js';
@@ -93,7 +93,7 @@
 			<section class="block">
 				<h2>Popular</h2>
 				<TrackTable onradio={(row) => artist.act((session) => songRadio(player, session)(row))} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
-					onplay={(row) => artist.act((session) => playTracks(player, shown, trackOf(row), undefined, session))}
+					onplay={(row) => artist.act((session) => playTracks(player, shown, trackOf(row), row.id, session))}
 					onqueue={queue}
 					onshare={(row) => shareTrack(trackOf(row))} />
 				{#if popular.length > 5}
@@ -119,7 +119,7 @@
 				{:else}Nothing to play from this artist yet. <a href="/settings">Show songs we don’t have yet</a>{/if}
 			</p>
 		{/if}
-		<ArtistExtras {mbid} onplay={(track) => artist.act((session) => playTracks(player, [track], track, undefined, session))} />
+		<ArtistExtras {mbid} onplay={(track) => artist.act((session) => playSong(player, track, session))} />
 	{:else if artist.view.kind !== 'ready'}
 		<ArtistStates view={artist.view} onretry={artist.retry} />
 	{/if}

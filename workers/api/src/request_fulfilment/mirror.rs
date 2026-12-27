@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use nntune_music_source::{
     match_track, without_edition, JobFile, MatchBasis, MatchOutcome, MbEvidence, MbListedTrack,
     MbRecording, MbTracklist, ReviewReason, SourceTrack,
@@ -635,12 +633,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
                 ],
             )
             .await?;
-        // Two files at one position leave open which of them is the track.
-        let mut taken = HashSet::new();
-        let once = (files.iter())
-            .filter_map(|f| f.disc_number.zip(f.track_number))
-            .all(|at| taken.insert(at));
-        let Some(row) = rows.first().filter(|_| once) else {
+        let Some(row) = rows.first() else {
             return self.album_files_by_position(release, files).await;
         };
         let (discs, tracks): (Vec<i64>, Vec<i64>) = (get(row, "discs")?, get(row, "tracks")?);
