@@ -263,7 +263,7 @@ impl Server {
             epoch: Epoch(self.epoch),
             piece: PieceIndex(n),
         };
-        let salt = [n as u8 ^ 0x5a; 16];
+        let salt = [n as u8 ^ expires_at as u8; 16];
         let key = PieceKey::derive(&self.transport, &slot, &salt).expect("derive piece key");
         seal_piece(
             &Header {

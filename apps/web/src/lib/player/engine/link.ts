@@ -17,7 +17,7 @@ export interface WorkletStatus {
 type Outgoing =
 	| { type: 'begin'; seed: ArrayBuffer }
 	| { type: 'open'; session: number; playId: Uint8Array; trackId: Uint8Array; serverPub: Uint8Array; durationMs: number }
-	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number }
+	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number; first: boolean; last: boolean }
 	| { type: 'seek'; session: number; seq: number; ms: number; allowLate: boolean }
 	| { type: 'finish'; session: number }
 	| { type: 'play'; session: number; playing: boolean }

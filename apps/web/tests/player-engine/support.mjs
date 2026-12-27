@@ -128,15 +128,34 @@ export class Sealer {
 	}
 }
 
-export function pieceSource({ sealer, file, durationMs, script = () => null, delayMs = 0 }) {
+/** A response that arrives in parts of 64 KiB, `gapMs` apart, and breaks off after `cutAfter` of them. */
+function arriving(bytes, signal, { gapMs, cutAfter = Infinity }) {
+	const size = 64 * 1024;
+	let sent = 0;
+	return new Response(
+		new ReadableStream({
+			start: (body) => signal.addEventListener('abort', () => body.error(signal.reason), { once: true }),
+			pull: async (body) => {
+				await new Promise((resolve) => setTimeout(resolve, gapMs));
+				if (signal.aborted) return;
+				if (sent === cutAfter) return body.error(new TypeError('network error'));
+				body.enqueue(new Uint8Array(bytes.slice(sent * size, ++sent * size)));
+				if (sent * size >= bytes.byteLength) body.close();
+			}
+		})
+	);
+}
+
+export function pieceSource({ sealer, file, durationMs, script = () => null, delayMs = 0, link = () => null }) {
 	const pieceBytes = Math.floor((file.length * 10_000) / durationMs);
 	const count = Math.ceil(durationMs / 10_000);
 	const log = [];
 	const attempts = new Map();
-	const fetchPiece = async (n, signal) => {
+	const fetchPiece = async (n, signal, read) => {
 		const attempt = (attempts.get(n) ?? 0) + 1;
 		attempts.set(n, attempt);
-		log.push({ n, attempt, at: performance.now() });
+		const entry = { n, attempt, at: performance.now() };
+		log.push(entry);
 		const delay = typeof delayMs === 'function' ? delayMs(n, attempt) : delayMs;
 		if (delay) {
 			await new Promise((resolve, reject) => {
@@ -149,7 +168,11 @@ export function pieceSource({ sealer, file, durationMs, script = () => null, del
 		if (scripted) return scripted;
 		if (n >= count) return { kind: 'not_found' };
 		const bytes = await sealer.seal(n, file.subarray(n * pieceBytes, n + 1 === count ? file.length : (n + 1) * pieceBytes));
-		return { kind: 'piece', bytes };
+		const paced = link(n, attempt);
+		if (!paced) return { kind: 'piece', bytes };
+		const whole = await read(arriving(bytes, signal, paced));
+		entry.doneAt = performance.now();
+		return { kind: 'piece', bytes: whole };
 	};
 	return { fetchPiece, log, count };
 }
@@ -222,7 +245,7 @@ export async function until(check, ms = 8000, step = 20) {
 	return false;
 }
 
-export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, channels = 2, script, delayMs = 0, protocol, engine: loaded, playId, beforeOpen } = {}) {
+export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, channels = 2, script, delayMs = 0, link, protocol, engine: loaded, playId, beforeOpen } = {}) {
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();
 	const engine = loaded ?? (await engineModule.loadEngine());
 	const { clientPub } = await engine.begin();
@@ -231,7 +254,7 @@ export async function session(engineModule, { seconds = 25, rate = 44100, bits =
 	const sealer = await Sealer.create({ clientPub, play, track, label: `nntune-piece-v${manifest.protocol}`, version: manifest.protocol });
 	const file = flac({ seconds, rate, bits, channels });
 	const durationMs = Math.round(seconds * 1000);
-	const source = pieceSource({ sealer, file, durationMs, script, delayMs });
+	const source = pieceSource({ sealer, file, durationMs, script, delayMs, link });
 	const cap = capture(engine.context, engine.output);
 	await beforeOpen?.();
 	const started = performance.now();

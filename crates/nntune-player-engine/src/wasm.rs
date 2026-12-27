@@ -85,11 +85,19 @@ impl Engine {
         }
     }
 
-    pub fn push_piece(&mut self, n: u32, sealed: Vec<u8>, now_s: f64) -> u32 {
+    #[wasm_bindgen(skip_jsdoc)]
+    pub fn push_part(
+        &mut self,
+        n: u32,
+        bytes: Vec<u8>,
+        now_s: f64,
+        first: bool,
+        last: bool,
+    ) -> u32 {
         self.session
             .as_mut()
             .map_or(crate::Fault::Decode as u32, |s| {
-                code(s.push_piece(n, sealed, now_s as u64))
+                code(s.push_part(n, bytes, now_s as u64, first, last))
             })
     }
 
