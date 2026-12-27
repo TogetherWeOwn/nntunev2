@@ -26,6 +26,25 @@
       ]
     },
     {
+      "id": "library-resume-album",
+      "area": "library",
+      "title": "Play on the current album resumes the paused song without rebuilding the queue",
+      "given": { "queue": ["harbour-2"], "current": "harbour-2", "playback": "paused", "position": 12 },
+      "steps": [
+        { "do": "play-release", "release": "harbour-lights", "expect": { "queue": ["harbour-2"], "current": "harbour-2", "playback": "playing", "position": 12, "opens": [] } }
+      ]
+    },
+    {
+      "id": "library-resume-playlist",
+      "area": "library",
+      "title": "Play on a playlist resumes its paused song but starts a different list from the beginning",
+      "given": { "queue": ["harbour-2"], "current": "harbour-2", "playback": "paused", "position": 12 },
+      "steps": [
+        { "do": "play-playlist", "songs": ["harbour-1", "harbour-2", "harbour-3"], "expect": { "queue": ["harbour-2"], "current": "harbour-2", "playback": "playing", "position": 12, "opens": [] } },
+        { "do": "play-playlist", "songs": ["signal-1", "signal-3"], "expect": { "queue": ["harbour-2", "signal-1", "signal-3"], "current": "signal-1", "playback": "playing", "position": 0, "opens": ["signal-1"] } }
+      ]
+    },
+    {
       "id": "library-pick-song",
       "area": "library",
       "title": "Picking a song in a release queues the whole release and starts that song",
