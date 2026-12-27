@@ -34,6 +34,8 @@ def run(name, text, extra, where, shell, ident):
     with open(log, 'w') as out: code = subprocess.run(['bash', '-e', *(['-o', 'pipefail'] if shell else []), '-c', text], cwd=os.path.join(root, where), env={**env, **files, **extra}, stdout=out, stderr=subprocess.STDOUT).returncode
     lines = open(log, errors='replace').read().splitlines()
     print(f"{'ok  ' if code == 0 else 'FAIL'} {name} | exit {code} | {time.time() - began:.0f} s", flush=True)
+    tests = [re.search(r'(\d+) passed; (\d+) failed; (\d+) ignored', l) for l in lines if l.startswith('test result:')]
+    if tests: print('        all Rust tests: %d passed, %d failed, %d ignored' % tuple(sum(int(t[i]) for t in tests) for i in (1, 2, 3)))
     for l in [l for l in lines if re.search(r'^test result:|^running \d+ tests|^\s+(Tests|Test Files)\s|^\s+\d+ (passed|failed|flaky|skipped)|/login', l)][-60:]: print('       ', l.strip()[:200])
     if code: bad.append(name); print('\n'.join(l for l in lines if re.search(r'FAILED|panicked|error(\[|:)|✘|^\s+\d+\) ', l))[:6000]); print('\n'.join(lines[-60:]), flush=True)
     def pairs(path): return dict(l.split('=', 1) for l in open(path).read().splitlines() if '=' in l)
