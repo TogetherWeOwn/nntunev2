@@ -43,12 +43,20 @@ describe('buffering native element lifecycle', () => {
 	it('waiting before the first playing event is initial loading, not buffering', async () => {
 		const media = new NativeMedia();
 		const onBufferingChange = vi.fn();
-		const playback = createPlayback({ audio: () => media, flush: () => Promise.resolve(), onBufferingChange });
+		const onPlaybackFailure = vi.fn();
+		const playback = createPlayback({
+			audio: () => media,
+			flush: () => Promise.resolve(),
+			onBufferingChange,
+			onPlaybackFailure
+		});
 		await playback.play();
 		expect(media.paused).toBe(false);
 		media.dispatchEvent(new Event('waiting'));
 		expect(onBufferingChange).not.toHaveBeenCalled();
+		expect(onPlaybackFailure).not.toHaveBeenCalled();
 		media.dispatchEvent(new Event('playing'));
+		expect(onBufferingChange).not.toHaveBeenCalled();
 		media.dispatchEvent(new Event('waiting'));
 		expect(onBufferingChange.mock.calls).toEqual([[true]]);
 	});

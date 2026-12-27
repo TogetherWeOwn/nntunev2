@@ -10575,6 +10575,20 @@ impl crate::stripe::StripeTransport for WorkerStripeTransport {
             .await
         })
     }
+    fn list_checkout_sessions(
+        &self,
+        customer_id: String,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = crate::stripe::StripeResult<crate::stripe::CheckoutSessionList>>
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            self.send(&crate::stripe::list_checkout_sessions_request(&customer_id))
+                .await
+        })
+    }
     fn expire_checkout_session(
         &self,
         session_id: String,

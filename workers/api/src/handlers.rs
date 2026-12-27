@@ -9786,6 +9786,54 @@ where
     Ok(op)
 }
 
+/// Stripe no longer replays this operation's create, so its session is looked up by the operation
+/// id instead. `None` means that Stripe holds no session for it, so nobody can pay for it.
+async fn find_lost_checkout_session<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    op: &crate::billing_reconcile::StoredCheckoutOp,
+    customer_id: &str,
+) -> Result<Option<crate::billing_reconcile::StoredCheckoutOp>, EnsureCheckoutError>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let listed = ctx
+        .stripe
+        .list_checkout_sessions(customer_id.to_string())
+        .await
+        .map_err(|_| EnsureCheckoutError::Failed)?;
+    let Some(session) = listed
+        .data
+        .into_iter()
+        .find(|session| session.client_reference_id.as_deref() == Some(op.id.as_str()))
+    else {
+        return if listed.has_more {
+            Err(EnsureCheckoutError::Failed)
+        } else {
+            Ok(None)
+        };
+    };
+    let marked = ctx
+        .store
+        .update_checkout_operation(
+            &op.id,
+            &op.state,
+            op.price_id.as_deref().unwrap_or_default(),
+            Some(&session.id),
+        )
+        .await
+        .map_err(|_| EnsureCheckoutError::Failed)?;
+    if !marked {
+        return Err(EnsureCheckoutError::Failed);
+    }
+    Ok(Some(crate::billing_reconcile::StoredCheckoutOp {
+        session_id: Some(session.id),
+        ..op.clone()
+    }))
+}
+
 pub async fn ensure_checkout_session<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
@@ -9846,10 +9894,29 @@ where
         if test_clock.is_some() {
             return Err(EnsureCheckoutError::Unavailable);
         }
-        if ctx.cfg.paid_billing_enabled()
-            && (op.price_id.is_none() || (op.session_id.is_none() && !op.replayable))
-        {
+        if ctx.cfg.paid_billing_enabled() && op.price_id.is_none() {
             return Err(EnsureCheckoutError::Unavailable);
+        }
+        if ctx.cfg.paid_billing_enabled() && op.session_id.is_none() && !op.replayable {
+            let Some(customer_id) = input.stripe_customer_id.as_deref() else {
+                return Err(EnsureCheckoutError::Unavailable);
+            };
+            match find_lost_checkout_session(ctx, &op, customer_id).await? {
+                Some(found) => op = found,
+                None => {
+                    replace_checkout_operation(ctx, &op, None).await?;
+                    return create_fresh_checkout_session(
+                        ctx,
+                        user_id,
+                        input.stripe_customer_id.clone(),
+                        price_id,
+                        success_url,
+                        cancel_url,
+                        None,
+                    )
+                    .await;
+                }
+            }
         }
         if op.session_id.is_none()
             && !crate::billing_reconcile::checkout_price_matches(&op, price_id)
@@ -15355,6 +15422,7 @@ pub(crate) mod tests {
         session_create_ops: RefCell<Vec<String>>,
         sessions_by_op: RefCell<HashMap<String, String>>,
         missing_sessions: RefCell<HashSet<String>>,
+        more_sessions: std::cell::Cell<bool>,
         fail: RefCell<HashSet<String>>,
         forbid_invoice_reads: bool,
         next_customer: RefCell<Option<String>>,
@@ -15493,6 +15561,31 @@ pub(crate) mod tests {
                     .get(&session_id)
                     .cloned()
                     .ok_or_else(crate::stripe::StripeError::transport)
+            })
+        }
+        fn list_checkout_sessions(
+            &self,
+            customer_id: String,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = crate::stripe::StripeResult<crate::stripe::CheckoutSessionList>>
+                    + '_,
+            >,
+        > {
+            Box::pin(async move {
+                if self.fail("list_checkout_sessions") {
+                    return self.err();
+                }
+                Ok(crate::stripe::CheckoutSessionList {
+                    data: self
+                        .sessions
+                        .borrow()
+                        .values()
+                        .filter(|session| session.customer.as_deref() == Some(customer_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    has_more: self.more_sessions.get(),
+                })
             })
         }
         fn expire_checkout_session(
@@ -16140,8 +16233,119 @@ pub(crate) mod tests {
         op.session_id = None;
         op.replayable = false;
         drop(ops);
-        assert_eq!(buy(&h).status, 409);
+        assert_eq!(buy(&h).status, 503);
         assert_eq!(*h.stripe.sessions_created.borrow(), 1);
+    }
+
+    #[test]
+    fn a_checkout_interrupted_yesterday_can_be_started_again() {
+        for case in ["never created", "expired", "open", "paid"] {
+            let mut h = stripe_harness();
+            h.config.invites_required = true;
+            h.config.paid_invite_billing = true;
+            seed_billing_user(&h, "u1");
+            let cookie = cookie_of(&block_on(h.ctx().start_session("u1")).unwrap());
+            let buy = || {
+                h.call_full(
+                    "POST",
+                    paid_invite_billing::CHECKOUT,
+                    Some(serde_json::json!({"planId": "plus"}).to_string()),
+                    Some(cookie.clone()),
+                    Some(ORIGIN),
+                )
+            };
+            if case == "never created" {
+                h.stripe
+                    .fail
+                    .borrow_mut()
+                    .insert("create_checkout_session".into());
+            } else {
+                h.store.skip_checkout_mark.set(true);
+            }
+            assert_eq!(buy().status, 503, "{case}: the first attempt is cut off");
+            h.stripe.fail.borrow_mut().clear();
+            h.store.skip_checkout_mark.set(false);
+            let lost = {
+                let mut ops = h.store.checkout_ops.borrow_mut();
+                let op = ops.values_mut().next().expect("one operation");
+                assert!(op.session_id.is_none(), "{case}");
+                op.replayable = false;
+                op.id.clone()
+            };
+            if let Some(session) = h.stripe.sessions.borrow_mut().get_mut("cs_test_1") {
+                match case {
+                    "expired" => {
+                        session.status = Some("expired".into());
+                        session.url = None;
+                    }
+                    "paid" => {
+                        session.status = Some("complete".into());
+                        session.payment_status = Some("paid".into());
+                        session.subscription = Some("sub_test_1".into());
+                    }
+                    _ => {}
+                }
+            }
+            h.stripe.subscriptions.borrow_mut().insert(
+                "sub_test_1".into(),
+                test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS),
+            );
+            h.stripe.invoices.borrow_mut().insert(
+                "in_test_1".into(),
+                test_invoice(
+                    "in_test_1",
+                    "cus_test_1",
+                    "sub_test_1",
+                    PRICE_PLUS,
+                    BILLING_NOW,
+                    BILLING_NOW + BILLING_PERIOD,
+                    BILLING_NOW + 60,
+                ),
+            );
+
+            let minted = *h.stripe.sessions_created.borrow();
+            h.stripe
+                .fail
+                .borrow_mut()
+                .insert("list_checkout_sessions".into());
+            assert_eq!(buy().status, 503, "{case}: Stripe cannot say");
+            h.stripe.fail.borrow_mut().clear();
+            if case == "never created" {
+                h.stripe.more_sessions.set(true);
+                assert_eq!(buy().status, 503, "{case}: the list is not complete");
+                h.stripe.more_sessions.set(false);
+            }
+            assert_eq!(*h.stripe.sessions_created.borrow(), minted, "{case}");
+            assert_eq!(h.store.checkout_ops.borrow().len(), 1, "{case}");
+
+            let retry = buy();
+            let state = h.store.checkout_ops.borrow()[&lost].state.clone();
+            if case == "paid" {
+                assert_eq!(retry.status, 409, "{case}: {}", retry.body);
+                assert_eq!(state, "succeeded", "{case}");
+                assert_eq!(live_for(&h, "u1").expect("paid plan").plan_id, PLAN_PLUS);
+                assert_eq!(*h.stripe.sessions_created.borrow(), minted, "{case}");
+                continue;
+            }
+            assert_eq!(retry.status, 200, "{case}: {}", retry.body);
+            assert_eq!(buy().body, retry.body, "{case}: the retry is reused");
+            let open = h
+                .stripe
+                .sessions
+                .borrow()
+                .values()
+                .filter(|session| session.status.as_deref() == Some("open"))
+                .count();
+            assert_eq!(open, 1, "{case}: one payable session");
+            let reused = case == "open";
+            assert_eq!(state == "superseded", !reused, "{case}: {state}");
+            assert_eq!(
+                *h.stripe.sessions_created.borrow(),
+                minted + usize::from(!reused),
+                "{case}"
+            );
+            assert_eq!(h.stripe.customers_created.borrow().len(), 1, "{case}");
+        }
     }
 
     #[test]
