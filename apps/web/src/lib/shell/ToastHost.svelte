@@ -4,13 +4,20 @@
 
 	let { toasts }: { toasts: Toast[] } = $props();
 
+	let height = $state(0);
+	$effect(() => {
+		const style = document.documentElement.style;
+		style.setProperty('--nt-toasts-h', `${height}px`);
+		return () => style.removeProperty('--nt-toasts-h');
+	});
+
 	function onToastAction(toast: Toast): void {
 		toast.action?.run();
 		dismissToast(toast.id);
 	}
 </script>
 
-<div class="nt-toasts" role="status" aria-live="polite">
+<div bind:clientHeight={height} class="nt-toasts" role="status" aria-live="polite">
 	{#each toasts as toast (toast.id)}
 		<div class="nt-toast" data-testid="toast">
 			{#if toast.message}<span>{toast.message}</span>{/if}
@@ -31,6 +38,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--nt-space-2);
+		max-block-size: 35dvh;
+		overflow-y: auto;
 		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
 	}
 
