@@ -40,5 +40,21 @@ describe('signed-in-email', () => {
 		expect(() => stashSignedInEmail('ada@example.com')).not.toThrow();
 		expect(readSignedInEmail()).toBeNull();
 		expect(() => clearSignedInEmail()).not.toThrow();
+
+		Object.defineProperty(globalThis, 'sessionStorage', {
+			configurable: true,
+			get() {
+				throw new DOMException('blocked', 'SecurityError');
+			}
+		});
+		expect(() => stashSignedInEmail('ada@example.com')).not.toThrow();
+		expect(readSignedInEmail()).toBeNull();
+		expect(() => clearSignedInEmail()).not.toThrow();
+
+		stubStorage();
+		stashSignedInEmail('ada@example.com');
+		expect(readSignedInEmail()).toBe('ada@example.com');
+		clearSignedInEmail();
+		expect(readSignedInEmail()).toBeNull();
 	});
 });
