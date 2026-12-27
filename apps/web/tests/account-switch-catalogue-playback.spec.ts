@@ -1186,8 +1186,16 @@ for (const how of ['heard', 'missed', 'refused by storage'] as const) for (const
 }
 for (const marked of [false, true]) test(`an album save that waited is stored once for the listener who pressed${marked ? ', after a sign-in of theirs that storage refused' : ''}`, async ({ context, page, origin }) => {
 	await serve(context, origin);
-	const { stored, answer } = await saveWhileListWaits(context, page, origin, async () => { if (marked) await leaveMark(context, page, origin); });
+	const known = Promise.withResolvers<void>();
+	const { stored, answer } = await saveWhileListWaits(context, page, origin, async () => {
+		if (!marked) return;
+		// Its answer would make the page find the mark before the save does.
+		await context.route('**/v1/me/likes/session', async (route) => { await known.promise; await route.fallback(); });
+		await leaveMark(context, page, origin);
+	});
 	answer();
+	await page.waitForTimeout(500);
+	known.resolve();
 	await expect.poll(() => stored).toEqual([`A saves ${album}`]);
 	await page.waitForTimeout(1_000);
 	expect(stored).toHaveLength(1);

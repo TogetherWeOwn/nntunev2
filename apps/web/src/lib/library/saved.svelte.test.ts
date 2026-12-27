@@ -545,6 +545,24 @@ describe('saved items on the account', () => {
 		await settle();
 		expect(open.has('album', uuid(1))).toBe(whose === 'the same account');
 	});
+	it('sends a save made while it is in doubt whose the device copy is, once the same account turns out to be signed in', async () => {
+		prove('account-a');
+		const server = accountServer([wire(1, 'Account copy', 10)], undefined, MINE);
+		saved.reload();
+		await saved.settled();
+		expect(saved.has('album', uuid(1))).toBe(true);
+
+		// A sign-in that came to nothing: another generation, the same account.
+		local.setItem(AUTH_GENERATION_KEY, 'g2');
+		vi.mocked(ensureLibraryScope).mockImplementation(async () => (local.setItem(LIBRARY_OWNER_KEY, `g2 ${MINE}`), 'g2'));
+		saved.upsert(album(uuid(2)));
+		const sent = () => server.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path.split('/').at(-1)}`);
+		await vi.waitFor(() => expect(sent()).toEqual([`PUT ${uuid(2)}`]));
+		await settle();
+		expect(saved.list('album').map(({ id }) => id).sort()).toEqual([uuid(1), uuid(2)]);
+		expect(sent()).toHaveLength(1);
+		vi.mocked(ensureLibraryScope).mockImplementation(async () => undefined);
+	});
 	it('asks for a device scope again on the next sync after a failed attempt', async () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 		saved.reload();
