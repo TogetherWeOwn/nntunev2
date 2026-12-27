@@ -471,6 +471,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 			job.dragged = false;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
+			// A frame spanning two pieces may need both to decode again.
+			if (this.pushed === job.piece) this.map.land(job.piece, job.ms);
 			this.landed = { ms: job.ms, piece: this.pushed };
 			job.done();
 			this.refresh();
