@@ -1322,6 +1322,8 @@ jobs:
         run: python3 -I -B ci/test_production_worker_state.py
       - name: Unit-test the production API route step (offline)
         run: python3 -I -B ci/test_production_api_route.py
+      - name: Unit-test the production Kofra key probe (offline)
+        run: python3 -I -B ci/test_production_kofra_probe.py
       - name: Unit-test the production mail relay and its release helper (offline)
         run: |
           node --test ci/production-mail/worker.test.mjs
