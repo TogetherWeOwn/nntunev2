@@ -51,6 +51,55 @@ async fn search(tx: &Transaction<'_>, q: &str) -> SearchResults {
     search_mirror(tx, &query, None).await.unwrap()
 }
 
+/// PostgreSQL keeps a vowel sign, a tone mark or a joiner inside its word, in the lyrics and in the search.
+#[tokio::test]
+async fn a_line_of_lyrics_is_found_in_every_script() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let lines = [
+        ("क्या मैं सच्चा दोस्त हूँ", "क्या सच्चा दोस्त"),
+        ("நான் என் நண்பன் தான்", "நான் என் நண்பன்"),
+        ("আমার বন্ধু সত্যি আছে", "আমার বন্ধু সত্যি"),
+        ("นี่ คือ เพื่อน ของ ฉัน", "นี่ คือ เพื่อน"),
+        ("می\u{200c}خواهم با دوست بمانم", "می\u{200c}خواهم با دوست"),
+        ("Zzuh-oh, don’t stop now", "zzuh oh DON'T stop"),
+        ("zzla la don't stop now", "zzla-la don’t stop"),
+    ];
+    for (n, (line, _)) in (1i64..).zip(lines) {
+        tx.execute(
+            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
+             VALUES (gen_random_uuid(), $1, $2 || E'\nzzother line')",
+            &[&n, &line],
+        )
+        .await
+        .unwrap();
+    }
+    let mut missed = Vec::new();
+    for (line, typed) in lines {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = crate::lyrics_search::parse_lyrics_query(&raw).unwrap();
+        let found = crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap();
+        if !matches!(&found[..], [(_, snippet)] if snippet == line) {
+            missed.push((typed, found));
+            continue;
+        }
+        // `playable=1` keeps the songs the caller can play, and no other.
+        let playable = [(found[0].0.clone(), None)].into_iter().collect();
+        let only = crate::lyrics_search::EveryPlayable::new(playable);
+        for (only, kept) in [(only, &found[..]), (Default::default(), &[])] {
+            let shown = crate::lyrics_search::matches(&tx, &query, Some(&only))
+                .await
+                .unwrap();
+            assert_eq!(shown, kept, "{typed}");
+        }
+    }
+    assert_eq!(missed, []);
+}
+
 fn set<'a>(titles: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     titles.into_iter().map(str::to_owned).collect()
 }
