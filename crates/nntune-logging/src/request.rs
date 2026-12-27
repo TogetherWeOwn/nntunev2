@@ -74,9 +74,13 @@ impl RequestLog<'_> {
 
 /// Finalize a response using the caller's workers-rs version. Keep stream
 /// bodies streaming and clone headers so cached responses are writable.
+/// A last argument names the error class when the status alone would mislead.
 #[macro_export]
 macro_rules! finish_worker_request {
-    ($response:expr, $worker:ident, $trace:expr, $route:expr, $build:expr, $start:expr) => {{
+    ($response:expr, $worker:ident, $trace:expr, $route:expr, $build:expr, $start:expr) => {
+        $crate::finish_worker_request!($response, $worker, $trace, $route, $build, $start, None)
+    };
+    ($response:expr, $worker:ident, $trace:expr, $route:expr, $build:expr, $start:expr, $class:expr) => {{
         let response = $response;
         let request = $crate::RequestLog {
             trace_id: $trace,
@@ -100,7 +104,7 @@ macro_rules! finish_worker_request {
             headers.set($crate::REQUEST_ID_HEADER, reference)?;
         }
         let now = ::worker::Date::now().as_millis();
-        if let Some(log) = request.finish($crate::Worker::$worker, status, None, now) {
+        if let Some(log) = request.finish($crate::Worker::$worker, status, $class, now) {
             if let Ok(fields) = ::worker::js_sys::JSON::parse(&log) {
                 ::worker::web_sys::console::log_1(&fields);
             }
