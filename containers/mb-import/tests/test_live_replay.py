@@ -16,6 +16,7 @@ from unittest.mock import ANY, patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
+import staging_replay_deploy as deploy
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from refresh import RefreshError, TABLES
@@ -268,6 +269,113 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
         elif titles == "absent":
             sql("UPDATE mb_track SET title=NULL")
+
+    def packed_mirror(self, *, links=True):
+        self.postgres_mirror(legacy=True, dbname="nntune_mb_prune_rehearsal")
+        root = TESTS.parents[2]
+        read = lambda path: (root / path).read_bytes()
+        for file, _ in deploy.mirror_entries(read):
+            if file[:4] not in ("0001", "0014", "0016", "0030", "0064", "0065", "0105"):
+                sql(read("migrations/" + file).decode())
+        if links:
+            replay.backfill_links(self.db, self.work)
+        self.enterContext(patch.multiple(deploy, WORK=self.work, DEPLOY=self.work,
+                                         APPLIER_LOCKS=[self.work / "replay.lock", self.work / "refresh.lock"],
+                                         unit_off=Mock(return_value=True), install=Mock(), check_credentials=Mock(),
+                                         live_mirror=Mock(return_value=dict(archiver_failing=False, inactive_slots=0))))
+        (self.work / deploy.ARMED).touch()
+        self.env = dict(os.environ)
+        real_sql = deploy.sql
+
+        def local(env, query, **kwargs):
+            if deploy.CURSORS in query:
+                return "postgres|" + deploy.CURSOR_SHA
+            return real_sql(env, query, **kwargs)
+
+        self.enterContext(patch.object(deploy, "sql", local))
+        self.enterContext(patch("builtins.print"))
+        ref = "a" * 40
+        self.reader = f"packed_reader_{os.getpid()}"
+        writer = f"packed_writer_{os.getpid()}"
+        # The database must go before its roles.
+        sql(f"CREATE ROLE {self.reader} LOGIN; CREATE ROLE {writer} LOGIN")
+        for role in (self.reader, writer):
+            self.addCleanup(sql, f"DROP ROLE {role}")
+            self.addCleanup(sql, f"DROP OWNED BY {role}")
+        sql("GRANT SELECT ON " + ",".join("mb_" + name for name in deploy.TABLES) + " TO " + self.reader)
+
+        def step(mode):
+            receipt = deploy.compact_receipt(ref, *deploy.compact_status(self.env), self.env)
+            deploy.compact(mode, ref, receipt, read, self.env, dict(self.env, PGUSER=writer), self.reader)
+        step("compact-build")
+        return step
+
+    def delete_packed_link(self):
+        x = self.packet
+        update = packet(x.sequence, x.timestamp, x.digest, [change("l_artist_url", "d", {"id": "340"}, {})])
+        replay.stage_packet(self.db, update, self.work, True)
+        for _ in range(2):
+            self.assertEqual(replay.publish(self.db, self.work, True)[0], x.sequence)
+        self.assertEqual(sql(f"SET ROLE {self.reader}; SELECT count(*) FROM mb_pruned.mb_artist_urls("
+                             "'11111111-1111-4111-8111-111111111111')"), "3")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_link_backfill_invalidates_build(self):
+        step = self.packed_mirror(links=False)
+        with self.assertRaisesRegex(deploy.Refused, "compact_link_backfill_required"):
+            step("compact-activate")
+        replay.backfill_links(self.db, self.work)
+        with self.assertRaisesRegex(deploy.Refused, "compact_build_artifact_mismatch"):
+            step("compact-activate")
+        self.assertFalse(deploy.compact_status(self.env)[0])
+        sql("DROP SCHEMA mb_pruned CASCADE")
+        step("compact-build")
+        step("compact-activate")
+        self.delete_packed_link()
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_rebuild_after_title_clear(self):
+        step = self.packed_mirror()
+        deploy.clear_titles(self.env, deploy.source_state(deploy.BASELINE))
+        with self.assertRaisesRegex(deploy.Refused, "compact_build_artifact_mismatch"):
+            step("compact-activate")
+        sql("DROP SCHEMA mb_pruned CASCADE")
+        step("compact-build")
+        step("compact-activate")
+        self.db.close()
+        self.db = connect(self.work / "source.sqlite")
+        self.addCleanup(self.db.close)
+        self.delete_packed_link()
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_clear_withdraws_active_titles(self):
+        step = self.packed_mirror()
+        step("compact-activate")
+        query = (f"SET ROLE {self.reader}; SELECT count(title) FROM mb_pruned.mb_tracks_for_release("
+                 "'55555555-5555-4555-8555-555555555555')")
+        self.assertEqual(sql(query), "1")
+        deploy.clear_titles(self.env, deploy.source_state(deploy.BASELINE))
+        self.assertEqual(sql("SELECT count(title) FROM public.mb_track"), "0")
+        self.assertEqual(sql(query), "0")
+        self.db.close()
+        with closing(connect(self.work / "source.sqlite")) as db:
+            with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
+                replay.stage_packet(db, self.packet, self.work, True)
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_retire_current_mirror(self):
+        step = self.packed_mirror()
+        step("compact-activate")
+        self.delete_packed_link()
+        sql("CREATE VIEW unrelated AS SELECT * FROM public.mb_artist")
+        with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+            step("compact-retire")
+        self.assertTrue(deploy.compact_status(self.env)[1])
+        sql("DROP VIEW unrelated")
+        step("compact-retire")
+        self.assertEqual(deploy.compact_status(self.env)[:2], (True, None))
+        self.assertEqual(sql(f"SET ROLE {self.reader}; SELECT count(*) FROM mb_pruned.mb_artist_urls("
+                             "'11111111-1111-4111-8111-111111111111')"), "3")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_compact_replay_shows_what_changed(self):
