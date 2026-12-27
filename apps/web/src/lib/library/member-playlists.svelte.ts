@@ -38,8 +38,14 @@ async function isAuthLockBusy(): Promise<boolean> {
 
 function createMemberPlaylists() {
 	let state = $state.raw<PlaylistLibraryState>({ kind: 'idle' });
+	// An owner can open and edit a playlist before the library request succeeds.
+	let details = $state.raw<PlaylistSummary[]>([]);
 	let tracks = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
-	const currentPlaylists = () => (state.kind === 'loaded' ? state.playlists : []);
+	const currentPlaylists = () => (state.kind === 'loaded' ? state.playlists : details);
+	function setPlaylists(playlists: PlaylistSummary[]) {
+		if (state.kind === 'loaded') state = { ...state, playlists };
+		else details = playlists;
+	}
 	const currentFolders = () => (state.kind === 'loaded' ? state.folders : []);
 	const updateLoaded = (
 		change: (loaded: { playlists: PlaylistSummary[]; folders: PlaylistFolder[] }) => { playlists: PlaylistSummary[]; folders: PlaylistFolder[] }
@@ -57,10 +63,11 @@ function createMemberPlaylists() {
 
 	function reset() {
 		allowInit = false;
-		if (state.kind === 'idle' && !loading && !refreshing && !tracks.size) return;
+		if (state.kind === 'idle' && !loading && !refreshing && !tracks.size && !details.length) return;
 		const wasLoading = loading !== undefined;
 		epoch++;
 		state = { kind: 'idle' };
+		details = [];
 		loading = refreshing = undefined;
 		tracks = new Map();
 		if (wasLoading) queueMicrotask(() => void load());
@@ -103,6 +110,7 @@ function createMemberPlaylists() {
 	}
 
 	function apply({ playlists: rows, folders: groups }: PlaylistLibrary) {
+		details = [];
 		state = { kind: 'loaded', playlists: rows, folders: groups };
 	}
 
@@ -183,7 +191,7 @@ function createMemberPlaylists() {
 	}
 
 	const patchRow = (id: string, change: Partial<PlaylistSummary>) =>
-		updateLoaded((current) => ({ ...current, playlists: current.playlists.map((row) => (row.id === id ? { ...row, ...change } : row)) }));
+		setPlaylists(currentPlaylists().map((row) => (row.id === id ? { ...row, ...change } : row)));
 
 	async function change(message: string, show: () => void, send: (api: PlaylistClient) => Promise<unknown>, lane?: string): Promise<boolean> {
 		const at = epoch;
@@ -220,7 +228,7 @@ function createMemberPlaylists() {
 
 	return {
 		get state() { return state; },
-		get playlists() { return currentPlaylists(); },
+		get playlists() { return state.kind === 'loaded' ? state.playlists : []; },
 		get folders() { return currentFolders(); },
 		get status() { return state.kind === 'loaded' ? 'ready' : state.kind === 'failed' ? 'error' : state.kind; },
 		get: (id: string) => currentPlaylists().find((row) => row.id === id),
@@ -237,7 +245,8 @@ function createMemberPlaylists() {
 				const playlist = await api.readPlaylist(id, signal);
 				if (at === epoch) {
 					setTracks(id, playlist.track_mbids);
-					updateLoaded((current) => current.playlists.some((row) => row.id === id) ? current : { ...current, playlists: [playlist, ...current.playlists] });
+					const rows = currentPlaylists();
+					if (!rows.some((row) => row.id === id)) setPlaylists([playlist, ...rows]);
 				}
 				return { own: true, playlist };
 			} catch (cause) {
@@ -282,7 +291,7 @@ function createMemberPlaylists() {
 
 		remove(id: string) {
 			return change('We couldn’t delete that playlist.', () => {
-				updateLoaded((current) => ({ ...current, playlists: current.playlists.filter((row) => row.id !== id) }));
+				setPlaylists(currentPlaylists().filter((row) => row.id !== id));
 				dropTracks(id);
 			}, (api) => api.deletePlaylist(id));
 		},
