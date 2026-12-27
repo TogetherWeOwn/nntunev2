@@ -186,6 +186,72 @@ test.each([0, 100])('Retry resumes at the last settled %i ms when a decoder fail
 	destroy();
 });
 
+function delaySeek(playback: FakePlayback, host: EventTarget) {
+	const seek = Promise.withResolvers<void>();
+	playback.seek.mockImplementationOnce(async (ms) => {
+		playback.emit('state', 'buffering');
+		await seek.promise;
+		playback.position = ms;
+	});
+	const seeked = new Promise<Event>((resolve) => host.addEventListener('seeked', resolve, { once: true }));
+	return async () => {
+		seek.resolve();
+		await seeked;
+		playback.emit('state', 'playing');
+		await Promise.resolve();
+	};
+}
+
+test.each(['play', 'seek'])('Next plays after a seek despite a stale paused report during %s', async (phase) => {
+	const { player, media, hosts, destroy } = await setup(true);
+	const first = new FakePlayback(120_000);
+	engine.make = vi.fn(engine.make).mockReturnValueOnce(first);
+	if (phase === 'play') {
+		first.play.mockImplementationOnce(async () => {
+			first.emit('state', 'paused');
+			await Promise.resolve();
+			first.emit('state', 'playing');
+		});
+	}
+	await media.playCurrent();
+
+	const finishSeek = delaySeek(first, hosts[0]!);
+	media.seek(media.attachmentVersion, 30);
+	await Promise.resolve();
+	expect(hosts[0]!.seeking).toBe(true);
+	if (phase === 'seek') first.emit('state', 'paused');
+	await finishSeek();
+
+	expect(hosts[0]!.paused).toBe(false);
+	expect(player.transportStatus).toBe('playing');
+	media.nextFromQueue('system');
+	await vi.waitFor(() => expect(player.selection.track?.id).toBe('second'));
+	expect(playbacks()[1]!.play).toHaveBeenCalledOnce();
+	expect(player.transportStatus).toBe('playing');
+	destroy();
+});
+
+test.each(['before', 'during'])('Pause %s a protected seek keeps Next paused after a late playing report', async (phase) => {
+	const { player, media, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	const first = playbacks()[0]!;
+	const finishSeek = delaySeek(first, hosts[0]!);
+	if (phase === 'before') media.pauseCurrent();
+	media.seek(media.attachmentVersion, 30);
+	await Promise.resolve();
+	expect(hosts[0]!.seeking).toBe(true);
+	if (phase === 'during') media.pauseCurrent();
+	await finishSeek();
+
+	expect(first.pause).toHaveBeenCalledOnce();
+	expect(hosts[0]!.paused).toBe(true);
+	expect(player.transportStatus).toBe('paused');
+	media.nextFromQueue('system');
+	expect(player.selection.track?.id).toBe('second');
+	expect(playbacks()).toHaveLength(1);
+	destroy();
+});
+
 test('another device taking over stops the play with a notice, and Retry renews it with a fresh key', async () => {
 	const { player, media, bodies, notices, hosts, destroy } = await setup(true);
 	await media.playCurrent();

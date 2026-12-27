@@ -69,7 +69,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private status: WorkletStatus | null = null;
 	private current: EngineState = 'loading';
-	private wantsPlay = false;
+	private playRequest: symbol | null = null;
 	private rate = 1;
 	private pushed = -1;
 	/** The worklet reports after every push. Until then its last report describes the queue before the piece. */
@@ -138,16 +138,21 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	async play(): Promise<void> {
 		this.guard();
-		if (this.current === 'ended') await this.seek(0);
-		this.wantsPlay = true;
+		const request = Symbol();
+		this.playRequest = request;
+		if (this.current === 'ended') {
+			await this.seek(0);
+			if (this.playRequest !== request) return;
+		}
 		this.settle();
 		this.send({ type: 'play', playing: true });
 		await Promise.race([
 			this.context.resume(),
 			new Promise<void>((resolve) => setTimeout(resolve, 500))
 		]);
+		if (this.playRequest !== request) return;
 		if (this.context.state !== 'running') {
-			this.wantsPlay = false;
+			this.playRequest = null;
 			this.send({ type: 'play', playing: false });
 			this.settle();
 			throw new DOMException('The audio context could not start', 'NotAllowedError');
@@ -157,7 +162,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	pause(): void {
-		this.wantsPlay = false;
+		this.playRequest = null;
 		if (this.closed) return;
 		this.send({ type: 'play', playing: false });
 	}
@@ -276,7 +281,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private settle(): void {
 		const seeking = this.seekJob !== null;
-		this.idle(this.closed || this.current === 'error' || this.current === 'ended' || (this.current === 'paused' && !this.wantsPlay && !seeking));
+		this.idle(this.closed || this.current === 'error' || this.current === 'ended' || (this.current === 'paused' && !this.playRequest && !seeking));
 	}
 
 	private derive(): EngineState {
@@ -285,16 +290,16 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const s = this.status;
 		if (this.budgetWait) return 'buffering';
 		if (!s?.hasInfo || s.decodedUntilMs <= 0) return 'loading';
-		if (this.seekJob) return this.wantsPlay ? 'buffering' : 'paused';
+		if (this.seekJob) return this.playRequest ? 'buffering' : 'paused';
 		switch (s.state) {
 			case 'ended':
 				return 'ended';
 			case 'buffering':
-				return this.wantsPlay ? 'buffering' : 'paused';
+				return this.playRequest ? 'buffering' : 'paused';
 			case 'playing':
 				return 'playing';
 			default:
-				return this.wantsPlay ? 'buffering' : 'paused';
+				return this.playRequest ? 'buffering' : 'paused';
 		}
 	}
 

@@ -219,9 +219,6 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		} else if (state === 'playing' && this.#waiting) {
 			this.#waiting = false;
 			if (!this.#paused) this.#emit('playing');
-		} else if (state === 'paused' && !this.#paused) {
-			this.#paused = true;
-			this.#emit('pause');
 		}
 	}
 
