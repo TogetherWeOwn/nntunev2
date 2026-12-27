@@ -169,6 +169,27 @@ test('observes a real seek to zero, refuses failed completion, and clears only t
 	expect(storage.positions.get(key)).toBe('{"kelp":15}');
 });
 
+test.each(['sample', 'seeked'] as const)('a late %s at the completed position leaves it cleared until replay', (kind) => {
+	const { native, storage, mount } = setup();
+	const receipt = mount()!;
+	const position = () => createResumeStore({ storage, storageKey: accountKey(accountA) }).positionFor(coral.id);
+	native.currentTime = 32;
+	receipt.observe('sample');
+	native.currentTime = native.duration;
+	native.ended = true;
+	receipt.observe('flush');
+	receipt.observe('ended');
+	expect(position()).toBeNull();
+
+	native.ended = false;
+	receipt.observe(kind);
+	expect(position()).toBeNull();
+
+	native.currentTime = 7;
+	receipt.observe('sample');
+	expect(position()).toBe(7);
+});
+
 test('the existing Library host plays and resumes the same attachment with position persistence off', async () => {
 	const native = new SyntheticAudio();
 	const seeded = { [RESUME_STORAGE_KEY]: '{"coral":45}', [accountKey(accountA)]: '{"coral":51}' };
