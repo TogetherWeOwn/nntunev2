@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'svelte/server';
 import * as authFence from '#lib/auth-fence.js';
+import { readSignedInEmail } from '#lib/signed-in-email.js';
 import SecurityPage from './+page.svelte';
 import { load } from './+page';
 import {
@@ -157,7 +158,8 @@ describe('account security page', () => {
 			vi.unstubAllGlobals();
 		}
 	});
-	it('awaits favorites cache purge before redirecting to login on 401', async () => {
+
+	it.each(['lock release', 'timeout'])('clears the email on 401 but waits for favorites before redirecting (%s)', async (until) => {
 		const favoritesKey = 'nntune.library.favorites.v1.ctx-1';
 		const session = memoryStorage({
 			'nntune:signed-in-email': 'stale@example.com',
@@ -167,19 +169,13 @@ describe('account security page', () => {
 			[LIBRARY_AUTH_CONTEXT_KEY]: 'ctx-1',
 			[favoritesKey]: JSON.stringify(['track-1'])
 		});
-		let lockRequestedResolve: (() => void) | undefined;
-		const lockRequested = new Promise<void>((resolve) => {
-			lockRequestedResolve = resolve;
-		});
-		let releaseLock: (() => void) | undefined;
-		const lockHeld = new Promise<void>((resolve) => {
-			releaseLock = resolve;
-		});
+		const lockRequested = Promise.withResolvers<void>();
+		const lockHeld = Promise.withResolvers<void>();
 		const locks = {
 			request: async (name: string, _options: LockOptions, run: LockGrantedCallback<unknown>) => {
 				if (name === favoritesKey) {
-					lockRequestedResolve?.();
-					await lockHeld;
+					lockRequested.resolve();
+					await lockHeld.promise;
 				}
 				return run({ name, mode: 'exclusive' } as Lock);
 			}
@@ -202,34 +198,37 @@ describe('account security page', () => {
 		vi.stubGlobal('sessionStorage', session);
 		vi.stubGlobal('window', { sessionStorage: session, localStorage: local });
 		vi.stubGlobal('navigator', { locks });
+		vi.useFakeTimers();
 		try {
 			let settled = false;
-			const pending = load({ fetch: sessionFetch(401) } as never).then(
-				() => {
-					settled = true;
-				},
-				(error: unknown) => {
-					settled = true;
-					throw error;
-				}
-			);
-			await lockRequested;
-			await Promise.resolve();
-			await Promise.resolve();
+			const pending = load({ fetch: sessionFetch(401) } as never).finally(() => {
+				settled = true;
+			});
+			const redirect = expect(pending).rejects.toMatchObject({ status: 307, location: '/login' });
+			await lockRequested.promise;
+			expect.soft(readSignedInEmail()).toBeNull();
+			await vi.advanceTimersByTimeAsync(499);
 			expect(settled).toBe(false);
 			expect(ownerRunInFlight).toBe(1);
 			expect(local.getItem(favoritesKey)).not.toBeNull();
-			releaseLock?.();
-			await expect(pending).rejects.toMatchObject({ status: 307, location: '/login' });
+			if (until === 'timeout') {
+				await vi.advanceTimersByTimeAsync(1);
+				expect(settled).toBe(true);
+				expect(local.getItem(favoritesKey)).not.toBeNull();
+			}
+			lockHeld.resolve();
+			await redirect;
 			expect(ownerRunInFlight).toBe(0);
 			expect(local.getItem(favoritesKey)).toBeNull();
 			expect(session.map.has('nntune:signed-in-email')).toBe(false);
 		} finally {
-			releaseLock?.();
+			lockHeld.resolve();
+			vi.useRealTimers();
 			capture.mockRestore();
 			vi.unstubAllGlobals();
 		}
 	});
+
 	it('never redirects on a 401 from a retired scoped probe', async () => {
 		const controller = new AbortController();
 		const { signal } = controller;
