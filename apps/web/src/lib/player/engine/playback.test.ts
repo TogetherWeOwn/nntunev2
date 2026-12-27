@@ -232,6 +232,35 @@ test('a jump that lands late steps back, and the next jump starts from the right
 	expect(requests).toEqual([0, 5, 4, 6]);
 });
 
+function slowBuild() {
+	// Ten one-minute sections, from 400 to 1120 kbps. Each piece holds 1/60 of the bytes.
+	const rates = Array.from({ length: 10 }, (_, i) => (400 + 80 * i) / 8);
+	const pieceBytes = rates.reduce((sum, bytesPerMs) => sum + bytesPerMs * 60_000, 0) / 60;
+	const starts = [0];
+	let bytes = 0;
+	for (const [minute, bytesPerMs] of rates.entries()) {
+		const end = bytes + bytesPerMs * 60_000;
+		while (starts.length * pieceBytes <= end) {
+			const offset = (starts.length * pieceBytes - bytes) / bytesPerMs;
+			starts.push(minute * 60_000 + Math.round(offset));
+		}
+		bytes = end;
+	}
+	return starts;
+}
+
+test('a jump into a ten-minute slow build skips the pieces between late guesses', async () => {
+	const { requests, jump } = await open(slowBuild());
+	await jump(290_000);
+	expect(requests).toEqual([0, 29, 23, 21]);
+});
+
+test('ten jumps through a slow build use the borders learned on earlier jumps', async () => {
+	const { requests, jump } = await open(slowBuild());
+	for (let ms = 50_000; ms <= 500_000; ms += 50_000) await jump(ms);
+	expect(requests).toEqual([0, 5, 2, 3, 6, 10, 9, 14, 13, 18, 17, 23, 22, 28, 27, 33, 34, 40, 39, 46, 45]);
+});
+
 test('learning a long first piece keeps nearby jumps and distant replays in the cache', async () => {
 	const starts = EVEN.slice(0, 13).with(1, 17_000).with(2, 27_000);
 	const { requests, jump } = await open(starts);
@@ -240,6 +269,15 @@ test('learning a long first piece keeps nearby jumps and distant replays in the 
 	await jump(21_000);
 	expect(requests).toEqual([0, 8, 1]);
 	await jump(81_000);
+	expect(requests).toEqual([0, 8, 1]);
+});
+
+test('a jump between two landings in the same piece stays in the cache', async () => {
+	const { requests, jump } = await open(EVEN.slice(0, 13).with(1, 17_000).with(2, 27_000));
+	await jump(84_000);
+	await jump(81_000);
+	await jump(11_000);
+	await jump(82_000);
 	expect(requests).toEqual([0, 8, 1]);
 });
 
@@ -409,6 +447,21 @@ test('a paused report that arrives after play() does not emit paused', async () 
 	link.handlers!.onStatus({ ...base, state: 'paused', decodedUntilMs: 500 });
 	expect(playback.state).toBe('paused');
 	playback.close();
+});
+
+test('a landing on the first part of a piece keeps a later replay in the cache', async () => {
+	const answer = arriving();
+	const starts = EVEN.slice(0, 13).with(1, 17_000).with(2, 27_000);
+	const { playback, requests, jump } = await open(starts, 100, { 8: [answer] });
+	const landed = vi.fn();
+	void playback.seek(80_500).then(landed);
+	await vi.advanceTimersByTimeAsync(50);
+	await answer.part(1);
+	expect(landed).toHaveBeenCalledOnce();
+	await answer.end();
+	await jump(11_000);
+	await jump(80_500);
+	expect(requests).toEqual([0, 8, 1]);
 });
 
 test('a jump that lands while its piece still arrives still waits to stay before reading ahead', async () => {

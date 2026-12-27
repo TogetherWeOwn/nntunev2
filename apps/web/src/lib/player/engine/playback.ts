@@ -513,6 +513,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private land(job: SeekJob): void {
 		this.landed = { ms: job.ms, piece: this.flight?.n ?? (this.pushed >= 0 ? this.pushed : job.piece) };
+		// A frame spanning two pieces may need both to decode again.
+		if (this.landed.piece === job.piece) this.map.land(job.piece, job.ms);
 		job.done();
 		this.refresh();
 	}

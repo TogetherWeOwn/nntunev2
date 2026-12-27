@@ -5,6 +5,8 @@
 export class PieceMap {
 	// Keep both times in milliseconds so a partial last piece cannot round an exact boundary down.
 	private readonly starts: [evenMs: number, actualMs: number][];
+	// A landing proves the piece covers this time, but doesn't tell us where the piece starts.
+	private readonly landings = new Map<number, [firstMs: number, lastMs: number]>();
 
 	constructor(private readonly durationMs: number, private readonly pieceMs: number) {
 		this.starts = [[0, 0], [durationMs, durationMs]];
@@ -17,15 +19,20 @@ export class PieceMap {
 		if (ms > this.starts[at - 1]![1] && ms < this.starts[at]![1]) this.starts.splice(at, 0, [evenMs, ms]);
 	}
 
+	land(piece: number, ms: number): void {
+		const [first, last] = this.landings.get(piece) ?? [ms, ms];
+		this.landings.set(piece, [Math.min(first, ms), Math.max(last, ms)]);
+	}
+
 	pieceAt(ms: number): number {
+		for (const [piece, [first, last]] of this.landings) {
+			if (first <= ms && ms <= last) return piece;
+		}
 		const at = this.starts.findIndex(([, start]) => start > ms);
 		if (at < 1) return Math.max(0, Math.ceil(this.durationMs / this.pieceMs) - 1);
-		// Estimate one piece from its measured start. Farther away, use the track average within the known bounds.
-		const [from, fromMs] = this.starts[at - 1]!;
-		const first = from / this.pieceMs;
-		if (ms - fromMs < this.pieceMs) return first;
-		const last = Math.ceil(this.starts[at]![0] / this.pieceMs) - 1;
-		return Math.min(last, Math.max(first, Math.floor(ms / this.pieceMs)));
+		const [[from, fromMs], [to, toMs]] = [this.starts[at - 1]!, this.starts[at]!];
+		const evenMs = from + ((to - from) * (ms - fromMs)) / (toMs - fromMs);
+		return Math.min(Math.ceil(to / this.pieceMs) - 1, Math.floor(evenMs / this.pieceMs));
 	}
 
 	startOf(piece: number): number {
