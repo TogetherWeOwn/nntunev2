@@ -4358,6 +4358,9 @@ impl Store for PgStore {
                         Ok(crate::preference_rows::HistoryDbRow {
                             play_id,
                             track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                            recording_mbid: row
+                                .try_get("recording_mbid")
+                                .map_err(|_| StoreError)?,
                             played_at: row.try_get("recorded_at").map_err(|_| StoreError)?,
                             stream_seconds: row
                                 .try_get("stream_seconds")
