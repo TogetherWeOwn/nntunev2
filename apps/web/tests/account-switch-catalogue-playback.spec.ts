@@ -1126,3 +1126,78 @@ for (const heard of [true, false]) test(`the account settings work again by them
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect.poll(() => sent).toEqual([expect.stringMatching(/^B PUT .*"country":"FI"/)]);
 });
+
+/** The saved library as the API keeps it, and an album whose artist's list waits for A until `answer` runs. A write that names another sign-in is refused. */
+async function keepAlbums(context: BrowserContext, origin: string) {
+	const stored: string[] = [], list = Promise.withResolvers<void>(), kept: Record<Who, object[]> = { A: [], B: [] };
+	const card = { ...albumCard, artist: 'A Band', artist_mbid: artist('A') };
+	await context.route((url) => url.origin === origin && (url.pathname.startsWith('/v1/me/library') || [`/v1/release-groups/${album}`, `/v1/artists/${artist('A')}`].includes(url.pathname)), async (route) => {
+		const request = route.request(), { pathname } = new URL(request.url()), method = request.method(), headers = await request.allHeaders();
+		const who = /sid=([AB])/.exec(headers['cookie'] ?? '')?.[1] as Who | undefined;
+		if (!who) return route.fallback();
+		if (pathname.startsWith('/v1/release-groups/')) return route.fulfill({ json: { album: card, tracks: songs(who, 'Album'), versions: [] } });
+		if (pathname.startsWith('/v1/artists/')) {
+			if (who === 'A') await list.promise;
+			return route.fulfill({ json: { artist: { mbid: artist('A'), name: 'A Band' }, albums: [card], top_tracks: [] } });
+		}
+		if (method !== 'GET') {
+			const body = request.postDataJSON() as { session_binding?: string; items?: { id: string }[] } | null;
+			const named = method === 'POST' ? body?.session_binding : headers['x-nntune-session-binding'];
+			if (named !== binding(who)) return route.fulfill({ status: 412, json: { code: 'x', message: 'x', retryable: false } });
+			const [kind, item] = pathname.split('/').slice(4), now = { ...body, kind, id: item, saved_at: 1_700_000_000_000, pinned_at: null };
+			stored.push(...(body?.items ?? [now]).map(({ id }) => `${who} saves ${id}`));
+			kept[who].push(...(body?.items ?? [now]).map((row) => ({ pinned_at: null, ...row })));
+			if (method !== 'POST') return route.fulfill({ json: now });
+		}
+		return route.fulfill({ json: { items: kept[who], session_binding: binding(who) } });
+	});
+	return { stored, answer: list.resolve };
+}
+const heart = (page: Page) => main(page).getByRole('button', { name: 'Save to Your Library' });
+async function saveWhileListWaits(context: BrowserContext, page: Page, origin: string, before = async () => {}) {
+	const kept = await keepAlbums(context, origin);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/album/${album}`);
+	await expect(rows(page).first()).toContainText('A Album Song 1');
+	await before();
+	await heart(page).click();
+	await page.waitForTimeout(300);
+	expect(kept.stored).toEqual([]);
+	return kept;
+}
+for (const how of ['heard', 'missed', 'refused by storage'] as const) for (const left of [false, true]) {
+	test(`an album save that still waits is not stored for someone who signs in meanwhile, whose own save is (switch ${how}${left ? ', page left' : ''})`, async ({ context, page, origin }) => {
+		await serve(context, origin);
+		if (how === 'missed') await missSwitches(page);
+		const { stored, answer } = await saveWhileListWaits(context, page, origin);
+		if (left) await follow(page, '/browse/charts/songs');
+		await (how === 'heard' ? switchToB(context, origin) : switchUnheard(context, page, origin, how));
+		answer();
+		await page.waitForTimeout(2_500);
+		expect(stored).toEqual([]);
+
+		await follow(page, '/browse/charts');
+		await follow(page, `/album/${album}`);
+		await expect(rows(page).first()).toContainText('B Album Song 1');
+		await expect(heart(page)).toHaveAttribute('aria-pressed', 'false');
+		await heart(page).click();
+		await expect.poll(() => stored).toEqual([`B saves ${album}`]);
+	});
+}
+for (const marked of [false, true]) test(`an album save that waited is stored once for the listener who pressed${marked ? ', after a sign-in of theirs that storage refused' : ''}`, async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const known = Promise.withResolvers<void>();
+	const { stored, answer } = await saveWhileListWaits(context, page, origin, async () => {
+		if (!marked) return;
+		// Its answer would make the page find the mark before the save does.
+		await context.route('**/v1/me/likes/session', async (route) => { await known.promise; await route.fallback(); });
+		await leaveMark(context, page, origin);
+	});
+	answer();
+	await page.waitForTimeout(500);
+	known.resolve();
+	await expect.poll(() => stored).toEqual([`A saves ${album}`]);
+	await page.waitForTimeout(1_000);
+	expect(stored).toHaveLength(1);
+	await expect(heart(page)).toHaveAttribute('aria-pressed', 'true');
+});

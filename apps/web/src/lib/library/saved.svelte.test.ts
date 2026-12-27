@@ -226,6 +226,24 @@ describe('saved items', () => {
 		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-b`)).toBeNull();
 	});
 
+	it.each([['someone else signs in', 'generation-b', []], ['nobody else signs in', 'generation-a', ['1']]])('gives a change made before the tab knows its account only to the listener who made it when %s first', async (_, then, kept) => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		local.setItem(AUTH_GENERATION_KEY, 'generation-a');
+		const answer = Promise.withResolvers<string>();
+		vi.mocked(ensureLibraryScope).mockClear().mockReturnValueOnce(answer.promise);
+		saved.upsert(album('1'));
+		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledOnce());
+
+		local.setItem(AUTH_GENERATION_KEY, then);
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-next');
+		answer.resolve(then);
+		await settle();
+		saved.sync();
+		expect(saved.items.map((item) => item.id)).toEqual(kept);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-next`)?.includes('"1"') ?? false).toBe(kept.length > 0);
+	});
+
 	it('is purged at the auth boundary and on a local auth transition', async () => {
 		saved.upsert(album('1'));
 		local.setItem(LIBRARY_SAVED_KEY, '[]');
@@ -526,6 +544,24 @@ describe('saved items on the account', () => {
 		await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
 		await settle();
 		expect(open.has('album', uuid(1))).toBe(whose === 'the same account');
+	});
+	it('sends a save made while it is in doubt whose the device copy is, once the same account turns out to be signed in', async () => {
+		prove('account-a');
+		const server = accountServer([wire(1, 'Account copy', 10)], undefined, MINE);
+		saved.reload();
+		await saved.settled();
+		expect(saved.has('album', uuid(1))).toBe(true);
+
+		// A sign-in that came to nothing: another generation, the same account.
+		local.setItem(AUTH_GENERATION_KEY, 'g2');
+		vi.mocked(ensureLibraryScope).mockImplementation(async () => (local.setItem(LIBRARY_OWNER_KEY, `g2 ${MINE}`), 'g2'));
+		saved.upsert(album(uuid(2)));
+		const sent = () => server.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path.split('/').at(-1)}`);
+		await vi.waitFor(() => expect(sent()).toEqual([`PUT ${uuid(2)}`]));
+		await settle();
+		expect(saved.list('album').map(({ id }) => id).sort()).toEqual([uuid(1), uuid(2)]);
+		expect(sent()).toHaveLength(1);
+		vi.mocked(ensureLibraryScope).mockImplementation(async () => undefined);
 	});
 	it('asks for a device scope again on the next sync after a failed attempt', async () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
