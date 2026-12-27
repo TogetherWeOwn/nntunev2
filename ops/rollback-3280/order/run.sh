@@ -3,7 +3,7 @@
 # Run it in a checkout of any of the three. Everything is on loopback, and every account and song is made up.
 #   BEFORE   main without #3280        LANDED   main with it        BACK   what make-rollback.sh made
 # Each lane has a copy of the database, one proxy and the APIs of all three. The two sites are built as CI does.
-set -uo pipefail
+set -uo pipefail; s=() l=()
 here=$(cd "$(dirname "$0")" && pwd) before=$1 landed=$2 back=$3 only=${4:-.}; root=$PWD; w=$(mktemp -d); export CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 fail() { echo "SETUP FAILED, so nothing was tested: $*"; exit 1; }
 git fetch -q --depth 1 origin $before $landed $back || fail fetch
@@ -21,7 +21,7 @@ for x in before landed back; do
 	exe=$(sed -n 's/.*Executable .*(\(.*\))$/\1/p' $w/api-$x.log | tail -1); case $exe in /*) ;; *) [ -f $exe ] || exe=workers/api/$exe ;; esac; cp $exe $w/api-$x || fail "program $x"; echo "API $x built ${SECONDS}s"
 done
 for p in ${s[@]}; do wait $p || { tail -30 $w/site-*.log; fail "site or browser"; }; done; echo "sites built ${SECONDS}s"
-docker run -d --name order-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5599:5432 postgres:18 -c fsync=off -c max_connections=300 > /dev/null || fail postgres
+docker pull -q postgres:18 > /dev/null || fail image; docker run -d --name order-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5599:5432 postgres:18 -c fsync=off -c max_connections=300 > /dev/null || fail postgres
 pg=postgresql://postgres@127.0.0.1:5599; for i in $(seq 60); do psql -q $pg/postgres -c 'SELECT 1' > /dev/null 2>&1 && break; sleep 1; done; q="psql -X -q -v ON_ERROR_STOP=1"
 $q $pg/postgres -c 'CREATE DATABASE seeded' || fail database
 for f in $w/landed/migrations/*.sql; do PGOPTIONS='-c search_path=public,pg_catalog -c client_min_messages=error' $q $pg/seeded -f $f > /dev/null || fail "$f"; done
