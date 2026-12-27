@@ -2,6 +2,7 @@ import { onMount } from 'svelte';
 import { render } from 'svelte/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import TracksPage from '../../routes/library/tracks/+page.svelte';
+import type { PickedId } from '../catalogue/ids.js';
 import { getAppPlayer } from '../player/appPlayerContext.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import type { PlaybackElement } from '../player/playbackElement.js';
@@ -91,7 +92,7 @@ async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'seek cor
 		refresh: async () => {
 			const receipt = { authoritative: true, authBoundary: false, isCurrent: () => true, deviceScope: 'listener', storageScope };
 			onStateChange?.(loads[0]!, receipt);
-			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(loads[0]!.items), 'share-coral');
+			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(loads[0]!.items), 'share-coral' as PickedId);
 			if (waiting) {
 				const audio = Object.assign(new EventTarget(), {
 					selfRendered: true as const, isConnected: true, paused: true, ended: false, error: null, readyState: 4,
