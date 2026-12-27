@@ -423,10 +423,19 @@ tables, the release, release group, recording, work and label alias tables, or
 run it on the host with:
 
 ```sh
-lbzip2 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
+lbzip2 -n 1 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
 DUMP_TS=<ISO-8601 timestamp> MB_ETL_KEEP_DIR=<keep-dir> \
   MB_ETL_CONSUME_INPUTS=1 MB_ETL_GZIP_OUTPUT=1 ./etl.sh "$DUMP_DIR"
 ```
+
+`-n 1` unpacks with one worker, so the extract step needs little memory. Without it,
+`lbzip2` starts one worker per core at about 25 MB each. The extracted tables are the
+same either way, but one worker is slower. In
+[experiment 4](../../tests/experiment-4/README.md#decompression-depends-on-the-number-of-cores),
+on a made-up 968 MB dump, the step peaked at 23 to 28 MB in 12 to 19 seconds with one
+worker, and at 115 MB in 9 seconds with four. The 90% lower peak reported there is for
+a whole default import of that dump with `-n 1`. A real full dump and keep mode were
+not measured. If memory is not short, raise `-n` or leave it out.
 
 New sidecars (columns before the timestamp; dates are `YYYY-MM-DD` padded to a
 full day followed by a precision of `4`, `7` or `10`; a year before 1 AD is no
@@ -513,7 +522,7 @@ Optional `DUMP_SEQ` must contain only ASCII decimal digits and fit PostgreSQL
 before a bounded range check, so arbitrarily long digit strings cannot wrap
 Bash arithmetic. Invalid input is refused before writes. Unset or empty leaves
 replication state alone; zero, equal and older sequences never seed backwards.
-A valid forward sequence seeds only after every table finishes (`import.sh:601-615`).
+A valid forward sequence seeds only after every table finishes (`import.sh:616-630`).
 
 The ETL's positional mapping follows the official
 [MusicBrainz `CreateTables.sql`](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateTables.sql)
@@ -550,7 +559,7 @@ field order; use an extract from the matching schema revision. Derivations:
   validator's normalized IDs while the DLQ keeps the exact original dump
   bytes. (Sources: `etl.py` `main`
   (canonical recording, membership rows); `migrations/0016_mb_track.sql`;
-  `import.sh:473-485` (FK specs);
+  `import.sh:488-500` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
   pinned GIDs (`ALLOWLISTED_LINKS` in `etl.py`: artist `youtube` / `youtube music` / `free streaming` /
@@ -608,7 +617,7 @@ check every parent) — as `fk_missing_artist` / `fk_missing_release_group` /
 aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:60-76`
 (reason codes), `:229-239` (`bad_escape` rule);
 `crates/mb-import-validate/src/main.rs:115` (`invalid_encoding` on
-non-UTF-8 bytes); `import.sh:472-547`
+non-UTF-8 bytes); `import.sh:487-562`
 (FK orphan split); `migrations/0014_mb_import_resume_dlq.sql`;
 `migrations/0001_mb_mirror.sql:57-65`.)
 
@@ -736,13 +745,18 @@ old row, leaving a visible gap rather than a stale recording.
 transaction, but only rows older than the dump's own timestamp, and only for
 artists or recordings the dump file lists on a row that did not land in the
 DLQ. Any other stored link or credit stays.
-Every chunk of these tables, under one lock, refuses to commit once a newer
-row is stored, so recovery is again a newer dump. No data-destroying
+For each file, loadable rows must share one UTC timestamp in the ETL's
+`YYYY-MM-DDTHH:MM:SS[.ffffff]Z` format after COPY decoding. A malformed
+row goes to the DLQ and does not set the timestamp.
+Each chunk locks its table in `SHARE ROW EXCLUSIVE` mode before checking for
+newer rows. If replay or refresh commits a newer row while the import waits,
+the chunk stops without advancing its cursor. Use a newer dump to resume.
+See `import.sh:90-125,157-166`. No data-destroying
 migrations in this path; 0014/0016 swap constraints in place (cursor PK, DLQ
 unique, `table_name` checks), and 0030 adds its six tables the same way
 (extending the cursor/DLQ `table_name` checks in
-place). (Sources: `import.sh:215-220`
-(prune, DLQ gap), `:570-590` (single transaction, forward-only
+place). (Sources: `import.sh:230-235`
+(prune, DLQ gap), `:585-605` (single transaction, forward-only
 guard, final-chunk prune); `test-import.sh:552-555` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);

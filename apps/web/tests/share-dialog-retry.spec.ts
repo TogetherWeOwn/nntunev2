@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
 const mbid = '40000000-0000-4000-8000-000000000001';
 const song = {
@@ -44,4 +46,38 @@ test('Share says when it cannot open, and opens on a later press', async ({ page
 	await share();
 	await expect(dialog).toBeVisible();
 	expect(errors).toEqual([]);
+});
+
+test('Enhance still offers Undo after the first Share fails offline', async ({ page, context }) => {
+	await installCatalogueMocks(page);
+	const songs = tracks.filter((track) => track.available);
+	const original = songs.slice(0, 2).map((track) => track.mbid);
+	const api = await installPlaylistMocks(page, new PlaylistApi({
+		playlists: [{ id: 'p1', name: 'Road trip', track_mbids: [...original] }]
+	}));
+	await page.route('**/v1/radio?*', (route) => route.fulfill({
+		json: { seeds: [], items: songs.slice(2, 6).map(({ art_url: _art, ...track }) => track) }
+	}));
+	await page.goto('/playlist/p1');
+	const rows = page.getByRole('list', { name: 'Road trip tracks' }).getByRole('listitem');
+	await expect(rows).toHaveCount(2);
+	await page.waitForLoadState('networkidle');
+	await rows.first().getByTestId('track-more').click();
+	await context.setOffline(true);
+	const failed = page.waitForEvent('requestfailed', (request) => request.resourceType() === 'script');
+	await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+	await failed;
+	// Keep the connection down for the failure message's download too.
+	await page.waitForTimeout(500);
+	await context.setOffline(false);
+
+	await page.getByRole('button', { name: 'Enhance', exact: true }).click();
+	const saved = () => api.playlists.get('p1')?.track_mbids;
+	await expect.poll(saved).toHaveLength(6);
+	await expect(rows).toHaveCount(6);
+	const undo = page.getByRole('button', { name: 'Undo', exact: true });
+	await expect(undo).toBeVisible();
+	await undo.click();
+	await expect.poll(saved).toEqual(original);
+	await expect(rows).toHaveCount(2);
 });

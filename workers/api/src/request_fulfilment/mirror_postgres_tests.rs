@@ -139,6 +139,15 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         vec![(1, 1), (1, 2)],
         "extra files are not tracks"
     );
+    let duplicate = JobFile {
+        file_id: FileId::parse("duplicate").unwrap(),
+        ..second.clone()
+    };
+    assert_eq!(
+        matches(&[first.clone(), second.clone(), duplicate]).await,
+        None,
+        "a repeated file leaves the edition unresolved"
+    );
     second.track_number = first.track_number;
     assert_eq!(matches(&[first, second]).await, None);
 }
@@ -1080,6 +1089,24 @@ async fn two_files_at_one_position_are_never_taken_in() {
         .receive((SONG, 11), CODED, Some(11), &files, false)
         .await;
     assert_eq!(got, refused("not_on_source"));
+}
+
+#[tokio::test]
+async fn a_duplicate_or_partial_album_refuses_a_barcode_matched_song() {
+    // Stricter than #3616 on main: whole-edition verification refuses duplicate
+    // positions and partial deliveries even for song requests.
+    let mut desk = Desk::open(6).await;
+    let first = (1, Some(11));
+    let second = (2, Some(12));
+    let extra = (3, UNLISTED);
+    for files in [
+        &[first, second, second][..],
+        &[first, second, extra, extra],
+        &[first],
+    ] {
+        let got = desk.receive((SONG, 11), CODED, None, files, true).await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
+    }
 }
 
 #[tokio::test]
