@@ -44,7 +44,7 @@ INSERT INTO public.mb_recording (mbid, release_mbid, title, track_no, duration_m
 INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title) VALUES
     ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 2, 1, 'Track (radio edit)'),
     ('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 0, NULL),
-    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 2, 'Track (album version)'),
+    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 1, 'Track (album version)'),
     ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000004', 1, 1, 'Track (live in Paris)'),
     ('80000000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000001', 1, 2, NULL),
     ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 3, NULL);
@@ -152,8 +152,8 @@ BEGIN
             RAISE EXCEPTION 'track membership or edition title changed in the % read', wanted;
         END IF;
     END LOOP;
-    IF (SELECT array_agg(medium_no ORDER BY medium_no, track_no)
-        FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[1, 2]::smallint[]
+    IF (SELECT array_agg(ARRAY[medium_no, track_no] ORDER BY medium_no, track_no)
+        FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[[1, 1], [2, 1]]::smallint[]
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000003'))
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000004'))
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000009'))
