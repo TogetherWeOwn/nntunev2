@@ -64,6 +64,12 @@ async fn a_line_of_lyrics_is_found_in_every_script() {
         ("می\u{200c}خواهم با دوست بمانم", "می\u{200c}خواهم با دوست"),
         ("Zzuh-oh, don’t stop now", "zzuh oh DON'T stop"),
         ("zzla la don't stop now", "zzla-la don’t stop"),
+        ("blue water tonight", "blue\u{200b}water tonight"),
+        ("Мой синий фонарь", "мой синий фонарь\u{200b}"),
+        ("quiet river rising", "quiet\u{200e} river rising"),
+        ("three more days", "three\u{ad} more days"),
+        ("می خواهم به خانه", "می\u{200c}خواهم به خانه"),
+        ("cafe au lait", "cafe\u{301} au lait"),
     ];
     for (n, (line, _)) in (1i64..).zip(lines) {
         tx.execute(
