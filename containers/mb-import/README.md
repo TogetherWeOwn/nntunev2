@@ -1057,8 +1057,19 @@ another working reader from the API's. Before changing anything, it refuses when
 (`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
 (`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
 the API's packed reads as that role. If one fails, activation reports `psql_failed` and commits neither.
-A packed copy holds the track titles that were published when `compact-build` ran. Publishing or clearing titles after
-that makes `compact-activate` refuse it (`compact_build_artifact_mismatch`): drop the `mb_pruned` schema and build again.
+Finish the ordinary link backfill before building. Activation requires the replay job’s full link set
+(`compact_link_backfill_required`). Backfilling links or publishing or clearing edition titles after a build can
+change the copied rows at the same checkpoint. On `compact_build_artifact_mismatch`, confirm the copy is inactive,
+drop the inactive `mb_pruned` schema and build again. After `titles-clear`, a fresh build verifies the row mirror
+has no titles before upgrading the format 2 store for untitled replay. If that check fails, finish the clear first.
+
+When both layouts still match the source checkpoint, `titles-clear` withdraws titles from the row table, packed
+pages and replay overlay in one transaction. This invalidates the active build. Keep replay paused, use
+`compact-undo` to return to the row layout, then rebuild before activating again.
+
+After packed replay advances, `compact-retire` removes the old row tables, their three search views and the
+row-only recording credits, display titles and release barcodes. Ensure no clients still use those objects and
+retain a restorable copy before retirement. Any other dependency blocks the transaction.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only

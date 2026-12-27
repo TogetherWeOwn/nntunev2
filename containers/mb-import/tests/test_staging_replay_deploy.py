@@ -1031,7 +1031,11 @@ os._exit(0)"""
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
         built = {}
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db, db:
+            db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO projection_link VALUES (?)", ((gid,) for gid in live_replay.LINKS))
         with (
+            patch.object(deploy, "WORK", work),
             patch.object(deploy, "DEPLOY", work),
             patch.object(deploy, "applier_locks", side_effect=contextlib.nullcontext),
             patch.object(deploy, "quiet"), patch.object(deploy, "check_credentials"),

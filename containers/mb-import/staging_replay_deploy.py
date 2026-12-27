@@ -148,6 +148,8 @@ COMPACT_MODES = ("compact-pause", "compact-build", "compact-status", *COMPACT_WR
 COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
 COMPACT_MARKER = "mb_pruned.mb_cutover_active"
 COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
+# This standalone command cannot import the replay job. Pin the sorted live_projection.LINKS set.
+COMPACT_LINKS_SHA = "028945c4fc74da6bbf8d214fa8195f6876196c5bbbfbe379f09700b5d55fd24d"
 COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
 # Serialize catalogue layout changes with ci/production-mb-reader.mjs.
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
@@ -410,7 +412,41 @@ def pending_titles(local):
 
 def title_state():
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            return "cleared"
         return db.execute("SELECT state FROM track_title").fetchone()[0]
+
+
+def compact_links():
+    with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projection_link'").fetchone():
+            return None
+        links = "\n".join(gid for gid, in db.execute("SELECT gid FROM projection_link ORDER BY gid"))
+        return hashlib.sha256(links.encode()).hexdigest()
+
+
+def prepare_cleared_store(migrator):
+    # A downgrade also leaves format 2 if the mirror transaction failed. Only upgrade after proving it committed.
+    require(sql(migrator, "SELECT NOT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL);",
+                timeout=TITLES_CLIENT_LIMIT) == "t", "track_titles_unchecked")
+    store = WORK / "source.sqlite"
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA synchronous=EXTRA")
+        with unstopped("stopped_during_compact_step"):
+            db.execute("BEGIN IMMEDIATE")
+        require(db.execute("PRAGMA user_version").fetchone()[0] == 2, "unknown_store_format")
+        db.execute("ALTER TABLE track ADD COLUMN name TEXT")
+        journal = Path(f"{store}-journal")
+        if journal.exists():
+            owner = store.stat()
+            os.chown(journal, owner.st_uid, owner.st_gid)
+        db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL "
+                   "CHECK (state IN ('unchecked','untitled','published')))")
+        db.execute("INSERT INTO track_title SELECT seq, 'untitled' FROM state")
+        db.execute("PRAGMA user_version=3")
 
 
 def titles_published():
@@ -975,10 +1011,21 @@ def clear_titles(migrator, remote):
     print(json.dumps({"store_format": version}))
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
         SET LOCAL search_path = pg_catalog;
+        {COMPACT_GRANT_LOCK}
         DO $$ DECLARE cleared bigint; BEGIN
             IF NOT EXISTS (SELECT FROM {CHECKPOINT} WHERE singleton AND sequence={sequence} AND schema_sequence=31
                            AND snapshot_sha256='{snapshot}' FOR UPDATE) THEN
                 RAISE EXCEPTION 'mirror checkpoint changed'; END IF;
+            IF to_regclass('{COMPACT_MARKER}') IS NOT NULL THEN
+                IF NOT EXISTS (SELECT FROM {COMPACT_STATE} WHERE singleton AND sequence={sequence}
+                               AND schema_sequence=31 AND snapshot_sha256='{snapshot}' FOR UPDATE) THEN
+                    RAISE EXCEPTION 'packed checkpoint changed'; END IF;
+                UPDATE mb_pruned.mb_track_pages
+                    SET titles = array_fill(NULL::text, ARRAY[cardinality(titles)])
+                    WHERE cardinality(array_remove(titles, NULL)) > 0;
+                UPDATE mb_pruned.delta_track SET title = NULL WHERE title IS NOT NULL;
+                DELETE FROM {COMPACT_ARTIFACT};
+            END IF;
             LOCK TABLE public.mb_track IN SHARE ROW EXCLUSIVE MODE;
             UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL;
             GET DIAGNOSTICS cleared = ROW_COUNT;
@@ -1115,6 +1162,8 @@ def compact_artifact(migrator, digest):
 def retire_row_layout(migrator):
     names = ", ".join(f"public.mb_{name}" for name in RETIRED_RELATIONS)
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; {COMPACT_GRANT_LOCK}
+        DROP MATERIALIZED VIEW IF EXISTS public.mb_search_track, public.mb_search_album, public.mb_search_artist;
+        DROP TABLE IF EXISTS public.mb_recording_credit, public.mb_recording_display_title, public.mb_release_barcode;
         DROP TABLE {names}; COMMIT;""", begin=unstopped("stopped_during_compact_step"))
 
 
@@ -1165,14 +1214,21 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
         quiet(migrator, None, None)
         active, original, candidate, receipt, size = status()
         if mode in ("compact-build", "compact-activate"):
-            # Publishing or clearing titles leaves the checkpoint where it was, so a build counts only for the title
-            # state it copied.
+            # Link and title backfills can change the copied rows without advancing the checkpoint.
             titles = title_state()
             require(titles != "unchecked", "track_titles_unchecked")
-            digest = hashlib.sha256(f"{digest}|{titles}".encode()).hexdigest()
+            links = compact_links()
+            if mode == "compact-activate":
+                require(links == COMPACT_LINKS_SHA, "compact_link_backfill_required")
+            else:
+                require(not active and original and source_state(original) == original, "compact_source_moved")
+                require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            if titles == "cleared":
+                require(mode == "compact-build" and candidate is None, "compact_build_artifact_mismatch")
+                prepare_cleared_store(migrator)
+                titles = "untitled"
+            digest = hashlib.sha256(f"{digest}|{titles}|{links}".encode()).hexdigest()
         if mode == "compact-build":
-            require(not active and original and source_state(original) == original, "compact_source_moved")
-            require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
             if candidate is None:
