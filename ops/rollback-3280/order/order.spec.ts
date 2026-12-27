@@ -10,7 +10,7 @@ test.beforeEach(() => { go('before'); fault.cut = fault.lose = undefined; });
 test.afterEach(async ({ browser }) => {
 	for (const context of browser.contexts()) await context.close();
 	log.splice(0);
-	await exec(`DELETE FROM member_devices; DELETE FROM member_hidden; DELETE FROM member_playlists WHERE name <> 'From my old player'`);
+	await exec(`DELETE FROM member_devices; DELETE FROM member_hidden; DELETE FROM member_library_items; DELETE FROM member_playlists WHERE name <> 'From my old player'; DELETE FROM member_playlist_folders`);
 });
 
 const note = (test: string, seen: object) => console.log(`  ${JSON.stringify({ test, ...seen })}`);
@@ -203,7 +203,7 @@ for (const moment of ['released', 'back'] as const) test(`8 a Save whose answer 
 	note('8', { then: moment, stored: alone, saveOfferedAgain: offered, storedInTheEnd: (await playlistsOf(A)).length, writes: writes(0, A) }); expect((await playlistsOf(A)).length).toBeGreaterThan(0); if (moment === 'released') expect((await playlistsOf(A)).length).toBe(1); expect(await stored(B)).toEqual(NOTHING);
 });
 
-test('9 a playlist that only the browser has: waits during the way back, and arrives once', async ({ context }) => {
+test('9 a playlist that only the browser has, cut off before the way back, arrives once', async ({ context }) => {
 	go('released'); const tab = await context.newPage(); await signIn(tab, A); const ids = await idsOf(['Field 2 Song 1', 'Field 3 Song 1']), IMPORT = '/v1/me/playlists/import', kept = () => tab.evaluate(() => Object.entries(localStorage).filter(([key, value]) => key.startsWith('nntune.unsent.v1') || (key.startsWith('nntune.library.saved.v1') && /"(playlist|waiting)"/.test(value))).map(([key]) => key.split('.').slice(0, 3).join('.')));
 	const list = async () => (await playlistsOf(A)).filter(({ name }) => name === 'Only here').length, visit = async (page = tab) => { await page.goto(`${ORIGIN}/library`); await quiet(page); await page.waitForTimeout(3000); };
 	await tab.evaluate((trackIds) => { const context = sessionStorage.getItem('nntune.library.auth-context.v1'); if (!context) throw new Error('no context'); localStorage.setItem(`nntune.library.saved.v1.${context}`, JSON.stringify([{ kind: 'playlist', id: 'only-here', title: 'Only here', trackIds }])); }, ids);
@@ -216,4 +216,78 @@ test('9 a playlist that only the browser has: waits during the way back, and arr
 
 test('10 after the way back the release goes out again', async ({ context, browser }) => {
 	go('released'); const s = await both(browser), tab = await context.newPage(); await signIn(tab, A); await daylist(tab); go('back'); await daylist(tab); go('released'); await works(tab, A); note('10', { a: await stored(A) }); await nothingCrossed(s); expect(await stored(B)).toEqual(NOTHING);
+});
+
+// ---------- The library: what the web app that stays sends to the API that goes back ----------
+const ALBUM = '5eea0002-0000-4000-8000-000000000032', ARTIST = '5eea0001-0000-4000-8000-00000000000a', ALBUM_NAME = 'Field Notes 10';
+const keptOf = async (user: string, kind = 'album') => (await rows(`SELECT title FROM member_library_items WHERE user_id = '${user}' AND kind = '${kind}'`)).map(({ title }) => title as string);
+const heart = (tab: Page) => tab.locator('main').getByRole('button', { name: 'Save to Your Library' });
+const openAlbum = async (tab: Page) => { await tab.goto(`${ORIGIN}/album/${ALBUM}`); await expect(heart(tab)).toBeVisible(); await quiet(tab); };
+/** The kept web app copes with an API that does not have these two. Every other write of a page of the release has to be taken. */
+const KNOWN = ['404 POST /v1/me/playlists/import/key', '404 DELETE /v1/me/likes/session'];
+/** What the API refused to a page of the release, reads of the member's own things too. */
+const refusals = (from: number) => [...new Set(log.slice(from).filter((e) => e.named && !(Number(e.status) < 400) && (e.method !== 'GET' || e.path.startsWith('/v1/me/')))
+	.map((e) => `${e.status} ${e.method} ${e.path.split('?')[0]!.replace(/[0-9a-f]{8}-[0-9a-f-]{27}|[\w-]{22}(?=\/|$)/g, ':id')}`))].filter((line) => !KNOWN.includes(line));
+
+for (const moment of ['before', 'released', 'back'] as const) for (const kind of ['a new tab', 'a tab that was on Library'] as const) test(`11 a member saves an album in ${kind}: ${moment}`, async ({ context }) => {
+	go(moment === 'back' ? 'released' : moment); const first = await context.newPage(); await signIn(first, A); go(moment);
+	const tab = kind === 'a new tab' ? await context.newPage() : first; if (tab !== first) await first.close();
+	const from = log.length; await openAlbum(tab); await heart(tab).click(); await expect.poll(() => keptOf(A), { timeout: 15_000 }).toEqual([ALBUM_NAME]);
+	await tab.reload(); await expect(heart(tab)).toHaveAttribute('aria-pressed', 'true'); await tab.close();
+	const next = await context.newPage(); if (moment === 'back') go('released'); await openAlbum(next); await expect(heart(next)).toHaveAttribute('aria-pressed', 'true');
+	expect(await keptOf(A)).toEqual([ALBUM_NAME]); if (moment !== 'before') expect(refusals(from)).toEqual([]);
+});
+
+for (const moment of ['released', 'back'] as const) test(`12 one member uses all of the library, and nothing is refused: ${moment}`, async ({ context }) => {
+	test.setTimeout(240_000); go('released'); const tab = await context.newPage(); await signIn(tab, A); go(moment); const from = log.length, main = tab.locator('main');
+	const seen = <T>(read: () => Promise<T>, want: T) => expect.poll(read, { timeout: 15_000 }).toEqual(want), one = async (sql: string) => Object.values((await rows(sql))[0] ?? {})[0];
+	await openAlbum(tab); await heart(tab).click(); await seen(() => keptOf(A), [ALBUM_NAME]);
+	await tab.goto(`${ORIGIN}/artist/${ARTIST}`); await main.getByRole('button', { name: 'Follow', exact: true }).click(); await seen(() => keptOf(A, 'artist'), ['Quiet Field 10']);
+	await tab.goto(`${ORIGIN}/library`); await quiet(tab); await tab.getByRole('button', { name: `Pin ${ALBUM_NAME} to top` }).first().click(); await seen(() => one(`SELECT count(pinned_at)::int FROM member_library_items WHERE user_id = '${A}'`), 1);
+	await openAlbum(tab); await heart(tab).click(); await seen(() => keptOf(A), []);
+	await daylist(tab); await press(tab, 'Save as playlist', 0); await saved(tab); await press(tab, 'Hide this song', 3); await seen(() => hiddenOf(A), 1);
+	const mine = `user_id = '${A}' AND name <> 'From my old player'`, id = await one(`SELECT id FROM member_playlists WHERE ${mine}`) as string, tracks = `SELECT count(*)::int FROM member_playlist_tracks WHERE playlist_id = '${id}'`, count = await one(tracks) as number;
+	const pick = async (name: string) => { await main.getByRole('button', { name: 'More options', exact: true }).first().click(); await tab.getByRole('menuitem', { name }).click(); }, box = tab.getByRole('dialog');
+	await tab.goto(`${ORIGIN}/playlist/${id}`); await expect(songs(tab).first()).toBeVisible(); await quiet(tab);
+	await pick('Edit details'); await box.getByRole('textbox').first().fill('Renamed'); await box.getByRole('button', { name: 'Save' }).click(); await seen(() => one(`SELECT name FROM member_playlists WHERE id = '${id}'`), 'Renamed');
+	await pick('Make public'); await seen(() => one(`SELECT is_public FROM member_playlists WHERE id = '${id}'`), true); await quiet(tab); await pick('Make private'); await seen(() => one(`SELECT is_public FROM member_playlists WHERE id = '${id}'`), false); await quiet(tab);
+	await songs(tab).first().click({ button: 'right' }); await tab.getByRole('menuitem', { name: 'Remove from this playlist' }).click(); await seen(() => one(tracks), count - 1); await quiet(tab);
+	await pick('Duplicate'); await seen(() => one(`SELECT count(*)::int FROM member_playlists WHERE ${mine}`), 2); await quiet(tab);
+	await pick('Add to new folder'); await box.getByRole('textbox').fill('Folder'); await box.getByRole('button', { name: 'Save' }).click(); await seen(() => one(`SELECT f.name FROM member_playlists p JOIN member_playlist_folders f ON f.id = p.folder_id WHERE p.id = '${id}'`), 'Folder'); await quiet(tab);
+	await pick('Delete'); await box.getByRole('button', { name: 'Delete' }).click(); await seen(() => one(`SELECT count(*)::int FROM member_playlists WHERE ${mine}`), 1); await quiet(tab);
+	note('12', { moment, writes: writes(from, A) }); expect(refusals(from)).toEqual([]); expect(await stored(B)).toEqual(NOTHING);
+});
+
+for (const moment of ['released', 'back'] as const) test(`13 a write that names the sign-in of A is not made for B: ${moment}`, async ({ browser }) => {
+	go(moment); const bindings: Record<string, string> = {}, tabs: Record<string, Page> = {};
+	for (const user of [A, B]) { const tab = tabs[user] = await (await browser.newContext()).newPage(); await signIn(tab, user); bindings[user] = await tab.evaluate(async () => (await (await fetch('/v1/me/likes/session')).json()).session_binding as string); }
+	const call = (method: string, path: string, body: unknown, header?: string) => tabs[B]!.evaluate(async ([method, path, body, header]) => { const reply = await fetch(path as string, { method: method as string, headers: { 'content-type': 'application/json', 'x-nntune-page': '1', ...(header ? { 'x-nntune-session-binding': header as string } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }); return [reply.status, await reply.text()] as const; }, [method, path, body, header] as const);
+	const list = JSON.parse((await call('POST', '/v1/me/playlists', { name: 'Of B' }))[1]).id as string, album = `/v1/me/library/album/${ALBUM}`, item = { title: 'x', subtitle: '', art_path: null };
+	const all = (named: string): [string, string, unknown?, string?][] => [
+		['POST', '/v1/me/library/import', { session_binding: named, items: [{ kind: 'album', id: ALBUM, ...item, saved_at: 5 }] }], ['PUT', album, item, named], ['PUT', `${album}/pin`, { pinned: true }, named], ['DELETE', album, undefined, named],
+		['POST', '/v1/me/playlists/import', { session_binding: named, playlists: [{ local_id: 'x', name: 'X', track_mbids: [] }] }], ['PATCH', `/v1/me/playlists/${list}`, { name: 'New name' }, named], ['POST', '/v1/me/devices/sync', { device_id: 'tab-1', label: 'Chrome', kind: 'desktop' }, named]
+	];
+	await exec(`DELETE FROM member_devices`); const was = await everything(B), refused = [], taken = [];
+	for (const [method, path, body, header] of all(bindings[A]!)) refused.push((await call(method, path, body, header))[0]);
+	expect(refused).toEqual(all('').map(() => 412)); expect(await everything(B)).toEqual(was);
+	for (const [method, path, body, header] of all(bindings[B]!)) taken.push((await call(method, path, body, header))[0]);
+	note('13', { moment, refused, taken }); expect(taken.filter((status) => status >= 300)).toEqual([]);
+});
+
+for (const moment of ['released', 'back'] as const) for (const storage of ['works', 'refused'] as const) test(`14 an album save of A that still waits when B signs in: ${moment}, storage ${storage}`, async ({ context }) => {
+	go('released'); const tab = await context.newPage(); await signIn(tab, A); go(moment); const list = Promise.withResolvers<void>();
+	await tab.route((url) => url.pathname === `/v1/artists/${ARTIST}`, async (route) => { await list.promise; await route.continue(); }); await tab.goto(`${ORIGIN}/album/${ALBUM}`); await heart(tab).click(); await tab.waitForTimeout(500); expect(await keptOf(A)).toEqual([]);
+	if (storage === 'refused') await tab.evaluate(refuse);
+	await (await takesOver(context, B, storage === 'refused' ? refuse : undefined)).close(); if (storage === 'refused') await tab.evaluate(() => { (window as any).__works = true; });
+	list.resolve(); await tab.waitForTimeout(6000); expect(await keptOf(B)).toEqual([]);
+	const own = await context.newPage(); await openAlbum(own); await expect(heart(own)).toHaveAttribute('aria-pressed', 'false'); await heart(own).click(); await expect.poll(() => keptOf(B), { timeout: 15_000 }).toEqual([ALBUM_NAME]);
+	note('14', { moment, storage, a: await keptOf(A), b: await keptOf(B) });
+});
+
+test('15 a playlist that only the browser has, first seen after the way back, goes to its member', async ({ context }) => {
+	go('released'); const tab = await context.newPage(); await signIn(tab, A); go('back'); const ids = await idsOf(['Field 2 Song 1', 'Field 3 Song 1']);
+	await tab.evaluate((trackIds) => { const context = sessionStorage.getItem('nntune.library.auth-context.v1'); if (!context) throw new Error('no context'); localStorage.setItem(`nntune.library.saved.v1.${context}`, JSON.stringify([{ kind: 'playlist', id: 'only-here', title: 'Only here', trackIds }])); }, ids);
+	const from = log.length, list = async (user: string) => (await playlistsOf(user)).filter(({ name }) => name === 'Only here').length; await tab.goto(`${ORIGIN}/library`); await quiet(tab); await expect.poll(() => list(A), { timeout: 15_000 }).toBe(1); expect(refusals(from)).toEqual([]);
+	await (await takesOver(context, B)).close(); go('released'); await (await takesOver(context, A)).close(); await tab.goto(`${ORIGIN}/library`); await quiet(tab); await tab.waitForTimeout(3000);
+	expect([await list(A), await list(B)]).toEqual([1, 0]);
 });
