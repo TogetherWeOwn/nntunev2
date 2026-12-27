@@ -1,14 +1,13 @@
 import { tick } from 'svelte';
 import type { AccountSession } from '../auth-fence.js';
 import { browserStorage, libraryScopeBinding, loadSnapshot, scopeLibraryStorage } from '../library/cache.js';
-import { rowsFromLibrary } from '../library/library-rows.js';
-import { queuedRow } from '../library/play-rows.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { addTrack, currentTrack, selectTrack, serializeQueue, type Track } from '../player/queue.js';
 import { parseTimestampParam } from '../player/shareTimestamp.js';
 import type { CatalogueTrack } from './client.js';
 import { claimPlay, queuedTrack } from './play.js';
+import { libraryItemTrack } from './track-rows.js';
 
 function restoreQueue(player: AppPlayer, session: AccountSession, song: Track) {
 	if (!player.device) return;
@@ -17,7 +16,7 @@ function restoreQueue(player: AppPlayer, session: AccountSession, song: Track) {
 	const snapshot = loadSnapshot(storage);
 	if (!snapshot) return;
 	const { queue } = player;
-	const catalogue = () => rowsFromLibrary(snapshot.items).map(queuedRow);
+	const catalogue = () => snapshot.items.map((item) => queuedTrack(libraryItemTrack(item)));
 	if (snapshot.items.some(({ id }) => id === song.id)) return queue.restoreLibraryQueue(storage, catalogue);
 
 	// Library rejects the whole saved order if it contains an ID outside its listing.
