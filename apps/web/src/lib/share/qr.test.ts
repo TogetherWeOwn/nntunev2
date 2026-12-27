@@ -42,4 +42,8 @@ describe('qr', () => {
 		expect(readableAccent('var(--nt-accent)')).toBe('#0b0d12');
 		expect(qrSvg(qrMatrix('x'), { accent: '"><script>' })).not.toContain('<script>');
 	});
+
+	it('chooses the first rounded accent that meets 4.5:1 contrast on white', () => {
+		expect(readableAccent('#919191')).toBe('#707071');
+	});
 });

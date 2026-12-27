@@ -1,0 +1,41 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"plugins": ["typescript"],
+	"categories": {
+		"correctness": "off",
+		"suspicious": "off",
+		"pedantic": "off",
+		"perf": "off",
+		"restriction": "off",
+		"style": "off",
+		"nursery": "off"
+	},
+	"ignorePatterns": [".svelte-kit/**", "build/**", ".wrangler/**", "dist/**"],
+	"rules": {
+		"typescript/no-floating-promises": "error",
+		"typescript/no-misused-promises": "error",
+		"typescript/switch-exhaustiveness-check": [
+			"error",
+			{ "considerDefaultExhaustiveForUnions": true }
+		]
+	},
+	"overrides": [
+		{
+			"files": [
+				"src/lib/catalogue/track-rows.ts",
+				"src/lib/library/cache.test.ts"
+			],
+			"rules": {
+				"typescript/no-floating-promises": "off"
+			}
+		},
+		{
+			"files": [
+				"src/lib/library/listing.svelte.ts"
+			],
+			"rules": {
+				"typescript/no-misused-promises": "off"
+			}
+		}
+	]
+}
