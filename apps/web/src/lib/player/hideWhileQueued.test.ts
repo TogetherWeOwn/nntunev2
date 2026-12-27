@@ -13,7 +13,7 @@ vi.mock('../auth-fence.js', async (original) => ({
 
 import type { AccountSession } from '../auth-fence.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
-import { enqueueTracks, playTracks } from '../catalogue/play.js';
+import { enqueueNext, enqueueTracks, playTracks } from '../catalogue/play.js';
 import { albumRows } from '../catalogue/track-rows.js';
 import { identifyQueued } from '../library/identify-queued.js';
 import { rowsFromLibrary } from '../library/library-rows.js';
@@ -164,6 +164,21 @@ it("keeps a guest's song from its album when the Library names the release's art
 });
 
 describe('a song that waits for permission to play', () => {
+	it('skips the hidden song when Play next identifies it while Next is waiting', async () => {
+		const page = await listen(['now', 'song', 'visible']);
+		const next = page.hold();
+		page.player.media.nextFromQueue('system');
+		await next.asked;
+		await enqueueNext(page.app, [ALBUM[0]!]);
+		page.choose(HIDE_SONG);
+		await next.reply();
+
+		expect(page.started).toEqual(['now', 'visible']);
+		expect(page.asked).toEqual(['now', 'song', 'visible']);
+		expect(page.ids()).toEqual(['now', 'song', 'visible']);
+		expect(page.on()).toEqual(['visible', 'playing']);
+	});
+
 	async function waiting(ids: string[], knows?: Known) {
 		const page = await listen(ids, knows), next = page.hold();
 		await page.finish();

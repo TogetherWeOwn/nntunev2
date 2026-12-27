@@ -864,6 +864,10 @@ for spec in "${link_specs[@]}"; do
   check "$table: mixed timestamps are refused before any write" "$before" "$(written)"
   check "$table: poison row with another timestamp still goes to the DLQ" "ok 1:1@1 1:2@3 2:1@4 bad_uuid" \
     "$(link_import "1:1@2 2:1@4" 25 '1s/^[^\t]*/bad/; 1s/Z$/+00:00/') $(db -c "SELECT string_agg(reason, ',') FROM mb_import_dlq WHERE table_name = '$table' AND raw_line LIKE 'bad%';")"
+  result="$(link_import "1:1@2 1:3@13 2:1@4" 1 '1s/^[^\t]*/bad/')"
+  digest="$(dump_id "$LINKS/$table/mbdump-$table.tsv")"
+  check "$table: only valid rows determine the dump timestamp" "ok 1:1@1 1:2@3 2:1@4 1:bad_uuid,2:bad_timestamp" \
+    "$result $(db -c "SELECT string_agg(line_no || ':' || reason, ',' ORDER BY line_no) FROM mb_import_dlq WHERE table_name = '$table' AND dump_id = '$digest';")"
   check "$table: dropped link pruned, unlisted subject kept" "ok 1:1@1 1:2@3 2:1@4" "$(link_import "2:1@4")"
   check "$table: interrupted dump prunes nothing" "refused 1:1@5 1:2@3 2:1@4" \
     "$(interrupted_import "1:1@5 2:1@5 2:3@5")"
@@ -872,6 +876,10 @@ for spec in "${link_specs[@]}"; do
   check "$table: repeated dump changes nothing" "ok 1:1@5 2:1@5 2:3@5" "$(link_import "1:1@5 2:1@5 2:3@5")"
   check "$table: escaped spelling of the dump's timestamp loads" "ok 1:1@5 2:1@5 2:3@5" \
     "$(link_import "1:1@5 2:1@5 2:3@5" 25 '1s/2025/\\x32025/')"
+  for spelling in 's/Z$/\\x5a/' 's/$/\r/'; do
+    check "$table: every timestamp can use $spelling" "ok 1:1@5 2:1@5 2:3@5" \
+      "$(link_import "1:1@5 2:1@5 2:3@5" 25 "$spelling")"
+  done
   check "$table: equal timestamp only adds" "ok 1:1@5 1:2@5 2:1@5 2:3@5 3:1@5" "$(link_import "1:2@5 3:1@5")"
   check "$table: mixed-timestamp dump refused" "refused 1:1@5 1:2@5 2:1@5 2:3@5 3:1@5" \
     "$(link_import "1:1@6 2:1@7")"
@@ -880,6 +888,34 @@ for spec in "${link_specs[@]}"; do
     "$(interrupted_import "1:1@7 2:1@7" "UPDATE mb_$table SET updated_at = '2025-09-01T00:00:00Z' WHERE right($subject::text, 1) = '3';")"
 done
 unset MB_IMPORT_CREDITS
+reset_db
+bash "$SELF_DIR/import.sh" "$LINKS/base" >/dev/null
+
+# Replay replaces ISRC 1 with 3. Commit only once the February import is waiting.
+table=recording_isrc subject=recording_mbid link=isrc
+coproc REPLAY { db -f -; }
+writer=$!
+cat >&"${REPLAY[1]}" <<'SQL'
+BEGIN;
+LOCK TABLE mb_recording_isrc IN SHARE ROW EXCLUSIVE MODE;
+UPDATE mb_recording_isrc SET isrc = 'USABC2400003', updated_at = '2025-03-01T00:00:00Z'
+WHERE recording_mbid = '00000000-0000-0000-0000-000000000001' AND isrc = 'USABC2400001';
+SELECT pg_backend_pid();
+SQL
+read -r -t 10 replay_pid <&"${REPLAY[0]}"
+link_import "1:1@2" >"$LINKS/overlap" &
+importer=$!
+for ((i = 0; i < 200; i++)); do
+  waiting="$(db -c "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $replay_pid = ANY(pg_blocking_pids(pid)));")"
+  [[ "$waiting" == t ]] && break
+  sleep 0.05
+done
+printf 'COMMIT;\n\\q\n' >&"${REPLAY[1]}"
+wait "$writer"
+wait "$importer"
+check "ISRC import overlapped replay" t "$waiting"
+check "stale import cannot restore a replay deletion" "refused 1:2@1 1:3@3 2:1@1 2:2@1" "$(<"$LINKS/overlap")"
+
 reset_db
 bash "$SELF_DIR/import.sh" "$LINKS/base" >/dev/null
 rm -rf "$LINKS/pairs"
@@ -893,7 +929,8 @@ EOF
 pair() { python3 -c 'import sys, uuid; print("/".join(str(uuid.UUID(int=int(n))) for n in sys.argv[1:]))' "$@"; }
 db -c "TRUNCATE mb_recording_music_video;"
 for ends in "1 17" "2 33" "18 50" "3 49"; do
-  IFS=/ read -r a b <<<"$(pair $ends)"
+  read -r first second <<<"$ends"
+  IFS=/ read -r a b <<<"$(pair "$first" "$second")"
   db -c "INSERT INTO mb_recording_music_video VALUES ('$a', '$b', '2025-01-01T00:00:00Z');"
 done
 bash "$SELF_DIR/import.sh" "$LINKS/pairs" >/dev/null
