@@ -48,6 +48,9 @@ describe('shuffle upcoming acceptance', () => {
 					const result = shuffle(state, random);
 					expect(result.currentIndex).toBe(0);
 					expect(result.tracks[0]).toBe(state.tracks[0]);
+					for (const track of result.tracks.slice(1)) {
+						expect(track).toEqual(state.tracks.find((original) => original.id === track.id));
+					}
 					const key = ids(result).slice(1).join(',');
 					counts.set(key, (counts.get(key) ?? 0) + 1);
 				}

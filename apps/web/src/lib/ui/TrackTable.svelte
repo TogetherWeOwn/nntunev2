@@ -5,6 +5,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { openCredits } from '../catalogue/openCredits.js';
+	import { identifyQueued } from '../library/identify-queued.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
@@ -14,7 +15,8 @@
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
-	import type { TrackRow } from './track-table.js';
+	import { getAppPlayer } from '../player/appPlayerContext.js';
+	import type { PickedRow, TrackRow } from './track-table.js';
 
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
@@ -22,7 +24,7 @@
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
-		rows: readonly Row[]; label: string; onplay: (row: Row) => void;
+		rows: readonly Row[]; label: string; onplay: (row: Row & PickedRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: Row) => RowLike | undefined;
 		onplaynext?: (row: Row) => void; onqueue?: (row: Row) => void; onradio?: (row: Row) => void; oncopylink?: (row: Row) => void; onshare?: (row: Row) => void;
@@ -49,6 +51,7 @@
 	});
 	let pointer = 'mouse';
 	let scrolledFor: string | null = null;
+	const player = (() => { try { return getAppPlayer(); } catch { return undefined; } })();
 
 	$effect(() => {
 		const target = highlightId && rows.some((row) => row.id === highlightId) ? highlightId : null;
@@ -84,7 +87,8 @@
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id, owner),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
-			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner),
+			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner)
+				.map(({ label, run }) => ({ label, run: () => { run(); if (player) identifyQueued(player, rows); } })),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
@@ -161,6 +165,8 @@
 		delete document.documentElement.dataset.rowDragging;
 		if (commit && from !== null && at !== null) move(from, at > from ? at - 1 : at, true);
 	}
+	// A grip that leaves the page gets no event, so a list that goes away mid-drag would keep scrolling the page.
+	$effect(() => () => gripEnd(false));
 
 	function gripKey(event: KeyboardEvent, index: number) {
 		if (event.key === 'Escape' && dragFrom !== null) return gripEnd(false);
@@ -177,17 +183,19 @@
 		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), owner, ...point };
 	}
 
+	const pick = (row: Row) => onplay(row as Row & PickedRow);
+
 	function rowClick(event: MouseEvent, row: Row) {
 		if ((event.target as Element).closest('a, button')) return;
 		selectedKey = row.key;
-		if (pointer !== 'mouse' && row.playable) onplay(row);
+		if (pointer !== 'mouse' && row.playable) pick(row);
 	}
 
 	function rowKey(event: KeyboardEvent, row: Row) {
 		if (event.target !== event.currentTarget) return;
 		if (event.key === 'Enter' && row.playable) {
 			event.preventDefault();
-			onplay(row);
+			pick(row);
 		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			event.preventDefault();
 			let sibling = event.currentTarget as Element | null;
@@ -225,7 +233,7 @@
 				use:contextMenu={(invoker, point) => openMenu(row, invoker, point)}
 				onpointerdown={(event) => (pointer = event.pointerType)}
 				onclick={(event) => rowClick(event, row)}
-				ondblclick={(event) => { if (row.playable && !(event.target as Element).closest('a, button')) onplay(row); }}
+				ondblclick={(event) => { if (row.playable && !(event.target as Element).closest('a, button')) pick(row); }}
 				onkeydown={(event) => rowKey(event, row)}>
 				{#if onmove}
 					<button type="button" class="grip" aria-label={`Reorder ${row.title}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder, or press Alt and an arrow key"
@@ -235,7 +243,7 @@
 				{/if}
 				<span class="index">
 					{#if row.playable}
-						<button type="button" class="start" aria-label={`${row.number ?? index + 1}. Play ${row.title}`} onclick={() => onplay(row)}>
+						<button type="button" class="start" aria-label={`${row.number ?? index + 1}. Play ${row.title}`} onclick={() => pick(row)}>
 							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{row.number ?? index + 1}</span>{/if}
 							<span class="glyph"><Icon name="play" size={16} /></span>
 						</button>
@@ -352,8 +360,11 @@
 		.reorder .row { padding-inline-start: 2rem; }
 		.index, .heart-cell, .plays-cell, .duration:not(.ask) { display: none; }
 		.inline-plays { display: inline; }
-		.duration.ask { grid-column: 2; }
-		.more-cell { grid-column: 3; }
+		.duration.ask, .duration.ask :global(.request) { display: contents; }
+		.duration.ask :global(.request > :is(.ask, .state)) { grid-column: 2; }
+		/* A failed request gets its own line, because its message is wider than the phone. */
+		.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
+		.more-cell { grid-area: 1 / 3; }
 		.row button.more { opacity: 1; }
 	}
 	.reorder .head, .reorder .row { padding-inline-start: 2rem; }

@@ -187,11 +187,28 @@ fn track_derivation_refuses_ambiguous_or_out_of_bounds_file_ordinals() {
         track_no: Some(1),
     }];
     assert!(derive_track_rows(Some(RELEASE), &files, &recordings).is_ok());
+
+    let ordinal_error = Err("file ordinals must be unique and within the NZB file limit");
     files.push(files[0].clone());
-    assert!(derive_track_rows(Some(RELEASE), &files, &recordings).is_err());
+    assert_eq!(
+        derive_track_rows(Some(RELEASE), &files, &recordings),
+        ordinal_error
+    );
+    files[1].ordinal = 1;
+    let distinct = derive_track_rows(Some(RELEASE), &files, &recordings).unwrap();
+    assert_eq!(distinct.rows[0].file_ordinal, 0);
+    assert_eq!(distinct.skips[0].index, 1);
+
     files.pop();
+    files[0].ordinal = nntune_core::nzb::MAX_FILES - 1;
+    let last = derive_track_rows(Some(RELEASE), &files, &recordings).unwrap();
+    assert_eq!(last.rows[0].file_ordinal, nntune_core::nzb::MAX_FILES - 1);
     files[0].ordinal = nntune_core::nzb::MAX_FILES;
-    assert!(derive_track_rows(Some(RELEASE), &files, &recordings).is_err());
+    assert_eq!(
+        derive_track_rows(Some(RELEASE), &files, &recordings),
+        ordinal_error
+    );
+
     files[0].ordinal = 0;
     let oversized = vec![recordings[0].clone(); nntune_ingest::matching::MAX_RECORDING_MBIDS + 1];
     assert!(derive_track_rows(Some(RELEASE), &files, &oversized).is_err());

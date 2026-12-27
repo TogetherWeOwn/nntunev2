@@ -4,6 +4,7 @@ import { createTestListener } from '../listener/testing.js';
 import { createQueue } from '../player/queue.js';
 import { createQueueController } from '../player/queueController.js';
 import { hiddenFor } from '../settings/hidden.svelte.js';
+import type { PickedId } from './ids.js';
 import { playAll, playTracks } from './play.js';
 import { libraryItemRow, libraryItemTrack } from './track-rows.js';
 
@@ -20,7 +21,8 @@ async function starts(first: LibraryItem, hide?: string, pick = false): Promise<
 	const playSelected = vi.fn().mockResolvedValue(undefined);
 	const player = { queue: createQueueController(createQueue([])), media: { playSelected } } as never;
 	const tracks = owner.ownAll([first, next]).map((item) => libraryItemTrack(item));
-	await (pick ? playTracks(player, tracks, tracks[0]) : playAll(player, tracks));
+	const picked = first.id as PickedId;
+	await (pick ? playTracks(player, tracks, tracks[0], picked) : playAll(player, tracks));
 	const [queue, index] = playSelected.mock.calls[0]!;
 	return queue.tracks[index].id;
 }

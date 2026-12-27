@@ -23,13 +23,17 @@ export const LIBRARY_SESSION_BINDING_KEY = 'nntune.library.session-binding.v1';
 export const LIBRARY_RECENT_FINDS_KEY = 'nntune.library.recent-finds.v1';
 export const LIBRARY_SAVED_KEY = 'nntune.library.saved.v1';
 
-function libraryContext(session: SnapshotStorage | null): string | null {
-	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return null; }
+function libraryContext(session: SnapshotStorage | null): string | null | undefined {
+	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return undefined; }
+}
+
+export function readLibraryContextKey(session: SnapshotStorage | null, base: string): string | null | undefined {
+	const context = libraryContext(session);
+	return context == null ? context : `${base}.${context}`;
 }
 
 export function libraryContextKey(session: SnapshotStorage | null, base: string): string | null {
-	const context = libraryContext(session);
-	return context ? `${base}.${context}` : null;
+	return readLibraryContextKey(session, base) ?? null;
 }
 
 export function scopeLibraryStorage(session: SnapshotStorage | null, owner?: AccountSession): SnapshotStorage | null {

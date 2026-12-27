@@ -4,8 +4,9 @@ import { createTestListener } from '../listener/testing.js';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
+import type { PickedId } from './ids.js';
 import { hiddenFor } from '../settings/hidden.svelte.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playCollection, playId, playTracks, type OwnedTrack } from './play.js';
+import { claimPlay, enqueueNext, enqueueTracks, playAll, playCollection, playId, playSong, playTracks, type OwnedTrack } from './play.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
@@ -19,6 +20,12 @@ const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrac
 const ownedRow = (owner: ListenerOwner, mbid: string, available: boolean, track_id?: string): OwnedTrack =>
 	owner.own(row(mbid, available, track_id));
 
+const picked = 'pressed' as PickedId;
+const firstId = playId(row('a', true));
+// @ts-expect-error Play and Shuffle could start a hidden song if the first song's id passed as a pressed one.
+const notPicked: PickedId = firstId;
+void notPicked;
+
 describe('playTracks', () => {
 	it('queues only available tracks and starts the chosen one', async () => {
 		const { owner } = createTestListener();
@@ -26,7 +33,7 @@ describe('playTracks', () => {
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const player = { queue, media: { playSelected } } as never;
 		const list = [ownedRow(owner, 'a', true), ownedRow(owner, 'b', false), ownedRow(owner, 'c', true)];
-		await playTracks(player, list, list[2]);
+		await playTracks(player, list, list[2], picked);
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['old', 'a', 'c']);
 		expect(index).toBe(2);
@@ -38,7 +45,7 @@ describe('playTracks', () => {
 		const queue = createQueueController(createQueue([]));
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const first = ownedRow(owner, 'a', true, 'track-a');
-		await playTracks({ queue, media: { playSelected } } as never, [first, ownedRow(owner, 'b', true)], first);
+		await playTracks({ queue, media: { playSelected } } as never, [first, ownedRow(owner, 'b', true)], first, picked);
 		const [base, index] = playSelected.mock.calls[0];
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['track-a', 'b']);
 		expect(index).toBe(0);
@@ -49,7 +56,7 @@ describe('playTracks', () => {
 		const { owner } = createTestListener();
 		const playSelected = vi.fn();
 		const off = ownedRow(owner, 'a', false);
-		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [off], off);
+		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [off], off, picked);
 		expect(playSelected).not.toHaveBeenCalled();
 	});
 });
@@ -60,8 +67,8 @@ describe('where a list starts', () => {
 	it.each([
 		['Play skips hidden songs', ['a'], (player: never, tracks: readonly OwnedTrack[]) => playAll(player, tracks), 'b'],
 		['Play starts on the first song when all of them are hidden', ['a', 'b', 'c'], (player: never, tracks: readonly OwnedTrack[]) => playAll(player, tracks), 'a'],
-		['a hidden song the member picks still plays', ['a'], (player: never, tracks: readonly OwnedTrack[]) => playTracks(player, tracks, tracks[1]), 'a'],
-		['a pick that is not in the list starts nothing', [], (player: never, tracks: readonly OwnedTrack[]) => playTracks(player, tracks, undefined), undefined]
+		['a hidden song the member picks still plays', ['a'], (player: never, tracks: readonly OwnedTrack[]) => playTracks(player, tracks, tracks[1], picked), 'a'],
+		['a pick that is not in the list starts nothing', [], (player: never, tracks: readonly OwnedTrack[]) => playTracks(player, tracks, undefined, picked), undefined]
 	] as const)('%s', async (_, blocked: readonly string[], play, start) => {
 		const { owner } = createTestListener();
 		const rows = [ownedRow(owner, 'off', false), ownedRow(owner, 'a', true), ownedRow(owner, 'b', true), ownedRow(owner, 'c', true)];
@@ -73,6 +80,16 @@ describe('where a list starts', () => {
 		const [base, index] = playSelected.mock.calls[0] ?? [];
 		expect(base?.tracks[index].id).toBe(start);
 		if (base) expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['a', 'b', 'c']);
+	});
+
+	it('Play on one song starts it at once, without asking for the hidden list', async () => {
+		const { owner } = createTestListener();
+		const hidden = hiddenFor(owner);
+		vi.spyOn(hidden, 'isBlocked').mockReturnValue(true);
+		const load = vi.spyOn(hidden, 'load').mockReturnValue(new Promise(() => {})), playSelected = vi.fn().mockResolvedValue(undefined);
+		await playSong({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, ownedRow(owner, 'a', true));
+		expect(playSelected.mock.calls[0]?.[0].tracks.map(({ id }: { id: string }) => id)).toEqual(['a']);
+		expect(load).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -87,7 +104,7 @@ describe('where a list starts', () => {
 		const before = queue.snapshot;
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const earlier = claimPlay();
-		await playTracks({ queue, media: { playSelected } } as never, rows, ownedPick);
+		await playTracks({ queue, media: { playSelected } } as never, rows, ownedPick, picked);
 		expect(queue.sourceForQueuedPlay(playId(ownedPick))).not.toBeNull();
 		expect(playSelected).not.toHaveBeenCalled();
 		expect(queue.snapshot).toBe(before);
@@ -103,11 +120,12 @@ describe('after another listener signs in', () => {
 		vi.spyOn(hiddenFor(created.owner), 'load').mockResolvedValue();
 		return created;
 	}
-	const actions: [string, (player: never, tracks: readonly OwnedTrack[]) => Promise<void>][] = [
+	const listActions: [string, (player: never, tracks: readonly OwnedTrack[]) => Promise<void>][] = [
 		['Play', (player, tracks) => playAll(player, tracks)],
 		['Add to queue', (player, tracks) => enqueueTracks(player, tracks)],
 		['Play next', enqueueNext]
 	];
+	const actions: typeof listActions = [...listActions, ['Play on one song', (player, tracks) => playSong(player, tracks[0]!)]];
 	const open = () => {
 		const fetchFn: typeof fetch = async (_, init) => {
 			const { session_id, track_id } = JSON.parse(String(init?.body));
@@ -136,7 +154,7 @@ describe('after another listener signs in', () => {
 		expect(queued()).toEqual(['b']);
 	});
 
-	it.each(actions)('%s rejects mixed-owner lists', async (_, press) => {
+	it.each(listActions)('%s rejects mixed-owner lists', async (_, press) => {
 		const { player, queued } = open(), a = makeListener(), b = makeListener();
 		session.read = async () => binding;
 		await press(player as never, [ownedRow(a.owner, 'a', true), ownedRow(b.owner, 'b', true)]);

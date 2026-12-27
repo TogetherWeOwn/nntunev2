@@ -12,7 +12,7 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack } from './client.js';
 	import { openCredits } from './openCredits.js';
-	import { enqueueNext, enqueueTracks, playCollection, playId, playTracks } from './play.js';
+	import { enqueueNext, enqueueTracks, playCollection, playId, playSong } from './play.js';
 	import { radioAction, songRadio, trackSeed } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
@@ -59,7 +59,7 @@
 		/>
 		<TrackTable onradio={songRadio(player)}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
-			onplay={() => void playTracks(player, [track], track)}
+			onplay={() => void playSong(player, track)}
 			onplaynext={() => void enqueueNext(player, [track])}
 			onqueue={() => void enqueueTracks(player, [track])}
 			onshare={() => shareTrack(track)}

@@ -162,7 +162,10 @@
 			if (event.key?.startsWith(LIBRARY_SAVED_KEY)) refresh(true);
 		};
 		window.addEventListener('storage', onStorage);
-		return () => window.removeEventListener('storage', onStorage);
+		return () => {
+			window.removeEventListener('storage', onStorage);
+			playlistDialogs.close();
+		};
 	});
 </script>
 

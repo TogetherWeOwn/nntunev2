@@ -10,8 +10,8 @@
 	import { listener } from '#lib/listener/index.svelte.js';
 	import { activeLyricIndex, isLyricsTrackId, parseTrackLyrics, type Lyrics } from './lyrics.js';
 
-	let { trackId, lyrics, positionMs, startOpen = false }: {
-		trackId: string; lyrics: TrackLyrics | null; positionMs: number; startOpen?: boolean;
+	let { trackId, lyrics, positionSeconds, startOpen = false }: {
+		trackId: string; lyrics: TrackLyrics | null; positionSeconds: number; startOpen?: boolean;
 	} = $props();
 	const FOLLOW_PAUSE_MS = 5000;
 	let disclosure: HTMLDetailsElement | undefined = $state();
@@ -22,7 +22,7 @@
 	const local = $derived(lyrics?.trackId === trackId ? lyrics.result : null);
 	const lines = $derived(remote?.lines ?? local?.cues.map(({ atMs, text }) => ({ tMs: atMs, text })) ?? []);
 	const hasLines = $derived(lines.some(({ text }) => text.trim() !== ''));
-	const lyricIndex = $derived(activeLyricIndex(lines, positionMs));
+	const lyricIndex = $derived(activeLyricIndex(lines, positionSeconds));
 	const supported = $derived(isLyricsTrackId(trackId));
 	$effect(() => {
 		const panel = disclosure;

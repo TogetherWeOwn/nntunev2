@@ -134,11 +134,47 @@ export const hidden: HiddenStore = {
 	unhideArtist: (id) => mutateHidden((store) => store.unhideArtist(id))
 };
 
-export const isQueueTrackBlocked = (track: Track) =>
-	hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid });
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export const queueTrackMenuActions = (track: Track) =>
-	hiddenMenuActions({ recordingMbid: recordingOf(track), title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid }, ownerOfItem(track) ?? untrack(() => listener.current));
+export const isQueueTrackBlocked = (track: Track, owner = ownerOfItem(track)) => {
+	const store = owner ? hiddenFor(owner) : hidden;
+	const playId = track.id as string;
+	return store.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid }) ||
+		(!sameId(recordingOf(track), playId) && store.isTrackHidden({ recordingMbid: playId }));
+};
+
+export function queueTrackHiddenIds(track: Track): RecordingId[] {
+	const owner = ownerOfItem(track);
+	const store = owner ? hiddenFor(owner) : hidden;
+	const recording = recordingOf(track);
+	const playId = track.id as string;
+	const ids: RecordingId[] = [];
+	if (MBID.test(recording) && store.isTrackHidden({ recordingMbid: recording })) ids.push(recording);
+	if (!sameId(recording, playId) && MBID.test(playId) && store.isTrackHidden({ recordingMbid: playId })) ids.push(playId);
+	return ids;
+}
+
+export function queueTrackHideTarget(track: Track): RecordingId {
+	return queueTrackHiddenIds(track)[0] ?? recordingOf(track);
+}
+
+export const queueTrackMenuActions = (
+	track: Track,
+	details?: { title?: string; artist?: string | null; artistMbid?: string | null }
+) => {
+	const owner = ownerOfItem(track) ?? untrack(() => listener.current);
+	const title = details?.title ?? track.title;
+	const artist = details && 'artist' in details ? details.artist : (track.artistName ?? track.artist);
+	const artistMbid = details && 'artistMbid' in details ? details.artistMbid : track.artistMbid;
+	const hiddenIds = queueTrackHiddenIds(track);
+	if (hiddenIds.length > 0) {
+		return [
+			{ label: 'Show this song', run: () => { if (owner?.ensureCurrent()) for (const id of hiddenIds) void hiddenFor(owner).unhideTrack(id); } },
+			...hiddenMenuActions({ title, artist, artistMbid }, owner)
+		];
+	}
+	return hiddenMenuActions({ recordingMbid: recordingOf(track), title, artist, artistMbid }, owner);
+};
 
 export function hiddenMenuActions(
 	song: { recordingMbid?: RecordingId | null; title: string; artist?: string | null; artistMbid?: string | null },
