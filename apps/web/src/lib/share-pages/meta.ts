@@ -1,3 +1,4 @@
+import { isPresent } from '../format.js';
 import { shareUrl, type ShareKind } from '#lib/share/target.js';
 import type { Share } from './read-share.js';
 
@@ -17,9 +18,10 @@ export type ShareCard = { label: string; title: string; line: string; descriptio
 export function shareCard(kind: ShareKind, share: Share | null): ShareCard {
 	const label = LABELS[kind];
 	if (!share) return { label, title: 'A playlist on NNTune', line: label, description: 'Listen on NNTune.', art: null };
-	const artist = share.artist && cleanText(share.artist);
-	const line = [label, artist].filter(Boolean).join(' · ');
-	const description = [line, kind === 'track' && share.album && cleanText(share.album), share.year].filter(Boolean).join(' · ');
+	const artist = share.artist === null ? null : cleanText(share.artist);
+	const album = kind === 'track' && share.album !== null ? cleanText(share.album) : null;
+	const line = [label, artist].filter(isPresent).join(' · ');
+	const description = [line, album, share.year].filter(isPresent).join(' · ');
 	return { label, title: cleanText(share.title), line, description, art: share.art_url };
 }
 

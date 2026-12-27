@@ -2,8 +2,8 @@ import { expect, test } from 'vitest';
 import { browserTraps } from './browser-traps.js';
 
 const sources = import.meta.glob<string>(['/src/**/*.{svelte,ts}', '!/src/**/*.test.ts', '!/src/**/*.d.ts', '!/src/lint/**'], { query: '?raw', import: 'default', eager: true });
-const FIX = `Site storage throws as soon as it is read when the member blocks it: use browserStorage() from src/lib/library/cache.ts, or read
-it inside a try with a catch. slice() can leave half an emoji: use Array.from(text).slice(0, max).join('').`;
+const FIX = `Site storage can throw on access. Use setting() from src/lib/settings/storage.ts.
+slice() can leave half an emoji: use Array.from(text).slice(0, max).join('').`;
 /** Cuts from before this check. Each allows one, and no new ones. */
 const KNOWN = [
 	'/src/lib/library/member-playlists.svelte.ts name.trim().slice(0, MAX_PLAYLIST_NAME)',

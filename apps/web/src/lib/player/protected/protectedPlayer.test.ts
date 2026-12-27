@@ -158,6 +158,24 @@ test('the engine drives the transport: stalls, seeks, volume and the end of the 
 	destroy();
 });
 
+test.each([0, 100])('Retry resumes at the last settled %i ms when a decoder fails later', async (settledMs) => {
+	const { media, destroy } = await setup(true);
+	await media.playCurrent();
+	const first = playbacks()[0]!;
+	first.position = settledMs;
+	first.emit('time', settledMs);
+	await Promise.resolve();
+	expect(get(media.absoluteSeek)).toMatchObject({ duration: 120, elapsed: settledMs / 1000, seeking: false });
+
+	first.position = 200;
+	first.emit('error', 'decode');
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('error'));
+	await media.retryCurrent();
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	expect(media.audio?.currentTime).toBe(settledMs / 1000);
+	destroy();
+});
+
 test('another device taking over stops the play with a notice, and Retry renews it with a fresh key', async () => {
 	const { player, media, bodies, notices, hosts, destroy } = await setup(true);
 	await media.playCurrent();
@@ -173,6 +191,7 @@ test('another device taking over stops the play with a notice, and Retry renews 
 	expect(engine.opened[1]!.args).toMatchObject({ playId: 'play-1' });
 	expect(first!.close).toHaveBeenCalled();
 	expect(second!.seek).toHaveBeenCalledWith(41_000);
+	expect(media.audio?.currentTime).toBe(41);
 	expect(second!.play).toHaveBeenCalled();
 	expect(player.selection.streamUrl).toBe('protected:play-1');
 	expect(hosts).toHaveLength(1);

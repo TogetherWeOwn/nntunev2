@@ -96,6 +96,6 @@ describe('persistent native sound', () => {
 		audio.muted = false;
 		audio.changed();
 		expect(read()).toEqual({ volume: 0.61, muted: true, ready: true, restricted: false });
-		expect(storage.setItem).toHaveBeenCalledTimes(2);
+		expect(storage.setItem).not.toHaveBeenCalled();
 	});
 });

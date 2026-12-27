@@ -10,7 +10,7 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --tsgo-experimental-api && pnpm run lint:types",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --tsgo-experimental-api --watch",
-		"lint:types": "svelte-kit sync && oxlint --type-aware && CFG=\"$PWD/.oxlintrc.json\" && (cd ../../workers/observability && oxlint -c \"$CFG\" --type-aware .)",
+		"lint:types": "svelte-kit sync && vitest run src/lint/presence.test.ts && oxlint --type-aware && CFG=\"$PWD/.oxlintrc.json\" && (cd ../../workers/observability && oxlint -c \"$CFG\" --type-aware .)",
 		"test": "svelte-kit sync && vitest run",
 		"test:e2e": "playwright test",
 		"test:e2e:a11y": "playwright test tests/accessibility-axe.spec.ts"
