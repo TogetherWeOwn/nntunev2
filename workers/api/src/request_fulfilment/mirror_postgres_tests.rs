@@ -940,6 +940,7 @@ impl Desk {
         approve: bool,
     ) -> (Vec<u32>, Option<String>) {
         (self.source, self.store, self.ingest) = Default::default();
+        let code = |c: Option<u8>| c.map(|c| Self::code(self.n, c));
         if approve {
             let release = Self::id(self.n, album);
             let refs = files
@@ -958,7 +959,13 @@ impl Desk {
                 .collect();
             self.ingest.approved.insert(release, refs);
         }
-        let code = |c: Option<u8>| c.map(|c| Self::code(self.n, c));
+        for (i, &(_, isrc)) in files.iter().enumerate() {
+            if let Some(isrc) = code(isrc) {
+                self.ingest
+                    .tags
+                    .insert(format!("f{i}"), vec![("ISRC".into(), isrc)]);
+            }
+        }
         let file = |(i, &(track, isrc)): (usize, &(u32, Option<u8>))| JobFile {
             file_id: FileId::parse(&format!("f{i}")).unwrap(),
             isrc: code(isrc).map(|c| Isrc::parse(&c).unwrap()),
@@ -1040,13 +1047,16 @@ async fn a_code_of_a_recording_elsewhere_refuses_the_whole_delivery() {
         [(1, UNLISTED), (2, Some(31))],
     ] {
         let got = desk
-            .receive((ALBUM, BARE), BARE, UNLISTED, &files, false)
+            .receive((ALBUM, BARE), BARE, UNLISTED, &files, true)
             .await;
         assert_eq!(got, refused("album_tracklist_mismatch"), "{files:?}");
-        let got = desk
-            .receive((SONG, 21), BARE, UNLISTED, &files, false)
-            .await;
-        assert_eq!(got, refused("target_file_missing"), "{files:?}");
+        let got = desk.receive((SONG, 21), BARE, UNLISTED, &files, true).await;
+        let expected = if files[0].1 == Some(31) {
+            "target_file_missing"
+        } else {
+            "album_tracklist_mismatch"
+        };
+        assert_eq!(got, refused(expected), "{files:?}");
     }
 }
 
