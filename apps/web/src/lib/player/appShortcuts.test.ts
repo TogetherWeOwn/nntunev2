@@ -62,6 +62,24 @@ describe('app shortcuts', () => {
 		expect([media.audio, audio.currentTime, requests().at(-1).play_id]).toEqual([audio, 36, 'play-1']);
 	});
 
+	it.each([['Play', 'k'], ['Play', ' '], ['Retry', 'k'], ['Retry', ' ']])(
+		'keeps the first %s request when "%s" is pressed before the server replies', async (action, key) => {
+			const { player, media, play, attach, delayGrant, requests } = setup();
+			if (action === 'Retry') {
+				await play(0);
+				attach().failAt(36);
+			}
+			const delayed = delayGrant();
+			const playing = action === 'Retry' ? media.retryCurrent() : media.playCurrent();
+			await delayed.started;
+			expect(press(key, player as AppPlayer, fixture().help).preventDefault).toHaveBeenCalled();
+			delayed.reply(undefined);
+			await playing;
+			await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
+			expect(requests().map(({ play_id }) => play_id)).toEqual(action === 'Retry' ? [undefined, 'play-1'] : [undefined]);
+		}
+	);
+
 	it('waits for a retry that is already running, without the page scrolling', () => {
 		const { media, player, help } = fixture('retrying');
 		expect(press(' ', player, help).preventDefault).toHaveBeenCalled();

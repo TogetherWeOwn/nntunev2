@@ -79,7 +79,7 @@ export function createMediaController(
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
-	let pendingGrant: { retry: boolean; advisory: boolean } | undefined;
+	let pendingGrant: { trackId: string; retry: boolean; advisory: boolean; current: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
 	const sound = createNativeSound();
@@ -414,10 +414,10 @@ export function createMediaController(
 		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory }:
 		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
-		const request = pendingGrant = { retry: retry === true, advisory: advisory !== undefined };
 		const revision = queue.revision, intent = playIntent, position = positionIntent, version = attachmentVersion;
-		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
+		const current = (): boolean => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion;
+		const request = pendingGrant = { trackId, retry: retry === true, advisory: advisory !== undefined, current };
 		let playback: Promise<void> | undefined;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => { playback = publish(grant); }, {
@@ -827,6 +827,9 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
+		get awaitingCurrentGrant() {
+			return !!pendingGrant && pendingGrant.trackId === currentTrack(queue.snapshot)?.id && pendingGrant.current();
+		},
 		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
