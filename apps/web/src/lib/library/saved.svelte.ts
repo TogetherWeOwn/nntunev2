@@ -160,7 +160,10 @@ function createSavedStore() {
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
 		}
 		watch();
+		const imports = !browserStorage('session')?.getItem(`${IMPORTED_KEY}.${loadedKey}`);
 		hydrate();
+		// The first read of a tab sends up all that only this device has. Later ones do not, so what could not be sent without a key goes now.
+		if (loadedKey && !imports) for (const item of unsaved) put(item, undefined);
 	}
 
 	function watch() {
@@ -326,8 +329,10 @@ function createSavedStore() {
 			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
 		};
 		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
-		push(item.kind, id, existing, (api, signIn) => api.putMemberLibraryItem(item.kind, id, toWire(item), signIn));
+		put(item, existing);
 	}
+	const put = (item: SavedItem, before: SavedItem | undefined) =>
+		push(item.kind, item.id, before, (api, signIn) => api.putMemberLibraryItem(item.kind, item.id, toWire(item), signIn));
 
 	function remove(kind: SavedKind, rawId: string) {
 		sync();
