@@ -82,32 +82,56 @@ def searched(query):
     return "İ".join(part.lower() for part in query.split("İ"))
 
 
+def lower_variant(c):
+    """The spelling PostgreSQL gets by lowercasing an NFC capital."""
+    upper = c.upper()
+    if len(upper) > 1:
+        lower = unicodedata.normalize("NFC", upper).lower()
+        if len(lower) > 1 and unicodedata.normalize("NFC", lower) == c:
+            return lower
+    return None
+
+
 def pattern(query):
-    """`like_pattern` in workers/api/src/catalogue_search.rs."""
-    return "".join("_" if spellings(c) else c for c in searched(query)).replace("İ", "i%")
+    """The first indexed prefix in workers/api/src/catalogue_search.rs."""
+    return "".join("_" if spellings(c) else "_%" if i and lower_variant(c) else c
+                   for i, c in enumerate(searched(query))).replace("İ", "i%")
 
 
 def exact_pattern(query):
     """`exact_pattern` there, with "" for None."""
     query = searched(query)
-    if "İ" not in query and not any(spellings(c) for c in query):
+    if "İ" not in query and not any(spellings(c) or lower_variant(c) for c in query):
         return ""
 
     def bracket(chars):
         return "[" + "".join("\\" + s if s.isascii() else s for s in chars) + "]"
 
     letters = {"İ": "(?:İ|i\u0307?)", "i": "[iİ]"}
+    for c in query:
+        if other := lower_variant(c):
+            letters[c] = f"(?:{c}|{other})"
     return "".join(bracket(spellings(c)) if spellings(c) else letters.get(c, c) for c in query)
 
 
 def run(dsn, kind, query, limit, runs, floor="0.6"):
     query = unicodedata.normalize("NFC", " ".join(query.split()))
+    prefix = pattern(query)
+    rows, ms = run_prefix(dsn, kind, query, limit, runs, floor, prefix)
+    if prefix and (other := lower_variant(prefix[0])):
+        extra, elapsed = run_prefix(dsn, kind, query, limit, runs, floor, other + prefix[1:])
+        rows.extend(row for row in extra if row not in rows)
+        ms += elapsed
+    return rows[:limit], ms
+
+
+def run_prefix(dsn, kind, query, limit, runs, floor, prefix):
     sql = (SQL / f"{kind}.sql").read_text()
     script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs
     out = subprocess.run(
-        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}", "-v", f"x={exact_pattern(query)}"],
+        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={prefix}", "-v", f"x={exact_pattern(query)}"],
         input="\n".join(script), capture_output=True, text=True, check=True,
     ).stdout.splitlines()
     times = [float(m[1]) for line in out if (m := re.match(r"Time: ([0-9.]+) ms", line))]

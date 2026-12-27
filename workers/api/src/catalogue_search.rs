@@ -256,15 +256,35 @@ pub(crate) fn searched(q: &str) -> String {
         .join("İ")
 }
 
-/// `q` as the LIKE pattern that finds candidates through the indexes: punctuation is `_`,
-/// any one character. [`exact_pattern`] then holds each mark to its spellings.
+/// PostgreSQL lowercases NFC names without recomposing them. For example, H plus
+/// a line below becomes two characters, while lowercase ẖ is one.
+fn lower_variant(c: char) -> Option<String> {
+    if c.is_ascii() || c.to_uppercase().count() == 1 {
+        return None;
+    }
+    let lower: String = c
+        .to_uppercase()
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .collect();
+    (lower.chars().count() > 1 && lower.nfc().eq([c])).then_some(lower)
+}
+
+/// Keep the first letter literal for the prefix index. `prefix_hits` reads
+/// both spellings when a capital and its lowercase form compose differently.
 pub(crate) fn like_pattern(q: &str) -> String {
+    like(q, true)
+}
+
+fn like(q: &str, indexed_prefix: bool) -> String {
     let mut pattern = String::new();
     for c in searched(q).chars() {
         // lower('İ') is i on English libc and i plus a dot on English ICU.
         // LIKE has no optional character. The exact pattern checks the original name.
         if c == 'İ' {
             pattern.push_str("i%");
+        } else if (!indexed_prefix || !pattern.is_empty()) && lower_variant(c).is_some() {
+            pattern.push_str("_%");
         } else {
             pattern.push(if spellings(c).is_some() { '_' } else { c });
         }
@@ -272,13 +292,19 @@ pub(crate) fn like_pattern(q: &str) -> String {
     pattern
 }
 
-/// Check the original spelling only where the LIKE pattern uses a wildcard.
+/// Check the original spelling so wildcards cannot match unrelated letters or marks.
 pub(crate) fn exact_pattern(q: &str) -> Option<String> {
     let q = searched(q);
-    let needs_exact = q.chars().any(|c| c == 'İ' || spellings(c).is_some());
+    let needs_exact = q
+        .chars()
+        .any(|c| c == 'İ' || spellings(c).is_some() || lower_variant(c).is_some());
     needs_exact.then(|| {
         let mut pattern = String::new();
         for c in q.chars() {
+            if let Some(other) = lower_variant(c) {
+                pattern.push_str(&format!("(?:{c}|{other})"));
+                continue;
+            }
             let Some(all) = spellings(c) else {
                 match c {
                     'İ' => pattern.push_str("(?:İ|i\u{307}?)"),
@@ -319,10 +345,10 @@ impl Kind {
 }
 
 fn contains(value: &str) -> String {
-    format!("%{}%", like_pattern(value))
+    format!("%{}%", like(value, false))
 }
 
-async fn run<T>(
+async fn run<T: PartialEq>(
     db: &impl PgQuery,
     wanted: bool,
     kind: Kind,
@@ -334,7 +360,6 @@ async fn run<T>(
         return Ok(Vec::new());
     }
     let bound = i64::try_from(query.limit).map_err(|_| StoreError)?;
-    let pattern = like_pattern(&query.text);
     let filters = &query.filters;
     let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
         .map(|value| value.as_deref().map(contains));
@@ -344,7 +369,7 @@ async fn run<T>(
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
     let [genre, label] =
-        [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
+        [&filters.genre, &filters.label].map(|value| value.as_deref().map(|q| like(q, false)));
     let text_exact = exact_pattern(&query.text);
     let [artist_exact, album_exact, track_exact, genre_exact, label_exact] = [
         &filters.artist,
@@ -354,12 +379,6 @@ async fn run<T>(
         &filters.label,
     ]
     .map(|value| value.as_deref().and_then(exact_pattern));
-    let base = [
-        (&query.text as &(dyn ToSql + Sync), Type::TEXT),
-        (&bound, Type::INT8),
-        (&pattern, Type::TEXT),
-        (&only, Type::TEXT_ARRAY),
-    ];
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
         Kind::Artists => vec![
             (&artist, Type::TEXT),
@@ -402,14 +421,43 @@ async fn run<T>(
             (&label_exact, Type::TEXT),
         ],
     };
-    let params: Vec<_> = base.into_iter().chain(own).collect();
-    db.query_typed(kind.statement(), &params)
-        .await
-        .map_err(|_| StoreError)?
-        .iter()
-        .map(hit)
-        .collect::<Result<_, _>>()
-        .map_err(|_| StoreError)
+    let mut found = prefix_hits(like_pattern(&query.text), hit, async |pattern| {
+        let base = [
+            (&query.text as &(dyn ToSql + Sync), Type::TEXT),
+            (&bound, Type::INT8),
+            (&pattern, Type::TEXT),
+            (&only, Type::TEXT_ARRAY),
+        ];
+        let params: Vec<_> = base.into_iter().chain(own.iter().cloned()).collect();
+        db.query_typed(kind.statement(), &params).await
+    })
+    .await?;
+    found.truncate(query.limit);
+    Ok(found)
+}
+
+/// The two prefix reads can return the same fuzzy match. Keep the NFC results first.
+pub(crate) async fn prefix_hits<T: PartialEq>(
+    pattern: String,
+    hit: fn(&Row) -> Result<T, Error>,
+    read: impl AsyncFn(String) -> Result<Vec<Row>, Error>,
+) -> Result<Vec<T>, StoreError> {
+    let mut chars = pattern.chars();
+    let alternate = chars.next().and_then(lower_variant).map(|mut other| {
+        other.push_str(chars.as_str());
+        other
+    });
+    let mut found = Vec::new();
+    for pattern in std::iter::once(pattern).chain(alternate) {
+        let previous = found.len();
+        for row in &read(pattern).await.map_err(|_| StoreError)? {
+            let item = hit(row).map_err(|_| StoreError)?;
+            if !found[..previous].contains(&item) {
+                found.push(item);
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {

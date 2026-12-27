@@ -198,29 +198,26 @@ pub(crate) async fn suggest_mirror(
     if literal < 2 {
         return Ok(Vec::new());
     }
-    let pattern = query.like_pattern();
     let [artists, albums, tracks] = query.rows();
     let exact = crate::catalogue_search::exact_pattern(q);
-    let rows = db
-        .query_typed(
-            PREFIX_SQL,
-            &[
-                (q, Type::TEXT),
-                (&pattern, Type::TEXT),
-                (&literal, Type::INT4),
-                (&exact, Type::TEXT),
-                (&artists, Type::INT8),
-                (&albums, Type::INT8),
-                (&tracks, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    let mut found: Vec<Suggestion> = rows
-        .iter()
-        .map(suggestion)
-        .collect::<Result<_, _>>()
-        .map_err(|_| StoreError)?;
+    let mut found =
+        crate::catalogue_search::prefix_hits(query.like_pattern(), suggestion, async |pattern| {
+            db.query_typed(
+                PREFIX_SQL,
+                &[
+                    (q, Type::TEXT),
+                    (&pattern, Type::TEXT),
+                    (&literal, Type::INT4),
+                    (&exact, Type::TEXT),
+                    (&artists, Type::INT8),
+                    (&albums, Type::INT8),
+                    (&tracks, Type::INT8),
+                ],
+            )
+            .await
+        })
+        .await?;
+    limit_kinds(&mut found, [artists, albums, tracks]);
     if q.contains(' ')
         && q.chars().count() >= 4
         && count(&found, Kind::Album) + count(&found, Kind::Track) == 0
@@ -238,12 +235,19 @@ pub(crate) async fn suggest_mirror(
 
 /// Cut a wide `playable=1` read back to the usual few of each kind, best ranked first.
 pub fn trim(found: &mut Vec<Suggestion>) {
+    limit_kinds(
+        found,
+        [ARTISTS_SHOWN, ALBUMS_SHOWN, SUGGEST_LIMIT].map(|n| n as i64),
+    );
+}
+
+fn limit_kinds(found: &mut Vec<Suggestion>, [artists, albums, tracks]: [i64; 3]) {
     let mut seen = [0; 3];
     found.retain(|s| {
         let (n, most) = match s.kind {
-            Kind::Artist => (&mut seen[0], ARTISTS_SHOWN),
-            Kind::Album => (&mut seen[1], ALBUMS_SHOWN),
-            Kind::Track => (&mut seen[2], SUGGEST_LIMIT),
+            Kind::Artist => (&mut seen[0], artists),
+            Kind::Album => (&mut seen[1], albums),
+            Kind::Track => (&mut seen[2], tracks),
         };
         *n += 1;
         *n <= most

@@ -260,6 +260,28 @@ async fn a_name_typed_with_separate_accents_finds_what_its_usual_form_finds() {
 }
 
 #[tokio::test]
+async fn lowercase_accents_match_titles_that_only_compose_in_lowercase() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let names = ["H\u{331}adera", "ẖadera"];
+    seed(&tx, &[(names[0], 0), (names[1], 0), ("Hadera", 0)]).await;
+    let expected = set(names);
+
+    for q in ["h\u{331}adera", "ẖadera"] {
+        let found = search(&tx, q).await;
+        assert_eq!(set(found.albums.iter().map(|a| &*a.title)), expected);
+        assert_eq!(set(found.tracks.iter().map(|t| &*t.title)), expected);
+        let tagged = search(&tx, &format!("artist:{q}")).await;
+        assert_eq!(set(tagged.tracks.iter().map(|t| &*t.title)), expected);
+        let query = crate::catalogue_suggest::parse_suggest_query(&format!("q={q}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &query)
+            .await
+            .unwrap();
+        assert_eq!(set(suggested.iter().map(|s| &*s.title)), expected);
+    }
+}
+
+#[tokio::test]
 async fn punctuation_matches_its_own_spellings_and_no_other_character() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
