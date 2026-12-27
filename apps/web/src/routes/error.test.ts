@@ -1,3 +1,4 @@
+import { parseHTML } from 'linkedom';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 import ErrorPage from './+error.svelte';
@@ -24,12 +25,11 @@ function readErrorPage(): string {
 describe('branded error page (unknown routes)', () => {
 	it('renders a branded 404 with a safe-navigation CTA, not SvelteKit chrome', () => {
 		const { body } = render(ErrorPage);
-		const links = [...body.matchAll(/<a\b[^>]*\shref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)].map(
-			([, href, content]) => ({
-				label: content.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(),
-				href
-			})
-		);
+		const { document } = parseHTML(body);
+		const links = Array.from(document.querySelectorAll('a[href]'), (link) => ({
+			label: link.textContent?.replace(/\s+/g, ' ').trim(),
+			href: link.getAttribute('href')
+		}));
 
 		expect(body).toMatch(/NNTune/);
 		expect(body).toMatch(/<h1[^>]*>[\s\S]*?404[\s\S]*?<\/h1>/i);

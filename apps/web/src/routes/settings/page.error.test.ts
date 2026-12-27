@@ -1,3 +1,4 @@
+import { parseHTML } from 'linkedom';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,13 +24,13 @@ import Settings from './+page.svelte';
 describe('settings About error state (invalid inventory)', () => {
 	it('renders an announced error instead of a partial list', () => {
 		const rendered = render(Settings);
-		const about = rendered.body.slice(rendered.body.indexOf('id="about-nntune"'));
-		const section = about.slice(0, about.indexOf('</section>'));
-		const alerts = section.matchAll(/<(\w+)\b[^>]*\srole="alert"[^>]*>([\s\S]*?)<\/\1>/g);
-		const messages = Array.from(alerts, ([, , content]) =>
-			content.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()
+		const { document } = parseHTML(rendered.body);
+		const alerts = document.querySelectorAll('#about-nntune [role="alert"]');
+		const messages = Array.from(alerts, (alert) =>
+			alert.textContent?.replace(/\s+/g, ' ').trim()
 		);
 		expect(messages).toEqual(['Attribution data is unavailable.']);
+		const about = rendered.body.slice(rendered.body.indexOf('id="about-nntune"'));
 		expect(about).not.toContain('data-attribution-id=');
 		expect(rendered.head).not.toContain('nntune-attribution-inventory');
 		expect(rendered.body).not.toContain('nntune-attribution-inventory');

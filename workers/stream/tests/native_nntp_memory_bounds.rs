@@ -296,7 +296,9 @@ fn short_line_article(remaining: usize, tail: &'static [u8]) -> Result<Vec<u8>, 
         for _ in 1..1024 {
             stream.write_all(&block)?;
         }
-        let last_block = block.strip_suffix(b"\r\n").unwrap();
+        let last_block = block
+            .strip_suffix(b"\r\n")
+            .expect("each repeated NNTP line ends in CRLF");
         stream.write_all(&last_block[..last_block.len() - remaining])?;
         stream.write_all(b"\r\n")?;
         stream.write_all(tail)?;
