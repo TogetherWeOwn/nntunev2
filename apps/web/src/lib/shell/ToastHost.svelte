@@ -4,12 +4,15 @@
 
 	let { toasts }: { toasts: Toast[] } = $props();
 
-	let height = $state(0);
-	$effect(() => {
+	function measureStack(stack: HTMLElement) {
 		const style = document.documentElement.style;
-		style.setProperty('--nt-toasts-h', `${height}px`);
-		return () => style.removeProperty('--nt-toasts-h');
-	});
+		const observer = new ResizeObserver(() => style.setProperty('--nt-toasts-h', `${stack.clientHeight}px`));
+		observer.observe(stack);
+		return () => {
+			observer.disconnect();
+			style.removeProperty('--nt-toasts-h');
+		};
+	}
 
 	function onToastAction(toast: Toast): void {
 		toast.action?.run();
@@ -17,7 +20,7 @@
 	}
 </script>
 
-<div bind:clientHeight={height} class="nt-toasts" role="status" aria-live="polite">
+<div {@attach measureStack} class="nt-toasts" role="status" aria-live="polite">
 	{#each toasts as toast (toast.id)}
 		<div class="nt-toast" data-testid="toast">
 			{#if toast.message}<span>{toast.message}</span>{/if}
