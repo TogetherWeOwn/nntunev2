@@ -87,7 +87,10 @@ export function createPlaybackPrefs(getStorage?: GetStorage) {
 		subscribe: store.subscribe,
 		get: () => current,
 		update,
-		reset: () => update(() => DEFAULT_PLAYBACK_PREFS)
+		reset: () => {
+			current = saved.replace(DEFAULT_PLAYBACK_PREFS);
+			store.set(current);
+		}
 	};
 }
 

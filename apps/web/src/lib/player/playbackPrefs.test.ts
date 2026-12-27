@@ -62,7 +62,7 @@ it('keeps known settings through a denied storage event and refuses writes until
 		},
 		setItem: vi.fn((_: string, value: string) => { raw = value; })
 	};
-	const { createPlaybackPrefs, PLAYBACK_PREFS_STORAGE_KEY } = await import('./playbackPrefs.js');
+	const { createPlaybackPrefs, DEFAULT_PLAYBACK_PREFS, PLAYBACK_PREFS_STORAGE_KEY } = await import('./playbackPrefs.js');
 	const prefs = createPlaybackPrefs(() => storage);
 	const refresh = () => window.dispatchEvent(Object.assign(new Event('storage'), { key: PLAYBACK_PREFS_STORAGE_KEY }));
 	blocked = true;
@@ -74,8 +74,11 @@ it('keeps known settings through a denied storage event and refuses writes until
 	raw = '{';
 	refresh();
 	expect(prefs.get()).toEqual({ ...saved, crossfadeSeconds: 3 });
-	prefs.reset();
+	prefs.update((current) => ({ ...current, crossfadeSeconds: 4 }));
 	expect(storage.setItem).not.toHaveBeenCalled();
+	prefs.reset();
+	expect(JSON.parse(raw)).toEqual(prefs.get());
+	expect(createPlaybackPrefs(() => storage).get()).toEqual(DEFAULT_PLAYBACK_PREFS);
 
 	raw = JSON.stringify(saved);
 	prefs.update((current) => ({ ...current, crossfadeSeconds: 5 }));

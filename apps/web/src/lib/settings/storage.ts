@@ -36,6 +36,11 @@ export function setting<T>(
 
 	return {
 		read: (): Read<T> => read(),
+		/** Puts a value over whatever is stored, readable or not. Only for a listener who starts over. */
+		replace(value: T): T {
+			try { getStorage()?.setItem(key, encode(value)); } catch {}
+			return value;
+		},
 		update(fallback: T, change: (base: T) => T): T {
 			const saved = read();
 			const next = change(saved.kind === 'value' ? saved.value : fallback);
