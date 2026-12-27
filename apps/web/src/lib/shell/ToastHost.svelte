@@ -38,9 +38,12 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--nt-space-2);
+		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
+	}
+
+	:global(body:has(.duration.ask .failure)) .nt-toasts {
 		max-block-size: 35dvh;
 		overflow-y: auto;
-		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
 	}
 
 	.nt-toast {

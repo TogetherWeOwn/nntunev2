@@ -75,8 +75,9 @@ test('each failed mix request copies its own code while notifications are visibl
 		await expect(rows.nth(i).getByRole('alert')).toContainText(code);
 	}
 
-	await list.evaluate((node) => node.scrollIntoView({ block: 'center' }));
 	const notifications = page.getByTestId('toast');
+	await expect(notifications).toHaveCount(2);
+	await list.evaluate((node) => node.scrollIntoView({ block: 'center' }));
 	for (const [i, code] of codes.entries()) {
 		await expect(notifications.filter({ hasText: code })).toBeVisible();
 		await rows.nth(i).getByRole('button', { name: 'Copy code' }).click({ timeout: 2000 });

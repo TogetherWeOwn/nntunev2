@@ -275,11 +275,11 @@
 
 <style>
 	.wrap { container-type: inline-size; }
-	.wrap:has(.duration.ask :global(.failure)) {
-		--clearance: calc(var(--nt-toasts-h) + var(--nt-space-3));
-		padding-block-end: var(--clearance);
+	:global(body:has(.nt-toasts)) :global(main):has(.duration.ask :global(.failure)) {
+		--request-clearance: calc(var(--nt-toasts-h) + var(--nt-space-3));
+		padding-block-end: var(--request-clearance);
 	}
-	ol, .row, .duration.ask :global(.failure) { scroll-margin-block-end: var(--clearance); }
+	ol, .row, .duration.ask :global(.failure), .duration.ask :global(button) { scroll-margin-block-end: var(--request-clearance, 0px); }
 	.songs { --cols: 2.5rem minmax(0, 1fr) var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 	.asks { --dur: 6.5rem; }
 	.duration.ask { white-space: nowrap; }
