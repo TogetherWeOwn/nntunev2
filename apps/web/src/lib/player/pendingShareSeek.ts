@@ -1,9 +1,12 @@
+import { SEEK_READBACK_TOLERANCE } from './absoluteSeek.js';
 import type { PlaybackElement } from './playbackElement.js';
-import { isShareTimestamp } from './shareTimestamp.js';
+import { isShareTimestamp, type ShareTarget } from './shareTimestamp.js';
 
-export type ShareSeekTarget = { trackId: string; streamUrl: string; seconds: number };
+export type PositionTarget = ShareTarget & { restore?: boolean };
+export type ShareSeekTarget = PositionTarget & { streamUrl: string };
 type Pending = ShareSeekTarget & {
 	appliedSeconds: number | null;
+	clampOnly?: boolean;
 	capture: (element: PlaybackElement) => Receipt;
 };
 type Receipt = { isCurrent: () => boolean; cancelResume?: () => void };
@@ -36,6 +39,10 @@ export function createPendingShareSeek() {
 				if (!current()) return;
 				const known = Number.isFinite(duration) && duration >= 0;
 				const seconds = known ? Math.min(target.seconds, duration) : target.seconds;
+				if (target.clampOnly && seconds === target.seconds) {
+					if (known) clear();
+					return;
+				}
 				receipt.cancelResume?.();
 				if (!current()) return;
 				target.appliedSeconds = seconds;
@@ -53,7 +60,10 @@ export function createPendingShareSeek() {
 					receipt.isCurrent() && pending === target && revision === expectedRevision;
 				if (!current()) return;
 				const position = element.currentTime;
-				if (current() && position !== target.appliedSeconds) clear();
+				if (!current() || position === target.appliedSeconds) return;
+				if (target.restore || !Number.isFinite(position) ||
+					Math.abs(position - target.appliedSeconds) > SEEK_READBACK_TOLERANCE) return clear();
+				target.clampOnly = true;
 			} catch {}
 		}
 	};

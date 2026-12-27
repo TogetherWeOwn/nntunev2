@@ -49,6 +49,42 @@ test('refused write retries and unknown duration clamps when metadata arrives', 
 	expect(f.seek.current).toBeNull();
 });
 
+test('a rounded seek position still clamps when metadata arrives', () => {
+	const f = fixture();
+	f.seek.set({ ...target, seconds: 89.9997 });
+	f.seek.apply(f.element);
+	f.element.currentTime = 90;
+	f.seek.observeSeeking(f.element);
+	f.duration(60);
+	f.seek.apply(f.element);
+	expect(f.position()).toBe(60);
+	expect(f.seek.current).toBeNull();
+});
+
+test('late metadata preserves playback progress after a rounded in-range seek', () => {
+	const f = fixture();
+	f.seek.set({ ...target, seconds: 16.001 });
+	f.seek.apply(f.element);
+	f.element.currentTime = 16;
+	f.seek.observeSeeking(f.element);
+	f.element.currentTime = 34;
+	f.duration(120);
+	f.seek.apply(f.element);
+	expect(f.position()).toBe(34);
+	expect(f.seek.current).toBeNull();
+});
+
+test('a playback restore still yields to a small native seek', () => {
+	const f = fixture();
+	f.seek.set({ ...target, seconds: 89.999, restore: true });
+	f.seek.apply(f.element);
+	f.element.currentTime = 90;
+	f.seek.observeSeeking(f.element);
+	f.duration(60);
+	f.seek.apply(f.element);
+	expect(f.position()).toBe(90);
+});
+
 test('replacement inside a setter survives the old application', () => {
 	const f = fixture(); f.duration(100); f.seek.set(target);
 	f.onWrite(() => f.seek.set({ ...target, seconds: 12 }));
