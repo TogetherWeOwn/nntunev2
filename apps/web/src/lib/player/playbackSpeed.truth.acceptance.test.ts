@@ -130,6 +130,33 @@ describe('rate truth: rejected, clamped and throwing media', () => {
 		expect(element.playbackRate).toBe(1);
 		expect(storage.getItem(PLAYBACK_SPEED_STORAGE_KEY)).toBe('1');
 	});
+
+	it('apply reads the rate from a replacement element when its setter throws', () => {
+		const storage = fakeStorage();
+		let element: RateHolder = { playbackRate: 1 };
+		const speed = createPlaybackSpeed({ storage, audio: () => element });
+		expect(speed.set(1.3)).toBe(1.3);
+
+		element = throwingSetterAudio(1);
+		expect(speed.apply()).toBe(1);
+		expect(speed.current()).toBe(1);
+		expect(storage.getItem(PLAYBACK_SPEED_STORAGE_KEY)).toBe('1.3');
+	});
+
+	it('restores the saved speed on the next working element after a throwing setter', () => {
+		const storage = fakeStorage({ [PLAYBACK_SPEED_STORAGE_KEY]: '1.3' });
+		let element = throwingSetterAudio(1);
+		const speed = createPlaybackSpeed({ storage, audio: () => element });
+		expect(speed.apply()).toBe(1);
+		expect(speed.set(2)).toBe(1);
+		speed.observeNativeRate(element);
+
+		element = { playbackRate: 1 };
+		expect(speed.apply()).toBe(1.3);
+		expect(element.playbackRate).toBe(1.3);
+		expect(speed.current()).toBe(1.3);
+		expect(storage.getItem(PLAYBACK_SPEED_STORAGE_KEY)).toBe('1.3');
+	});
 });
 
 describe('rate truth: storage and no-audio controls', () => {
