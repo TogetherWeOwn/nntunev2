@@ -26,8 +26,8 @@
 
 	function sortMenu(): MenuAction[] {
 		return [
-			{ label: 'Sort by', children: (sorts ?? []).map((id) => ({ label: SORTS[id].label, checked: sort === id, run: () => { sort = id; } })) },
-			{ label: 'View as', children: [['list', 'List'], ['compact', 'Compact']].map(([id, text]) => ({ label: text, checked: view === id, run: () => { view = id as 'list' | 'compact'; } })) }
+			{ label: 'Sort by', children: (sorts ?? []).map((id) => ({ label: SORTS[id].label, checked: sort === id, run: () => (sort = id) })) },
+			{ label: 'View as', children: [['list', 'List'], ['compact', 'Compact']].map(([id, text]) => ({ label: text, checked: view === id, run: () => (view = id as 'list' | 'compact') })) }
 		];
 	}
 

@@ -1012,7 +1012,7 @@ it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says no
 	});
 	await store.read('a');
 	await import('../catalogue/radio.js');
-	void (await import('../catalogue/radio-actions.js')).enhanceAction('a').run!();
+	(await import('../catalogue/radio-actions.js')).enhanceAction('a').run!();
 	const said = async () => (await toasts()).filter(({ message }) => message !== 'Added to Mix');
 	if (moment === 'is done') await vi.waitFor(async () => expect(await said()).toMatchObject([{ message: 'Enhanced with 1 song.' }]));
 	const undo = (await said())[0]?.action;
