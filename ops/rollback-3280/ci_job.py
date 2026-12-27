@@ -24,8 +24,8 @@ def wanted(cond):
         got = [(str(matrix.get(k)) == v) == (op == '==') for k, op, v in tests]; return any(got) if '||' in cond else all(got)
     return 'success' in cond
 env = {**os.environ, 'CI': 'true', 'GITHUB_WORKSPACE': root, 'RUNNER_TEMP': temp, 'GITHUB_SHA': head[0], 'GITHUB_STEP_SUMMARY': f'{temp}/summary'}
-# t3-route hides these two from the command, and the scripts of the repository ask for them before they touch a database.
-if os.path.isdir('/opt/hostedtoolcache') and os.path.isdir('/home/runner'): env.update(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted')
+# t3-route hides these from the command, and the scripts of the repository ask for them before they touch a database.
+if os.path.isdir('/opt/hostedtoolcache') and os.path.isdir('/home/runner'): env.update(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', GITHUB_JOB=job_name)
 def run(name, text, extra, where, shell, ident):
     global ran
     files = {k: f'{temp}/{k}' for k in ('GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT')}
