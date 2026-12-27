@@ -30,12 +30,7 @@
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();
-	$effect(() => {
-		if (view.kind !== 'ready') return;
-		const { track, session } = view, page = new AbortController();
-		untrack(() => void openAtSharedTime(player, track, session, page.signal));
-		return () => page.abort();
-	});
+	let playShared: ReturnType<typeof openAtSharedTime>;
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const status = $derived(player.transportStatus);
@@ -53,6 +48,10 @@
 		else attempt++;
 	}
 
+	function play(track: CatalogueTrack, resume = false) {
+		act((session) => playShared?.() ?? (resume ? player.media.playCurrent() : playTracks(player, [track], track, undefined, session)));
+	}
+
 	async function load(id: string) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
@@ -64,6 +63,7 @@
 			if (!owner) return void (view = { kind: 'error' });
 			const track = await readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
 			if (signal.aborted) return;
+			playShared = track ? openAtSharedTime(player, track, owner, signal) : undefined;
 			view = track ? { kind: 'ready', track, session: owner } : { kind: 'missing' };
 		} catch (cause) {
 			if (signal.aborted) return;
@@ -93,7 +93,7 @@
 		<ActionRow
 			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
 			lead={track.available ? undefined : requestSong}
-			onplay={() => act((session) => (current ? player.media.playCurrent() : playTracks(player, [track], track, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onplay={() => play(track, current)} onpause={() => player.media.pauseCurrent()}
 			menu={[
 				...(track.available ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, [track], undefined, session)) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
@@ -105,7 +105,7 @@
 		/>
 		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
-			onplay={() => act((session) => playTracks(player, [track], track, undefined, session))}
+			onplay={() => play(track)}
 			onplaynext={() => act((session) => enqueueNext(player, [track], session))}
 			onqueue={() => act((session) => enqueueTracks(player, [track], undefined, session))}
 			onshare={() => shareTrack(track)}
