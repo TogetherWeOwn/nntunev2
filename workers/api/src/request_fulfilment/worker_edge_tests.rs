@@ -482,7 +482,7 @@ fn a_matched_album_still_names_the_song_without_an_isrc_and_a_single_track_remat
         isrc: None,
         ..file("f1", 1)
     };
-    verified(&mut d, REL, &[uncoded.clone()]);
+    verified(&mut d, REL, std::slice::from_ref(&uncoded));
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
     assert_eq!(started_kinds(&d)[0].0, FetchKind::Album);

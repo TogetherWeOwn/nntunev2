@@ -320,7 +320,12 @@ async fn an_owner_retry_leaves_one_live_job_for_its_target() {
     );
     stop(&ed_job_id, "source_job_failed", NOW + 3 * WEEK).await;
     assert!(store
-        .insert(&job("rt-edition-rival", "release", REL, Origin::AutoPopular))
+        .insert(&job(
+            "rt-edition-rival",
+            "release",
+            REL,
+            Origin::AutoPopular
+        ))
         .await
         .unwrap());
     assert!(

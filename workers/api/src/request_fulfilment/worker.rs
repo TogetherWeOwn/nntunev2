@@ -732,12 +732,7 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
 
 /// `confirmed` says the delivery is an album the mirror matched. In any other album a
 /// position is no evidence, so only the ISRC the song was matched by can name its file.
-fn identify_files(
-    t: &Target,
-    ch: &Chosen,
-    fs: Vec<JobFile>,
-    confirmed: bool,
-) -> Vec<FileProgress> {
+fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>, confirmed: bool) -> Vec<FileProgress> {
     let c = &ch.candidate;
     let slot = |f: &JobFile| f.disc_number.zip(f.track_number);
     let wanted = c.disc_number.zip(c.track_number);
