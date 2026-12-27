@@ -192,3 +192,52 @@ it.each(['remove', 'cover', 'duplicate'])('keeps a server refusal as a failure f
 	expect((await toasts()).at(-1)?.message).not.toContain('confirm');
 	expect(calls()).toHaveLength(3);
 });
+
+it('keeps a later visibility change when a lost duplicate reply brings in the copy', async () => {
+	const original = row('a', 'Mix');
+	const store = await loaded([original]);
+	const list = Promise.withResolvers<Response>();
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply'))
+		.mockReturnValueOnce(list.promise)
+		.mockResolvedValueOnce(Response.json({ ...original, is_public: true }));
+	const copying = store.duplicate('a');
+	await vi.waitFor(() => expect(calls().slice(1)).toContain('GET /v1/me/playlists'));
+	expect(await store.update('a', { is_public: true })).toBe(true);
+	list.resolve(Response.json({ folders: [], playlists: [row('b', 'Mix (copy)'), original] }));
+	await copying;
+	expect(store.get('b')?.name).toBe('Mix (copy)');
+	expect(store.get('a')?.is_public).toBe(true);
+});
+
+it('keeps both songs removed when confirmation of the first removal arrives last', async () => {
+	const mix = row('a', 'Mix', { track_count: 3 });
+	const store = await loaded([mix]);
+	fetchMock.mockResolvedValueOnce(Response.json({ ...mix, track_mbids: [MBID(1), MBID(2), MBID(3)] }));
+	await store.read('a');
+	const detail = Promise.withResolvers<Response>();
+	fetchMock.mockRejectedValueOnce(new TypeError('Lost reply'))
+		.mockReturnValueOnce(detail.promise)
+		.mockResolvedValueOnce(new Response(null, { status: 204 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [{ ...mix, track_count: 1 }] }));
+	const first = store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(calls().slice(2)).toContain('GET /v1/me/playlists/a'));
+	expect(await store.removeTrack('a', MBID(2))).toBe(true);
+	detail.resolve(Response.json({ ...mix, track_count: 2, track_mbids: [MBID(2), MBID(3)] }));
+	expect(await first).toBe(true);
+	expect(store.tracksOf('a')).toEqual([MBID(3)]);
+});
+
+it('keeps the playlist readable when the detail confirms a rejected removal', async () => {
+	const mix = row('a', 'Mix', { track_count: 2 });
+	const store = await loaded([mix]);
+	const detail = { ...mix, track_mbids: [MBID(1), MBID(2)] };
+	fetchMock.mockResolvedValueOnce(Response.json(detail));
+	await store.read('a');
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'internal' }, { status: 500 }))
+		.mockResolvedValueOnce(Response.json(detail))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [mix] }))
+		.mockRejectedValue(new TypeError('Offline'));
+	expect(await store.removeTrack('a', MBID(1))).toBe(false);
+	expect((await toasts()).at(-1)?.message).toBe('We couldn’t remove that song.');
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
+});

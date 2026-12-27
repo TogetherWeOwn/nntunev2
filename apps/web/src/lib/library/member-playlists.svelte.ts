@@ -1,4 +1,5 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import { flushSync } from 'svelte';
 import { ApiError } from '../api/client.js';
 import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistLibrary, type PlaylistPatch, type PlaylistSummary
@@ -151,25 +152,19 @@ function createMemberPlaylists() {
 			return true;
 		} catch (cause) {
 			if (at !== epoch) return false;
+			let confirmed: boolean | undefined;
 			if ((confirm || uncertain) && !refused(cause)) {
 				if (cause instanceof DOMException && cause.name === 'AbortError') return false;
-				let confirmedNotSaved = false;
 				if (confirm) {
-					try {
-						if (await confirm(await client())) {
-							if (at !== epoch) return false;
-							await refresh();
-							return true;
-						}
-						confirmedNotSaved = true;
-					} catch {}
+					try { confirmed = await confirm(await client()); } catch {}
+					if (at !== epoch) return false;
 				}
-				if (at !== epoch) return false;
-				fail(cause, confirmedNotSaved ? message : (uncertain ?? unconfirmed));
-			} else fail(cause, message);
-			if (lane) dropTracks(lane);
+				if (confirmed === undefined) message = uncertain ?? unconfirmed;
+			}
+			if (!confirmed) fail(cause, message);
+			if (lane && confirmed === undefined) dropTracks(lane);
 			await refresh();
-			return false;
+			return confirmed ?? false;
 		}
 	}
 
@@ -270,7 +265,14 @@ function createMemberPlaylists() {
 				if (at !== epoch) return;
 				fail(cause, refused(cause) ? 'We couldn’t duplicate that playlist.'
 					: 'We couldn’t confirm whether the playlist was duplicated. Check your playlists before trying again.');
-				await refresh();
+				// Duplication only adds a row. A late list must not undo edits to existing playlists.
+				const before = playlists;
+				try {
+					const library = await (await client()).listPlaylists();
+					if (at !== epoch) return;
+					const known = new Set([...before, ...playlists].map((row) => row.id));
+					playlists = [...library.playlists.filter((row) => !known.has(row.id)), ...playlists];
+				} catch {}
 			}
 		},
 
@@ -301,14 +303,19 @@ function createMemberPlaylists() {
 
 		removeTrack(id: string, mbid: RecordingId) {
 			const at = epoch;
-			const have = tracks.get(id);
+			const remaining = tracks.get(id)?.filter((entry) => entry !== mbid);
 			return change('We couldn’t remove that song.', () => {
-				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
+				if (remaining) setTracks(id, remaining);
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
 			}, (api) => api.removePlaylistTrack(id, mbid), id, async (api) => {
 				const stored = await api.readPlaylist(id);
-				if (at === epoch) setTracks(id, stored.track_mbids);
-				return !stored.track_mbids.includes(mbid);
+				const removed = !stored.track_mbids.includes(mbid);
+				if (at === epoch && tracks.get(id) === remaining) {
+					// Unmount the optimistic rows to cancel a drag before restoring the saved order.
+					if (!removed && remaining?.length) flushSync(() => setTracks(id, []));
+					setTracks(id, stored.track_mbids);
+				}
+				return removed;
 			});
 		},
 
