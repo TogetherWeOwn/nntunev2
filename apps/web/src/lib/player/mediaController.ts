@@ -963,7 +963,7 @@ export function createMediaController(
 				const matches = () => seekTarget.matches(() => positionIntent === intent && currentTrack(queue.snapshot)?.id === trackId);
 				if (!matches()) return;
 				const seconds = observeAbsoluteSeek(audio, matches, undefined, false, type === 'seeking');
-				if (type === 'emptied' || type === 'seeking') receipt.settledSeconds = undefined;
+				if (type === 'seeking') receipt.settledSeconds = undefined;
 				if (seconds !== undefined && (type === 'timeupdate' || type === 'seeked')) receipt.settledSeconds = seconds;
 			};
 			const capture = () => {
