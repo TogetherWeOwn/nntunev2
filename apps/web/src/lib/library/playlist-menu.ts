@@ -54,7 +54,7 @@ export const createFolder = () =>
 
 export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 	void memberPlaylists.load();
-	const create = () => void memberPlaylists.create({ tracks: ids }, (row) => pushToast(`Added to ${row.name}`, view(row)));
+	const create = () => memberPlaylists.create({ tracks: ids }, (row) => pushToast(`Added to ${row.name}`, view(row)));
 	const { playlists } = memberPlaylists;
 	if (!playlists.length) return { label: 'Add to new playlist', run: create };
 	return {
@@ -65,7 +65,7 @@ export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 			...playlists.map(({ id, name }) => ({
 				label: name,
 				checked: ids.length > 0 && ids.every((mbid) => memberPlaylists.holds(id, mbid)) ? true : undefined,
-				run: () => void memberPlaylists.add(id, ids)
+				run: () => memberPlaylists.add(id, ids)
 			}))
 		]
 	};

@@ -10,7 +10,8 @@ export type MenuAction = {
 	pinned?: boolean;
 	/** For what touches no account. A browser may copy only in the moment of the press, so this does not wait. */
 	atOnce?: boolean;
-} & ({ run: () => void; children?: never } | { children: MenuAction[]; run?: never });
+	/** What it returns tells when it is answered. A song's menu keeps another account from signing in until then. */
+} & ({ run: () => void | Promise<unknown>; children?: never } | { children: MenuAction[]; run?: never });
 
 export function inlineSingleActions(actions: readonly MenuAction[]): MenuAction[] {
 	return actions.flatMap<MenuAction>((action) => {
