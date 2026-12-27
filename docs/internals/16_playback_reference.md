@@ -44,7 +44,9 @@ Next, Previous and seek above.
 
 ## Queue
 
-- **Play on an album or playlist** puts its playable songs in order after the current song.
+- **Play on an album or playlist** resumes the paused song at its current position if it belongs
+  to the playable songs in that list. The queue stays as it was and the player does not open the song again.
+  Otherwise, Play puts the playable songs in order after the current song.
   Songs that were next stay behind them. Play starts the first playable song that is not hidden.
   If all playable songs are hidden, Play starts the first playable song.
 - **Picking a song in a list** queues the whole list and starts that song.
@@ -110,7 +112,8 @@ the order unchanged by chance.
 | `set-volume`, `press-mute`, `set-speed` | Set the volume (0 to 1) or speed to `to`, or press Mute once |
 | `pick`, `remove` | Pick or remove `song` in the queue |
 | `move` | Move `song` in the queue to place `to`, counted from 0 |
-| `play-release` | Press Play on `release`, or pick the song `from` in it |
+| `play-release` | Press Play on album `release` (resume if the paused song belongs to it), or pick the song `from` in it |
+| `play-playlist` | Press Play on a playlist containing `songs` in order. Resume if the paused song belongs to the playable list |
 | `play-next`, `add-to-queue` | Use that action on each of `songs` |
 | `hide` | Hide `songs` for this listener |
 | `listen` | Let `seconds` of the song play |
