@@ -6,7 +6,9 @@
 set -uo pipefail; s=() l=()
 here=$(cd "$(dirname "$0")" && pwd) before=$1 landed=$2 back=$3 only=${4:-.}; root=$PWD; w=$(mktemp -d); export CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 fail() { echo "SETUP FAILED, so nothing was tested: $*"; exit 1; }
-git fetch -q --depth 1 origin $before $landed $back || fail fetch
+# Upkeep that an earlier fetch left running in the background can change the shallow file under this one.
+git config maintenance.auto false; git config gc.auto 0
+for try in 1 2 3; do git fetch -q --depth 1 origin $before $landed $back && break; [ $try = 3 ] && fail fetch; sleep 5; done
 git diff --quiet $landed $back -- . ':!workers/api' || { echo "BACK changes more than workers/api"; exit 1; }
 for x in before landed api; do git worktree add -q --detach $w/$x $([ $x = before ] && echo $before || echo $landed) || fail worktree; done
 echo "before $before, landed $landed, back $back, tree $(git rev-parse $back^{tree})"
