@@ -19,6 +19,7 @@
 	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
+	import { openAtSharedTime } from './shared-time.js';
 
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; track: CatalogueTrack; session: AccountSession } | { kind: 'error'; reference?: string };
@@ -29,6 +30,12 @@
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();
+	$effect(() => {
+		if (view.kind !== 'ready') return;
+		const { track, session } = view, page = new AbortController();
+		untrack(() => void openAtSharedTime(player, track, session, page.signal));
+		return () => page.abort();
+	});
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const status = $derived(player.transportStatus);
