@@ -26,7 +26,7 @@
 	const playing = $derived(player.transportStatus === 'playing' || player.transportStatus === 'starting');
 
 	let highlightId = $state<string | null>(null);
-	let pendingShare = $state.raw<{ intent: number; revision: number; restoredQueue: boolean } | null>(null);
+	let pendingShare = $state.raw<{ intent: number; isCurrent: () => boolean; restoredQueue: boolean } | null>(null);
 	let handledSearch: string | null = null;
 	let entryUrl: URL | undefined;
 
@@ -66,7 +66,11 @@
 			highlightId = null;
 			return player.media.clearShareSeek();
 		}
-		const input = pendingShare ?? { intent: player.media.beginShareInput(), revision: player.queue.revision, restoredQueue };
+		const input = pendingShare ?? {
+			intent: player.media.beginShareInput(),
+			isCurrent: player.media.capturePlaybackIntent(),
+			restoredQueue
+		};
 		const target = resolveShareTarget({ track: params.get('track'), t: params.get('t') }, listing.items.map((item) => item.id));
 		if (!target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1) {
 			pendingShare = input;
@@ -74,7 +78,7 @@
 			return;
 		}
 		pendingShare = null;
-		if (player.claimShareEntry?.(input.restoredQueue) === false || !player.queue.isCurrent(input.revision)) return;
+		if (player.claimShareEntry?.(input.restoredQueue) === false || !input.isCurrent()) return;
 		const row = rows.find((candidate) => candidate.id === target.trackId);
 		if (!row || !player.queue.hasLibraryTrack(row.id) || !inputIsCurrent()) return;
 		highlightId = row.id;

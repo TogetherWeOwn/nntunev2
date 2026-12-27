@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import TracksPage from '../../routes/library/tracks/+page.svelte';
 import { getAppPlayer } from '../player/appPlayerContext.js';
 import { createPlayerController } from '../player/controller.svelte.js';
+import type { PlaybackElement } from '../player/playbackElement.js';
 import { createQueue, currentTrack } from '../player/queue.js';
 import { resolveShareTarget } from '../player/shareTimestamp.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_QUEUE_KEY } from './cache.js';
@@ -41,7 +42,7 @@ describe('reused helper contract with library-shaped ids (controls: pass now, mu
 	});
 });
 
-async function refreshShare(scenario?: 'play coral' | 'reload consumed link') {
+async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'reload consumed link') {
 	const location = new URL('https://example.test/library/tracks?track=share-pine&t=1:30');
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { location }));
 	const saved = new Map<string, string>();
@@ -56,7 +57,9 @@ async function refreshShare(scenario?: 'play coral' | 'reload consumed link') {
 		setItem: (key: string, value: string) => saved.set(key, value),
 		removeItem: (key: string) => saved.delete(key)
 	};
-	const player = Object.assign(createPlayerController(createQueue([]), { flush: async () => {} }), {
+	const coral = { id: 'share-coral', title: 'Coral', artist: '', streamUrl: '/audio/share-coral' };
+	const queue = createQueue(scenario === 'resume coral' ? [coral] : []);
+	const player = Object.assign(createPlayerController(queue, { flush: async () => {} }), {
 		claimShareEntry: (restored?: boolean) => !consumed || !restored
 	});
 	vi.mocked(getAppPlayer, { partial: true }).mockReturnValue(player);
@@ -88,6 +91,16 @@ async function refreshShare(scenario?: 'play coral' | 'reload consumed link') {
 			const receipt = { authoritative: true, authBoundary: false, isCurrent: () => true, deviceScope: 'listener', storageScope };
 			onStateChange?.(loads[0]!, receipt);
 			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(loads[0]!.items), 'share-coral');
+			if (scenario === 'resume coral') {
+				const audio = Object.assign(new EventTarget(), {
+					selfRendered: true as const, isConnected: true, paused: true,
+					getAttribute: () => coral.streamUrl,
+					play: async () => { audio.paused = false; },
+					pause: () => { audio.paused = true; }
+				});
+				player.media.attach(audio as unknown as PlaybackElement);
+				void player.media.playCurrent();
+			}
 			onStateChange?.(loads[1]!, receipt);
 		}
 	}));
@@ -116,6 +129,14 @@ it('keeps the song played while the shared track was missing when Refresh finds 
 	expect(currentTrack(player.queue.snapshot)?.id).toBe('share-coral');
 	expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['share-coral', 'share-ember']);
 	expect(player.media.pendingShareSeek).toBeNull();
+});
+
+it('keeps a queued song playing when Play resumes it before Refresh finds the shared track', async () => {
+	const { html, player } = await refreshShare('resume coral');
+	expect(currentTrack(player.queue.snapshot)?.id).toBe('share-coral');
+	expect(player.media.audio?.paused).toBe(false);
+	expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['share-coral']);
+	expect(html.includes('library-share-invalid')).toBe(false);
 });
 
 it('keeps a removed shared track out of the restored queue when Refresh finds it', async () => {
