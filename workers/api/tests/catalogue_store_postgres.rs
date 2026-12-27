@@ -1942,6 +1942,7 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
         let audio = Audio {
             release: Some(release.clone()),
             track_id: None,
+            position: None,
         };
         let playable = Playable::from_iter([(song.clone(), audio)]);
         let artist = read(Kind::Artist, SNAPSHOT_ARTIST, &playable).await;

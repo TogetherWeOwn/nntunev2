@@ -150,13 +150,14 @@ const TITLES_SQL: &str = concat!(
     " AS title, rec.duration_ms, \
      rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
      JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
-     JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid \
+     LEFT JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid \
      LEFT JOIN LATERAL (SELECT * FROM mb_track WHERE release_mbid = rel.mbid \
        AND recording_mbid = rec.mbid ORDER BY medium_no, track_no LIMIT 1) t ON true",
     display_title_join!()
 );
 
-pub type Titles = HashMap<String, (String, Option<i32>, String)>;
+/// A song's title, length and the title of its release, if the mirror knows the release.
+pub type Titles = HashMap<String, (String, Option<i32>, Option<String>)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
@@ -645,7 +646,12 @@ impl Page {
                     if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                         track.title.clone_from(title);
                         track.duration_ms = *duration_ms;
-                        track.release = Some(release.clone());
+                        track.release.clone_from(release);
+                        if release.is_none() {
+                            // A copy can be on a release the mirror doesn't know, which has no page or cover.
+                            (track.release_mbid, track.art_url, track.position) =
+                                (None, None, None);
+                        }
                     }
                 }
                 tracks.retain(|t| !t.title.is_empty());

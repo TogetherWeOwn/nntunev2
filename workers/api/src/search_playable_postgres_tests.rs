@@ -1187,6 +1187,11 @@ mod search_playable {
             let number = |id: &Value| u32::from_str_radix(&id.as_str().unwrap()[28..], 16).unwrap();
             let cards = body["albums"].as_array().unwrap().iter().map(|card| number(&card["release_mbid"]));
             let songs = body["top_tracks"].as_array().unwrap().iter().filter(|song| song["track_id"].is_string());
+            // A song keeps its title, but names no release the mirror doesn't know.
+            for song in songs.clone() {
+                let named = number(&song["mbid"]) == artist + OWN;
+                assert!(!song["title"].as_str().unwrap().is_empty() && song["release_mbid"].is_string() == named, "{song}");
+            }
             let mut cards: Vec<_> = cards.filter(|n| *n < FIRST).map(|n| n - artist).collect();
             let mut songs: Vec<_> = songs.map(|song| (number(&song["mbid"]) - artist, number(&song["track_id"]) - COPY - artist)).collect();
             cards.sort();

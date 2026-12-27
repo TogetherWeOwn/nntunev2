@@ -14209,7 +14209,7 @@ pub(crate) mod tests {
                 .filter_map(|w| {
                     Some((
                         w.split(' ').next()?.to_owned(),
-                        ("Picked".into(), Some(1000), "Album".into()),
+                        ("Picked".into(), Some(1000), Some("Album".into())),
                     ))
                 })
                 .collect())
