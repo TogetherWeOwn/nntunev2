@@ -76,7 +76,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	/** How long the last piece took to arrive. */
 	private loadMs = 0;
 	/** Where playback started or the last jump landed. */
-	private landedMs = 0;
+	private landed = { ms: 0, piece: 0 };
 	private flight: { n: number; reply: ReturnType<PieceFetch>; abort: AbortController } | null = null;
 	private soughtAt = -Infinity;
 	private inputFinished = false;
@@ -454,8 +454,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 		const ahead = this.bufferedUntilMs() - s.positionMs;
-		const stayed = s.positionMs - this.landedMs >= STAYED_MS;
-		const enough = FETCH_WHEN_AHEAD_MS + (stayed ? this.loadMs * this.rate : 0);
+		// After a short landing piece, a cached successor may already need the full load time.
+		const early = this.pushed > this.landed.piece || s.positionMs - this.landed.ms >= STAYED_MS;
+		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
 		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
 			this.again = true;
@@ -470,7 +471,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			job.dragged = false;
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
-			this.landedMs = job.ms;
+			this.landed = { ms: job.ms, piece: this.pushed };
 			job.done();
 			this.refresh();
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {

@@ -7,7 +7,6 @@ import type { Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { CACHE_PIECES } from './pieceCache.js';
 import { Playback } from './playback.js';
 
-const DURATION_MS = 200_000;
 const EVEN = Array.from({ length: 21 }, (_, n) => n * 10_000);
 const RING_MS = 2_000;
 const FRAME_MS = 93;
@@ -71,7 +70,7 @@ async function open(starts = EVEN, fetchMs = 100) {
 	const playback = new Playback({
 		playId: 'play',
 		session: 1,
-		durationMs: DURATION_MS,
+		durationMs: starts.at(-1)!,
 		link: link as unknown as WorkletLink,
 		context: { state: 'running', currentTime: 0, resume: async () => {} } as unknown as AudioContext,
 		setVolume: () => {},
@@ -136,6 +135,14 @@ test.each([20, 180])('a second jump %i ms later into the piece on its way takes 
 	expect(requests).toEqual([0, 3]);
 });
 
+test('a drag to exactly 30 seconds in a 41-second track keeps piece 3 in flight', async () => {
+	const { playback, requests, jump } = await open([0, 10_000, 20_000, 30_000 - FRAME_MS, 40_000, 41_000]);
+	void playback.seek(31_000);
+	await vi.advanceTimersByTimeAsync(50);
+	await jump(30_000);
+	expect(requests).toEqual([0, 3]);
+});
+
 test('a jump asks for one piece while that piece still holds enough audio', async () => {
 	const { requests, jump } = await open();
 	await jump(31_000);
@@ -189,6 +196,16 @@ test('a jump that lands late steps back, and the next jump starts from the right
 	expect(requests).toEqual([0, 5, 4]);
 	await jump(64_000);
 	expect(requests).toEqual([0, 5, 4, 6]);
+});
+
+test('after stepping back, the next download starts in time to outlast the cached piece', async () => {
+	const starts = [0, 17_500, 27_500, 36_250, 45_000, 53_750, 62_500, 71_250, 80_000];
+	const loadMs = 8_200;
+	const { playback, requests, listen } = await open(starts, loadMs);
+	void playback.seek(62_000);
+	await vi.advanceTimersByTimeAsync(2 * loadMs + 50);
+	await listen(500);
+	expect(requests).toEqual([0, 6, 5, 7]);
 });
 
 test('a jump into the frame on a border between two pieces lands', async () => {
