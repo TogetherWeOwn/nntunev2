@@ -229,6 +229,25 @@ module.exports = (dispatch) => {
     assert.equal(locks, 2);
     assert.equal(fetch.mock.callCount(), 1);
     fetch.mock.restore();
+    await t.test('a file the library already holds is refused by name', async (subtest) => {
+      const plaintext = readFileSync(join(__dirname, '../../../../fixtures/synthetic-flac/admin-upload/fixture-1.flac'));
+      const replies = [];
+      const upload = (sendS3) => exercise({
+        sendApi: async (request) => {
+          const response = await dispatch(request, env);
+          const { error } = await response.clone().json();
+          if (request.url.endsWith('/complete')) replies.push([response.status, error]);
+          return response;
+        },
+        sendS3, base: origin, origin: env.PROGRAMMATIC_INGEST_S3_ORIGIN, bucket, bearer, library, plaintext,
+      });
+      const first = mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN);
+      assert.equal((await upload(first)).state, 'completed');
+      first.mock.restore();
+      replies.length = 0;
+      await assert.rejects(upload(mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN)));
+      assert.deepEqual(replies, [[409, 'already_stored']]);
+    });
     await t.test('client-sealed ciphertext completes through the armed dispatcher', async (subtest) => {
       const s3 = mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN);
       const plaintext = readFileSync(join(__dirname, '../../../../fixtures/synthetic-flac/private-staging/tone-b.flac'));
