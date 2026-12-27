@@ -30,6 +30,8 @@ pub(crate) mod manual_album;
 mod manual_album_tests;
 mod matching;
 #[cfg(test)]
+mod matching_connection_tests;
+#[cfg(test)]
 mod matching_tests;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub mod memory;

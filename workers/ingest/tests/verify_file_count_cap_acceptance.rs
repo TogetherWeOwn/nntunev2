@@ -101,7 +101,8 @@ fn files_with(n: usize) -> Vec<ParsedFile> {
 #[tokio::test]
 async fn exactly_1024_passes_count_gate() {
     let article = one_byte_article();
-    let files = files_with(1024);
+    let mut files = files_with(1024);
+    files.reverse();
     assert_eq!(files.len(), 1024);
     let scratch = MemoryScratch::default();
     let mut progress = VerifyProgress::new(0);
@@ -133,6 +134,14 @@ async fn exactly_1024_passes_count_gate() {
         1024,
         "every boundary file must stage"
     );
+    for (index, file) in files.iter().enumerate() {
+        assert_eq!(
+            progress.staged[&index].key,
+            VerifyProgress::file_key(JOB, 0, index, &file.name),
+            "wrong staged key for {} at index {index}",
+            file.name
+        );
+    }
 }
 
 #[tokio::test]
