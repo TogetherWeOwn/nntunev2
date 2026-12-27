@@ -243,3 +243,29 @@ DO $$ BEGIN
         RAISE EXCEPTION 'release search did not use the default similarity threshold';
     END IF;
 END $$;
+
+CREATE ROLE compact_test_reader NOLOGIN;
+GRANT USAGE ON SCHEMA mb_pruned TO compact_test_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO compact_test_reader;
+\ir ../compact-delta.sql
+
+INSERT INTO mb_pruned.delta_recording (mbid, deleted)
+VALUES ('ffff0000-0000-0000-0000-000000000001', true);
+INSERT INTO mb_pruned.delta_artist (mbid, name, sort_name, type, country)
+SELECT mbid, 'Renamed', sort_name, type, country FROM mb_pruned.mb_artist
+WHERE mbid = '20000000-0000-0000-0000-000000000001';
+
+SET ROLE compact_test_reader;
+DO $$ BEGIN
+    IF (SELECT label FROM mb_pruned.mb_recording_search('Track', 1, 1)) IS DISTINCT FROM 'Track (Live)' THEN
+        RAISE EXCEPTION 'a key-only deletion shortened the next page';
+    END IF;
+    IF (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY['20000000-0000-0000-0000-000000000001']::uuid[]))
+        IS DISTINCT FROM 'Renamed' THEN
+        RAISE EXCEPTION 'a replacement without a deletion flag disappeared';
+    END IF;
+END $$;
+RESET ROLE;
+REVOKE SELECT ON ALL TABLES IN SCHEMA mb_pruned FROM compact_test_reader;
+REVOKE USAGE ON SCHEMA mb_pruned FROM compact_test_reader;
+DROP ROLE compact_test_reader;
