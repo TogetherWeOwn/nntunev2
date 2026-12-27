@@ -94,7 +94,7 @@ emit the code.
 | `range_not_satisfiable` | 416 | false | stream | The requested byte range lies outside the track. |
 | `validation_failed` | 422 | false | api | Well-formed request whose values fail validation (names, items, provider config). |
 | `rate_limited` | 429 | true | api, ingest, stream | Too many requests or no pool connection free right now; retry after backoff. |
-| `piece_budget_exhausted` | 429 | true | stream, api | The protected piece route's listening-speed clock has no room for another piece yet; stream sends it and the API passes it through with `Retry-After`. |
+| `piece_budget_exhausted` | 429 | true | stream, api | The protected piece route's listening-speed clock has no room for another piece yet; stream sends it and the API passes it through with `Retry-After`. Both log it under this code, not as `client_error` or `rate_limited`. |
 | `internal_error` | 500 | true | api, ingest, mb, stream | Generic unexpected failure, including the unknown-code fallback. |
 | `corrupt_content` | 502 | false | stream | A fetched segment could not be decoded; retrying the same bytes will not help. |
 | `transport_port_not_allowed` | 502 | false | stream | The pinned NNTP endpoint policy refused the provider dial (off-allowlist port) before any connection; redialing the same endpoint can never succeed. |
@@ -308,7 +308,7 @@ code, status, or retryable drift):
   in `workers/stream/src/probe.rs:51-105`, `BodyReply::from` in
   `workers/stream/src/body.rs:39-64`, route constants and decisions in
   `workers/stream/src/routes.rs:12-55`, pool fetch in
-  `workers/stream/src/runtime.rs:37-145`, consumed by `classify_reply` in
+  `workers/stream/src/runtime.rs:37-157`, consumed by `classify_reply` in
   `workers/ingest/src/pool_probe.rs:41-65` and `classify_body_reply` in
   `workers/ingest/src/pool_body.rs:52-77`.
 

@@ -33,8 +33,8 @@ The no-route Worker that fronts the `opus-64` transcode Container
   only then is `out/result.json` written. Ingest receives a small
   status reply (`{status, artifact_sha256, byte_size}`); the bytes
   stay in scratch for ingest to fetch.
-  (Sources: `src/contract.rs:124-156` (`plan`),
-  `:227-234` (`ingest_reply_body`);
+  (Sources: `src/contract.rs:134-166` (`plan`),
+  `:245-252` (`ingest_reply_body`);
   `src/runtime.rs:182-187` (marker read + plan), `:191-215`
   (stale-generation cleanup), `:217-239` (stage, `/transcode`
   call, validate, verified fetch, marker-last write).)
@@ -43,8 +43,8 @@ The no-route Worker that fronts the `opus-64` transcode Container
   must match the claimed size and SHA-256 before the R2 put — a
   corrupt or substituted artifact fails here, never as a published
   cache row. `Untranscodable` skips the fetch entirely.
-  (Sources: `src/contract.rs:158-173`
-  (`validate_transcoded_result`), `:178-189` (`verify_artifact`);
+  (Sources: `src/contract.rs:168-183`
+  (`validate_transcoded_result`), `:188-201` (`verify_artifact`);
   `src/runtime.rs:225-229`.)
 - **Container isolation.** The Container is started with internet
   access disabled and holds no vault, NNTP or R2 credentials; it sees
@@ -52,7 +52,7 @@ The no-route Worker that fronts the `opus-64` transcode Container
   or credentials cross). Errors are stable machine-readable codes
   and logs carry job ids, statuses and byte counts, never file names.
   (Sources: `src/runtime.rs:263-280`, `:450-453`;
-  `src/contract.rs:261-268`;
+  `src/contract.rs:276-283`;
   `containers/transcode/src/lib.rs:29-32`.)
 
 Scratch layout and validation rules are the shared contract in

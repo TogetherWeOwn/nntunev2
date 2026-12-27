@@ -271,7 +271,8 @@ impl<C> Pool<C> {
         self.advance_provider_error_epoch();
         if self.clear_probe(lease_id) {
             self.reopen_after_probe();
-        } else {
+        } else if self.circuit_state() != CircuitState::HalfOpen || self.probe_in_flight().is_some()
+        {
             self.record_provider_error_state();
         }
     }
