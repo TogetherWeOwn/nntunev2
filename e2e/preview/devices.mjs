@@ -47,6 +47,11 @@ export default async function devices({ origin, check, device }) {
     before = await limit(owner, 2);
     check('owner-allows-two-devices', true);
 
+    // With max_streams > 1, /v1/me/devices/sync hides a single lost member_away row (Beside::for_plan),
+    // so clear preview-walk unconditionally before starting on a reused preview DB.
+    await signIn(first, origin, 'walk');
+    expect(await revokeAll(first)).toBe(200);
+
     for (const page of [first, second]) {
       await page.addInitScript(() => {
         window.previewAudio = new Set();
@@ -55,19 +60,10 @@ export default async function devices({ origin, check, device }) {
       });
       await signIn(page, origin, 'walk');
       // A device that knows of no other asks the API for news only every 15 s, so wait until both have told it of themselves.
-      const [synced] = await Promise.all([
+      await Promise.all([
         page.waitForResponse((response) => response.url().endsWith('/v1/me/devices/sync')),
         page.goto(origin + TEST_TONES_PATH),
       ]);
-      if (page === first && !await isCleanSync(synced)) {
-        // A reused preview DB can keep a solo row from an earlier run whose context closed without sign-off.
-        await first.goto(`${origin}/pricing`);
-        expect(await revokeAll(first)).toBe(200);
-        await signIn(first, origin, 'walk');
-        const cleaned = first.waitForResponse(isCleanSync, { timeout: 25_000 });
-        await first.goto(origin + TEST_TONES_PATH);
-        await cleaned;
-      }
       await expect(song(page, 'Tone A')).toBeEnabled();
     }
     await song(first, 'Tone A').click();
