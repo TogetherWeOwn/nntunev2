@@ -589,7 +589,7 @@ async fn shared_lyrics_lookup(
         .is_some());
     retain("now() + interval '1 day'").await;
     // A published track that browser play can't open, such as one with no length, still has lyrics.
-    let plays = async || !playable_tracks(db, RECIPIENT, policy, browser, &[MBID]).await.unwrap().is_empty();
+    let plays = async || !playable_tracks(db, RECIPIENT, policy, browser, &[MBID], &[]).await.unwrap().is_empty();
     let length: i32 = db
         .query_one("SELECT duration_ms FROM public.tracks WHERE id = $1::text::uuid", &[&track])
         .await

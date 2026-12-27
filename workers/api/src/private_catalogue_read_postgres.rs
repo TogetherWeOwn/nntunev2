@@ -356,6 +356,7 @@ async fn resolves_only_the_committed_scoped_publication() {
             policy,
             scope(),
             &[recording.as_str()],
+            &[],
         )
         .await
         .unwrap()

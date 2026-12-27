@@ -10,7 +10,7 @@ export type CatalogueAlbum = {
 	mbid: string; title: string; type: string | null; year: number | null;
 	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
 	art_url: string | null;
-	track_count?: number; reissue?: true; original?: true;
+	track_count?: number; reissue?: true; original?: true; hasSeparateEdition?: true;
 };
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
@@ -119,7 +119,12 @@ export function parseArtist(value: unknown): ArtistDetail {
 	const body = obj(value) ?? {};
 	const head = artist(obj(body.artist) ?? {});
 	if (!head) throw new Error('Invalid artist');
-	return { artist: head, albums: rows(body.albums, album), top_tracks: rows(body.top_tracks, track) };
+	// The API limits the shared cards and adds every one this member can play.
+	const albums = rows(body.albums, album, Infinity);
+	// A group link can open the most playable edition, even when it already has its own card.
+	const editions = new Set(albums.filter(a => !a.original && a.release_mbid).map(a => a.mbid));
+	for (const a of albums) if (a.original && editions.has(a.mbid)) a.hasSeparateEdition = true;
+	return { artist: head, albums, top_tracks: rows(body.top_tracks, track) };
 }
 
 export function parseAlbum(value: unknown): AlbumDetail {

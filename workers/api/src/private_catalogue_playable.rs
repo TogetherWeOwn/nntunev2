@@ -10,15 +10,45 @@ pub(crate) const CATALOGUE_MAX: usize = 40_000;
 
 // Playback and lyrics both read the published tracks through private_catalogue_published_*.sql.
 // Playback adds what it needs to open the file. Lyrics add nothing, so every track that plays has them.
-const PLAYABLE: &str = concat!(
-    "WITH access(allowed) AS (",
-    include_str!("private_listening_access.sql"),
-    ") SELECT t.mbid::text AS mbid, t.release_id::text AS release_mbid, t.id::text AS track_id\n",
-    include_str!("private_catalogue_published_from.sql"),
-    include_str!("private_catalogue_playable.sql"),
-    include_str!("private_catalogue_published_rule.sql"),
-    "  AND ($5::text[] IS NULL OR t.mbid = ANY($5::text[]::uuid[]))\n\
-     ORDER BY t.mbid, s.accepted_seq LIMIT $11"
+// `copies` is the tracks to look among. OFFSET 0 keeps the checks to one copy at a time, by index, so
+// the size of the rest of the library doesn't matter.
+macro_rules! playable_sql {
+    ($copies:literal, $found:literal) => {
+        concat!(
+            "WITH access(allowed) AS (",
+            include_str!("private_listening_access.sql"),
+            "), copies AS ",
+            $copies,
+            ", found AS (SELECT c.* FROM copies c CROSS JOIN LATERAL (SELECT\n",
+            include_str!("private_catalogue_published_from.sql"),
+            include_str!("private_catalogue_playable.sql"),
+            include_str!("private_catalogue_published_rule.sql"),
+            "  AND s.track_id = c.id OFFSET 0) published\n\
+             ) SELECT mbid::text AS mbid, release_id::text AS release_mbid, id::text AS track_id FROM (",
+            $found,
+            " LIMIT $11) f ORDER BY f.mbid, f.accepted_seq"
+        )
+    };
+}
+
+// More than the limit is refused, so which copies come first doesn't matter, and
+// not sorting them all lets the read stop there.
+const LIBRARY_SQL: &str = playable_sql!(
+    "(SELECT t.*, s.accepted_seq FROM public.catalogue_s3_sources s \
+     CROSS JOIN LATERAL (SELECT * FROM public.tracks WHERE id = s.track_id OFFSET 0) t)",
+    "SELECT * FROM found"
+);
+// Past the limit the releases asked for keep their first songs, then every song keeps
+// a copy, starting with those elsewhere, which can be a song's only one. One song can
+// be elsewhere more often than a read returns, so the rest of those go last.
+const ASKED_SQL: &str = playable_sql!(
+    "(SELECT t.*, s.accepted_seq, t.release_id = ANY($12::text[]::uuid[]) AS asked FROM public.tracks t \
+     CROSS JOIN LATERAL (SELECT * FROM public.catalogue_s3_sources WHERE track_id = t.id OFFSET 0) s \
+     WHERE t.mbid = ANY($5::text[]::uuid[]) OR t.release_id = ANY($12::text[]::uuid[]))",
+    "SELECT * FROM (SELECT *, \
+       row_number() OVER (PARTITION BY release_id ORDER BY medium_no, track_no, accepted_seq) AS place, \
+       row_number() OVER (PARTITION BY mbid ORDER BY accepted_seq, id) AS copy FROM found) f \
+     ORDER BY NOT (asked AND place = 1), copy > 1, asked = (copy = 1), place"
 );
 
 #[cfg(any(
@@ -109,14 +139,16 @@ pub(crate) async fn published_track(
         .transpose()
 }
 
+/// The copies this caller can play: of `recordings` and on `releases`.
 pub(crate) async fn playable_tracks(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
     recordings: &[&str],
+    releases: &[&str],
 ) -> Result<Vec<(String, Audio)>, StoreError> {
-    read(db, user, policy, scope, Some(recordings)).await
+    read(db, user, policy, scope, Some(recordings), releases).await
 }
 
 /// `None` when the catalogue has outgrown `CATALOGUE_MAX`.
@@ -126,7 +158,7 @@ pub(crate) async fn every_playable(
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
 ) -> Result<Option<EveryPlayable>, StoreError> {
-    let all = read(db, user, policy, scope, None).await?;
+    let all = read(db, user, policy, scope, None, &[]).await?;
     Ok((all.len() <= CATALOGUE_MAX).then(|| EveryPlayable::new(all.into_iter().collect())))
 }
 
@@ -136,11 +168,16 @@ async fn read(
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
     recordings: Option<&[&str]>,
+    releases: &[&str],
 ) -> Result<Vec<(String, Audio)>, StoreError> {
     let publication = scope.publication;
     let rows = db
         .query_typed(
-            PLAYABLE,
+            if recordings.is_some() {
+                ASKED_SQL
+            } else {
+                LIBRARY_SQL
+            },
             &[
                 (&user, Type::TEXT),
                 (&policy.owner_user_id, Type::TEXT),
@@ -159,6 +196,7 @@ async fn read(
                     &i64::try_from(CATALOGUE_MAX + 1).map_err(|_| StoreError)?,
                     Type::INT8,
                 ),
+                (&releases, Type::TEXT_ARRAY),
             ],
         )
         .await

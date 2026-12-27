@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { saveId, saveIds } from '../catalogue/artist-view.svelte.js';
+import { parseArtist } from '../catalogue/client.js';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { clearToasts, readToasts } from '../shell/toasts.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
@@ -217,6 +219,49 @@ function accountServer(rows: Record<string, unknown>[], refuse?: { status: numbe
 const wire = (n: number, title: string, savedAt: number) => ({ kind: 'album', id: uuid(n), title, subtitle: 'Artist', art_path: null, saved_at: savedAt, pinned_at: null });
 
 describe('saved items on the account', () => {
+	it('keeps an existing album save on the original card and toggles the deluxe independently', async () => {
+		const { albums } = parseArtist({
+			artist: { mbid: uuid(4), name: 'Aurora' },
+			albums: [
+				{ mbid: uuid(1), release_mbid: uuid(2), title: 'Glass', original: true },
+				{ mbid: uuid(1), release_mbid: uuid(3), title: 'Glass (Deluxe)' }
+			]
+		});
+		const original = saveId(albums[0]!);
+		const deluxe = saveId(albums[1]!);
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'editions');
+		const server = accountServer([wire(1, 'Glass', 1)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
+		expect(saved.has('album', original)).toBe(true);
+		expect(saved.has('album', deluxe)).toBe(false);
+		expect(saved.toggle(album(deluxe))).toBe(true);
+		expect(saved.toggle(album(original))).toBe(false);
+		expect(saved.list('album').map(item => item.id)).toEqual([uuid(3)]);
+		await vi.waitFor(() => expect(server.calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([
+			`PUT /v1/me/library/album/${uuid(3)}`, `DELETE /v1/me/library/album/${uuid(1)}`
+		]));
+	});
+
+	it('keeps an existing pressing save on a lone original and unsaves both ids when double-saved', async () => {
+		const { albums } = parseArtist({
+			artist: { mbid: uuid(4), name: 'Aurora' },
+			albums: [{ mbid: uuid(1), release_mbid: uuid(2), title: 'Glass', original: true }]
+		});
+		const lone = albums[0]!;
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'lone-original');
+		const server = accountServer([wire(2, 'Glass', 1)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(true));
+		expect(saveId(lone)).toBe(uuid(2));
+		expect(saveIds(lone)).toEqual({ id: uuid(2), alias: uuid(1) });
+		expect(saved.toggle({ ...album(uuid(2)), ...saveIds(lone) })).toBe(false);
+		expect(saved.list('album')).toEqual([]);
+		await vi.waitFor(() => expect(server.calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([
+			`DELETE /v1/me/library/album/${uuid(2)}`
+		]));
+	});
+
 	it('shows the account copy and sends up only what this device alone held, once', async () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'import');
 		local.setItem(`${LIBRARY_SAVED_KEY}.import`, JSON.stringify([

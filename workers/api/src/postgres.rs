@@ -357,6 +357,12 @@ impl_pg_billing!(PgClient, 0);
 impl_pg_billing!(Client);
 
 impl PgTransaction<'_> {
+    /// Stops PostgreSQL compiling this transaction's queries. It decides from an
+    /// estimate, and on a query with many parts compiling can outlast running.
+    pub(crate) async fn set_local_no_compiling(&self) -> Result<(), Error> {
+        self.0.batch_execute("SET LOCAL jit = off").await
+    }
+
     pub(crate) async fn set_local_statement_timeout(&self, ms: u64) -> Result<(), Error> {
         self.0
             .batch_execute(&format!("SET LOCAL statement_timeout = {ms}"))

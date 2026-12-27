@@ -132,7 +132,13 @@ where
                 Err(_) => unavailable(),
             }),
             Ok(Admission::Unadmittable) => Err(answer("not_available", None)),
-            Ok(Admission::Unpublished) => Ok(()),
+            Ok(Admission::Unpublished) => {
+                match timed(steps, "access_ms", ctx.private_listening_allowed(&user_id)).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(answer("not_available", None)),
+                    Err(_) => Err(unavailable()),
+                }
+            }
             Err(_) => Err(unavailable()),
         }
     };

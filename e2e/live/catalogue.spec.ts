@@ -1,4 +1,5 @@
 import { audio, expect, expectCovers, liveSuite, LOVER, playAlbum, playLover, test } from './fixtures.js';
+import { verifyArtistDiscography } from '../helpers/discography.js';
 
 const ARTIST = '/artist/20244d07-534f-4eff-b4d4-930878889970';
 const LOVER_RELEASE = '/album/1390df0b-e470-426d-bec6-8ba50190fdaa';
@@ -157,12 +158,8 @@ liveSuite('live catalogue', () => {
       await expect(page.getByRole('button', { name: 'Play Taylor Swift', exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { level: 2, name: 'About', exact: true })).toBeVisible();
     });
-    await journey.step('discography lists each edition as its own album card', async () => {
-      await page.goto(`${ARTIST}/discography`);
-      const links = page.locator('main article a.title[href^="/album/"]');
-      await expect(links.first()).toBeVisible();
-      const hrefs = await links.evaluateAll((all) => all.map((a) => a.getAttribute('href')));
-      expect(new Set(hrefs).size).toBe(hrefs.length);
+    await journey.step('discography switches from songs to a filtered album grid and lists each release once', async () => {
+      await verifyArtistDiscography(page, ARTIST, expect);
     });
   });
 
