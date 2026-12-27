@@ -381,34 +381,31 @@ fn first_writer_wins_keeps_the_complete_original_binding_and_hint() {
 
 #[test]
 fn producer_rejects_wrong_recording_release_selection_and_duplicate_ordinals() {
-    let f = files();
+    let mut f = files();
     let r = recordings();
+    let file_ordinal = |files: &[File], track: &SourceTrack<'_>| {
+        track_writers::original_source_for_track(JOB, RELEASE, files, &r, track, 3, None)
+            .map(|source| source.file_ordinal())
+    };
+
+    let valid = selected(A, 1);
+    assert_eq!(file_ordinal(&f, &valid), Ok(1));
+
     let mut wrong = selected(A, 1);
     wrong.recording_id = RECORDING_B;
-    assert!(
-        track_writers::original_source_for_track(JOB, RELEASE, &f, &r, &wrong, 3, None).is_err()
-    );
+    assert_eq!(file_ordinal(&f, &wrong), Err(SourceError::Binding));
+
     wrong = selected(A, 1);
     wrong.release_id = B;
-    assert!(
-        track_writers::original_source_for_track(JOB, RELEASE, &f, &r, &wrong, 3, None).is_err()
+    assert_eq!(file_ordinal(&f, &wrong), Err(SourceError::Binding));
+
+    assert_eq!(
+        file_ordinal(&f, &selected(A, 99)),
+        Err(SourceError::Binding)
     );
-    wrong = selected(A, 99);
-    assert!(
-        track_writers::original_source_for_track(JOB, RELEASE, &f, &r, &wrong, 3, None).is_err()
-    );
-    let mut f = files();
+
     f[3].ordinal = 1;
-    assert!(track_writers::original_source_for_track(
-        JOB,
-        RELEASE,
-        &f,
-        &r,
-        &selected(A, 1),
-        3,
-        None
-    )
-    .is_err());
+    assert_eq!(file_ordinal(&f, &valid), Err(SourceError::Binding));
 }
 
 #[test]
