@@ -230,7 +230,10 @@ const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_r
          WHERE x.release_mbid = rel.mbid) \
      ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
-const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track \
+// Nothing on this release has an ISRC, so any delivered one the mirror lists names
+// a recording elsewhere.
+const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track, \
+       EXISTS (SELECT FROM mb_recording_isrc k WHERE k.isrc = ANY($2::text[])) AS named_elsewhere \
      FROM mb_track t WHERE t.release_mbid = $1::text::uuid \
        AND t.medium_no > 0 AND t.track_no > 0 \
        AND NOT EXISTS (SELECT FROM mb_track x JOIN mb_recording_isrc i USING (recording_mbid) \
@@ -315,13 +318,27 @@ impl<C: PgQuery> PgMirror<C> {
         release: &str,
         files: &[JobFile],
     ) -> Res<Option<AlbumMatch>> {
+        let codes: Vec<_> = (files.iter())
+            .filter_map(|f| f.isrc.as_ref().map(|i| i.as_str()))
+            .collect();
         let rows = self
             .rows(
                 "album_positions",
                 ALBUM_POSITIONS_SQL,
-                &[(&release, Type::TEXT)],
+                &[(&release, Type::TEXT), (&codes, Type::TEXT_ARRAY)],
             )
             .await?;
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        // Another album: it matches no position, so none of its files is taken in.
+        if get(first, "named_elsewhere")? {
+            return Ok(Some(AlbumMatch {
+                release_mbid: release.to_owned(),
+                positions: Vec::new(),
+                same_edition: false,
+            }));
+        }
         let position = |row: &Row| -> Res<(u32, u32)> {
             let (disc, track): (i64, i64) = (get(row, "disc")?, get(row, "track")?);
             Ok((
@@ -335,7 +352,7 @@ impl<C: PgQuery> PgMirror<C> {
             .filter_map(|f| f.disc_number.zip(f.track_number))
             .collect();
         files_at.sort_unstable();
-        let whole = !expected.is_empty() && expected.len() <= 200 && files_at == expected;
+        let whole = expected.len() <= 200 && files_at == expected;
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
             positions: expected,
