@@ -202,7 +202,7 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
              'retry_version', CASE WHEN {RETRYABLE} THEN version END)), '{{}}')::text
          FROM fulfilment_jobs WHERE {OWNER_REQUEST} AND request_id IN (
              SELECT request_id FROM track_request_supporters WHERE user_id = $2
-             ORDER BY requested_at DESC, request_id LIMIT $1)"
+             ORDER BY requested_at DESC, request_id COLLATE \"C\" ASC LIMIT $1)"
     );
     let params: [Param<'_>; 2] = [
         (&crate::track_requests::MEMBER_LIST_MAX, Type::INT8),
