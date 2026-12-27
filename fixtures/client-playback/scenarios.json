@@ -1,0 +1,341 @@
+{
+  "_comment": "Client playback scenarios, version 1. The web player is the reference: apps/web/src/lib/player/clientPlaybackScenarios.test.ts must pass every one. docs/internals/16_playback_reference.md explains the steps and how to run them on another client. All songs are synthetic.",
+  "version": 1,
+  "library": {
+    "songs": [
+      { "id": "harbour-1", "recording": "00000000-0000-4000-8000-000000000101", "title": "Harbour One", "artist": "Fixture Band", "seconds": 120, "available": true },
+      { "id": "harbour-2", "recording": "00000000-0000-4000-8000-000000000102", "title": "Harbour Two", "artist": "Fixture Band", "seconds": 90, "available": true },
+      { "id": "harbour-3", "recording": "00000000-0000-4000-8000-000000000103", "title": "Harbour Three", "artist": "Fixture Band", "seconds": 150, "available": true },
+      { "id": "signal-1", "recording": "00000000-0000-4000-8000-000000000201", "title": "Signal One", "artist": "Session Players", "seconds": 60, "available": true },
+      { "id": "signal-2", "recording": "00000000-0000-4000-8000-000000000202", "title": "Signal Two", "artist": "Session Players", "seconds": 75, "available": false },
+      { "id": "signal-3", "recording": "00000000-0000-4000-8000-000000000203", "title": "Signal Three", "artist": "Session Players", "seconds": 105, "available": true }
+    ],
+    "releases": [
+      { "id": "harbour-lights", "title": "Harbour Lights", "songs": ["harbour-1", "harbour-2", "harbour-3"] },
+      { "id": "paper-signals", "title": "Paper Signals", "songs": ["signal-1", "signal-2", "signal-3"] }
+    ]
+  },
+  "scenarios": [
+    {
+      "id": "library-play-release",
+      "area": "library",
+      "title": "Play on a release queues its songs in order and starts the first",
+      "given": { "queue": [], "current": null, "playback": "paused", "position": 0 },
+      "steps": [
+        { "do": "play-release", "release": "harbour-lights", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "library-pick-song",
+      "area": "library",
+      "title": "Picking a song in a release queues the whole release and starts that song",
+      "given": { "queue": [], "current": null, "playback": "paused", "position": 0 },
+      "steps": [
+        { "do": "play-release", "release": "harbour-lights", "from": "harbour-2", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } },
+        { "do": "previous", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "library-unavailable-song",
+      "area": "library",
+      "title": "A song that cannot play stays out of the queue",
+      "given": { "queue": [], "current": null, "playback": "paused", "position": 0 },
+      "steps": [
+        { "do": "play-release", "release": "paper-signals", "expect": { "queue": ["signal-1", "signal-3"], "current": "signal-1", "playback": "playing", "position": 0, "opens": ["signal-1"] } },
+        { "do": "finish", "expect": { "queue": ["signal-1", "signal-3"], "current": "signal-3", "playback": "playing", "position": 0, "opens": ["signal-3"] } }
+      ]
+    },
+    {
+      "id": "library-play-release-over-queue",
+      "area": "library",
+      "title": "Playing a release puts it after the current song and keeps the songs that were next behind it",
+      "given": { "queue": ["signal-1", "signal-3"], "current": "signal-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "play-release", "release": "harbour-lights", "expect": { "queue": ["signal-1", "harbour-1", "harbour-2", "harbour-3", "signal-3"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "library-hidden-song",
+      "area": "library",
+      "title": "Play starts on the first song that is not hidden, and a picked song plays even when it is hidden",
+      "given": { "queue": [], "current": null, "playback": "paused", "position": 0 },
+      "steps": [
+        { "do": "hide", "songs": ["harbour-1"], "expect": { "queue": [], "current": null, "playback": "paused", "position": 0, "opens": [] } },
+        { "do": "play-release", "release": "harbour-lights", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } },
+        { "do": "play-release", "release": "harbour-lights", "from": "harbour-1", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "library-play-next",
+      "area": "library",
+      "title": "Play next puts a song behind the current one, and moves it there when it is already queued",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "play-next", "songs": ["signal-1"], "expect": { "queue": ["harbour-1", "signal-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "play-next", "songs": ["harbour-3"], "expect": { "queue": ["harbour-1", "harbour-3", "signal-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-3", "signal-1", "harbour-2"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } }
+      ]
+    },
+    {
+      "id": "library-add-to-queue",
+      "area": "library",
+      "title": "Add to queue appends a song once and leaves a queued song where it is",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "add-to-queue", "songs": ["signal-1"], "expect": { "queue": ["harbour-1", "harbour-2", "signal-1"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "add-to-queue", "songs": ["harbour-2"], "expect": { "queue": ["harbour-1", "harbour-2", "signal-1"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } }
+      ]
+    },
+    {
+      "id": "queue-pick-song",
+      "area": "queue",
+      "title": "Picking a queued song plays it and leaves the order alone",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "pick", "song": "harbour-3", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } },
+        { "do": "pick", "song": "harbour-1", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "queue-move-upcoming",
+      "area": "queue",
+      "title": "Moving an upcoming song does not disturb the current one, and the new order plays",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "move", "song": "harbour-3", "to": 1, "expect": { "queue": ["harbour-1", "harbour-3", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-3", "harbour-2"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } }
+      ]
+    },
+    {
+      "id": "queue-move-current",
+      "area": "queue",
+      "title": "Moving the current song keeps it playing, and what follows its new place plays next",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "move", "song": "harbour-1", "to": 1, "expect": { "queue": ["harbour-2", "harbour-1", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "next", "expect": { "queue": ["harbour-2", "harbour-1", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } }
+      ]
+    },
+    {
+      "id": "queue-remove-upcoming",
+      "area": "queue",
+      "title": "A removed upcoming song is not played",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "remove", "song": "harbour-2", "expect": { "queue": ["harbour-1", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } }
+      ]
+    },
+    {
+      "id": "queue-remove-current",
+      "area": "queue",
+      "title": "Removing the current song stops playback and selects the song that took its place",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-2", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "remove", "song": "harbour-2", "expect": { "queue": ["harbour-1", "harbour-3"], "current": "harbour-3", "playback": "paused", "position": 0, "opens": [] } },
+        { "do": "remove", "song": "harbour-3", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "paused", "position": 0, "opens": [] } },
+        { "do": "play", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "queue-clear",
+      "area": "queue",
+      "title": "Clearing the queue stops playback and leaves nothing selected",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "clear", "expect": { "queue": [], "current": null, "playback": "paused", "position": 0, "opens": [] } }
+      ]
+    },
+    {
+      "id": "queue-shuffle-upcoming",
+      "area": "queue",
+      "title": "Shuffle reorders only the songs after the current one",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3", "signal-1", "signal-3"], "current": "harbour-2", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "shuffle-upcoming", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3", "signal-1", "signal-3"], "upcomingInAnyOrder": true, "current": "harbour-2", "playback": "playing", "position": 30, "opens": [] } }
+      ]
+    },
+    {
+      "id": "queue-hidden-song",
+      "area": "queue",
+      "title": "A hidden song stays in the queue and is skipped in both directions",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "hide", "songs": ["harbour-2"], "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } },
+        { "do": "previous", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "queue-reopen",
+      "area": "queue",
+      "title": "Reopening the client restores the queue and the current song, paused at its start",
+      "given": { "queue": ["harbour-3", "harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "reopen", "expect": { "queue": ["harbour-3", "harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": 0, "opens": [] } },
+        { "do": "play", "expect": { "queue": ["harbour-3", "harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "playback-pause-and-resume",
+      "area": "playback",
+      "title": "Pause keeps the position and Play goes on from it",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": 0 },
+      "steps": [
+        { "do": "play", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } },
+        { "do": "listen", "seconds": 20, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 20, "opens": [] } },
+        { "do": "pause", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": 20, "opens": [] } },
+        { "do": "play", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 20, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-next-while-playing",
+      "area": "playback",
+      "title": "Next plays the next song, and does nothing on the last one",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } },
+        { "do": "listen", "seconds": 10, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 10, "opens": [] } },
+        { "do": "next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 10, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-next-while-paused",
+      "area": "playback",
+      "title": "Next while paused selects the next song without opening it",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": 30 },
+      "steps": [
+        { "do": "next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "paused", "position": 0, "opens": [] } },
+        { "do": "play", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } }
+      ]
+    },
+    {
+      "id": "playback-previous-while-playing",
+      "area": "playback",
+      "title": "Previous restarts a song from 3 seconds on, and goes back a song before that",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 3 },
+      "steps": [
+        { "do": "previous", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": [] } },
+        { "do": "listen", "seconds": 2, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 2, "opens": [] } },
+        { "do": "previous", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } },
+        { "do": "listen", "seconds": 2, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 2, "opens": [] } },
+        { "do": "previous", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 2, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-previous-while-paused",
+      "area": "playback",
+      "title": "Previous while paused selects the previous song at any position, without opening it",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "paused", "position": 30 },
+      "steps": [
+        { "do": "previous", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": 0, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-restart",
+      "area": "playback",
+      "title": "Restart goes to the start and neither starts nor stops playback",
+      "given": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "restart", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": [] } },
+        { "do": "listen", "seconds": 20, "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 20, "opens": [] } },
+        { "do": "pause", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "paused", "position": 20, "opens": [] } },
+        { "do": "restart", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "paused", "position": 0, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-seek",
+      "area": "playback",
+      "title": "Seeking moves the position and neither starts nor stops playback",
+      "given": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "seek", "to": 90, "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 90, "opens": [] } },
+        { "do": "pause", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "paused", "position": 90, "opens": [] } },
+        { "do": "seek", "to": 15, "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "paused", "position": 15, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-jump",
+      "area": "playback",
+      "title": "The jump buttons move 10 seconds and stop at the start of the song",
+      "given": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 5 },
+      "steps": [
+        { "do": "jump-forward", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 15, "opens": [] } },
+        { "do": "jump-back", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 5, "opens": [] } },
+        { "do": "jump-back", "expect": { "queue": ["harbour-1"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-natural-end",
+      "area": "playback",
+      "title": "A song that ends starts the next one, and the last song stops at its end",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "paused", "position": "end", "opens": [] } },
+        { "do": "play", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0 } }
+      ]
+    },
+    {
+      "id": "playback-repeat-queue",
+      "area": "playback",
+      "title": "Repeat queue goes from the last song to the first when it ends, but Next does not",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "press-repeat", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 30, "repeat": "queue", "opens": [] } },
+        { "do": "next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 30, "repeat": "queue", "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 0, "repeat": "queue", "opens": ["harbour-1"] } }
+      ]
+    },
+    {
+      "id": "playback-repeat-one",
+      "area": "playback",
+      "title": "Repeat one plays the song again when it ends, but Next still moves on",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "press-repeat", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "repeat": "queue", "opens": [] } },
+        { "do": "press-repeat", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "repeat": "one", "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 0, "repeat": "one", "opens": ["harbour-1"] } },
+        { "do": "next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "repeat": "one", "opens": ["harbour-2"] } },
+        { "do": "press-repeat", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "repeat": "off", "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-sleep-at-end-of-song",
+      "area": "playback",
+      "title": "The end of track sleep timer stops after this song, once",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "sleep-at-end-of-song", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "paused", "position": "end", "opens": [] } },
+        { "do": "pick", "song": "harbour-2", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 0, "opens": ["harbour-3"] } }
+      ]
+    },
+    {
+      "id": "playback-sound-and-speed",
+      "area": "playback",
+      "title": "Volume, mute and speed apply at once and stay for the next song",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "set-volume", "to": 0.5, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "volume": 0.5, "muted": false, "speed": 1, "opens": [] } },
+        { "do": "press-mute", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "volume": 0.5, "muted": true, "speed": 1, "opens": [] } },
+        { "do": "set-speed", "to": 1.5, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "volume": 0.5, "muted": true, "speed": 1.5, "opens": [] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "volume": 0.5, "muted": true, "speed": 1.5, "opens": ["harbour-2"] } }
+      ]
+    },
+    {
+      "id": "playback-refused-song",
+      "area": "playback",
+      "title": "A song the server refuses leaves the current one selected, and it can be picked again",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "steps": [
+        { "do": "refuse", "songs": ["harbour-2"], "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": [] } },
+        { "do": "next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "opens": ["harbour-2"] } },
+        { "do": "finish", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": "end", "opens": ["harbour-2"] } },
+        { "do": "refuse", "songs": [], "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "paused", "position": "end", "opens": [] } },
+        { "do": "pick", "song": "harbour-2", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": ["harbour-2"] } }
+      ]
+    }
+  ]
+}

@@ -8,26 +8,26 @@ use serde_json::Value;
 const SEALED_CHUNK: usize = SUBCHUNK_BYTES + TAG_BYTES;
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("../vectors.json")).unwrap()
+    serde_json::from_str(include_str!("../vectors.json")).expect("vectors.json parses")
 }
 
 fn unhex(v: &Value) -> Vec<u8> {
-    hex(v.as_str().unwrap())
+    hex(v.as_str().expect("hex string"))
 }
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex digits"))
         .collect()
 }
 
 fn arr<const N: usize>(v: &Value) -> [u8; N] {
-    unhex(v).try_into().unwrap()
+    unhex(v).try_into().expect("vector byte length")
 }
 
 fn num(v: &Value) -> u64 {
-    v.as_u64().unwrap()
+    v.as_u64().expect("unsigned integer")
 }
 
 fn pattern(len: usize) -> Vec<u8> {
@@ -52,7 +52,7 @@ impl Rng {
 
 fn slot<'a>(play: &'a str, epoch: u64, piece: u32) -> PieceSlot<'a> {
     PieceSlot {
-        play_id: PlayId::new(play.as_bytes()).unwrap(),
+        play_id: PlayId::new(play.as_bytes()).expect("valid play id"),
         epoch: Epoch(epoch),
         piece: PieceIndex(piece),
     }
@@ -60,7 +60,7 @@ fn slot<'a>(play: &'a str, epoch: u64, piece: u32) -> PieceSlot<'a> {
 
 fn vector_slot(v: &Value) -> PieceSlot<'_> {
     slot(
-        v["play_id"].as_str().unwrap(),
+        v["play_id"].as_str().expect("play_id string"),
         num(&v["epoch"]),
         num(&v["piece"]) as u32,
     )
@@ -215,7 +215,7 @@ fn sealed_header(v: &Value) -> Header<'_> {
 
 fn vector_key(v: &Value) -> PieceKey {
     let k = &v["piece_key"];
-    PieceKey::derive(&transport(v), &vector_slot(k), &arr(&k["salt"])).unwrap()
+    PieceKey::derive(&transport(v), &vector_slot(k), &arr(&k["salt"])).expect("piece key derives")
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn fresh(rng: &mut Rng) -> (PieceKey, Header<'static>) {
         &slot("p", 1, 1),
         &rng.bytes(),
     )
-    .unwrap();
+    .expect("piece key derives");
     let header = Header {
         slot: slot("p", 1, 1),
         salt: rng.bytes(),

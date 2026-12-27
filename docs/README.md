@@ -25,6 +25,7 @@ Start with the [development runbook](./operations/00_development.md),
 - [00 · Glossary](./internals/00_glossary.md)
 - [01 · Architecture](./internals/01_architecture.md)
 - [15 · Testing](./internals/15_testing.md)
+- [16 · Playback reference](./internals/16_playback_reference.md)
 
 ### Runbooks
 
