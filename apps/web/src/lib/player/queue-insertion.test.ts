@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_QUEUE_KEY, type SnapshotStorage } from '../library/cache.js';
+import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
 import {
+	addTrack,
+	appendTracks,
 	createQueue,
 	currentTrack,
+	decodeQueue,
+	dedupeTracks,
 	insertTracks,
 	insertTracksNext,
 	naturalEndPolicy,
+	previousTrack,
 	recordingOf,
+	restoreQueue,
 	selectTrack,
+	serializeQueue,
 	type QueueState,
 	type Track
 } from './queue.js';
@@ -201,5 +210,220 @@ describe('playing next a song already queued without its recording or artist', (
 	it('still lets the listener choose the hidden song', () => {
 		const result = selectTrack(insertTracksNext(queued, [again]), 1);
 		expect(currentTrack(result)?.id).toBe('library');
+	});
+
+	it('fills the identity of a stale currently playing entry so repeat wrap and previous skip it', () => {
+		const playingStale: QueueState = { tracks: [older, track('visible')], currentIndex: 0 };
+		const result = insertTracksNext(playingStale, [again]);
+		expect(ids(result)).toEqual(['library', 'visible']);
+		expect(result.currentIndex).toBe(0);
+		expect(result.tracks[0]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(insertTracksNext(result, [again])).toBe(result);
+
+		const atVisible = selectTrack(result, 1);
+		const skip = (t: Track) => recordingOf(t) === known.recordingMbid || t.artistMbid === known.artistMbid;
+		const wrapped = naturalEndPolicy(atVisible, {
+			repeat: 'queue', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false, skip
+		});
+		expect([wrapped.action, currentTrack(wrapped.queue)?.id]).toEqual(['play', 'visible']);
+		expect(currentTrack(previousTrack(atVisible, skip))?.id).toBe('visible');
+	});
+
+	it('merges identity across repeated incoming entries for the same track', () => {
+		const result = insertTracksNext(queue(['current', 'visible']), [older, again]);
+		expect(ids(result)).toEqual(['current', 'library', 'visible']);
+		expect(afterEnd(result, known.recordingMbid)).toEqual(['play', 'visible']);
+		expect(afterEnd(result, known.artistMbid)).toEqual(['play', 'visible']);
+	});
+
+	it('treats blank recording and artist ids as missing and never overwrites real ids with blanks', () => {
+		const blank: QueueState = {
+			tracks: [track('current'), track('visible'), track('library', { recordingMbid: '', artistMbid: '   ', artist: '' })],
+			currentIndex: 0
+		};
+		const solo = track('library', { ...known, artist: 'Solo Band' });
+		const filled = insertTracksNext(blank, [solo]);
+		expect(filled.tracks[1]).toMatchObject({ ...known, artistName: 'Solo Band' });
+		expect(afterEnd(filled, known.recordingMbid)).toEqual(['play', 'visible']);
+		expect(afterEnd(filled, known.artistMbid)).toEqual(['play', 'visible']);
+
+		const blankIncoming = track('library', { recordingMbid: '', artistMbid: '  ' });
+		expect(insertTracksNext(filled, [blankIncoming])).toBe(filled);
+	});
+
+	it('enriches a stale duplicate in place through addTrack and appendTracks without moving it', () => {
+		const viaAdd = addTrack(queued, again);
+		expect(ids(viaAdd)).toEqual(['current', 'visible', 'library']);
+		expect(viaAdd.currentIndex).toBe(0);
+		expect(viaAdd.tracks[2]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(addTrack(viaAdd, again)).toBe(viaAdd);
+
+		const viaAppend = appendTracks(queued, [again, track('added')]);
+		expect(ids(viaAppend)).toEqual(['current', 'visible', 'library', 'added']);
+		expect(viaAppend.tracks[2]).toEqual({ ...older, ...known, artistName: 'Lead' });
+		expect(appendTracks(viaAppend, [again])).toBe(viaAppend);
+	});
+
+	it('dedupeTracks preserves identity across rich-then-stale and stale-then-rich duplicates', () => {
+		const rich = track('library', { ...known, artistName: 'Lead', album: 'Rich Album', artworkUrl: '/art/rich', durationMs: 210_000 });
+		const stale = track('library', { recordingMbid: 'library', album: 'Stale Album' });
+		const bare = track('library', { recordingMbid: 'library' });
+
+		const richFirst = dedupeTracks([rich, stale, track('visible')]);
+		expect(richFirst.map((t) => t.id)).toEqual(['library', 'visible']);
+		expect(richFirst[0]).toEqual(rich);
+
+		const staleFirst = dedupeTracks([stale, rich, track('visible')]);
+		expect(staleFirst.map((t) => t.id)).toEqual(['library', 'visible']);
+		expect(staleFirst[0]).toEqual({ ...stale, ...known, artistName: 'Lead', artworkUrl: '/art/rich', durationMs: 210_000 });
+
+		const bareFirst = dedupeTracks([bare, rich, track('visible')]);
+		expect(bareFirst[0]).toEqual({ ...bare, ...known, artistName: 'Lead', album: 'Rich Album', artworkUrl: '/art/rich', durationMs: 210_000 });
+	});
+});
+
+describe('queue persistence preserves enriched recording and artist identity', () => {
+	const PLAY_ID = '50000000-0000-4000-8000-000000000001';
+	const RECORDING = '40000000-0000-4000-8000-000000000001';
+	const ARTIST = '10000000-0000-4000-8000-000000000001';
+	const OTHER_ARTIST = '10000000-0000-4000-8000-000000000009';
+
+	it('omits identities for ordinary Library rows so long queues stay under the 65,536-char cap', () => {
+		const plain = createQueue([track('cur'), track(PLAY_ID, { recordingMbid: PLAY_ID, artistMbid: ARTIST })]);
+		expect(JSON.parse(serializeQueue(plain))).toEqual({
+			orderIds: ['cur', PLAY_ID],
+			currentId: 'cur'
+		});
+
+		const libraryTracks = Array.from({ length: 1_500 }, (_, i) => {
+			const id = `50000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+			return track(id, { recordingMbid: id, artistMbid: ARTIST });
+		});
+		const raw = serializeQueue(createQueue(libraryTracks));
+		expect(raw.length).toBeLessThanOrEqual(65_536);
+		expect(JSON.parse(raw)).not.toHaveProperty('identities');
+		expect(decodeQueue(raw, libraryTracks)?.tracks).toHaveLength(1_500);
+	});
+
+	it('persists artistMbid-only enrichment when mergeTrackIdentity fills a stale same-id row', () => {
+		const stale = track(RECORDING, { recordingMbid: RECORDING });
+		const rich = track(RECORDING, { recordingMbid: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
+		const enriched = appendTracks(createQueue([stale]), [rich]);
+		const raw = serializeQueue(enriched);
+		expect(JSON.parse(raw)).toEqual({
+			orderIds: [RECORDING],
+			currentId: RECORDING,
+			identities: { [RECORDING]: { artistMbid: ARTIST, artistName: 'Lead' } }
+		});
+		const restored = decodeQueue(raw, [stale]);
+		expect(restored?.tracks[0]).toMatchObject({ id: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
+		expect(JSON.parse(serializeQueue(restored!))).toEqual(JSON.parse(raw));
+	});
+
+	it('fits realistic enriched Library sizes (50 API page max and 200 snapshot cap) and fails closed on overflow without stripping blocks', () => {
+		for (const count of [50, 200]) {
+			const enrichedTracks = Array.from({ length: count }, (_, i) => {
+				const id = `50000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+				const rec = `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+				return track(id, { recordingMbid: rec, artistMbid: ARTIST, artistName: 'Lead Artist Name' });
+			});
+			const staleCatalogue = enrichedTracks.map((t) => track(t.id, { recordingMbid: t.id as string }));
+			const raw = serializeQueue(createQueue(enrichedTracks));
+			expect(raw.length).toBeLessThanOrEqual(65_536);
+			const restored = decodeQueue(raw, staleCatalogue);
+			expect(restored?.tracks).toHaveLength(count);
+			expect(restored?.tracks[count - 1]).toMatchObject({
+				recordingMbid: enrichedTracks[count - 1]!.recordingMbid,
+				artistMbid: ARTIST
+			});
+		}
+
+		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'ctx-overflow']]);
+		const storage: SnapshotStorage = {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => { store.set(key, value); },
+			removeItem: (key) => { store.delete(key); }
+		};
+		const huge = Array.from({ length: 1_500 }, (_, i) => {
+			const id = `50000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+			return i < 50
+				? track(id, { recordingMbid: `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`, artistMbid: ARTIST, artistName: 'Lead' })
+				: track(id, { recordingMbid: id });
+		});
+		const staleHuge = huge.map((t) => track(t.id, { recordingMbid: t.id as string }));
+		expect(serializeQueue(createQueue(huge)).length).toBeGreaterThan(65_536);
+		const persistence = createLibraryQueuePersistence();
+		persistence.restore(storage, createQueue(staleHuge), () => staleHuge);
+		expect(store.has(`${LIBRARY_QUEUE_KEY}.ctx-overflow`)).toBe(true);
+		persistence.save(createQueue(huge));
+		expect(store.has(`${LIBRARY_QUEUE_KEY}.ctx-overflow`)).toBe(false);
+		expect(createLibraryQueuePersistence().restore(storage, createQueue([]), () => staleHuge)).toBeNull();
+	});
+
+	it('round-trips enriched MBIDs over a stale catalogue without overriding fresher catalogue identity', () => {
+		const staleCatalogue = [
+			track('cur'),
+			track(PLAY_ID, { recordingMbid: PLAY_ID, album: 'Kept' }),
+			track('vis')
+		];
+		const enriched: QueueState = {
+			tracks: [
+				staleCatalogue[0]!,
+				{ ...staleCatalogue[1]!, recordingMbid: RECORDING, artistMbid: ARTIST, artistName: 'Lead' },
+				staleCatalogue[2]!
+			],
+			currentIndex: 0
+		};
+
+		const raw = serializeQueue(enriched);
+		const restored = decodeQueue(raw, staleCatalogue);
+		expect(restored).toEqual(enriched);
+
+		const fresherCatalogue = [
+			staleCatalogue[0]!,
+			track(PLAY_ID, { recordingMbid: PLAY_ID, artistMbid: OTHER_ARTIST, album: 'Kept' }),
+			staleCatalogue[2]!
+		];
+		const merged = decodeQueue(raw, fresherCatalogue);
+		expect(merged?.tracks[1]).toMatchObject({
+			id: PLAY_ID,
+			recordingMbid: RECORDING,
+			artistMbid: OTHER_ARTIST
+		});
+		expect(merged?.tracks[1]?.artistName).toBeUndefined();
+	});
+
+	it('folds duplicate catalogue rows during decodeQueue so a trailing stale row does not drop identity', () => {
+		const rich = track(PLAY_ID, { recordingMbid: PLAY_ID, artistMbid: ARTIST, album: 'Rich' });
+		const stale = track(PLAY_ID, { recordingMbid: PLAY_ID });
+		const legacy = JSON.stringify({ orderIds: ['cur', PLAY_ID], currentId: 'cur' });
+		const decoded = decodeQueue(legacy, [track('cur'), rich, stale]);
+		expect(decoded?.tracks[1]).toEqual(rich);
+	});
+
+	it.each([
+		['array identities', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":[]}`],
+		['null identities', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":null}`],
+		['unknown track id', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"other":{"artistMbid":"${ARTIST}"}}}`],
+		['non-MBID artistMbid', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"${PLAY_ID}":{"artistMbid":"../../evil"}}}`],
+		['non-MBID recordingMbid', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"${PLAY_ID}":{"recordingMbid":"not-a-uuid"}}}`],
+		['extra property', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"${PLAY_ID}":{"artistMbid":"${ARTIST}","extra":"x"}}}`],
+		['artistName without artistMbid', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"${PLAY_ID}":{"artistName":"Lead"}}}`],
+		['empty identity object', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"${PLAY_ID}":{}}}`],
+		['overlong artistName', `{"orderIds":["${PLAY_ID}"],"currentId":"${PLAY_ID}","identities":{"${PLAY_ID}":{"artistMbid":"${ARTIST}","artistName":"${'a'.repeat(257)}"}}}`],
+		['empty queue with non-empty identities', `{"orderIds":[],"currentId":null,"identities":{"${PLAY_ID}":{"artistMbid":"${ARTIST}"}}}`]
+	])('rejects hostile saved payload fail-closed (%s)', (_, raw) => {
+		const catalogue = [track(PLAY_ID)];
+		expect(decodeQueue(raw, catalogue)).toBeNull();
+		expect(restoreQueue(raw, catalogue)).toEqual(createQueue(catalogue));
+	});
+
+	it('handles __proto__ track ids without prototype pollution', () => {
+		const protoTrack = track('__proto__', { recordingMbid: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
+		const raw = serializeQueue(createQueue([protoTrack]));
+		const decoded = decodeQueue(raw, [track('__proto__')]);
+		expect(decoded?.tracks[0]).toMatchObject({ id: '__proto__', recordingMbid: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
+		expect(Object.getPrototypeOf({})).toBe(Object.prototype);
+		expect(({} as Record<string, unknown>)['recordingMbid']).toBeUndefined();
 	});
 });
