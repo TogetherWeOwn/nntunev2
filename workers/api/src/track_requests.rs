@@ -1128,14 +1128,17 @@ const SEARCH_SQL: &str = "WITH hits AS (\
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
 const COMPACT_SEARCH_SQL: &str = "
     WITH hits AS (
-        (SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid) LIMIT $3)
+        SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid)
         UNION
-        (SELECT r.mbid FROM mb_pruned.mb_artist_like($1) a
-         CROSS JOIN LATERAL mb_pruned.mb_linked_releases(a.mbid, 'artist') AS r(mbid)
-         LIMIT $3)
+        SELECT r.mbid FROM mb_pruned.mb_artist_like($1) a
+        CROSS JOIN LATERAL mb_pruned.mb_linked_releases(a.mbid, 'artist') AS r(mbid)
+    ), ranked AS (
+        SELECT r.mbid, r.title, r.artist_mbid, r.year
+        FROM hits h CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[h.mbid]) r
+        ORDER BY length(r.title), r.title, r.mbid LIMIT $3
     )
     SELECT r.mbid::text, r.title, a.name AS artist_name, r.year
-    FROM mb_pruned.mb_release_lookup(ARRAY(SELECT mbid FROM hits)) r
+    FROM ranked r
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
     ORDER BY length(r.title), r.title, r.mbid LIMIT $2";
 

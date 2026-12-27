@@ -170,6 +170,12 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
         let hits = search_releases_on(&mut mirror, query).await.unwrap();
         note!(query, hits);
     }
+    for query in ["向日葵", "北極星"] {
+        let hits = search_releases_on(&mut mirror, query).await.unwrap();
+        assert_eq!(hits.len(), 20, "{query}");
+        assert_eq!(hits[0].title, "向日葵", "{query}");
+        note!(query, hits);
+    }
     let app = PgClient::new(app().await);
     let history = crate::popular_feed_history::PgHistory::new(app, mirror);
     for (isrc, expected) in [
