@@ -13,6 +13,7 @@ const songs = (who: Who, kind: Kind) => (kind === 'Track' || kind === 'Pick' ? [
 const track = (who: Who) => songs(who, 'Track')[0]!.mbid;
 const artist = (who: Who) => id(who, 9, 1);
 const album = 'cccccccc-0000-4000-8000-000000000001';
+const albumCard = { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null };
 const playlist = { id: 'synthetic', name: 'Synthetic playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 2, updated_at: 1_700_000_000 };
 const binding = (who: Who) => `${who.repeat(42)}A`;
 
@@ -27,7 +28,7 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/v1/charts/albums/week': () => ({ items: [] }),
 		'/v1/charts/trending': (who) => chart(who, 'Trending'),
 		'/v1/search': (who) => ({ query: 'synthetic', artists: [], albums: [], tracks: songs(who, 'Search') }),
-		[`/v1/release-groups/${album}`]: (who) => ({ album: { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null }, tracks: songs(who, 'Album'), versions: [] }),
+		[`/v1/release-groups/${album}`]: (who) => ({ album: albumCard, tracks: songs(who, 'Album'), versions: [] }),
 		'/v1/me/playlists': () => ({ folders: [], playlists: [playlist] }),
 		'/v1/me/playlists/synthetic': () => ({ ...playlist, track_mbids: songs('A', 'Album').map(({ mbid }) => mbid) }),
 		...Object.fromEntries(songs('A', 'Album').map((song) => [`/v1/tracks/${song.mbid}`, () => song])),
@@ -40,7 +41,7 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/api/library': (who) => library === 'empty' ? [] : songs(who, 'Library').map(({ mbid, title }) => ({ id: mbid, title, duration_ms: 14_000 })),
 		...Object.fromEntries((['A', 'B'] as const).flatMap((owner) => [
 			[`/v1/tracks/${track(owner)}`, () => songs(owner, 'Track')[0]],
-			[`/v1/artists/${artist(owner)}`, () => ({ artist: { mbid: artist(owner), name: `${owner} Band` }, albums: [], top_tracks: songs(owner, 'Popular') })],
+			[`/v1/artists/${artist(owner)}`, () => ({ artist: { mbid: artist(owner), name: `${owner} Band` }, albums: [albumCard], top_tracks: songs(owner, 'Popular') })],
 			[`/v1/artists/${artist(owner)}/pick`, () => ({ pick: songs(owner, 'Pick')[0] })]
 		]))
 	};
@@ -106,10 +107,11 @@ const doubleClick = (page: Page) => rows(page).first().dblclick();
 const nowPlaying = (page: Page) => page.getByTestId('library-now-playing').first();
 const missSwitches = (page: Page) => page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
 
-/** `path` names one listener's songs on track and artist pages. Charts and Search answer whoever asks. */
+/** `path` names one listener's songs on track and artist pages. The discography's album, charts and Search answer whoever asks. */
 const surfaces = {
 	track: { kind: 'Track', path: (who) => `/track/${track(who)}`, press: (page, who) => play(page, `${who} Track Song 1`), read: (who) => `/v1/tracks/${track(who)}` },
 	artist: { kind: 'Popular', path: (who) => `/artist/${artist(who)}`, press: (page, who) => play(page, `${who} Band`), read: (who) => `/v1/artists/${artist(who)}` },
+	discography: { kind: 'Album', path: (who) => `/artist/${artist(who)}/discography`, press: (page) => play(page, 'Synthetic album'), read: () => `/v1/release-groups/${album}` },
 	'top songs': { kind: 'Chart', path: () => '/browse/charts/songs', press: (page) => play(page, 'Top songs'), read: () => '/v1/charts/tracks/week' },
 	search: { kind: 'Search', path: () => '/search?q=synthetic', press: doubleClick, read: () => '/v1/search' },
 	'artist pick': { kind: 'Pick', path: (who) => `/artist/${artist(who)}`, press: (page, who) => play(page, `${who} Pick Song 1`), read: (who) => `/v1/artists/${artist(who)}/pick` },
@@ -118,7 +120,7 @@ const surfaces = {
 } satisfies Record<string, { kind: Kind; path: (who: Who) => string; press: (page: Page, who: Who) => Promise<void>; read: (who: Who) => string }>;
 type Surface = keyof typeof surfaces;
 const names = Object.keys(surfaces) as Surface[];
-const mainPages = names.slice(0, 4);
+const mainPages = names.slice(0, 5);
 
 async function expectPlaying(page: Page, list: { title: string }[]) {
 	await expect(nowPlaying(page)).toContainText(list[0]!.title);
