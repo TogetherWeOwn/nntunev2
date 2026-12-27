@@ -226,6 +226,24 @@ describe('saved items', () => {
 		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-b`)).toBeNull();
 	});
 
+	it.each([['someone else signs in', 'generation-b', []], ['nobody else signs in', 'generation-a', ['1']]])('gives a change made before the tab knows its account only to the listener who made it when %s first', async (_, then, kept) => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		local.setItem(AUTH_GENERATION_KEY, 'generation-a');
+		const answer = Promise.withResolvers<string>();
+		vi.mocked(ensureLibraryScope).mockClear().mockReturnValueOnce(answer.promise);
+		saved.upsert(album('1'));
+		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledOnce());
+
+		local.setItem(AUTH_GENERATION_KEY, then);
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-next');
+		answer.resolve(then);
+		await settle();
+		saved.sync();
+		expect(saved.items.map((item) => item.id)).toEqual(kept);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-next`)?.includes('"1"') ?? false).toBe(kept.length > 0);
+	});
+
 	it('is purged at the auth boundary and on a local auth transition', async () => {
 		saved.upsert(album('1'));
 		local.setItem(LIBRARY_SAVED_KEY, '[]');
