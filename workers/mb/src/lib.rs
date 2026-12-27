@@ -173,7 +173,10 @@ fn search_sql(kind: Kind, limit: u32, offset: u32) -> String {
 
 pub const SEARCH_SIMILARITY_TIERS: [&str; 4] = ["0.7", "0.5", "0.4", "0.3"];
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait SearchTier {
     async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError>;
 }
@@ -719,7 +722,10 @@ pub fn db_failed_fields(stage: RepoStage, build_sha: &str) -> serde_json::Value 
     serde_json::json!({"stage": stage.as_str(), "build_sha": build_sha})
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait MbRepo {
     async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError>;
     async fn search(
@@ -765,7 +771,10 @@ pub trait MbRepo {
     }
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait SuccessCache {
     async fn get(&self, key: &str) -> Option<String>;
     async fn put(&self, key: &str, body: &str, ttl_s: u32);

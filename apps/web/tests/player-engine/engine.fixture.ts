@@ -130,6 +130,66 @@ test('plays, pauses, resumes, seeks and crosses a piece boundary', async ({ page
 	expect(x.afterClose).toBe('idle');
 });
 
+test('sound starts while the first piece is still arriving', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, longestSilence, wait } = support;
+		const h = await support.session(engine, { seconds: 25, link: (n: number) => (n === 0 ? { gapMs: 120 } : null) });
+		await h.playback.play();
+		const m = h.cap.mark();
+		await wait(1500);
+		const heard = h.cap.left(m).subarray(h.sampleRate * 0.3);
+		const out = {
+			arrived: h.source.log[0].doneAt !== undefined,
+			rms: rms(heard),
+			hz: frequency(heard, h.sampleRate),
+			silence: longestSilence(heard),
+			requests: h.source.log.length
+		};
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.arrived).toBe(false);
+	expect(x.requests).toBe(1);
+	expect(x.rms).toBeGreaterThan(0.1);
+	expect(Math.abs(x.hz - 440)).toBeLessThan(6);
+	expect(x.silence).toBeLessThan(200);
+});
+
+test('a first piece that breaks off after sound started plays on once it is asked for again', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, longestSilence, until } = support;
+		const h = await support.session(engine, { seconds: 25, link: (n: number, attempt: number) => (n === 0 ? { gapMs: 20, cutAfter: attempt === 1 ? 10 : undefined } : null) });
+		await h.playback.play();
+		const m = h.cap.mark();
+		await until(() => h.playback.positionMs() > 6_000, 9_000);
+		const heard = h.cap.left(m).subarray(h.sampleRate * 0.3);
+		const out = {
+			attempts: h.source.log.filter((l: any) => l.n === 0).length,
+			errors: h.events.filter((e: any) => e.type === 'error').length,
+			state: h.playback.state,
+			position: h.playback.positionMs(),
+			rms: rms(heard),
+			hz: frequency(heard, h.sampleRate),
+			silence: longestSilence(heard)
+		};
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.attempts).toBe(2);
+	expect(x.errors).toBe(0);
+	expect(x.state).toBe('playing');
+	expect(x.position).toBeGreaterThan(6_000);
+	expect(x.rms).toBeGreaterThan(0.1);
+	expect(Math.abs(x.hz - 440)).toBeLessThan(2);
+	expect(x.silence).toBeLessThan(200);
+});
+
 test('a budget refusal shows buffering and recovers at Retry-After', async ({ page }) => {
 	await loadRealtime(page);
 	const r = await page.evaluate(async () => {

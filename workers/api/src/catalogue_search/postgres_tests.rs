@@ -51,6 +51,55 @@ async fn search(tx: &Transaction<'_>, q: &str) -> SearchResults {
     search_mirror(tx, &query, None).await.unwrap()
 }
 
+/// PostgreSQL keeps a vowel sign, a tone mark or a joiner inside its word, in the lyrics and in the search.
+#[tokio::test]
+async fn a_line_of_lyrics_is_found_in_every_script() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let lines = [
+        ("क्या मैं सच्चा दोस्त हूँ", "क्या सच्चा दोस्त"),
+        ("நான் என் நண்பன் தான்", "நான் என் நண்பன்"),
+        ("আমার বন্ধু সত্যি আছে", "আমার বন্ধু সত্যি"),
+        ("นี่ คือ เพื่อน ของ ฉัน", "นี่ คือ เพื่อน"),
+        ("می\u{200c}خواهم با دوست بمانم", "می\u{200c}خواهم با دوست"),
+        ("Zzuh-oh, don’t stop now", "zzuh oh DON'T stop"),
+        ("zzla la don't stop now", "zzla-la don’t stop"),
+    ];
+    for (n, (line, _)) in (1i64..).zip(lines) {
+        tx.execute(
+            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
+             VALUES (gen_random_uuid(), $1, $2 || E'\nzzother line')",
+            &[&n, &line],
+        )
+        .await
+        .unwrap();
+    }
+    let mut missed = Vec::new();
+    for (line, typed) in lines {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = crate::lyrics_search::parse_lyrics_query(&raw).unwrap();
+        let found = crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap();
+        if !matches!(&found[..], [(_, snippet)] if snippet == line) {
+            missed.push((typed, found));
+            continue;
+        }
+        // `playable=1` keeps the songs the caller can play, and no other.
+        let playable = [(found[0].0.clone(), None)].into_iter().collect();
+        let only = crate::lyrics_search::EveryPlayable::new(playable);
+        for (only, kept) in [(only, &found[..]), (Default::default(), &[])] {
+            let shown = crate::lyrics_search::matches(&tx, &query, Some(&only))
+                .await
+                .unwrap();
+            assert_eq!(shown, kept, "{typed}");
+        }
+    }
+    assert_eq!(missed, []);
+}
+
 fn set<'a>(titles: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     titles.into_iter().map(str::to_owned).collect()
 }
@@ -75,6 +124,46 @@ async fn tag_new_finds_only_releases_of_this_calendar_year() {
         set(found.tracks.iter().map(|t| &*t.title)),
         set(["Zzqx This"])
     );
+}
+
+#[tokio::test]
+async fn a_turkish_capital_i_with_a_dot_finds_the_names_that_have_it() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("İzzmir", 0), ("İzzmir'de", 0)]).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, names) in [
+        ("izzmir", &["İzzmir", "İzzmir'de"][..]),
+        ("İzzmir", &["İzzmir", "İzzmir'de"]),
+        ("İZZMİR", &["İzzmir", "İzzmir'de"]),
+        ("izzmir'de", &["İzzmir'de"]),
+        ("İzzmir'de", &["İzzmir'de"]),
+    ] {
+        let expected = set(names.iter().copied());
+        let found = search(&tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&format!("q={typed}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &suggest)
+            .await
+            .unwrap();
+        let tagged = search(&tx, &format!("artist:{typed}")).await;
+        for (place, titles) in [
+            ("artists", set(found.artists.iter().map(|a| &*a.name))),
+            ("albums", set(found.albums.iter().map(|a| &*a.title))),
+            ("songs", set(found.tracks.iter().map(|t| &*t.title))),
+            ("suggest", set(suggested.iter().map(|s| &*s.title))),
+            ("artist:", set(tagged.tracks.iter().map(|t| &*t.title))),
+        ] {
+            if titles != expected {
+                wrong.push(format!("{typed} in {place}: {titles:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { openCredits } from '../catalogue/openCredits.js';
+	import { identifyQueued } from '../library/identify-queued.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
@@ -13,6 +14,7 @@
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
+	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import type { TrackRow } from './track-table.js';
 
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
@@ -45,6 +47,7 @@
 	});
 	let pointer = 'mouse';
 	let scrolledFor: string | null = null;
+	const player = (() => { try { return getAppPlayer(); } catch { return undefined; } })();
 
 	$effect(() => {
 		const target = highlightId && rows.some((row) => row.id === highlightId) ? highlightId : null;
@@ -74,7 +77,8 @@
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
-			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }),
+			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist })
+				.map(({ label, run }) => ({ label, run: () => { run(); if (player) identifyQueued(player, rows); } })),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
@@ -151,6 +155,8 @@
 		delete document.documentElement.dataset.rowDragging;
 		if (commit && from !== null && at !== null) move(from, at > from ? at - 1 : at, true);
 	}
+	// A grip that leaves the page gets no event, so a list that goes away mid-drag would keep scrolling the page.
+	$effect(() => () => gripEnd(false));
 
 	function gripKey(event: KeyboardEvent, index: number) {
 		if (event.key === 'Escape' && dragFrom !== null) return gripEnd(false);
@@ -273,9 +279,16 @@
 
 <style>
 	.wrap { container-type: inline-size; }
+	:global(body:has(.nt-toasts)) :global(main):has(.duration.ask :global(.failure)) {
+		--request-clearance: calc(var(--nt-toasts-h) + var(--nt-space-3));
+		padding-block-end: var(--request-clearance);
+	}
+	ol, .row, .duration.ask :global(.failure), .duration.ask :global(button) { scroll-margin-block-end: var(--request-clearance, 0px); }
 	.songs { --cols: 2.5rem minmax(0, 1fr) var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 	.asks { --dur: 6.5rem; }
 	.duration.ask { white-space: nowrap; }
+	.duration.ask:has(:global(.failure)), .duration.ask :global(.request:has(.failure)) { display: contents; }
+	.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -333,6 +346,9 @@
 		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.date .date-cell { display: block; }
 	}
+	@container (width > 37.5rem) {
+		.duration.ask :global(.request:has(.failure) > .ask) { justify-self: end; }
+	}
 	@container (max-width: 37.5rem) {
 		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
@@ -340,8 +356,9 @@
 		.reorder .row { padding-inline-start: 2rem; }
 		.index, .heart-cell, .plays-cell, .duration:not(.ask) { display: none; }
 		.inline-plays { display: inline; }
-		.duration.ask { grid-column: 2; }
-		.more-cell { grid-column: 3; }
+		.duration.ask, .duration.ask :global(.request) { display: contents; }
+		.duration.ask :global(.request > :is(.ask, .state)) { grid-column: 2; }
+		.more-cell { grid-area: 1 / 3; }
 		.row button.more { opacity: 1; }
 	}
 	.reorder .head, .reorder .row { padding-inline-start: 2rem; }

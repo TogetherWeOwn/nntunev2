@@ -132,16 +132,10 @@ class Engine {
         const ret = wasm.engine_protocol();
         return ret >>> 0;
     }
-    /**
-     * @param {number} n
-     * @param {Uint8Array} sealed
-     * @param {number} now_s
-     * @returns {number}
-     */
-    push_piece(n, sealed, now_s) {
-        const ptr0 = passArray8ToWasm0(sealed, wasm.__wbindgen_export);
+    push_part(n, bytes, now_s, first, last) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.engine_push_piece(this.__wbg_ptr, n, ptr0, len0, now_s);
+        const ret = wasm.engine_push_part(this.__wbg_ptr, n, ptr0, len0, now_s, first, last);
         return ret >>> 0;
     }
     /**
@@ -455,10 +449,14 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 				this.port.postMessage({ type: 'reply', id: msg.id, code });
 				break;
 			}
-			case 'piece':
-				engine.push_piece(msg.n, new Uint8Array(msg.bytes), msg.nowS);
-					engine.read_stream_info();
+			case 'piece': {
+				// A page from an earlier release sends whole pieces without these two.
+				const { first = true, last = true } = msg;
+				engine.push_part(msg.n, new Uint8Array(msg.bytes), msg.nowS, first, last);
+				engine.read_stream_info();
+				if (!last && !this.changed()) return;
 				break;
+			}
 			case 'seek': {
 				this.seekSeq = msg.seq;
 				const code = engine.seek(msg.ms, msg.allowLate);

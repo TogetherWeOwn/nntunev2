@@ -72,12 +72,17 @@ export function createPlaybackSpeed({
 				}
 				return liveRate;
 			}
-			element.playbackRate = clampPlaybackSpeed(request);
+			let writeThrew = false;
+			try {
+				element.playbackRate = clampPlaybackSpeed(request);
+			} catch {
+				writeThrew = true;
+			}
 			const rate = readCurrentRate(element);
 			if (rate !== undefined) {
 				lastVerified = { element, rate };
 				liveRate = rate;
-				persist(rate, restoring);
+				if (!writeThrew) persist(rate, restoring);
 			}
 		} catch {}
 		return liveRate;

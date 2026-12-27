@@ -116,6 +116,7 @@ export function creditFields(track: CatalogueTrack) {
 	return {
 		artist: track.artist_credit ?? track.artist,
 		...(track.artists && track.artists.length > 1 && { credits: track.artists }),
+		...(track.artists?.length && { ownArtist: true as const }),
 		...(mbid && { artistMbid: mbid, artistHref: `/artist/${mbid}` })
 	};
 }

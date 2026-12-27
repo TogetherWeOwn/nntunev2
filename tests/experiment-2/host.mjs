@@ -17,7 +17,7 @@ export class Host {
 		const host = this;
 		Object.defineProperty(performance, 'now', { configurable: true, value: () => host.now });
 		Date.now = () => 1_800_000_000_000 + Math.floor(host.now);
-		globalThis.setTimeout = (run, ms = 0) => host.after(ms, run);
+		globalThis.setTimeout = (run, ms = 0) => host.after(ms, () => void run());
 		globalThis.clearTimeout = (id) => void host.#timers.delete(id);
 		globalThis.fetch = async (url) => new Response(readFileSync(join(assets, String(url).split('/').at(-1))));
 		globalThis.AudioWorkletProcessor = class {
@@ -63,7 +63,7 @@ export class Host {
 			for (const [id, timer] of this.#timers) if (timer.at <= this.now && (!due || timer.at < due.at)) due = { id, ...timer };
 			if (!due) break;
 			this.#timers.delete(due.id);
-			due.run();
+			await due.run();
 			await settle();
 		}
 		for (const context of this.#contexts) context.advance();
