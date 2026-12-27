@@ -161,6 +161,15 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
         let target = resolve_target_on(&mirror, TargetKind::Recording, id).await;
         note!(id, target.unwrap());
     }
+    let repeated = store
+        .track_request_target(
+            TargetKind::Recording,
+            "10000000-0000-0000-0000-000000000009",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeated.artist_name.as_deref(), Some("Performer"));
     for query in [
         "album",
         "REISSUE",
