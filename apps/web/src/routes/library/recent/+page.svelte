@@ -99,7 +99,6 @@
 	const rows = $derived(entries.map(({ play, item }) => (item ? libraryItemRow(item, play) : unknownPlayRow(play))));
 	const tracks = $derived([...new Map(entries.flatMap(({ item }) => (item ? [libraryItemTrack(item)] : [])).map((track) => [playId(track), track])).values()]);
 	const playingId = $derived(player.selection.track?.id ?? null);
-
 	/** Another tab can change the account while this page stays open. The press then plays nothing and loads the new listener's history. */
 	function act(run: (session: AccountSession) => unknown): void {
 		if (view.kind !== 'ready') return;
@@ -118,7 +117,7 @@
 	{#if view.kind === 'ready' && rows.length > 0}
 		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />
 		<ActionRow canPlay={tracks.length > 0} onplay={() => act((session) => playAll(player, tracks, undefined, session))} onshuffle={() => act((session) => playAll(player, shuffled(tracks), undefined, session))} />
-		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => act((session) => playTracks(player, tracks, tracks.find((track) => playId(track) === row.id), undefined, session))} />
+		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => act((session) => playTracks(player, tracks, tracks.find((track) => playId(track) === row.id), row.id, session))} />
 	{:else}
 		<h1 class="nt-workbench-title">Recently played</h1>
 		{#if view.kind === 'loading'}
