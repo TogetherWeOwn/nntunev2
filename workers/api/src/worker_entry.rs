@@ -4358,6 +4358,9 @@ impl Store for PgStore {
                         Ok(crate::preference_rows::HistoryDbRow {
                             play_id,
                             track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                            recording_mbid: row
+                                .try_get("recording_mbid")
+                                .map_err(|_| StoreError)?,
                             played_at: row.try_get("recorded_at").map_err(|_| StoreError)?,
                             stream_seconds: row
                                 .try_get("stream_seconds")
@@ -9376,8 +9379,8 @@ impl Store for PgStore {
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
+                let mut client = self.connect().await?;
+                crate::request_fulfilment::retry_owner_request(&mut client, owner, id, version, now)
                     .await
                     .map_err(|_| StoreError)
             },
@@ -10573,6 +10576,20 @@ impl crate::stripe::StripeTransport for WorkerStripeTransport {
                 &session_id,
             ))
             .await
+        })
+    }
+    fn list_checkout_sessions(
+        &self,
+        customer_id: String,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = crate::stripe::StripeResult<crate::stripe::CheckoutSessionList>>
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            self.send(&crate::stripe::list_checkout_sessions_request(&customer_id))
+                .await
         })
     }
     fn expire_checkout_session(
