@@ -33,7 +33,7 @@ fn complete_by<F: Future>(mut future: Pin<&mut F>, label: &str) -> F::Output {
 }
 
 fn ready<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     complete_by(future.as_mut(), "immediate synthetic operation")
 }
 
@@ -307,7 +307,7 @@ impl handlers::Mailer for DeferredMailer<'_> {
 impl DeferredMailer<'_> {
     fn run(&self) {
         for (email, token) in self.queued.take() {
-            let mut send = Box::pin(self.inner.deliver_magic_link(email, token));
+            let mut send = std::pin::pin!(self.inner.deliver_magic_link(email, token));
             complete_by(send.as_mut(), "deferred send");
         }
     }
@@ -413,7 +413,7 @@ impl Harness {
         let attempts_before = self.mailer.attempts.borrow().len();
         let cancelled_before = self.mailer.cancelled.get();
         let settled_before = self.mailer.settled.get();
-        let mut future = Box::pin(handlers::handle(&ctx, &request));
+        let mut future = std::pin::pin!(handlers::handle(&ctx, &request));
         let response = complete_by(
             future.as_mut(),
             if register {
@@ -550,7 +550,7 @@ fn deadline_magic_start_for_known_email_cancels_pending_mail() {
 fn answer_at_once(h: &Harness, mailer: &impl handlers::Mailer, register: bool) {
     let ctx = h.ctx(mailer, IP, NOW);
     let request = Harness::request(register, EMAIL);
-    let mut start = Box::pin(handlers::handle(&ctx, &request));
+    let mut start = std::pin::pin!(handlers::handle(&ctx, &request));
     let mut cx = Context::from_waker(std::task::Waker::noop());
     match start.as_mut().poll(&mut cx) {
         Poll::Ready(response) => assert_public(&response, register),

@@ -17,8 +17,8 @@ fn inputs(hints: Vec<AudioHints>) -> (AudioSelectionPlan, Vec<ExtractedAudio>) {
         xml.push_str(&format!("<file poster=\"test\" date=\"0\" subject=\"&quot;{i}.flac&quot; yEnc (1/1)\"><groups><group>alt.binaries.test</group></groups><segments><segment bytes=\"100\" number=\"1\">part{i}@example.invalid</segment></segments></file>"));
     }
     xml.push_str("</nzb>");
-    let plan =
-        AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes())).unwrap();
+    let plan = AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes()))
+        .expect("test fixture");
     let extracted = plan
         .selections()
         .iter()
@@ -42,7 +42,7 @@ fn hint(album: Option<&str>, artist: Option<&str>) -> AudioHints {
 
 fn grouped(hints: Vec<AudioHints>) -> AcceptedAudioManifest {
     let (plan, extracted) = inputs(hints);
-    prepare_manifest(JOB, "owner", &plan, extracted).unwrap()
+    prepare_manifest(JOB, "owner", &plan, extracted).expect("test fixture")
 }
 
 fn refs(manifest: &AcceptedAudioManifest) -> Vec<(u32, u32)> {

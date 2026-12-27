@@ -1,10 +1,12 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use nntune_backup::{
     bundle::BundleError,
-    drill::{self, DrillError, MIN_FIXTURE_BYTES},
+    drill::{self, DrillError, DrillEvidence, MIN_FIXTURE_BYTES},
+    envelope::{seal_media_key, ENVELOPE_VERSION_V2},
     verify::VerifyReport,
 };
 use nntune_core::original_source::MAX_CIPHERTEXT_BYTES;
@@ -14,7 +16,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!("backup-{}-{label}", std::process::id()));
-        fs::create_dir(&path).unwrap();
+        fs::create_dir(&path).expect("create scratch dir");
         Self(path)
     }
 }
@@ -111,4 +113,98 @@ fn cli_rejects_ambiguous_arguments_and_redacts_kek_errors() {
         .env("BACKUP_DRILL_KEK_Vprivate", "fixture");
     let output = verify.output().unwrap();
     assert_denied(output, b"error: invalid KEK version\n");
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn valid_verify_row_json() -> String {
+    let env = seal_media_key(&[0x33; 32], 7, "u", "u:t", b"media-key").expect("seal");
+    serde_json::json!({
+        "user_id": "u",
+        "row_key": "u:t",
+        "envelope_version": ENVELOPE_VERSION_V2,
+        "payload_format": 1,
+        "kek_version": 7,
+        "dek_wrapped_nonce_hex": hex_of(&env.dek_wrapped_nonce),
+        "dek_wrapped_hex": hex_of(&env.dek_wrapped),
+        "payload_nonce_hex": hex_of(&env.payload_nonce),
+        "ciphertext_hex": hex_of(&env.ciphertext),
+    })
+    .to_string()
+}
+
+#[test]
+fn cli_stdout_write_failure_exits_1_and_cleans_synthetic_temp_dir() {
+    let dev_full = Path::new("/dev/full");
+    if !dev_full.exists() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "SKIP: /dev/full missing on this platform"
+        );
+        return;
+    }
+    let scratch = Scratch::new("stdout-devfull");
+    let isolated_tmp = scratch.0.join("tmp");
+    fs::create_dir(&isolated_tmp).expect("create isolated tmp");
+
+    let ok_syn = cli()
+        .env("TMPDIR", &isolated_tmp)
+        .args(["synthetic", "--bytes", "70001"])
+        .output()
+        .expect("run synthetic normal");
+    assert_eq!(ok_syn.status.code(), Some(0));
+    let ev: DrillEvidence = serde_json::from_slice(&ok_syn.stdout).expect("parse drill evidence");
+    assert!(ev.hash_match);
+    assert_eq!(fs::read_dir(&isolated_tmp).expect("read tmp").count(), 0);
+
+    let full_out = fs::OpenOptions::new()
+        .write(true)
+        .open(dev_full)
+        .expect("open /dev/full");
+    let fail_syn = cli()
+        .env("TMPDIR", &isolated_tmp)
+        .args(["synthetic", "--bytes", "70001"])
+        .stdout(Stdio::from(full_out))
+        .output()
+        .expect("run synthetic to /dev/full");
+    assert_eq!(fail_syn.status.code(), Some(1));
+    assert!(!fail_syn.stderr.is_empty());
+    assert_eq!(
+        fs::read_dir(&isolated_tmp).expect("read tmp").count(),
+        0,
+        "synthetic drill temp dir must still be cleaned up on stdout I/O failure"
+    );
+
+    let valid_rows = scratch.0.join("valid.jsonl");
+    fs::write(&valid_rows, format!("{}\n", valid_verify_row_json())).expect("write valid row");
+    let ok_verify = verify_cli(&valid_rows).output().expect("run verify normal");
+    assert_eq!(ok_verify.status.code(), Some(0));
+    let rep: VerifyReport = serde_json::from_slice(&ok_verify.stdout).expect("parse verify report");
+    assert_eq!((rep.rows, rep.ok, rep.failed), (1, 1, 0));
+
+    let full_out = fs::OpenOptions::new()
+        .write(true)
+        .open(dev_full)
+        .expect("open /dev/full");
+    let fail_verify_ok = verify_cli(&valid_rows)
+        .stdout(Stdio::from(full_out))
+        .output()
+        .expect("run verify valid to /dev/full");
+    assert_eq!(fail_verify_ok.status.code(), Some(1));
+    assert!(!fail_verify_ok.stderr.is_empty());
+
+    let bad_rows = scratch.0.join("bad.jsonl");
+    fs::write(&bad_rows, b" \n").expect("write bad row");
+    let full_out = fs::OpenOptions::new()
+        .write(true)
+        .open(dev_full)
+        .expect("open /dev/full");
+    let fail_verify_bad = verify_cli(&bad_rows)
+        .stdout(Stdio::from(full_out))
+        .output()
+        .expect("run verify bad to /dev/full");
+    assert_eq!(fail_verify_bad.status.code(), Some(1));
+    assert!(!fail_verify_bad.stderr.is_empty());
 }

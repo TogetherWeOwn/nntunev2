@@ -17,7 +17,7 @@ fn manifest() -> Value {
 
 fn tracks(m: &Value) -> Vec<Value> {
     let mut t = m["tracks"].as_array().expect("tracks array").clone();
-    t.sort_by_key(|x| x["position"].as_u64().unwrap());
+    t.sort_by_key(|x| x["position"].as_u64().expect("test fixture"));
     t
 }
 

@@ -220,12 +220,18 @@ impl MusicSourceStub {
         }
     }
 
+    pub(crate) fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn seen(&self) -> Vec<Seen> {
-        self.state.lock().unwrap().seen.clone()
+        self.lock_state().seen.clone()
     }
 
     pub fn handle(&self, request: &Request, now: u64) -> Response {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let (path, query) = split_url(&request.url);
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let method = request.method.to_ascii_uppercase();

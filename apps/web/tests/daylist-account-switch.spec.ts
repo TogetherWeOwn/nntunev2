@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { expect, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { serveFlac, test } from './helpers/private-music-fixture.js';
 
@@ -14,7 +14,7 @@ const playlist = { id: 'private', name: 'A picks', description: '', is_public: f
 const binding = (who: Who) => `${who.repeat(42)}A`;
 
 /** One browser, one cookie: every reply is for whoever is signed in when the request leaves. */
-async function serve(context: BrowserContext, origin: string) {
+async function serve(context: BrowserContext, origin: string, autoplay?: Record<Who, boolean>) {
 	const plays: { who: Who; song: string }[] = [];
 	const holds: { path: string; who: Who; left: number; gate: Promise<void> }[] = [];
 	const [{ body: audio }] = privateStagingAudio();
@@ -37,6 +37,7 @@ async function serve(context: BrowserContext, origin: string) {
 		if (pathname === '/v1/me/playlists/private' && who === 'A') return route.fulfill({ json: { ...playlist, track_mbids: songs('A', 'Playlist').map(({ mbid }) => mbid) } });
 		const picked = who === 'A' && songs('A', 'Playlist').find(({ mbid }) => pathname === `/v1/tracks/${mbid}`);
 		if (picked) return route.fulfill({ json: picked });
+		if (autoplay && pathname === '/v1/me/settings') return route.fulfill({ json: { show_unavailable: true, autoplay: autoplay[who] } });
 		if (pathname === '/v1/me/hidden') return route.fulfill({ json: { tracks: [], artists: [] } });
 		if (pathname === '/v1/plays') {
 			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
@@ -169,5 +170,91 @@ for (const heard of [true, false]) for (const [item, path, ready] of [
 		expect(await queued(page)).toEqual(own);
 		await expect(page.getByTestId('library-now-playing').first()).toContainText('B Song 1');
 		expect(plays.slice(1)).toEqual(act === 'Play' ? [{ who: 'B', song: songs('B')[0]!.mbid }] : []);
+	});
+}
+
+for (const autoplay of [true, false]) for (const change of ['none', 'heard', 'missed', 'heard, old settings late', 'missed, old settings late'] as const) {
+	test(`the queue ${autoplay ? 'continues' : 'stops'} after the last Daylist song when its listener has autoplay ${autoplay ? 'on' : 'off'} (switch: ${change})`, async ({ context, page, origin }) => {
+		const who: Who = change === 'none' ? 'A' : 'B';
+		const { plays, hold } = await serve(context, origin, { A: who === 'A' ? autoplay : !autoplay, B: autoplay });
+		if (change.startsWith('missed')) await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+		await signIn(page, origin, 'A');
+		const oldSettings = change.endsWith('late') ? hold('/v1/me/settings', 'A') : undefined;
+		const asked = page.waitForRequest('**/v1/me/settings');
+		await page.goto(`${origin}/daylist`);
+		await asked;
+		await expect(list(page).first()).toContainText('A Song 1');
+
+		if (who === 'B') {
+			const other = await context.newPage();
+			await signIn(other, origin, 'B');
+			await other.close();
+			await play(page);
+			await expect(list(page).first()).toContainText('B Song 1');
+		}
+		await play(page);
+		const playing = page.getByTestId('library-now-playing').first();
+		await expect(playing).toContainText(`${who} Song 1`);
+		oldSettings?.();
+		for (const n of [2, 3]) {
+			await page.getByRole('button', { name: 'Next track', exact: true }).click();
+			await expect(playing).toContainText(`${who} Song ${n}`);
+		}
+
+		// The panel lists the current song and what follows it.
+		const last = songs(who)[2]!, radio = songs(who, 'Radio');
+		if (!autoplay) {
+			await expect.poll(() => plays.at(-1)).toEqual({ who, song: last.mbid });
+			await page.waitForTimeout(1_000);
+			expect(await queued(page)).toEqual([last.title]);
+			return;
+		}
+		await expect.poll(() => queued(page).catch(() => [])).toEqual([last, ...radio].map(({ title }) => title));
+		await page.getByRole('button', { name: 'Next track', exact: true }).click();
+		await expect(playing).toContainText(`${who} Radio 1`);
+		await expect.poll(() => plays.at(-1)).toEqual({ who, song: radio[0]!.mbid });
+	});
+}
+
+for (const heard of [true, false]) {
+	test(`the earlier listener's settings cannot turn autoplay on when they arrive on the last Daylist song (${heard ? 'switch heard' : 'switch missed'})`, async ({ context, page, origin }) => {
+		const { plays, hold } = await serve(context, origin, { A: true, B: false });
+		if (!heard) await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+		await signIn(page, origin, 'A');
+		const release = hold('/v1/me/settings', 'A', Infinity);
+		const asked = page.waitForRequest('**/v1/me/settings');
+		await page.goto(`${origin}/daylist`);
+		const oldRead = await asked;
+		await expect(list(page).first()).toContainText('A Song 1');
+
+		const path = (request: Request) => new URL(request.url()).pathname;
+		const reads: Request[] = [], radio: Request[] = [];
+		page.on('requestfinished', (request) => { if (request !== oldRead && path(request) === '/v1/me/settings') reads.push(request); });
+		page.on('request', (request) => { if (path(request) === '/v1/radio') radio.push(request); });
+		const other = await context.newPage();
+		await signIn(other, origin, 'B');
+		await other.close();
+		await follow(page, '/queue');
+		await page.goBack();
+		await expect(list(page).first()).toContainText('B Song 1');
+		await play(page);
+		const playing = page.getByTestId('library-now-playing').first();
+		await expect(playing).toContainText('B Song 1');
+		for (const n of [2, 3]) {
+			await page.getByRole('button', { name: 'Next track', exact: true }).click();
+			await expect(playing).toContainText(`B Song ${n}`);
+		}
+		const last = songs('B')[2]!;
+		await expect.poll(() => plays.at(-1)).toEqual({ who: 'B', song: last.mbid });
+		expect(reads).toHaveLength(1);
+		expect(await (await reads[0]!.response())!.json()).toMatchObject({ autoplay: false });
+
+		release();
+		await oldRead.response();
+		await page.waitForTimeout(1_000);
+		expect(reads).toHaveLength(1);
+		expect(radio).toEqual([]);
+		expect(await queued(page)).toEqual([last.title]);
+		await expect(playing).toContainText(last.title);
 	});
 }

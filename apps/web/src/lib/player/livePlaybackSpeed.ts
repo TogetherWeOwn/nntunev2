@@ -1,5 +1,5 @@
 import { get, writable } from 'svelte/store';
-import { clampPlaybackSpeed, createPlaybackSpeed, type PlaybackSpeedDeps } from './playbackSpeed.js';
+import { createPlaybackSpeed, type PlaybackSpeedDeps } from './playbackSpeed.js';
 
 type RateTarget = { audio: { playbackRate: number }; matches: () => boolean };
 const unavailable: { rate: number | null; feedback: string } = { rate: null, feedback: '' };
@@ -20,14 +20,15 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 
 	function write(request?: number, current = target(), inherited?: number | null): void {
 		if (inherited != null && !Number.isFinite(inherited)) inherited = null;
-		const intended = inherited ?? (request === undefined ? preference?.current() : clampPlaybackSpeed(request));
-		if (intended === undefined || !current?.matches()) return;
+		if (!current?.matches()) return;
+		let intended = inherited;
 		const previousPort = writePort;
 		let observed: number | null | undefined;
 		writePort = {
 			get playbackRate() { return (observed = read(current)) ?? NaN; },
 			set playbackRate(rate) {
 				if (!current.matches()) throw new Error('Audio attachment retired');
+				intended = rate;
 				current.audio.playbackRate = rate;
 			}
 		};
@@ -39,6 +40,7 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 		} catch {} finally {
 			writePort = previousPort;
 		}
+		if (intended == null) return;
 		const rate = observed === undefined ? read(current) : observed;
 		if (!current.matches()) return;
 		const feedback = rate === intended ? '' : rate === null

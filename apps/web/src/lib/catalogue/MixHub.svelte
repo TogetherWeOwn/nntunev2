@@ -3,6 +3,7 @@
 	import MixCard from '#lib/catalogue/MixCard.svelte';
 	import { playAll } from '#lib/catalogue/play.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
+	import type { Mix } from '#lib/catalogue/mixes-client.js';
 	import { mixGroups } from '#lib/catalogue/mixes.js';
 	import { loadMixesWhileMounted, mixes } from '#lib/catalogue/mixes.svelte.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
@@ -13,6 +14,7 @@
 	loadMixesWhileMounted();
 	const view = $derived(mixes.state);
 	const groups = $derived(view.kind === 'ready' ? mixGroups(view.data.mixes) : { daily: [], more: [] });
+	const play = (mix: Mix) => mixes.act((session) => playAll(player, mix.tracks, undefined, session));
 </script>
 
 <svelte:head><title>Made For You — NNTune</title></svelte:head>
@@ -22,10 +24,10 @@
 	{#if view.kind === 'ready'}
 		{#if groups.daily.length || groups.more.length}
 			{#if groups.daily.length}
-				<Shelf title="Daily Mixes" wrap>{#each groups.daily as mix (mix.id)}<MixCard {mix} onplay={() => playAll(player, mix.tracks)} />{/each}</Shelf>
+				<Shelf title="Daily Mixes" wrap>{#each groups.daily as mix (mix.id)}<MixCard {mix} onplay={() => play(mix)} />{/each}</Shelf>
 			{/if}
 			{#if groups.more.length}
-				<Shelf title="More made for you" wrap>{#each groups.more as mix (mix.id)}<MixCard {mix} onplay={() => playAll(player, mix.tracks)} />{/each}</Shelf>
+				<Shelf title="More made for you" wrap>{#each groups.more as mix (mix.id)}<MixCard {mix} onplay={() => play(mix)} />{/each}</Shelf>
 			{/if}
 		{:else if view.data.reason === 'tailored_off'}
 			<EmptyState icon="list-music" title="Your mixes are off" hint="Turn on Tailored recommendations in Privacy to get them." action={{ label: 'Open Privacy', href: '/account/privacy' }} />

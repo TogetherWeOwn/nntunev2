@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "included internal FLAC modules expose helpers unused by this boundary test"
+)]
 
 #[path = "../src/flac_frame.rs"]
 mod flac_frame;
@@ -67,7 +70,8 @@ fn packed(fields: &[(u8, u32)]) -> Vec<u8> {
             if bits.is_multiple_of(8) {
                 bytes.push(0);
             }
-            *bytes.last_mut().unwrap() |= (((value >> bit) & 1) as u8) << (7 - bits % 8);
+            *bytes.last_mut().expect("test fixture") |=
+                (((value >> bit) & 1) as u8) << (7 - bits % 8);
             bits += 1;
         }
     }
@@ -76,33 +80,47 @@ fn packed(fields: &[(u8, u32)]) -> Vec<u8> {
 
 #[test]
 fn rejects_frame_format_mismatch_before_consuming_header_or_scratch() {
-    let wire = frame(2, &[0, 42]);
-    let matching = StreamInfo {
+    let mono_frame = frame(2, &[0, 42]);
+    let left_side = frame(0x80, &packed(&[(8, 0), (8, 42), (8, 0), (9, 1)]));
+    let mono = StreamInfo {
         bits_per_sample: 8,
         ..INFO
     };
-    let mut input = wire.as_slice();
-    let mut reader = FrameReader::start(&mut input, &matching).unwrap().unwrap();
+    let stereo = StreamInfo {
+        channels: 2,
+        ..mono
+    };
+    let wrong_rate = StreamInfo {
+        sample_rate: 48_000,
+        ..mono
+    };
+    let mut input = mono_frame.as_slice();
+    let mut reader = FrameReader::start(&mut input, &mono).unwrap().unwrap();
     assert_eq!(reader.read(&mut input), Ok(true));
     assert!(reader.finish().is_ok());
 
-    for info in [
-        INFO,
-        StreamInfo {
-            channels: 2,
-            ..matching
-        },
-        StreamInfo {
-            sample_rate: 48_000,
-            ..matching
-        },
+    let mut scratch = Some(vec![42]);
+    for (wire, info) in [
+        (&mono_frame, INFO),
+        (&mono_frame, stereo),
+        (&mono_frame, wrong_rate),
+        (&left_side, mono),
     ] {
         let mut input = wire.as_slice();
-        let mut scratch = Some(vec![42]);
         assert!(FrameReader::start_with_pcm(&mut input, &info, &mut scratch).is_err());
         assert_eq!(input, wire);
         assert_eq!(scratch, Some(vec![42]));
     }
+
+    let mut input = left_side.as_slice();
+    let mut reader = FrameReader::start_with_pcm(&mut input, &stereo, &mut scratch)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reader.read(&mut input), Ok(true));
+    assert_eq!(
+        reader.finish_with_pcm().unwrap().1,
+        Some([42, 41].repeat(16))
+    );
 }
 
 #[test]

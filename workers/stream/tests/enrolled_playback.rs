@@ -62,22 +62,25 @@ impl Fixture {
 
     fn from_object(plaintext: &[u8], object_id: [u8; 16]) -> Self {
         let len = plaintext.len() as u64;
-        let mut seal =
-            DigestEnrollment::new(len, [id(1), id(2), object_id, id(4), id(5)], id(6)).unwrap();
+        let mut seal = DigestEnrollment::new(len, [id(1), id(2), object_id, id(4), id(5)], id(6))
+            .expect("create digest enrollment");
         let context = EnvelopeContext {
             identities: [id(7), id(1), id(2), object_id, id(4), id(5)],
             plaintext_len: len,
             header: seal.header().to_bytes(),
         };
-        let envelope = wrap_scheme2(&ROOT, &context, seal.key().expose_secret()).unwrap();
+        let envelope =
+            wrap_scheme2(&ROOT, &context, seal.key().expose_secret()).expect("wrap envelope");
         let first = seal
             .seal_chunk(&plaintext[..plaintext.len().min(65_536)])
-            .unwrap();
+            .expect("seal first chunk");
         let (last, page) = if let Some(page) = first.page {
             (Vec::new(), page)
         } else {
-            let last = seal.seal_chunk(&plaintext[65_536..]).unwrap();
-            (last.bytes, last.page.unwrap())
+            let last = seal
+                .seal_chunk(&plaintext[65_536..])
+                .expect("seal last chunk");
+            (last.bytes, last.page.expect("final chunk emits page"))
         };
         let locator = S3Locator::new(
             "fixture-media".into(),
@@ -88,15 +91,16 @@ impl Fixture {
             ),
             S3Binding::VersionId("media-v1".into()),
         )
-        .unwrap();
+        .expect("create fixture S3 locator");
         Self {
-            media: S3MediaMetadata::from_trusted_context(locator, &context).unwrap(),
+            media: S3MediaMetadata::from_trusted_context(locator, &context)
+                .expect("create fixture media metadata"),
             context,
             envelope,
             first: first.bytes,
             last,
             page,
-            manifest: seal.finish().unwrap(),
+            manifest: seal.finish().expect("finish digest enrollment"),
             versions: ["page-v1".into()],
         }
     }

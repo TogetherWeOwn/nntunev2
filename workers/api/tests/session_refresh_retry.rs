@@ -4,30 +4,30 @@ use rusqlite::{named_params, params, Connection, OptionalExtension};
 const NOW: u64 = 1_800_000_000;
 
 fn fixture() -> (Connection, SessionClaims) {
-    let db = Connection::open_in_memory().unwrap();
+    let db = Connection::open_in_memory().expect("test fixture");
     db.execute_batch(include_str!("../../../migrations/0002_auth_vault.sql"))
-        .unwrap();
+        .expect("test fixture");
     // SQLite lacks ADD COLUMN IF NOT EXISTS; only adapt that DDL syntax.
     db.execute_batch(
         &include_str!("../../../migrations/0024_session_refresh_retry.sql")
             .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
     )
-    .unwrap();
+    .expect("test fixture");
     db.execute_batch(
         &include_str!("../../../migrations/0025_session_refresh_claim_clock.sql")
             .replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN"),
     )
-    .unwrap();
+    .expect("test fixture");
     db.execute(
         "INSERT INTO users (id,email,created_at) VALUES ('u1','synthetic@example.test',?1)",
         [NOW as i64],
     )
-    .unwrap();
+    .expect("test fixture");
     db.execute(
         "INSERT INTO sessions (id,user_id,created_at,expires_at) VALUES ('s1','u1',?1,?2)",
         params![NOW as i64, (NOW + 3600) as i64],
     )
-    .unwrap();
+    .expect("test fixture");
     (
         db,
         SessionClaims {
@@ -73,7 +73,7 @@ fn rotate(db: &Connection, old: &SessionClaims, hash: &str, now: u64) -> Option<
         },
     )
     .optional()
-    .unwrap()
+    .expect("test fixture")
 }
 
 #[test]

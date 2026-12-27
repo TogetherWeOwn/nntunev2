@@ -17,7 +17,10 @@ pub struct Credit {
     pub artist_mbids: Vec<String>,
 }
 
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded isolate-local I/O needs no Send bound"
+)]
 pub trait Mirror {
     /// The recording and its full artist credit; `None` when the mirror
     /// lacks it.

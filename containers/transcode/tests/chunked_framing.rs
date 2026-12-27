@@ -10,44 +10,51 @@ fn closed_response(stream: &mut TcpStream) -> (u16, serde_json::Value) {
     stream
         .read_to_end(&mut out)
         .expect("response must end without reset or timeout");
-    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = std::str::from_utf8(&out[..split]).unwrap();
+    let split = out
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP response header terminator");
+    let head = std::str::from_utf8(&out[..split]).expect("UTF-8 response headers");
     let status = head
         .lines()
         .next()
-        .unwrap()
+        .expect("HTTP status line")
         .split_whitespace()
         .nth(1)
-        .unwrap()
+        .expect("HTTP status code")
         .parse()
-        .unwrap();
+        .expect("numeric HTTP status code");
     let headers: Vec<_> = head
         .lines()
         .skip(1)
-        .map(|line| line.split_once(':').unwrap())
+        .map(|line| line.split_once(':').expect("HTTP header separator"))
         .collect();
     let content_length: usize = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .unwrap()
+        .expect("Content-Length header")
         .1
         .trim()
         .parse()
-        .unwrap();
+        .expect("numeric Content-Length");
     assert!(headers
         .iter()
         .any(|(name, value)| name.eq_ignore_ascii_case("connection")
             && value.trim().eq_ignore_ascii_case("close")));
     let body = &out[split + 4..];
     assert_eq!(body.len(), content_length, "response must not be truncated");
-    (status, serde_json::from_slice(body).unwrap())
+    (status, serde_json::from_slice(body).expect("JSON body"))
 }
 
 fn half_closed_request(h: &Harness, head: &str, body: &[u8]) -> (u16, serde_json::Value) {
     let mut stream = h.connect();
-    stream.write_all(head.as_bytes()).unwrap();
-    stream.write_all(body).unwrap();
-    stream.shutdown(Shutdown::Write).unwrap();
+    stream
+        .write_all(head.as_bytes())
+        .expect("write request head");
+    stream.write_all(body).expect("write request body");
+    stream
+        .shutdown(Shutdown::Write)
+        .expect("half-close request");
     closed_response(&mut stream)
 }
 
@@ -139,6 +146,26 @@ fn half_closed_short_cleanup_json_cannot_remove_staging() {
     let (status, reply) = h.post_json("/cleanup", &body);
     assert_eq!(status, 200, "exact cleanup JSON rejected: {reply}");
     assert!(h.scratch_files().is_empty());
+
+    stage_input(&h, job, HEX_A, b"hello");
+    let staged = h.scratch_files();
+    let head = "POST /cleanup HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+                Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    let chunk = format!("{:x}\r\n{body}\r\n", body.len());
+    let complete = format!("{chunk}0\r\n\r\n");
+    for end in chunk.len()..complete.len() {
+        let (status, reply) = half_closed_request(&h, head, &complete.as_bytes()[..end]);
+        let ending = &complete[chunk.len()..end];
+        assert_eq!(status, 400, "accepted chunk ending {ending:?}: {reply}");
+        assert_eq!(reply, serde_json::json!({"error": "invalid_request"}));
+        assert_eq!(h.scratch_files(), staged);
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"hello");
+    }
+    let (status, reply) = half_closed_request(&h, head, complete.as_bytes());
+    assert_eq!(status, 200, "complete chunked cleanup rejected: {reply}");
+    assert_eq!(reply, serde_json::json!({"ok": true}));
+    assert!(h.scratch_files().is_empty());
+    assert_eq!(h.invocation_count(), 1);
 }
 
 #[test]

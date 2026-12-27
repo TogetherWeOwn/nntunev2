@@ -22,7 +22,7 @@ macro_rules! recording_artist_join {
      ELSE coalesce((SELECT s.artist_mbid FROM (SELECT tr.artist_mbid, tr.year, \
      coalesce(tr.release_group_mbid, tr.mbid) AS grp FROM mb_track ot \
      JOIN mb_release tr ON tr.mbid = ot.release_mbid WHERE ot.recording_mbid = rec.mbid \
-     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' LIMIT 200) s \
+     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377') s \
      JOIN mb_artist ta ON ta.mbid = s.artist_mbid \
      GROUP BY s.artist_mbid HAVING count(DISTINCT s.grp) > 1 \
      ORDER BY count(DISTINCT s.grp) DESC, min(s.year) NULLS LAST, s.artist_mbid LIMIT 1), \
@@ -693,6 +693,14 @@ pub fn member_track_target_statement() -> &'static str {
 
 pub fn owned_track_target_statement() -> &'static str {
     "SELECT 1 FROM library WHERE user_id = $1 AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
+}
+
+/// Whether private S3 storage holds a track named by its source job, track id or recording MBID.
+pub fn private_source_statement() -> &'static str {
+    "SELECT EXISTS (SELECT 1 FROM public.catalogue_s3_sources WHERE source_job_id = $1) \
+     OR EXISTS (SELECT 1 FROM public.tracks t \
+     JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
+     WHERE t.id = $2::text::uuid OR t.mbid = $2::text::uuid) AS held"
 }
 
 pub fn resolve_member_track_statement() -> &'static str {

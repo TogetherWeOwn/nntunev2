@@ -75,7 +75,7 @@ fn pending_io_expires_with_the_callers_error_and_drops_before_returning() {
 
 #[test]
 fn ready_driver_error_is_not_replaced_with_the_expiry_error() {
-    let mut deadline = Box::pin(with_deadline(
+    let mut deadline = std::pin::pin!(with_deadline(
         async { Err::<u8, _>(Failure("driver refused")) },
         5_000,
         Failure("unused timeout"),

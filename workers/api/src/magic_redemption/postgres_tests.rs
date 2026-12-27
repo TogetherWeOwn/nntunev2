@@ -12,7 +12,7 @@ fn runtime() -> Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap()
+        .expect("test fixture")
 }
 
 fn disposable_config(database_url: &str) -> Result<Config, &'static str> {
@@ -61,7 +61,7 @@ async fn open_postgres(config: Config) -> Result<(Client, JoinHandle<()>), &'sta
     client
         .batch_execute("SET statement_timeout = 0")
         .await
-        .unwrap();
+        .expect("test fixture");
     Ok((client, driver))
 }
 
@@ -145,14 +145,14 @@ impl Fixture {
                  INSERT INTO users VALUES ('u1');"
             ))
             .await
-            .unwrap();
+            .expect("test fixture");
         let now: i64 = client
             .query_one(
                 "SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT",
                 &[],
             )
             .await
-            .unwrap()
+            .expect("test fixture")
             .get(0);
         client
             .execute(
@@ -160,8 +160,8 @@ impl Fixture {
                 &[&now, &(now + 900)],
             )
             .await
-            .unwrap();
-        let now = u64::try_from(now).unwrap();
+            .expect("test fixture");
+        let now = u64::try_from(now).expect("test fixture");
         Self {
             client,
             driver,
@@ -204,7 +204,7 @@ impl Fixture {
                 &[],
             )
             .await
-            .unwrap();
+            .expect("test fixture");
         (row.get(0), row.get(1), row.get(2))
     }
 
@@ -212,9 +212,9 @@ impl Fixture {
         self.client
             .batch_execute(&format!("DROP SCHEMA {} CASCADE", self.schema))
             .await
-            .unwrap();
+            .expect("test fixture");
         drop(self.client);
-        self.driver.await.unwrap();
+        self.driver.await.expect("test fixture");
     }
 }
 

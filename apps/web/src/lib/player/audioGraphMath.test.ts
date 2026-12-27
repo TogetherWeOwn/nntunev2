@@ -21,10 +21,21 @@ test('silence and audio past the measuring window do not move the loudness', () 
 	meter.push(dbToGain(-20) ** 2, 10);
 	expect(meter.db).toBeCloseTo(-20, 3);
 	meter.push(dbToGain(-20) ** 2, LEVEL_WINDOW_SECONDS);
-	const settled = meter.seconds;
 	meter.push(dbToGain(-6) ** 2, 10);
-	expect([meter.seconds, meter.db]).toEqual([settled, meter.db]);
+	expect(meter.seconds).toBe(LEVEL_WINDOW_SECONDS);
 	expect(meter.db).toBeCloseTo(-20, 3);
+});
+
+test('splitting an interval at the measuring window boundary preserves loudness', () => {
+	const whole = createLoudnessMeter(), split = createLoudnessMeter();
+	whole.push(0.01, 19.95);
+	whole.push(0.25, 0.1);
+	split.push(0.01, 19.95);
+	split.push(0.25, 0.05);
+	split.push(0.25, 0.05);
+	expect(whole.seconds).toBe(LEVEL_WINDOW_SECONDS);
+	expect(split.seconds).toBe(LEVEL_WINDOW_SECONDS);
+	expect(whole.db).toBeCloseTo(split.db!, 10);
 });
 
 test('a new track starts at the previous gain and takes over as it is heard', () => {

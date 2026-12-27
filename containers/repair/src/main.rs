@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ fn main() -> std::io::Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(SERVER_PORT);
     let listener = TcpListener::bind(("0.0.0.0", port))?;
-    eprintln!("repair server listening on port {port}");
+    let _ = writeln!(std::io::stderr(), "repair server listening on port {port}");
     serve(
         listener,
         Arc::new(ServerConfig {

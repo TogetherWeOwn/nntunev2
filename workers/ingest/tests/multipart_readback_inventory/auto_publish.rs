@@ -101,7 +101,7 @@ pub(super) async fn exercise(
         library,
         files: &files,
     };
-    let lookup = release_lookup(ALBUM).unwrap();
+    let lookup = release_lookup(ALBUM).expect("test fixture");
     let hit = |mbid: &str| MbSearchHit {
         mbid: mbid.into(),
         title: ALBUM.into(),
@@ -110,7 +110,7 @@ pub(super) async fn exercise(
         score: 0.9,
     };
     let assert_counter = |result: &Result<StageOutcome, PublicationError>, labels| {
-        let counter = serde_json::to_value(matcher_counter(result)).unwrap();
+        let counter = serde_json::to_value(matcher_counter(result)).expect("test fixture");
         assert_eq!(
             counter,
             json!({
@@ -194,7 +194,7 @@ pub(super) async fn exercise(
             .await
         };
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     let malformed = format!(r#"{{"error":"{RAW_ERROR}","recordings":[}}"#);
     for recordings in [(503, RAW_ERROR), (200, malformed.as_str())] {
         let candidates = CompleteReleaseCandidates {
@@ -223,8 +223,12 @@ pub(super) async fn exercise(
         let result = apply(&mut tx, Receipt(&both), rival, second_disc).await;
         assert_eq!(result, Ok(StageOutcome::NeedsReview(reason)));
         assert_counter(&result, json!({"outcome": "needs_review", "reason": code}));
-        assert_eq!(serde_json::to_value(reason).unwrap(), code);
-        assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+        assert_eq!(serde_json::to_value(reason).expect("test fixture"), code);
+        assert!(tx
+            .query(ROWS, &[&RELEASE])
+            .await
+            .expect("test fixture")
+            .is_empty());
     }
     let [first, second] = &both;
     let swapped = [CommittedFlac { ..*second }, CommittedFlac { ..*first }];
@@ -244,20 +248,33 @@ pub(super) async fn exercise(
         assert_eq!(result, Err(PublicationError::Refused));
         assert_counter(&result, json!({"outcome": "refused"}));
     }
-    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    tx.commit().await.unwrap();
+    assert!(tx
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
+    tx.commit().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     let second_id = hex::encode(second.receipt.intent.identities[2]);
     let quarantined = "UPDATE public.storage_validated_digest_winners
         SET quarantined = true WHERE object_id = $1::text::uuid";
-    assert_eq!(tx.execute(quarantined, &[&second_id]).await.unwrap(), 1);
+    assert_eq!(
+        tx.execute(quarantined, &[&second_id])
+            .await
+            .expect("test fixture"),
+        1
+    );
     assert_eq!(
         apply(&mut tx, Receipt(&both), false, 2).await,
         Err(PublicationError::Refused)
     );
-    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    tx.rollback().await.unwrap();
+    assert!(tx
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
+    tx.rollback().await.expect("test fixture");
 
     let sessions = both
         .each_ref()
@@ -276,9 +293,9 @@ pub(super) async fn exercise(
         },
         flac: both[i],
     });
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     for commit in [false, true] {
-        let result = outcome_writer.transaction().await.unwrap();
+        let result = outcome_writer.transaction().await.expect("test fixture");
         for upload in &uploads {
             result
                 .execute(
@@ -289,16 +306,16 @@ pub(super) async fn exercise(
                     ],
                 )
                 .await
-                .unwrap();
+                .expect("test fixture");
         }
         assert_eq!(
             apply(&mut tx, Scoped(&uploads), false, 2).await,
             Err(PublicationError::Refused)
         );
         if commit {
-            result.commit().await.unwrap();
+            result.commit().await.expect("test fixture");
         } else {
-            result.rollback().await.unwrap();
+            result.rollback().await.expect("test fixture");
             assert_eq!(
                 apply(&mut tx, Scoped(&uploads), false, 2).await,
                 Err(PublicationError::Refused)
@@ -331,59 +348,71 @@ pub(super) async fn exercise(
             apply(&mut tx, evidence, false, 2).await,
             Err(PublicationError::Refused)
         );
-        assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+        assert!(tx
+            .query(ROWS, &[&RELEASE])
+            .await
+            .expect("test fixture")
+            .is_empty());
     }
     let result = apply(&mut tx, Indeterminate(&uploads), false, 2).await;
     assert_eq!(result, Err(PublicationError::Indeterminate));
     assert_counter(&result, json!({"outcome": "indeterminate"}));
-    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+    assert!(tx
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
 
     assert!(matches!(
         apply(&mut tx, Scoped(&uploads), false, 2).await,
         Ok(StageOutcome::Staged(_))
     ));
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
 
     independent_publications::exercise(db, writer, objects, &uploads).await;
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     let result = apply(&mut tx, Scoped(&uploads), false, 2).await;
     assert_counter(&result, json!({"outcome": "staged"}));
-    let StageOutcome::Staged(ids) = result.unwrap() else {
+    let StageOutcome::Staged(ids) = result.expect("test fixture") else {
         panic!("exact multi-disc match must stage both tracks");
     };
-    assert!(db.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    tx.commit().await.unwrap();
-    let mut tx = writer.transaction().await.unwrap();
+    assert!(db
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
+    tx.commit().await.expect("test fixture");
+    let mut tx = writer.transaction().await.expect("test fixture");
     let replay = apply(&mut tx, Scoped(&uploads), false, 2).await;
     assert_eq!(replay, Ok(StageOutcome::Staged(ids.clone())));
     assert_counter(&replay, json!({"outcome": "staged"}));
-    tx.commit().await.unwrap();
+    tx.commit().await.expect("test fixture");
     let mut tx = writer
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(
         apply(&mut tx, Scoped(&uploads), false, 2).await,
         Err(PublicationError::Refused),
         "staging runs only in READ COMMITTED"
     );
-    tx.rollback().await.unwrap();
-    let mut tx = writer.transaction().await.unwrap();
+    tx.rollback().await.expect("test fixture");
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.execute(
         "UPDATE public.tracks SET duration_ms = duration_ms + 1 WHERE id::text = ANY($1)",
         &[&ids],
     )
     .await
-    .unwrap();
+    .expect("test fixture");
     assert_eq!(
         apply(&mut tx, Scoped(&uploads), false, 2).await,
         Err(PublicationError::Refused),
         "a canonical row with another measured duration is not reused"
     );
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
 
     let replacement_release = "ab370000-0000-4000-8000-000000000000";
     let prior_job = "catalogue-replacement-prior";
@@ -418,7 +447,7 @@ pub(super) async fn exercise(
                 }),
                 (200, &recordings),
                 async |scope| {
-                    let mut outcome = read_completion(db, scope).await?.unwrap();
+                    let mut outcome = read_completion(db, scope).await?.expect("test fixture");
                     match error {
                         Some(PublicationError::Indeterminate) => {
                             return Err(PublicationError::Indeterminate);
@@ -447,19 +476,21 @@ pub(super) async fn exercise(
         pointer(
             db.query_one(POINTER, &[&replacement_release])
                 .await
-                .unwrap(),
+                .expect("test fixture"),
         )
     };
 
-    let mut tx = writer.transaction().await.unwrap();
-    let StageOutcome::Staged(prior_ids) = replace(&mut tx, 1, prior_job, None).await.unwrap()
+    let mut tx = writer.transaction().await.expect("test fixture");
+    let StageOutcome::Staged(prior_ids) = replace(&mut tx, 1, prior_job, None)
+        .await
+        .expect("test fixture")
     else {
         panic!("the original upload must stage one track");
     };
     let [track] = prior_ids.as_slice() else {
         panic!("the original upload must stage one track");
     };
-    tx.commit().await.unwrap();
+    tx.commit().await.expect("test fixture");
     let expected = |index: usize, job_id: &str| {
         let S3Binding::VersionId(version) = both[index].receipt.locator.binding() else {
             panic!("the upload must have an immutable version");
@@ -471,7 +502,7 @@ pub(super) async fn exercise(
     assert_ne!(old.2, new.2);
     assert_eq!(observed().await, old);
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     for error in [PublicationError::Indeterminate, PublicationError::Refused] {
         let result = replace(&mut tx, 0, next_job, Some(&error)).await;
         assert_eq!(result, Err(error));
@@ -479,27 +510,29 @@ pub(super) async fn exercise(
             pointer(
                 tx.query_one(POINTER, &[&replacement_release])
                     .await
-                    .unwrap()
+                    .expect("test fixture")
             ),
             old
         );
     }
-    tx.commit().await.unwrap();
+    tx.commit().await.expect("test fixture");
     assert_eq!(observed().await, old);
 
-    let mut tx = writer.transaction().await.unwrap();
-    let replacement = replace(&mut tx, 0, next_job, None).await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
+    let replacement = replace(&mut tx, 0, next_job, None)
+        .await
+        .expect("test fixture");
     assert_eq!(replacement, StageOutcome::Staged(vec![track.clone()]));
     assert_eq!(
         pointer(
             tx.query_one(POINTER, &[&replacement_release])
                 .await
-                .unwrap()
+                .expect("test fixture")
         ),
         new
     );
     assert_eq!(observed().await, old);
-    tx.commit().await.unwrap();
+    tx.commit().await.expect("test fixture");
     assert_eq!(observed().await, new);
 
     let publication = async || {
@@ -512,7 +545,7 @@ pub(super) async fn exercise(
             &[&RELEASE],
         )
         .await
-        .unwrap()
+        .expect("test fixture")
         .get::<_, String>(0)
     };
     let before = publication().await;
@@ -521,7 +554,7 @@ pub(super) async fn exercise(
         both[1].receipt.locator.key().into(),
         S3Binding::VersionId("synthetic-stale-media-version".into()),
     )
-    .unwrap();
+    .expect("test fixture");
     let mut stale = both;
     stale[1].receipt.locator = &locator;
     let mut tx = writer
@@ -529,7 +562,7 @@ pub(super) async fn exercise(
         .read_only(true)
         .start()
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(
         apply(&mut tx, Receipt(&stale), false, 2).await,
         Err(PublicationError::Refused),
@@ -540,10 +573,10 @@ pub(super) async fn exercise(
         Err(PublicationError::Indeterminate),
         "the exact receipt must reach the write fence"
     );
-    tx.commit().await.unwrap();
+    tx.commit().await.expect("test fixture");
     assert_eq!(publication().await, before);
 
-    let rows = db.query(ROWS, &[&RELEASE]).await.unwrap();
+    let rows = db.query(ROWS, &[&RELEASE]).await.expect("test fixture");
     assert_eq!(rows.len(), 2);
     assert_eq!(ids.len(), 2);
     for (i, row) in rows.iter().enumerate() {
@@ -557,7 +590,12 @@ pub(super) async fn exercise(
         );
     }
     let release = "ab340000-0000-4000-8000-000000000000";
-    let rows = async || db.query(ROWS, &[&release]).await.unwrap().len();
+    let rows = async || {
+        db.query(ROWS, &[&release])
+            .await
+            .expect("test fixture")
+            .len()
+    };
     let stored_review = async || {
         let row = db
             .query_one(
@@ -565,8 +603,8 @@ pub(super) async fn exercise(
                 &[],
             )
             .await
-            .unwrap();
-        let view: JobView = serde_json::from_str(row.get(0)).unwrap();
+            .expect("test fixture");
+        let view: JobView = serde_json::from_str(row.get(0)).expect("test fixture");
         (view, row.get::<_, Option<i64>>(1))
     };
     enum RecordFailure {
@@ -601,9 +639,9 @@ pub(super) async fn exercise(
             async |tx, actor, target| {
                 assert_eq!(actor, job.owner_id);
                 assert_eq!((target.environment, target.library), (environment, library));
-                let row = tx.query_one("SELECT view::text, retried_revision FROM public.test_flac_review FOR UPDATE", &[]).await.unwrap();
+                let row = tx.query_one("SELECT view::text, retried_revision FROM public.test_flac_review FOR UPDATE", &[]).await.expect("test fixture");
                 Ok(Some(ReviewJob {
-                    view: serde_json::from_str(row.get(0)).unwrap(),
+                    view: serde_json::from_str(row.get(0)).expect("test fixture"),
                     owner_id: job.owner_id.into(),
                     object: Some(objects[0].clone()),
                     retried_revision: row.get::<_, Option<i64>>(1).map(|prior| prior as u32),
@@ -611,13 +649,13 @@ pub(super) async fn exercise(
             },
             async |tx, expected, result| {
                 assert!(resolved.is_some(), "replay must not record a new outcome");
-                let view = serde_json::to_string(result).unwrap();
+                let view = serde_json::to_string(result).expect("test fixture");
                 let prior = i64::from(expected.view.revision);
                 let changed = tx.execute("UPDATE public.test_flac_review SET view = $1::text::jsonb,
-                    retried_revision = $2 WHERE (view->>'revision')::bigint = $2", &[&view, &prior]).await.unwrap();
+                    retried_revision = $2 WHERE (view->>'revision')::bigint = $2", &[&view, &prior]).await.expect("test fixture");
                 assert_eq!(changed, 1);
                 if result.status == ReviewStatus::Published {
-                    assert_eq!(tx.query(ROWS, &[&release]).await.unwrap().len(), 1);
+                    assert_eq!(tx.query(ROWS, &[&release]).await.expect("test fixture").len(), 1);
                     assert_eq!(rows().await, 0, "staged track must be invisible to readers");
                     let (stored_view, retried_revision) = stored_review().await;
                     assert_eq!(
@@ -688,19 +726,19 @@ pub(super) async fn exercise(
             record_failure,
         )
         .await
-        .unwrap_err();
+        .expect_err("expected test error");
         assert_eq!(error.status, status);
         assert_eq!(rows().await, 0);
     }
     let review = run(writer, RETRY_SCOPE, 1, Some(1), false, false, None)
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(review.status, ReviewStatus::NeedsReview);
     assert_eq!(review.revision, 2);
     assert_eq!(review.reason, Some(NeedsReview::SearchEvidence));
     let replay = run(writer, RETRY_SCOPE, 1, None, true, true, None)
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(replay, review);
     assert_eq!(rows().await, 0);
 
@@ -724,7 +762,7 @@ pub(super) async fn exercise(
                 &[&release],
             )
             .await
-            .unwrap();
+            .expect("test fixture");
         assert_eq!(row.get::<_, &str>("source_job_id"), job.job_id);
         assert_eq!(
             row.get::<_, String>("object_id").replace('-', ""),
@@ -744,7 +782,7 @@ pub(super) async fn exercise(
             receipt.page_versions
         );
         assert_eq!(row.get::<_, i64>("retried_revision"), 2);
-        let view: JobView = serde_json::from_str(row.get("view")).unwrap();
+        let view: JobView = serde_json::from_str(row.get("view")).expect("test fixture");
         assert_eq!(view.job_id, job.job_id);
         assert_eq!((view.status, view.revision), (ReviewStatus::Published, 3));
         (
@@ -764,14 +802,14 @@ pub(super) async fn exercise(
         Some(RecordFailure::Database),
     )
     .await
-    .unwrap_err();
+    .expect_err("expected test error");
     assert_eq!(failure.status, 503);
     assert_eq!(rows().await, 0);
     assert_eq!(stored_review().await, (review, Some(1)));
 
     let first = run(writer, RETRY_SCOPE, 2, Some(2), false, true, None)
         .await
-        .unwrap();
+        .expect("test fixture");
     let (track_id, accepted_seq, view) = publication().await;
     assert_eq!(
         first, view,
@@ -781,7 +819,7 @@ pub(super) async fn exercise(
     drop(first);
     let replay = run(outcome_writer, RETRY_SCOPE, 2, None, true, false, None)
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(replay, view);
     assert_eq!(publication().await, (track_id, accepted_seq, view));
 }

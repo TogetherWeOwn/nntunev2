@@ -9,3 +9,6 @@ repository = "https://github.com/TogetherWeOwn/nntunev2"
 [lib]
 name = "nntune_ssrf_guard"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

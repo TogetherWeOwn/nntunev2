@@ -88,7 +88,13 @@ impl SocketGuard {
     /// the original handle; it does not open a second physical connection.
     /// The caller must stop socket work first and bound this wait. Acknowledgement
     /// does not establish backend teardown.
-    #[cfg_attr(not(feature = "billing-owned-wasm-test"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "billing-owned-wasm-test"),
+        allow(
+            dead_code,
+            reason = "close confirmation is exercised under the billing-owned-wasm-test feature"
+        )
+    )]
     pub(crate) async fn close_confirmed(&self) -> Result<(), JsValue> {
         let active = {
             let mut registry = self.0.borrow_mut();

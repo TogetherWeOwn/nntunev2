@@ -45,7 +45,10 @@ pub enum TransportError {
 }
 
 /// Sends requests (enforcing `timeout_ms`) and sleeps between retries.
-#[allow(async_fn_in_trait)] // single-threaded Workers runtime: no Send bound wanted
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait HttpTransport {
     async fn send(
         &self,

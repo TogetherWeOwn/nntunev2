@@ -50,6 +50,12 @@ describe('persistent native sound', () => {
 		audio.changed();
 		expect(read()).toMatchObject({ volume: 0.42, muted: false });
 		expect(storage.setItem).toHaveBeenLastCalledWith(SOUND_PREFERENCE_STORAGE_KEY, stored(0.42, false));
+
+		storage.setItem.mockClear();
+		storage.getItem.mockReturnValue(stored(0.78, true));
+		audio.volume = 0.63;
+		audio.changed();
+		expect(storage.setItem).toHaveBeenCalledExactlyOnceWith(SOUND_PREFERENCE_STORAGE_KEY, stored(0.63, true));
 	});
 
 	it.each(['ignore', 'throw'] as const)('keeps mute usable without overwriting a saved volume when setters %s', (mode) => {

@@ -27,7 +27,7 @@ pub struct CreateScope {
 }
 
 pub enum CreateResult {
-    New(CreatedSession),
+    New(Box<CreatedSession>),
     Replay([u8; 16]),
 }
 
@@ -181,5 +181,8 @@ pub async fn create(
     .map_err(|_| Unconfirmed)?
     .ok_or(Refused)?;
     tx.commit().await.map_err(|_| Unconfirmed)?;
-    Ok(CreateResult::New(CreatedSession { context, sealer }))
+    Ok(CreateResult::New(Box::new(CreatedSession {
+        context,
+        sealer,
+    })))
 }
