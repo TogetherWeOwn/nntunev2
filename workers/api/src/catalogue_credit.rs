@@ -293,7 +293,9 @@ mod postgres_tests {
         let shown = || async {
             let rows = tx
                 .query(
-                    crate::catalogue::release_tracks_statement(),
+                    crate::catalogue::release_tracks_statement(
+                        crate::catalogue::TrackTitles::Printed,
+                    ),
                     &[&COMPILATION, &100_i64],
                 )
                 .await

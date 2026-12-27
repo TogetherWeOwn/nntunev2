@@ -945,12 +945,15 @@ fn a_monthly_allowance_uses_the_plan_held_when_the_request_is_written() {
         let target = RequestTarget {
             kind: TargetKind::Recording,
             mbid: mbid.into(),
+            release_mbid: None,
+            place: None,
+            unique_place: None,
             title: "Fixture".into(),
             artist_name: None,
         };
         let month = crate::track_requests::month_window(NOW);
-        let allowance = Allowance::Monthly { plan_id, limit };
-        block_on(h.store.create_track_request(user, &target, allowance, month, NOW, id)).unwrap()
+        let allowance = Allowance::Monthly { plan_id: plan_id.into(), limit };
+        block_on(h.store.create_track_request(user, &target, allowance, month, NOW, id, None)).unwrap()
     };
     let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_supporters.borrow()]);
     let refused = |step: &str, plan_id: &'static str, limit: u32, expected: CreateOutcome| {
@@ -985,12 +988,12 @@ fn a_monthly_allowance_uses_the_plan_held_when_the_request_is_written() {
 fn an_open_request_without_supporters_is_replaced_only_when_the_new_one_is_stored() {
     use crate::track_requests::{Allowance, CreateOutcome, RequestTarget, TrackRequestRow};
     let service = Allowance::Service { limit: 1 };
-    let monthly = Allowance::Monthly { plan_id: "plus", limit: 1 };
+    let monthly = Allowance::Monthly { plan_id: "plus".into(), limit: 1 };
     for (user, allowance) in [
         ("admin1", Allowance::Unlimited),
         ("admin1", Allowance::OwnerOnly),
         ("bot", service),
-        ("plus1", monthly),
+        ("plus1", monthly.clone()),
     ] {
         let h = enabled();
         seed_admin_user(&h, "admin1", "admin@example.com");
@@ -1017,11 +1020,14 @@ fn an_open_request_without_supporters_is_replaced_only_when_the_new_one_is_store
             let target = RequestTarget {
                 kind: TargetKind::Recording,
                 mbid: SONG_A.into(),
+                release_mbid: None,
+                place: None,
+                unique_place: None,
                 title: "New".into(),
                 artist_name: Some("Artist".into()),
             };
             let month = crate::track_requests::month_window(NOW);
-            block_on(h.store.create_track_request(user, &target, allowance, month, NOW, "fresh")).unwrap()
+            block_on(h.store.create_track_request(user, &target, allowance.clone(), month, NOW, "fresh", None)).unwrap()
         };
         let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_supporters.borrow()]);
         let refused = |expected: CreateOutcome| {
