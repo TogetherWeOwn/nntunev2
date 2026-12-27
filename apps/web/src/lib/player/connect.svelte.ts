@@ -211,7 +211,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
 		const source = current && queue.sourceForQueuedPlay(current.id);
 		if (!current || !source) return;
-		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
+		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000, restore: true }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
 		if (!here()) return;
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.

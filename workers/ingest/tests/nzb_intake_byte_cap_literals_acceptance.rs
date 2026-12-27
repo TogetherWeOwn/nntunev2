@@ -41,4 +41,14 @@ fn cap_plus_one_fails_closed_through_public_helper() {
         rejected,
         "same verdict through the explicit route policy object"
     );
+
+    let mut utf8_doc = sized_nzb(CAP_BYTES);
+    utf8_doc.insert(PREFIX.len(), 'é');
+    assert_eq!(
+        estimate_nzb(&utf8_doc),
+        Err(IntakeRejection::TooLarge {
+            size_bytes: 2_097_154,
+            max_bytes: 2_097_152,
+        })
+    );
 }

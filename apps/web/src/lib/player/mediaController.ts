@@ -10,7 +10,7 @@ import { createAudioGraph, type AudioChannel, type AudioGraph } from './audioGra
 import { createNativeSound } from './nativeSound.js';
 import { playbackPrefs } from './playbackPrefs.js';
 import { createTransition, type Gate } from './transition.js';
-import { createPendingShareSeek } from './pendingShareSeek.js';
+import { createPendingShareSeek, type PositionTarget } from './pendingShareSeek.js';
 import { createLivePlaybackSpeed } from './livePlaybackSpeed.js';
 import { restartIsAvailable } from './restartAvailability.js';
 import type { SystemSeekGuard } from './systemSeek.js';
@@ -18,7 +18,6 @@ import { bindSystemTransport } from './systemTransport.js';
 import { applyMediaSession, clearMediaSession } from './mediaSession.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { isNativeAudio, type PlaybackElement } from './playbackElement.js';
-import type { ShareTarget } from './shareTimestamp.js';
 
 export type MediaAttachment = { readonly audio: PlaybackElement; playing: boolean; soughtToEnd: boolean | { end: number; seekDuration: number; played: TimeRanges; settled?: number; progressed?: boolean; tailProgress?: boolean } };
 export type PlaybackStatus = 'unavailable' | 'paused' | 'starting' | 'playing' | 'blocked' | 'error' | 'retrying';
@@ -98,7 +97,7 @@ export function createMediaController(
 	let destroyed = false;
 	let positionIntent = 0;
 	const pendingShare = createPendingShareSeek();
-	let deferredShare: { intent: number; target: ShareTarget; current: () => boolean } | undefined;
+	let deferredShare: { intent: number; target: PositionTarget; current: () => boolean } | undefined;
 	let applyingShare: { revision: number; retry: boolean } | undefined;
 	let positioning = false;
 	let nextPosition: (() => void) | undefined;
@@ -241,7 +240,7 @@ export function createMediaController(
 					seconds = attachment === attachmentVersion && duration > 0 && !seeking ? elapsed : audio.currentTime;
 				}
 				const restore = trackId && Number.isFinite(seconds) && seconds > 0 ?
-					captureShareSeek(++positionIntent, { trackId, seconds }, matches) : undefined;
+					captureShareSeek(++positionIntent, { trackId, seconds, restore: true }, matches) : undefined;
 				if (!matchesAttempt()) return;
 				load.call(audio);
 				restore?.();
@@ -580,17 +579,18 @@ export function createMediaController(
 		});
 	}
 
-	function captureShareSeek(intent: number, { trackId, seconds }: ShareTarget, routeIsCurrent: () => boolean) {
+	function captureShareSeek(intent: number, target: PositionTarget, routeIsCurrent: () => boolean) {
 		if (!routeIsCurrent() || destroyed || intent !== positionIntent) return;
+		const { trackId } = target;
 		const track = currentTrack(queue.snapshot);
 		if (track?.id !== trackId) return;
 		const streamUrl = streamFor(track);
 		if (!streamUrl) {
-			if (selection?.prepare) deferredShare = { intent, target: { trackId, seconds }, current: routeIsCurrent };
+			if (selection?.prepare) deferredShare = { intent, target: { ...target }, current: routeIsCurrent };
 			return;
 		}
 		const version = current ? attachmentVersion : attachmentVersion + 1;
-		const revision = pendingShare.set({ trackId, streamUrl, seconds }, (audio) => ({
+		const revision = pendingShare.set({ ...target, streamUrl }, (audio) => ({
 			isCurrent: () => matchesSource(audio, streamUrl, () => {
 				if (!routeIsCurrent() || destroyed || current?.audio !== audio ||
 					attachmentVersion !== version || positionIntent !== intent) return false;

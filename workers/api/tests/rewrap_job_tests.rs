@@ -555,8 +555,9 @@ fn mixed_versions_rewrap_only_old_rows_and_preserve_payloads() {
         decrypt_vault(&new_kek, "old-user", &old_after).expect("decrypt under the new KEK"),
         old_payload
     );
-    assert!(
-        decrypt_vault(&old_kek, "old-user", &old_after).is_err(),
+    assert_eq!(
+        decrypt_vault(&old_kek, "old-user", &old_after),
+        Err(nntune_api::vault::VaultError::Crypto),
         "rewrapped row must decrypt only through its stamped version"
     );
 

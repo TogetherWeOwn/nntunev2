@@ -339,12 +339,26 @@ fn named_file_offenders(banned: &[&str]) -> Vec<String> {
 
 #[test]
 fn nine_named_files_no_unwrap_on_getrandom() {
+    use nntune_api::{
+        api_error::ApiError, auth::AuthError, random::CryptoError, session::SessionError,
+    };
+
     let offenders = named_file_offenders(UNWRAP_BAN);
     assert!(
         offenders.is_empty(),
         "randomness failure must propagate, not panic or fall back via \
          unwrap*; offending getrandom statements:\n{}",
         offenders.join("\n")
+    );
+
+    let failure = CryptoError::RandomnessUnavailable;
+    let outcome = |error: ApiError| (error.status, error.code, error.retryable);
+    let unavailable = (503, "service_unavailable", true);
+    assert_eq!(outcome(AuthError::from(failure).into()), unavailable);
+    assert_eq!(outcome(SessionError::from(failure).into()), unavailable);
+    assert_eq!(
+        outcome(SessionError::Invalid.into()),
+        (401, "unauthorized", false)
     );
 }
 

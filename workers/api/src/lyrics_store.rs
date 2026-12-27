@@ -311,7 +311,7 @@ mod tests {
             );
         }
         let query = crate::lyrics_search::LyricsQuery {
-            words: vec!["synthetic".into(), "lyric".into()],
+            text: "synthetic lyric".into(),
             limit: 5,
             playable: false,
         };
