@@ -44,14 +44,13 @@
  	done: () => void;
  }
  
-@@ -62,7 +69,6 @@ export class Playback extends EventTarget implements EnginePlayback {
- 	private readonly setVolumeNode: (v: number) => void;
- 	private readonly idle: (resting: boolean) => void;
- 	private readonly cache = new PieceCache();
+@@ -65,4 +72,3 @@ export class Playback extends EventTarget implements EnginePlayback {
 -	private readonly map: PieceMap;
- 	private readonly lastIndex: number;
- 	private readonly maxIndex: number;
- 
+-	private readonly lastIndex: number;
+-	private readonly maxIndex: number;
++	private readonly lastIndex: number;
++	private readonly maxIndex: number;
+
 @@ -71,14 +77,7 @@ export class Playback extends EventTarget implements EnginePlayback {
  	private wantsPlay = false;
  	private rate = 1;
@@ -68,15 +67,26 @@
  	private inputFinished = false;
  	private budgetWait = false;
  	private failure: EngineErrorCode | null = null;
-@@ -100,7 +99,6 @@ export class Playback extends EventTarget implements EnginePlayback {
- 		this.fetchPiece = args.fetchPiece;
- 		this.setVolumeNode = args.setVolume;
- 		this.idle = args.idle;
+@@ -103,10 +102,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 -		this.map = new PieceMap(args.durationMs, PIECE_MS);
- 		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
- 		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
- 		this.handlers = {
-@@ -131,7 +129,8 @@ export class Playback extends EventTarget implements EnginePlayback {
+-		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
+-		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
+-		this.handlers = {
+-			onStatus: (status) => this.onStatus(status),
+-			onCrash: () => this.fail('worklet_failed')
+-		};
+-		this.link.handlers = this.handlers;
+-	}
++		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
++		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
++		this.handlers = {
++			onStatus: (status) => this.onStatus(status),
++			onCrash: () => this.fail('worklet_failed')
++		};
++		this.link.handlers = this.handlers;
++	}
+
+@@ -131,6 +129,7 @@ export class Playback extends EventTarget implements EnginePlayback {
  	}
  
  	bufferedUntilMs(): number {
@@ -85,56 +95,123 @@
 +		const queued = this.pushed < 0 ? 0 : (this.pushed + 1) * PIECE_MS;
  		return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, queued));
  	}
- 
-@@ -164,23 +163,17 @@ export class Playback extends EventTarget implements EnginePlayback {
- 	seek(ms: number): Promise<void> {
- 		this.guard();
- 		const target = Math.min(Math.max(0, ms), Math.max(0, this.durationMs - 1));
+@@ -167,29 +166,23 @@ export class Playback extends EventTarget implements EnginePlayback {
 -		const piece = this.map.pieceAt(target);
 -		const now = performance.now();
 -		const dragged = now - this.soughtAt < DRAG_REST_MS;
 -		this.soughtAt = now;
- 		this.seekJob?.done();
- 		if (this.status?.hasInfo) {
- 			this.abort.abort();
+-		this.seekJob?.done();
+-		if (this.status?.hasInfo) {
+-			this.abort.abort();
 -			if (this.flight?.n !== piece) this.dropFlight();
- 			this.abort = new AbortController();
- 			this.budgetWait = false;
- 		}
- 		return new Promise<void>((resolve) => {
- 			const job: SeekJob = {
- 				ms: target,
+-			this.abort = new AbortController();
+-			this.budgetWait = false;
+-		}
+-		return new Promise<void>((resolve) => {
+-			const job: SeekJob = {
+-				ms: target,
 -				piece,
-+				piece: Math.min(Math.floor(target / PIECE_MS), this.lastIndex),
- 				seq: ++this.seekCalls,
+-				seq: ++this.seekCalls,
 -				dragged,
- 				done: () => {
- 					if (this.seekJob === job) this.seekJob = null;
- 					resolve();
-@@ -206,7 +199,6 @@ export class Playback extends EventTarget implements EnginePlayback {
- 		if (this.closed) return;
- 		this.closed = true;
- 		this.abort.abort();
+-				done: () => {
+-					if (this.seekJob === job) this.seekJob = null;
+-					resolve();
+-				}
+-			};
+-			this.seekJob = job;
+-			this.settle();
+-			if (this.context.state !== 'running') void this.context.resume().catch(() => {});
+-			void this.restartSeek(job).catch((error) => this.crashed(error));
+-		});
+-	}
++		this.seekJob?.done();
++		if (this.status?.hasInfo) {
++			this.abort.abort();
++			this.abort = new AbortController();
++			this.budgetWait = false;
++		}
++		return new Promise<void>((resolve) => {
++			const job: SeekJob = {
++				ms: target,
++				piece: Math.min(Math.floor(target / PIECE_MS), this.lastIndex),
++				seq: ++this.seekCalls,
++				done: () => {
++					if (this.seekJob === job) this.seekJob = null;
++					resolve();
++				}
++			};
++			this.seekJob = job;
++			this.settle();
++			if (this.context.state !== 'running') void this.context.resume().catch(() => {});
++			void this.restartSeek(job).catch((error) => this.crashed(error));
++		});
++	}
+
+@@ -209,10 +202,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 -		this.dropFlight();
- 		this.seekJob?.done();
- 		this.cache.clear();
- 		if (this.link.handlers === this.handlers) this.link.handlers = null;
-@@ -250,7 +242,6 @@ export class Playback extends EventTarget implements EnginePlayback {
- 
- 	private onStatus(status: WorkletStatus): void {
- 		this.status = status;
+-		this.seekJob?.done();
+-		this.cache.clear();
+-		if (this.link.handlers === this.handlers) this.link.handlers = null;
+-		this.send({ type: 'close' });
+-		this.current = 'idle';
+-		this.settle();
+-		this.wake();
+-	}
++		this.seekJob?.done();
++		this.cache.clear();
++		if (this.link.handlers === this.handlers) this.link.handlers = null;
++		this.send({ type: 'close' });
++		this.current = 'idle';
++		this.settle();
++		this.wake();
++	}
+
+@@ -253,17 +245,16 @@ export class Playback extends EventTarget implements EnginePlayback {
 -		if (status.queued > 0) this.unreported = false;
- 		const code = faultCode(status.fault);
- 		if (code) return this.fail(code);
- 		this.refresh();
-@@ -304,7 +295,6 @@ export class Playback extends EventTarget implements EnginePlayback {
- 		if (this.failure || this.closed) return;
- 		this.failure = code;
- 		this.abort.abort();
+-		const code = faultCode(status.fault);
+-		if (code) return this.fail(code);
+-		this.refresh();
+-		this.wake();
+-		if (this.current === 'playing') {
+-			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
+-		}
+-		if (status.state === 'ended' && !this.endedSent) {
+-			this.endedSent = true;
+-			this.dispatchEvent(new Event('ended'));
+-		} else if (status.state !== 'ended') {
+-			this.endedSent = false;
+-		}
+-		void this.pump();
+-	}
++		const code = faultCode(status.fault);
++		if (code) return this.fail(code);
++		this.refresh();
++		this.wake();
++		if (this.current === 'playing') {
++			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
++		}
++		if (status.state === 'ended' && !this.endedSent) {
++			this.endedSent = true;
++			this.dispatchEvent(new Event('ended'));
++		} else if (status.state !== 'ended') {
++			this.endedSent = false;
++		}
++		void this.pump();
++	}
+
+@@ -307,7 +298,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 -		this.dropFlight();
- 		this.seekJob?.done();
- 		this.refresh();
- 		this.dispatchEvent(new CustomEvent('error', { detail: code }));
+-		this.seekJob?.done();
+-		this.refresh();
+-		this.dispatchEvent(new CustomEvent('error', { detail: code }));
+-		this.wake();
+-	}
++		this.seekJob?.done();
++		this.refresh();
++		this.dispatchEvent(new CustomEvent('error', { detail: code }));
++		this.wake();
++	}
+
 @@ -316,7 +306,7 @@ export class Playback extends EventTarget implements EnginePlayback {
  		else if (!this.abort.signal.aborted) this.fail('unavailable');
  	}
@@ -155,6 +232,8 @@
 -		if (job.dragged && !this.cache.has(job.piece) && this.flight?.n !== job.piece) {
 -			await new Promise((resolve) => setTimeout(resolve, DRAG_REST_MS));
 -			if (this.seekJob !== job) return;
+-		}
+-		await this.feed(job.piece);
 +		if (!sliced && this.cache.has(job.piece)) return this.feed(job.piece);
 +		await this.feedSlice(job);
 +	}
@@ -181,8 +260,7 @@
 +			this.slices = { from: next.from, untilMs, landedMs: read.atMs, bytesPerMs: bytes / Math.max(1, untilMs - read.atMs) };
 +		} else if (this.slices) {
 +			this.slices = { ...this.slices, from: next.from, untilMs: this.slices.untilMs + read.length / this.slices.bytesPerMs };
- 		}
--		await this.feed(job.piece);
++		}
  	}
  
 -	private async feed(n: number): Promise<void> {
@@ -230,10 +308,8 @@
  					case 'budget': {
  						this.setBudgetWait(true);
  						const seconds = Math.min(MAX_BUDGET_WAIT_S, Math.max(MIN_BUDGET_WAIT_S, piece.retryAfterSeconds ?? MIN_BUDGET_WAIT_S));
-@@ -390,38 +404,6 @@ export class Playback extends EventTarget implements EnginePlayback {
- 		}
- 	}
- 
+@@ -392,33 +406,1 @@ export class Playback extends EventTarget implements EnginePlayback {
+-
 -	/** A jump into the piece already on its way joins that request, because the server charges for every piece it sends. */
 -	private request(n: number, signal: AbortSignal): ReturnType<PieceFetch> {
 -		if (this.flight?.n !== n) {
@@ -265,18 +341,13 @@
 -		this.flight?.abort.abort();
 -		this.flight = null;
 -	}
--
- 	private setBudgetWait(on: boolean): void {
- 		if (this.budgetWait === on) return;
- 		this.budgetWait = on;
-@@ -446,36 +428,29 @@ export class Playback extends EventTarget implements EnginePlayback {
- 
- 	private async step(): Promise<void> {
- 		const s = this.status;
+
+@@ -449,33 +431,26 @@ export class Playback extends EventTarget implements EnginePlayback {
 -		if (!s?.hasInfo || this.unreported || this.closed || this.failure) return;
 -		if (s.starved && s.queued === 0 && this.pushed >= 0 && (!this.seekJob || s.seekReady)) this.map.learn(this.pushed + 1, s.decodedUntilMs);
+-		const job = this.seekJob;
 +		if (!s || this.closed || this.failure) return;
- 		const job = this.seekJob;
++		const job = this.seekJob;
  		if (job) return this.stepSeek(job, s);
  		if (this.inputFinished) return;
  		const next = this.pushed + 1;
@@ -286,9 +357,10 @@
 -		// After a short landing piece, a cached successor may already need the full load time.
 -		const early = this.pushed > this.landed.piece || s.positionMs - this.landed.ms >= STAYED_MS;
 -		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
-+		const enough = Math.min(FETCH_WHEN_AHEAD_MS, AFTER_SEEK_AHEAD_MS + this.stayedMs);
- 		if (ahead <= enough || (s.starved && s.queued === 0)) {
+-		if (ahead <= enough || (s.starved && s.queued === 0)) {
 -			await this.feed(next);
++		const enough = Math.min(FETCH_WHEN_AHEAD_MS, AFTER_SEEK_AHEAD_MS + this.stayedMs);
++		if (ahead <= enough || (s.starved && s.queued === 0)) {
 +			await this.feedNext();
  			this.again = true;
  		}

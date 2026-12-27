@@ -20,9 +20,12 @@ export class PieceMap {
 	pieceAt(ms: number): number {
 		const at = this.starts.findIndex(([, start]) => start > ms);
 		if (at < 1) return Math.max(0, Math.ceil(this.durationMs / this.pieceMs) - 1);
-		const [[from, fromMs], [to, toMs]] = [this.starts[at - 1]!, this.starts[at]!];
-		const evenMs = from + ((to - from) * (ms - fromMs)) / (toMs - fromMs);
-		return Math.min(Math.ceil(to / this.pieceMs) - 1, Math.floor(evenMs / this.pieceMs));
+		// Estimate one piece from its measured start. Farther away, use the track average within the known bounds.
+		const [from, fromMs] = this.starts[at - 1]!;
+		const first = from / this.pieceMs;
+		if (ms - fromMs < this.pieceMs) return first;
+		const last = Math.ceil(this.starts[at]![0] / this.pieceMs) - 1;
+		return Math.min(last, Math.max(first, Math.floor(ms / this.pieceMs)));
 	}
 
 	startOf(piece: number): number {
