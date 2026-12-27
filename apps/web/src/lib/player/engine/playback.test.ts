@@ -232,6 +232,17 @@ test('a jump that lands late steps back, and the next jump starts from the right
 	expect(requests).toEqual([0, 5, 4, 6]);
 });
 
+test('learning a long first piece keeps nearby jumps and distant replays in the cache', async () => {
+	const starts = EVEN.slice(0, 13).with(1, 17_000).with(2, 27_000);
+	const { requests, jump } = await open(starts);
+	await jump(81_000);
+	await jump(11_000);
+	await jump(21_000);
+	expect(requests).toEqual([0, 8, 1]);
+	await jump(81_000);
+	expect(requests).toEqual([0, 8, 1]);
+});
+
 test('after stepping back, the next download starts in time to outlast the cached piece', async () => {
 	const starts = [0, 17_500, 27_500, 36_250, 45_000, 53_750, 62_500, 71_250, 80_000];
 	const loadMs = 8_200;
