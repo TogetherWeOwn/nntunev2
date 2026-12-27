@@ -12,7 +12,7 @@ vi.mock('../player/appPlayerContext.js', () => ({
 }));
 
 const auth = vi.hoisted(() => ({ clears: [] as (() => void)[] }));
-vi.mock('../auth-fence.js', () => {
+vi.mock('../auth-fence.js', async (original) => {
 	const owner = {
 		generation: 'fixture',
 		signal: new AbortController().signal,
@@ -20,6 +20,7 @@ vi.mock('../auth-fence.js', () => {
 		run: async <T>(work: () => T | Promise<T>) => work()
 	};
 	return {
+		...(await original<typeof import('../auth-fence.js')>()),
 		AUTH_GENERATION_KEY: 'nntune.auth.generation.v1',
 		AUTH_LOCK: 'nntune.auth.cookie-transition.v1',
 		SESSION_BINDING_HEADER: 'x-nntune-session-binding',
