@@ -47,6 +47,11 @@ export type Chosen = () => QueueState | undefined;
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
 const PREVIOUS_RESTART_SECONDS = 3;
+const CALLBACK_ERROR_NAMES = new Set([
+	'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError',
+	'DOMException', 'AbortError', 'TimeoutError'
+]);
+
 // Native played snapshots are static and normalized (ordered, disjoint, non-touching ranges).
 function playedNewTail(before: TimeRanges, after: TimeRanges, end: number, duration: number): boolean {
 	for (let i = 0, j = 0; i < (after?.length ?? 0); i++) {
@@ -385,21 +390,32 @@ export function createMediaController(
 			const target = currentTrack(next);
 			const source = target && queue.sourceForQueuedPlay(target.id);
 			if (!source) return;
-			return void startPick(next, source, (to, evidence) => playSelected(to, to.currentIndex, evidence), stepFrom(base, nextTrack));
+			void graph.wake();
+			return void startPick(next, source, (to, evidence) => prepareNext(to, evidence), stepFrom(base, nextTrack));
 		}
 		if (queue.snapshot !== base) return;
-		if (origin === 'system') navigateQueue((state) => nextTrack(state, skip));
+		if (origin === 'system') navigateQueue(nextTrack);
 		else selection.commit(next);
 	}
 
-	function navigateQueue(step: (state: QueueState) => QueueState): void {
+	function prepareNext(next: QueueState, source?: QueuedPlaySource): Promise<void> {
+		const target = currentTrack(next);
+		const evidence = source ?? (target ? queue.sourceForQueuedPlay(target.id) : undefined);
+		if (!target || !evidence) return Promise.resolve();
+		return preparePlay(target.id, evidence.isCurrent,
+			(grant) => playSelected(queue.snapshot, next.currentIndex, grant, '', grant),
+			{ nextIndex: next.currentIndex });
+	}
+
+	function navigateQueue(step: typeof nextTrack): void {
 		if (!selection) return;
 		const base = queue.snapshot;
-		const next = step(base);
+		const sourceFor = (track: Track) => queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
+		const next = step(base, (track) => skip?.(track) || (!selection.prepare && sourceFor(track)?.streamUrl === ''));
 		if (next === base) return;
 		const target = currentTrack(next);
 		if (!target) return;
-		const source = queue.sourceForQueuedPlay(target.id, resolveStreamUrl(target) || undefined);
+		const source = sourceFor(target);
 		if (selection.prepare && source?.isCurrent()) return void selection.commit(next);
 		if (!source?.streamUrl || !source.isCurrent()) return;
 		if (target.streamUrl === source.streamUrl) selection.commit(next);
@@ -413,7 +429,7 @@ export function createMediaController(
 	function previousFromTransport(): void {
 		transition.settle();
 		const transport = selection?.prepare ? transportTarget() : undefined;
-		if (!transport) return navigateQueue((state) => previousTrack(state, skip));
+		if (!transport) return navigateQueue(previousTrack);
 		const base = queue.snapshot;
 		const { audio, matches } = transport;
 		const sameQueue = () => queue.snapshot === base;
@@ -421,7 +437,7 @@ export function createMediaController(
 		const playing = !audio.paused && !audio.ended && !audio.error;
 		const position = audio.currentTime;
 		if (!matches(sameQueue)) return;
-		if (!playing) return navigateQueue((state) => previousTrack(state, skip));
+		if (!playing) return navigateQueue(previousTrack);
 		if (position >= PREVIOUS_RESTART_SECONDS) return restart();
 		if (grantBusy()) return;
 		const previous = previousTrack(base, skip);
@@ -497,9 +513,9 @@ export function createMediaController(
 	}
 
 	async function preparePlay(trackId: string, isEligible: () => boolean, publish: (source: BrowserPlaybackSource) => Promise<void>,
-		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory, refused, offline }:
+		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory, refused, offline, nextIndex }:
 		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void;
-			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined } = {}) {
+			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined; nextIndex?: number } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
 		const intent = playIntent;
 		const request: NonNullable<typeof pendingGrant> = {
@@ -509,9 +525,15 @@ export function createMediaController(
 		const revision = queue.revision, position = positionIntent, version = attachmentVersion;
 		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion && (!request.atEnd || request.atEnd());
-		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false;
+		// Enrichment keeps the request current even when it identifies a hidden song.
+		const skipped = () => {
+			if (nextIndex === undefined) return false;
+			const track = queue.snapshot.tracks[nextIndex];
+			return track !== undefined && Boolean(skip?.(track));
+		};
+		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false, advance: QueueState | undefined;
 		try {
-			const accepted = await selection.prepare(trackId, current, (grant) => {
+			const accepted = await selection.prepare(trackId, () => current() && !skipped(), (grant) => {
 				// The resume grant is complete. Native play() can still be pending at
 				// ended, when the next track needs its own grant.
 				if (retry && pendingGrant === request) pendingGrant = undefined;
@@ -522,9 +544,16 @@ export function createMediaController(
 				retireSuperseded: retireSuperseded || advisory ? () => pendingGrant === request && !request.advisory : undefined
 			});
 			declined = !accepted && current();
+			if (declined && skipped()) {
+				const live = queue.snapshot;
+				const next = nextTrack(live, skip);
+				if (next !== live) advance = next;
+				declined = false;
+			}
 			if (declined && advisory) advisory();
 			await playback;
 		} finally { if (pendingGrant === request) pendingGrant = undefined; }
+		if (advance) return prepareNext(advance);
 		// Only a missing play can require a new grant. A lone device may still resume its loaded song while offline; HTTP refusals leave it paused.
 		if (declined && !advisory) await ((missing && refused?.()) || (unreachable && offline?.()) || selection.announce(failureMessage, true));
 	}
@@ -944,7 +973,11 @@ export function createMediaController(
 	}
 
 	const reportCallbackError = (error: unknown): void => {
-		console.error('media controller callback failed', error instanceof Error ? error.name : 'unknown');
+		let name = 'unknown';
+		try {
+			if (error instanceof Error) name = error.name;
+		} catch {}
+		console.error('media controller callback failed', CALLBACK_ERROR_NAMES.has(name) ? name : 'unknown');
 	};
 
 	return {
