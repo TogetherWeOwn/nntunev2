@@ -112,6 +112,33 @@ describe('latest playback intent across delayed flushes', () => {
 		expect(audio.play).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([
+		{ action: 'play', between: 'unload', pauses: ['pause'], effect: 'play' },
+		{ action: 'unload', between: 'play', pauses: ['pause', 'pause'], effect: 'load' }
+	] as const)('ignores stale flushes for $action, $between, $action', async (scenario) => {
+		const { action, between, pauses, effect } = scenario;
+		const expected = [...pauses, effect];
+		const { audio, calls } = fakeAudio();
+		const gate = controlledFlush();
+		const playback = createPlayback({ audio: () => audio, flush: gate.flush });
+
+		const first = playback[action]();
+		const middle = playback[between]();
+		const latest = playback[action]();
+
+		gate.release(0);
+		await first;
+		expect(calls).toEqual(pauses);
+
+		gate.release(2);
+		await latest;
+		expect(calls).toEqual(expected);
+
+		gate.release(1);
+		await middle;
+		expect(calls).toEqual(expected);
+	});
+
 	it('keeps the newest play valid after an intervening pause (play, pause, play)', async () => {
 		const { audio, calls } = fakeAudio();
 		const gate = controlledFlush();

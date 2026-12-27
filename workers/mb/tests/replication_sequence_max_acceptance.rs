@@ -108,6 +108,22 @@ fn pending_at_max_inside_budget_is_pending_not_breach() {
     assert_eq!(event["missing_count"], 0);
     assert_eq!(event["pending_count"], 1);
     assert_eq!(event["truncated"], false);
+
+    let mut ledger_with_gap = PacketLedger::default();
+    ledger_with_gap.record(MAX - 2, 0, 0);
+    ledger_with_gap.record_published(MAX, 1_000);
+
+    let report = ReplicationSloProbe::default().evaluate(&ledger_with_gap, MAX, 1_060);
+    assert_eq!(report.pending_count, 1);
+    assert_eq!(report.breach_count, 1);
+    assert_eq!(
+        report.breaches,
+        [nntune_mb::replication::ReplicationBreach {
+            kind: "missing_sequence",
+            sequence: Some(MAX_MINUS_ONE),
+            lag_secs: None,
+        }]
+    );
 }
 
 #[test]

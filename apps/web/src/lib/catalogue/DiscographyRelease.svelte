@@ -78,7 +78,7 @@
 		<div class="loading" role="status">Loading songs…</div>
 	{:else if rows.length}
 		<TrackTable {rows} showArt={false} label={`${album.title} tracks`} {playingId} {playing} onradio={(row) => act((session) => songRadio(player, session)(row))}
-			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))}
+			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id, session))}
 			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
 			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])}>

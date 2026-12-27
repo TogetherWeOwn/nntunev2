@@ -74,12 +74,14 @@ function linkTag(body: string, href: string): string | null {
 
 describe('account layout navigation', () => {
 	it('keeps both account links and still renders the page content', () => {
-		const body = renderLayout('/account/billing');
+		for (const pathname of ['/account/billing', '/account/security']) {
+			const body = renderLayout(pathname);
 
-		expect(body).toMatch(/<nav\b[^>]*aria-label="Account"/);
-		expect(linkTag(body, '/account/billing')).not.toBeNull();
-		expect(linkTag(body, '/account/security')).not.toBeNull();
-		expect(body).toContain('Account child content');
+			expect(body).toMatch(/<nav\b[^>]*aria-label="Account"/);
+			expect(body).toContain(`${linkTag(body, '/account/billing')}Billing</a>`);
+			expect(body).toContain(`${linkTag(body, '/account/security')}Security</a>`);
+			expect(body).toContain('Account child content');
+		}
 	});
 });
 
