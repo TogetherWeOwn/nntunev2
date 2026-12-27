@@ -163,14 +163,22 @@ test('drops a decoder snapshot if the attachment changes while reading it', () =
 
 test.each(['missing', 'throws'] as const)('a %s position API does not break metadata, transport or teardown', (support) => {
 	const { audio, session, setPositionState, media } = setup(support);
+	const otherSetPositionState = vi.fn<(state?: MediaSessionPosition) => void>();
+	const otherSession: MediaSessionLike = {
+		metadata: null, setActionHandler: vi.fn(), setPositionState: otherSetPositionState
+	};
+	vi.stubGlobal('navigator', { mediaSession: otherSession });
 	setPositionState.mockClear();
-	audio.position = 15;
+	audio.duration = 93;
+	audio.position = 27;
+	audio.playbackRate = 1.5;
 	audio.emit('timeupdate');
 	if (support === 'throws') {
-		expect(setPositionState).toHaveBeenCalledExactlyOnceWith({ duration: 120, position: 15, playbackRate: 1 });
+		expect(setPositionState).toHaveBeenCalledExactlyOnceWith({ duration: 93, position: 27, playbackRate: 1.5 });
 	} else {
 		expect(setPositionState).not.toHaveBeenCalled();
 	}
+	expect(otherSetPositionState).not.toHaveBeenCalled();
 	expect(session.metadata).toMatchObject({ title: first.title });
 	const handlers = new Map(vi.mocked(session.setActionHandler).mock.calls);
 	handlers.get('play')!();

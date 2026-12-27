@@ -209,6 +209,34 @@ async fn two_flac_candidate_preserves_ordinals_selectors_groups_and_discs() {
             VerifyProgress::file_key(JOB, ROUND, 3, "two.flac"),
         ]
     );
+
+    let reversed = fixture(vec![
+        ("two.flac", tagged("same  album", "2")),
+        ("readme.nfo", b"notes".to_vec()),
+        ("one.flac", tagged("Same Album", "1")),
+    ]);
+    let manifest = produce(
+        &reversed,
+        JOB,
+        OWNER,
+        reversed.store(),
+        future::pending::<()>(),
+    )
+    .await
+    .unwrap();
+    let sources: Vec<_> = manifest
+        .entries()
+        .iter()
+        .map(|e| {
+            (
+                e.audio_ordinal,
+                e.source_selector.nzb_file_ordinal,
+                e.hints.disc_no,
+            )
+        })
+        .collect();
+    assert_eq!(sources, [(1, 0, Some(2)), (2, 2, Some(1))]);
+    assert_eq!(manifest.effective_discs(), Some(&[Some(2), Some(1)][..]));
 }
 
 #[tokio::test]

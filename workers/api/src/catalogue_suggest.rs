@@ -316,6 +316,8 @@ mod tests {
         }
         assert_eq!(q("q=%20Tayl%20%20Swift"), Some("tayl swift".into()));
         assert_eq!(q("q=De%CC%81ja%CC%80"), Some("déjà".into()));
+        assert_eq!(q("q=I%CC%87pekli"), Some("İpekli".into()));
+        assert_eq!(q("q=i%CC%87pekli"), Some("i\u{307}pekli".into()));
         assert_eq!(q("q=t"), None);
         assert_eq!(q(&format!("q={}", "a".repeat(51))), None);
         assert_eq!(

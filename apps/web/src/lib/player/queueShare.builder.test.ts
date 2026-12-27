@@ -46,7 +46,9 @@ describe('queue share lifecycle', () => {
 		expect(s.last().fallback).toBe('https://example.test/library?track=b&t=0');
 		s.setPosition(Number.NaN);
 		await s.share.copy('a');
-		expect(s.last().fallback).toContain('t=0');
+		const params = new URL(s.last().fallback ?? '').searchParams;
+		expect(params.getAll('track')).toEqual(['a']);
+		expect(params.getAll('t')).toEqual(['0']);
 	});
 
 	it('reports URL failure synchronously and binds clipboard receiver', async () => {

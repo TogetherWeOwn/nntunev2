@@ -76,6 +76,22 @@ fn embedded_userinfo_is_invalid() {
             "embedded userinfo must be Invalid: {url}"
         );
     }
+
+    let valid = Ok(("index.example.com", 443));
+    let invalid = Err(&VaultError::Invalid);
+    for (url, expected) in [
+        ("https://index.example.com:443?q=@artist", valid),
+        ("https://@index.example.com:443?q=@artist", invalid),
+        ("https://index.example.com:4430?q=@artist", invalid),
+        ("https://index.example.com:443?q=@artist#", invalid),
+    ] {
+        let result = indexer(url).validate(&PublicDns);
+        assert_eq!(
+            result.as_ref().map(|target| (target.host(), target.port())),
+            expected,
+            "{url}"
+        );
+    }
 }
 
 #[test]

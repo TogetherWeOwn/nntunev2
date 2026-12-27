@@ -78,7 +78,11 @@ fn multibyte_keys_are_bounded_by_utf8_bytes_not_chars() {
 
 #[test]
 fn empty_key_is_refused() {
-    assert!(inject_api_key(&bare_url(), "").is_err());
+    assert_eq!(
+        inject_api_key(&bare_url(), ""),
+        Err("api key must be 1..=1024 bytes")
+    );
+    assert_injects("k", 1, "k");
 }
 
 #[test]

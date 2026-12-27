@@ -1,6 +1,24 @@
+import { render } from 'svelte/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createCurrentTrackFavorite } from '../player/currentTrackFavorite.svelte.js';
+import ExpandedTrackFavorite from '../player/ExpandedTrackFavorite.svelte';
+import { createQueue, selectTrack } from '../player/queue.js';
+import { createQueueController } from '../player/queueController.js';
 import { clearSnapshot, LIBRARY_AUTH_CONTEXT_KEY, type SnapshotStorage } from './cache.js';
 import { clearFavoritesAtAuthBoundary, favoritesKey, loadFavorites, saveFavorites, updateStoredFavorites } from './favorites.js';
+import type { LibraryRefresherDeps } from './refresh.js';
+
+// Run the favorite owner's mount callback during server rendering.
+vi.mock('svelte', async (original) => ({
+	...await original<typeof import('svelte')>(),
+	onMount: (mount: () => void) => mount()
+}));
+const { getAppPlayer, createLibraryRefresher } = vi.hoisted(() => ({
+	getAppPlayer: vi.fn(), createLibraryRefresher: vi.fn()
+}));
+vi.mock('../player/appPlayerContext.js', () => ({ getAppPlayer }));
+vi.mock('./refresh.js', () => ({ createLibraryRefresher }));
+vi.mock('./mount-refresher.js', () => ({ mountLibraryRefresher: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -68,6 +86,46 @@ describe('favorites persistence feedback', () => {
 });
 
 describe('coordinated favorites mutations', () => {
+	it('saves the last pending toggle without announcing it on the next track', async () => {
+		installLocks();
+		const { session, local } = fixture();
+		vi.stubGlobal('window', { localStorage: local });
+		const tracks = ['A', 'B'].map((id) => ({ id, title: id, artist: 'Artist', streamUrl: `/${id}` }));
+		const queue = createQueueController(createQueue(tracks));
+		queue.adoptCatalogueTracks(['A', 'B']);
+		const currentFavorite = createCurrentTrackFavorite(queue);
+		getAppPlayer.mockReturnValueOnce({ queue, currentFavorite });
+		createLibraryRefresher.mockImplementationOnce(({ onStateChange }: LibraryRefresherDeps) => {
+			onStateChange?.({
+				items: tracks, staleAt: null, loading: false, loadError: null,
+				libraryUnavailable: false, requiresSignIn: false
+			}, {
+				storageScope: session, authoritative: true, authBoundary: false,
+				isCurrent: () => true, runIfCurrent: async (run) => run()
+			});
+		});
+		expect(render(ExpandedTrackFavorite).body).toContain('aria-pressed="false"');
+
+		const view = () => currentFavorite.view(queue.snapshot)!;
+		const select = (index: number) => {
+			const next = selectTrack(queue.snapshot, index);
+			queue.publish(next, queue.begin(next, 'select'));
+		};
+		// The lock callbacks run on the next microtask, after the track change.
+		const pending = [true, false, true].map((pressed) => {
+			const save = currentFavorite.activate(view());
+			expect(view().pressed).toBe(pressed);
+			return save;
+		});
+		select(1);
+		await Promise.all(pending);
+		expect(view()).toMatchObject({ id: 'B', pressed: false });
+		expect(currentFavorite.feedback(view())).toBeNull();
+		expect(loadFavorites(session, local)).toEqual(['A']);
+		select(0);
+		expect(view()).toMatchObject({ id: 'A', pressed: true });
+	});
+
 	it('queues a competing tab behind retirement verification and rebases its edit', async () => {
 		installLocks();
 		const { session, local, key } = fixture();
@@ -85,6 +143,7 @@ describe('coordinated favorites mutations', () => {
 		verification.resolve(true);
 		expect(await retirement).toEqual(['keep']);
 		expect(await competing).toEqual(['keep', 'new']);
+		expect(loadFavorites(session, local)).toEqual(['keep', 'new']);
 	});
 
 	it('revokes a holding writer before purging its outgoing scope', async () => {
