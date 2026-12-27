@@ -32,8 +32,14 @@ export const LIBRARY_OWNER_KEY = 'nntune.library.owner.v1';
 /** The key of `signed-in-email.ts`. Importing it from there puts `/login` over its first-load limit. */
 const SIGNED_IN_EMAIL_KEY = 'nntune:signed-in-email';
 
-function libraryContext(session: SnapshotStorage | null): string | null {
-	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return null; }
+function libraryContext(session: SnapshotStorage | null): string | null | undefined {
+	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return undefined; }
+}
+
+export function readLibraryContextKey(session: SnapshotStorage | null, base: string): string | null | undefined {
+	if (ownerInDoubt(session)) return undefined;
+	const context = libraryContext(session);
+	return context == null ? context : `${base}.${context}`;
 }
 
 /** Empty if no page of this version has checked it yet. */

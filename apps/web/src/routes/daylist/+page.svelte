@@ -152,7 +152,7 @@
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
 		<TrackTable session={view.kind === 'ready' ? view.session : undefined} onstale={() => attempt++} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
-			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], undefined, session))}
+			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id, session))}
 			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
 			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
 			onradio={(row) => act((session) => songRadio(player, session)(row))}

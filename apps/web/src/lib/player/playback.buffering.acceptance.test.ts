@@ -95,14 +95,44 @@ describe('buffering lifecycle acceptance', () => {
 	});
 
 	it('BUF-U10 a minimal non-event AudioLike keeps the existing start/failure contract', async () => {
-		const audio: AudioLike = {
-			play: vi.fn(() => Promise.resolve()), pause: vi.fn(), load: vi.fn(),
-			getAttribute: () => '/fixture/audio'
+		const playable: AudioLike = {
+			play: vi.fn(() => Promise.resolve()),
+			pause: vi.fn(),
+			load: vi.fn(),
+			getAttribute: () => '/fixture/playable'
 		};
+		const unsupported: AudioLike = {
+			play: vi.fn(() => Promise.reject(new Error('NotSupportedError'))),
+			pause: vi.fn(),
+			load: vi.fn(),
+			getAttribute: () => '/fixture/unsupported'
+		};
+		let current = playable;
+		let next = playable;
+		const onPlaybackStarted = vi.fn();
+		const onPlaybackFailure = vi.fn();
 		const onBufferingChange = vi.fn();
-		const deps = { audio: () => audio, flush: () => Promise.resolve(), onBufferingChange };
-		await expect(createPlayback(deps).play()).resolves.toBeUndefined();
-		expect(audio.play).toHaveBeenCalledTimes(1);
+		const playback = createPlayback({
+			audio: () => current,
+			flush: async () => { current = next; },
+			onPlaybackStarted,
+			onPlaybackFailure,
+			onBufferingChange
+		});
+
+		await expect(playback.play()).resolves.toBeUndefined();
+		expect(playable.play).toHaveBeenCalledTimes(1);
+		expect(unsupported.play).not.toHaveBeenCalled();
+		expect(onPlaybackStarted).toHaveBeenCalledTimes(1);
+		expect(onPlaybackFailure).not.toHaveBeenCalled();
+		expect(onBufferingChange).not.toHaveBeenCalled();
+
+		next = unsupported;
+		await expect(playback.play()).resolves.toBeUndefined();
+		expect(playable.play).toHaveBeenCalledTimes(1);
+		expect(unsupported.play).toHaveBeenCalledTimes(1);
+		expect(onPlaybackStarted).toHaveBeenCalledTimes(1);
+		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
 		expect(onBufferingChange).not.toHaveBeenCalled();
 	});
 });

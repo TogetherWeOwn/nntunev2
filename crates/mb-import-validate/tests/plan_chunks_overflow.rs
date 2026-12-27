@@ -6,6 +6,14 @@ fn two_single_line_chunks_reach_the_integer_limit() {
         plan_chunks(u64::MAX - 2, u64::MAX, 1),
         vec![(u64::MAX - 1, u64::MAX - 1), (u64::MAX, u64::MAX)]
     );
+
+    let max = u64::MAX;
+    for total in [max - 1, max] {
+        let mut plan = plan_chunks(max - 5, total, 3);
+        assert_eq!(plan.next(), Some((max - 4, max - 2)));
+        assert_eq!(plan.next(), Some((max - 1, total)));
+        assert_eq!(plan.next(), None);
+    }
 }
 
 #[test]
