@@ -1,4 +1,6 @@
-use nntune_music_source::{FetchKind, MatchBasis, MatchOutcome, MusicSourceError, SourceId, Upc};
+use nntune_music_source::{
+    FetchKind, JobFile, MatchBasis, MatchOutcome, MusicSourceError, SourceId, Upc,
+};
 
 use super::fixtures::{
     block_on, deps, enqueue, isrc, isrc_match, recording, track, Deps, REC, REL,
@@ -163,6 +165,54 @@ fn an_album_fetch_claims_only_the_matched_slot() {
         let expected = [Some(REC), None];
         assert!(mbids.eq(expected[..if mismatch { 1 } else { 2 }].iter().copied()));
         assert!(sent.iter().all(|p| p.release_mbid.as_deref() == Some(REL)));
+    }
+}
+
+#[test]
+fn an_unmatched_album_names_the_song_by_its_isrc_and_never_by_position() {
+    let coded = |id: &str, code: Option<u32>| JobFile {
+        isrc: code.map(isrc),
+        ..file(id, 1)
+    };
+    for (song, files) in [
+        (Some(1), vec![coded("f1", None), file("f2", 2)]),
+        (None, vec![coded("f1", None), file("f2", 2)]),
+        (None, vec![coded("f1", Some(1)), file("f2", 2)]),
+        (Some(1), vec![coded("f1", Some(1)), coded("f2", Some(9))]),
+    ] {
+        let mut d = album_deps();
+        d.mirror.reject_albums = true;
+        let found = d.source.results.get_mut("GBAAA0000001").unwrap();
+        found[0].isrc = song.map(isrc);
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        assert_eq!(started_kinds(&d)[0].0, FetchKind::Album);
+        complete(&d, "r1", files);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        let reason = "target_file_missing".to_string();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+        assert!(d.ingest.submitted.borrow().is_empty() && d.store.notices().is_empty());
+    }
+}
+
+#[test]
+fn a_matched_album_or_a_single_track_still_names_the_song_without_an_isrc() {
+    for (d, kind) in [
+        (album_deps(), FetchKind::Album),
+        (deps(isrc_match()), FetchKind::Track),
+    ] {
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        assert_eq!(started_kinds(&d)[0].0, kind);
+        let uncoded = JobFile {
+            isrc: None,
+            ..file("f1", 1)
+        };
+        complete(&d, "r1", vec![uncoded]);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+        let sent = d.ingest.submitted.borrow();
+        assert_eq!(sent[0].file.recording_mbid.as_deref(), Some(REC));
     }
 }
 

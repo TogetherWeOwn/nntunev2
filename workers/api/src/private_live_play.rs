@@ -2,7 +2,9 @@ use super::*;
 use crate::{
     ledger::is_valid_key_field,
     play_grant::{issue_live_at, LiveGrant, MAX_GRANT_TTL},
-    private_playback::browser::{refuse, service_streams, ServiceOpen, PREFIX},
+    private_playback::browser::{
+        free_refused_key_leases, refuse, service_streams, ServiceOpen, PREFIX,
+    },
     request_fulfilment::LIVE_PRIORITY,
     worker_entry::{
         acquire_chosen_lease_slot, lock_playback_account, query_playback_lease_slots,
@@ -40,13 +42,24 @@ impl PrivatePlayback<'_> {
             else {
                 return Ok(ServiceOpen::Refused);
             };
-            let tx = db.read_committed().await.map_err(|_| StoreError)?;
             let start = seconds(now())?;
+            let Some(policy) = self.policy.filter(|policy| start < policy.expires_at) else {
+                return Ok(ServiceOpen::Refused);
+            };
+            let tx = db.read_committed().await.map_err(|_| StoreError)?;
             let priority = LIVE_PRIORITY;
-            let (timeout, streams, locked, job) = futures_util::future::join4(
+            let (timeout, streams, locked, access, job) = futures_util::future::join5(
                 tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
                 service_streams(&tx, user, true),
                 lock_playback_account(&tx, user),
+                tx.query_typed_one(
+                    crate::private_listening::ACCESS_SQL,
+                    &[
+                        (&user, Type::TEXT),
+                        (&policy.owner_user_id, Type::TEXT),
+                        (&policy.invite_ids, Type::INT8_ARRAY),
+                    ],
+                ),
                 tx.query_typed_opt(
                     LIVE_JOB_SQL,
                     &[
@@ -61,23 +74,29 @@ impl PrivatePlayback<'_> {
             let Some(max_streams) = streams? else {
                 return refuse(tx, ServiceOpen::NotService).await;
             };
-            if !locked? {
+            let allowed: bool = access
+                .and_then(|row| row.try_get(0))
+                .map_err(|_| StoreError)?;
+            if !locked? || !allowed {
                 return refuse(tx, ServiceOpen::Refused).await;
             }
             let Some(job) = job.map_err(|_| StoreError)? else {
                 return refuse(tx, ServiceOpen::Refused).await;
             };
             let source_job_id: String = job.try_get(0).map_err(|_| StoreError)?;
-            let (sealed, slots) = futures_util::future::join(
+            let (freed, sealed, slots) = futures_util::future::join3(
+                free_refused_key_leases(&tx, user),
                 seal_lapsed_leases(&tx, user, start),
                 query_playback_lease_slots(&tx, user),
             )
             .await;
+            freed?;
             sealed?;
             let slots = slots?;
             let mut play = random_id::<16>().map_err(|_| StoreError)?;
             play.insert_str(0, PREFIX);
             let end = playback::continuation_deadline(start, Default::default())
+                .min(policy.expires_at)
                 .min(start.saturating_add(MAX_GRANT_TTL));
             let (acquired, _) = acquire_chosen_lease_slot(
                 &tx,

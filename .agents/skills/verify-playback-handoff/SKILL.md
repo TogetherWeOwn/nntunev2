@@ -42,14 +42,14 @@ Sync commit: the one that adds `migrations/0107_member_playback_handoff.sql`.
 | `workers/api/src/member_devices.rs` | `BESIDE_SQL` | Step | `8f35b18a5a89` |
 | `workers/api/src/member_devices.rs` | `HANDOFF_SQL` | Request | `ae10612b7e20` |
 | `workers/api/src/member_devices.rs` | `CANCEL_SQL` | Cancel | `3829ea3675dd` |
-| `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `109e6c0c7749` |
+| `workers/api/src/member_devices.rs` | `REMOVE_SQL` | Leave, SignOff | `6cba07ddfbde` |
 | `workers/api/src/worker_entry.rs` | `device_sync` | Upsert, then Step | `5f9739dfb2a6` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `localState` | Send | `76d0aa24ddfa` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `receive` | Receive, Finish | `b7386f9d78cb` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `0fb8130325a2` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `940710bbbb84` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `634e934ac3a5` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `08a01261e8ce` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `ecd60713d25c` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `ea63aeaf0b76` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `0286d709c272` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `3cfbf8e51f5d` |

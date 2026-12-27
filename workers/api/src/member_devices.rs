@@ -1023,9 +1023,9 @@ SELECT NOT $7 AND EXISTS (SELECT 1 FROM public.device_commands WHERE user_id = $
     AND created_at > now() - interval '30 seconds') AS stop FROM written
 "#;
 
-/// A device that says it is leaving is silent: no handoff waits on it any longer. This can arrive at any time after that,
-/// and the browser may have brought its page back by then. So it removes only what the page said up to its visit `$3`.
-/// An older page names none.
+/// A device that says it is leaving is silent: no handoff waits on it any longer, and its lease takes no place, as if the
+/// 45 seconds in `SOUNDING_SQL` were over. Its play stays valid, because the browser can bring the page back. That can even
+/// be before this arrives, so it removes only what the page said up to its visit `$3`. An older page names none.
 pub const REMOVE_SQL: &str = r#"
 WITH gone AS (
     DELETE FROM public.member_devices WHERE user_id = $1 AND device_id = $2 AND ($3::int8 IS NULL OR visit <= $3)
@@ -1035,12 +1035,66 @@ WITH gone AS (
 ), unsent AS (
     DELETE FROM public.device_commands WHERE user_id = $1 AND kind = 'pause' AND EXISTS (SELECT 1 FROM gone) AND target_device_id IN (
         SELECT unnest(waits) FROM public.member_handoffs WHERE user_id = $1 AND holds AND destination = $2 AND NOT delivered)
+), silent AS (
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM gone)
+        OR NOT EXISTS (SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = $2)
+            AND NOT EXISTS (SELECT 1 FROM public.member_away WHERE user_id = $1 AND device_id = $2 AND visit > $3)
+), zero AS (
+    UPDATE public.playback_leases SET updated_at = updated_at - 45 WHERE user_id = $1 AND session_id = $2 AND EXISTS (SELECT 1 FROM silent)
+), extra AS (
+    UPDATE public.playback_lease_slots SET updated_at = updated_at - 45 WHERE user_id = $1 AND session_id = $2 AND EXISTS (SELECT 1 FROM silent)
 )
 UPDATE public.member_handoffs SET waits = array_remove(waits, $2),
     created_at = CASE WHEN holds AND destination = $2 AND NOT delivered THEN now() - interval '30 seconds' ELSE created_at END
 WHERE user_id = $1 AND ($2 = ANY(waits) OR holds AND destination = $2 AND NOT delivered) AND (EXISTS (SELECT 1 FROM gone)
     OR NOT EXISTS (SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = $2)
         AND NOT (holds AND EXISTS (SELECT 1 FROM public.member_away WHERE user_id = $1 AND device_id = $2 AND visit > $3)))
+"#;
+
+/// Signing out revokes the browser's auth session before its page can call `DELETE /v1/me/devices/:id`. Clear every
+/// browser device and lease tied to `$2` (or every browser session of `$1` when `$2` is null, for revoke-all), leaving
+/// other browsers' auth sessions and service-account streams untouched.
+pub const REMOVE_SESSION_SQL: &str = r#"
+WITH ids AS MATERIALIZED (
+    SELECT session_id AS device_id FROM public.playback_leases
+    WHERE user_id = $1 AND starts_with(play_id, 'private_browser_')
+      AND browser_receipt->>'service_credential' IS NULL
+      AND ($2::text IS NULL OR browser_receipt->>'account_session' = $2)
+    UNION
+    SELECT session_id AS device_id FROM public.playback_lease_slots
+    WHERE user_id = $1 AND starts_with(play_id, 'private_browser_')
+      AND browser_receipt->>'service_credential' IS NULL
+      AND ($2::text IS NULL OR browser_receipt->>'account_session' = $2)
+    UNION
+    SELECT device_id FROM public.member_devices WHERE user_id = $1 AND $2::text IS NULL
+    UNION
+    SELECT device_id FROM public.member_away WHERE user_id = $1 AND $2::text IS NULL
+), gone AS (
+    DELETE FROM public.member_devices WHERE user_id = $1 AND device_id IN (SELECT device_id FROM ids)
+    RETURNING device_id
+), forgotten AS (
+    DELETE FROM public.member_away WHERE user_id = $1 AND device_id IN (SELECT device_id FROM ids)
+), unsent AS (
+    DELETE FROM public.device_commands WHERE user_id = $1 AND kind = 'pause' AND target_device_id IN (
+        SELECT unnest(waits) FROM public.member_handoffs
+        WHERE user_id = $1 AND holds AND NOT delivered AND destination IN (SELECT device_id FROM gone))
+), zero AS (
+    UPDATE public.playback_leases SET updated_at = GREATEST(0, updated_at - 45)
+    WHERE user_id = $1 AND starts_with(play_id, 'private_browser_')
+      AND browser_receipt->>'service_credential' IS NULL
+      AND ($2::text IS NULL OR browser_receipt->>'account_session' = $2)
+), extra AS (
+    UPDATE public.playback_lease_slots SET updated_at = GREATEST(0, updated_at - 45)
+    WHERE user_id = $1 AND starts_with(play_id, 'private_browser_')
+      AND browser_receipt->>'service_credential' IS NULL
+      AND ($2::text IS NULL OR browser_receipt->>'account_session' = $2)
+)
+UPDATE public.member_handoffs
+SET waits = ARRAY(SELECT w FROM unnest(waits) AS w WHERE NOT EXISTS (SELECT 1 FROM ids WHERE ids.device_id = w)),
+    created_at = CASE WHEN holds AND NOT delivered AND EXISTS (SELECT 1 FROM ids WHERE ids.device_id = destination)
+        THEN now() - interval '30 seconds' ELSE created_at END
+WHERE user_id = $1 AND (EXISTS (SELECT 1 FROM ids WHERE ids.device_id = ANY(waits))
+    OR holds AND NOT delivered AND EXISTS (SELECT 1 FROM ids WHERE ids.device_id = destination))
 "#;
 
 #[cfg(test)]

@@ -172,14 +172,16 @@ const PIN_MS = 6_000;
 const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
 	let loaded: DevicesApi | undefined;
-	const load = async () => (loaded ??= (await import('./devicesApi.js')).createDevicesApi(client));
+	let loading: Promise<DevicesApi> | undefined;
+	const load = () => (loading ??= import('./devicesApi.js').then((mod) => (loaded = mod.createDevicesApi(client))));
 	return {
 		get: client.get.bind(client),
 		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
 		requestHandoff: async (deviceId, body) => (await load()).requestHandoff(deviceId, body),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
-		forgetDevice: async (deviceId, visit) => loaded?.forgetDevice(deviceId, visit)
+		forgetDevice: async (deviceId, visit) => loaded ? loaded.forgetDevice(deviceId, visit)
+			: loading ? (await loading).forgetDevice(deviceId, visit) : undefined
 	};
 };
 
@@ -832,9 +834,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		window.addEventListener('pageshow', back);
 		// Another device may have started while nothing could reach this one, and what it had buffered plays on.
 		window.addEventListener('online', online);
-		const unclaim = player.reclaimWith(reclaim);
+		const unclaim = player.reclaimWith(reclaim, () => alone() && !unsure() && !away && !returned &&
+			(!yielded || (yielded.to === session.id && !(currentMove?.pending && currentMove.destination !== session.id))));
 		kick(0);
 		return () => {
+			const live = !away && !stopped && session.owner.isCurrent();
 			unclaim();
 			document.removeEventListener('visibilitychange', wake);
 			window.removeEventListener('pagehide', leave);
@@ -857,6 +861,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			known.clear();
 			request?.abort();
 			request = undefined;
+			if (live) void client.forgetDevice(session.id, visit++).catch(() => undefined);
 			again = answer = false;
 			seen = heard = startBy = failures = 0;
 			delivered = undefined;
@@ -1033,11 +1038,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		device.state?.paused === false || sent === true || device.device_id === sent || device.seen_ago_ms < QUIET_MS;
 
 	/** The API hands playback only to a page it lists with a track, so a page that just opened or came back reports one first. */
-	const announceSelf = (id: string, within: number) => observe(id, () => listed || undefined, within);
+	const announceSelf = (id: string, within: number) => observe(id, () => listed || undefined, within, alone() ? 2 : Infinity);
 
 	async function playSelection(): Promise<void> {
 		const allowed = starts;
-		await media.playCurrent(() => undefined);
+		await media.playCurrent(() => undefined, true);
 		if (allowed !== starts) return;
 		// Autoplay policy: the press can be too long ago by now, so this player offers the tap.
 		waiting = !!player.selection.streamUrl && (media.audio?.paused ?? true);

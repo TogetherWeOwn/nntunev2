@@ -4410,6 +4410,9 @@ impl Store for PgStore {
                         Ok(crate::preference_rows::HistoryDbRow {
                             play_id,
                             track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                            recording_mbid: row
+                                .try_get("recording_mbid")
+                                .map_err(|_| StoreError)?,
                             played_at: row.try_get("recorded_at").map_err(|_| StoreError)?,
                             stream_seconds: row
                                 .try_get("stream_seconds")
@@ -5893,6 +5896,28 @@ impl Store for PgStore {
                         (&device_id, Type::TEXT),
                         (&sign_off.visit.map(i64::from), Type::INT8),
                     ],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_remove_session(
+        &self,
+        user_id: &str,
+        account_session: Option<&str>,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                db.execute_typed(
+                    crate::member_devices::REMOVE_SESSION_SQL,
+                    &[(&user_id, Type::TEXT), (&account_session, Type::TEXT)],
                 )
                 .await
                 .map_err(|_| StoreError)?;
@@ -9687,8 +9712,8 @@ impl Store for PgStore {
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
+                let mut client = self.connect().await?;
+                crate::request_fulfilment::retry_owner_request(&mut client, owner, id, version, now)
                     .await
                     .map_err(|_| StoreError)
             },
@@ -9788,9 +9813,7 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 match supporter {
                     Some(user_id) => {
-                        crate::track_requests::member_sweep_on(&mut client, user_id, now)
-                            .await
-                            .map(u64::from)
+                        crate::track_requests::member_sweep_on(&mut client, user_id, now).await
                     }
                     None => crate::track_requests::sweep_fulfilled_on(&client, now, None).await,
                 }
@@ -9851,6 +9874,7 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::track_requests::ReleaseHit>, StoreError> {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
                 crate::track_requests::search_releases_on(&mut mirror, query).await
             },
@@ -9871,6 +9895,7 @@ impl Store for PgStore {
     > {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 crate::track_requests::release_on(&mirror, mbid).await
             },
@@ -9977,6 +10002,7 @@ impl Store for PgStore {
     ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 crate::track_requests::resolve_target_on(&mirror, kind, mbid).await
             },
@@ -10884,6 +10910,20 @@ impl crate::stripe::StripeTransport for WorkerStripeTransport {
                 &session_id,
             ))
             .await
+        })
+    }
+    fn list_checkout_sessions(
+        &self,
+        customer_id: String,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = crate::stripe::StripeResult<crate::stripe::CheckoutSessionList>>
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            self.send(&crate::stripe::list_checkout_sessions_request(&customer_id))
+                .await
         })
     }
     fn expire_checkout_session(

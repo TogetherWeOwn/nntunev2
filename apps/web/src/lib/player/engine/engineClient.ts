@@ -80,6 +80,23 @@ function supported(): boolean {
 	);
 }
 
+async function loadWasm(base: string, manifest: Manifest, signal?: AbortSignal): Promise<{ bytes: ArrayBuffer; module: WebAssembly.Module }> {
+	const bytes = await within(signal, fetchChecked(`${base}${manifest.wasm}`, { signal }).then((response) => response.arrayBuffer()));
+	if ((await sha256Hex(bytes)) !== manifest.sha256) throw new EngineError('wasm_failed', 'engine hash mismatch');
+	const module = await within(signal, WebAssembly.compile(bytes)).catch((cause) => {
+		throw new EngineError('wasm_failed', undefined, { cause });
+	});
+	return { bytes, module };
+}
+
+async function addWorklet(context: AudioContext, url: string, signal?: AbortSignal): Promise<void> {
+	if (modulesAdded.has(context)) return;
+	await within(signal, context.audioWorklet.addModule(url)).catch((cause) => {
+		throw new EngineError('worklet_failed', undefined, { cause });
+	});
+	modulesAdded.add(context);
+}
+
 /** Start the worklet with the compiled module; a browser that cannot clone a module into a worklet gets the bytes instead. */
 async function spawn(context: AudioContext, module: WebAssembly.Module, bytes: ArrayBuffer, signal?: AbortSignal): Promise<{ node: AudioWorkletNode; link: WorkletLink; protocol: number; transport: 'module' | 'bytes' }> {
 	const attempts: Array<['module' | 'bytes', Record<string, unknown>]> = [['module', { module }], ['bytes', { bytes: bytes.slice(0) }]];
@@ -132,17 +149,10 @@ export class EngineClient implements PlayerEngine {
 		const context = options.context ?? new AudioContext({ latencyHint: 'playback' });
 		try {
 			const manifest = update ?? await loadManifest(base);
-			const bytes = await within(signal, fetchChecked(`${base}${manifest.wasm}`, { signal }).then((response) => response.arrayBuffer()));
-			if ((await sha256Hex(bytes)) !== manifest.sha256) throw new EngineError('wasm_failed', 'engine hash mismatch');
-			const module = await within(signal, WebAssembly.compile(bytes)).catch((cause) => {
-				throw new EngineError('wasm_failed', undefined, { cause });
-			});
-			if (!modulesAdded.has(context)) {
-				await within(signal, context.audioWorklet.addModule(`${base}${manifest.worklet}`)).catch((cause) => {
-					throw new EngineError('worklet_failed', undefined, { cause });
-				});
-				modulesAdded.add(context);
-			}
+			const [{ bytes, module }] = await Promise.all([
+				loadWasm(base, manifest, signal),
+				addWorklet(context, `${base}${manifest.worklet}`, signal)
+			]);
 			const { node, link, protocol, transport } = await spawn(context, module, bytes, signal);
 			if (protocol !== manifest.protocol) throw new EngineError('wasm_failed', 'manifest protocol differs from the engine');
 			const volume = context.createGain();
