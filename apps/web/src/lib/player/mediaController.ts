@@ -76,6 +76,7 @@ export function createMediaController(
 ) {
 	let current: (MediaAttachment & { listeners: AbortController; channel?: AudioChannel }) | undefined;
 	let pausedTransport: AbortController | undefined;
+	const retired = new Set<HTMLAudioElement>();
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
@@ -107,6 +108,23 @@ export function createMediaController(
 
 	function pause(audio: PlaybackElement | undefined): void {
 		if (audio && !audio.paused && !transition.keeps(audio)) audio.pause();
+	}
+
+	/** The browser shows its system controls only while an element holds a song, so a retired one keeps its song for now. */
+	function keepRetired(audio: PlaybackElement | undefined): void {
+		if (audio && isNativeAudio(audio)) retired.add(audio);
+	}
+
+	/** The browser's own system Play resumes a paused element, even one that has left the page. */
+	function releaseRetired(): void {
+		for (const audio of retired) {
+			if (transition.keeps(audio)) continue;
+			retired.delete(audio);
+			try {
+				audio.removeAttribute('src');
+				audio.load();
+			} catch {}
+		}
 	}
 
 	const streamFor = selection?.streamFor ?? resolveStreamUrl;
@@ -352,16 +370,30 @@ export function createMediaController(
 		const target = currentTrack(next);
 		const source = target && queue.sourceForQueuedPlay(target.id);
 		if (!target || !source) return;
-		return preparePlay(target.id, () => source.isCurrent() && (options.isCurrent?.() ?? true), async (grant) => {
-			// Identity enrichment preserves the revision but can change which track the step selects.
+		const revision = queue.revision, intent = playIntent, position = positionIntent, version = attachmentVersion;
+		const stillValid = () => !destroyed && queue.isCurrent(revision) && source.isCurrent() &&
+			intent === playIntent && position === positionIntent && version === attachmentVersion && (options.isCurrent?.() ?? true);
+		let advanced = false;
+		await preparePlay(target.id, () => {
+			if (!stillValid()) return false;
 			const live = queue.snapshot;
-			const updated = live.tracks === next.tracks ? next : step(live, skip);
+			const updated = step(live, skip);
+			return updated !== undefined && (updated !== live || currentTrack(updated)?.id === target.id);
+		}, async (grant) => {
+			// Identity enrichment or a hide can change which track the step selects without changing revision.
+			const updated = step(queue.snapshot, skip);
 			if (updated && currentTrack(updated)?.id === target.id) {
+				advanced = true;
 				return playSelected(updated, updated.currentIndex, grant, '', grant);
 			}
 			grant.protectedPlay?.close();
-			if (updated && updated !== live) return prepareQueueStep(updated, step, options);
 		}, options);
+		if (advanced || grantBusy() || !stillValid()) return;
+		const live = queue.snapshot;
+		const updated = step(live, skip);
+		if (updated && updated !== live && currentTrack(updated)?.id !== target.id) {
+			return prepareQueueStep(updated, step, options);
+		}
 	}
 
 	const queueTransport = { playCurrent, pauseCurrent, onNext: () => nextFromQueue('system'), onPrevious: previousFromTransport };
@@ -404,6 +436,7 @@ export function createMediaController(
 			transition.settle();
 			previous?.channel?.disconnect();
 		}
+		keepRetired(previous?.audio);
 		return previous?.audio;
 	}
 
@@ -422,6 +455,7 @@ export function createMediaController(
 			clearSeekFeedback();
 		} finally {
 			try { pause(audio); } catch {}
+			releaseRetired();
 		}
 	}
 
@@ -747,15 +781,23 @@ export function createMediaController(
 			const failureMessage = index !== base.currentIndex
 				? 'Could not start the next track. Choose a track to continue.' : undefined;
 			let held = transition.claim(track.id);
+			const stepEnd = (state: QueueState) => {
+				const updated = naturalEndPolicy(state, endContext);
+				return updated.action === 'play' ? updated.queue : undefined;
+			};
 			const handoff = () => {
 				const early = held;
 				held = undefined;
-				if (early) return playSelected(result.queue, index, early, '', early);
-				return prepareQueueStep(result.queue, (state) => {
-					const updated = naturalEndPolicy(state, endContext);
-					return updated.action === 'play' ? updated.queue : undefined;
-				}, { isCurrent: () => audio.ended && evidence.isCurrent() && ownsOrigin(),
-					autoAdvance: true, failureMessage, retireSuperseded: true });
+				const updated = stepEnd(queue.snapshot);
+				if (early && updated && currentTrack(updated)?.id === track.id) {
+					return playSelected(updated, updated.currentIndex, early, '', early);
+				}
+				early?.protectedPlay?.close();
+				if (!updated) return Promise.resolve();
+				return prepareQueueStep(updated, stepEnd, {
+					isCurrent: () => audio.ended && evidence.isCurrent() && ownsOrigin(),
+					autoAdvance: true, failureMessage, retireSuperseded: true
+				});
 			};
 			const armed = playIntent;
 			let onlineSeen = false, retryStarted = false, listenerArmed = false;
@@ -842,6 +884,10 @@ export function createMediaController(
 		}
 	}
 
+	const reportCallbackError = (error: unknown): void => {
+		console.error('media controller callback failed', error instanceof Error ? error.name : 'unknown');
+	};
+
 	return {
 		repeat: { subscribe: repeat.subscribe },
 		sound: { state: sound.state, setVolume: sound.setVolume, toggleMute: sound.toggleMute },
@@ -852,7 +898,9 @@ export function createMediaController(
 		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
-			const guard = (run: () => void) => () => { if (!lifetime.signal.aborted && !queue.purging) run(); };
+			const guard = (run: () => void | Promise<void>) => () => {
+				if (!lifetime.signal.aborted && !queue.purging) void Promise.resolve(run()).catch(reportCallbackError);
+			};
 			if (applyMediaSession({ ...track, artworkUrl: null }, { onPlay: guard(playCurrent),
 				onNext: guard(queueTransport.onNext), onPrevious: guard(queueTransport.onPrevious) })) {
 				lifetime.signal.addEventListener('abort', () => clearMediaSession(), { once: true });
@@ -990,19 +1038,18 @@ export function createMediaController(
 					readPlayback(audio, matches, get(playbackStatus));
 				};
 				audio.addEventListener('ratechange', (event) => {
-					const settlement = observe(event);
+					void Promise.resolve(observe(event)).catch(reportCallbackError);
 					transition.observe('ratechange');
-					return settlement;
 				}, { signal: receipt.listeners.signal });
 				for (const type of ['play', 'playing', 'pause', 'error', 'ended', 'emptied', 'seeking',
 					'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
 					...(audio.selfRendered ? ['waiting'] : [])]) {
 					audio.addEventListener(type, (event) => {
-						const settlement = observe(event);
+						void Promise.resolve(observe(event)).catch(reportCallbackError);
 						if (event.currentTarget === audio && type !== 'play' && type !== 'playing' && type !== 'pause') observePosition(type);
+						if (type === 'playing' && current === receipt && isNativeAudio(audio)) releaseRetired();
 						if (type === 'play' && current === receipt && !receipt.channel) void graph.wake().then(capture);
 						transition.observe(type);
-						return settlement;
 					}, { signal: receipt.listeners.signal });
 				}
 			}
@@ -1026,6 +1073,7 @@ export function createMediaController(
 			capture();
 			if (isNativeAudio(audio)) transition.watch(audio, receipt.listeners.signal);
 			if (previous && !transition.keeps(previous.audio)) previous.channel?.disconnect();
+			keepRetired(previous?.audio);
 			pause(previous?.audio);
 			return () => {
 				if (current === receipt) reset();
@@ -1039,6 +1087,7 @@ export function createMediaController(
 			sleepTimer.cancel();
 			clearShareSeek();
 			reset();
+			releaseRetired();
 			graph.destroy();
 		}
 	};
