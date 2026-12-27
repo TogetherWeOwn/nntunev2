@@ -156,10 +156,19 @@ tables, the release, release group, recording, work and label alias tables, or
 run it on the host with:
 
 ```sh
-lbzip2 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
+lbzip2 -n 1 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
 DUMP_TS=<ISO-8601 timestamp> MB_ETL_KEEP_DIR=<keep-dir> \
   MB_ETL_CONSUME_INPUTS=1 MB_ETL_GZIP_OUTPUT=1 ./etl.sh "$DUMP_DIR"
 ```
+
+`-n 1` unpacks with one worker, so the extract step needs little memory. Without it,
+`lbzip2` starts one worker per core at about 25 MB each. The extracted tables are the
+same either way, but one worker is slower. In
+[experiment 4](../../tests/experiment-4/README.md#decompression-depends-on-the-number-of-cores),
+on a made-up 968 MB dump, the step peaked at 23 to 28 MB in 12 to 19 seconds with one
+worker, and at 115 MB in 9 seconds with four. The 90% lower peak reported there is for
+a whole default import of that dump with `-n 1`. A real full dump and keep mode were
+not measured. If memory is not short, raise `-n` or leave it out.
 
 New sidecars (columns before the timestamp; dates are `YYYY-MM-DD` padded to a
 full day followed by a precision of `4`, `7` or `10`; a year before 1 AD is no
