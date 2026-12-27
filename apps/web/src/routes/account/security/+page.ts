@@ -19,7 +19,7 @@ export const load = (async ({ fetch }) => {
 	if (result instanceof ApiError && result.status === 401) {
 		const clear = async () => {
 			clearSignedInEmail();
-			await invalidateLibraryCache();
+			await invalidateLibraryCache(401);
 			return true;
 		};
 		const signedOut = owner ? await owner.run(clear) : await clear();

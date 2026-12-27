@@ -64,16 +64,33 @@ async function signIn(page: Page, origin: string, who: Who) {
 const list = (page: Page) => page.getByRole('list', { name: 'Thursday morning songs' }).getByRole('listitem');
 const play = (page: Page) => page.getByRole('main').getByRole('button', { name: 'Play Thursday morning', exact: true }).click();
 
+/** Notes whose list was on the page at each press on Play, as the page itself saw it. */
+const watchPresses = (page: Page) => page.evaluate(() => {
+	const pressedOn: string[] = Reflect.set(window, 'pressedOn', []) && Reflect.get(window, 'pressedOn');
+	document.addEventListener('click', ({ target }) => {
+		if (!(target as Element).closest('main [aria-label^="Play "]')) return;
+		pressedOn.push(/([AB]) Song 1/.exec(document.querySelector('main')!.textContent!)?.[1] ?? 'none');
+	}, true);
+});
+const pressedOn = (page: Page) => page.evaluate(() => Reflect.get(window, 'pressedOn') as string[]);
+/** The page drops the open list as soon as it hears of a sign-in. So this one listens before the page does, and presses in that same moment. */
+const pressWhenHeard = (page: Page) => page.addInitScript(() => addEventListener('storage', ({ key }) => {
+	if (key === 'nntune.auth.generation.v1' && Reflect.get(window, 'pressedOn')?.length === 0) document.querySelector<HTMLElement>('main [aria-label^="Play "]')!.click();
+}, true));
+
 test.use({ viewport: { width: 1440, height: 900 } });
 
 for (const heard of [true, false]) {
 	for (const how of ['in-app Back', 'Play on the open list', 'reload'] as const) {
 		test(`the listener who signed in from another tab plays their own Daylist after ${how} (${heard ? 'switch heard' : 'switch missed'})`, async ({ context, page, origin }) => {
 			const { plays } = await serve(context, origin);
+			const onOpenList = how === 'Play on the open list';
 			if (!heard) await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+			else if (onOpenList) await pressWhenHeard(page);
 			await signIn(page, origin, 'A');
 			await page.goto(`${origin}/daylist`);
 			await expect(list(page).first()).toContainText('A Song 1');
+			if (onOpenList) await watchPresses(page);
 
 			const other = await context.newPage();
 			await signIn(other, origin, 'B');
@@ -84,16 +101,102 @@ for (const heard of [true, false]) {
 				await page.locator('a[href="/search"]').first().click();
 				await page.waitForURL('**/search');
 				await page.goBack();
-			} else await play(page);
+			} else if (!heard) await play(page);
 			await expect(list(page).first()).toContainText('B Song 1');
 			expect(plays).toEqual([]);
+			if (onOpenList) expect(await pressedOn(page)).toEqual(['A']);
 
 			await play(page);
+			if (onOpenList) expect(await pressedOn(page)).toEqual(['A', 'B']);
 			await expect(page.getByTestId('library-now-playing').first()).toContainText('B Song 1');
 			await expect.poll(() => plays).toEqual([{ who: 'B', song: songs('B')[0]!.mbid }]);
 			await expect(page.locator('body')).not.toContainText('A Song');
 		});
 	}
+}
+
+/** Storage takes nothing and gives nothing up, so a sign-in in this tab leaves only its sign in the caches. */
+const refuseStorage = () => {
+	for (const name of ['setItem', 'removeItem'] as const) {
+		const real = Storage.prototype[name] as (...args: string[]) => void;
+		Storage.prototype[name] = function (this: Storage, ...args: string[]) {
+			if (this === window.localStorage) throw new DOMException('refused', 'QuotaExceededError');
+			real.apply(this, args);
+		};
+	}
+};
+const signs = (page: Page) => page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith('nntune.auth.pending.')).length);
+
+/** Until the page is told that it works again. `both` takes nothing and gives nothing up, `set` only takes nothing. */
+const refuseForNow = (what: 'both' | 'set') => {
+	for (const name of ['setItem', 'removeItem'] as const) {
+		if (what === 'set' && name === 'removeItem') continue;
+		const real = Storage.prototype[name] as (...args: string[]) => void;
+		Storage.prototype[name] = function (this: Storage, ...args: string[]) {
+			if (this === window.localStorage && !Reflect.get(window, 'storageWorks')) throw new DOMException('refused', 'QuotaExceededError');
+			real.apply(this, args);
+		};
+	}
+};
+
+for (const what of ['both', 'set'] as const) {
+	test(`the open error page brings the Daylist by itself, asking once, when storage works again (${what === 'both' ? 'nothing written or removed' : 'nothing written'})`, async ({ context, page, origin }) => {
+		test.slow();
+		const { plays } = await serve(context, origin);
+		const other = await context.newPage();
+		await other.addInitScript(refuseForNow, what);
+		await signIn(other, origin, 'B');
+		await other.close();
+		await page.addInitScript(refuseForNow, what);
+		const asked: string[] = [];
+		page.on('request', (request) => { if (/\/v1\//.test(request.url())) asked.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+		await page.goto(`${origin}/daylist`);
+		await expect(page.getByRole('heading', { name: 'Couldn’t load your Daylist' })).toBeVisible();
+		await page.waitForLoadState('networkidle');
+		asked.length = 0;
+		// Longer than two looks at the storage.
+		await page.waitForTimeout(7000);
+		expect(asked).toEqual([]);
+
+		await page.evaluate(() => Reflect.set(window, 'storageWorks', true));
+		await expect(list(page).first()).toContainText('B Song 1');
+		// Longer than one more look.
+		await page.waitForTimeout(4000);
+		expect(asked.filter((request) => request.endsWith('/v1/me/daylist'))).toEqual(['GET /v1/me/daylist']);
+		expect(asked.filter((request) => !request.startsWith('GET '))).toEqual([]);
+		expect(plays).toEqual([]);
+		await play(page);
+		await expect.poll(() => plays).toEqual([{ who: 'B', song: songs('B')[0]!.mbid }]);
+	});
+}
+
+for (const before of ['nobody', 'A'] as const) {
+	test(`the Daylist comes back after a sign-in that storage refused, with ${before} signed in before`, async ({ context, page, origin }) => {
+		const { plays } = await serve(context, origin);
+		if (before === 'A') {
+			await signIn(page, origin, 'A');
+			await page.goto(`${origin}/daylist`);
+			await play(page);
+			await expect.poll(() => plays).toEqual([{ who: 'A', song: songs('A')[0]!.mbid }]);
+		}
+		const other = await context.newPage();
+		await other.addInitScript(refuseStorage);
+		await signIn(other, origin, 'B');
+		expect(await signs(other)).toBe(1);
+		await other.close();
+
+		const next = await context.newPage();
+		await next.goto(`${origin}/daylist`);
+		await expect(list(next).first()).toContainText('B Song 1');
+		expect(await signs(next)).toBe(0);
+		await play(next);
+		await expect(next.getByTestId('library-now-playing').first()).toContainText('B Song 1');
+		if (before === 'A') {
+			await expect(list(page).first()).toContainText('B Song 1');
+			await expect(page.locator('body')).not.toContainText('A Song');
+		}
+		expect(plays.slice(before === 'A' ? 1 : 0)).toEqual([{ who: 'B', song: songs('B')[0]!.mbid }]);
+	});
 }
 
 async function follow(page: Page, path: string) {
@@ -123,9 +226,11 @@ const menu = async (page: Page, item: string) => {
 };
 const queued = async (page: Page) => {
 	const toggle = page.locator('#nt-player-queue');
-	if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+	// A poll that gives up leaves its last look waiting. Without a limit that look presses the button too, later, and closes the panel again.
+	const soon = { timeout: 1_000 };
+	if (await toggle.getAttribute('aria-pressed', soon) !== 'true') await toggle.click(soon);
 	// The panel names the current song more than once.
-	return [...new Set((await page.locator('.queue-panel').innerText()).match(/[AB] (Song|Radio|Album|Playlist) \d/g) ?? [])];
+	return [...new Set((await page.locator('.queue-panel').innerText(soon)).match(/[AB] (Song|Radio|Album|Playlist) \d/g) ?? [])];
 };
 const own = songs('B').map(({ title }) => title);
 
@@ -189,7 +294,8 @@ for (const autoplay of [true, false]) for (const change of ['none', 'heard', 'mi
 			const other = await context.newPage();
 			await signIn(other, origin, 'B');
 			await other.close();
-			await play(page);
+			// A page that heard of the sign-in shows B's list by itself. A press here would play it, and the next one would pause it.
+			if (change.startsWith('missed')) await play(page);
 			await expect(list(page).first()).toContainText('B Song 1');
 		}
 		await play(page);
