@@ -150,6 +150,13 @@ describe('canonical queue find: pure matching over queued tracks', () => {
 		await check('[CF-Q06e]', true, () =>
 			matches({ id: 'empty-title-id', title: '' }, 'TITLE-ID')
 		);
+
+		const ids = [composedId.id, decomposedId.id];
+		const { queue } = appendSelection(createQueue([]), ids, [composedId, decomposedId]);
+		for (const query of ids) {
+			const hits = queue.tracks.filter((track) => matches(track, query));
+			expect(hits.map((track) => track.id)).toEqual([query]);
+		}
 	});
 });
 

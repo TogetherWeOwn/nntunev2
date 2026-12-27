@@ -49,14 +49,22 @@ describe('device sound preference wire format', () => {
 describe('fail-soft device storage', () => {
 
 	it('survives null storage, read denial and quota failure', () => {
+		const previous = { volume: 0.35, muted: true };
+		let saved = serializeSoundPreference(previous);
 		const storage = {
-			getItem() { throw new Error('blocked'); },
-			setItem() { throw new Error('full'); }
+			getItem: vi.fn(() => saved).mockImplementationOnce(() => { throw new Error('blocked'); }),
+			setItem: vi.fn<Storage['setItem']>((_, value) => { saved = value; })
+				.mockImplementationOnce(() => { throw new DOMException('full', 'QuotaExceededError'); })
 		};
 		expect(loadSoundPreference(null)).toEqual(defaults);
 		expect(loadSoundPreference(storage)).toEqual(defaults);
 		expect(() => saveSoundPreference(null, defaults)).not.toThrow();
 		expect(() => saveSoundPreference(storage, defaults)).not.toThrow();
+		expect(storage.setItem).toHaveBeenCalledOnce();
+		expect(loadSoundPreference(storage)).toEqual(previous);
+
+		saveSoundPreference(storage, defaults);
+		expect(loadSoundPreference(storage, previous)).toEqual(defaults);
 	});
 });
 

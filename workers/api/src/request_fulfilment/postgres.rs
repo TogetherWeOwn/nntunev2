@@ -202,7 +202,7 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
              'retry_version', CASE WHEN {RETRYABLE} THEN version END)), '{{}}')::text
          FROM fulfilment_jobs WHERE {OWNER_REQUEST} AND request_id IN (
              SELECT request_id FROM track_request_supporters WHERE user_id = $2
-             ORDER BY requested_at DESC, request_id LIMIT $1)"
+             ORDER BY requested_at DESC, request_id COLLATE \"C\" ASC LIMIT $1)"
     );
     let params: [Param<'_>; 2] = [
         (&crate::track_requests::MEMBER_LIST_MAX, Type::INT8),
@@ -212,8 +212,10 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
     db(serde_json::from_str(&progress))
 }
 
+/// Queues the owner's stopped request again. Like `insert`, it admits one live job per target,
+/// so it changes nothing while another job works on the same target.
 pub(crate) async fn retry_owner_request(
-    pg: &impl PgQuery,
+    client: &mut impl PgConnect,
     owner: &str,
     id: &str,
     version: u64,
@@ -221,6 +223,22 @@ pub(crate) async fn retry_owner_request(
 ) -> Res<bool> {
     let version = db(i64::try_from(version))?;
     let now = db(i64::try_from(now))?;
+    let tx = db(client.read_committed().await)?;
+    let target = "SELECT (job->'target')::text FROM fulfilment_jobs WHERE request_id = $1";
+    let Some(row) = db(tx.query_typed_opt(target, &[(&id, Type::TEXT)]).await)? else {
+        return Ok(false);
+    };
+    let target: String = db(row.try_get(0))?;
+    db(tx
+        .execute_typed(TARGET_LOCK_SQL, &[(&target, Type::TEXT)])
+        .await)?;
+    let taken = format!(
+        "SELECT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} \
+           AND state NOT IN ('playable', 'failed') AND request_id <> $2)"
+    );
+    if one::<bool>(&tx, &taken, &[(&target, Type::TEXT), (&id, Type::TEXT)]).await? {
+        return Ok(false);
+    }
     let sql = format!(
         "WITH actor AS MATERIALIZED (
              SELECT id FROM users WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL
@@ -240,7 +258,9 @@ pub(crate) async fn retry_owner_request(
         (&version, Type::INT8),
         (&now, Type::INT8),
     ];
-    Ok(db(pg.execute_typed(&sql, &params).await)? == 1)
+    let queued = db(tx.execute_typed(&sql, &params).await)? == 1;
+    db(tx.commit().await)?;
+    Ok(queued)
 }
 
 #[cfg(any(

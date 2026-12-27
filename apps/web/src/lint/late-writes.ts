@@ -5,7 +5,7 @@ import { parse } from 'svelte/compiler';
  * By then the member may have picked another song, clicked again, left the page or signed out.
  */
 
-type Node = { type: string; start: number; end: number } & Record<string, any>;
+export type Node = { type: string; start: number; end: number } & Record<string, any>;
 type Fn = Node & { params: Node[]; body: Node };
 type Binding = { state: boolean; mutable: boolean; init?: Node; scope: Scope };
 type Scope = { vars: Map<string, Binding>; parent?: Scope };
@@ -23,10 +23,10 @@ const QUEUES = new Set(['enqueueTracks', 'enqueueNext', 'addRowsToQueue']);
 const NOT_CODE = new Set(['loc', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments']);
 
 const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && typeof (value as Node).type === 'string';
-const isFunction = (node: Node | undefined): node is Fn => !!node && FUNCTIONS.has(node.type);
-const children = (node: Node): Node[] => Object.entries(node).flatMap(([key, value]) => (NOT_CODE.has(key) ? [] : Array.isArray(value) ? value.filter(isNode) : isNode(value) ? [value] : []));
+export const isFunction = (node: Node | undefined): node is Fn => !!node && FUNCTIONS.has(node.type);
+export const children = (node: Node): Node[] => Object.entries(node).flatMap(([key, value]) => (NOT_CODE.has(key) ? [] : Array.isArray(value) ? value.filter(isNode) : isNode(value) ? [value] : []));
 
-function bare(node: Node): Node {
+export function bare(node: Node): Node {
 	while (WRAPPERS.has(node.type)) node = node.expression;
 	return node;
 }
@@ -44,7 +44,7 @@ function names(pattern: Node | null): string[] {
 }
 
 /** `a.b.c` as written, or '' for anything else. */
-function path(node: Node): string {
+export function path(node: Node): string {
 	node = bare(node);
 	if (node.type === 'Identifier') return node.name;
 	if (node.type !== 'MemberExpression' || node.computed) return '';
@@ -52,7 +52,7 @@ function path(node: Node): string {
 	return object && `${object}.${node.property.name}`;
 }
 
-function calleeName(call: Node): string {
+export function calleeName(call: Node): string {
 	const callee = bare(call.callee);
 	return callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : path(callee);
 }
@@ -151,11 +151,16 @@ function current(test: Node, value: boolean, scope: Scope, own?: Scope, depth = 
 const settles = (node: Node) => bare(node).type === 'ImportExpression' || (bare(node).type === 'CallExpression' && path(bare(node).callee) === 'tick');
 const waits = (node: Node): boolean => (node.type === 'AwaitExpression' && !settles(node.argument)) || node.await === true || (!isFunction(node) && children(node).some(waits));
 
-export function lateWrites(source: string, filename: string): LateWrite[] {
-	if (!/\bawait\b|\.(then|catch|finally)\(/.test(source)) return [];
+/** A component, or a module as the script of one, so that both parse the same. */
+export function read(source: string, filename: string): { text: string; ast: Node } {
 	// A string with a closing script tag would end the script early. Same length, so lines stay right.
 	const text = filename.endsWith('.svelte') ? source : `<script lang="ts">${source.replaceAll('</script', '<_script')}</script>`;
-	const ast = parse(text, { modern: true, filename }) as unknown as Node;
+	return { text, ast: parse(text, { modern: true, filename }) as unknown as Node };
+}
+
+export function lateWrites(source: string, filename: string): LateWrite[] {
+	if (!/\bawait\b|\.(then|catch|finally)\(/.test(source)) return [];
+	const { text, ast } = read(source, filename);
 	const writes: Write[] = [];
 	const found = new Map<number, string>();
 	const setters = new Map<Binding, Set<Node | undefined>>();
