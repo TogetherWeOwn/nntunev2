@@ -1,11 +1,14 @@
 import { onMount } from 'svelte';
 import { render } from 'svelte/server';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import TracksPage from '../../routes/library/tracks/+page.svelte';
 import { getAppPlayer } from '../player/appPlayerContext.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import { createQueue, currentTrack } from '../player/queue.js';
 import { resolveShareTarget } from '../player/shareTimestamp.js';
+import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_QUEUE_KEY } from './cache.js';
+import { rowsFromLibrary } from './library-rows.js';
+import { playRows } from './play-rows.js';
 import * as library from './refresh.js';
 
 vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn() }));
@@ -38,13 +41,28 @@ describe('reused helper contract with library-shaped ids (controls: pass now, mu
 	});
 });
 
-it('selects a missing shared track when Refresh makes it available at the same URL', async ({ onTestFinished }) => {
+async function refreshShare(scenario?: 'play coral' | 'reload consumed link') {
 	const location = new URL('https://example.test/library/tracks?track=share-pine&t=1:30');
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { location }));
-	const player = createPlayerController(createQueue([]), { flush: async () => {} });
-	vi.mocked(getAppPlayer, { partial: true }).mockReturnValueOnce(player);
+	const saved = new Map<string, string>();
+	const queueKey = `${LIBRARY_QUEUE_KEY}.listener`;
+	const consumed = scenario === 'reload consumed link';
+	if (consumed) {
+		saved.set(LIBRARY_AUTH_CONTEXT_KEY, 'listener');
+		saved.set(queueKey, JSON.stringify({ orderIds: ['share-coral'], currentId: 'share-coral' }));
+	}
+	const storageScope = {
+		getItem: (key: string) => saved.get(key) ?? null,
+		setItem: (key: string, value: string) => saved.set(key, value),
+		removeItem: (key: string) => saved.delete(key)
+	};
+	const player = Object.assign(createPlayerController(createQueue([]), { flush: async () => {} }), {
+		claimShareEntry: (restored?: boolean) => !consumed || !restored
+	});
+	vi.mocked(getAppPlayer, { partial: true }).mockReturnValue(player);
 	onTestFinished(() => {
 		player.destroy();
+		vi.mocked(getAppPlayer).mockReset();
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 	});
@@ -67,9 +85,10 @@ it('selects a missing shared track when Refresh makes it available at the same U
 	vi.spyOn(library, 'createLibraryRefresher').mockImplementationOnce(({ onStateChange }) => ({
 		...refresher,
 		refresh: async () => {
-			for (const state of loads) {
-				onStateChange?.(state, { authoritative: true, authBoundary: false, isCurrent: () => true });
-			}
+			const receipt = { authoritative: true, authBoundary: false, isCurrent: () => true, deviceScope: 'listener', storageScope };
+			onStateChange?.(loads[0]!, receipt);
+			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(loads[0]!.items), 'share-coral');
+			onStateChange?.(loads[1]!, receipt);
 		}
 	}));
 	vi.mocked(onMount).mockImplementationOnce((mount) => {
@@ -78,6 +97,11 @@ it('selects a missing shared track when Refresh makes it available at the same U
 	});
 
 	const html = render(TracksPage).body;
+	return { html, player, savedQueue: saved.get(queueKey) };
+}
+
+it('selects a missing shared track when Refresh makes it available at the same URL', async () => {
+	const { html, player } = await refreshShare();
 	const rows = html.match(/<li\b[^>]*data-testid="library-item"[^>]*>/g) ?? [];
 	expect(rows).toHaveLength(3);
 	expect(html.includes('library-share-invalid')).toBe(false);
@@ -85,4 +109,18 @@ it('selects a missing shared track when Refresh makes it available at the same U
 	expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['share-pine']);
 	expect(currentTrack(player.queue.snapshot)?.id).toBe('share-pine');
 	expect(player.media.pendingShareSeek?.seconds).toBe(90);
+});
+
+it('keeps the song played while the shared track was missing when Refresh finds it', async () => {
+	const { player } = await refreshShare('play coral');
+	expect(currentTrack(player.queue.snapshot)?.id).toBe('share-coral');
+	expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['share-coral', 'share-ember']);
+	expect(player.media.pendingShareSeek).toBeNull();
+});
+
+it('keeps a removed shared track out of the restored queue when Refresh finds it', async () => {
+	const { player, savedQueue } = await refreshShare('reload consumed link');
+	expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['share-coral']);
+	expect(currentTrack(player.queue.snapshot)?.id).toBe('share-coral');
+	expect(JSON.parse(savedQueue!)).toEqual({ orderIds: ['share-coral'], currentId: 'share-coral' });
 });

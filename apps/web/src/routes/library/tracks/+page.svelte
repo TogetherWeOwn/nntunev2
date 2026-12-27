@@ -26,7 +26,7 @@
 	const playing = $derived(player.transportStatus === 'playing' || player.transportStatus === 'starting');
 
 	let highlightId = $state<string | null>(null);
-	let shareInvalid = $state(false);
+	let pendingShare = $state.raw<{ intent: number; revision: number; restoredQueue: boolean } | null>(null);
 	let handledSearch: string | null = null;
 	let entryUrl: URL | undefined;
 
@@ -35,7 +35,7 @@
 		onBoundary: () => {
 			handledSearch = window.location.search;
 			highlightId = null;
-			shareInvalid = false;
+			pendingShare = null;
 		}
 	});
 
@@ -56,33 +56,32 @@
 		if (!listing.alive || listing.loading || listing.loadError || listing.unavailable) return;
 		const { pathname, search } = window.location;
 		if (entryUrl && (entryUrl.pathname !== pathname || entryUrl.search !== search)) return;
-		const sameSearch = search === handledSearch;
-		if (sameSearch && !shareInvalid) return;
-		handledSearch = search;
+		if (search !== handledSearch) {
+			handledSearch = search;
+			pendingShare = null;
+		} else if (!pendingShare) return;
 		const inputIsCurrent = () => listing.alive && handledSearch === search && window.location.search === search;
 		const params = new URLSearchParams(search);
 		if (!params.has('track') && !params.has('t')) {
-			shareInvalid = false;
 			highlightId = null;
 			return player.media.clearShareSeek();
 		}
+		const input = pendingShare ?? { intent: player.media.beginShareInput(), revision: player.queue.revision, restoredQueue };
 		const target = resolveShareTarget({ track: params.get('track'), t: params.get('t') }, listing.items.map((item) => item.id));
-		const invalid = !target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1;
-		if (sameSearch && invalid) return;
-		const intent = player.media.beginShareInput();
-		shareInvalid = invalid;
-		if (invalid) {
+		if (!target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1) {
+			pendingShare = input;
 			highlightId = null;
 			return;
 		}
-		if (player.claimShareEntry?.(restoredQueue) === false) return;
+		pendingShare = null;
+		if (player.claimShareEntry?.(input.restoredQueue) === false || !player.queue.isCurrent(input.revision)) return;
 		const row = rows.find((candidate) => candidate.id === target.trackId);
 		if (!row || !player.queue.hasLibraryTrack(row.id) || !inputIsCurrent()) return;
 		highlightId = row.id;
 		player.media.clearShareSeek();
 		const appended = addTrack(player.queue.snapshot, playableRow(player, row));
 		if (!player.replaceQueue(selectTrack(appended, appended.tracks.findIndex((track) => track.id === row.id)))) return;
-		const trySeek = player.media.captureShareSeek(intent, target, inputIsCurrent);
+		const trySeek = player.media.captureShareSeek(input.intent, target, inputIsCurrent);
 		if (trySeek) void tick().then(trySeek);
 	}
 
@@ -153,7 +152,7 @@
 				<button type="button" class="pill" disabled={listing.loading} onclick={() => void listing.refresh()}>Retry</button>
 			</p>
 		{/if}
-		{#if shareInvalid}
+		{#if pendingShare}
 			<p data-testid="library-share-invalid" role="alert" class="notice">That link does not match a song here. Pick one from the list.</p>
 		{/if}
 		{#if listing.likes?.feedback}<p role="status" class="notice">{listing.likes.feedback}</p>{/if}
