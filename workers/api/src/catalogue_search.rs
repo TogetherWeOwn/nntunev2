@@ -236,9 +236,11 @@ fn spellings(c: char) -> Option<String> {
 }
 
 /// Leading punctuation is dropped: a pattern opening with `_` scans every row.
-fn searched(q: &str) -> String {
+/// `to_lowercase` spells a Turkish "İ" as "i" and a combining dot, PostgreSQL's `lower` as "i" alone.
+pub(crate) fn searched(q: &str) -> String {
     q.trim_start_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase()
+        .replace("i\u{307}", "i")
 }
 
 /// `q` as the LIKE pattern that finds candidates through the indexes: punctuation is `_`,
@@ -258,7 +260,11 @@ pub(crate) fn exact_pattern(q: &str) -> Option<String> {
         let mut pattern = String::new();
         for c in q.chars() {
             let Some(all) = spellings(c) else {
-                pattern.push(c);
+                // `~*` does not take "i" and "İ" for one letter, as `lower` does.
+                match c {
+                    'i' => pattern.push_str("[iİ]"),
+                    _ => pattern.push(c),
+                }
                 continue;
             };
             pattern.push('[');

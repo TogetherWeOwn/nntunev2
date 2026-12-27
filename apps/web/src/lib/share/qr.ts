@@ -253,7 +253,7 @@ export function readableAccent(accent: string | undefined, plate = QR_PLATE, ink
 	const inkRgb = parseHex(ink);
 	if (!rgb || !plateRgb || !inkRgb) return ink;
 	for (let mix = 0; mix <= 1; mix += 0.05) {
-		const candidate = rgb.map((v, i) => v + (inkRgb[i]! - v) * mix);
+		const candidate = rgb.map((v, i) => Math.round(v + (inkRgb[i]! - v) * mix));
 		if (contrastRatio(candidate as [number, number, number], plateRgb) >= 4.5) return hex(candidate);
 	}
 	return ink;

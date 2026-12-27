@@ -379,11 +379,18 @@ class ReplayTest(unittest.TestCase):
             # A publish the job gave up on keeps running and commits a second later.
             head, commit, tail = script.read().rpartition(b"COMMIT;")
             writer = subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      env={**os.environ, "PGAPPNAME": "late_publish"})
             self.addCleanup(writer.wait)
             writer.stdin.write(head + b"SELECT pg_sleep(1);\n" + commit + tail)
             writer.stdin.close()
             writers.append(writer)
+            # `held` waits only for a session it can see, so the job goes on once this one is on the mirror.
+            deadline = time.monotonic() + 10
+            while writer.poll() is None and sql("SELECT count(*) FROM pg_stat_activity WHERE datname = "
+                                                "current_database() AND application_name = 'late_publish'") == "0":
+                self.assertLess(time.monotonic(), deadline, "the late publish never reached the mirror")
+                time.sleep(0.05)
 
         def held(*, statement, **options):
             # Each check statement keeps its snapshot until no other session of this role is left on the mirror,

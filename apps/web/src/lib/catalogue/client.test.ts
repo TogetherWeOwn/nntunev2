@@ -147,6 +147,10 @@ describe('catalogue client', () => {
 		expect(lyricsSearchable('artist:radiohead creep')).toBe(false);
 		expect(lyricsSearchable('Hello, is it  me')).toBe(true);
 		expect(lyricsSearchable('foo:bar baz')).toBe(true);
+		// A vowel sign is part of its word, and an emoji is no word: the API refuses both of the first two.
+		expect(lyricsSearchable('दिल है')).toBe(false);
+		expect(lyricsSearchable('love ❤️ you')).toBe(false);
+		expect(lyricsSearchable('दिल है हिंदुस्तानी')).toBe(true);
 	});
 
 	it('refuses a malformed MBID before any request', async () => {

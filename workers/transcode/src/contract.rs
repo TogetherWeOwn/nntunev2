@@ -82,11 +82,21 @@ pub fn parse_request(body: &[u8]) -> Result<TranscodeRequest, ApiFault> {
 /// to ingest. Wire spellings match the ingest classifier
 /// (`classify_transcode_reply`): only `transcoded` with an
 /// in-contract hash and size can complete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscodeStatus {
     Transcoded,
     Untranscodable,
+}
+
+impl<'de> Deserialize<'de> for TranscodeStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "transcoded" => Ok(Self::Transcoded),
+            "untranscodable" => Ok(Self::Untranscodable),
+            _ => Err(serde::de::Error::custom("invalid transcode status")),
+        }
+    }
 }
 
 impl TranscodeStatus {
@@ -223,7 +233,12 @@ where
     });
     match select(deadline, drain).await {
         Either::Left(_) => Err(transcode_unavailable_fault()),
-        Either::Right((reply, _deadline)) => reply,
+        Either::Right((reply, deadline)) => {
+            if futures_util::poll!(deadline).is_ready() {
+                return Err(transcode_unavailable_fault());
+            }
+            reply
+        }
     }
 }
 

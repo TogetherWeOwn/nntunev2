@@ -1,3 +1,4 @@
+import { SEEK_READBACK_TOLERANCE } from './absoluteSeek.js';
 import type { PlaybackElement } from './playbackElement.js';
 import { isShareTimestamp } from './shareTimestamp.js';
 
@@ -53,7 +54,8 @@ export function createPendingShareSeek() {
 					receipt.isCurrent() && pending === target && revision === expectedRevision;
 				if (!current()) return;
 				const position = element.currentTime;
-				if (current() && position !== target.appliedSeconds) clear();
+				if (current() && (!Number.isFinite(position) ||
+					Math.abs(position - target.appliedSeconds) > SEEK_READBACK_TOLERANCE)) clear();
 			} catch {}
 		}
 	};
