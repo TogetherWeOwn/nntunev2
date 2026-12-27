@@ -27,6 +27,9 @@ function createMemberPlaylists() {
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
+	const unlistedPlaylists = new Set<string>();
+	const unlistedFolders = new Set<string>();
+	let deletions: BroadcastChannel | undefined;
 	let importing = false;
 	const lanes = new Map<string, Promise<unknown>>();
 
@@ -36,13 +39,35 @@ function createMemberPlaylists() {
 		folders = [];
 		status = 'idle';
 		loading = refreshing = undefined;
+		unlistedPlaylists.clear();
+		unlistedFolders.clear();
+		deletions?.close();
+		deletions = undefined;
 		tracks = new Map();
 	});
+
+	function dropPlaylist(id: string) {
+		playlists = playlists.filter((row) => row.id !== id);
+		dropTracks(id);
+	}
+
+	function dropFolder(id: string) {
+		folders = folders.filter((row) => row.id !== id);
+		playlists = playlists.map((row) => (row.folder_id === id ? { ...row, folder_id: null } : row));
+	}
 
 	async function client() {
 		account.prepare();
 		const owner = await account.capture();
 		if (!owner) throw new Error('No account session');
+		if (!deletions && typeof BroadcastChannel !== 'undefined') {
+			deletions = new BroadcastChannel(`nntune.playlist-deletions.${owner.generation}`);
+			deletions.onmessage = ({ data }: MessageEvent<{ playlist: string } | { folder: string }>) => {
+				if ('playlist' in data) {
+					if (unlistedPlaylists.delete(data.playlist)) dropPlaylist(data.playlist);
+				} else if (unlistedFolders.delete(data.folder)) dropFolder(data.folder);
+			};
+		}
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
@@ -75,17 +100,16 @@ function createMemberPlaylists() {
 		const at = epoch;
 		await (loading ??= (async () => {
 			status = 'loading';
-			const priorPlaylists = playlists;
-			const priorFolders = folders;
+			unlistedPlaylists.clear();
+			unlistedFolders.clear();
 			try {
 				const library = await (await client()).listPlaylists();
 				if (at !== epoch) return;
-				// The response may predate items saved while this request was in flight.
-				const added = <T extends { id: string }>(current: T[], before: T[], incoming: T[]) =>
-					current.filter((row) => !before.some(({ id }) => id === row.id) && !incoming.some(({ id }) => id === row.id));
+				for (const { id } of library.playlists) unlistedPlaylists.delete(id);
+				for (const { id } of library.folders) unlistedFolders.delete(id);
 				apply({
-					playlists: [...added(playlists, priorPlaylists, library.playlists), ...library.playlists],
-					folders: [...library.folders, ...added(folders, priorFolders, library.folders)]
+					playlists: [...playlists.filter(({ id }) => unlistedPlaylists.has(id)), ...library.playlists],
+					folders: [...library.folders, ...folders.filter(({ id }) => unlistedFolders.has(id))]
 				});
 				status = 'ready';
 				void importLegacy();
@@ -214,6 +238,7 @@ function createMemberPlaylists() {
 					name: options.name ?? newName(), ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder })
 				});
 				if (at !== epoch) return;
+				if (status === 'loading') unlistedPlaylists.add(row.id);
 				playlists = [row, ...playlists];
 				setTracks(row.id, track_mbids);
 				return row;
@@ -229,11 +254,10 @@ function createMemberPlaylists() {
 			return change('We couldn’t save that change.', () => patchRow(id, { ...next, updated_at: now() }), (api) => api.patchPlaylist(id, next));
 		},
 
-		remove(id: string) {
-			return change('We couldn’t delete that playlist.', () => {
-				playlists = playlists.filter((row) => row.id !== id);
-				dropTracks(id);
-			}, (api) => api.deletePlaylist(id));
+		async remove(id: string) {
+			const done = await change('We couldn’t delete that playlist.', () => dropPlaylist(id), (api) => api.deletePlaylist(id));
+			if (done) deletions?.postMessage({ playlist: id });
+			return done;
 		},
 
 		async duplicate(id: string): Promise<PlaylistSummary | undefined> {
@@ -241,6 +265,7 @@ function createMemberPlaylists() {
 			try {
 				const row = await (await client()).duplicatePlaylist(id);
 				if (at !== epoch) return;
+				if (status === 'loading') unlistedPlaylists.add(row.id);
 				playlists = [row, ...playlists];
 				return row;
 			} catch (cause) {
@@ -298,6 +323,7 @@ function createMemberPlaylists() {
 			try {
 				const row = await (await client()).createPlaylistFolder(clean);
 				if (at !== epoch) return;
+				if (status === 'loading') unlistedFolders.add(row.id);
 				folders = [...folders, row];
 				return row;
 			} catch (cause) {
@@ -313,11 +339,11 @@ function createMemberPlaylists() {
 		},
 
 		async deleteFolder(id: string) {
-			const done = await change('We couldn’t delete that folder.', () => {
-				folders = folders.filter((row) => row.id !== id);
-				playlists = playlists.map((row) => (row.folder_id === id ? { ...row, folder_id: null } : row));
-			}, (api) => api.deletePlaylistFolder(id));
-			if (done) await refresh();
+			const done = await change('We couldn’t delete that folder.', () => dropFolder(id), (api) => api.deletePlaylistFolder(id));
+			if (done) {
+				deletions?.postMessage({ folder: id });
+				await refresh();
+			}
 			return done;
 		}
 	};

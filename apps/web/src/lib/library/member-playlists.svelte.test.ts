@@ -119,12 +119,18 @@ it('makes a playlist from liked songs in one call, naming it after the ones alre
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 });
 
-it.each(['create', 'duplicate', 'createFolder'] as const)('keeps %s visible when the initial list arrives after the save', async (operation) => {
-	let release!: (response: Response) => void;
-	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
+const delayedLibrary = async () => {
+	const list = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValueOnce(list.promise);
 	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
 	const loading = store.load();
 	await vi.waitFor(() => expect(calls()).toEqual(['GET /v1/me/playlists']));
+	return { store, loading, release: list.resolve };
+};
+
+const saves = ['create', 'duplicate', 'createFolder'] as const;
+const saveDuringLoad = async (operation: typeof saves[number]) => {
+	const { store, loading, release } = await delayedLibrary();
 	const created = operation === 'createFolder' ? { id: 'new', name: 'New folder' } : row('new', 'New playlist');
 	fetchMock.mockResolvedValueOnce(Response.json(created, { status: 201 }));
 	const result = operation === 'createFolder' ? await store.createFolder('New folder')
@@ -132,6 +138,11 @@ it.each(['create', 'duplicate', 'createFolder'] as const)('keeps %s visible when
 	expect(result).toEqual(created);
 	const visible = () => operation === 'createFolder' ? store.folders : store.playlists;
 	expect(visible()).toContainEqual(created);
+	return { store, loading, release, created, visible };
+};
+
+it.each(saves)('keeps %s visible when the initial list arrives after the save', async (operation) => {
+	const { store, loading, release, created, visible } = await saveDuringLoad(operation);
 	release(Response.json({ playlists: [row('existing', 'Existing playlist')], folders: [{ id: 'existing-folder', name: 'Existing folder' }] }));
 	await loading;
 	expect(store.status).toBe('ready');
@@ -139,4 +150,28 @@ it.each(['create', 'duplicate', 'createFolder'] as const)('keeps %s visible when
 	expect(store.playlists).toContainEqual(row('existing', 'Existing playlist'));
 	expect(store.folders).toContainEqual({ id: 'existing-folder', name: 'Existing folder' });
 	expect(calls()).toHaveLength(2);
+});
+
+it('drops an opened playlist missing from the current library', async () => {
+	const { store, loading, release } = await delayedLibrary();
+	fetchMock.mockResolvedValueOnce(Response.json({ ...row('p', 'Morning'), track_mbids: [] }));
+	await store.read('p');
+	expect(store.get('p')?.name).toBe('Morning');
+	release(Response.json({ playlists: [], folders: [] }));
+	await loading;
+	expect(store.playlists).toEqual([]);
+});
+
+it.each(saves)('after %s, honors a deletion in another tab during loading', async (operation) => {
+	const { loading, release, created, visible } = await saveDuringLoad(operation);
+	const folder = operation === 'createFolder';
+	vi.resetModules();
+	const other = await loaded(folder ? [] : [created], folder ? [created] : []);
+	const empty = { playlists: [], folders: [] };
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+	if (folder) fetchMock.mockResolvedValueOnce(Response.json(empty));
+	expect(await (folder ? other.deleteFolder(created.id) : other.remove(created.id))).toBe(true);
+	release(Response.json(empty));
+	await loading;
+	await vi.waitFor(() => expect(visible()).toEqual([]));
 });
