@@ -15,6 +15,14 @@ const sounds = (page) => page.evaluate(async () => {
 const sounding = (page) => expect.poll(() => sounds(page), { timeout: 20_000 }).toBe(1);
 // Only the first of the two sounds, in one and the same moment.
 const moved = (to, from) => expect.poll(() => Promise.all([sounds(to), sounds(from)]), { timeout: 20_000 }).toEqual([1, 0]);
+const revokeAll = (page) => page.evaluate(() => fetch('/v1/session/revoke-all', {
+  method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}'
+}).then((r) => r.status));
+const isCleanSync = async (response) => {
+  if (!response.url().endsWith('/v1/me/devices/sync') || !response.ok()) return false;
+  const body = await response.json().catch(() => null);
+  return !body?.solo && Array.isArray(body?.devices) && body.devices.filter((d) => !d.is_self).length === 0;
+};
 
 /** Sets the devices of the Plus plan, and returns what they were. */
 async function limit(owner, devices) {
@@ -32,11 +40,11 @@ async function limit(owner, devices) {
 /** The owner changes a plan on the admin page, and two browsers of one listener follow it without a new deploy. */
 export default async function devices({ origin, check, device }) {
   const [owner, first, second] = await Promise.all([device(), device(), device()]);
-  let solo;
+  let solo, before;
   try {
     await signIn(owner, origin, 'owner');
     await owner.goto(`${origin}/admin/invite-policy`);
-    const before = await limit(owner, 2);
+    before = await limit(owner, 2);
     check('owner-allows-two-devices', true);
 
     for (const page of [first, second]) {
@@ -47,10 +55,19 @@ export default async function devices({ origin, check, device }) {
       });
       await signIn(page, origin, 'walk');
       // A device that knows of no other asks the API for news only every 15 s, so wait until both have told it of themselves.
-      await Promise.all([
+      const [synced] = await Promise.all([
         page.waitForResponse((response) => response.url().endsWith('/v1/me/devices/sync')),
         page.goto(origin + TEST_TONES_PATH),
       ]);
+      if (page === first && !await isCleanSync(synced)) {
+        // A reused preview DB can keep a solo row from an earlier run whose context closed without sign-off.
+        await first.goto(`${origin}/pricing`);
+        expect(await revokeAll(first)).toBe(200);
+        await signIn(first, origin, 'walk');
+        const cleaned = first.waitForResponse(isCleanSync, { timeout: 25_000 });
+        await first.goto(origin + TEST_TONES_PATH);
+        await cleaned;
+      }
       await expect(song(page, 'Tone A')).toBeEnabled();
     }
     await song(first, 'Tone A').click();
@@ -77,10 +94,10 @@ export default async function devices({ origin, check, device }) {
     check('play-moves-it-back-after-a-pause', true);
 
     // Single-device checks: SPA navigation to /pricing, sign-out/sign-in, and offline resume of a loaded paused song.
-    expect(await first.evaluate(() => fetch('/v1/session/revoke-all', {
-      method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}'
-    }).then((r) => r.status))).toBe(200);
-    await Promise.all([first, second].map((page) => page.context().close()));
+    await second.context().close();
+    await first.goto(`${origin}/pricing`);
+    expect(await revokeAll(first)).toBe(200);
+    await first.context().close();
     solo = await device();
     await solo.addInitScript(() => {
       window.previewAudio = new Set();
@@ -88,11 +105,7 @@ export default async function devices({ origin, check, device }) {
       HTMLMediaElement.prototype.play = function () { window.previewAudio.add(this); return play.call(this); };
     });
     await signIn(solo, origin, 'walk');
-    const aloneSync = solo.waitForResponse(async (response) => {
-      if (!response.url().endsWith('/v1/me/devices/sync') || !response.ok()) return false;
-      const body = await response.json().catch(() => null);
-      return Array.isArray(body?.devices) && body.devices.filter((d) => !d.is_self).length === 0;
-    }, { timeout: 25_000 });
+    const aloneSync = solo.waitForResponse(isCleanSync, { timeout: 25_000 });
     await solo.goto(origin + TEST_TONES_PATH);
     await aloneSync;
     await expect(song(solo, 'Tone A')).toBeEnabled();
@@ -141,8 +154,12 @@ export default async function devices({ origin, check, device }) {
     }
     check('offline-resume-plays-loaded-song', true);
 
+    await solo.goto(`${origin}/pricing`);
+    expect(await revokeAll(solo)).toBe(200);
     await limit(owner, Number(before));
+    before = undefined;
   } finally {
+    if (before !== undefined) await limit(owner, Number(before)).catch(() => {});
     await Promise.all([owner, first, second, solo].filter(Boolean).map((page) =>
       page.context().isClosed() ? Promise.resolve() : page.context().close()));
   }
