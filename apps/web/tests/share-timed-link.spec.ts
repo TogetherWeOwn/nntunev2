@@ -1,4 +1,4 @@
-import { expect, type Page, type Route } from '@playwright/test';
+import { expect, type Page, type Request, type Route } from '@playwright/test';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import * as library from './helpers/library-page.js';
 import { serveRangedAudio, test } from './helpers/private-music-fixture.js';
@@ -89,10 +89,20 @@ for (const listed of [true, false]) {
 async function openDuringVerification(page: Page, origin: string) {
 	await signIn(page, origin);
 	const held = Promise.withResolvers<Route>();
+	const settled = Promise.withResolvers<void>();
 	let waiting = true;
 	await page.route(`${origin}/v1/me/likes/session`, (check) => {
 		if (!waiting || !page.url().startsWith(`${origin}/track/`)) return check.fallback();
 		waiting = false;
+		const request = check.request();
+		const settle = (candidate: Request) => {
+			if (candidate !== request) return;
+			page.off('requestfinished', settle);
+			page.off('requestfailed', settle);
+			settled.resolve();
+		};
+		page.on('requestfinished', settle);
+		page.on('requestfailed', settle);
 		held.resolve(check);
 	});
 	await page.goto(`${origin}/s/track/${mbid}?t=90`);
@@ -100,7 +110,7 @@ async function openDuringVerification(page: Page, origin: string) {
 	return async (status = 200) => {
 		if (status === 503) await check.fulfill({ status, json: { code: 'unavailable', message: 'busy', retryable: true } });
 		else await check.fallback();
-		await (await check.request().response())?.finished();
+		await settled.promise;
 		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 	};
 }
