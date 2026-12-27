@@ -23,6 +23,8 @@ describe('seekableIncludesStart', () => {
 		for (const bounds of [[], [[1, 2]], [[-2, -1]], [[NaN, 1]], [[-1, Infinity]], [[-Infinity, 1]]] as [number, number][][]) {
 			expect(seekableIncludesStart(audioWithRanges(bounds))).toBe(false);
 		}
+		expect(seekableIncludesStart(audioWithRanges([[-2, -1], [1, 2]]))).toBe(false);
+		expect(seekableIncludesStart(audioWithRanges([[-2, -1], [0, 2]]))).toBe(true);
 	});
 
 	it('fails closed when the range set or either bound cannot be read', () => {

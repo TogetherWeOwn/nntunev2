@@ -138,10 +138,10 @@ describe('rate truth: storage and no-audio controls', () => {
 		const speed = createPlaybackSpeed({ storage: throwingStorage(), audio: () => audio });
 		expect(speed.current()).toBe(DEFAULT_PLAYBACK_SPEED);
 
-		expect(() => speed.set(1.5)).not.toThrow();
+		expect(speed.set(1.5)).toBe(1.5);
 		expect(speed.current()).toBe(1.5);
 		expect(audio.playbackRate).toBe(1.5);
-		expect(() => speed.set(1.25)).not.toThrow();
+		expect(speed.set(1.25)).toBe(1.25);
 		expect(speed.current()).toBe(1.25);
 		expect(audio.playbackRate).toBe(1.25);
 	});
