@@ -196,6 +196,11 @@ normal callback, pull and ingest finish it, so the next play comes from the
 library. A source that is down gives 503 and the request it made is declined
 and refunded.
 
+While `PRIVATE_LISTENING_COHORT` is set, only an account in the cohort can start
+a fetch. For a song that is not in the shared library, an account outside the
+cohort, one whose invite was revoked, or any account once `expires_at` has passed
+gets `{"status":"not_available"}`: nothing is fetched or charged.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`

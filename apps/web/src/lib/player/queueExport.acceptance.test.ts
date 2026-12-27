@@ -77,12 +77,18 @@ describe('formatQueueText', () => {
 
 	it('[QUEUEEXPORT-T04] strips newlines and control characters so each track stays on one line', () => {
 		const { formatQueueText } = exporters();
-		const state = createQueue([track('track-inject', 'One\nTwo\r\nThree\tEnd', 'A\0B\x01C\x7FD')]);
+		const original = track('track-inject', 'One\nTwo\r\nThree\tEnd', 'A\0B\x01C\x7FD');
 
-		const text = formatQueueText(state);
+		const text = formatQueueText(createQueue([original]));
 		expect(text).toBe('1. One Two Three End — A B C D');
 		expect(text.split('\n')).toHaveLength(1);
 		expect(text, 'exported text must not contain control characters').not.toMatch(/[\0-\x1F\x7F]/);
+
+		const cover = track('track-cover', 'One Two Three End', 'Echo\nChoir');
+		expect(formatQueueText(createQueue([original, cover])).split('\n')).toEqual([
+			'1. One Two Three End — A B C D',
+			'2. One Two Three End — Echo Choir'
+		]);
 	});
 
 	it('[QUEUEEXPORT-T07] follows the arranged order after move and remove', () => {
