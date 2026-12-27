@@ -15,18 +15,26 @@
 
 	let releases = $state.raw<CatalogueRelease[] | null>(null);
 	let ready = $state.raw<TrackRequest[] | null>(null);
-	let seenAt = $state<number | null>(null);
-	let seenReleases = $state.raw<string[] | null>(null);
-	let since = $state<{ at: number | null; releases: string[] | null } | null>(null);
+	let seenAt = $state<number | null | undefined>(null);
+	let seenReleases = $state.raw<string[] | null | undefined>(null);
+	let firstAt = $state<number | null>(null);
+	let firstReleases = $state.raw<string[] | null>(null);
+	const history = $derived({ at: seenAt ?? firstAt, releases: seenReleases ?? firstReleases });
+	let since = $state.raw<typeof history | null>(null);
 	let loaded = $state(false);
 	let open = false;
 	let requestsPending = false;
 	const id = $props.id();
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => { abort?.abort(); releases = ready = seenAt = seenReleases = since = null; loaded = false; });
+	const account = observeAccountSession(() => {
+		abort?.abort();
+		releases = ready = since = null;
+		seenAt = seenReleases = firstAt = firstReleases = null;
+		loaded = false;
+	});
 
 	const requestTime = (row: TrackRequest) => (row.resolved_at ?? 0) * 1000;
-	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), seenReleases) + unreadCount((ready ?? []).map(requestTime), seenAt));
+	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), history.releases) + unreadCount((ready ?? []).map(requestTime), history.at));
 	const freshRelease = (release: CatalogueRelease) => since?.releases != null && !since.releases.includes(release.mbid);
 	const freshRequest = (row: TrackRequest) => since?.at != null && requestTime(row) > since.at;
 	const following = $derived(saved.list('artist').length > 0);
@@ -70,15 +78,22 @@
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		if (seenAt === null) saveSeenAt(session, (seenAt = Date.now()));
-		if (seenReleases === null && releases) saveSeenReleases(session, (seenReleases = rememberReleases(null, releases.map((row) => row.mbid))));
+		// Keep the first feed in memory until storage confirms there's no saved history.
+		if (seenAt == null) {
+			firstAt ??= Date.now();
+			if (seenAt === null) saveSeenAt(session, (seenAt = firstAt));
+		}
+		if (seenReleases == null && releases) {
+			firstReleases ??= rememberReleases(null, releases.map((row) => row.mbid));
+			if (seenReleases === null) saveSeenReleases(session, (seenReleases = firstReleases));
+		}
 		if (open) markSeen();
 	}
 
 	function markSeen() {
 		const session = browserStorage('session');
 		saveSeenAt(session, (seenAt = Date.now()));
-		if (releases) saveSeenReleases(session, (seenReleases = rememberReleases(seenReleases, releases.map((row) => row.mbid))));
+		if (releases) saveSeenReleases(session, (seenReleases = rememberReleases(history.releases, releases.map((row) => row.mbid))));
 	}
 
 	async function toggled(event: ToggleEvent) {
@@ -94,7 +109,7 @@
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		since = { at: seenAt, releases: seenReleases };
+		since = history;
 		markSeen();
 		void refresh(true);
 	}

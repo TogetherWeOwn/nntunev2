@@ -2,7 +2,7 @@
 	import '#lib/design/signed-in.css';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { observeAccountSession, type AccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { libraryItemRow, libraryItemTrack, unknownPlayRow } from '#lib/catalogue/track-rows.js';
@@ -19,10 +19,10 @@
 
 	type View =
 		| { kind: 'loading' | 'sign-in' | 'error' | 'unsupported' }
-		| { kind: 'ready'; plays: RecentPlay[]; items: Map<string, LibraryItem> };
+		| { kind: 'ready'; plays: RecentPlay[]; items: Map<string, LibraryItem>; session: AccountSession };
 
 	const player = getAppPlayer();
-	let view = $state<View>({ kind: 'loading' });
+	let view = $state.raw<View>({ kind: 'loading' });
 	let active: AbortController | undefined;
 	const account = observeAccountSession(() => {
 		active?.abort();
@@ -65,7 +65,7 @@
 					if (error instanceof ApiError && error.status === 401) throw error;
 				}
 			}
-			if (!await publish({ kind: 'ready', plays, items }) && !signal.aborted) view = { kind: 'error' };
+			if (!await publish({ kind: 'ready', plays, items, session: owner }) && !signal.aborted) view = { kind: 'error' };
 		} catch (error) {
 			const signedOut = error instanceof ApiError && error.status === 401;
 			if (!await publish({ kind: signedOut ? 'sign-in' : 'error' }) && !signal.aborted) view = { kind: 'error' };
@@ -99,7 +99,12 @@
 	const rows = $derived(entries.map(({ play, item }) => (item ? libraryItemRow(item, play) : unknownPlayRow(play))));
 	const tracks = $derived([...new Map(entries.flatMap(({ item }) => (item ? [libraryItemTrack(item)] : [])).map((track) => [playId(track), track])).values()]);
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const playFrom = (id: string) => void playTracks(player, tracks, tracks.find((track) => playId(track) === id));
+
+	/** Another tab can change the account while this page stays open. The press then plays nothing and loads the new listener's history. */
+	function act(run: (session: AccountSession) => unknown): void {
+		if (view.kind !== 'ready') return;
+		void (view.session.isCurrent() ? run(view.session) : load());
+	}
 </script>
 
 <svelte:head>
@@ -112,8 +117,8 @@
 <main class="nt-workbench-page nt-signed-page" id="main-content" style="display:grid;align-content:start;gap:var(--nt-space-px-24)">
 	{#if view.kind === 'ready' && rows.length > 0}
 		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />
-		<ActionRow canPlay={tracks.length > 0} onplay={() => void playAll(player, tracks)} onshuffle={() => void playAll(player, shuffled(tracks))} />
-		<TrackTable onradio={songRadio(player)} {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => playFrom(row.id)} />
+		<ActionRow canPlay={tracks.length > 0} onplay={() => act((session) => playAll(player, tracks, undefined, session))} onshuffle={() => act((session) => playAll(player, shuffled(tracks), undefined, session))} />
+		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => act((session) => playTracks(player, tracks, tracks.find((track) => playId(track) === row.id), undefined, session))} />
 	{:else}
 		<h1 class="nt-workbench-title">Recently played</h1>
 		{#if view.kind === 'loading'}

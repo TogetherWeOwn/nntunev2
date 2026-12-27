@@ -39,21 +39,22 @@ export function createResumeController() {
 
 			let observing = false;
 			let lastPosition: number | undefined;
-			let completion: 'pending' | 'cleared' | undefined;
+			let completion: { status: 'pending' | 'cleared'; seconds: number } | undefined;
 			function observe(kind: PositionObservation): void {
 				if (observing) return;
 				observing = true;
 				try {
 					if (!matches() || audio.error !== null || audio.seeking) return;
 					const ended = audio.ended;
-					const clearing = ended && (kind === 'ended' || (kind === 'flush' && completion === 'pending'));
+					const clearing = ended && (kind === 'ended' || (kind === 'flush' && completion?.status === 'pending'));
 					if (clearing) {
-						if (completion === 'cleared') return;
+						if (completion?.status === 'cleared') return;
 					} else if (ended || kind === 'ended' || (kind === 'flush' && completion)) {
 						return;
 					}
-					const seconds = clearing ? null : audio.currentTime;
-					if (seconds !== null) {
+					const seconds = audio.currentTime;
+					if (!clearing) {
+						if (seconds === completion?.seconds) return;
 						if (!Number.isFinite(seconds) || seconds < 0 || seconds === lastPosition) return;
 						if (seconds === 0 && lastPosition === undefined && (kind !== 'seeked' || completion)) return;
 						if (kind === 'sample' && Math.abs(seconds - (lastPosition ?? 0)) < 5) return;
@@ -61,7 +62,7 @@ export function createResumeController() {
 					if (!matches()) return;
 					if (clearing) {
 						lastPosition = undefined;
-						completion = 'pending';
+						completion ??= { status: 'pending', seconds };
 					}
 					const storage = getStorage();
 					if (!storage || !matches()) return;
@@ -88,9 +89,9 @@ export function createResumeController() {
 							if (read && matches()) remove.call(storage, key);
 						}
 					} });
-					if (seconds === null) {
+					if (clearing) {
 						store.clear(trackId);
-						if (read && (!writeRequested || saved)) completion = 'cleared';
+						if (completion && read && (!writeRequested || saved)) completion.status = 'cleared';
 					} else {
 						store.save(trackId, seconds);
 						if (saved) {

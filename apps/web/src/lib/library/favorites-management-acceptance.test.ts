@@ -87,9 +87,11 @@ describe('favorites-management existing persistence controls', () => {
 		const unavailable: SnapshotStorage = {
 			...local, setItem: () => { throw new Error('synthetic quota refusal'); }
 		};
-		expect(() => favorites.saveFavorites(session, unavailable, [])).not.toThrow();
+		expect(favorites.saveFavorites(session, unavailable, [])).toBe(false);
 		expect(favorites.loadFavorites(session, local)).toEqual(['manage-zulu', 'hidden-id']);
-		favorites.saveFavorites(session, local, Object.freeze(['manage-alpha']));
+		expect(favorites.saveFavorites(session, local, [])).toBe(true);
+		expect(favorites.loadFavorites(session, local)).toEqual([]);
+		expect(favorites.saveFavorites(session, local, Object.freeze(['manage-alpha']))).toBe(true);
 		expect(favorites.loadFavorites(session, local)).toEqual(['manage-alpha']);
 	});
 });
