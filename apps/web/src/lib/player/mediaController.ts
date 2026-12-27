@@ -40,6 +40,11 @@ export type MediaSelection = {
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
 const PREVIOUS_RESTART_SECONDS = 3;
+const CALLBACK_ERROR_NAMES = new Set([
+	'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError',
+	'DOMException', 'AbortError', 'TimeoutError'
+]);
+
 // Native played snapshots are static and normalized (ordered, disjoint, non-touching ranges).
 function playedNewTail(before: TimeRanges, after: TimeRanges, end: number, duration: number): boolean {
 	for (let i = 0, j = 0; i < (after?.length ?? 0); i++) {
@@ -853,7 +858,11 @@ export function createMediaController(
 	}
 
 	const reportCallbackError = (error: unknown): void => {
-		console.error('media controller callback failed', error instanceof Error ? error.name : 'unknown');
+		let name = 'unknown';
+		try {
+			if (error instanceof Error) name = error.name;
+		} catch {}
+		console.error('media controller callback failed', CALLBACK_ERROR_NAMES.has(name) ? name : 'unknown');
 	};
 
 	return {
