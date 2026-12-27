@@ -1,0 +1,839 @@
+diff --git a/workers/api/src/handlers.rs b/workers/api/src/handlers.rs
+index 4fbaff504f..fb52c94c8b 100644
+--- a/workers/api/src/handlers.rs
++++ b/workers/api/src/handlers.rs
+@@ -2552,6 +2552,32 @@ fn require_session_binding(
+     Ok(binding)
+ }
+ 
++/// The kept web app names in the body of an import whose items these are. An import that names nobody is refused.
++fn require_import_binding(claims: &SessionClaims, named: Option<&str>) -> Result<(), Response> {
++    require_session_binding(claims, named).map(|_| ())
++}
++
++/// Every page of the web app sends this with every request. It promises that the page acts only for the listener it shows,
++/// so a web app without the account checks of `auth-fence.ts` must never send it.
++pub(crate) const PAGE_HEADER: &str = "x-nntune-page";
++
++/// Refuses a write with a session cookie from a page that does not send [`PAGE_HEADER`]. That page can still show the listener before.
++/// It can ask who is signed in and name that one, and its Save and Hide name nobody, so nothing in the request or in the session tells the two apart.
++/// It can still read, sign in and sign out.
++pub(crate) fn refuse_older_page(req: &Request, names_itself: bool) -> Option<Response> {
++    let path = req.path.split('?').next().unwrap_or_default();
++    let allowed = matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS")
++        || path.starts_with("/v1/auth/")
++        || matches!(path, "/v1/session/refresh" | "/v1/session/logout");
++    let by_cookie = req.authorization.is_none() && session_cookie_value(req).is_some();
++    (by_cookie && !names_itself && !allowed).then(|| {
++        json_response(
++            412,
++            serde_json::json!({"error": "this page is from an older web app, reload it"}),
++        )
++    })
++}
++
+ pub(crate) const BOUND_TASTE_PATH: &str = "/v1/me/taste/session";
+ 
+ fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Response {
+@@ -10546,6 +10572,8 @@ where
+             | TasteClear { bound: true }
+     );
+     let optional = playback || matches!(route, PrivateSession);
++    #[cfg(not(feature = "browser-playback-worker"))]
++    let optional = optional || matches!(route, DeviceSync | DeviceCommand(_) | DeviceRemove(_));
+     let binding = if required || (optional && expected.is_some()) {
+         match require_session_binding(&claims, expected) {
+             Ok(binding) => Some(binding),
+@@ -10796,7 +10824,10 @@ where
+         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
+     }
+     if let Some(route) = crate::native_rest::playlist_route(bare_path) {
+-        return heap_route(|| member_playlists_http::serve(ctx, req, route, query)).await;
++        return heap_route(|| {
++            member_playlists_http::serve(ctx, req, route, query, expected_session_binding)
++        })
++        .await;
+     }
+     if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
+         let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+@@ -10810,10 +10841,23 @@ where
+     }
+     if let Some((kind, id, pin)) = crate::native_rest::member_library_item(bare_path) {
+         match (req.method.as_str(), pin) {
+-            ("PUT", false) => return heap_route(|| member_library::save(ctx, req, kind, id)).await,
+-            ("PUT", true) => return heap_route(|| member_library::pin(ctx, req, kind, id)).await,
++            ("PUT", false) => {
++                return heap_route(|| {
++                    member_library::save(ctx, req, kind, id, expected_session_binding)
++                })
++                .await
++            }
++            ("PUT", true) => {
++                return heap_route(|| {
++                    member_library::pin(ctx, req, kind, id, expected_session_binding)
++                })
++                .await
++            }
+             ("DELETE", false) => {
+-                return heap_route(|| member_library::remove(ctx, req, kind, id)).await
++                return heap_route(|| {
++                    member_library::remove(ctx, req, kind, id, expected_session_binding)
++                })
++                .await
+             }
+             _ => {}
+         }
+@@ -22930,9 +22974,10 @@ pub(crate) mod tests {
+             .preference_failure
+             .set(Some((PreferenceFailure::Member, "Job_A")));
+         let call = |req: &Request, expected: Option<&str>| {
+-            let headers = expected
++            let mut headers = expected
+                 .map(|value| HashMap::from([(SESSION_BINDING_HEADER.into(), value.into())]))
+                 .unwrap_or_default();
++            headers.insert(PAGE_HEADER.into(), "1".into());
+             block_on(crate::worker_entry::handle_with_transport_headers(
+                 &h.ctx(),
+                 req.clone(),
+@@ -23094,9 +23139,10 @@ pub(crate) mod tests {
+         };
+         let ctx = h.ctx();
+         let transport = |req: &Request, binding: Option<&str>| {
+-            let headers = binding
++            let mut headers = binding
+                 .map(|value| HashMap::from([("x-nntune-session-binding".into(), value.into())]))
+                 .unwrap_or_default();
++            headers.insert(PAGE_HEADER.into(), "1".into());
+             block_on(crate::worker_entry::handle_with_transport_headers(
+                 &ctx,
+                 req.clone(),
+@@ -23226,7 +23272,10 @@ pub(crate) mod tests {
+             stripe_signature: None,
+             body: body.to_string().into_bytes(),
+         };
+-        let headers = HashMap::from([(SESSION_BINDING_HEADER.into(), binding.into())]);
++        let headers = HashMap::from([
++            (SESSION_BINDING_HEADER.into(), binding.into()),
++            (PAGE_HEADER.into(), "1".into()),
++        ]);
+         block_on(crate::worker_entry::handle_with_transport_headers(
+             &h.ctx(),
+             req,
+@@ -23443,6 +23492,7 @@ pub(crate) mod tests {
+     include!("../tests/fixtures/member_hidden.rs");
+     include!("../tests/fixtures/member_library.rs");
+     include!("../tests/fixtures/member_playlists.rs");
++    include!("../tests/fixtures/older_page.rs");
+     include!("../tests/fixtures/play_counts_daylist.rs");
+     include!("../tests/fixtures/member_mixes.rs");
+     include!("../tests/fixtures/radio.rs");
+diff --git a/workers/api/src/member_library.rs b/workers/api/src/member_library.rs
+index 117fd6eb7b..bb900958dc 100644
+--- a/workers/api/src/member_library.rs
++++ b/workers/api/src/member_library.rs
+@@ -28,6 +28,8 @@ struct ImportItem {
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct ImportBody {
++    /// The sign-in whose items these are, as in an import of playlists.
++    session_binding: Option<String>,
+     items: Vec<ImportItem>,
+ }
+ 
+@@ -85,8 +87,9 @@ fn answer<T: serde::Serialize>(value: &T) -> Response {
+     }
+ }
+ 
+-fn items_answer(items: &[LibraryItem]) -> Response {
+-    answer(&serde_json::json!({ "items": items }))
++/// Names the sign-in that the items are of. The cookie of another one can come, and go again, while the browser waits.
++fn items_answer(claims: &SessionClaims, items: &[LibraryItem]) -> Response {
++    answer(&serde_json::json!({ "items": items, "session_binding": session_binding(claims) }))
+ }
+ 
+ fn invalid() -> Response {
+@@ -114,7 +117,7 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
+ 
+ async fn current_covers<S, M, D, N>(
+     ctx: &Ctx<'_, S, M, D, N>,
+-    user_id: &str,
++    claims: &SessionClaims,
+     mut items: Vec<LibraryItem>,
+ ) -> Response
+ where
+@@ -127,7 +130,7 @@ where
+         .filter(|item| item.kind == LibraryKind::Album)
+         .map(|item| item.id.as_str())
+         .collect();
+-    let covers = shown_covers(ctx.store, ctx.cfg, user_id, None, &groups).await;
++    let covers = shown_covers(ctx.store, ctx.cfg, &claims.user_id, None, &groups).await;
+     for item in items.iter_mut().filter(|i| i.kind == LibraryKind::Album) {
+         if let Some(release) = covers.get(&item.id) {
+             let size = (item.art_path.as_deref())
+@@ -137,7 +140,7 @@ where
+             item.art_path = Some(format!("/v1/art/release/{release}/{size}"));
+         }
+     }
+-    items_answer(&items)
++    items_answer(claims, &items)
+ }
+ 
+ pub(super) async fn list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+@@ -152,16 +155,36 @@ where
+         Err(resp) => return resp,
+     };
+     match ctx.store.library_list(&claims.user_id).await {
+-        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
++        Ok(items) => current_covers(ctx, &claims, items).await,
+         Err(_) => unavailable(),
+     }
+ }
+ 
++/// A page that names its sign-in in the header writes only for that one. A page from before this names none.
++async fn authenticate_write<S, M, D, N>(
++    ctx: &Ctx<'_, S, M, D, N>,
++    req: &Request,
++    expected: Option<&str>,
++) -> Result<SessionClaims, Response>
++where
++    S: Store + SingleUseStore,
++    M: Mailer,
++    D: Dialer,
++    N: AsyncDns,
++{
++    let (claims, _) = preference_authenticate(ctx, req, true).await?;
++    if expected.is_some() {
++        require_session_binding(&claims, expected)?;
++    }
++    Ok(claims)
++}
++
+ pub(super) async fn save<S, M, D, N>(
+     ctx: &Ctx<'_, S, M, D, N>,
+     req: &Request,
+     kind: LibraryKind,
+     id: &str,
++    expected: Option<&str>,
+ ) -> Response
+ where
+     S: Store + SingleUseStore,
+@@ -169,8 +192,8 @@ where
+     D: Dialer,
+     N: AsyncDns,
+ {
+-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
+-        Ok(pair) => pair,
++    let claims = match authenticate_write(ctx, req, expected).await {
++        Ok(claims) => claims,
+         Err(resp) => return resp,
+     };
+     let Some(draft) = object_body(req).and_then(|body| draft(kind, id, None, body)) else {
+@@ -188,6 +211,7 @@ pub(super) async fn remove<S, M, D, N>(
+     req: &Request,
+     kind: LibraryKind,
+     id: &str,
++    expected: Option<&str>,
+ ) -> Response
+ where
+     S: Store + SingleUseStore,
+@@ -195,8 +219,8 @@ where
+     D: Dialer,
+     N: AsyncDns,
+ {
+-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
+-        Ok(pair) => pair,
++    let claims = match authenticate_write(ctx, req, expected).await {
++        Ok(claims) => claims,
+         Err(resp) => return resp,
+     };
+     match ctx.store.library_remove(&claims.user_id, kind, id).await {
+@@ -210,6 +234,7 @@ pub(super) async fn pin<S, M, D, N>(
+     req: &Request,
+     kind: LibraryKind,
+     id: &str,
++    expected: Option<&str>,
+ ) -> Response
+ where
+     S: Store + SingleUseStore,
+@@ -217,8 +242,8 @@ where
+     D: Dialer,
+     N: AsyncDns,
+ {
+-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
+-        Ok(pair) => pair,
++    let claims = match authenticate_write(ctx, req, expected).await {
++        Ok(claims) => claims,
+         Err(resp) => return resp,
+     };
+     let Some(PinBody { pinned }) = object_body(req) else {
+@@ -246,11 +271,17 @@ where
+         Ok(pair) => pair,
+         Err(resp) => return resp,
+     };
+-    let Some(ImportBody { items }) =
++    let Some(ImportBody {
++        session_binding,
++        items,
++    }) =
+         object_body(req).filter(|body: &ImportBody| body.items.len() <= LIBRARY_MAX_ITEMS as usize)
+     else {
+         return invalid();
+     };
++    if let Err(resp) = require_import_binding(&claims, session_binding.as_deref()) {
++        return resp;
++    }
+     let mut seen = std::collections::HashSet::new();
+     let mut drafts = Vec::with_capacity(items.len());
+     for item in items {
+@@ -273,7 +304,7 @@ where
+         }
+     }
+     match ctx.store.library_import(&claims.user_id, &drafts).await {
+-        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
++        Ok(items) => current_covers(ctx, &claims, items).await,
+         Err(_) => unavailable(),
+     }
+ }
+diff --git a/workers/api/src/member_playlists_http.rs b/workers/api/src/member_playlists_http.rs
+index 52cc27420b..3510fc59d1 100644
+--- a/workers/api/src/member_playlists_http.rs
++++ b/workers/api/src/member_playlists_http.rs
+@@ -52,6 +52,8 @@ struct TracksBody {
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct ImportBody {
++    /// The sign-in whose playlists these are.
++    session_binding: Option<String>,
+     playlists: Vec<ImportItem>,
+ }
+ 
+@@ -139,7 +141,11 @@ fn track_list(req: &Request) -> Result<Vec<String>, Response> {
+     lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
+ }
+ 
+-fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
++fn command<'a>(
++    req: &'a Request,
++    route: PlaylistRoute<'a>,
++    claims: &SessionClaims,
++) -> Result<(u16, Command<'a>), Response> {
+     use PlaylistRoute::*;
+     Ok(match (req.method.as_str(), route) {
+         ("GET", Playlists) => (200, Command::List),
+@@ -169,6 +175,7 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
+         }
+         ("POST", Import) => {
+             let body: ImportBody = json_body(req)?;
++            require_import_binding(claims, body.session_binding.as_deref())?;
+             let items: Option<Vec<_>> = body.playlists.into_iter().map(import_item).collect();
+             match items.filter(|items| items.len() <= MAX_IMPORT) {
+                 Some(items) => (200, Command::Import(items)),
+@@ -242,6 +249,7 @@ pub(super) async fn serve<S, M, D, N>(
+     req: &Request,
+     route: PlaylistRoute<'_>,
+     query: &str,
++    sign_in: Option<&str>,
+ ) -> Response
+ where
+     S: Store + SingleUseStore,
+@@ -253,6 +261,10 @@ where
+         Ok(pair) => pair,
+         Err(resp) => return resp,
+     };
++    // A page that names its sign-in writes only for that one. The cookie can be of a later one by now.
++    if let Some(Err(resp)) = sign_in.map(|named| require_session_binding(&claims, Some(named))) {
++        return resp;
++    }
+     if matches!(route, PlaylistRoute::Search) {
+         return match (req.method.as_str(), search_command(query)) {
+             ("GET", Some(Command::SearchPublic { words, .. })) if words.is_empty() => {
+@@ -277,7 +289,7 @@ where
+             _ => not_found(),
+         };
+     }
+-    let (status, command) = match command(req, route) {
++    let (status, command) = match command(req, route, &claims) {
+         Ok(found) => found,
+         Err(resp) => return resp,
+     };
+diff --git a/workers/api/src/worker_entry.rs b/workers/api/src/worker_entry.rs
+index 4ad296b558..605952f836 100644
+--- a/workers/api/src/worker_entry.rs
++++ b/workers/api/src/worker_entry.rs
+@@ -425,8 +425,9 @@ pub(crate) fn cors_headers(
+         headers.push((
+             "access-control-allow-headers",
+             format!(
+-                "content-type, authorization, if-none-match, {}",
+-                handlers::SESSION_BINDING_HEADER
++                "content-type, authorization, if-none-match, {}, {}",
++                handlers::SESSION_BINDING_HEADER,
++                handlers::PAGE_HEADER
+             ),
+         ));
+         headers.push(("access-control-max-age", "86400".to_string()));
+@@ -10831,6 +10832,7 @@ async fn account_export_response<M, D, N>(
+     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
+     req: &handlers::Request,
+     collected: &CollectedBody,
++    names_itself: bool,
+     trace: &str,
+ ) -> WorkerResult<Response>
+ where
+@@ -10840,6 +10842,9 @@ where
+ {
+     let cors = |status| cors_headers(status, req.origin.as_deref(), &ctx.cfg.origin);
+     let refuse = |error: handlers::Response| render(&error, &cors(error.status), trace);
++    if let Some(refusal) = handlers::refuse_older_page(req, names_itself) {
++        return refuse(refusal);
++    }
+     if req.authorization.is_some() {
+         return refuse(handlers::not_found());
+     }
+@@ -11018,6 +11023,10 @@ where
+     if let Some(response) = handlers::dbsc::route(ctx, &request, headers).await {
+         return response;
+     }
++    let names_itself = headers.contains_key(handlers::PAGE_HEADER);
++    if let Some(refusal) = handlers::refuse_older_page(&request, names_itself) {
++        return refusal;
++    }
+     let expected_session_binding = headers
+         .get(handlers::SESSION_BINDING_HEADER)
+         .map(String::as_str);
+@@ -11490,6 +11499,7 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
+         "secure-session-response",
+         "stripe-signature",
+         handlers::SESSION_BINDING_HEADER,
++        handlers::PAGE_HEADER,
+         "x-nntune-browser-playback",
+         "x-nntune-smoke-scope",
+     ]
+@@ -11812,7 +11822,9 @@ pub async fn dispatch(
+         return finish_early(result, "/v1/{catalogue}/artwork");
+     }
+     if request.method == "POST" && request.path == handlers::account_export::PATH {
+-        let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
++        let names_itself = headers_map.contains_key(handlers::PAGE_HEADER);
++        let result =
++            account_export_response(&ctx, &request, &collected, names_itself, &trace_id).await;
+         return finish_early(result, handlers::account_export::PATH);
+     }
+     if !cfg!(feature = "browser-playback-worker") {
+diff --git a/workers/api/tests/fixtures/member_devices.rs b/workers/api/tests/fixtures/member_devices.rs
+index 8f11485367..2007627cfa 100644
+--- a/workers/api/tests/fixtures/member_devices.rs
++++ b/workers/api/tests/fixtures/member_devices.rs
+@@ -75,6 +75,34 @@ fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
+     }
+ }
+ 
++#[test]
++fn member_device_routes_refuse_a_player_of_another_session() {
++    let h = play_harness();
++    let cookie = play_user(&h);
++    let binding = current_likes_binding(&h, &cookie);
++    seed_user(&h, "other-user", "other@example.com");
++    let other_account = magic_login(&h, "other@example.com");
++    for (method, path, body) in [
++        (
++            "POST",
++            "/v1/me/devices/sync",
++            serde_json::json!({"device_id":"tab-1", "label":"Chrome", "kind":"desktop"}),
++        ),
++        (
++            "POST",
++            "/v1/me/devices/tab-2/commands",
++            serde_json::json!({"kind":"pause"}),
++        ),
++        ("DELETE", "/v1/me/devices/tab-1", serde_json::json!({})),
++    ] {
++        let refused = bound_play_request(&h, &other_account, &binding, method, path, body.clone());
++        assert_eq!(refused.status, 412, "{method} {path}");
++        // The fixture store keeps no devices, so a request that clears the check answers 503.
++        let own = bound_play_request(&h, &cookie, &binding, method, path, body);
++        assert_eq!(own.status, 503, "{method} {path}");
++    }
++}
++
+ #[test]
+ fn member_device_sync_polls_never_touch_the_slot_store() {
+     let (h, cookie, _) = play_bearer_harness("library:read", false);
+diff --git a/workers/api/tests/fixtures/member_library.rs b/workers/api/tests/fixtures/member_library.rs
+index 70c4f97628..0ebc967252 100644
+--- a/workers/api/tests/fixtures/member_library.rs
++++ b/workers/api/tests/fixtures/member_library.rs
+@@ -28,6 +28,10 @@ fn member_library_is_a_session_only_account_list_with_a_cap() {
+     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 404);
+     assert_eq!(write("PUT", &one, saved).status, 200);
+     assert_eq!(ids(call("GET", "/v1/me/library", "", true, None)), [ALBUM]);
++    // The answer names the sign-in it was made for. The browser can have another one by the time it reads it.
++    let names = |response: Response| serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["session_binding"].clone();
++    let named: serde_json::Value = current_likes_binding(&h, &cookie).into();
++    assert_eq!(names(call("GET", "/v1/me/library", "", true, None)), named);
+     // Ids are lowercase UUIDs, kinds are fixed, and a body is a strict object.
+     for path in ["/v1/me/library/album/not-an-id", "/v1/me/library/song/aaaaaaaa-0000-4000-8000-000000000001"] {
+         assert_eq!(write("PUT", path, saved).status, 404, "{path}");
+@@ -53,10 +57,13 @@ fn member_library_is_a_session_only_account_list_with_a_cap() {
+     assert_eq!(write("PUT", &format!("{one}/pin"), r#"{"pinned":"yes"}"#).status, 422);
+     // Import is strict: duplicates and too many items are refused whole.
+     let item = |id: &str| format!(r#"{{"kind":"album","id":"{id}","title":"T","subtitle":"","art_path":null,"saved_at":5}}"#);
+-    let import = |items: Vec<String>| write("POST", "/v1/me/library/import", &format!(r#"{{"items":[{}]}}"#, items.join(",")));
++    let mine = current_likes_binding(&h, &cookie);
++    let import = |items: Vec<String>| write("POST", "/v1/me/library/import", &format!(r#"{{"session_binding":"{mine}","items":[{}]}}"#, items.join(",")));
+     assert_eq!(import(vec![item(OTHER), item(OTHER)]).status, 422);
+     assert_eq!(import(vec![item(ALBUM); 501]).status, 422);
+-    assert_eq!(ids(import(vec![item(OTHER)])).len(), 3);
++    let imported = import(vec![item(OTHER)]);
++    assert_eq!(names(import(vec![item(OTHER)])), named);
++    assert_eq!(ids(imported).len(), 3);
+     // At the cap a new item is a 409 `library_full`, and removing frees room.
+     let at_cap = |n: u32| format!("/v1/me/library/artist/bbbbbbbb-0000-4000-8000-{n:012}");
+     for n in 0..497 {
+@@ -128,3 +135,67 @@ fn saved_albums_read_back_with_the_cover_their_page_shows() {
+     assert_eq!(art(&artist), format!("/v1/art/artist/{artist}/500"));
+     assert_eq!(stored(), before);
+ }
++
++#[test]
++fn saved_albums_and_artists_change_only_for_the_sign_in_that_a_request_names() {
++    let h = harness();
++    seed_user(&h, "alice", "alice@example.com");
++    seed_user(&h, "bob", "bob@example.com");
++    let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"].map(|email| magic_login(&h, email));
++    let of = |cookie: &str| current_likes_binding(&h, cookie);
++    let call = |method: &str, path: &str, cookie: &str, binding: Option<&str>, body: serde_json::Value| {
++        let req = Request {
++            method: method.into(),
++            path: path.into(),
++            cookie: Some(cookie.into()),
++            origin: Some(ORIGIN.into()),
++            authorization: None,
++            stripe_signature: None,
++            body: if body.is_null() { Vec::new() } else { body.to_string().into_bytes() },
++        };
++        let resp = block_on(handle_with_session_binding(&h.ctx(), &req, binding));
++        (resp.status, resp.body)
++    };
++    let list = |cookie: &str| {
++        let body: serde_json::Value = serde_json::from_str(&call("GET", "/v1/me/library", cookie, None, serde_json::Value::Null).1).unwrap();
++        body["items"].as_array().unwrap().iter().map(|item| (item["title"].as_str().unwrap().to_owned(), item["pinned_at"].is_null())).collect::<Vec<_>>()
++    };
++    let refused = (412, r#"{"error":"session binding mismatch"}"#.to_string());
++    for (n, kind) in ["album", "artist"].into_iter().enumerate() {
++        let id = format!("aaaaaaaa-0000-4000-8000-{n:012}");
++        let one = format!("/v1/me/library/{kind}/{id}");
++        let (pin, saved) = (format!("{one}/pin"), serde_json::json!({"title": "Saved", "subtitle": ""}));
++        let import = |cookie: &str, binding: Option<serde_json::Value>| {
++            let mut body = serde_json::json!({"items": [{"kind": kind, "id": id, "title": "Imported", "subtitle": "", "art_path": null, "saved_at": 5}]});
++            if let Some(binding) = binding {
++                body["session_binding"] = binding;
++            }
++            call("POST", "/v1/me/library/import", cookie, None, body)
++        };
++        for binding in [of(&alice), of(&earlier), String::new(), "nope".into()] {
++            assert_eq!(import(&bob, Some(binding.into())), refused, "{kind}");
++        }
++        assert_eq!(import(&alice, Some(of(&earlier).into())), refused, "{kind} of an earlier sign-in of the same member");
++        assert_eq!(import(&alice, Some(1.into())).0, 422);
++        assert_eq!((list(&alice), list(&bob)), (vec![], vec![]), "{kind}");
++        assert_eq!(import(&alice, Some(of(&alice).into())).0, 200);
++        assert_eq!((list(&alice), list(&bob)), (vec![("Imported".into(), true)], vec![]), "{kind}");
++        // A page from before this names no sign-in, and its items can be of the member before.
++        assert_eq!(import(&bob, None), refused);
++        assert_eq!(import(&bob, Some(of(&bob).into())).0, 200);
++        // One click, sent with the cookie of someone else who has the same item.
++        let (before, a) = (list(&bob), of(&alice));
++        assert_eq!(call("PUT", &one, &bob, Some(&a), saved.clone()), refused);
++        assert_eq!(call("PUT", &pin, &bob, Some(&a), serde_json::json!({"pinned": true})), refused);
++        assert_eq!(call("DELETE", &one, &bob, Some(&a), serde_json::Value::Null), refused);
++        assert_eq!(list(&bob), before, "{kind}");
++        for binding in [Some(of(&bob)), None] {
++            assert_eq!(call("PUT", &one, &bob, binding.as_deref(), saved.clone()).0, 200);
++            assert_eq!(call("PUT", &pin, &bob, binding.as_deref(), serde_json::json!({"pinned": true})).0, 200);
++            assert_eq!(list(&bob), [("Saved".into(), false)], "{kind}");
++            assert_eq!(call("DELETE", &one, &bob, binding.as_deref(), serde_json::Value::Null).0, 200);
++            assert_eq!(list(&bob), [], "{kind}");
++        }
++        assert_eq!(call("DELETE", &one, &alice, None, serde_json::Value::Null).0, 200);
++    }
++}
+diff --git a/workers/api/tests/fixtures/member_playlists.rs b/workers/api/tests/fixtures/member_playlists.rs
+index a203b94d72..1030e974c3 100644
+--- a/workers/api/tests/fixtures/member_playlists.rs
++++ b/workers/api/tests/fixtures/member_playlists.rs
+@@ -67,3 +67,54 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
+     let routed = crate::worker_entry::route_path(worker::Method::Get, "/v1/search/playlists".into(), url);
+     assert_eq!(routed, "/v1/search/playlists?q=chill");
+ }
++
++#[test]
++fn a_playlist_import_reaches_the_store_only_for_the_sign_in_it_names() {
++    let h = harness();
++    seed_user(&h, "alice", "alice@example.com");
++    seed_user(&h, "bob", "bob@example.com");
++    let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"].map(|email| magic_login(&h, email));
++    let import = |cookie: &str, binding: Option<serde_json::Value>| {
++        let mut body = serde_json::json!({"playlists": [{"local_id": "old", "name": "Old", "track_mbids": []}]});
++        if let Some(binding) = binding {
++            body["session_binding"] = binding;
++        }
++        let resp = h.call_full("POST", "/v1/me/playlists/import", Some(body.to_string()), Some(cookie.into()), Some(ORIGIN));
++        (resp.status, resp.body)
++    };
++    let of = |cookie: &str| Some(current_likes_binding(&h, cookie).into());
++    // The fake has no store for playlists, so 503 means that the request got there.
++    assert_eq!(import(&alice, of(&alice)).0, 503);
++    assert_eq!(import(&bob, of(&bob)).0, 503);
++    let refused = (412, r#"{"error":"session binding mismatch"}"#.to_string());
++    for binding in [of(&alice), of(&earlier), Some("".into()), Some("nope".into())] {
++        assert_eq!(import(&bob, binding), refused);
++    }
++    assert_eq!(import(&alice, of(&earlier)), refused, "an earlier sign-in of the same member");
++    assert_eq!(import(&alice, Some(1.into())).0, 422);
++    // A page from before this names no sign-in, and it can be of the member before.
++    assert_eq!(import(&alice, None), refused);
++}
++
++#[test]
++fn a_change_that_names_its_sign_in_is_not_made_by_another_one() {
++    let h = harness();
++    seed_user(&h, "alice", "alice@example.com");
++    let [earlier, alice] = ["alice@example.com"; 2].map(|email| magic_login(&h, email));
++    let publish = |named: Option<&str>| {
++        let req = Request {
++            method: "PATCH".into(),
++            path: "/v1/me/playlists/abcdefghijklmnopqrstuv".into(),
++            cookie: Some(alice.clone()),
++            origin: Some(ORIGIN.into()),
++            authorization: None,
++            stripe_signature: None,
++            body: br#"{"is_public":true}"#.to_vec(),
++        };
++        block_on(handle_with_session_binding(&h.ctx(), &req, named)).status
++    };
++    // The fake has no store for playlists, so 503 means that the request got there.
++    assert_eq!(publish(Some(&current_likes_binding(&h, &alice))), 503);
++    assert_eq!(publish(Some(&current_likes_binding(&h, &earlier))), 412);
++    assert_eq!(publish(None), 503);
++}
+diff --git a/workers/api/tests/fixtures/older_page.rs b/workers/api/tests/fixtures/older_page.rs
+new file mode 100644
+index 0000000000..a7dcb5b6c6
+--- /dev/null
++++ b/workers/api/tests/fixtures/older_page.rs
+@@ -0,0 +1,177 @@
++/// A browser with the cookies that the API gave it. `named` is a page of now, which sends `x-nntune-page`.
++struct Browser<'a> {
++    h: &'a Harness,
++    cookies: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
++}
++
++impl<'a> Browser<'a> {
++    fn new(h: &'a Harness) -> Self {
++        Self { h, cookies: Default::default() }
++    }
++
++    fn cookie(&self) -> String {
++        self.cookies.borrow().iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ")
++    }
++
++    fn send(&self, named: bool, method: &str, path: &str, body: &str, headers: &[(&str, &str)]) -> Response {
++        let request = Request {
++            method: method.into(),
++            path: path.into(),
++            cookie: Some(self.cookie()),
++            origin: Some(ORIGIN.into()),
++            authorization: None,
++            stripe_signature: None,
++            body: body.into(),
++        };
++        let mut headers: HashMap<String, String> = headers.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
++        if named {
++            headers.insert("x-nntune-page".into(), "1".into());
++        }
++        let response = block_on(crate::worker_entry::handle_with_transport_headers(&self.h.ctx(), request, &headers));
++        let given = response.extra_headers.iter().filter(|(name, _)| name == "set-cookie").map(|(_, value)| value);
++        for set in given.chain(&response.set_cookie) {
++            let (name, value) = set.split(';').next().unwrap().split_once('=').unwrap();
++            self.cookies.borrow_mut().insert(name.into(), value.into());
++        }
++        response
++    }
++
++    fn sign_in(&self, named: bool, email: &str) {
++        self.h.call("POST", "/v1/auth/magic/start", serde_json::json!({"email": email}));
++        let token = self.h.mailer.sent.borrow().last().unwrap().1.clone();
++        // A link is refused while someone else is signed in here.
++        self.cookies.borrow_mut().remove(session::COOKIE_NAME);
++        let done = self.send(named, "POST", "/v1/auth/magic/finish", &serde_json::json!({"token": token}).to_string(), &[]);
++        assert_eq!(done.status, 200, "{}", done.body);
++    }
++
++    /// What main's page asks before Play next: who is signed in now. The answer to a stale page is the next listener.
++    fn asks_who(&self, named: bool) -> String {
++        let reply = self.send(named, "GET", "/v1/me/likes/session", "", &[]);
++        assert_eq!(reply.status, 200, "{}", reply.body);
++        serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["session_binding"].as_str().unwrap().into()
++    }
++
++    /// Save, Hide and Play next, as a page sends them. The fake store has only the hidden list, so for the two others 503 is a request that got there.
++    fn writes(&self, named: bool) -> Vec<u16> {
++        const SONG: &str = "aaaaaaaa-0000-4000-8000-000000000001";
++        let binding = self.asks_who(named);
++        let sync = r#"{"device_id":"tab-1","label":"Chrome on Mac","kind":"desktop"}"#;
++        [
++            self.send(named, "POST", "/v1/me/playlists", r#"{"name":"Mix"}"#, &[]),
++            self.send(named, "PUT", &format!("/v1/me/hidden/tracks/{SONG}"), r#"{"title":"One","artist":"Two"}"#, &[]),
++            self.send(named, "POST", "/v1/me/devices/sync", sync, &[("x-nntune-session-binding", &binding)]),
++        ]
++        .iter()
++        .map(|reply| reply.status)
++        .collect()
++    }
++}
++
++fn two_listeners() -> Harness {
++    let h = harness();
++    seed_user(&h, "alice", "alice@example.com");
++    seed_user(&h, "bob", "bob@example.com");
++    h
++}
++
++const WRITTEN: [u16; 3] = [503, 200, 503];
++const REFUSED: [u16; 3] = [412; 3];
++
++/// The next listener's browser as the API and the web app of before leave it: a session and nothing that tells who was here.
++fn signed_in_before<'a>(h: &'a Harness, email: &str) -> Browser<'a> {
++    let browser = Browser::new(h);
++    let session = magic_login(h, email);
++    browser.cookies.borrow_mut().insert(session::COOKIE_NAME.into(), session.split_once('=').unwrap().1.into());
++    browser
++}
++
++#[test]
++fn an_older_page_writes_nothing_for_someone_who_signed_in_before_the_release() {
++    let h = two_listeners();
++    let browser = signed_in_before(&h, "bob@example.com");
++    assert_eq!(browser.writes(false), REFUSED, "the first requests after the API is out");
++    let refused = browser.send(false, "POST", "/v1/me/playlists", "{}", &[]);
++    assert_eq!(refused.body, r#"{"error":"this page is from an older web app, reload it"}"#);
++    assert_eq!(browser.writes(true), WRITTEN, "his own page of now");
++    assert_eq!(browser.writes(false), REFUSED, "and after it");
++    for named in [false, true] {
++        assert_eq!(browser.send(named, "POST", "/v1/session/refresh", "", &[]).status, 200);
++        assert_eq!(browser.writes(false), REFUSED, "a refreshed session");
++        assert_eq!(browser.writes(true), WRITTEN);
++    }
++}
++
++#[test]
++fn an_older_page_writes_nothing_after_any_sign_in() {
++    let h = two_listeners();
++    let browser = Browser::new(&h);
++    // The API is out and the web app is not, or the release falls between the two halves of a sign-in.
++    browser.sign_in(false, "bob@example.com");
++    assert_eq!(browser.writes(false), REFUSED);
++    assert_eq!(browser.writes(true), WRITTEN);
++    assert_eq!(browser.writes(false), REFUSED);
++    // On a page of now, and back to the listener before: a page cannot tell which of her sign-ins it is of.
++    for email in ["alice@example.com", "bob@example.com", "alice@example.com"] {
++        browser.sign_in(true, email);
++        assert_eq!(browser.writes(false), REFUSED);
++        assert_eq!(browser.writes(true), WRITTEN);
++    }
++}
++
++/// Every write that the web app and the API agree on, so a new one has to be decided on here too.
++#[test]
++fn an_older_page_can_only_sign_in_and_out() {
++    let h = two_listeners();
++    let browser = signed_in_before(&h, "bob@example.com");
++    let contract: serde_json::Value = serde_json::from_str(include_str!("api-web-contract.json")).unwrap();
++    let routes = contract["routes"].as_array().unwrap().iter().map(|route| {
++        let text = |key: &str| route[key].as_str().unwrap().to_string();
++        (text("method"), text("path"))
++    });
++    let others = [("POST", "/v1/me/export"), ("POST", "/v1/plays"), ("DELETE", "/v1/me/devices/tab-1"), ("PUT", "/v1/me/library/album/x/pin"), ("POST", "/v1/me/playlists?daylist=morning")];
++    let mut open: Vec<String> = Vec::new();
++    for (method, path) in routes.chain(others.map(|(method, path)| (method.into(), path.into()))) {
++        if method == "GET" {
++            continue;
++        }
++        let request = |cookie: Option<String>, authorization: Option<String>| Request {
++            method: method.clone(), path: path.clone(), cookie, authorization, origin: Some(ORIGIN.into()), stripe_signature: None, body: Vec::new(),
++        };
++        let refused = |req: &Request, named| crate::handlers::refuse_older_page(req, named).map(|response| response.status);
++        let by_cookie = request(Some(browser.cookie()), None);
++        assert_eq!(refused(&by_cookie, true), None, "{method} {path}");
++        assert_eq!(refused(&request(None, None), false), None, "nobody is signed in: {method} {path}");
++        assert_eq!(refused(&request(None, Some("Bearer ntk_test".into())), false), None, "a native app: {method} {path}");
++        match refused(&by_cookie, false) {
++            None => open.push(format!("{method} {path}")),
++            status => assert_eq!(status, Some(412)),
++        }
++    }
++    open.sort();
++    open.dedup();
++    assert_eq!(open, [
++        "POST /v1/auth/magic/finish",
++        "POST /v1/auth/magic/start",
++        "POST /v1/auth/passkey/login/finish",
++        "POST /v1/auth/passkey/login/start",
++        "POST /v1/auth/passkey/register/finish",
++        "POST /v1/auth/passkey/register/start",
++        "POST /v1/session/logout",
++        "POST /v1/session/refresh",
++    ]);
++}
++
++#[test]
++fn an_older_page_can_still_read_and_sign_out() {
++    let h = two_listeners();
++    let browser = signed_in_before(&h, "bob@example.com");
++    let import = browser.send(false, "POST", "/v1/me/playlists/import", r#"{"playlists": [{"local_id": "old", "name": "Old", "track_mbids": []}]}"#, &[]);
++    assert_eq!(import.status, 412);
++    assert!(import.set_cookie.is_none());
++    assert_eq!(browser.send(false, "GET", "/v1/me/likes", "", &[]).status, 200);
++    assert_eq!(browser.send(false, "POST", "/v1/session/refresh", "", &[]).status, 200);
++    assert_eq!(browser.send(false, "POST", "/v1/session/revoke-all", "", &[]).status, 412);
++    assert_eq!(browser.send(false, "POST", "/v1/session/logout", "", &[]).status, 200);
++    assert_eq!(browser.send(false, "POST", "/v1/me/playlists", "{}", &[]).status, 401, "signed out");
++}
+diff --git a/workers/api/tests/fixtures/private_media_relay.rs b/workers/api/tests/fixtures/private_media_relay.rs
+index 5271bd3d08..87c0b4cf79 100644
+--- a/workers/api/tests/fixtures/private_media_relay.rs
++++ b/workers/api/tests/fixtures/private_media_relay.rs
+@@ -115,6 +115,7 @@ fn browser_issue_selects_only_armed_verified_sessions_and_projects_five_fields()
+         let headers = [
+             selector.map(|value| ("x-nntune-browser-playback".into(), value.into())),
+             binding.map(|value| (SESSION_BINDING_HEADER.into(), value.into())),
++            Some((PAGE_HEADER.into(), "1".into())),
+         ]
+         .into_iter()
+         .flatten()
+@@ -384,6 +385,7 @@ fn browser_grants_and_media_refuse_a_removed_cohort_member() {
+         let headers = HashMap::from([
+             ("x-nntune-browser-playback".into(), "1".into()),
+             (SESSION_BINDING_HEADER.into(), session_binding(&claims)),
++            (PAGE_HEADER.into(), "1".into()),
+         ]);
+         let req = Request {
+             method: "POST".into(),
+@@ -477,7 +479,7 @@ fn operator_source_stays_closed_without_a_bound_browser_receipt_and_reopens_clea
+     let bind = session_binding(&block_on(ctx.authenticate(&media, false)).unwrap().0);
+     let issue = |body: Value| {
+         let req = Request { method: "POST".into(), path: "/v1/plays".into(), origin: Some(ORIGIN.into()), body: body.to_string().into_bytes(), ..media.clone() };
+-        let hdrs = HashMap::from([("x-nntune-browser-playback".into(), "1".into()), (SESSION_BINDING_HEADER.into(), bind.clone())]);
++        let hdrs = HashMap::from([("x-nntune-browser-playback".into(), "1".into()), (SESSION_BINDING_HEADER.into(), bind.clone()), (PAGE_HEADER.into(), "1".into())]);
+         block_on(handle_with_transport_headers(&ctx, req, &hdrs))
+     };
+     let relay_refused = || {
+@@ -741,6 +743,7 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
+         let headers = HashMap::from([
+             ("x-nntune-browser-playback".into(), "1".into()),
+             (SESSION_BINDING_HEADER.into(), bind.clone()),
++            (PAGE_HEADER.into(), "1".into()),
+         ]);
+         block_on(handle_with_transport_headers(&media_relay_context(h), req, &headers))
+     };
