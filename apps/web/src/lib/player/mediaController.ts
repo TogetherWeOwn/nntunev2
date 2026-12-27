@@ -299,9 +299,8 @@ export function createMediaController(
 		if (transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
 			transport.matches(() => queue.snapshot === base)) {
 			if (grantBusy()) return;
-			const target = currentTrack(next);
-			const source = target && queue.sourceForQueuedPlay(target.id);
-			if (source) void playSelected(next, next.currentIndex, source);
+			void graph.wake();
+			void prepareQueueStep(next, nextTrack);
 			return;
 		}
 		if (queue.snapshot !== base) return;
@@ -343,10 +342,26 @@ export function createMediaController(
 		if (grantBusy()) return;
 		const previous = previousTrack(base, skip);
 		if (previous === base) return;
-		const target = currentTrack(previous);
+		void prepareQueueStep(previous, previousTrack, { retireSuperseded: true });
+	}
+
+	async function prepareQueueStep(
+		next: QueueState, step: (state: QueueState, skip?: SkipTrack) => QueueState | undefined,
+		options: { isCurrent?: () => boolean; autoAdvance?: boolean; failureMessage?: string; retireSuperseded?: boolean } = {}
+	): Promise<void> {
+		const target = currentTrack(next);
 		const source = target && queue.sourceForQueuedPlay(target.id);
-		if (target && source) void preparePlay(target.id, source.isCurrent,
-			(grant) => playSelected(previous, previous.currentIndex, grant, '', grant), { retireSuperseded: true });
+		if (!target || !source) return;
+		return preparePlay(target.id, () => source.isCurrent() && (options.isCurrent?.() ?? true), async (grant) => {
+			// Identity enrichment preserves the revision but can change which track the step selects.
+			const live = queue.snapshot;
+			const updated = live.tracks === next.tracks ? next : step(live, skip);
+			if (updated && currentTrack(updated)?.id === target.id) {
+				return playSelected(updated, updated.currentIndex, grant, '', grant);
+			}
+			grant.protectedPlay?.close();
+			if (updated && updated !== live) return prepareQueueStep(updated, step, options);
+		}, options);
 	}
 
 	const queueTransport = { playCurrent, pauseCurrent, onNext: () => nextFromQueue('system'), onPrevious: previousFromTransport };
@@ -717,10 +732,11 @@ export function createMediaController(
 		generation = ++endGeneration;
 		announce('');
 		if (!ownsOrigin()) return;
-		const result = naturalEndPolicy(base, {
+		const endContext = {
 			repeat: get(repeat), radioActive: false, continueRadio: false,
 			sleepComplete: sleepTimer.observeEnd(natural), playing: true, validEnd: true, skip
-		});
+		};
+		const result = naturalEndPolicy(base, endContext);
 		if (result.action !== 'play' || !ownsOrigin()) return;
 		const track = currentTrack(result.queue);
 		if (selection.prepare && track) {
@@ -734,10 +750,12 @@ export function createMediaController(
 			const handoff = () => {
 				const early = held;
 				held = undefined;
-				return early ? playSelected(result.queue, index, early, '', early) : preparePlay(track.id,
-					() => audio.ended && evidence.isCurrent() && ownsOrigin(),
-					(grant) => playSelected(result.queue, index, grant, '', grant),
-					{ autoAdvance: true, failureMessage, retireSuperseded: true });
+				if (early) return playSelected(result.queue, index, early, '', early);
+				return prepareQueueStep(result.queue, (state) => {
+					const updated = naturalEndPolicy(state, endContext);
+					return updated.action === 'play' ? updated.queue : undefined;
+				}, { isCurrent: () => audio.ended && evidence.isCurrent() && ownsOrigin(),
+					autoAdvance: true, failureMessage, retireSuperseded: true });
 			};
 			const armed = playIntent;
 			let onlineSeen = false, retryStarted = false, listenerArmed = false;
