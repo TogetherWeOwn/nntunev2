@@ -44,7 +44,7 @@ async function engineForNextTrack(current: PlayerEngine): Promise<PlayerEngine> 
 	try { return connectOutput(next); } catch { return current; }
 }
 
-export function createProtectedStarter(fetchPiece: FetchPiece) {
+export function createProtectedStarter(fetchPiece: FetchPiece, onClose: () => void = () => {}, isStarting?: () => boolean) {
 	const plays = new Map<string, ProtectedPlay>();
 	let engine: Promise<PlayerEngine> | undefined;
 	let view: Promise<ProtectedPlay['view']> | undefined;
@@ -114,6 +114,8 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 				}
 				if (loaded !== current) {
 					engine = Promise.resolve(loaded);
+					// Closing the old engine ends a Play that still waits there, and its pause would cancel this start.
+					for (const play of plays.values()) play.playback.dispatchEvent(new CustomEvent('renewing', { detail: answer.playId }));
 					current.dispose();
 					current = loaded;
 				}
@@ -122,13 +124,20 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 					renewing.replace(playback);
 					return { reply: settled, play: renewing };
 				}
-				const play = createProtectedPlay(answer.playId, shown, playback, () => { plays.delete(answer.playId); });
+				const play = createProtectedPlay(answer.playId, shown, playback, () => {
+					plays.delete(answer.playId);
+					onClose();
+				}, isStarting);
 				plays.set(answer.playId, play);
 				return { reply: settled, play, discard: () => play.close() };
 			} finally {
 				// The current song plays on until its successor is open, so a refused start drops only the replacement.
 				if (loaded !== current) loaded.dispose();
 			}
+		},
+		/** No start is under way: a Play that still waits for the engine can no longer begin. */
+		release(): void {
+			for (const play of plays.values()) play.playback.dispatchEvent(new Event('released'));
 		},
 		dispose(): void {
 			disposed = true;

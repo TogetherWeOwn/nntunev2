@@ -24,6 +24,9 @@ const failures: Record<EngineErrorCode, readonly [2 | 3 | 4, string]> = {
 };
 const isFailure = (code: unknown): code is EngineErrorCode => typeof code === 'string' && code in failures;
 
+type PlayRequest = { resolve: () => void; reject: (error: DOMException) => void };
+type Attempt = { request: PlayRequest | undefined; refused?: boolean };
+
 export class EngineAudio extends EventTarget implements PlaybackElement {
 	readonly selfRendered = true as const;
 	readonly HAVE_METADATA = 1 as const;
@@ -46,7 +49,9 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 	#muted = false;
 	#rate = 1;
 	#playedMs = 0;
-	#playToken = 0;
+	#attempt: Attempt | undefined;
+	/** The play whose open has taken the engine from this one. */
+	#awaiting: string | undefined;
 	#seekToken = 0;
 
 	constructor(host: { readonly isConnected: boolean }, src: string, play: ProtectedPlay, notice: (message: string) => void) {
@@ -57,7 +62,10 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		this.#notice = notice;
 		this.#playback = play.playback;
 		this.#bind(this.#playback);
-		this.#unfollow = play.follow((next) => this.#swap(next));
+		this.#unfollow = play.follow((next) => {
+			if (next) this.#swap(next);
+			else this.#refusePlay();
+		});
 	}
 
 	get isConnected(): boolean { return this.#host.isConnected; }
@@ -112,27 +120,19 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 
 	async play(): Promise<void> {
 		if (this.#error) throw new DOMException('The source is not supported.', 'NotSupportedError');
-		const token = ++this.#playToken;
+		this.#interruptPlay();
 		if (this.#ended) this.#seek(0);
 		if (this.#paused) {
 			this.#paused = false;
 			this.#emit('play');
 		}
-		try {
-			await this.#playback.play();
-		} catch {
-			if (token !== this.#playToken) throw new DOMException('The play() request was interrupted.', 'AbortError');
-			this.#paused = true;
-			this.#emit('pause');
-			throw new DOMException('Playback was not allowed to start.', 'NotAllowedError');
-		}
-		if (token !== this.#playToken) throw new DOMException('The play() request was interrupted.', 'AbortError');
-		this.#waiting = false;
-		this.#emit('playing');
+		return new Promise<void>((resolve, reject) => {
+			void this.#start({ resolve, reject });
+		});
 	}
 
 	pause(): void {
-		this.#playToken += 1;
+		this.#interruptPlay();
 		this.#playback.pause();
 		if (this.#paused) return;
 		this.#paused = true;
@@ -140,7 +140,7 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 	}
 
 	load(): void {
-		this.#playToken += 1;
+		this.#interruptPlay();
 		this.#seekToken += 1;
 		if (!this.#paused) {
 			this.#paused = true;
@@ -158,9 +158,50 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 	destroy(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		this.#awaiting = undefined;
+		this.#interruptPlay();
 		this.#off.abort();
 		this.#unfollow();
 		this.#play.close();
+	}
+
+	#interruptPlay(): void {
+		this.#attempt?.request?.reject(new DOMException('The play() request was interrupted.', 'AbortError'));
+		this.#attempt = undefined;
+	}
+
+	#refusePlay(): void {
+		this.#awaiting = undefined;
+		if (!this.#attempt) return;
+		this.#attempt.request?.reject(new DOMException('Playback was not allowed to start.', 'NotAllowedError'));
+		this.#attempt = undefined;
+		this.#waiting = false;
+		if (!this.#paused) {
+			this.#paused = true;
+			this.#emit('pause');
+		}
+	}
+
+	async #start(request?: PlayRequest): Promise<void> {
+		const attempt: Attempt = { request };
+		this.#attempt = attempt;
+		if (this.#awaiting !== undefined) return;
+		try {
+			await this.#playback.play();
+		} catch {
+			if (this.#attempt !== attempt || this.#awaiting !== undefined) return;
+			// A pause now would cancel the start of another song that is still on its way.
+			if (this.#play.startPending) attempt.refused = true;
+			else this.#refusePlay();
+			return;
+		}
+		if (this.#attempt !== attempt || this.#awaiting !== undefined) return;
+		this.#attempt = undefined;
+		if (request) {
+			this.#waiting = false;
+			if (!this.#ended) this.#emit('playing');
+			request.resolve();
+		}
 	}
 
 	#emit(type: string): void {
@@ -192,7 +233,23 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 	#bind(playback: EnginePlayback): void {
 		this.#off.abort();
 		this.#off = new AbortController();
+		this.#awaiting = undefined;
 		const { signal } = this.#off;
+		playback.addEventListener('renewing', (event) => {
+			// A pause here would cancel the start of another song. That start ends this Play when it commits, and 'released' does when it does not.
+			if (event instanceof CustomEvent) this.#awaiting = event.detail;
+		}, { signal });
+		playback.addEventListener('released', () => {
+			if (this.#awaiting !== undefined || this.#attempt?.refused) this.#refusePlay();
+		}, { signal });
+		playback.addEventListener('renewalfailed', () => {
+			if (this.#awaiting !== this.#play.playId) return;
+			this.#refusePlay();
+			if (!this.#paused && !this.#error) {
+				this.#paused = true;
+				this.#emit('pause');
+			}
+		}, { signal });
 		playback.addEventListener('state', (event) => {
 			if (event instanceof CustomEvent) this.#onState(event.detail);
 		}, { signal });
@@ -218,7 +275,7 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 			this.#emit('waiting');
 		} else if (state === 'playing' && this.#waiting) {
 			this.#waiting = false;
-			if (!this.#paused) this.#emit('playing');
+			if (!this.#paused && !this.#attempt?.request) this.#emit('playing');
 		}
 	}
 
@@ -234,15 +291,14 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		const at = this.#target ?? this.#playback.positionMs();
 		this.#playback = next;
 		this.#bind(next);
-		this.#waiting = false;
 		next.setVolume(this.#muted ? 0 : this.#volume);
 		try { next.setRate(this.#rate); } catch {}
 		if (at > 0) next.seek(at).catch(() => {});
-		if (!this.#paused) {
-			next.play().catch(() => {
-				this.#paused = true;
-				this.#emit('pause');
-			});
+		if (this.#paused) {
+			this.#waiting = false;
+			this.#interruptPlay();
+		} else {
+			void this.#start(this.#attempt?.request);
 		}
 	}
 }
