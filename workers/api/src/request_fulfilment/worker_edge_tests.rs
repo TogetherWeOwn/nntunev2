@@ -519,7 +519,7 @@ fn a_matched_album_still_names_the_song_without_an_isrc_and_a_single_track_remat
         state: State::Fetching {
             scope: FetchScope::Track,
             chosen,
-            source_job_id: Some("sj-r2".into()),
+            source_job_id: Some("sj-track-r2".into()),
             slot_reserved: true,
         },
         attempts: 0,
@@ -534,9 +534,9 @@ fn a_matched_album_still_names_the_song_without_an_isrc_and_a_single_track_remat
     };
     assert_eq!(block_on(d.store.insert(&legacy)), Ok(true));
     d.source.jobs.borrow_mut().insert(
-        "sj-r2".into(),
+        "sj-track-r2".into(),
         FetchJob {
-            job_id: JobId::parse("sj-r2").unwrap(),
+            job_id: JobId::parse("sj-track-r2").unwrap(),
             kind: FetchKind::Track,
             source_id: SourceId::parse("t1").unwrap(),
             state: JobState::Completed {
@@ -548,7 +548,12 @@ fn a_matched_album_still_names_the_song_without_an_isrc_and_a_single_track_remat
         },
     );
     block_on(run_tick(&d, POLL_SECS)).unwrap();
-    assert_eq!(d.store.job("r2").unwrap().state, State::Matching);
+    let job = d.store.job("r2").unwrap();
+    assert_eq!(job.state.as_str(), "fetching", "{job:?}");
+    assert_eq!(
+        started_kinds(&d),
+        vec![(FetchKind::Album, "alb-1".to_string())]
+    );
     assert!(d.ingest.submitted.borrow().is_empty());
 }
 
