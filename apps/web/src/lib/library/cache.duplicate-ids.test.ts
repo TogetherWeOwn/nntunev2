@@ -52,6 +52,18 @@ describe('toLibraryItems keeps duplicate library IDs out of keyed rendering', ()
 		expect(toLibraryItems([first, conflicting])).toEqual([first]);
 	});
 
+	it('keeps the first row per occurrence key even when stream IDs conflict', () => {
+		const items = [
+			{ id: 'a', occurrence_key: 'job:1', title: 'First' },
+			{ id: 'b', occurrence_key: 'job:1', title: 'Other', artist: 'Other Artist' },
+			{ id: 'b', occurrence_key: 'job:2', title: 'Other', artist: 'Other Artist' }
+		];
+		expect(toLibraryItems({ items })).toEqual([
+			{ id: 'a', occurrence_key: 'job:1', title: 'First' },
+			{ id: 'b', occurrence_key: 'job:2', title: 'Other', artist: 'Other Artist' }
+		]);
+	});
+
 	it('keeps the first valid occurrence when invalid rows are interleaved', () => {
 		const result = toLibraryItems([
 			{ id: '' },

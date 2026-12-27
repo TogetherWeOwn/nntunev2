@@ -101,19 +101,23 @@ fn empty_and_overlong_user_ids_are_bad_request() {
         Err(ProbeError::BadRequest("invalid user_id"))
     );
 
-    let long = "u".repeat(MAX_USER_ID_LEN + 1);
-    assert_eq!(long.len(), 129);
-    let overlong = serde_json::to_vec(&BodyRequest {
-        job_id: "job_01".into(),
-        user_id: long.clone(),
-        idempotency_key: "idem_01".into(),
-        segment_id: SEGMENT.into(),
-    })
-    .expect("overlong user_id envelope serializes");
-    assert_eq!(
-        parse_body_request(&overlong, &long),
-        Err(ProbeError::BadRequest("invalid user_id"))
-    );
+    for long in [
+        "u".repeat(MAX_USER_ID_LEN + 1),
+        format!("{}é", "u".repeat(MAX_USER_ID_LEN - 1)),
+    ] {
+        assert_eq!(long.len(), 129);
+        let overlong = serde_json::to_vec(&BodyRequest {
+            job_id: "job_01".into(),
+            user_id: long.clone(),
+            idempotency_key: "idem_01".into(),
+            segment_id: SEGMENT.into(),
+        })
+        .expect("overlong user_id envelope serializes");
+        assert_eq!(
+            parse_body_request(&overlong, &long),
+            Err(ProbeError::BadRequest("invalid user_id"))
+        );
+    }
 }
 
 #[test]

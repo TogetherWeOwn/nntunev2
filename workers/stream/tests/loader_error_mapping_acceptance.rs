@@ -58,6 +58,14 @@ fn authorization_gate_applies_to_unavailable_as_well() {
 }
 
 #[test]
+fn not_found_preserves_404_and_request_id_without_authorization() {
+    let request_id = "123e4567-e89b-42d3-9456-426614174000";
+    let mapped = map(LoaderDenial::NotFound, request_id, false);
+    assert_eq!(mapped.status(), 404);
+    assert_eq!(mapped.body(), exact(request_id, "not_found"));
+}
+
+#[test]
 fn invalid_request_ids_yield_the_fresh_unrelated_uuid() {
     let upper = REQUEST.to_ascii_uppercase();
     let long = "a".repeat(500);
