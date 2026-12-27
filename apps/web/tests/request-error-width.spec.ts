@@ -62,15 +62,16 @@ test('each failed mix request copies its own code while notifications are visibl
 		json: { generated_for: '2026-12-09', week: '2026-W50', reason: null, mixes: [mix] }
 	}));
 	const codes = [reference, 'fedcba9876543210'];
-	let request = 0;
+	let request = codes.length;
 	await page.route('**/v1/track-requests', (route) => route.fulfill({
-		status: 503, headers: { 'x-request-id': codes[request++]! }, json: { code: 'unavailable', message: 'down', retryable: true }
+		status: 503, headers: { 'x-request-id': codes[--request]! }, json: { code: 'unavailable', message: 'down', retryable: true }
 	}));
 	await page.goto('/made-for-you/daily-1');
 	const list = page.getByRole('list', { name: 'Not on NNTune yet' });
 	const rows = list.getByRole('listitem');
-	for (const [i, code] of codes.entries()) {
-		await rows.nth(i).getByRole('button', { name: /^Request / }).click();
+	await list.evaluate((node) => node.scrollIntoView({ block: 'end' }));
+	for (const [i, code] of [...codes.entries()].reverse()) {
+		await rows.nth(i).getByRole('button', { name: /^Request / }).click({ timeout: 2000 });
 		await expect(rows.nth(i).getByRole('alert')).toContainText(code);
 	}
 
