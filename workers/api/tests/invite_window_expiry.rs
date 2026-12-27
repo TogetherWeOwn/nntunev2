@@ -12,4 +12,10 @@ fn nine_fresh_plus_one_stale_is_allowed() {
         invite_attempt_allowed(&attempts, NOW),
         "9 fresh + 1 stale-at-cutoff must be allowed (stale does not count)"
     );
+
+    attempts[9] = cutoff + 1;
+    assert!(
+        !invite_attempt_allowed(&attempts, NOW),
+        "10 fresh attempts must block the next attempt"
+    );
 }

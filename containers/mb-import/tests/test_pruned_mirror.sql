@@ -60,6 +60,14 @@ SELECT ('b0000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid,
        'Été étété ' || slot
 FROM generate_series(1, 260) slot;
 
+-- "Planet" shares 7 of 10 trigrams with this label. The ordinary search excludes it at 0.7.
+INSERT INTO public.mb_artist (mbid, name, sort_name)
+VALUES ('20000000-0000-0000-0000-000000000003', 'Planet Go', 'Planet Go');
+INSERT INTO public.mb_release (mbid, title)
+VALUES ('a0000000-0000-0000-0000-000000000001', 'Planet Go');
+INSERT INTO public.mb_recording (mbid, title, track_no)
+VALUES ('10000000-0000-0000-0000-000000000005', 'Planet Go', 1);
+
 \ir ../prune-mirror.sql
 
 DO $$
@@ -133,7 +141,7 @@ BEGIN
        OR (SELECT count(*) FROM mb_pruned.mb_track_pages) <> 2
        OR (SELECT track_ends FROM mb_pruned.mb_track_pages WHERE bucket = 0)
            IS DISTINCT FROM ARRAY[1, 3, 3]
-       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 4 THEN
+       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 5 THEN
         RAISE EXCEPTION 'release packing lost multiplicity or an empty release';
     END IF;
     IF (SELECT count(*) FROM mb_pruned.mb_recording WHERE release_mbid IS NULL AND track_no IS NULL) <> 262
@@ -188,21 +196,33 @@ BEGIN
     END IF;
     FOREACH floor IN ARRAY ARRAY['0.7', '0.5', '0.4', '0.3'] LOOP
         PERFORM set_config('pg_trgm.similarity_threshold', floor, true);
-        FOREACH wanted IN ARRAY ARRAY['Été étété', 'Track', 'Amélie', 'zxxzzqzz', '!!!'] LOOP
+        FOREACH wanted IN ARRAY ARRAY['Été étété', 'Track', 'Amélie', 'Planet', 'zxxzzqzz', '!!!'] LOOP
             FOREACH page_at IN ARRAY ARRAY[0, 2, 255] LOOP
                 IF EXISTS (
                     WITH expected AS (
-                        SELECT mbid, title, similarity(title, wanted)
-                        FROM public.mb_recording WHERE title % wanted
-                        ORDER BY 3 DESC, title, mbid LIMIT 8 OFFSET page_at
+                        (SELECT 'artist' AS kind, mbid, name AS label, similarity(name, wanted) AS score
+                         FROM public.mb_artist WHERE name % wanted
+                         ORDER BY 4 DESC, 3, 2 LIMIT 8 OFFSET page_at)
+                        UNION ALL
+                        (SELECT 'release', mbid, title, similarity(title, wanted)
+                         FROM public.mb_release WHERE title % wanted
+                         ORDER BY 4 DESC, 3, 2 LIMIT 8 OFFSET page_at)
+                        UNION ALL
+                        (SELECT 'recording', mbid, title, similarity(title, wanted)
+                         FROM public.mb_recording WHERE title % wanted
+                         ORDER BY 4 DESC, 3, 2 LIMIT 8 OFFSET page_at)
                     ), actual AS (
-                        SELECT * FROM mb_pruned.mb_recording_search(wanted, 8, page_at)
+                        SELECT 'artist', * FROM mb_pruned.mb_artist_search(wanted, 8, page_at)
+                        UNION ALL
+                        SELECT 'release', mbid, label, score FROM mb_pruned.mb_release_search(wanted, 8, page_at)
+                        UNION ALL
+                        SELECT 'recording', * FROM mb_pruned.mb_recording_search(wanted, 8, page_at)
                     )
                     (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                     UNION ALL
                     (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
                 ) THEN
-                    RAISE EXCEPTION 'recording search mismatch for % at threshold %, offset %', wanted, floor, page_at;
+                    RAISE EXCEPTION 'search mismatch for % at threshold %, offset %', wanted, floor, page_at;
                 END IF;
             END LOOP;
         END LOOP;

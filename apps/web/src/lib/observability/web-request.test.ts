@@ -52,6 +52,22 @@ it('passes successful asset responses and errors already handled by the hook thr
 	expect(log).not.toHaveBeenCalled();
 });
 
+it('adds a reference and logs a text server error only once across two passes', async () => {
+	const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+	const start = Date.now();
+	const original = new Response('Service unavailable', { status: 503 });
+	const first = await finishUnreferencedWebError(original, request, start, buildSha);
+	const second = await finishUnreferencedWebError(first, request, start, buildSha);
+
+	expect(second.status).toBe(503);
+	expect(second.headers.get('x-request-id')).toBe(requestId);
+	expect(await second.text()).toBe(`Service unavailable (reference ${requestId})`);
+	expect(second).toBe(first);
+	expect(log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+		fields: expect.objectContaining({ request_id: requestId, status_code: 503 })
+	}));
+});
+
 it('overrides weaker security headers a route set', () => {
 	vi.spyOn(console, 'log').mockImplementation(() => {});
 	const routeHeaders = {
