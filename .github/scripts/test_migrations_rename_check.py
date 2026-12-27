@@ -1016,6 +1016,18 @@ class GitFixture(unittest.TestCase):
                         self.assertRaisesRegex(history.HistoryError, diagnostic):
                     history.verify(self.root, self.base, head, manifest(entries), unapplied=tuple(records))
 
+    def test_unapplied_rename_rejects_duplicate_reviewed_destinations(self):
+        entries, original, legacy = self.unapplied_restack()
+        exact = replace(legacy, reviewed_merge=original)
+        self.git("commit", "--amend", "-qm", "rebuild the reviewed merge")
+        rebuilt = self.git("rev-parse", "HEAD")
+        updated = replace(legacy, reviewed_merge=rebuilt)
+        text = manifest(entries)
+        history.verify(self.root, self.base, rebuilt, text, unapplied=(updated,))
+        for pins in ((exact, legacy), (legacy, exact), (exact, updated), (updated, updated)):
+            with self.subTest(pins=pins), self.assertRaises(history.HistoryError):
+                history.verify(self.root, self.base, rebuilt, text, unapplied=pins)
+
     def test_unapplied_rename_rejects_forgery_and_prefix_edits(self):
         entries, head, pin = self.unapplied_restack()
         entries[1]["source_rename_history"] = [dict(zip(history.EDGE_KEYS,
