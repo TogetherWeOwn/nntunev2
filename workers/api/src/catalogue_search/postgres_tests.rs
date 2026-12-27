@@ -133,6 +133,92 @@ async fn tag_new_finds_only_releases_of_this_calendar_year() {
 }
 
 #[tokio::test]
+async fn a_turkish_capital_i_with_a_dot_finds_the_names_that_have_it() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("İzzmir", 0), ("İzzmir'de", 0)]).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, names) in [
+        ("izzmir", &["İzzmir", "İzzmir'de"][..]),
+        ("İzzmir", &["İzzmir", "İzzmir'de"]),
+        ("İZZMİR", &["İzzmir", "İzzmir'de"]),
+        ("izzmir'de", &["İzzmir'de"]),
+        ("İzzmir'de", &["İzzmir'de"]),
+    ] {
+        let expected = set(names.iter().copied());
+        let found = search(&tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&format!("q={typed}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &suggest)
+            .await
+            .unwrap();
+        let tagged = search(&tx, &format!("artist:{typed}")).await;
+        for (place, titles) in [
+            ("artists", set(found.artists.iter().map(|a| &*a.name))),
+            ("albums", set(found.albums.iter().map(|a| &*a.title))),
+            ("songs", set(found.tracks.iter().map(|t| &*t.title))),
+            ("suggest", set(suggested.iter().map(|s| &*s.title))),
+            ("artist:", set(tagged.tracks.iter().map(|t| &*t.title))),
+        ] {
+            if titles != expected {
+                wrong.push(format!("{typed} in {place}: {titles:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_separate_combining_dot_distinguishes_two_artists() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let dotted = "I\u{307}pekli";
+    seed(&tx, &[(dotted, 0), ("Ipekli", 0)]).await;
+
+    for typed in [dotted, "i\u{307}pekli"] {
+        for prefix in ["", "artist:", "album:", "track:"] {
+            let q = format!("{prefix}{typed}");
+            let found = search(&tx, &q).await;
+            assert_eq!(
+                set(found.tracks.iter().map(|t| &*t.title)),
+                set([dotted]),
+                "{q}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_capital_dotted_i_finds_the_same_title_on_libc_and_icu() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("İzmir", 0), ("Ixzmir", 0)]).await;
+
+    for q in ["İzmir", "artist:İzmir"] {
+        let found = search(&tx, q).await;
+        assert_eq!(
+            set(found.albums.iter().map(|a| &*a.title)),
+            set(["İzmir"]),
+            "{q}"
+        );
+        assert_eq!(
+            set(found.tracks.iter().map(|t| &*t.title)),
+            set(["İzmir"]),
+            "{q}"
+        );
+    }
+    let query = crate::catalogue_suggest::parse_suggest_query("q=İzmir").unwrap();
+    let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &query)
+        .await
+        .unwrap();
+    assert_eq!(set(suggested.iter().map(|s| &*s.title)), set(["İzmir"]));
+}
+
+#[tokio::test]
 async fn punctuation_matches_its_own_spellings_and_no_other_character() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
