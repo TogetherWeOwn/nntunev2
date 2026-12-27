@@ -227,8 +227,10 @@ async fn an_owner_retry_leaves_one_live_job_for_its_target() {
          INSERT INTO track_request_supporters VALUES ('rt-request', 'rt-owner', 1);"
     );
     pg.batch_execute(&seed).await.unwrap();
-    let live = "SELECT string_agg(request_id || ':' || state, ',' ORDER BY request_id) \
-                FROM fulfilment_jobs WHERE target_mbid LIKE 'c0c%3' AND state <> 'failed'";
+    let live = format!(
+        "SELECT string_agg(request_id || ':' || state, ',' ORDER BY request_id) \
+         FROM fulfilment_jobs WHERE target_mbid = '{MBID}' AND state <> 'failed'"
+    );
     let stop = async |id: &str, reason: &str, now| {
         let mut job = store.get(id).await.unwrap().unwrap();
         job.state = State::Failed {
@@ -256,11 +258,11 @@ async fn an_owner_retry_leaves_one_live_job_for_its_target() {
     assert!(store.queue_follow_up(MBID, NOW + WEEK).await.unwrap());
     let running = format!("{follow_up}:queued");
     assert!(!retry(NOW + WEEK).await, "the follow-up is on it already");
-    assert_eq!(text(&pg, live).await, running);
+    assert_eq!(text(&pg, &live).await, running);
 
     stop(&follow_up, "not_on_source", NOW + 2 * WEEK).await;
     assert!(retry(NOW + WEEK).await, "nothing else works on the song");
-    assert_eq!(text(&pg, live).await, "rt-request:queued");
+    assert_eq!(text(&pg, &live).await, "rt-request:queued");
     assert!(!store.queue_follow_up(MBID, NOW + 2 * WEEK).await.unwrap());
 
     // A retry waits for an admission that holds the target, then sees its job.
@@ -277,7 +279,7 @@ async fn an_owner_retry_leaves_one_live_job_for_its_target() {
         rival.batch_execute("COMMIT").await.unwrap();
     };
     assert!(!tokio::join!(retry(NOW + 2 * WEEK), commit).0);
-    assert_eq!(text(&pg, live).await, running);
+    assert_eq!(text(&pg, &live).await, running);
     stop(&follow_up, "source_rejected", NOW).await;
 
     // An edition job (<request>.<release>) in needs_review does not block its own retry,
