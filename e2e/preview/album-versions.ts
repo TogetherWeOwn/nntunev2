@@ -5,7 +5,11 @@ const original = '460094ec-b903-5483-93cb-a427f2b07c8e';
 const remaster = '2d9de022-7c56-5a1a-a3d6-ee8fd77f567f';
 const title = 'Paper Boats (2023 Remaster)';
 
+// Leaving a page that is still reading adds its database sessions to the next page's. Best effort.
+export const quiet = (page: Page) => page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+
 export async function showUnavailable(page: Page, origin: string, show: boolean) {
+  await quiet(page);
   await page.goto(`${origin}/settings`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await expect(page.locator('html[data-hydrated]')).toBeAttached({ timeout: 30_000 });
   const toggle = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
