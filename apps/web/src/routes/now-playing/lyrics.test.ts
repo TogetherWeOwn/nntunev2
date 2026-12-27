@@ -102,7 +102,7 @@ it('uses the camelCase lyrics contract and clears the highlight at an empty cue'
 	};
 	const parsed = parseTrackLyrics(id, result);
 	expect(parsed?.lines).toEqual(result.lines);
-	expect([0, 500, 1010, 1510].map((time) => activeLyricIndex(parsed?.lines ?? [], time))).toEqual([-1, 0, 1, 2]);
+	expect([0, 0.5, 1.01, 1.51].map((time) => activeLyricIndex(parsed?.lines ?? [], time))).toEqual([-1, 0, 1, 2]);
 	expect(parseTrackLyrics('11111111-2222-4333-8444-555555555556', result)).toBeNull();
 	expect(parseTrackLyrics(id, { ...result, trackId: undefined, track_id: id })).toBeNull();
 });
