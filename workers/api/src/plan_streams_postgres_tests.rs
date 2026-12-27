@@ -37,6 +37,7 @@ mod plan_streams {
         let now = i64::try_from(wall()).unwrap();
         let mut sql = vec!["SET session_replication_role = replica".to_owned()];
         for table in [
+            "stream_play_ledger",
             "member_away",
             "member_handoffs",
             "device_commands",
@@ -425,6 +426,14 @@ mod plan_streams {
         assert_eq!(rig.holders(MEMBER).await, ["laptop", "tablet"]);
         assert_eq!(rig.play(&member, "phone", 0, Some(&phone)).await, None, "its place is taken");
 
+        // The stream worker reports cumulative bytes for each granted play.
+        let started = wall() - 10;
+        let meter = async |play: &str, bytes, at| {
+            let window = crate::ledger::prepare_play_window(MEMBER, &song(1), play, bytes, None, None, at).unwrap();
+            rig.store.record_play_window(&window).await.unwrap();
+        };
+        meter(&laptop, 96_000, started).await;
+
         // The laptop's music has moved to the phone. Play on the laptop then stops one device, not the phone as well.
         let seq = rig.ask(MEMBER, &member, "phone", "laptop", 0).await;
         assert_eq!(told_to("tablet", 2, false, 0).await, [""; 0]);
@@ -432,6 +441,7 @@ mod plan_streams {
         told_to("laptop", 1, true, seq).await;
         assert_eq!(told_to("phone", 0, true, 0).await, ["transfer"]);
         let phone = rig.play(&member, "phone", 1, None).await.unwrap();
+        meter(&phone, 48_000, started + 2).await;
         told_to("phone", 1, false, seq).await;
         assert_eq!(rig.holders(MEMBER).await, ["phone", "tablet"]);
         rig.later(MEMBER, 1).await;
@@ -444,7 +454,17 @@ mod plan_streams {
         // Back to one: what plays goes on to its end, and the next start leaves one lease.
         owner_sets(1).await;
         rig.later(MEMBER, 5).await;
-        assert_eq!(rig.play(&member, "phone", 1, Some(&phone)).await, Some(phone));
+        let resumed = rig.play(&member, "phone", 1, Some(&phone)).await.unwrap();
+        assert_eq!(resumed, phone);
+        meter(&resumed, 144_000, started + 3).await;
+        // The transfer keeps both plays. Resume grows the phone's one second to three.
+        let history = rig.store.history_list(MEMBER).await.unwrap();
+        let plays: Vec<_> = history.iter().map(|row| (&row.play_id, &row.track_id, row.stream_seconds)).collect();
+        assert_eq!(plays, [(&phone, &song(1), 3), (&laptop, &song(1), 2)]);
+        let total: i64 = rig.db.query_one(
+            "SELECT sum(stream_seconds) FROM public.stream_play_ledger WHERE user_id = $1", &[&MEMBER],
+        ).await.unwrap().get(0);
+        assert_eq!(total, 5);
         assert_eq!(rig.holders(MEMBER).await, ["phone", "tablet"]);
         let next = json!({"track_id": song(3), "session_id": "phone", "request_id": uuid(), "auto_advance": true});
         assert_eq!(rig.send(&member, "/v1/plays", next).await.0, 404, "no next song over the limit");
