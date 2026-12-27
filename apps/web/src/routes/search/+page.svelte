@@ -29,6 +29,7 @@
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import type { PickedId } from '#lib/catalogue/ids.js';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
@@ -182,7 +183,7 @@
 		if (shown?.session.isCurrent()) void run(shown.session);
 		else attempt++;
 	}
-	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => act((session) => playTracks(player, tracks, chosen, undefined, session));
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, picked: PickedId) => act((session) => playTracks(player, tracks, chosen, picked, session));
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 

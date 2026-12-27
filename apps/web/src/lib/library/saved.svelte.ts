@@ -27,7 +27,8 @@ export interface LegacyPlaylist {
 	trackIds: string[];
 }
 
-export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
+/** `alias` is another ID the same entry may have been saved under. Unsaving removes both. */
+export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'> & { alias?: string };
 
 export const MAX_SAVED_ITEMS = 500;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
@@ -328,6 +329,7 @@ function createSavedStore() {
 			sync();
 			if (has(item.kind, item.id)) {
 				remove(item.kind, item.id);
+				if (item.alias && has(item.kind, item.alias)) remove(item.kind, item.alias);
 				return false;
 			}
 			upsert(item);

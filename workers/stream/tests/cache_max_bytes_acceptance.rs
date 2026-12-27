@@ -202,9 +202,9 @@ fn shared_blob_eviction_continues_until_the_cache_is_under_the_cap() {
     );
     assert!(cache.get_track("a").is_none());
     assert!(cache.get_track("b").is_none());
-    assert!(
-        cache.get_track("c").is_some(),
-        "the just-written entry stays"
+    assert_eq!(
+        cache.get_track("c").as_deref(),
+        Some(blob(0xC3, 50).as_slice())
     );
     assert_eq!(cache.blob_count(), 1);
 }

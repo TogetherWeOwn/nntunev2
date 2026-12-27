@@ -27,8 +27,9 @@ export function createLoudnessMeter() {
 		push(meanSquare: number, duration: number): void {
 			if (!(duration > 0) || seconds >= LEVEL_WINDOW_SECONDS) return;
 			if (!(meanSquare > 0) || meanSquareToDb(meanSquare) < LEVEL_SILENCE_DB) return;
-			energy += meanSquare * duration;
-			seconds += duration;
+			const measuredDuration = Math.min(duration, LEVEL_WINDOW_SECONDS - seconds);
+			energy += meanSquare * measuredDuration;
+			seconds += measuredDuration;
 		},
 		get seconds() { return seconds; },
 		get db(): number | null { return seconds > 0 ? meanSquareToDb(energy / seconds) : null; }

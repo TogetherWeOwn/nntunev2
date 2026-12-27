@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyArtistDiscography } from '../helpers/discography.js';
 import {
   RAR_PLAYBACK_FOLLOW_UP,
   REAL_NZB_PATH_ENV,
@@ -1868,6 +1869,59 @@ test.describe('prepare-real-nzb script (offline pins)', () => {
       expect(usage.stderr).toContain('--input');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test.describe('verifyArtistDiscography helper', () => {
+  const html = (dupOtherType?: 'EP' | 'Single' | 'Compilation') => `<!doctype html><html><body><main>
+    <button id="type" aria-label="Release type: All">All</button>
+    <button id="sort" aria-label="Sort and view">Sort and view</button>
+    <div id="menu"></div>
+    <section id="cards"></section>
+  </main><script>
+    const items = [
+      { title: 'Northern Drift', type: 'Album', href: '/album/a1' },
+      { title: 'Glass Harbor', type: 'EP', href: ${dupOtherType === 'EP' ? "'/album/a1'" : "'/album/e1'"} },
+      { title: 'Signal Single', type: 'Single', href: ${dupOtherType === 'Single' ? "'/album/a1'" : "'/album/s1'"} },
+      { title: 'Archive Comp', type: 'Compilation', href: ${dupOtherType === 'Compilation' ? "'/album/a1'" : "'/album/c1'"} }
+    ];
+    let filter = 'All', view = 'List';
+    const menu = document.getElementById('menu');
+    const cards = document.getElementById('cards');
+    const typeBtn = document.getElementById('type');
+    function render() {
+      typeBtn.setAttribute('aria-label', 'Release type: ' + filter);
+      const shown = filter === 'All' ? items : items.filter((i) => i.type === 'Album');
+      cards.innerHTML = shown.map((i) => view === 'List'
+        ? '<article><h2>' + i.title + '</h2><ol><li>Track</li></ol></article>'
+        : '<article><a class="title" href="' + i.href + '">' + i.title + '</a></article>'
+      ).join('');
+    }
+    typeBtn.onclick = () => {
+      menu.innerHTML = ['All', 'Albums'].map((label) => '<button role="menuitemcheckbox">' + label + '</button>').join('');
+      menu.querySelectorAll('button').forEach((b) => b.onclick = () => { filter = b.textContent; menu.innerHTML = ''; render(); });
+    };
+    document.getElementById('sort').onclick = () => {
+      menu.innerHTML = ['List', 'Grid'].map((label) => '<button role="menuitemcheckbox">' + label + '</button>').join('');
+      menu.querySelectorAll('button').forEach((b) => b.onclick = () => { view = b.textContent; menu.innerHTML = ''; render(); });
+    };
+    render();
+  </script></body></html>`;
+
+  test('checks link uniqueness across Albums, EPs, Singles and Compilations', async ({ page }) => {
+    await page.route('https://discography.test/artist/a1/discography', (route) =>
+      route.fulfill({ contentType: 'text/html', body: html() }),
+    );
+    const hrefs = await verifyArtistDiscography(page, 'https://discography.test/artist/a1', expect);
+    expect(hrefs).toEqual(['/album/a1', '/album/e1', '/album/s1', '/album/c1']);
+
+    for (const dup of ['EP', 'Single', 'Compilation'] as const) {
+      await page.unroute('https://discography.test/artist/a1/discography');
+      await page.route('https://discography.test/artist/a1/discography', (route) =>
+        route.fulfill({ contentType: 'text/html', body: html(dup) }),
+      );
+      await expect(verifyArtistDiscography(page, 'https://discography.test/artist/a1', expect)).rejects.toThrow();
     }
   });
 });
