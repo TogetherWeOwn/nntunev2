@@ -488,7 +488,7 @@ security finding requiring a CISO disposition before merge):
 
 ## 13. Future Worker deploy-lane rollback: trust assumptions (docs-only)
 
-**Status (2026-12-07, owner decision): every merge to `main` deploys api,
+**Status (2026-12-07, owner decision): a maintainer's run deploys api,
 mb, Stream and the web Worker to production directly through
 `.github/workflows/deploy-production.yml`; there is no staging deploy and
 no rollback automation — a bad release is fixed forward or reverted on

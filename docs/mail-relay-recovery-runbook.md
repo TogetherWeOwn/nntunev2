@@ -237,11 +237,11 @@ The check and the restore are separate requests, so a release that starts betwee
 ## 5. Finish
 
 1. Run `exit` to leave the recovery shell. Check that it prints `Relay records deleted`.
-2. If the relay code caused the failure, revert it in a pull request. The merge starts a new run, because it changes `ci/production-mail/`.
+2. If the relay code caused the failure, revert it in a pull request. Merge it, then dispatch `deploy-production-mail` on `main`.
 3. If something else caused the failure, fix it. Then dispatch `deploy-production-mail` on `main`.
 4. Confirm that the new run is green. A green run is the only full proof of a release. Then end the hold from step 1.
 
-Restore the old version before you merge the revert. The workflow checks the serving relay before it deploys, so a broken build blocks its own fix.
+Restore the old version before you dispatch the revert. The workflow checks the serving relay before it deploys, so a broken build blocks its own fix.
 
 ## No earlier version
 

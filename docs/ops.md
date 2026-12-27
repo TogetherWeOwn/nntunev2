@@ -395,7 +395,7 @@ fails closed while any other role holds a write grant on it, or on a
 missing, unlisted, sha-mismatched or double-applied migration. That
 comparison, not PR text, is the source of truth for what production has.
 
-Because every merge to `main` deploys production immediately, a migration
+A production deploy ships everything on `main` at once, so a migration
 must work for the release still serving while it runs and for a revert
 afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
@@ -601,10 +601,10 @@ Production keeps `PRODUCTION_INVITES_REQUIRED=true` and issues the owner's
 email-bound invitation. The owner redeems it and enrolls a passkey.
 `production_migrate.py`'s database-admission-gated `migrate` path
 (`ensure_owner_invitation`) issues that invitation; the routine `apply`
-path the production deploy runs on every merge does not. If the owner is
+path the production deploy runs does not. If the owner is
 still a member after signup, this phase needs its own dispatch; now that
-`production-feature-arm.yml` is retired (every merge deploys production
-directly, [Production deploys](#production-deploys)), that dispatch has
+`production-feature-arm.yml` is retired (one workflow deploys production,
+[Production deploys](#production-deploys)), that dispatch has
 not been reconciled with the new single deploy job — resolve this with
 the deploy's owner before relying on the phases below. The phase refuses a ledger with
 pending migrations. Use the same backup, restore rehearsal, database
@@ -862,7 +862,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
-| Migration secret | `PLANETSCALE_MIGRATOR_URL_STAGING` | `PRODUCTION_MIGRATOR_URL`; the production deploy applies pending migrations on every merge ([Migrations](#migrations)) |
+| Migration secret | `PLANETSCALE_MIGRATOR_URL_STAGING` | `PRODUCTION_MIGRATOR_URL`; the production deploy applies pending migrations ([Migrations](#migrations)) |
 
 ## Binding parity check
 
@@ -1187,17 +1187,24 @@ playable-only filtering cannot be checked on a preview.
 
 ## Production deploys
 
-Every merge to `main` deploys production, unless it changes only the files
-in the deploy workflow's `paths-ignore`, mainly tests. There is no gate, no board
-approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
-builds the api and stream Workers, then in one job applies pending
+A merge to `main` changes nothing in production. Start a deploy of the head of
+`main` once its `Check` is green:
+
+```sh
+gh workflow run deploy-production.yml --ref main
+```
+
+Nothing else starts it. `.github/scripts/release-gate.sh` stops the deploy job before
+it changes anything when `main` has moved on or its `Check` has not passed. Start a new
+run then; a rerun keeps the old commit. There is no staging deploy first.
+`.github/workflows/deploy-production.yml` builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
 the commit, applies the web Worker's query-string redaction, uploads and deploys
 the web Worker version at 100%, then confirms `https://nntune.com` serves the
-deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
-current `main`, for example after a variable change with no code change.
+deployed commit (`bin/smoke.mjs --expected-sha`). Start it again
+to redeploy current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
-on `main`, which deploys the previous code again through the same job.
+on `main`, then start a deploy of the result.
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1214,8 +1221,8 @@ Migrations apply in that same job through
 `.github/scripts/production_migrate.py` (reusing `apply_migration.py` and
 the read-only schema gate, now read against `nntunev2_production`): every
 pending `migrations/*.sql` file in manifest order, each recorded in
-`public.schema_migrations` in the same transaction as its effects. Because
-production deploys the moment a PR merges, a migration must work for the
+`public.schema_migrations` in the same transaction as its effects. A deploy ships everything on
+`main` at once, so a migration must work for the
 release still serving while it runs and for a revert afterward — add a
 column or table first, drop or rename it only in a later release. The
 `migration-rollback-safe` Check job (`.github/scripts/migration_rollback_safe.py`)
