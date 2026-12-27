@@ -138,8 +138,11 @@ export default async function devices({ origin, check, device }) {
     await expect(solo.getByText(/Moving playback|Waiting for/)).toHaveCount(0);
     check('sign-out-frees-device', true);
 
+    const pausedSync = solo.waitForResponse((response) =>
+      response.url().endsWith('/v1/me/devices/sync') && response.ok(), { timeout: 12_000 });
     await player(solo, 'Pause').click();
     await expect.poll(() => sounds(solo), { timeout: 12_000 }).toBe(0);
+    await pausedSync;
     try {
       await solo.context().setOffline(true);
       await player(solo, 'Play').click();

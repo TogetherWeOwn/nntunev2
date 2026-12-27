@@ -4665,3 +4665,83 @@ test('a paused device beside another page stays paused when /v1/plays is unreach
 	await step(200);
 	expect([computer.playing(), computer.player.queueAnnouncement.text]).toEqual([false, 'Could not start playback.']);
 });
+
+test('a lone device started via handoff resumes its loaded song offline after its pause sync completes', async () => {
+	const { computer, phone, server, step, until } = owned();
+	// Start on phone first, then take over on computer so computer has delivered.seq === seen.
+	await playing(phone, 0, 12);
+	await until(phone.playing);
+	pick(computer, 3);
+	await until(() => computer.playing() && !phone.playing());
+	// Phone leaves so computer is alone again.
+	phone.window.dispatchEvent(new Event('pagehide'));
+	server.forget(phone.id);
+	await until(() => computer.connect.others.length === 0);
+	// Pause while online and let the pause sync finish (self-yields via AsksAfterPause).
+	computer.media.pauseCurrent();
+	await step(1_000);
+	expect(computer.playing()).toBe(false);
+
+	const own = computer.fetchFn.getMockImplementation()!;
+	server.offline.add(computer.id);
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) === '/v1/plays') throw new TypeError('Failed to fetch');
+		return own(path, init);
+	});
+	const resuming = computer.media.playCurrent();
+	await step(2_000);
+	await resuming;
+	expect([computer.playing(), computer.player.queueAnnouncement.text]).toEqual([true, 'Playing Song 4a.']);
+
+	// HTTP refusals still leave the device paused even when alone and self-yielded.
+	computer.media.pauseCurrent();
+	await step(1_000);
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) === '/v1/plays') return Response.json({ code: 'unavailable', message: 'Down', retryable: true }, { status: 503 });
+		return own(path, init);
+	});
+	const refused = computer.media.playCurrent();
+	await step(2_000);
+	await refused;
+	expect([computer.playing(), computer.player.queueAnnouncement.text]).toEqual([false, 'Could not start playback.']);
+
+	// Resume offline again, then let phone take over while computer is offline; reconnect must halt computer.
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) === '/v1/plays') throw new TypeError('Failed to fetch');
+		return own(path, init);
+	});
+	const again = computer.media.playCurrent();
+	await step(2_000);
+	await again;
+	expect(computer.playing()).toBe(true);
+	phone.window.dispatchEvent(new Event('pageshow'));
+	await playing(phone, 1, 5);
+	await until(phone.playing);
+	computer.fetchFn.mockImplementation(own);
+	server.offline.delete(computer.id);
+	computer.window.dispatchEvent(new Event('online'));
+	await until(() => !computer.playing());
+	expect([computer.playing(), phone.playing()]).toEqual([false, true]);
+});
+
+test('a device yielded to another device stays paused offline even after that device leaves', async () => {
+	const { computer, phone, server, step, until } = owned();
+	await playing(computer, 0, 12);
+	await until(computer.playing);
+	// Hand off to phone so computer holds yielded.to === phone.id.
+	pick(phone, 3);
+	await until(() => phone.playing() && !computer.playing());
+	phone.window.dispatchEvent(new Event('pagehide'));
+	server.forget(phone.id);
+	await until(() => computer.connect.others.length === 0);
+	const own = computer.fetchFn.getMockImplementation()!;
+	server.offline.add(computer.id);
+	computer.fetchFn.mockImplementation(async (path, init) => {
+		if (String(path) === '/v1/plays') throw new TypeError('Failed to fetch');
+		return own(path, init);
+	});
+	const resuming = computer.media.playCurrent();
+	await step(2_000);
+	await resuming;
+	expect(computer.playing()).toBe(false);
+});

@@ -834,7 +834,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		window.addEventListener('pageshow', back);
 		// Another device may have started while nothing could reach this one, and what it had buffered plays on.
 		window.addEventListener('online', online);
-		const unclaim = player.reclaimWith(reclaim, () => alone() && !yielded && !unsure() && !away && !returned);
+		const unclaim = player.reclaimWith(reclaim, () => alone() && !unsure() && !away && !returned &&
+			(!yielded || (yielded.to === session.id && !(currentMove?.pending && currentMove.destination !== session.id))));
 		kick(0);
 		return () => {
 			const live = !away && !stopped && session.owner.isCurrent();
@@ -1037,11 +1038,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		device.state?.paused === false || sent === true || device.device_id === sent || device.seen_ago_ms < QUIET_MS;
 
 	/** The API hands playback only to a page it lists with a track, so a page that just opened or came back reports one first. */
-	const announceSelf = (id: string, within: number) => observe(id, () => listed || undefined, within);
+	const announceSelf = (id: string, within: number) => observe(id, () => listed || undefined, within, alone() ? 2 : Infinity);
 
 	async function playSelection(): Promise<void> {
 		const allowed = starts;
-		await media.playCurrent(() => undefined);
+		await media.playCurrent(() => undefined, true);
 		if (allowed !== starts) return;
 		// Autoplay policy: the press can be too long ago by now, so this player offers the tap.
 		waiting = !!player.selection.streamUrl && (media.audio?.paused ?? true);

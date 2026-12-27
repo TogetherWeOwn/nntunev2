@@ -279,7 +279,7 @@ export function createMediaController(
 	 * Resume only while this tab holds playback. Otherwise call the refusal handler to reclaim it.
 	 * Without a grant, wait for the other device to stop before starting afresh.
 	 */
-	function playCurrent(refused?: () => Promise<void> | undefined): Promise<void> {
+	function playCurrent(refused?: () => Promise<void> | undefined, allowOffline = !refused): Promise<void> {
 		if (selection?.prepare) {
 			const base = queue.snapshot;
 			const id = currentTrack(base)?.id;
@@ -295,7 +295,7 @@ export function createMediaController(
 					return preparePlay(id, target.matches, () => startCurrent(false), {
 						retry: true,
 						refused: refused ?? (() => selection.reclaim?.('missing')),
-						offline: !refused && selection.canResumeOffline?.() ? () => startCurrent(false) : undefined
+						offline: allowOffline && selection.canResumeOffline?.() ? () => startCurrent(false) : undefined
 					});
 				}
 			}

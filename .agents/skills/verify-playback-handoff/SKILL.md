@@ -49,7 +49,7 @@ Sync commit: the one that adds `migrations/0107_member_playback_handoff.sql`.
 | `apps/web/src/lib/player/connect.svelte.ts` | `sync` | Send, Lose | `0fb8130325a2` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `expire` | Pause, Evict | `940710bbbb84` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `goOn` | Request | `634e934ac3a5` |
-| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `03ac01a8165f` |
+| `apps/web/src/lib/player/connect.svelte.ts` | `start` | Leave | `ecd60713d25c` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `handOff` | Request | `ea63aeaf0b76` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `reclaim` | Request, Resume | `0286d709c272` |
 | `apps/web/src/lib/player/connect.svelte.ts` | `bringBack` | Request | `3cfbf8e51f5d` |
