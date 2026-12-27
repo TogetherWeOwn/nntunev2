@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { get } from 'svelte/store';
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import type { AccountSession } from '../auth-fence.js';
@@ -140,13 +141,6 @@ function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 		handleAppShortcut(event, player as AppPlayer, { isOpen: () => false, open() {} }, scope);
 	}
 
-	/** A shuffle can bring back the same order by chance, so this presses again until the order is another one. */
-	function shuffleUpcoming() {
-		const order = () => player.queue.snapshot.tracks.map(({ id }) => id).join();
-		const before = order();
-		for (let presses = 0; presses < 10 && order() === before; presses++) press('s');
-	}
-
 	const deck = () => {
 		if (!mounted) throw new Error('No song is open');
 		return mounted.deck;
@@ -166,7 +160,7 @@ function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 		'restart': () => press('0'),
 		'jump-back': () => press('j'),
 		'jump-forward': () => press('l'),
-		'shuffle-upcoming': shuffleUpcoming,
+		'shuffle-upcoming': () => press('s'),
 		'press-repeat': () => press('r'),
 		'seek': ({ to }) => player.media.seek(player.media.attachmentVersion, to!),
 		'press-mute': () => press('m'),
@@ -257,7 +251,15 @@ test.each(scenarios)('$id: $title', async ({ given, steps }) => {
 	await client.given(given);
 	check(client.observe(), given, 'given');
 	for (const [index, step] of steps.entries()) {
-		await client.run(step);
-		check(client.observe(), step.expect, `step ${index + 1}: ${step.do}`);
+		const { upcomingReordered, ...unchanged } = step.expect;
+		const attempts = upcomingReordered ? 10 : 1;
+		for (let attempt = 1; attempt <= attempts; attempt++) {
+			await client.run(step);
+			const actual = client.observe();
+			// A fair shuffle can repeat the order. Check everything else before pressing again.
+			const retry = attempt < attempts && isDeepStrictEqual(actual.queue, unchanged.queue);
+			check(actual, retry ? unchanged : step.expect, `step ${index + 1}: ${step.do}`);
+			if (!retry) break;
+		}
 	}
 });
