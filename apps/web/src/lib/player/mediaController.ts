@@ -379,6 +379,11 @@ export function createMediaController(
 		const revision = queue.revision, intent = playIntent, position = positionIntent, version = attachmentVersion;
 		const stillValid = () => !destroyed && queue.isCurrent(revision) && source.isCurrent() &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion && (options.isCurrent?.() ?? true);
+		// Identity enrichment or a hide can change which track the step selects without changing revision.
+		const picked = () => {
+			const updated = step(queue.snapshot, skip);
+			return updated && currentTrack(updated)?.id === target.id ? updated : undefined;
+		};
 		let advanced = false;
 		await preparePlay(target.id, () => {
 			if (!stillValid()) return false;
@@ -386,14 +391,13 @@ export function createMediaController(
 			const updated = step(live, skip);
 			return updated !== undefined && (updated !== live || currentTrack(updated)?.id === target.id);
 		}, async (grant) => {
-			// Identity enrichment or a hide can change which track the step selects without changing revision.
-			const updated = step(queue.snapshot, skip);
-			if (updated && currentTrack(updated)?.id === target.id) {
+			const updated = picked();
+			if (updated) {
 				advanced = true;
 				return playSelected(updated, updated.currentIndex, grant, '', grant);
 			}
 			grant.protectedPlay?.close();
-		}, options);
+		}, { ...options, wanted: () => picked() !== undefined });
 		if (advanced || grantBusy() || !stillValid()) return;
 		const live = queue.snapshot;
 		const updated = step(live, skip);
@@ -466,8 +470,8 @@ export function createMediaController(
 	}
 
 	async function preparePlay(trackId: string, isEligible: () => boolean, publish: (source: BrowserPlaybackSource) => Promise<void>,
-		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory }:
-		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void } = {}) {
+		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory, wanted }:
+		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void; wanted?: () => boolean } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
 		const request = pendingGrant = { retry: retry === true, advisory: advisory !== undefined };
 		const revision = queue.revision, intent = playIntent, position = positionIntent, version = attachmentVersion;
@@ -478,7 +482,7 @@ export function createMediaController(
 			const accepted = await selection.prepare(trackId, current, (grant) => { playback = publish(grant); }, {
 				retry, autoAdvance, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
 			});
-			if (!accepted && current()) { if (advisory) advisory(); else selection.announce(failureMessage, true); }
+			if (!accepted && current() && (!wanted || wanted())) { if (advisory) advisory(); else selection.announce(failureMessage, true); }
 			await playback;
 		} finally { if (pendingGrant === request) pendingGrant = undefined; }
 	}
