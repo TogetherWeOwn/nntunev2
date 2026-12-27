@@ -173,7 +173,11 @@ fn invalid_claims_cannot_escape_into_the_manifest() {
 fn every_truncated_metadata_prefix_is_rejected_without_partial_hints() {
     let bytes = flac(&["TITLE=complete only"]);
     for len in 0..bytes.len() {
-        assert!(read_flac_hints(&bytes[..len]).is_err(), "prefix {len}");
+        assert_eq!(
+            read_flac_hints(&bytes[..len]).err(),
+            Some(TagReadError::Incomplete),
+            "prefix {len}"
+        );
     }
     assert_eq!(
         read_flac_hints(&bytes).unwrap().title.as_deref(),

@@ -499,21 +499,35 @@ async fn metadata_range_and_size_drift_is_refused_and_drops_the_body() {
 
 #[tokio::test]
 async fn bad_body_lengths_and_transport_errors_refuse_everything() {
+    fn complete_body(data: &[u8], chunks: usize) -> Vec<Result<Vec<u8>, ()>> {
+        let mut body = vec![Ok(vec![]); chunks - 1];
+        body.push(Ok(data.to_vec()));
+        body
+    }
+
     let fx = single();
-    let cases: [(&str, BodyChunks); 4] = [
+    let mut store = fx.store();
+    store.body = |_, d, n| complete_body(&d[..n], 4096);
+    let entries = extract(&fx, store, future::pending::<()>()).await.unwrap();
+    assert_eq!(entries[0].hints.duration_ms, Some(2000));
+
+    let cases: [(&str, BodyChunks); 5] = [
         ("truncated", |_, d, n| vec![Ok(d[..n - 1].to_vec())]),
         ("oversize", |_, _, n| vec![Ok(vec![0; n + 1])]),
         ("transport", |_, d, n| {
             vec![Ok(d[..n - 1].to_vec()), Err(())]
         }),
         ("empty chunk flood", |_, _, _| vec![Ok(vec![]); 4097]),
+        ("one chunk over limit", |_, d, n| {
+            complete_body(&d[..n], 4097)
+        }),
     ];
     for (name, body) in cases {
         let mut store = fx.store();
         store.body = body;
         let state = store.state.clone();
         let result = extract(&fx, store, future::pending::<()>()).await;
-        assert!(result.is_err(), "{name}");
+        assert_eq!(result.err(), Some(SelectionError::Transport), "{name}");
         assert_eq!(state.drops.get(), 1, "{name}");
     }
 }
