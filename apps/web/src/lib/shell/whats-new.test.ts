@@ -45,6 +45,23 @@ describe('whats new unread', () => {
 		}
 	});
 
+	it('distinguishes unavailable history from a first visit so unread items survive recovery', () => {
+		const session = memory({ [LIBRARY_AUTH_CONTEXT_KEY]: 'a' });
+		const local = memory();
+		saveSeenReleases(session, [], local);
+		saveSeenAt(session, 100, local);
+		const blocked = { ...local, getItem: () => { throw new DOMException('Blocked', 'SecurityError'); } };
+
+		for (const storage of [blocked, null]) {
+			expect(loadSeenReleases(session, storage)).toBeUndefined();
+			expect(loadSeenAt(session, storage)).toBeUndefined();
+			expect(loadSeenReleases(storage, local)).toBeUndefined();
+			expect(loadSeenAt(storage, local)).toBeUndefined();
+		}
+		expect(unreadReleases(['x'], loadSeenReleases(session, local) ?? null)).toBe(1);
+		expect(unreadCount([200], loadSeenAt(session, local) ?? null)).toBe(1);
+	});
+
 	it('keeps the seen time per account context and reads nothing without one', () => {
 		const local = memory();
 		const a = memory({ [LIBRARY_AUTH_CONTEXT_KEY]: 'a' });
