@@ -225,8 +225,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.preflight.outputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
+
+      - id: checkout_release
+        name: Checkout release commit
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Release commit must be a 40-char lowercase SHA, got '$RELEASE_SHA'." >&2
+            exit 1
+          fi
+          head_sha="$(git rev-parse HEAD)"
+          if [[ "$RELEASE_SHA" != "$head_sha" ]]; then
+            git merge-base --is-ancestor "$RELEASE_SHA" "$head_sha" || {
+              echo "Refusing to check out $RELEASE_SHA: not an ancestor of $head_sha." >&2
+              exit 1
+            }
+            git checkout --detach "$RELEASE_SHA"
+          fi
 
       - id: toolchain
         name: Resolve Rust toolchain
@@ -271,8 +291,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.preflight.outputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
+
+      - id: checkout_release
+        name: Checkout release commit
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Release commit must be a 40-char lowercase SHA, got '$RELEASE_SHA'." >&2
+            exit 1
+          fi
+          head_sha="$(git rev-parse HEAD)"
+          if [[ "$RELEASE_SHA" != "$head_sha" ]]; then
+            git merge-base --is-ancestor "$RELEASE_SHA" "$head_sha" || {
+              echo "Refusing to check out $RELEASE_SHA: not an ancestor of $head_sha." >&2
+              exit 1
+            }
+            git checkout --detach "$RELEASE_SHA"
+          fi
 
       - id: toolchain
         name: Resolve Rust toolchain

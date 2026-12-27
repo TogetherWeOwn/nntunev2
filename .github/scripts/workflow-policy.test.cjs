@@ -634,8 +634,10 @@ test("release.yml resolves a pinned Rust toolchain without loading local actions
   for (const [jobName, job] of Object.entries(parsed.jobs)) {
     const checksOutReleaseRef = (job.steps ?? []).some(
       (step) =>
-        /^actions\/checkout@/.test(step.uses ?? "") &&
-        /\bneeds\.(?:resolve_commit|preflight)\.outputs\.ref\b/.test(String(step.with?.ref ?? "")),
+        (/^actions\/checkout@/.test(step.uses ?? "") &&
+          /\bneeds\.(?:resolve_commit|preflight)\.outputs\.ref\b/.test(String(step.with?.ref ?? ""))) ||
+        (step.id === "checkout_release" &&
+          /\bneeds\.(?:resolve_commit|preflight)\.outputs\.ref\b/.test(String(step.env?.RELEASE_SHA ?? ""))),
     );
     if (!checksOutReleaseRef) continue;
     for (const step of job.steps ?? []) {
@@ -680,7 +682,20 @@ test("release.yml resolves a pinned Rust toolchain without loading local actions
   for (const jobName of ["quality", "test"]) {
     const job = parsed.jobs[jobName];
     const checkout = job.steps.find((step) => /^actions\/checkout@/.test(step.uses ?? ""));
-    assert.equal(checkout?.with?.ref, "${{ needs.preflight.outputs.ref }}", `${jobName} must build the released commit`);
+    assert.equal(
+      checkout?.with?.ref,
+      undefined,
+      `${jobName} must check out the workflow ref directly before validating an ancestor release commit`,
+    );
+    assert.equal(String(checkout?.with?.["fetch-depth"] ?? ""), "0", `${jobName} needs full history to verify ancestry`);
+    assert.equal(String(checkout?.with?.["persist-credentials"] ?? ""), "false", `${jobName} must not persist credentials`);
+    const checkoutRelease = job.steps.find((step) => step.id === "checkout_release");
+    assert.ok(checkoutRelease?.run, `${jobName} must validate and detach to the released ancestor commit`);
+    assert.equal(
+      checkoutRelease.env?.RELEASE_SHA,
+      "${{ needs.preflight.outputs.ref }}",
+      `${jobName} must build the released commit`,
+    );
     const reader = job.steps.find((step) => step.id === "toolchain");
     const install = job.steps.find((step) => RUST_TOOLCHAIN_ACTION.test(step.uses ?? ""));
     assert.ok(reader?.run, `${jobName} must resolve the Rust toolchain`);
@@ -691,6 +706,55 @@ test("release.yml resolves a pinned Rust toolchain without loading local actions
 
     const syntheticDir = mkdtempSync(join(tmpdir(), `release-${jobName}-`));
     try {
+      const git = (args) => {
+        const res = spawnSync("git", args, {
+          cwd: syntheticDir,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+          encoding: "utf8",
+        });
+        assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+        return res.stdout.trim();
+      };
+      git(["init", "-b", "main"]);
+      writeFileSync(join(syntheticDir, "README.md"), "older\n", "utf8");
+      git(["add", "README.md"]);
+      git(["commit", "-m", "older pre-pin commit"]);
+      const ancestorSha = git(["rev-parse", "HEAD"]);
+
+      git(["checkout", "-b", "unmerged"]);
+      writeFileSync(join(syntheticDir, "unmerged.txt"), "side\n", "utf8");
+      git(["add", "unmerged.txt"]);
+      git(["commit", "-m", "unmerged branch commit"]);
+      const unmergedSha = git(["rev-parse", "HEAD"]);
+
+      git(["checkout", "main"]);
+      writeFileSync(join(syntheticDir, "rust-toolchain.toml"), `[toolchain]\nchannel = "${channel}"\n`, "utf8");
+      git(["add", "rust-toolchain.toml"]);
+      git(["commit", "-m", "pin rust toolchain"]);
+      const headSha = git(["rev-parse", "HEAD"]);
+
+      // Same HEAD succeeds and stays on HEAD.
+      const sameRes = runStep(checkoutRelease.run, syntheticDir, { RELEASE_SHA: headSha });
+      assert.equal(sameRes.status, 0, sameRes.stderr);
+      assert.equal(git(["rev-parse", "HEAD"]), headSha);
+
+      // Unmerged commit and malformed refs are rejected before checkout.
+      for (const badRef of [unmergedSha, "", "main", "--help", headSha.toUpperCase(), headSha.slice(0, 12)]) {
+        const bad = runStep(checkoutRelease.run, syntheticDir, { RELEASE_SHA: badRef });
+        assert.notEqual(bad.status, 0, `${jobName} must reject release ref ${JSON.stringify(badRef)}`);
+        assert.equal(git(["rev-parse", "HEAD"]), headSha);
+      }
+
+      // Ancestor commit from before rust-toolchain.toml detaches cleanly and falls back to FALLBACK_TOOLCHAIN.
+      const ancestorRes = runStep(checkoutRelease.run, syntheticDir, { RELEASE_SHA: ancestorSha });
+      assert.equal(ancestorRes.status, 0, ancestorRes.stderr);
+      assert.equal(git(["rev-parse", "HEAD"]), ancestorSha);
       const prePin = runStep(reader.run, syntheticDir, { FALLBACK_TOOLCHAIN: channel });
       assert.equal(prePin.status, 0, prePin.stderr);
       assert.equal(prePin.output, `channel=${channel}`);
@@ -705,10 +769,18 @@ test("release.yml resolves a pinned Rust toolchain without loading local actions
       assert.equal(postPin.status, 0, postPin.stderr);
       assert.equal(postPin.output, "channel=1.89.0");
 
-      for (const badToml of ['[toolchain]\nchannel = "stable"\n', '[toolchain]\nchannel = "1.101"\n']) {
+      for (const badToml of [
+        "not toml = [",
+        '[toolchain]\nchannel = "stable"\n',
+        'channel = "1.101.0"\n',
+        "[toolchain]\n",
+        '[toolchain]\nchannel = "1.101"\n',
+        "",
+        '[toolchain]\nchannel = "1.101.0\\n"\n',
+      ]) {
         writeFileSync(join(syntheticDir, "rust-toolchain.toml"), badToml, "utf8");
         const bad = runStep(reader.run, syntheticDir, { FALLBACK_TOOLCHAIN: channel });
-        assert.notEqual(bad.status, 0, `${jobName} must reject ${badToml}`);
+        assert.notEqual(bad.status, 0, `${jobName} must reject ${JSON.stringify(badToml)}`);
       }
     } finally {
       rmSync(syntheticDir, { recursive: true, force: true });
