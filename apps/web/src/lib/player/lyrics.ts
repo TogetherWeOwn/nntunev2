@@ -33,13 +33,13 @@ export function parseTrackLyrics(id: string, value: unknown): Lyrics | null {
 	return { instrumental, lines: cues, plain };
 }
 
-export function activeLyricIndex(lines: readonly LyricLine[], positionMs: number): number {
-	if (!Number.isFinite(positionMs) || positionMs < 0) return -1;
+export function activeLyricIndex(lines: readonly LyricLine[], positionSeconds: number): number {
+	if (!Number.isFinite(positionSeconds) || positionSeconds < 0) return -1;
 	let start = 0;
 	let end = lines.length;
 	while (start < end) {
 		const mid = Math.floor((start + end) / 2);
-		if (lines[mid].tMs <= positionMs) start = mid + 1;
+		if (lines[mid].tMs / 1000 <= positionSeconds) start = mid + 1;
 		else end = mid;
 	}
 	return start - 1;

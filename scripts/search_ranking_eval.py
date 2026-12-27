@@ -76,27 +76,27 @@ def spellings(c):
 
 
 def searched(query):
-    query = query.lower()
     while query and not query[0].isalnum():
         query = query[1:]
-    return query
+    return "İ".join(part.lower() for part in query.split("İ"))
 
 
 def pattern(query):
     """`like_pattern` in workers/api/src/catalogue_search.rs."""
-    return "".join("_" if spellings(c) else c for c in searched(query))
+    return "".join("_" if spellings(c) else c for c in searched(query)).replace("İ", "i%")
 
 
 def exact_pattern(query):
     """`exact_pattern` there, with "" for None."""
     query = searched(query)
-    if not any(spellings(c) for c in query):
+    if "İ" not in query and not any(spellings(c) for c in query):
         return ""
 
     def bracket(chars):
         return "[" + "".join("\\" + s if s.isascii() else s for s in chars) + "]"
 
-    return "".join(bracket(spellings(c)) if spellings(c) else c for c in query)
+    letters = {"İ": "(?:İ|i\u0307?)", "i": "[iİ]"}
+    return "".join(bracket(spellings(c)) if spellings(c) else letters.get(c, c) for c in query)
 
 
 def run(dsn, kind, query, limit, runs, floor="0.6"):

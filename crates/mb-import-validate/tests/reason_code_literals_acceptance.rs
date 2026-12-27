@@ -87,6 +87,15 @@ fn valid_row_per_table_passes_with_line_no_appended() {
 
 #[test]
 fn invalid_encoding_row_maps_to_literal_through_binary() {
+    assert_invalid_encoding_quarantine(b"bad-\xff-row\n");
+}
+
+#[test]
+fn invalid_encoding_crlf_row_maps_to_literal_through_binary() {
+    assert_invalid_encoding_quarantine(b"bad-\xff-row\r\n");
+}
+
+fn assert_invalid_encoding_quarantine(input: &[u8]) {
     let dir = std::env::temp_dir().join(format!(
         "mb-validate-reason-{}-{}",
         std::process::id(),
@@ -99,10 +108,7 @@ fn invalid_encoding_row_maps_to_literal_through_binary() {
     let input_path = dir.join("in.tsv");
     let valid_path = dir.join("valid.tsv");
     let poison_path = dir.join("poison.tsv");
-    let mut input = Vec::new();
-    input.extend_from_slice(b"bad-\xff-row");
-    input.push(b'\n');
-    std::fs::write(&input_path, &input).expect("write input fixture");
+    std::fs::write(&input_path, input).expect("write input fixture");
     let output = Command::new(env!("CARGO_BIN_EXE_mb-validate"))
         .arg("--table")
         .arg("artist")

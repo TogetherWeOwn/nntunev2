@@ -4,6 +4,7 @@ import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import type { AccountSession } from '../auth-fence.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
 import { claimPlay, enqueueNext, enqueueTracks, playAll, playTracks, queuedTrack } from '../catalogue/play.js';
+import type { PickedId } from '../catalogue/ids.js';
 import { LIBRARY_AUTH_CONTEXT_KEY } from '../library/cache.js';
 import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import type { AppPlayer } from './appPlayerContext.js';
@@ -172,7 +173,7 @@ function openClient() {
 		'clear': () => player.clearQueuedTracks(),
 		'play-release': ({ release, from }) => {
 			const rows = named(library.releases, release).songs.map(row);
-			return from ? playTracks(player as AppPlayer, rows, rows.find(({ track_id }) => track_id === from)) : playAll(player as AppPlayer, rows);
+			return from ? playTracks(player as AppPlayer, rows, rows.find(({ track_id }) => track_id === from), from as PickedId) : playAll(player as AppPlayer, rows);
 		},
 		'play-next': ({ songs }) => enqueueNext(player as AppPlayer, songs!.map(row)),
 		'add-to-queue': ({ songs }) => enqueueTracks(player as AppPlayer, songs!.map(row)),

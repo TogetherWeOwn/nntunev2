@@ -21,8 +21,13 @@ fn q_case_and_whitespace_spellings_share_one_edge_key() {
             "https://mb.test/v1/mb/search?q=++Blue+++Monday++&type=release",
             "https://mb.test/v1/mb/search?q=%20Blue%20%20%20Monday%09&type=release",
             "https://mb.test/v1/mb/search?q=%62lue%20monday&type=release",
+            "https://mb.test/v1/mb/search?q=Blue%E2%80%8AMonday&type=release",
         ],
         "https://mb.test/v1/mb/search?q=blue+monday&type=release&limit=25&offset=0",
+    );
+    assert_canonical(
+        "https://mb.test/v1/mb/search?q=Blue%E2%80%8BMonday&type=release",
+        "https://mb.test/v1/mb/search?q=blue%E2%80%8Bmonday&type=release&limit=25&offset=0",
     );
     assert_group(
         &[

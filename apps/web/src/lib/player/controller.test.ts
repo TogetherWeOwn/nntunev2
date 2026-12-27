@@ -85,6 +85,31 @@ test.each(Object.entries(editActions))('%s cannot report a queue edit superseded
 	}
 });
 
+test('Next and Previous pass a control-only stream until the library supplies a usable URL', () => {
+	const initial = createQueue([
+		{ id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' },
+		{ id: 'pine', title: 'Pine', artist: '', streamUrl: '' },
+		{ id: 'moss', title: 'Moss', artist: '', streamUrl: '' }
+	]);
+	const player = createPlayerController(initial, { flush: async () => {} });
+	const refresh = (pine: string) => player.reconcileLibrary(
+		initial.tracks.map(({ id }) => ({ id, streamUrl: id === 'pine' ? pine : '/' + id })), () => true
+	);
+	try {
+		refresh('\u001f');
+		player.media.nextFromQueue('system');
+		expect(player.selection.streamUrl).toBe('/moss');
+		player.media.previousFromTransport();
+		expect(player.selection.streamUrl).toBe('/coral');
+		refresh(' /pine ');
+		player.media.nextFromQueue('system');
+		expect(player.selection.streamUrl).toBe('/pine');
+	} finally {
+		player.destroy();
+		clearMiniPlayerHint();
+	}
+});
+
 test('queue commits publish only display metadata and skip same-object Library refreshes', () => {
 	const player = createPlayerController(createQueue([]), {
 		flush: async () => {}
@@ -332,6 +357,18 @@ test('a source-only purge retires an in-progress snapshot even with no queue pub
 	} finally {
 		stop();
 	}
+});
+
+test('a second auth purge protects the new Library source from a pending snapshot for the same track', () => {
+	const player = createPlayerController(createQueue([]), { flush: async () => {} });
+	player.purgeAtAuthBoundary();
+	const staleAccepted = player.reconcileLibrary([{ id: 'coral', streamUrl: '/stale' }], () => true, () => {
+		player.purgeAtAuthBoundary();
+		expect(player.reconcileLibrary([{ id: 'coral', streamUrl: '/fresh' }], () => true)).toBe(true);
+	});
+
+	expect(player.queue.sourceForQueuedPlay('coral')?.streamUrl).toBe('/fresh');
+	expect(staleAccepted).toBe(false);
 });
 
 test.each(['direct', 'nested publication'])('auth purge retires playback before reentry (%s)', async (when) => {

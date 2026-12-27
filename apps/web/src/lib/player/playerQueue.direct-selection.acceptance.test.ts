@@ -80,13 +80,21 @@ describe('PICK state transitions and shared component contract', () => {
 
 	it('PICK-U13 an available host callback exposes a native metadata Select button per row', () => {
 		const props = { state: frozenQueue(), onselect: (_index: number) => {} };
-		const buttons = selectButtons(render(PlayerQueue, { props }).body);
+		const body = render(PlayerQueue, { props }).body;
+		const buttons = selectButtons(body);
 		expect(buttons, 'missing host-owned direct-selection controls').toHaveLength(3);
-		for (const title of ['Zulu Song', 'Alpha Song', 'Mike Song']) {
-			const button = buttons.find(([, attrs, content]) => attrs?.includes(`aria-label="Select ${title}"`) || (content === undefined ? undefined : textContent(content).trim()) === `Select ${title}`);
-			expect(button, `missing Select ${title}`).toBeDefined();
-			expect(button?.[1]).toMatch(/type="button"/);
-			expect(button?.[0]).not.toMatch(/play now|stream available|is playing/i);
+		const rows = [...body.matchAll(/<li\b[^>]*data-track-id="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)];
+		expect(rows.map(([, id, content]) => ({
+			id,
+			labels: selectButtons(content ?? '').map(([, attrs]) => attrs?.match(/aria-label="([^"]+)"/)?.[1])
+		}))).toEqual([
+			{ id: 'pick-zulu', labels: ['Select Zulu Song'] },
+			{ id: 'pick-alpha', labels: ['Select Alpha Song'] },
+			{ id: 'pick-mike', labels: ['Select Mike Song'] }
+		]);
+		for (const button of buttons) {
+			expect(button[1]).toMatch(/type="button"/);
+			expect(button[0]).not.toMatch(/play now|stream available|is playing/i);
 		}
 	});
 
