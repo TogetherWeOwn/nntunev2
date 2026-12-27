@@ -226,26 +226,32 @@ test("a release stops unless its commit is the head of main with a passed Check"
   t.after(() => rmSync(bin, { recursive: true }));
   writeFileSync(
     join(bin, "gh"),
-    '#!/usr/bin/env bash\ncase $2 in\n  */commits/main) echo "$MAIN" ;;\n  */check-runs\\?check_name=Check*) echo "$CHECKS" ;;\n  *) exit 1 ;;\nesac\n',
+    '#!/usr/bin/env bash\ncase $2 in\n  */commits/main) cat "$MAIN" ;;\n  */check-runs\\?check_name=Check*) echo "$CHECKS"; [[ -z $NEXT ]] || echo "$NEXT" > "$MAIN" ;;\n  *) exit 1 ;;\nesac\n',
     { mode: 0o755 },
   );
   const sha = "a".repeat(40);
-  const gate = (main, ...check_runs) =>
-    spawnSync("bash", [join(__dirname, "release-gate.sh")], {
+  // `next` is where main moves to while the gate reads the Check.
+  const gateWhile = (next, main, ...check_runs) => {
+    writeFileSync(join(bin, "main"), main && JSON.stringify({ sha: main }));
+    return spawnSync("bash", [join(__dirname, "release-gate.sh")], {
       encoding: "utf8",
       env: {
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "o/r",
         GITHUB_SHA: sha,
-        MAIN: main && JSON.stringify({ sha: main }),
+        MAIN: join(bin, "main"),
+        NEXT: next && JSON.stringify({ sha: next }),
         CHECKS: JSON.stringify({ check_runs }),
       },
     });
+  };
+  const gate = (...answers) => gateWhile("", ...answers);
   const passed = { status: "completed", conclusion: "success" };
   assert.equal(gate(sha, passed).status, 0);
   const moved = gate("b".repeat(40), passed);
   assert.equal(moved.status, 1);
   assert.match(moved.stdout, /main is at b{40}/);
+  assert.equal(gateWhile("b".repeat(40), sha, passed).status, 1, "main moved while the gate read the Check");
   for (const [name, stopped] of Object.entries({
     failed: gate(sha, { status: "completed", conclusion: "failure" }),
     "still running": gate(sha, { status: "in_progress", conclusion: null }),

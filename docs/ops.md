@@ -399,7 +399,10 @@ A production deploy ships everything on `main` at once, so a migration
 must work for the release still serving while it runs and for a revert
 afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
-first, drop or rename it only in a later release.
+first, drop or rename it only in a later release. That job compares a
+change with the `main` before it, not with the release that serves, so
+merge the drop or rename only after a deploy has shipped the code that
+stopped using it.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,
