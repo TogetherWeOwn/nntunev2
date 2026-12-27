@@ -13,6 +13,7 @@ const ENGINE_PROTOCOL = 2;
 
 class FakePlayback extends EventTarget implements EnginePlayback {
 	state: EngineState = 'idle';
+	playWanted = true;
 	position = 0;
 	constructor(readonly durationMs: number) { super(); }
 	play = vi.fn(async () => { this.state = 'playing'; });

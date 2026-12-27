@@ -115,6 +115,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 		return this.current;
 	}
 
+	get playWanted(): boolean {
+		return this.playRequest !== null;
+	}
+
 	async start(): Promise<void> {
 		this.send({ type: 'rate', rate: this.rate });
 		void this.feed(0);
@@ -132,8 +136,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	bufferedUntilMs(): number {
+		const s = this.status;
+		if (!this.seekJob && s?.state === 'buffering' && s.starved && s.queued === 0) return s.positionMs;
 		const queued = this.pushed < 0 ? 0 : this.map.startOf(this.pushed + 1);
-		return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, queued));
+		return Math.min(this.durationMs, Math.max(s?.decodedUntilMs ?? 0, queued));
 	}
 
 	async play(): Promise<void> {
@@ -165,6 +171,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.playRequest = null;
 		if (this.closed) return;
 		this.send({ type: 'play', playing: false });
+		if (this.budgetWait) this.refresh();
 	}
 
 	seek(ms: number): Promise<void> {
@@ -288,7 +295,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.closed) return 'idle';
 		if (this.failure) return 'error';
 		const s = this.status;
-		if (this.budgetWait) return 'buffering';
+		if (this.budgetWait) return !s?.hasInfo || this.playRequest ? 'buffering' : 'paused';
 		if (!s?.hasInfo || s.decodedUntilMs <= 0) return 'loading';
 		if (this.seekJob) return this.playRequest ? 'buffering' : 'paused';
 		switch (s.state) {
@@ -362,6 +369,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			this.pushed = n;
 			this.sendPiece(n, fetched.bytes, !fetched.sent, true);
 			this.unreported = this.status?.hasInfo === true;
+			this.dispatchEvent(new Event('piece'));
 			if (n >= this.maxIndex) this.finishInput();
 		} catch (error) {
 			if (!signal.aborted) this.crashed(error);

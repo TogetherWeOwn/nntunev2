@@ -1,6 +1,7 @@
-import { ApiError, protectedStartReply, type PlayPiece } from '../../api/client.js';
+import { ApiError, protectedStartReply, type ApiClient } from '../../api/client.js';
+import { PIECE_LIMIT_DIMENSION, withdrawPaywall } from '../../billing/planLimit.js';
 import { EngineError } from '../engine/errors.js';
-import type { PieceReader, PlayerEngine } from '../engine/types.js';
+import type { PlayerEngine } from '../engine/types.js';
 import { createProtectedPlay, type ProtectedPlay } from './play.js';
 
 export type StartReply = { status: number; data: unknown; headers: Headers };
@@ -10,7 +11,6 @@ export type ProtectedStart = {
 	play?: ProtectedPlay;
 	discard?: () => void;
 };
-type FetchPiece = (trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal, read: PieceReader) => Promise<PlayPiece>;
 
 const BROWSER_CANNOT = new Set(['unsupported', 'wasm_failed', 'worklet_failed']);
 const cannotRun = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' && BROWSER_CANNOT.has(error.code);
@@ -44,11 +44,15 @@ async function engineForNextTrack(current: PlayerEngine): Promise<PlayerEngine> 
 	try { return connectOutput(next); } catch { return current; }
 }
 
-export function createProtectedStarter(fetchPiece: FetchPiece, onClose: () => void = () => {}, isStarting?: () => boolean) {
+export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], onClose: () => void = () => {}, isStarting?: () => boolean) {
 	const plays = new Map<string, ProtectedPlay>();
 	let engine: Promise<PlayerEngine> | undefined;
 	let view: Promise<ProtectedPlay['view']> | undefined;
 	let disposed = false;
+	/** Whether the last refused piece is shown as the notice, which has no Retry of its own. */
+	let noticed = false;
+	/** The start whose piece was refused last. The song before it can still play while it opens on a newer engine. */
+	let refused = 0, starts = 0;
 
 	function oldPlayer(reply: StartReply, remember = true): ProtectedStart {
 		if (remember) useOldPlayer = true;
@@ -100,10 +104,17 @@ export function createProtectedStarter(fetchPiece: FetchPiece, onClose: () => vo
 					if (renewing) throw new Error('A protected renewal was not answered with keys');
 					return oldPlayer(reply);
 				}
+				const order = ++starts;
+				const isPlaying = () => {
+					refused = order;
+					const active = plays.get(answer.playId)?.playback;
+					noticed = !!active?.playWanted && (active.state === 'playing' || active.state === 'buffering') && active.bufferedUntilMs() > active.positionMs();
+					return noticed;
+				};
 				let playback;
 				try {
 					playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol,
-						fetchPiece: (n, signal, read) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal, read) });
+						fetchPiece: (n, signal, read) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal, read, isPlaying) });
 				} catch (error) {
 					if (!cannotRun(error) || renewing) throw error;
 					return oldPlayer(reply, !(error instanceof Error && 'code' in error && error.code === 'unsupported'));
@@ -119,6 +130,14 @@ export function createProtectedStarter(fetchPiece: FetchPiece, onClose: () => vo
 					current.dispose();
 					current = loaded;
 				}
+				playback.addEventListener('state', (event) => {
+					if (event instanceof CustomEvent && event.detail === 'playing' && refused <= order) withdrawPaywall(PIECE_LIMIT_DIMENSION);
+				});
+				playback.addEventListener('piece', () => {
+					if (!noticed || refused > order) return;
+					noticed = false;
+					withdrawPaywall(PIECE_LIMIT_DIMENSION);
+				});
 				const settled: StartReply = { ...reply, data: withoutProtectedFields(reply.data) };
 				if (renewing) {
 					renewing.replace(playback);

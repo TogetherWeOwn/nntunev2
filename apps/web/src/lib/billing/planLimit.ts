@@ -20,12 +20,14 @@ export interface PaywallModel {
 	countdownText: string | null;
 	retry?: () => void;
 	dimension?: string;
+	nonModal?: boolean;
 }
 
 export interface LimitResponseLike {
 	status: number;
 	headers: Headers;
 	body?: unknown;
+	piecePlaying?: boolean;
 }
 
 export type TrackFn = (name: string, props: Record<string, unknown>) => void;
@@ -97,6 +99,7 @@ function atCapDetail(headers: Headers, now: Date = new Date()): string {
 }
 
 export const TRACK_REQUESTS_DIMENSION = 'track_requests_month';
+export const PIECE_LIMIT_DIMENSION = 'play_piece';
 
 export function nextUtcMonthStart(now: Date = new Date()): Date {
 	return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
@@ -258,6 +261,8 @@ export { onPaywall, showPaywall, withdrawPaywall } from './paywall-bus.js';
 export function paywallFromResponse(res: LimitResponseLike, retry?: () => void): PaywallModel | null {
 	const model = toPaywallModel(res);
 	if (model !== null) {
+		if (res.piecePlaying) model.nonModal = true;
+		if (res.piecePlaying !== undefined) model.dimension = PIECE_LIMIT_DIMENSION;
 		if (model.kind === 'retryable' && retry) model.retry = retry;
 		showPaywall(model);
 	}
