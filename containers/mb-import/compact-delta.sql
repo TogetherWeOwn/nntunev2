@@ -70,6 +70,33 @@ SELECT *, false AS deleted FROM mb_pruned.mb_recording_isrc WITH NO DATA;
 ALTER TABLE mb_pruned.delta_recording_isrc ADD PRIMARY KEY (recording_mbid, isrc);
 CREATE INDEX ON mb_pruned.delta_recording_isrc (isrc) WHERE NOT deleted;
 
+-- CREATE TABLE AS copies neither defaults nor grants. Match each packed
+-- relation's readers without giving them write access or access to other tables.
+DO $$
+DECLARE
+    source_name text;
+    target_name text;
+    reader name;
+BEGIN
+    FOREACH source_name IN ARRAY ARRAY[
+        'artist', 'release_group', 'release', 'recording', 'track', 'url',
+        'artist_url', 'recording_url', 'recording_music_video', 'recording_isrc'
+    ] LOOP
+        target_name := 'delta_' || source_name;
+        EXECUTE format('ALTER TABLE mb_pruned.%I ALTER deleted SET DEFAULT false, ALTER deleted SET NOT NULL', target_name);
+        FOR reader IN
+            SELECT r.rolname FROM pg_class c
+            CROSS JOIN LATERAL aclexplode(c.relacl) acl
+            JOIN pg_roles r ON r.oid = acl.grantee
+            WHERE c.relnamespace = 'mb_pruned'::regnamespace AND c.relname = 'mb_' || source_name
+              AND acl.privilege_type = 'SELECT' AND r.rolname <> current_user
+        LOOP
+            EXECUTE format('GRANT SELECT ON mb_pruned.%I TO %I', target_name, reader);
+        END LOOP;
+    END LOOP;
+END
+$$;
+
 ALTER TABLE mb_pruned.mb_cc0_refresh_state ADD PRIMARY KEY (singleton);
 ALTER TABLE mb_pruned.mb_cc0_refresh_state ADD CHECK (singleton);
 
@@ -175,7 +202,7 @@ AS $$
     )
     UNION ALL
     SELECT d.url_mbid, d.link_name, d.is_video
-    FROM mb_pruned.delta_recording_url d WHERE d.recording_mbid = wanted AND NOT d.deleted
+    FROM mb_pruned.delta_recording_url d WHERE d.recording_mbid = wanted AND d.is_video AND NOT d.deleted
 $$;
 
 CREATE OR REPLACE FUNCTION mb_pruned.mb_music_video_relatives(wanted uuid)
@@ -288,10 +315,10 @@ CREATE FUNCTION mb_pruned.mb_recording_search(wanted text, page_limit integer, p
 RETURNS TABLE (mbid uuid, label text, score real)
 LANGUAGE sql STABLE
 AS $$
-    -- Exclude only the old titles that would have appeared in the base result.
+    -- A key-only tombstone may displace a hit even when its old title is unknown.
     WITH budget AS (
         SELECT page_limit + page_offset + count(*)::integer AS size
-        FROM mb_pruned.delta_recording WHERE base_title OPERATOR(public.%) wanted
+        FROM mb_pruned.delta_recording WHERE base_title IS NULL OR base_title OPERATOR(public.%) wanted
     )
     SELECT b.* FROM budget CROSS JOIN LATERAL mb_pruned.base_recording_search(wanted, budget.size, 0) b
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_recording d WHERE d.mbid = b.mbid)

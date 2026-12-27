@@ -255,8 +255,15 @@ INSERT INTO mb_pruned.delta_artist (mbid, name, sort_name, type, country)
 SELECT mbid, 'Renamed', sort_name, type, country FROM mb_pruned.mb_artist
 WHERE mbid = '20000000-0000-0000-0000-000000000001';
 
+INSERT INTO mb_pruned.delta_recording_url (recording_mbid, url_mbid, link_name, is_video)
+SELECT recording_mbid, url_mbid, link_name, false FROM mb_pruned.mb_recording_url
+WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
+
 SET ROLE compact_test_reader;
 DO $$ BEGIN
+    IF EXISTS (SELECT FROM mb_pruned.mb_recording_urls('10000000-0000-0000-0000-000000000001')) THEN
+        RAISE EXCEPTION 'a link reclassified as audio still appears in the video list';
+    END IF;
     IF (SELECT label FROM mb_pruned.mb_recording_search('Track', 1, 1)) IS DISTINCT FROM 'Track (Live)' THEN
         RAISE EXCEPTION 'a key-only deletion shortened the next page';
     END IF;
