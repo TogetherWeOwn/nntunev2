@@ -108,7 +108,10 @@ test.each([
 	['a one-time loop in a loop', 'function short(title, words) { let cut = 0; for (const word of words) do { if (title.charCodeAt(59) >> 10 === 54) cut++; } while (false); return title.slice(0, 60 - cut); }'],
 	['a correction that waits until after the cut', 'function short(title, words) { let cut = 0; (async () => { await 0; if (title.charCodeAt(59) >> 10 === 54) cut++; })(); return title.slice(0, 60 - cut); }'],
 	['a look at the cut that decides nothing', 'function short(title) { title.charCodeAt(59); return title.slice(0, 60); }'],
-	['a guard in another function', 'const last = () => title.charCodeAt(59); const short = () => title.slice(0, MAX_TITLE);']
+	['a guard in another function', 'const last = () => title.charCodeAt(59); const short = () => title.slice(0, MAX_TITLE);'],
+	['shared correction', 'function labels() { let cut = 0; for (const title of titles) { if (title.charCodeAt(59) >> 10 === 54) cut ||= 1; if (title.charCodeAt(59) === 32) cut = 1; rows.push(title.slice(0, 60 - cut)); } }'],
+	['nonzero initial correction', 'function short() { let cut = 1; if (title.charCodeAt(59) >> 10 === 54) cut |= 1; return title.slice(0, 60 - cut); }'],
+	['computed helper reference', 'function short() { let cut = 0; const trim = () => { if (title.charCodeAt(59) >> 10 === 54) cut++; }; trim(); obj[trim]; return title.slice(0, 60 - cut); }']
 ])('finds a cut through text: %s', (_, wrong) => expect(does(wrong)).toEqual(['cuts text with slice']));
 
 test.each([
@@ -158,5 +161,6 @@ test.each([
 	'function short() { const last = title.charCodeAt(59), split = last >= 0xd800 && last <= 0xdbff; return title.slice(0, 60 - Number(split)); }',
 	'function short() { const padding = words.length, split = title.charCodeAt(97 - padding) >> 10 === 54; return title.slice(0, 98 - padding - (split ? 1 : 0)); }',
 	'const short = title.charCodeAt(60) >> 10 === 55 ? title.slice(0, 59) : title.slice(0, 60);',
-	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);'
+	'const short = title.codePointAt(59) > 0xffff ? title.slice(0, 59) : title.slice(0, 60);',
+	'function clean() { let cut = 0; const trim = () => { if (title.trim().charCodeAt(59) >> 10 === 54) cut++; }; trim(); return title.trim().slice(0, 60 - cut); }'
 ])('leaves %s alone', (right) => expect(does(right)).toEqual([]));
