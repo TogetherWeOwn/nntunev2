@@ -50,12 +50,16 @@ jobs:
       ref: ${{ steps.resolve.outputs.ref }}
       nightly_version: ${{ steps.resolve.outputs.nightly_version }}
       has_changes: ${{ steps.resolve.outputs.has_changes }}
+      rust_toolchain: ${{ steps.toolchain.outputs.channel }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            /.github/scripts/
+            /rust-toolchain.toml
+          sparse-checkout-cone-mode: false
 
       - id: resolve
         name: Resolve release commit
@@ -94,6 +98,23 @@ jobs:
               core.setOutput('ref', context.sha);
             }
 
+      - id: toolchain
+        name: Read fallback Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(python3 -I - <<'PY'
+          import os, re, tomllib
+          path = os.path.join(os.environ.get("GITHUB_WORKSPACE") or ".", "rust-toolchain.toml")
+          with open(path, "rb") as fh:
+              channel = tomllib.load(fh)["toolchain"]["channel"]
+          if not isinstance(channel, str) or not re.fullmatch(r"\d+\.\d+\.\d+", channel):
+              raise SystemExit(f"rust-toolchain.toml channel must be an exact X.Y.Z release, got {channel!r}")
+          print(channel)
+          PY
+          )"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+
   preflight:
     name: Preflight
     needs: [resolve_commit]
@@ -114,6 +135,7 @@ jobs:
       is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
       make_latest: ${{ steps.release_meta.outputs.make_latest }}
       ref: ${{ needs.resolve_commit.outputs.ref }}
+      rust_toolchain: ${{ needs.resolve_commit.outputs.rust_toolchain }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -201,9 +223,32 @@ jobs:
           ref: ${{ needs.preflight.outputs.ref }}
           persist-credentials: false
 
+      - id: toolchain
+        name: Resolve Rust toolchain
+        shell: bash
+        env:
+          FALLBACK_TOOLCHAIN: ${{ needs.preflight.outputs.rust_toolchain }}
+        run: |
+          set -euo pipefail
+          channel="$(python3 -I - <<'PY'
+          import os, re, tomllib
+          path = os.path.join(os.environ.get("GITHUB_WORKSPACE") or ".", "rust-toolchain.toml")
+          if os.path.isfile(path):
+              with open(path, "rb") as fh:
+                  channel = tomllib.load(fh)["toolchain"]["channel"]
+          else:
+              channel = os.environ.get("FALLBACK_TOOLCHAIN", "").strip()
+          if not isinstance(channel, str) or not re.fullmatch(r"\d+\.\d+\.\d+", channel):
+              raise SystemExit(f"Rust toolchain channel must be an exact X.Y.Z release, got {channel!r}")
+          print(channel)
+          PY
+          )"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+
       - name: Setup Rust
-        uses: ./.github/actions/setup-rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
 
       - name: Check
@@ -224,9 +269,32 @@ jobs:
           ref: ${{ needs.preflight.outputs.ref }}
           persist-credentials: false
 
+      - id: toolchain
+        name: Resolve Rust toolchain
+        shell: bash
+        env:
+          FALLBACK_TOOLCHAIN: ${{ needs.preflight.outputs.rust_toolchain }}
+        run: |
+          set -euo pipefail
+          channel="$(python3 -I - <<'PY'
+          import os, re, tomllib
+          path = os.path.join(os.environ.get("GITHUB_WORKSPACE") or ".", "rust-toolchain.toml")
+          if os.path.isfile(path):
+              with open(path, "rb") as fh:
+                  channel = tomllib.load(fh)["toolchain"]["channel"]
+          else:
+              channel = os.environ.get("FALLBACK_TOOLCHAIN", "").strip()
+          if not isinstance(channel, str) or not re.fullmatch(r"\d+\.\d+\.\d+", channel):
+              raise SystemExit(f"Rust toolchain channel must be an exact X.Y.Z release, got {channel!r}")
+          print(channel)
+          PY
+          )"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+
       - name: Setup Rust
-        uses: ./.github/actions/setup-rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
 
       - name: Test
