@@ -163,13 +163,12 @@ fn an_older_page_can_only_sign_in_and_out() {
 }
 
 #[test]
-fn an_older_page_can_still_read_sign_out_and_keep_its_unsent_playlists() {
+fn an_older_page_can_still_read_and_sign_out() {
     let h = two_listeners();
     let browser = signed_in_before(&h, "bob@example.com");
     let import = browser.send(false, "POST", "/v1/me/playlists/import", r#"{"playlists": [{"local_id": "old", "name": "Old", "track_mbids": []}]}"#, &[]);
     assert_eq!(import.status, 412);
-    assert!(import.set_cookie.is_some_and(|set| set.starts_with("__Host-nntune-old-page=1;")), "held until its reload, as before");
-    browser.cookies.borrow_mut().remove("__Host-nntune-old-page");
+    assert!(import.set_cookie.is_none());
     assert_eq!(browser.send(false, "GET", "/v1/me/likes", "", &[]).status, 200);
     assert_eq!(browser.send(false, "POST", "/v1/session/refresh", "", &[]).status, 200);
     assert_eq!(browser.send(false, "POST", "/v1/session/revoke-all", "", &[]).status, 412);
