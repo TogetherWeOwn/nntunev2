@@ -192,6 +192,45 @@ mod metadata_correction {
             .collect()
     }
 
+    async fn refuses_a_refresh_during_the_lock_wait(
+        db: &mut Client,
+        digest: &str,
+        receipt: String,
+    ) {
+        let tx = db.transaction().await.unwrap();
+        tx.batch_execute("LOCK TABLE tracks IN ROW EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let wanted = digest.to_owned();
+        let path = receipt.clone();
+        let apply =
+            tokio::task::spawn_blocking(move || script(&["--apply", &wanted, "--receipt", &path]));
+        let blocked = "SELECT 1 FROM pg_locks WHERE relation = 'tracks'::regclass AND NOT granted";
+        while tx.query(blocked, &[]).await.unwrap().is_empty() {
+            assert!(
+                !apply.is_finished(),
+                "apply exited before waiting for tracks"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tx.batch_execute(&format!(
+            "UPDATE mb_recording SET title = 'Other' WHERE mbid = '{}'",
+            song(40)
+        ))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let error = apply.await.unwrap().expect_err("applied a stale plan");
+        assert!(error.contains("not the current plan"), "{error}");
+        assert!(!std::path::Path::new(&receipt).exists());
+        db.batch_execute(&format!(
+            "UPDATE mb_recording SET title = 'Harbour' WHERE mbid = '{}'",
+            song(40)
+        ))
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn a_correction_keeps_audio_playlists_favorites_and_history() {
         let mut db = connect_metadata().await.unwrap();
@@ -231,17 +270,17 @@ mod metadata_correction {
             source_ip: h.ctx().source_ip,
         };
         let cookie = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let request = |method: &str, path: &str, body| Request {
+            method: method.into(),
+            path: path.into(),
+            cookie: Some(cookie.clone()),
+            origin: Some(ORIGIN.into()),
+            authorization: None,
+            stripe_signature: None,
+            body,
+        };
         let get = async |path: &str| -> (u16, Value) {
-            let request = Request {
-                method: "GET".into(),
-                path: path.into(),
-                cookie: Some(cookie.clone()),
-                origin: Some(ORIGIN.into()),
-                authorization: None,
-                stripe_signature: None,
-                body: Vec::new(),
-            };
-            let response = handle(&ctx, &request).await;
+            let response = handle(&ctx, &request("GET", path, Vec::new())).await;
             (response.status, serde_json::from_str(&response.body).unwrap())
         };
         let playlist = async |id: &str| get(&format!("/v1/me/playlists/{id}")).await.1["track_mbids"].clone();
@@ -317,6 +356,7 @@ mod metadata_correction {
         let digest = plan["plan"].as_str().unwrap();
         let refused = script(&["--apply", &"0".repeat(64), "--receipt", &receipt("stale")]);
         assert!(refused.unwrap_err().contains("not the current plan"));
+        refuses_a_refresh_during_the_lock_wait(&mut db, digest, receipt("waiting")).await;
         std::fs::write(receipt("taken"), "").unwrap();
         let unwritten = script(&["--apply", digest, "--receipt", &receipt("taken")]);
         assert!(unwritten.unwrap_err().contains("cannot write the receipt"));
@@ -362,7 +402,21 @@ mod metadata_correction {
 
         // A rollback keeps what the member did after the correction.
         let undo = receipt("later");
+        db.batch_execute("UPDATE library SET recording_mbids[3] = upper(recording_mbids[3])")
+            .await
+            .unwrap();
         script(&["--apply", digest, "--receipt", &undo]).unwrap();
+        // The member can still unlike a recording that ingest stored in uppercase.
+        let session = get("/v1/me/likes/session").await.1;
+        let unlike = request(
+            "DELETE",
+            &format!("/v1/me/likes/track/{}", song(41)),
+            Vec::new(),
+        );
+        let response =
+            handle_with_session_binding(&ctx, &unlike, session["session_binding"].as_str()).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(liked().await, [song(13), song(40)]);
         db.batch_execute(&format!(
             "DELETE FROM member_playlist_tracks WHERE playlist_id = '{BOTH}' AND track_mbid = '{}'",
             song(40)
@@ -370,8 +424,34 @@ mod metadata_correction {
         .await
         .unwrap();
         script(&["--rollback", &undo]).unwrap();
+        assert_eq!(liked().await, [song(13), song(10)]);
         assert_eq!(playlist(BOTH).await, songs(&[12]));
         assert_eq!(playlist(LIST).await, songs(&[12, 10, 14, 11, 13, 15]));
+
+        // Even a re-add in the same second is a fresh save of the separately playable copy.
+        let mut copy = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        copy.published(7, 40, 11);
+        copy.0.push(format!(
+            "SET session_replication_role = origin;
+             UPDATE member_playlist_tracks SET added_at = {now} WHERE playlist_id = '{LIST}' AND track_mbid = '{}';
+             INSERT INTO member_playlist_tracks VALUES ('{BOTH}', '{}', 0, {now}), ('{BOTH}', '{}', 2, 102)",
+            song(10), song(40), song(10)
+        ));
+        db.batch_execute(&copy.0.join(";")).await.unwrap();
+        let undo = receipt("fresh");
+        script(&["--apply", digest, "--receipt", &undo]).unwrap();
+        for id in [LIST, BOTH] {
+            let path = format!("/v1/me/playlists/{id}/tracks");
+            let remove = request("DELETE", &format!("{path}/{}", song(40)), Vec::new());
+            assert_eq!(handle(&ctx, &remove).await.status, 204);
+            let body = serde_json::json!({"track_mbids": [song(40)]}).to_string();
+            let add = request("POST", &path, body.into_bytes());
+            assert_eq!(handle(&ctx, &add).await.status, 200);
+        }
+        script(&["--rollback", &undo]).unwrap();
+        assert_eq!(playlist(LIST).await, songs(&[12, 14, 11, 13, 15, 40]));
+        assert_eq!(playlist(BOTH).await, songs(&[12, 40]));
+        assert_eq!(opens(40).await, (200, Some(uid(TRACK, 7))));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

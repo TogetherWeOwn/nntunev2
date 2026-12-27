@@ -159,13 +159,11 @@ class Mirror:
             return None, "position_moved"
         if old in self.recordings:
             return None, "recording_still_listed"
-        into = self.merged.get(old)
-        if into:
-            if into not in self.on[track["release"]] or (listing and listing["recording"] != into):
-                return None, "merge_disagrees"
-            return into, "merged"
         if listing is None:
             return None, "position_missing"
+        into = self.merged.get(old)
+        if into:
+            return (into, "merged") if listing["recording"] == into else (None, "merge_disagrees")
         return (listing["recording"], "same_position") if same_song(track, listing) else (None, "different_song")
 
     def editions(self, album):
@@ -224,20 +222,22 @@ def move_saved(app, moves):
     for table, owner, column, kind, songs, order in SAVED:
         owners = ", ".join(f"t.{name}" for name in owner)
         undo += app.rows(f"""WITH {names}, r AS (SELECT t.ctid AS at, row_number() OVER w AS n,
-    first_value(t.{column}::text) OVER w AS kept
+    first_value(t.{column}::text) OVER w AS kept, first_value(t.xmin) OVER w AS version
   FROM public.{table} t LEFT JOIN m ON m.old = t.{column}::text
   WHERE {songs} AND t.{column}::text IN (SELECT old FROM m UNION SELECT new FROM m)
   WINDOW w AS (PARTITION BY {owners}, COALESCE(m.new, t.{column}::text) ORDER BY {order}, t.{column}))
 DELETE FROM public.{table} t USING r WHERE t.ctid = r.at AND r.n > 1
-RETURNING json_build_object('table', '{table}', 'removed', to_jsonb(t), 'kept', r.kept);""")
+RETURNING json_build_object('table', '{table}', 'removed', to_jsonb(t), 'kept', r.kept, 'version', r.version);""")
         undo += app.rows(f"""WITH {names} UPDATE public.{table} t SET {column} = m.new::{kind}
 FROM m WHERE {songs} AND t.{column}::text = m.old
-RETURNING json_build_object('table', '{table}', 'moved', to_jsonb(t), 'old', m.old);""")
-    undo += app.rows(f"""WITH {names}, n AS (SELECT l.idempotency_key AS key, l.recording_mbids AS old,
-    (SELECT array_agg(id ORDER BY first) FROM (SELECT COALESCE(m.new, u.id) AS id, min(u.ord) AS first
-      FROM unnest(l.recording_mbids) WITH ORDINALITY AS u(id, ord) LEFT JOIN m ON m.old = u.id
+RETURNING json_build_object('table', '{table}', 'moved', to_jsonb(t), 'old', m.old, 'version', t.xmin);""")
+    # Ingest can store either case. Normalize both ends of a move before deduplicating the array.
+    undo += app.rows(f"""WITH {names}, ids AS (SELECT old, new FROM m UNION SELECT new, new FROM m),
+n AS (SELECT l.idempotency_key AS key, l.recording_mbids AS old,
+    (SELECT array_agg(id ORDER BY first) FROM (SELECT COALESCE(ids.new, u.id) AS id, min(u.ord) AS first
+      FROM unnest(l.recording_mbids) WITH ORDINALITY AS u(id, ord) LEFT JOIN ids ON ids.old = lower(u.id)
       GROUP BY 1) d) AS new
-  FROM public.library l WHERE l.recording_mbids && ARRAY(SELECT old FROM m))
+  FROM public.library l WHERE EXISTS (SELECT FROM unnest(l.recording_mbids) id JOIN m ON m.old = lower(id)))
 UPDATE public.library l SET recording_mbids = n.new FROM n WHERE l.idempotency_key = n.key
 RETURNING json_build_object('table', 'library', 'key', n.key, 'old', n.old, 'new', n.new);""")
     return undo
@@ -248,16 +248,20 @@ def restore_saved(app, undo):
         rows = [row for row in undo if row["table"] == table]
         same = " AND ".join(f"x.{name} = u.{name}" for name in owner)
         entry = f"(jsonb_populate_record(NULL::public.{table}, e->'{{}}')).*"
-        app.rows(f"""WITH u AS (SELECT {entry.format('moved')}, e->>'old' AS old
+        # A re-add can reuse even the timestamp. xmin identifies the transaction that wrote this row version.
+        app.rows(f"""WITH u AS (SELECT {entry.format('moved')}, e->>'old' AS old, (e->>'version')::xid AS version
   FROM jsonb_array_elements({literal([row for row in rows if 'moved' in row])}) e)
 UPDATE public.{table} x SET {column} = u.old::{kind} FROM u WHERE {same} AND x.{column} = u.{column}
+  AND x.xmin = u.version
   AND NOT EXISTS (SELECT FROM public.{table} x WHERE {same} AND x.{column} = u.old::{kind});""")
-        # A song that the member has taken out since then stays out.
+        # The survivor must still be the original row or the one just restored by this transaction.
         app.rows(f"""INSERT INTO public.{table} SELECT (r.was).* FROM (
-  SELECT jsonb_populate_record(NULL::public.{table}, e->'removed') AS was, e->>'kept' AS kept
+  SELECT jsonb_populate_record(NULL::public.{table}, e->'removed') AS was, e->>'kept' AS kept,
+    (e->>'version')::xid AS version
   FROM jsonb_array_elements({literal([row for row in rows if 'removed' in row])}) e) r
 WHERE EXISTS (SELECT FROM public.{table} x
-  WHERE {' AND '.join(f'x.{name} = (r.was).{name}' for name in owner)} AND x.{column} = r.kept::{kind})
+  WHERE {' AND '.join(f'x.{name} = (r.was).{name}' for name in owner)} AND x.{column} = r.kept::{kind}
+    AND x.xmin IN (r.version, pg_current_xact_id()::xid))
 ON CONFLICT DO NOTHING;""")
     app.rows(f"""UPDATE public.library l SET recording_mbids = u.old
 FROM jsonb_to_recordset({literal([row for row in undo if row['table'] == 'library'])})
@@ -276,19 +280,17 @@ def write_receipt(path, receipt):
 
 
 def apply(app, wanted, path):
+    # A mirror refresh can change the plan while we wait for any of the app locks.
+    begin(app)
     plan = read_plan(app)
     corrections = plan["corrections"]
     if plan["plan"] != wanted or not corrections:
         raise CorrectionError("this is not the current plan: read a new dry run")
     moves = [{"old": old, "new": new} for old, new in
              sorted({(row["recording"], row["new_recording"]) for row in corrections})]
-    # Reading the mirror takes time, so members' tables are locked only after it.
-    begin(app)
     moved = move_tracks(app, corrections, "recording", "new_recording")
-    left = app.rows(f"""SELECT to_json(t.id) FROM public.tracks t
-JOIN jsonb_to_recordset({literal(moves)}) AS m(old uuid) ON m.old = t.mbid;""")
-    if len(moved) != len(corrections) or left:
-        raise CorrectionError("a track changed while the plan was read")
+    if len(moved) != len(corrections):
+        raise CorrectionError("not all tracks were updated")
     undo = move_saved(app, moves)
     write_receipt(path, {"plan": wanted, "tracks": corrections, "saved": undo})
     app.commit()

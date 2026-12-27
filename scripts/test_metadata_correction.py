@@ -53,6 +53,7 @@ class PlanTests(unittest.TestCase):
             ("position_moved", [listing("new"), listing("old", track_no=2)], {"alive": ["old"]}),
             ("recording_still_listed", [listing("new")], {"alive": ["old"]}),
             ("position_missing", [listing("new", track_no=2)], {}),
+            ("position_missing", [listing("new", track_no=2)], {"merged": {"old": "new"}}),
             ("merge_disagrees", [listing("new")], {"merged": {"old": "other"}}),
             ("merge_disagrees", [listing("new"), listing("other", track_no=2)], {"merged": {"old": "other"}}),
             ("release_missing", [], {"gone": ["album"]}),

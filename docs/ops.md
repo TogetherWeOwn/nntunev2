@@ -1520,7 +1520,9 @@ When MusicBrainz merges or replaces a recording, the mirror drops its old id. A 
 | `different_song` | The title or length differs, or a length is unknown. |
 | `copies_disagree` | Copies of one recording would move to different places. |
 
-`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It refuses when a new dry run would give another plan. `--rollback FILE` restores the tracks and saved songs from the receipt and leaves out songs that a member has removed since. Receipts hold account ids, so delete them when they are no longer needed.
+`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It waits up to five seconds for each table lock, then reads the mirror again. It refuses if the plan has changed. Playlist and preference writes can wait during the mirror read and until the transaction ends.
+
+Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Receipts hold account ids, so delete them when they are no longer needed.
 
 The receipt is written just before the commit, so an apply that was stopped can leave one that looks valid. Roll back only with the receipt of the apply that printed `applied`. After an apply that did not finish, start a new dry run. If it still lists the same corrections, nothing was applied: delete that receipt. If it no longer lists them, the commit went through and only its answer was lost: keep that receipt, because it is the one that undoes the apply.
 
