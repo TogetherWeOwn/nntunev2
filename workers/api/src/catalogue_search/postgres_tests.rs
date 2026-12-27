@@ -118,6 +118,52 @@ async fn a_turkish_capital_i_with_a_dot_finds_the_names_that_have_it() {
 }
 
 #[tokio::test]
+async fn a_separate_combining_dot_distinguishes_two_artists() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let dotted = "I\u{307}pekli";
+    seed(&tx, &[(dotted, 0), ("Ipekli", 0)]).await;
+
+    for typed in [dotted, "i\u{307}pekli"] {
+        for prefix in ["", "artist:", "album:", "track:"] {
+            let q = format!("{prefix}{typed}");
+            let found = search(&tx, &q).await;
+            assert_eq!(
+                set(found.tracks.iter().map(|t| &*t.title)),
+                set([dotted]),
+                "{q}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_capital_dotted_i_finds_the_same_title_on_libc_and_icu() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("İzmir", 0), ("Ixzmir", 0)]).await;
+
+    for q in ["İzmir", "artist:İzmir"] {
+        let found = search(&tx, q).await;
+        assert_eq!(
+            set(found.albums.iter().map(|a| &*a.title)),
+            set(["İzmir"]),
+            "{q}"
+        );
+        assert_eq!(
+            set(found.tracks.iter().map(|t| &*t.title)),
+            set(["İzmir"]),
+            "{q}"
+        );
+    }
+    let query = crate::catalogue_suggest::parse_suggest_query("q=İzmir").unwrap();
+    let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &query)
+        .await
+        .unwrap();
+    assert_eq!(set(suggested.iter().map(|s| &*s.title)), set(["İzmir"]));
+}
+
+#[tokio::test]
 async fn punctuation_matches_its_own_spellings_and_no_other_character() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
