@@ -826,7 +826,7 @@ pub(crate) async fn create_on(
     }
     if let Some((playing, scope)) = playing {
         let (policy, asked) = (playing.policy, playing.recordings());
-        let found = playable_tracks(&tx, user_id, policy, scope, &asked).await?;
+        let found = playable_tracks(&tx, user_id, policy, scope, &asked, &[]).await?;
         if playing.plays(target, &found.into_iter().collect()) {
             return Ok(CreateOutcome::AlreadyAvailable);
         }

@@ -47,6 +47,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
             track_count: 3,
             reissue: false,
             original: true,
+            issued: None,
         }],
         candidates: (1..=12).map(hit).collect(),
         pool: Vec::new(),
