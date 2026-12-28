@@ -68,7 +68,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 			status.decodedUntilMs = Math.min(end, status.positionMs + RING_MS);
 			if (end < status.positionMs + RING_MS) Object.assign(status, { starved: true, queued: 0 });
 		}
-		if (finished && status.starved && status.queued === 0) status.state = 'ended';
+		if (finished && status.starved && status.queued === 0 && !status.seekReady) status.state = 'ended';
 		report();
 	};
 	const link = {
@@ -315,7 +315,7 @@ test('a jump into the end of a frame that starts in the piece before steps back 
 });
 
 test('a jump past the end of audio that is shorter than its track ends the song', async () => {
-	const { playback, requests } = await open([0, 10_000, 20_000, 30_000], 100, {}, true, 25_000);
+	const { playback, requests } = await open([0, 10_000, 20_000, 29_000], 100, {}, true, 25_000);
 	const [landed, ended] = [vi.fn(), vi.fn()];
 	playback.addEventListener('ended', ended);
 	void playback.seek(28_000).then(landed);
