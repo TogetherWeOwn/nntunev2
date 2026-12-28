@@ -332,15 +332,6 @@ test('a jump past the end of audio that is shorter than its track ends the song'
 	expect(requests).toEqual([0, 2, 1]);
 });
 
-test('a learned start in a quiet part does not delay the request behind a loud part', async () => {
-	// Quiet and loud half minutes. A loud piece holds half as much sound as a quiet one.
-	const starts = [0, 15, 30, 37.5, 45, 52.5, 60, 75, 90, 97.5, 105, 112.5, 120].map((s) => s * 1_000);
-	const { playback, requests, jump, listen } = await open(starts);
-	await jump(22_000);
-	while (playback.positionMs() < 55_500) await listen(500);
-	expect(requests).toEqual([0, 2, 1, 3, 4, 5, 6]);
-});
-
 test('a worklet without part support gets just one complete piece after a rollback', async () => {
 	const answer = arriving();
 	const { started, sent } = await open(EVEN, 100, { 0: [answer] }, false);

@@ -487,12 +487,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.inputFinished) return;
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
+		const ahead = this.bufferedUntilMs() - s.positionMs;
 		// After a short landing piece, a cached successor may already need the full load time.
 		const early = this.pushed > this.landed.piece || s.positionMs - this.landed.ms >= STAYED_MS;
-		// Behind a loud part the learned starts promise too much sound. The even guess caps them until decoding has passed it.
-		const evenMs = next * PIECE_MS;
-		const until = Math.min(this.bufferedUntilMs(), early && evenMs > s.decodedUntilMs ? evenMs : Infinity);
-		const ahead = until - s.positionMs;
 		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
 		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
