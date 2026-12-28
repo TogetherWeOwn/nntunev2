@@ -33,24 +33,37 @@ fn stored_result(staging_id: &str) -> Vec<u8> {
 
 #[test]
 fn each_bad_field_rejects() {
-    let base: serde_json::Value = serde_json::from_slice(&request_json()).unwrap();
-    let mutate = |field: &str, value: serde_json::Value| {
+    let request = request_json();
+    assert!(parse_request(&request).is_ok());
+
+    let base: serde_json::Value = serde_json::from_slice(&request).unwrap();
+    let invalid = Err(ApiFault::new(400, "invalid_request"));
+    for (field, value) in [
+        ("job_id", "bad job!"),
+        ("user_id", "bad:user"),
+        ("idempotency_key", "nope"),
+        ("input_key", HEX64),
+        ("input_key", "ZZZ"),
+        ("source_sha256", "short"),
+        ("scratch_prefix", "ingest-scratch/other/r1/"),
+        ("staging_id", "short"),
+    ] {
         let mut body = base.clone();
-        body[field] = value;
-        serde_json::to_vec(&body).unwrap()
-    };
-    assert!(parse_request(&mutate("job_id", "bad job!".into())).is_err());
-    assert!(parse_request(&mutate("user_id", "bad:user".into())).is_err());
-    assert!(parse_request(&mutate("idempotency_key", "nope".into())).is_err());
-    assert!(parse_request(&mutate("input_key", HEX64.into())).is_err());
-    assert!(parse_request(&mutate("input_key", "ZZZ".into())).is_err());
-    assert!(parse_request(&mutate("source_sha256", "short".into())).is_err());
-    assert!(parse_request(&mutate("scratch_prefix", "ingest-scratch/other/r1/".into())).is_err());
-    assert!(parse_request(&mutate("staging_id", "short".into())).is_err());
-    let mut missing = base.clone();
+        body[field] = value.into();
+        assert_eq!(
+            parse_request(&serde_json::to_vec(&body).unwrap()),
+            invalid,
+            "{field} = {value}"
+        );
+    }
+
+    let mut missing = base;
     missing.as_object_mut().unwrap().remove("staging_id");
-    assert!(parse_request(&serde_json::to_vec(&missing).unwrap()).is_err());
-    assert!(parse_request(b"not json").is_err());
+    assert_eq!(
+        parse_request(&serde_json::to_vec(&missing).unwrap()),
+        invalid
+    );
+    assert_eq!(parse_request(b"not json"), invalid);
 }
 
 #[test]

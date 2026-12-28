@@ -1,5 +1,5 @@
 import { readCappedJson } from '../api/cappedJson.js';
-import { validSessionBinding, type AccountSession } from '../auth-fence.js';
+import { PAGE, validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { playbackIdFromGrant, type ListenEvent } from './observeListenEvents.js';
 
@@ -69,9 +69,7 @@ export function createListenEventSender({ owner, canRecord, grantForStart, fetch
 			if (!allowed(requestSignal) || isCurrent?.() === false) return;
 			return { response: fetchFn(path, {
 				method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-				headers: body === undefined ? { accept: 'application/json' } : {
-					accept: 'application/json', 'content-type': 'application/json'
-				}, body, signal: requestSignal
+				headers: { ...PAGE, accept: 'application/json', ...(body !== undefined && { 'content-type': 'application/json' }) }, body, signal: requestSignal
 			}).catch(() => undefined) };
 		});
 		if (!dispatched) return;

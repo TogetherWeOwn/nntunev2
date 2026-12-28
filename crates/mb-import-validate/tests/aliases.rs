@@ -12,6 +12,7 @@ macro_rules! golden {
 
 #[test]
 fn reads_all_six_golden_sidecars_as_literal_text() {
+    use mb_import_validate::aliases::{AliasMatch, EntityMbid};
     use EntityKind::*;
     for (kind, bytes, query, count, primary_sort) in [
         (
@@ -63,6 +64,24 @@ fn reads_all_six_golden_sidecars_as_literal_text() {
             .unwrap()
             .is_empty());
     }
+
+    let mut labels = golden!("label").to_vec();
+    labels.extend_from_slice(
+        b"99999999-9999-4999-8999-999999999999\t Quartz\tfr\tQuartz France\tf\t2025-02-03T04:05:06Z\n",
+    );
+    assert_eq!(
+        lookup(&labels, Label, " Quartz").unwrap(),
+        [AliasMatch {
+            entity: EntityMbid {
+                kind: Label,
+                mbid: "99999999-9999-4999-8999-999999999999".into(),
+            },
+            credited_name: " Quartz".into(),
+            locale: Some("fr".into()),
+            sort_name: "Quartz France".into(),
+            primary_for_locale: false,
+        }]
+    );
 }
 
 #[test]

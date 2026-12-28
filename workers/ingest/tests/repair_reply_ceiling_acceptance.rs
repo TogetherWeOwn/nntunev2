@@ -33,6 +33,7 @@ fn exact_ceiling_repaired_classifies_repaired() {
         RepairCall::Repaired,
         "a well-formed repaired reply at exactly 65,536 bytes must classify Repaired"
     );
+    assert_eq!(classify_repair_reply(503, &body), RepairCall::Retry);
 }
 
 #[test]

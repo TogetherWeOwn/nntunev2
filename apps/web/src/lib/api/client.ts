@@ -1,5 +1,7 @@
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
+	actingListener, captureAuthFence, currentListener, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signingIn, signInMarks, signInSettled, validSessionBinding,
+	type AccountSession, type Listener, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
@@ -303,6 +305,12 @@ const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
+const ADMIN_PLAN_STREAMS = '/v1/admin/plan-streams';
+export type PlanStreams = { plan_id: string; max_concurrent_streams: number };
+export const PLAN_STREAMS_MAX = 63;
+export const isPlanStreams = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= PLAN_STREAMS_MAX;
+const invalidPlanStreams = (status: number) => new ApiError(status, 'request_failed', 'Invalid plan streams response');
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
 export type ApiPlaybackOverview = {
 	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
@@ -549,12 +557,17 @@ function toLibraryItem(value: unknown): MemberLibraryItem {
 	return row as MemberLibraryItem;
 }
 
-function toLibraryItems(body: unknown): MemberLibraryItem[] {
-	const items = (body as { items?: unknown } | null)?.items;
+/** `signIn` is whose items these are, if the server says so. The cookie of another sign-in can come, and go again, while a request waits. */
+export type MemberLibrary = { items: MemberLibraryItem[]; signIn?: string };
+
+function toMemberLibrary(body: unknown): MemberLibrary {
+	const { items, session_binding: signIn } = (body ?? {}) as { items?: unknown; session_binding?: unknown };
 	if (!Array.isArray(items)) throw new Error('Invalid member library');
-	return items.map(toLibraryItem);
+	return { items: items.map(toLibraryItem), ...(validSessionBinding(signIn) && { signIn }) };
 }
 
+/** The server answers a write that names another sign-in with 412. An unproven tab names none. */
+const of = (signIn: string | null) => signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined;
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
 
 export type HiddenTrack = { id: string; title: string; artist: string };
@@ -632,7 +645,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -682,13 +695,13 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal, read: (response: Response) => Promise<ArrayBuffer>): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
-			return { kind: 'piece', bytes: await data.arrayBuffer() };
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read });
+			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
 				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
@@ -703,7 +716,7 @@ export class ApiClient {
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers, keepalive } : {
-			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive
 		});
 	}
 
@@ -727,28 +740,29 @@ export class ApiClient {
 	}
 
 	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
+		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { read: (response) => response.blob() });
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
-	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
+	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.get<unknown>('/v1/me/library', undefined, signal));
 	}
 
-	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item));
+	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item, of(signIn)));
 	}
 
-	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string): Promise<void> {
-		await this.delete<unknown>(libraryRoute(kind, id));
+	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string, signIn: string | null): Promise<void> {
+		await this.delete<unknown>(libraryRoute(kind, id), of(signIn));
 	}
 
-	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
+	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }, of(signIn)));
 	}
 
-	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
+	/** Whose the items are is in the body, so an API that does not know it refuses the import. */
+	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[], signIn: string): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.post<unknown>('/v1/me/library/import', { session_binding: signIn, items }));
 	}
 
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {
@@ -1085,6 +1099,29 @@ export class ApiClient {
 		return { switch: on, holders, approved_total, holders_total, would_lose_total };
 	}
 
+	async readPlanStreams(signal: AbortSignal): Promise<PlanStreams[]> {
+		const { data, status } = await this.requestWithStatus<{ plans?: PlanStreams[] } | null>(
+			ADMIN_PLAN_STREAMS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const plans = data?.plans;
+		if (status !== 200 || !Array.isArray(plans) || plans.length > 50 ||
+			!plans.every((row) => isTrackRequestPlanId(row?.plan_id) && isPlanStreams(row.max_concurrent_streams)) ||
+			new Set(plans.map(({ plan_id }) => plan_id)).size !== plans.length)
+			throw invalidPlanStreams(status);
+		return plans.map(({ plan_id, max_concurrent_streams }) => ({ plan_id, max_concurrent_streams }));
+	}
+
+	/** `expected` is the limit the owner was looking at. The API answers 409 once it is another one. */
+	async writePlanStreams(plan: string, value: number, expected: number, signal: AbortSignal): Promise<number> {
+		if (!isTrackRequestPlanId(plan) || !isPlanStreams(value) || !isPlanStreams(expected)) throw new TypeError('Invalid plan streams change');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_PLAN_STREAMS}/${plan}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ max_concurrent_streams: value, expected }) }
+		);
+		if (status !== 200 || data?.plan_id !== plan || data.max_concurrent_streams !== value) throw invalidPlanStreams(status);
+		return value;
+	}
+
 	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_RIPPING, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1229,7 +1266,7 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, read }: { expected?: string; statusOnly?: (status: number) => boolean; read?: (response: Response) => Promise<T> } = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1243,6 +1280,8 @@ export class ApiClient {
 			throw new Error('API request must stay on the application origin');
 		}
 		const headers: Record<string, string> = {
+			...PAGE,
+			...(COOKIE_MUTATIONS.has(route) && KEEPS_UNSENT),
 			...((init.headers as Record<string, string> | undefined) ?? {}),
 			accept: 'application/json'
 		};
@@ -1323,7 +1362,8 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
+				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
@@ -1338,7 +1378,7 @@ export class ApiClient {
 				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
-				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
+				const data = (await Promise.race([aborted, read ? read(response) : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {
@@ -1376,4 +1416,88 @@ export class ApiClient {
 			true
 		);
 	}
+}
+
+/** Starts `write` as `owner` once, or never. The lock keeps another account from signing in until it has settled, or `ms` at most: a hung write must not block a sign-out.
+ *  Kept here because a file of its own adds a chunk to every page's list, and /login is at its size limit. */
+export async function holdOwner<T>(owner: AccountSession, write: () => T | Promise<T>, ms = 2000) {
+	let sent: { reply: Promise<T> } | undefined;
+	// A slow browser can take too long to say whether an account is changing. Nothing has started then, so it is asked again.
+	for (let tries = 0; !sent && tries < 3 && owner.isCurrent(); tries++) await owner.run(() => {
+		sent = { reply: (async () => write())() };
+		return Promise.race([sent.reply, new Promise((resolve) => setTimeout(resolve, ms))]);
+	});
+	return sent;
+}
+
+/** Sends one request as `owner`. */
+export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient) => Promise<T>): Promise<T> {
+	const sent = await holdOwner(owner, () => send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } })), 0);
+	if (!sent) throw new Error('Account changed');
+	return sent.reply;
+}
+
+type ObservedAccount = ReturnType<typeof observeAccountSession>;
+
+/**
+ * Call it at the press, before anything waits. It sends for the listener who pressed (`asker`, if the page already holds their session) or for nobody.
+ * A press made during a sign-in, or on what the page still showed of an earlier listener, is nobody's. The next press works.
+ */
+export function bindPress(account: ObservedAccount, asker?: AccountSession) {
+	const known = asker ?? actingListener();
+	const leftBehind = account.prepare() && !known;
+	const presser: Listener = known ?? currentListener();
+	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
+	// The store then also hears when this session ends.
+	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
+	return {
+		isCurrent: () => !leftBehind && presser.isCurrent(),
+		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
+		async tells(kept = true) {
+			// A page that finds out about a switch takes back what it has said, so it finds out first.
+			await captured;
+			return leftBehind || (kept && presser.isCurrent()) || await nobodys || !!await marks;
+		},
+		async send<T>(request: (api: ApiClient) => Promise<T>): Promise<T> {
+			const owner = 'run' in presser ? presser as AccountSession : await captured;
+			if (leftBehind || !owner || await nobodys || !presser.isCurrent()) throw new Error('Account changed');
+			return asOwner(owner, request);
+		}
+	};
+}
+
+class NoAccountSession extends Error {}
+const SIGN_IN_TURNS = 3, FIRST_RETRY_MS = 1_000, LAST_RETRY_MS = 30_000;
+
+/** For a store that keeps something of the listener. Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
+export async function accountClient(account: ObservedAccount): Promise<ApiClient> {
+	for (let turn = 1; turn <= SIGN_IN_TURNS; turn++) {
+		await signInSettled();
+		account.prepare();
+		const owner = await account.capture();
+		if (owner) return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+	throw new NoAccountSession('No account session');
+}
+
+/** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
+export function reloadAfterSwitch(load: () => unknown) {
+	let wait = 0, timer: ReturnType<typeof setTimeout> | undefined;
+	return {
+		start() {
+			clearTimeout(timer);
+			wait = FIRST_RETRY_MS;
+			queueMicrotask(load);
+		},
+		failed(cause: unknown) {
+			clearTimeout(timer);
+			if (!wait || !(cause instanceof NoAccountSession)) return void (wait = 0);
+			timer = setTimeout(load, wait);
+			wait = Math.min(2 * wait, LAST_RETRY_MS);
+		},
+		done() {
+			clearTimeout(timer);
+			wait = 0;
+		}
+	};
 }

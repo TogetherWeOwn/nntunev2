@@ -67,9 +67,11 @@ describe('queue panel move-to-end buttons (acceptance)', () => {
 	});
 
 	it('QTOP-P-02 disables or hides top on the first row while bottom stays enabled', () => {
-		const row = rowById(renderQueue(state([MANGO, APPLE, ZEBRA], 0)), MANGO.id);
+		for (const currentIndex of [0, 1]) {
+			const row = rowById(renderQueue(state([MANGO, APPLE, ZEBRA], currentIndex)), MANGO.id);
 
-		expect(['disabled', 'absent']).toContain(buttonState(row, topLabel(MANGO.title)));
-		expect(buttonState(row, bottomLabel(MANGO.title))).toBe('enabled');
+			expect(['disabled', 'absent']).toContain(buttonState(row, topLabel(MANGO.title)));
+			expect(buttonState(row, bottomLabel(MANGO.title))).toBe('enabled');
+		}
 	});
 });

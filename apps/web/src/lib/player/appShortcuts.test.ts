@@ -15,9 +15,10 @@ function fixture(status = 'paused') {
 		setRepeat: vi.fn(),
 		sound: { state: writable({ volume: 0.5, muted: false, restricted: false, ready: true }), setVolume: vi.fn(), toggleMute: vi.fn() }
 	};
-	const player = { media, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
+	const connect: { pending?: object } = {};
+	const player = { media, connect, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
 	const help: ShortcutHelpHost = { isOpen: () => false, open: vi.fn() };
-	return { media, player, help };
+	return { media, player, help, connect };
 }
 
 function press(key: string, player: AppPlayer, help: ShortcutHelpHost, flags: object = {}, scope: object = {}) {
@@ -40,6 +41,13 @@ describe('app shortcuts', () => {
 	it('leaves Space alone when nothing can play', () => {
 		const { player, help } = fixture('unavailable');
 		expect(press(' ', player, help).preventDefault).not.toHaveBeenCalled();
+	});
+
+	it('Space brings up a start that waits for another device', () => {
+		const { media, player, help, connect } = fixture('unavailable');
+		connect.pending = {};
+		expect(press(' ', player, help).preventDefault).toHaveBeenCalled();
+		expect(media.playCurrent).toHaveBeenCalled();
 	});
 
 	it('steps the volume by five percent with Shift and an arrow', () => {

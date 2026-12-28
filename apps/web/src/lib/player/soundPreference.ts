@@ -1,10 +1,11 @@
+import { setting, type GetStorage } from '../settings/storage.js';
+
 export interface SoundPreference {
 	volume: number;
 	muted: boolean;
 }
 
 export const SOUND_PREFERENCE_STORAGE_KEY = 'nntune:sound-preference:v1';
-type SoundStorage = Pick<Storage, 'getItem' | 'setItem'> | null;
 
 function defaults(): SoundPreference {
 	return { volume: 1, muted: false };
@@ -17,14 +18,10 @@ function validSound(value: unknown): value is SoundPreference {
 		sound.volume <= 1 && typeof sound.muted === 'boolean';
 }
 
-export function parseSoundPreference(raw: string | null, fallback = defaults()): SoundPreference {
-	try {
-		const value: unknown = JSON.parse(raw ?? 'null');
-		if (validSound(value) && (value as { version?: unknown }).version === 1) {
-			return { volume: value.volume, muted: value.muted };
-		}
-	} catch {}
-	return fallback;
+function decodeSound(value: unknown): SoundPreference | undefined {
+	if (validSound(value) && 'version' in value && value.version === 1) {
+		return { volume: value.volume, muted: value.muted };
+	}
 }
 
 export function serializeSoundPreference(value: SoundPreference): string {
@@ -32,18 +29,25 @@ export function serializeSoundPreference(value: SoundPreference): string {
 	return JSON.stringify({ version: 1, volume: sound.volume, muted: sound.muted });
 }
 
-export function loadSoundPreference(storage: SoundStorage, fallback = defaults()): SoundPreference {
-	try {
-		return parseSoundPreference(storage?.getItem(SOUND_PREFERENCE_STORAGE_KEY) ?? null, fallback);
-	} catch {
-		return fallback;
-	}
-}
-
-export function saveSoundPreference(storage: SoundStorage, value: SoundPreference): void {
-	try {
-		storage?.setItem(SOUND_PREFERENCE_STORAGE_KEY, serializeSoundPreference(value));
-	} catch {}
+export function soundPreference(getStorage?: GetStorage) {
+	const sound = setting(SOUND_PREFERENCE_STORAGE_KEY, decodeSound, serializeSoundPreference, getStorage);
+	return {
+		load() {
+			const saved = sound.read();
+			return saved.kind === 'value' ? saved.value : defaults();
+		},
+		update(before: SoundPreference, after: SoundPreference & { restricted?: boolean }, local = before) {
+			const volumeChanged = !after.restricted && before.volume !== after.volume;
+			const muteChanged = before.muted !== after.muted;
+			if (!volumeChanged && !muteChanged) return local;
+			const change = (base: SoundPreference) => ({
+				volume: volumeChanged ? after.volume : base.volume,
+				muted: muteChanged ? after.muted : base.muted
+			});
+			sound.update(local, change);
+			return change(local);
+		}
+	};
 }
 
 /** Read back actual values: some platforms throw or silently ignore volume writes. */
