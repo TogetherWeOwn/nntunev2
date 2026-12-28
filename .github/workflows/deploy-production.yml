@@ -154,7 +154,8 @@ jobs:
               ($rule.expression == "http.host eq \"nntune.com\"" and .value.operation == "set" and .value.expression == "ip.src")
             ] == [true]' >/dev/null || { echo "::error::Check the web version affinity rule"; exit 1; }
           live=$(npx wrangler deployments status --env production --json |
-            jq -er '.versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id')
+            jq -er '.versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id') ||
+            { echo "::error::Cannot confirm one live web version at 100%. Inspect production traffic and resolve any interrupted rollout before retrying."; exit 1; }
           [[ "$live" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
           echo "version=$live" >> "$GITHUB_OUTPUT"
           info=$(npx wrangler versions view "$live" --env production --json)
@@ -365,12 +366,33 @@ jobs:
           if [[ "$protected" != off ]]; then
             [[ "${PREVIOUS_VERSION:?}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
             [[ "$PREVIOUS_VERSION" != "$version" ]]
+            export PLAYER_CANDIDATE="$version"
+            our_split() {
+              timeout 20 npx wrangler deployments status --env production --json | jq -e '
+                (.versions | length == 2) and (.versions | map({key:.version_id, value:.percentage}) | from_entries)
+                == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 }' >/dev/null
+            }
+            # A failed command may have changed traffic before its response was lost.
+            recover_split() {
+              trap - EXIT INT TERM
+              rm -f -- "$secrets_file"
+              for attempt in 1 2; do
+                if our_split && timeout 30 npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes; then
+                  echo "::error::Restored previous web version after interrupted canary."
+                  exit 1
+                fi
+              done
+              echo "::error::Cannot confirm recovery of this run's split. Inspect production traffic before retrying."
+              exit 1
+            }
+            trap recover_split EXIT
+            trap 'exit 1' INT TERM
             npx wrangler versions deploy "$PREVIOUS_VERSION@90%" "$version@10%" --env production --yes
             proof=$(mktemp -d "$RUNNER_TEMP/playback.XXXXXXXX")
             # Not date: on Ubuntu 26.04 its %3N drops leading zeros, up to 0.9 s in the future.
             PLAYER_STARTED=$(jq -n 'now * 1000 | floor')
             PLAYER_TAB=$(cat /proc/sys/kernel/random/uuid)
-            export PLAYER_CANDIDATE="$version" PLAYER_STARTED PLAYER_TAB
+            export PLAYER_STARTED PLAYER_TAB
             passed=false
             if printf %s "$session" | timeout 120 env -i PATH="$PATH" HOME="$HOME" PLAYER_SHA="$DEPLOY_SHA" \
                 PLAYER_CANDIDATE="$version" PLAYER_EVIDENCE="$proof/result.json" \
@@ -378,10 +400,7 @@ jobs:
                 node tests/player-engine/member-probe.mjs; then
               passed=true
             fi
-            npx wrangler deployments status --env production --json | jq -e '
-              (.versions | length == 2) and (.versions | map({key:.version_id, value:.percentage}) | from_entries)
-              == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 }' >/dev/null ||
-              { echo "::error::Web split changed or unknown. Inspect before continuing."; exit 1; }
+            our_split || { echo "::error::Web split changed or unknown. Refusing promotion."; exit 1; }
             if [[ "$passed" != true ]] || ! jq -se '
               length == 1 and (.[0] |
                 keys == ["measured","member","pos","rms","samples","sha","silence","version"] and
@@ -394,11 +413,12 @@ jobs:
                 .samples > 800000 and .rms > 0.1 and .silence >= 0 and .silence < 128 and .pos >= 21500)
               ' "$proof/result.json" >/dev/null; then
               echo "::error::No fresh passing playback evidence. Restoring previous web version."
-              npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes
               exit 1
             fi
           fi
           npx wrangler versions deploy "$version@100%" --env production --yes
+          trap - EXIT INT TERM
+          rm -f -- "$secrets_file"
 
       - name: Verify production serves this commit
         run: |

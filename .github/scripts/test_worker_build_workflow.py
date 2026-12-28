@@ -598,6 +598,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     {"name": "PROTECTED_PLAYER", "text": protected}]}, "annotations": {"workers/tag": tag, "workers/message": "c" * 64}}))
                 result = subprocess.run(["bash", "-c", check["run"]], env=env, cwd=temp, capture_output=True)
                 self.assertEqual(result.returncode == 0, ok)
+                if percent == 90:
+                    self.assertIn(b"Inspect production traffic", result.stdout)
                 if ok:
                     self.assertEqual(output.read_text(), f"version={version}\n" + ("" if protected == "off" else f"tag={tag}\ndigest={'c' * 64}\n"))
 
@@ -679,7 +681,13 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             stub.write_text(
                 '#!/bin/bash\n'
                 'if [[ "$2 $3" == "versions deploy" ]]; then echo "$*" >> "$RUNNER_TEMP/deploy"; fi\n'
-                'if [[ "$2 $3" == "deployments status" ]]; then cat "$RUNNER_TEMP/split"; fi\n'
+                'if [[ "$2 $3" == "deployments status" ]]; then\n'
+                '  if [[ "$FAULT" == status && ! -f "$RUNNER_TEMP/lost" ]]; then touch "$RUNNER_TEMP/lost"; exit 1; fi\n'
+                '  cat "$RUNNER_TEMP/split"\n'
+                'fi\n'
+                'if [[ "$2 $3" == "versions deploy" && ! -f "$RUNNER_TEMP/lost" ]]; then\n'
+                '  case "$FAULT:$4" in split:*@90%|promote:1234*@100%|restore:1111*@100%) touch "$RUNNER_TEMP/lost"; exit 1;; esac\n'
+                'fi\n'
                 'if [[ "$2 $3" == "versions upload" ]]; then\n'
                 '  echo "$*" > "$STUB_ARGS"\n'
                 '  while [ "$1" != --secrets-file ]; do shift; done\n'
@@ -753,13 +761,27 @@ exit "$status"
                     self.assertEqual(len(calls), 2)
                     self.assertIn(previous + "@100%", calls[-1])
                     self.assertNotIn(candidate + "@100%", deploy.read_text())
+            for fault in ("status", "split", "restore", "promote"):
+                with self.subTest(interruption=fault):
+                    mode.write_text("failed" if fault in ("status", "restore") else ".")
+                    deploy.unlink()
+                    Path(temp, "lost").unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-c", step["run"]], env={**env, "FAULT": fault}, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue(Path(temp, "lost").exists())
+                    self.assertIn(previous + "@100%", deploy.read_text().splitlines()[-1])
+                    self.assertEqual(deploy.read_text().count(previous + "@100%"), 2 if fault == "restore" else 1)
+                    self.assertFalse(Path(temp, "web-secrets.json").exists())
             mode.write_text(".")
-            split.write_text('{"versions":[]}')
-            deploy.unlink()
-            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn("@100%", deploy.read_text())
-            self.assertFalse(Path(temp, "web-secrets.json").exists())
+            for versions in ([], [{"version_id": candidate, "percentage": 100}],
+                             [{"version_id": previous, "percentage": 90}, {"version_id": "other", "percentage": 10}]):
+                split.write_text(json.dumps({"versions": versions}))
+                deploy.unlink()
+                result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("@100%", deploy.read_text())
+                self.assertIn(b"Inspect production traffic", result.stdout)
+                self.assertFalse(Path(temp, "web-secrets.json").exists())
 
 if __name__ == "__main__":
     unittest.main()

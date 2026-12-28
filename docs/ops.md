@@ -1701,8 +1701,13 @@ Synthetic upgrade and rollback tests cannot authorize it.
 
 The job checks the split again before changing traffic. On a confirmed 90/10
 split, missing, failed or stale proof (over 60 seconds old) restores the previous
-web version and fails the run. Stream and the API stay deployed. If interrupted
-or the split cannot be confirmed, inspect and resolve it before retrying.
+web version and fails the run. Stream and the API stay deployed. If a command
+fails or the shell receives a termination signal, it makes up to two recovery
+attempts. Each requires a fresh confirmation of this run's exact version IDs
+and 90/10 split before restoring the previous version. A completed promotion
+or another rollout is left alone. A hard runner stop can prevent cleanup.
+If recovery is unconfirmed, inspect production traffic and resolve any remaining
+split before retrying. The next protected deploy requires one version at 100%.
 
 Each protected build snapshots its own immutable chunks, engine files and
 engine manifests under its Worker tag. The Worker version message holds the
