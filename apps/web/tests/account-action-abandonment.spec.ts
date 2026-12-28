@@ -258,12 +258,14 @@ for (const action of ACTIONS) {
 	});
 
 	for (const answer of action.destination.startsWith('https:') ? ['stay', 'leave'] as const : []) test(`${action.name}: asked about an unsent playlist edit, a member can ${answer}`, async ({ page }) => {
-		const observed = await fixtures(page, action, true);
+		// The page itself tells nothing while the next one is on its way, so the requests are counted here.
+		const observed = await fixtures(page, { ...action, endpoint: 'none' }, true);
 		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'mix', name: 'Mix' }] }));
 		const saved = Promise.withResolvers<void>(), arrive = Promise.withResolvers<void>();
 		await page.route('**/v1/me/playlists/mix/duplicate', async (route) => { await saved.promise; await route.fallback(); });
-		let sent = 0;
-		await page.route(action.destination, async (route) => { sent++; await arrive.promise; await route.fallback(); });
+		let requests = 0, redirects = 0;
+		await page.route(`**${action.endpoint}`, (route) => { requests++; return route.fulfill({ json: { url: action.destination } }); });
+		await page.route(action.destination, async (route) => { redirects++; await arrive.promise; await route.fallback(); });
 		const asked: string[] = [];
 		page.on('dialog', async (dialog) => {
 			asked.push(dialog.type());
@@ -273,23 +275,23 @@ for (const action of ACTIONS) {
 		await page.getByText('Mix', { exact: true }).click({ button: 'right' });
 		await page.getByRole('menuitem', { name: 'Duplicate' }).click();
 		if (action.path === '/pricing') await page.getByText('Compare all plans').click();
-		const requests = () => page.evaluate(() => window.__abandonment.requests.length);
 		const button = page.getByRole('button', { name: action.button });
-		await button.click();
-		await expect.poll(requests).toBe(1);
-		await release(page, action, 200);
+		await button.scrollIntoViewIfNeeded();
+		const { x, y } = (await button.boundingBox())!;
+		await button.click({ noWaitAfter: true });
 		if (answer === 'stay') {
+			await expect.poll(() => asked).toHaveLength(1);
 			await expect(button).toBeEnabled();
-			expect(sent).toBe(0);
+			expect(redirects).toBe(0);
 			saved.resolve();
 			await expect(page.getByText(/^Made Mix/)).toBeVisible();
-			await button.click();
-			await expect.poll(requests).toBe(2);
-			await release(page, action, 200);
+			await button.click({ noWaitAfter: true });
 		}
-		await expect.poll(() => sent).toBe(1);
-		// The payment page is slow, and until it is there the page takes no second press.
-		expect(await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('main button')].filter((one) => /Starting|Opening/.test(one.textContent)).map((one) => one.disabled))).toEqual([true]);
+		await expect.poll(() => redirects).toBe(1);
+		// The payment page is slow. Until it is there, a second press sends nothing.
+		await page.mouse.click(x + 5, y + 5);
+		await page.waitForTimeout(350);
+		expect(requests).toBe(answer === 'stay' ? 2 : 1);
 		expect(asked).toEqual(['confirm']);
 		arrive.resolve();
 		await expect(page).toHaveURL(action.destination);
