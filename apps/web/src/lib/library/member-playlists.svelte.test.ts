@@ -196,14 +196,14 @@ it('asks itself before a redirect, and a yes is for that redirect only', async (
 	const { mayLeave } = await import('../leave-guard.js');
 	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits(), confirm = vi.fn();
 	Object.assign(window, { confirm });
-	expect(mayLeave()).toBe(true);
+	expect(await mayLeave()).toBe(true);
 	expect(confirm).not.toHaveBeenCalled();
 	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2))];
 	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
 	confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
-	expect(mayLeave()).toBe(false);
+	expect(await mayLeave()).toBe(false);
 	expect(asksToStay()).toBe(true);
-	expect(mayLeave()).toBe(true);
+	expect(await mayLeave()).toBe(true);
 	// An answer between the yes and the redirect does not bring the question back.
 	answer('DELETE');
 	expect(await edits[0]).toBe(true);
@@ -212,8 +212,11 @@ it('asks itself before a redirect, and a yes is for that redirect only', async (
 	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
 	answer('DELETE');
 	expect(await edits[1]).toBe(true);
-	expect(mayLeave()).toBe(true);
+	expect(await mayLeave()).toBe(true);
 	expect(confirm).toHaveBeenCalledTimes(2);
+	void store.removeTrack('a', MBID(3));
+	confirm.mockImplementationOnce(() => { switchAccount(false); return true; });
+	expect(await mayLeave()).toBe(false);
 });
 
 it('does not ask for the edits of an account that has gone', async () => {

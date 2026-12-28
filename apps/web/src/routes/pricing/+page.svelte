@@ -46,7 +46,9 @@
 		try {
 			const url = await startCheckout(planId);
 			if (!alive) return;
-			if (!mayLeave()) return void (pendingPlan = null);
+			const leaving = await mayLeave();
+			if (!alive) return;
+			if (!leaving) return void (pendingPlan = null);
 			window.location.href = url;
 		} catch (err) {
 			if (!alive) return;

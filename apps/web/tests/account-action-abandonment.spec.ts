@@ -257,7 +257,7 @@ for (const action of ACTIONS) {
 		expect(observed.pageErrors).toEqual([]);
 	});
 
-	for (const answer of action.destination.startsWith('https:') ? ['stay', 'leave'] as const : []) test(`${action.name}: asked about an unsent playlist edit, a member can ${answer}`, async ({ page }) => {
+	for (const answer of action.destination.startsWith('https:') ? ['the member stays', 'the member leaves', 'someone else signs in first'] as const : []) test(`${action.name}: asked about an unsent playlist edit, ${answer}`, async ({ page, context }) => {
 		// The page itself tells nothing while the next one is on its way, so the requests are counted here.
 		const observed = await fixtures(page, { ...action, endpoint: 'none' }, true);
 		await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'mix', name: 'Mix' }] }));
@@ -266,10 +266,13 @@ for (const action of ACTIONS) {
 		let requests = 0, redirects = 0;
 		await page.route(`**${action.endpoint}`, (route) => { requests++; return route.fulfill({ json: { url: action.destination } }); });
 		await page.route(action.destination, async (route) => { redirects++; await arrive.promise; await route.fallback(); });
-		const asked: string[] = [];
+		const asked: string[] = [], other = await context.newPage();
+		await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await other.goto('/other-tab');
 		page.on('dialog', async (dialog) => {
 			asked.push(dialog.type());
-			await (answer === 'stay' ? dialog.dismiss() : dialog.accept());
+			if (answer === 'someone else signs in first') await other.evaluate(() => localStorage.setItem('nntune.auth.generation.v1', 'replacement-generation'));
+			await (answer === 'the member stays' ? dialog.dismiss() : dialog.accept());
 		});
 		await page.goto('/account/billing');
 		await page.getByText('Mix', { exact: true }).click({ button: 'right' });
@@ -279,7 +282,13 @@ for (const action of ACTIONS) {
 		await button.scrollIntoViewIfNeeded();
 		const { x, y } = (await button.boundingBox())!;
 		await button.click({ noWaitAfter: true });
-		if (answer === 'stay') {
+		if (answer === 'someone else signs in first') {
+			await expect(page.getByRole('button', { name: action.path === '/pricing' ? action.button : 'Retry' })).toBeEnabled();
+			await page.waitForTimeout(350);
+			expect([asked, redirects]).toEqual([['confirm'], 0]);
+			return;
+		}
+		if (answer === 'the member stays') {
 			await expect.poll(() => asked).toHaveLength(1);
 			await expect(button).toBeEnabled();
 			expect(redirects).toBe(0);
@@ -291,7 +300,7 @@ for (const action of ACTIONS) {
 		// The payment page is slow. Until it is there, a second press sends nothing.
 		await page.mouse.click(x + 5, y + 5);
 		await page.waitForTimeout(350);
-		expect(requests).toBe(answer === 'stay' ? 2 : 1);
+		expect(requests).toBe(answer === 'the member stays' ? 2 : 1);
 		expect(asked).toEqual(['confirm']);
 		arrive.resolve();
 		await expect(page).toHaveURL(action.destination);
