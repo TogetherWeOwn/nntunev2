@@ -38,8 +38,11 @@ describe('arrangeRows', () => {
 
 describe('sortChoices', () => {
 	it('offers Date added only when a row has a date', () => {
-		expect(sortChoices([row('x')])).not.toContain('added');
-		expect(sortChoices(rows)).toContain('added');
+		const undated = row('x');
+		const withDate: SortId[] = ['custom', 'title', 'artist', 'album', 'added', 'duration'];
+		expect(sortChoices([undated])).toEqual(['custom', 'title', 'artist', 'album', 'duration']);
+		expect(sortChoices([undated, row('y', { addedAt: 10 })])).toEqual(withDate);
+		expect(sortChoices(rows)).toEqual(withDate);
 	});
 });
 

@@ -181,3 +181,18 @@ test('mono mixes both ears into one signal at the end of the shared chain, and o
 	graph.destroy();
 	expect(listeners.size).toBe(0);
 });
+
+const safari = 'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15';
+test.each([
+	['Linux x86_64', safari, false],
+	['MacIntel', safari, true],
+	['Linux x86_64', 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36', true],
+	['iPhone', 'iPhone AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1', false]
+] as const)('capture on %s with %s respects native playback requirements', async (platform, userAgent, capture) => {
+	vi.stubGlobal('navigator', { platform, userAgent, maxTouchPoints: 0 });
+	vi.stubGlobal('AudioContext', FakeContext);
+	const graph = createAudioGraph(createPlaybackPrefs(() => null));
+	await graph.wake();
+	expect(!!graph.connect(track())).toBe(capture);
+	graph.destroy();
+});
