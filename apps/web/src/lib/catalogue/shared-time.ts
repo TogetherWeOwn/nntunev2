@@ -13,16 +13,19 @@ let forget = () => {};
 /** False once something else was played after a timed link was met or its Play was pressed. */
 let isLastPlay = () => true;
 
+function note(id?: string) {
+	try {
+		const storage = browserStorage('session');
+		if (id) storage?.setItem(REOPEN_KEY, id);
+		else storage?.removeItem(REOPEN_KEY);
+	} catch {}
+}
+
 /** Lets this tab open the link again while the link still waits, and then while its song is the selected one. */
 function remember({ queue }: AppPlayer, id: string) {
 	forget();
 	const before = queue.snapshot;
-	forget = queue.subscribe((state) => {
-		try {
-			if (state === before || currentTrack(state)?.id === id) browserStorage('session')?.setItem(REOPEN_KEY, id);
-			else browserStorage('session')?.removeItem(REOPEN_KEY);
-		} catch {}
-	});
+	forget = queue.subscribe((state) => note(state === before || currentTrack(state)?.id === id ? id : undefined));
 }
 
 function mayReopen(id: string) {
@@ -57,6 +60,7 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 	const opens = player.claimShareEntry?.(!stays) !== false || (wasEmpty && stays && isLastPlay());
 	let pending = true, presses = 0, isLatest = opens ? (isLastPlay = claimPlay()) : claimPlay.watch();
 	if (opens) remember(player, song.id);
+	else if (!stays) note();
 
 	/** False if the link did not open: it is used up, or the listener left without a press on Play. */
 	function select(): boolean {

@@ -225,6 +225,20 @@ for (const [way, first] of [['Next', listedSong], ['Previous', newest[0]!], ['Re
 	});
 }
 
+test('reloading a used link keeps what was selected after a reload in Library', async ({ page, origin }) => {
+	await openWithQueue(page, origin, listedSong);
+	await library.visitNewSongs(page);
+	await page.waitForURL('**/library/tracks');
+	await page.reload();
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await leave.Next(page);
+	await expect(nowPlaying(page)).toContainText('New Song 2');
+	await page.goBack();
+	await expect(pagePlay(page)).toBeVisible();
+	await page.reload();
+	await expect(nowPlaying(page)).toContainText('New Song 2');
+});
+
 test('going Back to a used link lets a radio that still loads start', async ({ page, origin }) => {
 	await signIn(page, origin);
 	await openLink(page, origin);
@@ -302,13 +316,12 @@ test('Add to queue says so and keeps the saved queue while the session check kee
 	await expectSavedQueue(page);
 });
 
-test('song radio during a slow session check keeps the saved queue', async ({ page, origin }) => {
+test('song radio after a failed session check keeps the saved queue', async ({ page, origin }) => {
 	await saveQueue(page, origin, newest[0]!);
 	await page.route(`${origin}/v1/radio?**`, (route) => route.fulfill({ json: { items: [radioSong] } }));
-	const release = await stopChecks(page, origin, 0);
-	await openLink(page, origin);
+	const finish = await openDuringVerification(page, origin);
+	await finish(503);
 	await library.pageAction(page, 'Go to song radio');
-	release();
 	await expect(nowPlaying(page)).toContainText('Radio Song');
 	await expectSavedQueue(page);
 });
@@ -329,6 +342,7 @@ test('a link that the listener left before it opened does not take over on Back'
 	const finish = await openDuringVerification(page, origin);
 	await expect(pagePlay(page)).toBeVisible();
 	await library.visitNewSongs(page);
+	await page.waitForURL('**/library/tracks');
 	await finish();
 	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 7' }));
 	await expect(nowPlaying(page)).toContainText('New Song 7');
