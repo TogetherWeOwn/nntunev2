@@ -362,11 +362,9 @@ export function createMediaController(
 		readPlayback(attachment.audio, () => current === attachment, 'playing');
 	}
 
-	/**
-	 * Starts what the member picks, or lets Connect do that in its turn. That can take a while, and the queue can change until
-	 * then, so `again` finds the pick in the queue of that moment. A pick that `brings` other songs does not start again for an edit
-	 * that comes while it opens, because that would put its list back over the edit.
-	 */
+	/** Starts what the member picks, or lets Connect do that in its turn. That can take a while, so `again` finds the pick in the queue
+	 * of that moment. A pick that `brings` other songs drops when an edit comes while it opens: starting again would put its list back
+	 * over the edit. */
 	function startPick(
 		chosen: QueueState, source: QueuedPlaySource, start: (next: QueueState, source: QueuedPlaySource, edited?: Edited) => Promise<void>,
 		again: (now: QueueState) => QueueState | undefined, brings = false
