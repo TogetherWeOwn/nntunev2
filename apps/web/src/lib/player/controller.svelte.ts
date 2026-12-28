@@ -10,7 +10,7 @@ import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
 import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
-import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
+import { createQueueController, type FollowEntry, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
 
@@ -135,9 +135,9 @@ export function createPlayerController(
 			const session = entry.active ?? await loadBrowserSession(entry);
 			if (!session || browserSession !== entry || !current()) return false;
 			return session.open(id, current, publish, playId,
-				retireSuperseded && before && (() => {
+				retireSuperseded && before && (() => retireSuperseded(() => {
 					const track = currentTrack(queue.snapshot);
-					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
+					if (activeGrant !== before || track?.id !== before.trackId) return;
 					setActiveGrant();
 					retireNativeHost();
 					media.clearSeekFeedback();
@@ -145,7 +145,7 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}), autoAdvance, onMissing, besides, !before?.protectedPlay ? onOffline : undefined);
+				})), autoAdvance, onMissing, besides, !before?.protectedPlay ? onOffline : undefined);
 		} : undefined
 	}, matchesNative, skip);
 	/** A start for which the API has said that there is room beside the devices that play. It is refused once there is none. */
@@ -233,7 +233,7 @@ export function createPlayerController(
 		media.destroy();
 	}
 
-	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource): boolean {
+	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource, follow?: FollowEntry): boolean {
 		if ((library && !library.isCurrent()) || grant?.isCurrent() === false || destroyed || queue.purging ||
 			(kind === 'enrich' && !isIdentityEnrichment(queue.snapshot, next)) ||
 			(!library && awaitingLibrary && !next.tracks.every(({ id }) => admitted.has(id)))) return false;
@@ -276,7 +276,7 @@ export function createPlayerController(
 		if (kind === 'replace') announceQueue('');
 		if (!isCurrent()) return false;
 		if (grant || trackChanged) setActiveGrant(grant);
-		queue.publish(next, receipt, library?.sources);
+		queue.publish(next, receipt, library?.sources, follow);
 		if (isCurrent() && trackChanged && after && canPrepare && !nextSource) media.bindPausedTransport(after);
 		if (!isCurrent()) return false;
 		const selected = currentTrack(queue.snapshot);
@@ -317,7 +317,8 @@ export function createPlayerController(
 		const moved = state.tracks[from];
 		if (moved === undefined) return false;
 		const next = moveTrack(state, from, to);
-		if (next === state || !commitQueue(next, 'move')) return false;
+		if (next === state || !commitQueue(next, 'move', undefined, undefined,
+			(entry) => ({ ...next, currentIndex: moveTrack(entry, from, to).currentIndex }))) return false;
 		announceQueue(`${moved.title} moved to ${to + 1} of ${next.tracks.length}`);
 		return true;
 	}
@@ -329,7 +330,8 @@ export function createPlayerController(
 		const next = removeTrack(state, index);
 		if (next === state) return false;
 		const title = removed.title?.trim() ? removed.title : removed.id;
-		if (!commitQueue(next, 'remove')) return false;
+		if (!commitQueue(next, 'remove', undefined, undefined,
+			({ currentIndex: at }) => at === index ? undefined : { ...next, currentIndex: at > index ? at - 1 : at })) return false;
 		announceQueue(`${title} removed from the queue.`, true);
 		return true;
 	}

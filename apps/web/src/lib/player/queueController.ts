@@ -3,7 +3,7 @@ import type { PlayId } from '../catalogue/ids.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import type { SnapshotStorage } from '../library/cache.js';
 import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
-import { createQueue, currentTrack, type QueueState, type Track } from './queue.js';
+import { createQueue, currentTrack, selectSame, selectTrack, type QueueState, type Track } from './queue.js';
 import { createQueueRevision } from './queueRevision.js';
 
 export type LibrarySources = ReadonlyMap<string, ReadonlySet<string>>;
@@ -11,6 +11,9 @@ export interface QueuedPlaySource {
 	streamUrl: string;
 	isCurrent: () => boolean;
 }
+
+/** Where an edit left the entry that is current in the queue it is given. Undefined if it took that one out. */
+export type FollowEntry = (entry: QueueState) => QueueState | undefined;
 
 export type QueueCommitKind = 'replace' | 'enrich' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
 
@@ -25,6 +28,8 @@ export function createQueueController(initial: QueueState) {
 	const store = writable(initial);
 	const persistence = createLibraryQueuePersistence();
 	let libraryBinding: string | undefined;
+	/** What each edit did to the entries, by the songs that the queue held before it. */
+	const edits = new WeakMap<readonly Track[], FollowEntry>();
 
 	function isCurrentOperation(receipt: number): boolean {
 		return alive && !purging && operation === receipt;
@@ -89,11 +94,22 @@ export function createQueueController(initial: QueueState) {
 				isCurrent: () => alive && librarySources === evidence
 			};
 		},
-		publish(next: QueueState, receipt: number, sources?: LibrarySources): void {
+		/** The queue as it is now, with the entry current that `state` has as current, or undefined once that one is gone. A song can be
+		 * in the queue twice, so this follows the entry through the edits since then and never takes another copy for a removed one. */
+		sameEntry(state: QueueState): QueueState | undefined {
+			let entry: QueueState | undefined = state;
+			while (entry && entry.tracks !== snapshot.tracks) {
+				const follow = edits.get(entry.tracks);
+				entry = follow ? follow(entry) : selectSame(entry, snapshot);
+			}
+			return entry && selectTrack(snapshot, entry.currentIndex);
+		},
+		publish(next: QueueState, receipt: number, sources?: LibrarySources, follow: FollowEntry = (entry) => selectSame(entry, next)): void {
 			if (!isCurrentOperation(receipt)) return;
 			if (sources) librarySources = sources;
 			if (snapshot === next) return;
 			if (currentTrack(snapshot)?.id !== currentTrack(next)?.id) selectionGeneration++;
+			if (snapshot.tracks !== next.tracks) edits.set(snapshot.tracks, follow);
 			snapshot = next;
 			store.set(next);
 			if (isCurrentOperation(receipt)) persistence.save(next);
