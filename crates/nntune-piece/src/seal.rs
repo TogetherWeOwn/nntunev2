@@ -5,10 +5,11 @@ use aes_gcm::{
 
 use crate::{
     Epoch, Error, PieceIndex, PieceKey, PieceSlot, PlayId, Result, Salt, TransportKey,
-    MAX_PIECE_BYTES, PROTOCOL_VERSION, SALT_BYTES, SUBCHUNK_BYTES, TAG_BYTES,
+    MAX_ID_BYTES, MAX_PIECE_BYTES, PROTOCOL_VERSION, SALT_BYTES, SUBCHUNK_BYTES, TAG_BYTES,
 };
 
 const SEALED_SUBCHUNK_BYTES: usize = SUBCHUNK_BYTES + TAG_BYTES;
+const MAX_HEADER_BYTES: usize = 1 + 2 + MAX_ID_BYTES + 8 + 4 + SALT_BYTES + 8;
 
 /// The unencrypted front of a sealed piece. Every byte of it is authenticated,
 /// so `expires_at` (unix seconds) is advisory only: the engine checks it, the
@@ -69,27 +70,70 @@ fn aad(header: &[u8], index: u32, last: bool) -> Vec<u8> {
     aad
 }
 
-/// Seal `plaintext` as sub-chunks of at most [`SUBCHUNK_BYTES`]. An empty
-/// plaintext seals as one empty sub-chunk, so every piece has a last
-/// sub-chunk to authenticate.
-pub fn seal_piece(header: &Header<'_>, key: &PieceKey, plaintext: &[u8]) -> Result<Vec<u8>> {
-    if plaintext.len() > MAX_PIECE_BYTES {
-        return Err(Error::TooLarge);
+/// Seals a piece of a known length one sub-chunk at a time, so it can be sent
+/// while the rest is still being read. An empty plaintext seals as one empty
+/// sub-chunk, so every piece has a last sub-chunk to authenticate.
+pub struct PieceSealer {
+    cipher: Aes256Gcm,
+    header_bytes: Vec<u8>,
+    plaintext_len: usize,
+    count: u32,
+    next: u32,
+}
+
+impl PieceSealer {
+    pub fn new(header: &Header<'_>, key: &PieceKey, plaintext_len: usize) -> Result<Self> {
+        if plaintext_len > MAX_PIECE_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let count = plaintext_len.div_ceil(SUBCHUNK_BYTES).max(1);
+        Ok(Self {
+            cipher: cipher(key)?,
+            header_bytes: header.encode(),
+            plaintext_len,
+            count: u32::try_from(count).map_err(|_| Error::TooLarge)?,
+            next: 0,
+        })
     }
-    let cipher = cipher(key)?;
-    let head = header.encode();
-    let count = plaintext.len().div_ceil(SUBCHUNK_BYTES).max(1);
-    let mut out = Vec::with_capacity(head.len() + plaintext.len() + count * TAG_BYTES);
-    out.extend_from_slice(&head);
-    for i in 0..count {
-        let start = i * SUBCHUNK_BYTES;
-        let msg = &plaintext[start..plaintext.len().min(start + SUBCHUNK_BYTES)];
-        let index = u32::try_from(i).map_err(|_| Error::TooLarge)?;
-        let aad = aad(&head, index, i + 1 == count);
-        let sealed = cipher
-            .encrypt(&Nonce::from(nonce(index)), Payload { msg, aad: &aad })
+
+    /// The front of the piece. The sealed sub-chunks follow it in order.
+    pub fn header_bytes(&self) -> &[u8] {
+        &self.header_bytes
+    }
+
+    pub fn sealed_len(&self) -> usize {
+        self.header_bytes.len() + self.plaintext_len + self.count as usize * TAG_BYTES
+    }
+
+    /// How much plaintext the next sub-chunk takes, or `None` after the last.
+    pub fn next_len(&self) -> Option<usize> {
+        let start = self.next as usize * SUBCHUNK_BYTES;
+        (self.next < self.count).then(|| (self.plaintext_len - start).min(SUBCHUNK_BYTES))
+    }
+
+    pub fn seal_next(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
+        if self.next_len() != Some(msg.len()) {
+            return Err(Error::OutOfRange);
+        }
+        let aad = aad(&self.header_bytes, self.next, self.next + 1 == self.count);
+        let sealed = self
+            .cipher
+            .encrypt(&Nonce::from(nonce(self.next)), Payload { msg, aad: &aad })
             .map_err(|_| Error::Auth)?;
-        out.extend_from_slice(&sealed);
+        self.next += 1;
+        Ok(sealed)
+    }
+}
+
+pub fn seal_piece(header: &Header<'_>, key: &PieceKey, plaintext: &[u8]) -> Result<Vec<u8>> {
+    let mut sealer = PieceSealer::new(header, key, plaintext.len())?;
+    let mut out = Vec::with_capacity(sealer.sealed_len());
+    out.extend_from_slice(sealer.header_bytes());
+    let mut rest = plaintext;
+    while let Some(len) = sealer.next_len() {
+        let (msg, after) = rest.split_at(len);
+        out.extend_from_slice(&sealer.seal_next(msg)?);
+        rest = after;
     }
     Ok(out)
 }
@@ -102,10 +146,30 @@ pub struct SealedPiece<'a> {
     header_bytes: &'a [u8],
     body: &'a [u8],
     count: u32,
+    whole: bool,
 }
 
 impl<'a> SealedPiece<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+        let piece = Self::split(bytes, true)?;
+        let count = piece.body.len().div_ceil(SEALED_SUBCHUNK_BYTES);
+        let last_len = piece.body.len() - count.saturating_sub(1) * SEALED_SUBCHUNK_BYTES;
+        if count == 0 || last_len < TAG_BYTES {
+            return Err(Error::Malformed);
+        }
+        Ok(piece)
+    }
+
+    /// The front of a piece that is still arriving, or `None` until its header is sure to be there.
+    /// It leaves the newest sub-chunk out, because only what follows shows whether that is the last.
+    pub fn parse_arriving(bytes: &'a [u8]) -> Result<Option<Self>> {
+        if bytes.len() < MAX_HEADER_BYTES {
+            return Ok(None);
+        }
+        Self::split(bytes, false).map(Some)
+    }
+
+    fn split(bytes: &'a [u8], whole: bool) -> Result<Self> {
         let mut rest = bytes;
         let [version] = take_array(&mut rest)?;
         if version != PROTOCOL_VERSION {
@@ -122,11 +186,11 @@ impl<'a> SealedPiece<'a> {
         if body.len() > MAX_PIECE_BYTES.div_ceil(SUBCHUNK_BYTES) * SEALED_SUBCHUNK_BYTES {
             return Err(Error::TooLarge);
         }
-        let count = body.len().div_ceil(SEALED_SUBCHUNK_BYTES);
-        let last_len = body.len() - count.saturating_sub(1) * SEALED_SUBCHUNK_BYTES;
-        if count == 0 || last_len < TAG_BYTES {
-            return Err(Error::Malformed);
-        }
+        let count = if whole {
+            body.len().div_ceil(SEALED_SUBCHUNK_BYTES)
+        } else {
+            body.len().saturating_sub(1) / SEALED_SUBCHUNK_BYTES
+        };
         Ok(Self {
             header: Header {
                 slot: PieceSlot {
@@ -140,6 +204,7 @@ impl<'a> SealedPiece<'a> {
             header_bytes,
             body,
             count: u32::try_from(count).map_err(|_| Error::TooLarge)?,
+            whole,
         })
     }
 
@@ -166,7 +231,8 @@ impl<'a> SealedPiece<'a> {
         }
         let start = usize::try_from(index).map_err(|_| Error::OutOfRange)? * SEALED_SUBCHUNK_BYTES;
         let msg = &self.body[start..self.body.len().min(start + SEALED_SUBCHUNK_BYTES)];
-        let aad = aad(self.header_bytes, index, index + 1 == self.count);
+        let last = self.whole && index + 1 == self.count;
+        let aad = aad(self.header_bytes, index, last);
         cipher(key)?
             .decrypt(&Nonce::from(nonce(index)), Payload { msg, aad: &aad })
             .map_err(|_| Error::Auth)

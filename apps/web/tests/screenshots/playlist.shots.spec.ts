@@ -204,6 +204,23 @@ test('Duplicate, Make public, Copy link and Add to folder work from the menu', a
 	await expect.poll(() => [...api.playlists.values()].some((row) => row.name === 'Late night drive (copy)' && !row.is_public)).toBe(true);
 });
 
+test('a page that was open before another device changed the order does not undo that', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	const grips = list.getByRole('button', { name: /^Reorder / });
+	await expect(grips).toHaveCount(6);
+	const theirs = [...mixed].reverse();
+	api.playlists.get('mix')!.track_mbids = theirs;
+	await grips.nth(0).focus();
+	await page.keyboard.press('Alt+ArrowDown');
+	await expect(page.getByText('We couldn’t save the new order.')).toBeVisible();
+	await expect(list.getByRole('listitem').nth(5)).toContainText('Northern Drift');
+	expect(api.playlists.get('mix')!.track_mbids).toEqual(theirs);
+	await grips.nth(5).focus();
+	await page.keyboard.press('Alt+ArrowUp');
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual([...theirs.slice(0, 4), theirs[5], theirs[4]]);
+});
+
 test('rows reorder from the keyboard and by dragging, and the new order is saved', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
@@ -220,6 +237,37 @@ test('rows reorder from the keyboard and by dragging, and the new order is saved
 	await page.mouse.move(from.x + 10, to.y + 4, { steps: 6 });
 	await page.mouse.up();
 	await expect.poll(() => api.playlists.get('mix')!.track_mbids[0]).toBe(mixed[4]);
+});
+
+test('a drag ends when an earlier edit fails and the list loads again', async ({ page, origin }) => {
+	await page.setViewportSize({ width: 390, height: 500 });
+	await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	let goOffline = () => {};
+	const offline = new Promise<void>((resolve) => (goOffline = resolve));
+	await page.route('**/v1/me/playlists/mix/tracks/*', async (route) => {
+		await offline;
+		await route.abort('internetdisconnected');
+	});
+	await list.getByRole('button', { name: 'More options for Northern Drift', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(list.getByRole('listitem')).toHaveCount(5);
+	const grip = (await list.getByRole('button', { name: /^Reorder / }).first().boundingBox())!;
+	await page.mouse.move(grip.x + 8, grip.y + 8);
+	await page.mouse.down();
+	await page.mouse.move(grip.x + 8, 495, { steps: 4 });
+	await expect(page.locator('html')).toHaveAttribute('data-row-dragging');
+	goOffline();
+	await expect(page.getByText('We couldn’t remove that song.')).toBeVisible();
+	await expect(list.getByRole('listitem')).toHaveCount(6);
+	await expect(page.locator('html')).not.toHaveAttribute('data-row-dragging');
+	const scrolled = await page.evaluate(async () => {
+		scrollTo({ top: 0, behavior: 'instant' });
+		for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame);
+		return scrollY;
+	});
+	expect(scrolled).toBe(0);
+	await page.mouse.up();
 });
 
 test('Recommended songs add to the playlist and refresh', async ({ page, origin }) => {

@@ -1,3 +1,12 @@
+use std::future::{pending, ready};
+
+use futures_util::{future::abortable, stream, FutureExt, StreamExt};
+use nntune_core::par2::scratch::sha256_hex;
+use nntune_transcode::contract::{
+    classify_container_reply, settle_do_reply, ApiFault, ContainerOutcome,
+};
+use serde_json::json;
+
 const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
 
 fn normalized() -> String {
@@ -12,6 +21,38 @@ fn fn_slice(name: &str) -> String {
     let rest = &text[start + 10..];
     let end = rest.find("async fn ").unwrap_or(rest.len());
     rest[..end].to_string()
+}
+
+#[test]
+fn container_status_must_be_a_string_even_with_valid_artifact_claims() {
+    let mut reply = json!({
+        "status": "transcoded",
+        "exit_code": 0,
+        "artifact_sha256": sha256_hex(&[0; 1024]),
+        "byte_size": 1024,
+    });
+    assert!(matches!(
+        classify_container_reply(200, reply.to_string().as_bytes()),
+        ContainerOutcome::Done(_)
+    ));
+
+    reply["status"] = json!({"transcoded": null});
+    assert_eq!(
+        classify_container_reply(200, reply.to_string().as_bytes()),
+        ContainerOutcome::Forward(502, "container_unavailable".into())
+    );
+}
+
+#[test]
+fn deadline_expiring_on_the_last_ready_chunk_wins_before_eof() {
+    let (deadline, fire) = abortable(pending::<()>());
+    let body =
+        stream::iter([Ok(br#"{"status":"untranscodable"}"#.to_vec())]).inspect(|_| fire.abort());
+    let fetch = ready(Ok((200, body)));
+    assert_eq!(
+        settle_do_reply(fetch, deadline.map(|_| ())).now_or_never(),
+        Some(Err(ApiFault::new(503, "transcode_unavailable")))
+    );
 }
 
 #[test]
