@@ -207,6 +207,25 @@ for (const offline of [false, true]) test(`a rename does not bring back a photo 
 	expect(mix.cover).toBe(false);
 });
 
+test('Cancel keeps a photo whose save failed behind the open dialog', async ({ page, origin }) => {
+	await open(page, origin, 'mix');
+	let fail = () => {};
+	await page.route('**/v1/me/playlists/mix/cover', (route) => { fail = () => void cut(route); });
+	let dialog = await editDetails(page);
+	await dialog.locator('input[type=file]').setInputFiles(photo);
+	await page.getByRole('button', { name: 'Use photo' }).click();
+	const sent = page.waitForRequest((request) => request.url().endsWith('/cover'));
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await sent;
+	dialog = await editDetails(page);
+	await expect(dialog.getByRole('button', { name: 'Remove photo' })).toHaveCount(0);
+	fail();
+	await expect(page.getByText('We couldn’t save the cover.')).toBeAttached();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	dialog = await editDetails(page);
+	await expect(dialog.locator('.tile img')).toHaveAttribute('src', /^blob:/);
+});
+
 test('Delete asks first, then removes the playlist and leaves its page', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	await page.getByRole('button', { name: 'More options', exact: true }).click();

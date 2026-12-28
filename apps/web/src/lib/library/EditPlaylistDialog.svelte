@@ -81,7 +81,7 @@
 			<input bind:this={picker} type="file" accept="image/*" hidden onchange={choose} />
 			{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 			<div class="buttons">
-				<button type="button" class="ghost" onclick={() => { memberPlaylists.discardDetails(id); dialog?.close(); }}>Cancel</button>
+				<button type="button" class="ghost" onclick={() => { memberPlaylists.discardDetails(id, unsaved); dialog?.close(); }}>Cancel</button>
 				<button type="submit" disabled={!name.trim()}>Save</button>
 			</div>
 		</form>

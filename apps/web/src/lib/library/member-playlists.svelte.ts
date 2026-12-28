@@ -630,7 +630,9 @@ function createMemberPlaylists() {
 
 		/** What Edit details sent and the server did not save. */
 		unsavedDetails: (id: string): PlaylistDetails => Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
-		discardDetails: (id: string) => void (drafts = drafts.filter((one) => one.id !== id || !one.failed)),
+		/** Drops only what the dialog opened with: another save can have failed behind it. */
+		discardDetails: (id: string, restored: PlaylistDetails) => void (drafts = drafts.filter((one) =>
+			one.id !== id || !one.failed || !(one.key in restored) || one.value !== restored[one.key as keyof PlaylistDetails])),
 
 		/** `restored` is what the dialog opened with from an earlier save. */
 		saveDetails(id: string, { cover, ...patch }: PlaylistDetails, restored: PlaylistDetails = {}) {

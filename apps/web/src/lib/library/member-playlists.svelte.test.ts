@@ -126,7 +126,12 @@ it('has what Edit details could not save as soon as that is known, also while th
 	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo }));
 	expect(store.get('a')?.description).toBe('Hills');
 	expect(store.unsavedDetails('b')).toEqual({});
-	store.discardDetails('a');
+	// A dialog that opened before the save failed never showed any of it, so its Cancel leaves it.
+	store.discardDetails('a', {});
+	expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo });
+	store.discardDetails('a', { description: 'Hills', cover: null });
+	expect(store.unsavedDetails('a')).toEqual({ cover: photo });
+	store.discardDetails('a', store.unsavedDetails('a'));
 	expect(store.unsavedDetails('a')).toEqual({});
 });
 
