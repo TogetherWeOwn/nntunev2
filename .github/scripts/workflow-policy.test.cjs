@@ -418,9 +418,11 @@ function liveCheckProblems(text) {
   expect(!/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:|\|\||set \+e/m.test(check), "the check can be skipped or its failure ignored");
   expect(all.slice(0, at).every((step) => !/secrets|\\[xu]/i.test(withoutNames(step))), "a step before the check reads a secret");
   for (const name of ["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"]) expect(check.includes(`--worker ${name} `), `${name} is not asked`);
+  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'`;
+  expect(check.includes(`${setup}\n`), "the blocks for the production database do not run");
   const ledger = check.indexOf('production_migrate.py ledger "$ledger"\n');
   expect(ledger > 0 && ledger < check.indexOf("shared-check live-base"), "nothing reads production's ledger");
-  expect(/ --pg "migrations\/=\$ledger" \\\n +-- python3 -I \.github\/scripts\/migration_rollback_safe\.py --root \. --base-ref \{base\}\n/.test(check), "the pending migrations are not checked");
+  expect(/ --pg "migrations\/=\$ledger" --pg-setup "\$setup" \\\n +-- python3 -I \.github\/scripts\/migration_rollback_safe\.py --root \. --base-ref \{base\}\n/.test(check), "the pending migrations are not checked");
   for (const name of ["mb", "stream", "api"]) expect(block.includes(`wrangler deploy --config "$${name}" --tag "$DEPLOY_SHA"\n`), `the ${name} version has no tag`);
   expect(/versions upload [^|]* --var "RELEASE_SHA:\$DEPLOY_SHA" --tag "\$DEPLOY_SHA" \|/.test(block), "the web version has no mark");
   return problems;
@@ -449,6 +451,8 @@ test("a deploy asks production before it changes anything", () => {
     ...["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"].map((worker) => [inDeploy(`--worker ${worker} `, ""), new RegExp(`${worker} is not asked`)]),
     [inDeploy(/ +python3 .*production_migrate\.py ledger .*\n/, ""), /nothing reads production's ledger/],
     [inDeploy("--base-ref {base}\n", "--base-ref main\n"), /are not checked/],
+    [inDeploy(' --pg-setup "$setup"', ""), /are not checked/],
+    [inDeploy("connect nntunev2_production'", "connect postgres'"), /production database do not run/],
     [inDeploy('"migrations/=$ledger"', '"other/=$ledger"'), /are not checked/],
     ...["mb", "stream", "api"].map((worker) => [inDeploy(`--config "$${worker}" --tag "$DEPLOY_SHA"`, `--config "$${worker}"`), new RegExp(`${worker} version has no tag`)]),
     [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" ', ""), /web version has no mark/],

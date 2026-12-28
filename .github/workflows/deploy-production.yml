@@ -131,13 +131,15 @@ jobs:
           ledger="$RUNNER_TEMP/ledger.json"
           python3 -EsB .github/scripts/production_migrate.py ledger "$ledger"
           # --known: versions from before each deploy marked its own. Remove these lines after the next deploy.
+          # Parts of the migrations run only in a database of this name and grant rights to this role.
+          setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'
           scripts/shared-check live-base \
             --worker nntune-mb-production --worker nntune-stream --worker nntune-api --worker nntune-web \
             --known 6e574c43-ab2c-4dec-9efc-5c67fd108079=2a563cd819472da8fa064e746eaab419e713eb64 \
             --known 5d66c4f7-f952-4685-bce4-f6c159733db0=2a563cd819472da8fa064e746eaab419e713eb64 \
             --known fb4811ec-902c-4d4f-81d9-a492560ab174=2a563cd819472da8fa064e746eaab419e713eb64 \
             --known 73202eef-c886-4e9a-a12a-b3821d500173=2a563cd819472da8fa064e746eaab419e713eb64 \
-            --pg "migrations/=$ledger" \
+            --pg "migrations/=$ledger" --pg-setup "$setup" \
             -- python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref {base}
       - name: Install locked Wrangler
         working-directory: apps/web
