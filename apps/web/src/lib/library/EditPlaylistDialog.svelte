@@ -50,7 +50,7 @@
 			...((typed.name !== playlist?.name || 'name' in failed) && { name: typed.name }),
 			...((typed.description !== playlist?.description || 'description' in failed) && { description: typed.description }),
 			...(cover && { cover: cover === 'remove' ? null : cover.blob })
-		});
+		}, unsaved);
 	}
 </script>
 

@@ -17,6 +17,7 @@ export const MAX_PLAYLIST_DESCRIPTION = 300;
 
 /** What Edit details can change. `cover: null` takes the photo away. */
 export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
+type Draft = { id: string; key: string; value: unknown; failed: boolean; from?: string | null };
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 /**
  * How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell.
@@ -65,8 +66,11 @@ function createMemberPlaylists() {
 	let access = $state.raw<ReadonlyMap<string, PlaylistAccess>>(new Map());
 	/** Those that the browser had no room for. */
 	let unstored: ReadonlySet<string> = new Set();
-	/** What Edit details last sent of each playlist, until the server has it. `failed` once it was not saved. */
-	let drafts: { id: string; key: string; value: unknown; failed: boolean }[] = [];
+	/**
+	 * What Edit details last sent of each playlist, until the server has it. `failed` once it was not saved.
+	 * `from` is the address of the photo that the server had right before this one was sent. Every change of the photo gives it another address.
+	 */
+	let drafts: Draft[] = [];
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
@@ -139,16 +143,20 @@ function createMemberPlaylists() {
 	}
 
 	/** Keeps what is sent until it is saved. A newer save of the same thing takes its place, whichever of them ends first. */
-	async function keepDraft(id: string, details: PlaylistDetails, send: (failed: () => void) => Promise<boolean>) {
-		const mine: typeof drafts = Object.entries(details).map(([key, value]) => ({ id, key, value, failed: false }));
-		drafts = [...drafts.filter((one) => one.id !== id || !(one.key in details)), ...mine];
-		const saved = await send(() => mine.forEach((one) => (one.failed = true)));
-		drafts = drafts.filter((one) => !mine.includes(one) || (one.failed && !saved));
+	async function keepDraft(mine: Draft[], send: (failed: () => void) => Promise<boolean>) {
+		drafts = [...drafts.filter((one) => !mine.some(({ id, key }) => one.id === id && one.key === key)), ...mine];
+		await send(() => mine.forEach((one) => (one.failed = true)));
+		drafts = drafts.filter((one) => one.failed || !mine.includes(one));
 	}
 
+	/** Whether the photo was saved after all, also if it was changed again since. */
+	const coverLanded = ({ value, from }: Draft, held: string | null) => (from !== undefined && from !== held) || (value === null && held === null);
+
 	/** Drops what the server has after all, because only its answer was lost. */
-	const landed = (found: readonly PlaylistSummary[]) => (drafts = drafts.filter(({ id, key, value, failed }) =>
-		!failed || !found.some((row) => row.id === id && value === row[key === 'cover' ? 'cover_url' : key as 'name' | 'description'])));
+	const landed = (found: readonly PlaylistSummary[]) => (drafts = drafts.filter((one) => {
+		const row = one.failed && found.find(({ id }) => id === one.id);
+		return !row || !(one.key === 'cover' ? coverLanded(one, row.cover_url) : one.value === row[one.key as 'name' | 'description']);
+	}));
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
 
@@ -624,10 +632,16 @@ function createMemberPlaylists() {
 		unsavedDetails: (id: string): PlaylistDetails => Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
 		discardDetails: (id: string) => void (drafts = drafts.filter((one) => one.id !== id || !one.failed)),
 
-		saveDetails(id: string, { cover, ...patch }: PlaylistDetails) {
+		/** `restored` is what the dialog opened with from an earlier save. */
+		saveDetails(id: string, { cover, ...patch }: PlaylistDetails, restored: PlaylistDetails = {}) {
 			// Both take their turn now, so a cover chosen later cannot be overtaken by this one.
-			if (Object.keys(patch).length) void keepDraft(id, patch, (failed) => this.update(id, patch, failed));
-			if (cover !== undefined) void keepDraft(id, { cover }, (failed) => this.setCover(id, cover, failed));
+			const texts = Object.entries(patch).map(([key, value]) => ({ id, key, value, failed: false }));
+			if (texts.length) void keepDraft(texts, (failed) => this.update(id, patch, failed));
+			const last = drafts.find((one) => one.id === id && one.key === 'cover' && one.failed && one.value === cover);
+			// A photo that is no longer kept turned out to be saved while the dialog was open.
+			if (cover === undefined || (cover === restored.cover && !last)) return;
+			const draft: Draft = { id, key: 'cover', value: cover, failed: false, from: last?.from };
+			void keepDraft([draft], (failed) => this.setCover(id, cover, failed, draft));
 		},
 
 		/** `failed` runs as soon as the edit is known not to be saved, before the library is read again. */
@@ -742,8 +756,22 @@ function createMemberPlaylists() {
 			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (from) => api.reorderPlaylistTracks(id, order, from), () => order), id);
 		},
 
-		setCover(id: string, cover: Blob | null, failed?: () => void) {
-			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh, { failed });
+		/** With a `draft`, a photo that was sent before and has landed is not sent again: it can have been removed on another device since. */
+		setCover(id: string, cover: Blob | null, failed?: () => void, draft?: Draft) {
+			const message = 'We couldn’t save the cover.';
+			let done = false;
+			return change(message, () => {}, async (api) => { if (!done) await api.writePlaylistCover(id, cover); }, id, refresh, {
+				failed,
+				check: draft && {
+					saved: (found) => !!found && coverLanded(draft, found.cover_url), unsure: message,
+					// Without this answer nothing is sent, because nothing could tell later whether it was saved.
+					async sending(api) {
+						const { cover_url } = await api.readPlaylist(id);
+						done = coverLanded(draft, cover_url);
+						if (!done) draft.from = cover_url;
+					}
+				}
+			});
 		},
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {

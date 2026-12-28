@@ -109,12 +109,18 @@ const editing = async (held: () => object, ...edits: (() => Response | Promise<R
 	fetchMock.mockImplementation(async (_: string, init: RequestInit) => init.method === 'GET' ? Response.json({ folders: [], playlists: [held()] }) : edits.shift()!());
 	return store;
 };
-const cutOff = () => Promise.reject(new TypeError('Failed to fetch')), took = () => new Response(null, { status: 204 });
+const cutOff = () => Promise.reject(new TypeError('Failed to fetch')), took = () => Response.json(row('a', 'Mix', { description: 'Newer' }));
 const patches = () => calls().filter((call) => call.startsWith('PATCH')).length;
 
 it('has what Edit details could not save as soon as that is known, also while the page still shows it as saved', async () => {
 	const store = await loaded([row('a', 'Mix')]), photo = new Blob(['photo']);
-	fetchMock.mockImplementation((_: string, init: RequestInit) => init.method === 'GET' ? new Promise(() => {}) : cutOff());
+	let photoAsked = false;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method !== 'GET') return cutOff();
+		if (!url.endsWith('/a') || photoAsked) return new Promise(() => {});
+		photoAsked = true;
+		return cutOff();
+	});
 	store.saveDetails('a', { description: 'Hills', cover: photo });
 	expect(store.unsavedDetails('a')).toEqual({});
 	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo }));
@@ -125,13 +131,15 @@ it('has what Edit details could not save as soon as that is known, also while th
 });
 
 it('keeps only the newest text of Edit details, and nothing once that is saved', async () => {
-	const store = await editing(() => row('a', 'Mix', { description: 'Newer' }), cutOff, took, cutOff);
+	// The reads never have the newer text, so only the answer to its own save can end it.
+	const store = await editing(() => row('a', 'Mix'), cutOff, took, cutOff);
 	store.saveDetails('a', { name: 'Run', description: 'Older' });
 	store.saveDetails('a', { description: 'Newer' });
 	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Run' }));
 	await vi.waitFor(() => expect(patches()).toBe(2));
 	await turn();
 	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+	expect(await toasts()).toHaveLength(1);
 	store.saveDetails('a', { name: 'Long run' });
 	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Long run' }));
 });
@@ -142,6 +150,95 @@ it('forgets text of Edit details that was saved although its answer was lost', a
 	await vi.waitFor(() => expect(store.get('a')?.name).toBe('Mix'));
 	expect(patches()).toBe(1);
 	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+});
+
+/** A server with one playlist. `lose` says which requests are cut: before they arrive, or `after` the server has done them. */
+const photoServer = async (held: Blob | null = null) => {
+	const at = { photo: held, version: held ? 1 : 0, sent: [] as (Blob | null)[], lose: (_method: string, _nth: number): 'before' | 'after' | undefined => undefined };
+	const put = (photo: Blob | null) => { at.photo = photo; at.version++; };
+	const shown = () => row('a', 'Mix', { cover_url: at.photo && `/v1/playlist-covers/a/${at.version}` });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [shown()] }));
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	await store.load();
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const write = init.method !== 'GET';
+		const lost = at.lose(init.method!, write ? at.sent.length + 1 : 0);
+		if (write) at.sent.push(init.method === 'PUT' ? init.body as Blob : null);
+		if (lost === 'before') throw new TypeError('Failed to fetch');
+		if (write) put(at.sent.at(-1)!);
+		if (lost) throw new TypeError('Failed to fetch');
+		return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+	});
+	const settled = async () => { for (let n = 0; n < 20; n++) await turn(); };
+	return { at, put, store, settled };
+};
+const photos = [new Blob(['one']), new Blob(['two'])] as const;
+
+it('counts a photo as saved when only its answer was lost, and says nothing else', async () => {
+	const { at, store, settled } = await photoServer();
+	at.lose = (method) => method === 'PUT' ? 'after' : undefined;
+	store.saveDetails('a', { cover: photos[0] });
+	await settled();
+	expect(at.sent).toEqual([photos[0]]);
+	expect(store.unsavedDetails('a')).toEqual({});
+	expect(store.get('a')?.cover_url).toBe('/v1/playlist-covers/a/1');
+	expect(await toasts()).toEqual([]);
+});
+
+it.each<[string, Blob | null, Blob | null]>([['a photo', photos[0], null], ['the removal of a photo', null, photos[1]]])(
+	'never sends %s again over a later change of another device, whether it reads that before the dialog opens, while it is open or only at Save', async (_, mine, theirs) => {
+	for (const read of ['before', 'open', 'save']) {
+		newBrowser();
+		const { at, put, store, settled } = await photoServer(new Blob(['old']));
+		let down = false;
+		at.lose = (method) => {
+			if (method === 'GET') return down ? 'before' : undefined;
+			down = true;
+			return 'after';
+		};
+		store.saveDetails('a', { cover: mine });
+		await settled();
+		expect(store.unsavedDetails('a')).toEqual({ cover: mine });
+		put(theirs);
+		at.lose = () => undefined;
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		expect(restored).toEqual(read === 'before' ? {} : { cover: mine });
+		if (read === 'open') await store.read('a');
+		store.saveDetails('a', { ...restored }, restored);
+		await settled();
+		expect([read, at.sent, at.photo]).toEqual([read, [mine], theirs]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it('keeps a photo that never arrived, also when the one before it did without an answer or another device changed it earlier', async () => {
+	for (const earlier of ['own', 'elsewhere', 'none']) {
+		newBrowser();
+		const { at, put, store, settled } = await photoServer();
+		at.lose = (method, nth) => method !== 'PUT' ? undefined : nth === 1 && earlier === 'own' ? 'after' : 'before';
+		if (earlier === 'own') store.saveDetails('a', { cover: photos[0] });
+		if (earlier === 'elsewhere') put(photos[0]);
+		store.saveDetails('a', { cover: photos[1] });
+		await settled();
+		expect([earlier, store.unsavedDetails('a')]).toEqual([earlier, { cover: photos[1] }]);
+		at.lose = () => undefined;
+		const restored = store.unsavedDetails('a');
+		store.saveDetails('a', { ...restored }, restored);
+		await settled();
+		expect([earlier, at.photo]).toEqual([earlier, photos[1]]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it('sends no photo while it cannot read which one the server has, and keeps it', async () => {
+	const { at, store, settled } = await photoServer();
+	at.lose = () => 'before';
+	store.saveDetails('a', { cover: photos[0] });
+	await settled();
+	expect(at.sent).toEqual([]);
+	expect(store.unsavedDetails('a')).toEqual({ cover: photos[0] });
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t save the cover.']);
 });
 
 it.each([['failed', true], ['is still on its way', false]])('keeps no text of Edit details for the next account when the save %s', async (_, ended) => {

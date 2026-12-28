@@ -143,10 +143,10 @@ test('Edit details keeps a cropped photo that was not saved, until Cancel', asyn
 		return covers.length < 3 ? cut(route) : route.fallback();
 	});
 	const saveFails = async () => {
-		const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/cover'));
+		const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/cover')).then(() => page.waitForResponse((response) => response.url().endsWith('/v1/me/playlists')));
 		await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+		// The library is read again once it is known whether the photo was saved.
 		await failed;
-		await expect(page.getByText('We couldn’t save the cover.').first()).toBeVisible();
 	};
 	let dialog = await editDetails(page);
 	await dialog.locator('input[type=file]').setInputFiles(photo);
@@ -155,6 +155,7 @@ test('Edit details keeps a cropped photo that was not saved, until Cancel', asyn
 
 	dialog = await editDetails(page);
 	await expect(dialog.locator('.tile img')).toHaveAttribute('src', /^blob:/);
+	await expect(page.getByText('We couldn’t save the cover.').first()).toBeVisible();
 	await saveFails();
 	expect(covers[1]!.equals(covers[0]!)).toBe(true);
 
@@ -167,6 +168,43 @@ test('Edit details keeps a cropped photo that was not saved, until Cancel', asyn
 	await expect(dialog).toHaveCount(0);
 	expect(covers).toHaveLength(2);
 	expect(api.playlists.get('mix')!.cover).toBe(false);
+});
+
+for (const offline of [false, true]) test(`a rename does not bring back a photo that was saved without an answer and then removed in another tab${offline ? ', after an outage' : ''}`, async ({ page, origin }) => {
+	const api = seed(), mix = api.playlists.get('mix')!;
+	mix.cover = true;
+	await open(page, origin, 'mix', api);
+	await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
+	let down = false;
+	await page.route('**/v1/me/playlists**', (route) => down ? cut(route) : route.fallback());
+	await page.route('**/v1/me/playlists/mix/cover', async (route) => {
+		down = offline;
+		await api.handle({ request: () => route.request(), fulfill: () => cut(route) } as unknown as Route);
+	}, { times: 1 });
+	let dialog = await editDetails(page);
+	await dialog.locator('input[type=file]').setInputFiles(photo);
+	await page.getByRole('button', { name: 'Use photo' }).click();
+	const known = offline ? page.getByText('We couldn’t save the cover.').waitFor() : page.waitForResponse((response) => response.url().endsWith('/v1/me/playlists'));
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await known;
+	expect(mix.version).toBe(1);
+
+	const other = await page.context().newPage();
+	await open(other, origin, 'mix', api);
+	const theirs = await editDetails(other);
+	await theirs.getByRole('button', { name: 'Remove photo' }).click();
+	await theirs.getByRole('button', { name: 'Save' }).click();
+	await expect.poll(() => mix.cover).toBe(false);
+
+	down = false;
+	if (offline) await page.getByRole('main').getByRole('button', { name: 'Try again' }).click();
+	dialog = await editDetails(page);
+	await dialog.getByLabel('Name').fill('Morning run');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect.poll(() => mix.name).toBe('Morning run');
+	await page.waitForLoadState('networkidle');
+	expect(api.calls.filter((call) => !call.startsWith('GET'))).toEqual(['PUT /v1/me/playlists/mix/cover', 'DELETE /v1/me/playlists/mix/cover', 'PATCH /v1/me/playlists/mix']);
+	expect(mix.cover).toBe(false);
 });
 
 test('Delete asks first, then removes the playlist and leaves its page', async ({ page, origin }) => {
