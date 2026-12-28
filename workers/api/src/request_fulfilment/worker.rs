@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use futures_util::future::{join_all, select, Either};
 use nntune_music_source::{
     FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
@@ -233,17 +235,24 @@ async fn step<D: FulfilmentDeps>(
                         let mut files =
                             identify_files(&job.target, scope, &chosen, files, album.is_some());
                         match album {
-                            Some(album)
-                                if job.target.kind == TargetKind::Release
-                                    && !album.same_edition =>
-                            {
-                                return Ok(fail(job, "album_tracklist_mismatch", now));
-                            }
                             Some(album) => {
+                                // A duplicate prevents taking the whole album, but the
+                                // match still identifies a song at a unique position.
+                                let mut seen = HashSet::new();
+                                let duplicate = files
+                                    .iter()
+                                    .filter_map(|f| f.disc_number.zip(f.track_number))
+                                    .any(|at| !seen.insert(at));
+                                if job.target.kind == TargetKind::Release
+                                    && (!album.same_edition || duplicate)
+                                {
+                                    return Ok(fail(job, "album_tracklist_mismatch", now));
+                                }
                                 chosen.release_mbid = Some(album.release_mbid);
                                 files.retain(|f| {
                                     let at = f.disc_number.zip(f.track_number);
                                     at.is_some_and(|at| album.positions.contains(&at))
+                                        && (!duplicate || f.recording_mbid.is_some())
                                 });
                             }
                             None if scope == FetchScope::Track => {}

@@ -7,7 +7,7 @@ routes it to the dead-letter table. It never touches the database:
 `containers/mb-import/import.sh` drives it as the `mb-validate` binary.
 
 (Sources: driven by `import.sh`
-`containers/mb-import/import.sh:26,410`.)
+`containers/mb-import/import.sh:26,104,425`.)
 
 Container-job prose (chunking, cursor, upsert, prune, resume) lives with the
 job itself.
@@ -46,7 +46,7 @@ is `column_count` poison. The field counts are enforced per table.
 
 (Sources: field counts `src/lib.rs:38-53`;
 job-side input contract `containers/mb-import/import.sh:46-64` and per-table
-columns `containers/mb-import/import.sh:140-208`.)
+columns `containers/mb-import/import.sh:155-223`.)
 
 Per-column kinds (`src/lib.rs:104-180`): `artist` is uuid/not-null,
 text/not-null, text/not-null, text/nullable, country/nullable,
@@ -108,7 +108,7 @@ on the decoded value (`src/lib.rs:235-320`).
   — `""` fails for timestamptz and numerics — and abort the chunk
   transaction; the staging table carries no column defaults
   (`CREATE TEMP TABLE stage (LIKE mb_${table})`,
-  `containers/mb-import/import.sh:560`), so no `now()` stamping occurs);
+  `containers/mb-import/import.sh:575`), so no `now()` stamping occurs);
   an empty NOT NULL text column
   passes through as `""` (`src/lib.rs:251-265`).
 
@@ -118,9 +118,9 @@ verbatim into the dead-letter table (`src/lib.rs:76-92`):
 `bad_escape`, `null_in_not_null`, `bad_country`, `negative_duration`,
 `negative_position`, `bad_isrc`, `bad_bool`, `invalid_encoding`,
 `bad_line_number`, `bad_video_pair`. `invalid_encoding` is produced only
-by the binary for non-UTF8 input bytes (`src/main.rs:109-124`); the
+by the binary for non-UTF8 input bytes (`src/main.rs:110-125`); the
 `fk_missing_*` reasons are produced only by `import.sh`'s orphan split, not
-by this crate (`containers/mb-import/import.sh:459-534`).
+by this crate (`containers/mb-import/import.sh:474-549`).
 
 ## Normalization and `line_no` (`\N` + append rule, pinned to source)
 
@@ -173,12 +173,12 @@ reason codes as their literal twins. Text columns accept the same escape
 vocabulary but pass the token through untouched. The importer's
 whole-file and per-chunk duplicate checks decode and canonicalize keys
 the same way before comparing, so aliases cannot evade refusal
-(`containers/mb-import/import.sh:216-374,434-458`).
+(`containers/mb-import/import.sh:231-389,449-473`).
 
 ## `mb-validate` binary role
 
 Two modes; poison rows are expected data and never change the exit code
-(`src/main.rs:157-167`).
+(`src/main.rs:158-168`).
 
 - **Validate mode** (default):
   `mb-validate --table <table> --in <tsv>
@@ -186,12 +186,12 @@ Two modes; poison rows are expected data and never change the exit code
   (`src/main.rs:5-10,62-68`), where `<table>` is any name listed in the
   column contracts above. Writes normalized valid rows and
   `reason \t line_no \t escaped-raw` poison rows, then prints exactly
-  `valid=<n> poison=<m>` (`src/main.rs:128-145,157`). `import.sh` parses
+  `valid=<n> poison=<m>` (`src/main.rs:129-146,158`). `import.sh` parses
   that summary, recounts both files against it, and refuses on any
-  disagreement (`containers/mb-import/import.sh:410-433`). Every output
+  disagreement (`containers/mb-import/import.sh:425-448`). Every output
   write and flush is checked: a short write (disk full, closed pipe) exits
   2 instead of printing counts the cursor would advance on
-  (`src/main.rs:109-156`).
+  (`src/main.rs:110-157`).
 - **Plan mode:**
   `mb-validate --plan --completed <n> --total <n> --size <n>` prints the
   1-based inclusive chunk ranges still pending after the resume cursor, one
@@ -202,13 +202,13 @@ Two modes; poison rows are expected data and never change the exit code
   chunk whose line numbers exceed the database's `BIGINT` limit exits 2
   before either output is opened (`src/main.rs:90-93`). Any validator
   exit other than 0 keeps the cursor pinned
-  (`containers/mb-import/import.sh:410-416`).
+  (`containers/mb-import/import.sh:425-431`).
 - **Line splitting:** input splits on LF only, matching how Postgres reads
   the same file; one trailing newline ends the last line and is not an
   extra empty line, while an empty file yields zero lines
   (`src/main.rs:82-88`). One trailing CR per line is stripped so CRLF
   dumps validate like the LF dumps COPY would read
-  (`src/main.rs:125-126`).
+  (`src/main.rs:109`).
 
 ## Checks
 

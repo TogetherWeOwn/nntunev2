@@ -970,7 +970,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (read) filling = later.length ? { current, ids: later } : undefined;
 		const pending = filling;
 		handed = { id: current.id, ms: positionMs };
-		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
+		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000, restore: true }, here);
 		await media.playCurrent(() => undefined);
 		if (mine !== session) return;
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.

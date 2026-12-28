@@ -8,7 +8,7 @@
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
-	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from '../catalogue/play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
@@ -23,7 +23,7 @@
 	import EmptyState from '../ui/EmptyState.svelte';
 	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
+	import { arrangeRows, rowsSummary, sortChoices, type PickedRow, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
 	import { playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
@@ -152,10 +152,10 @@
 		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
 	}
 
-	function playFrom(index: number, session: AccountSession) {
-		const chosen = tracksByKey.get(arranged[index]!.key)!;
+	function playFrom(row: PickedRow, session: AccountSession) {
+		const chosen = tracksByKey.get(row.key)!;
 		const queue = shown.filter((track): track is CatalogueTrack => track === chosen || preferences.allows(track));
-		return playTracks(player, queue, chosen, undefined, session);
+		return playTracks(player, queue, chosen, row.id, session);
 	}
 
 	async function copyLink() {
@@ -227,7 +227,7 @@
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => act((session) => playFrom(arranged.indexOf(row), session))}
+			<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => act((session) => playFrom(row, session))}
 				onplaynext={(row) => act((session) => enqueueNext(player, [tracksByKey.get(row.key)!], session))}
 				onqueue={(row) => act((session) => enqueueTracks(player, [tracksByKey.get(row.key)!], undefined, session))}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
@@ -240,7 +240,7 @@
 		{/if}
 		{#if own && status.kind === 'ready'}
 			<RecommendedSongs tracks={recommended.filter(preferences.allows)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
-				onplay={(track) => act((session) => playTracks(player, [track], track, undefined, session))} />
+				onplay={(track) => act((session) => playSong(player, track, session))} />
 		{/if}
 	{:else}
 		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>

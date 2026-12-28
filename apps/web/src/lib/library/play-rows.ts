@@ -5,6 +5,7 @@ import { appendTracks, currentTrack, dedupeTracks, type Track } from '../player/
 import { isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { artAt } from './art.js';
+import type { PickedId } from '../catalogue/ids.js';
 import type { TrackRow } from '../ui/track-table.js';
 
 type Player = ReturnType<typeof getAppPlayer>;
@@ -24,7 +25,7 @@ export function playableRow(player: Player, row: TrackRow): Track {
 
 const unique = (rows: readonly TrackRow[]) => dedupeTracks(rows.filter((row) => row.playable).map(queuedRow));
 
-export async function playRows(player: Player, rows: readonly TrackRow[], startId?: string): Promise<void> {
+export async function playRows(player: Player, rows: readonly TrackRow[], startId?: PickedId): Promise<void> {
 	const playable = unique(rows);
 	const start = playable.find((track) => track.id === startId) ?? playable.find((track) => !isQueueTrackBlocked(track)) ?? playable[0];
 	if (start) await playQueue(player, playable, playable.indexOf(start));

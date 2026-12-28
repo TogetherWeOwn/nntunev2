@@ -132,6 +132,15 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         vec![(1, 1), (1, 2)],
         "extra files are not tracks"
     );
+    let duplicate = JobFile {
+        file_id: FileId::parse("duplicate").unwrap(),
+        ..second.clone()
+    };
+    assert_eq!(
+        matches(&[first.clone(), second.clone(), duplicate]).await,
+        Some(album),
+        "a repeated file does not erase the coded album match"
+    );
     second.track_number = first.track_number;
     assert_eq!(matches(&[first, second]).await, None);
 }
@@ -908,6 +917,20 @@ async fn two_files_at_one_position_are_never_taken_in() {
     let files = [(1, Some(11)), (2, Some(12)), (2, Some(12))];
     let got = desk.receive((SONG, 11), CODED, Some(11), &files).await;
     assert_eq!(got, (vec![1], None));
+}
+
+#[tokio::test]
+async fn a_barcode_matched_song_survives_a_duplicate_elsewhere_on_the_album() {
+    let mut desk = Desk::open(6).await;
+    let first = (1, Some(11));
+    let second = (2, Some(12));
+    let extra = (3, UNLISTED);
+    for files in [&[first, second, second][..], &[first, second, extra, extra]] {
+        let got = desk.receive((SONG, 11), CODED, None, files).await;
+        assert_eq!(got, (vec![1], None), "{files:?}");
+    }
+    let partial = desk.receive((SONG, 11), CODED, None, &[first]).await;
+    assert_eq!(partial, refused("target_file_missing"));
 }
 
 #[tokio::test]
