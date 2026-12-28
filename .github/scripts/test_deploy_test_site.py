@@ -169,6 +169,8 @@ class Playback(unittest.TestCase):
     def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
         def reply(probe):
             path = probe.full_url.removeprefix('https://example.invalid')
+            if probe.has_header('Cookie') and probe.get_method() != 'GET':
+                self.assertEqual(probe.get_header('X-nntune-page'), '1')
             if path.endswith('/plus') and b'9' in probe.data:
                 raise HTTPError(probe.full_url, 404, 'test', {}, None)
             if path.startswith('/v1/plays/media/'):

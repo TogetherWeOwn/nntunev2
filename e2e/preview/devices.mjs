@@ -16,7 +16,7 @@ const sounding = (page) => expect.poll(() => sounds(page), { timeout: 20_000 }).
 // Only the first of the two sounds, in one and the same moment.
 const moved = (to, from) => expect.poll(() => Promise.all([sounds(to), sounds(from)]), { timeout: 20_000 }).toEqual([1, 0]);
 const revokeAll = (page) => page.evaluate(() => fetch('/v1/session/revoke-all', {
-  method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}'
+  method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'x-nntune-page': '1' }, body: '{}'
 }).then((r) => r.status));
 const isCleanSync = async (response) => {
   if (!response.url().endsWith('/v1/me/devices/sync') || !response.ok()) return false;

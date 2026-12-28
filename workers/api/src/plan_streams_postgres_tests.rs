@@ -172,6 +172,7 @@ mod plan_streams {
 
         async fn send(&self, who: &Browser, path: &str, body: Value) -> (u16, Value) {
             let headers = HashMap::from([
+                (PAGE_HEADER.into(), "1".into()),
                 (SESSION_BINDING_HEADER.to_owned(), who.binding.clone()),
                 ("x-nntune-browser-playback".to_owned(), "1".to_owned()),
             ]);
@@ -648,7 +649,11 @@ mod plan_streams {
             let body = json!({"max_concurrent_streams": streams, "expected": expected});
             let cookie = who.map(|who| who.cookie.as_str());
             let request = request("PUT", "/v1/admin/plan-streams/plus", cookie, key, body);
-            let (ctx, headers) = (rig.ctx(), HashMap::new());
+            let ctx = rig.ctx();
+            let mut headers = HashMap::new();
+            if who.is_some() {
+                headers.insert(PAGE_HEADER.into(), "1".into());
+            }
             heap_future(|| handle_with_transport_headers(&ctx, request, &headers)).await.status
         };
         let limit = async || -> i32 {
@@ -820,7 +825,10 @@ mod plan_streams {
         let signs_off = async |tab: &str, body: Value| {
             let path = format!("/v1/me/devices/{tab}");
             let request = request("DELETE", &path, Some(&member.cookie), None, body);
-            let headers = HashMap::from([(SESSION_BINDING_HEADER.to_owned(), member.binding.clone())]);
+            let headers = HashMap::from([
+                (PAGE_HEADER.into(), "1".into()),
+                (SESSION_BINDING_HEADER.to_owned(), member.binding.clone()),
+            ]);
             let ctx = rig.ctx();
             let reply = heap_future(|| handle_with_transport_headers(&ctx, request, &headers)).await;
             assert_eq!(reply.status, 204, "{}", reply.body);
