@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
-import { ApiClient, ApiError } from '../api/client.js';
+import { ApiClient, ApiError, holdOwner } from '../api/client.js';
 import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { queuedTrack } from '../catalogue/play.js';
@@ -24,17 +24,23 @@ const THROTTLED_MS = 1_000;
 const HIDDEN_MS = 15_000;
 const CONFIRM_MS = 20_000;
 const TRANSFER_QUEUE = 20;
-const STOP_STATUSES = new Set([401, 403, 404]);
+const STOP_STATUSES = new Set([401, 403, 404, 412]);
 const PIN_MS = 6_000;
 
 const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
 	let loaded: DevicesApi | undefined;
 	const load = async () => (loaded ??= (await import('./devicesApi.js')).createDevicesApi(client));
+	/** A report or command can carry the listener's songs, so neither is sent once the browser may have someone else's cookie. A sign-off carries none and is not held back. */
+	const send = async <T>(ask: (api: DevicesApi) => Promise<T>) => {
+		const api = await load(), sent = await holdOwner(owner, () => ask(api), 0);
+		if (!sent) throw new Error('Account changed');
+		return sent.reply;
+	};
 	return {
 		get: client.get.bind(client),
-		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
-		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
+		syncDevices: (body, signal) => send((api) => api.syncDevices(body, signal)),
+		sendDeviceCommand: (deviceId, command) => send((api) => api.sendDeviceCommand(deviceId, command)),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
 		forgetDevice: async (deviceId) => loaded?.forgetDevice(deviceId)
 	};

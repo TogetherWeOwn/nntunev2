@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	applySoundPreference,
-	loadSoundPreference,
-	parseSoundPreference,
-	saveSoundPreference,
+	soundPreference,
 	serializeSoundPreference
 } from './soundPreference.js';
 
 const defaults = { volume: 1, muted: false };
+
+const load = (raw: string | null) => soundPreference(() => ({ getItem: () => raw, setItem: vi.fn() })).load();
 
 describe('device sound preference wire format', () => {
 
@@ -31,18 +31,18 @@ describe('device sound preference wire format', () => {
 		'{"version":1,"volume":0.35,"muted":0}',
 		'{"version":1,"volume":0.35,"muted":null}'
 	])('defaults atomically for invalid record %s', (raw) => {
-		expect(parseSoundPreference(raw)).toEqual(defaults);
+		expect(load(raw)).toEqual(defaults);
 	});
 
 	it('strips unrelated data when loading and serializing', () => {
 		const value = { volume: 0.35, muted: true, trackId: 'synthetic-track' };
-		expect(parseSoundPreference(JSON.stringify({ version: 1, ...value }))).toEqual({ volume: 0.35, muted: true });
+		expect(load(JSON.stringify({ version: 1, ...value }))).toEqual({ volume: 0.35, muted: true });
 		expect(JSON.parse(serializeSoundPreference(value))).toEqual({ version: 1, volume: 0.35, muted: true });
 	});
 
 	it('returns independent defaults rather than shared mutable state', () => {
-		parseSoundPreference(null).volume = 0;
-		expect(parseSoundPreference(null)).toEqual(defaults);
+		load(null).volume = 0;
+		expect(load(null)).toEqual(defaults);
 	});
 });
 
@@ -56,15 +56,17 @@ describe('fail-soft device storage', () => {
 			setItem: vi.fn<Storage['setItem']>((_, value) => { saved = value; })
 				.mockImplementationOnce(() => { throw new DOMException('full', 'QuotaExceededError'); })
 		};
-		expect(loadSoundPreference(null)).toEqual(defaults);
-		expect(loadSoundPreference(storage)).toEqual(defaults);
-		expect(() => saveSoundPreference(null, defaults)).not.toThrow();
-		expect(() => saveSoundPreference(storage, defaults)).not.toThrow();
+		const unavailable = soundPreference(() => null);
+		const sound = soundPreference(() => storage);
+		expect(unavailable.load()).toEqual(defaults);
+		expect(sound.load()).toEqual(defaults);
+		expect(() => unavailable.update(previous, defaults)).not.toThrow();
+		expect(() => sound.update(previous, defaults)).not.toThrow();
 		expect(storage.setItem).toHaveBeenCalledOnce();
-		expect(loadSoundPreference(storage)).toEqual(previous);
+		expect(sound.load()).toEqual(previous);
 
-		saveSoundPreference(storage, defaults);
-		expect(loadSoundPreference(storage, previous)).toEqual(defaults);
+		sound.update(previous, defaults);
+		expect(sound.load()).toEqual(defaults);
 	});
 });
 

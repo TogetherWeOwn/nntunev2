@@ -115,3 +115,23 @@ test('overlapping Retry renewals during an interrupted seek restore it once', as
 	expect({ paused: audio.paused, position: audio.position, status: status() })
 		.toEqual({ paused: false, position: 100, status: 'playing' });
 });
+
+test('Retry returns to the last settled position when the browser emptied the element first', async () => {
+	const { media, audio, renewals, status } = interruptedPrivatePlayback();
+	audio.error = null;
+	audio.emit('timeupdate');
+	audio.position = 0;
+	audio.durationValue = NaN;
+	audio.emit('emptied');
+	audio.error = { code: 2 };
+	audio.emit('error');
+
+	const retry = media.retryCurrent();
+	renewals[0].resolve();
+	await settle(renewals[0]);
+	audio.durationValue = 120;
+	audio.emit('loadedmetadata');
+	await retry;
+	expect(audio.position).toBe(INTERRUPTED_SEEK);
+	expect(status()).toBe('playing');
+});
