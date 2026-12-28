@@ -1,22 +1,6 @@
 name: deploy-production
 
 on:
-  push:
-    branches: [main]
-    # A push that changes only these files deploys nothing: no build reads them.
-    # The files listed by name only test, describe or steer deploys and releases. An edit to only those waits for the next
-    # deploy or a manual run.
-    paths-ignore:
-      - crates/*/tests/**
-      - workers/*/tests/**
-      - apps/web/src/**/*.test.ts
-      - .github/workflows/deploy-production.yml
-      - .github/scripts/check-nightly-release.cjs
-      - .github/scripts/check-nightly-release.test.cjs
-      - .github/scripts/test_worker_build_workflow.py
-      - .github/workflows/release.yml
-      - docs/operations/03_release.md
-      - docs/ops.md
   workflow_dispatch:
 
 permissions:
@@ -78,10 +62,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      checks: read
       contents: read
     environment:
       name: production
       url: https://nntune.com
+    outputs:
+      # A run that stopped before this changed nothing: the status of a live commit stays.
+      started: ${{ steps.production.outputs.started }}
     env:
       DEPLOY_SHA: ${{ github.sha }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
@@ -111,7 +99,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-gate.sh
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -119,6 +112,35 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
+      # A deploy can ship several merges, so its migrations have to work with the code that serves now.
+      - name: Check the pending migrations against production
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_DB_RUNTIME_PASSWORD: ${{ secrets.PRODUCTION_DB_RUNTIME_PASSWORD }}
+          PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+          ledger="$RUNNER_TEMP/ledger.json"
+          python3 -EsB .github/scripts/production_migrate.py ledger "$ledger"
+          # --known: versions from before each deploy marked its own. Remove these lines after the next deploy.
+          # Parts of the migrations run only in a database of this name and grant rights to this role.
+          setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'
+          scripts/shared-check live-base \
+            --worker nntune-mb-production --worker nntune-stream --worker nntune-api --worker nntune-web \
+            --known 188688b1-a8ed-45a1-8097-8e6fa879400e=b560e844bab0752421076303c42420d3959d79cf \
+            --known f0fa5f08-f718-4ae8-b69f-1fa80c2719d6=b560e844bab0752421076303c42420d3959d79cf \
+            --known 082844db-0011-4c8b-a8e8-98a8db006c0b=b560e844bab0752421076303c42420d3959d79cf \
+            --known 2e095884-4f53-4e0a-a4ec-0d88acf06313=b560e844bab0752421076303c42420d3959d79cf \
+            --pg "migrations/=$ledger" --pg-setup "$setup" \
+            -- python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref {base}
       - name: Install locked Wrangler
         working-directory: apps/web
         run: pnpm install --frozen-lockfile
@@ -136,6 +158,10 @@ jobs:
           name: worker-mb
           path: workers/mb/build
 
+      # From here on production can change, so from here on the commit status says how the deploy ended.
+      - id: production
+        name: Start changing production
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
       - name: Hold the API's Hyperdrive pool below its login limit
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -151,10 +177,6 @@ jobs:
           PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
         run: |
           set -euo pipefail
-          if ! command -v psql >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
-          fi
           python3 -EsB .github/scripts/production_migrate.py verify-runtime
           python3 -EsB .github/scripts/production_migrate.py apply
 
@@ -174,7 +196,7 @@ jobs:
           mb="$PWD/workers/mb/production.generated.json"
           trap 'rm -f -- "$mb"' EXIT
           python3 -I ci/production-launch-config.py mb --verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID" > "$mb"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb" --tag "$DEPLOY_SHA"
 
       - name: Deploy Stream and the API without touching their secrets
         env:
@@ -203,8 +225,8 @@ jobs:
           python3 -I ci/production_worker_state.py check "$state" nntune-stream "$stream"
           python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream" --tag "$DEPLOY_SHA"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api" --tag "$DEPLOY_SHA"
 
       - name: Verify the Workers kept their secrets and serve this commit
         env:
@@ -262,7 +284,7 @@ jobs:
             { echo '::error::PROTECTED_PLAYER_PRODUCTION must be off, admin or on'; exit 1; }
           npx wrangler versions upload --env production --secrets-file "$secrets_file" \
             --var PUBLIC_BROWSER_PLAYBACK:1 --var "PROTECTED_PLAYER:$protected" \
-            --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
+            --var "RELEASE_SHA:$DEPLOY_SHA" --tag "$DEPLOY_SHA" | tee "$RUNNER_TEMP/web-upload.log"
           version="$(sed -n 's/^Worker Version ID: //p' "$RUNNER_TEMP/web-upload.log" | tail -n 1)"
           [[ "$version" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
           npx wrangler versions deploy "$version@100%" --env production --yes
@@ -311,7 +333,7 @@ jobs:
   status:
     name: Publish the deploy / production status
     needs: [build, deploy]
-    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && needs.deploy.outputs.started == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
