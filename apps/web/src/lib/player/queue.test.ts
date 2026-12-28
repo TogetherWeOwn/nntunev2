@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
 	addTrack,
+	appendTracks,
+	insertTracksNext,
+	remainingListRows,
 	clearQueue,
 	createQueue,
 	currentTrack,
@@ -34,6 +37,18 @@ describe('queue navigation', () => {
 		const moved = moveTrack(picked, 1, 0);
 		expect(selectSame(picked, moved)?.currentIndex).toBe(0);
 		expect(selectSame(picked, removeTrack(moved, 0))).toBeUndefined();
+	});
+
+	it('keeps the surviving copy through enrichment and insertion without restoring the removed copy', () => {
+		const track = DEMO_TRACKS[0]!;
+		const picked = selectTrack(createQueue([track, track]), 1);
+		const one = removeTrack(picked, 0);
+		for (const edit of [appendTracks, insertTracksNext]) {
+			const next = edit(one, [{ ...track, artistMbid: 'artist' }, DEMO_TRACKS[1]!]);
+			expect(next.tracks[0]?.artistMbid).toBe('artist');
+			expect(selectSame(picked, next)?.currentIndex).toBe(0);
+			expect(remainingListRows(picked, picked.tracks, next)).toEqual([false, true]);
+		}
 	});
 
 	it('plays through next/prev and clamps at both ends (no wrap)', () => {

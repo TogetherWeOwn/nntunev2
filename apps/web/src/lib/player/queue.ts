@@ -153,6 +153,38 @@ function occurrences(tracks: Track[]): Entries {
 	return rows;
 }
 
+/** Match a source list to the first, second, etc. queued occurrence of each song.
+ * Metadata enrichment can replace the Track objects without replacing the rows. */
+function matchRows(before: Track[], list: readonly Track[]): (symbol | undefined)[] {
+	const { ids } = occurrences(before);
+	const copies = new Map<PlayId, symbol[]>();
+	for (let i = before.length - 1; i >= 0; i--) {
+		const id = before[i]!.id;
+		const rows = copies.get(id) ?? [];
+		rows.push(ids[i]!);
+		copies.set(id, rows);
+	}
+	return list.map(({ id }) => copies.get(id)?.pop());
+}
+
+/** Append and Play next preserve the relative order of copies of each song. */
+function keepRows(before: Track[], after: Track[]): void {
+	const ids = matchRows(before, after);
+	if (ids.some(Boolean)) entries.set(after, { family: occurrences(before).family, ids: ids.map((id) => id ?? Symbol()) });
+}
+
+export function remainingListRows(from: QueueState, list: readonly Track[], now: QueueState): boolean[] {
+	if (from.tracks === now.tracks) return list.map(() => true);
+	const original = matchRows(from.tracks, list);
+	const later = occurrences(now.tracks);
+	if (later.family !== occurrences(from.tracks).family) {
+		const rebuilt = matchRows(now.tracks, list);
+		return original.map((row, i) => !row || !!rebuilt[i]);
+	}
+	const left = new Set(later.ids);
+	return original.map((row) => !row || left.has(row));
+}
+
 /** Preserve row identity across insertions and metadata updates. A replacement
  * queue must not inherit the previous transfer's outstanding reads. */
 export function continuesQueue(before: Track[], after: Track[]): boolean {
@@ -271,6 +303,7 @@ export function appendTracks(state: QueueState, incoming: readonly Track[]): Que
 		changed = true;
 	}
 	if (!changed) return state;
+	keepRows(state.tracks, tracks);
 	return {
 		tracks,
 		currentIndex: state.currentIndex < 0 ? 0 : state.currentIndex
@@ -340,7 +373,9 @@ export function insertTracksNext(state: QueueState, incoming: readonly Track[]):
 	const tracks = incoming.filter((track) => track.id !== currentId);
 	const moving = new Set(tracks.map((track) => track.id));
 	const next = base.tracks.slice(base.currentIndex + 1).find((track) => !moving.has(track.id));
-	return insertTracks(base, tracks, next?.id ?? null);
+	const result = insertTracks(base, tracks, next?.id ?? null);
+	if (result !== state) keepRows(state.tracks, result.tracks);
+	return result;
 }
 
 export function clearQueue(state: QueueState): QueueState {

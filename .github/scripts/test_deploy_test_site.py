@@ -167,12 +167,19 @@ class Playback(unittest.TestCase):
 
     @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
+        restore_conflict = False
+        listener_gateway_error = False
+
         def reply(probe):
             path = probe.full_url.removeprefix('https://example.invalid')
+            if restore_conflict and probe.method == 'PUT' and json.loads(probe.data)['max_concurrent_streams'] == 1:
+                raise HTTPError(probe.full_url, 409, 'private reason', {}, BytesIO(b'private reply'))
             if probe.has_header('Cookie') and probe.get_method() != 'GET':
                 self.assertEqual(probe.get_header('X-nntune-page'), '1')
             if path.endswith('/plus') and b'9' in probe.data:
                 raise HTTPError(probe.full_url, 404, 'test', {}, None)
+            if listener_gateway_error and path == '/v1/plays':
+                raise HTTPError(probe.full_url, 502, 'private reason', {}, BytesIO(b'private reply'))
             if path.startswith('/v1/plays/media/'):
                 status, body = 206, b'not the tone'
             else:
@@ -189,6 +196,14 @@ class Playback(unittest.TestCase):
         changes = [json.loads(call.args[0].data) for call in send.call_args_list if call.args[0].method == "PUT"]
         self.assertEqual([body["max_concurrent_streams"] for body in changes], [2, 9, 1])
         self.assertEqual(changes[-1]["expected"], 2)
+        restore_conflict = True
+        for listener_gateway_error, failure in (
+            (False, 'Listener smoke failed (HTTP 206)'),
+            (True, 'Listener smoke failed at POST /v1/plays, no error code (HTTP 502)'),
+        ):
+            with self.subTest(failure=failure), patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                site.playback_smoke('https://example.invalid', 'private key')
+            self.assertEqual(str(caught.exception), failure + '. Owner smoke failed at PUT /v1/admin/plan-streams/plus, no error code (HTTP 409)')
         self.assertTrue(all(call.args[0].get_header('X-nntune-test-site-key') for call in send.call_args_list))
 
 

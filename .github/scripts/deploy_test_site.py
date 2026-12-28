@@ -555,6 +555,7 @@ def playback_smoke(url, key):
             call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
                  {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
         allow(2, before)
+    listener_error = None
     try:
         print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
         with Stage('Listener smoke') as stage:
@@ -572,9 +573,17 @@ def playback_smoke(url, key):
             for path, sha256 in media:
                 reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
             print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
+    except StageError as exc:
+        listener_error = exc
+        raise
     finally:
-        with Stage('Owner smoke') as stage:
-            allow(before, 2)
+        try:
+            with Stage('Owner smoke') as stage:
+                allow(before, 2)
+        except StageError as restore_error:
+            if listener_error is not None:
+                raise StageError(f'{listener_error}. {restore_error}') from None
+            raise
     with Stage('Bot smoke') as stage:
         cookie = sign_in(stage, playback.SMOKE_BOT)
         made = json.loads(call(stage, 'POST', '/v1/credentials', {

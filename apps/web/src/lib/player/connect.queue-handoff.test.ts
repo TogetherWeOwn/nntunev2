@@ -4068,14 +4068,15 @@ test.each(['remove', 'next'])('a shown pick waits through navigation but not rem
 	expect([tablet.playing(), at(tablet), computer.playing()]).toEqual([action === 'next', edition(14), action === 'remove']);
 });
 
-test('removing a waiting pick does not start another copy after a plan reduction', async () => {
+test.each(['queue', 'list'])('removing a waiting pick from the %s does not start another copy after a plan reduction', async (source) => {
 	const { computer, phone, server, wait } = await twoStreams();
 	server.streams = 1;
 	await wait(8_000);
 	const state = computer.queue.snapshot;
 	computer.player.replaceQueue({ ...state, tracks: [...state.tracks, entry(21)] });
 	server.offline.add(phone.id);
-	computer.player.playQueued(20);
+	if (source === 'queue') computer.player.playQueued(20);
+	else void playQueue(computer.player as unknown as Parameters<typeof playQueue>[0], computer.queue.snapshot.tracks, 20);
 	await wait(3_000);
 	const started = approvals(computer);
 	computer.player.removeQueuedTrack(20);
@@ -4083,6 +4084,21 @@ test('removing a waiting pick does not start another copy after a plan reduction
 	server.offline.delete(phone.id);
 	await wait(20_000);
 	expect([computer.playing(), phone.playing(), at(computer), approvals(computer) - started]).toEqual([true, true, edition(5), 0]);
+});
+
+test('a waiting pick survives when an album enriches its artist and adds a song', async () => {
+	const { computer, tablet, server, wait } = await twoStreams();
+	server.offline.add(computer.id);
+	pick(tablet, 12);
+	await wait(3_000);
+	await enqueueTracks(tablet.player as unknown as Parameters<typeof playQueue>[0], [
+		{ ...catalogued(13), artist_mbid: mbid(70) }, catalogued(30)
+	]);
+	tablet.connect.changed();
+	server.offline.delete(computer.id);
+	await wait(10_000);
+	expect([at(tablet), tablet.playing(), computer.playing()]).toEqual([edition(13), true, false]);
+	expect(queueOf(tablet).at(-1)).toBe(edition(30));
 });
 
 test('a song added right after a press on a silent device stays in the queue', async () => {
