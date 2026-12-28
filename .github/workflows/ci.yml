@@ -413,6 +413,8 @@ jobs:
         run: python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref "$MIGRATIONS_BASE_REF"
       - name: Test the check
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_migration_rollback_safe.py
+      - name: Test the check of the mirror migrations
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_mirror_live_check.py
 
   billing-pool-fixture:
     name: billing-pool-fixture

@@ -1416,7 +1416,11 @@ After a merge that changes the command, a mirror migration or the job code:
 2. Dispatch `rollback`.
 3. For a mirror migration, dispatch `mirror-plan`, have its approval merged,
    then dispatch `mirror-apply` (or `mirror-record`) on the new head with the
-   same plan. Follow the migration's own notes on backups and read windows, as
+   same plan. `mirror-apply` first asks Cloudflare which commit serves the API and the
+   MusicBrainz Worker, and stops when that code still uses a name that a mirror migration
+   on `main` drops or renames. Then deploy production and plan again. It also stops for a
+   version that no deploy marked with its commit.
+   Follow the migration's own notes on backups and read windows, as
    in [mirror slimming](../containers/mb-import/README.md#mirror-slimming-0065).
 4. Dispatch `plan`, then `apply` with its digest. A refused `apply` leaves the
    timer off and both checkpoints in place: fix the cause and plan again.

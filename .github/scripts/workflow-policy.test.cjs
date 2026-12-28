@@ -368,6 +368,17 @@ function liveCheckProblems(text) {
   return problems;
 }
 
+test("a mirror migration is compared with the Workers that serve before it is applied", () => {
+  const block = jobs(workflow("mb-mirror-release.yml"))["mirror"];
+  const all = steps(block);
+  const at = all.findIndex((step) => step.includes("run: python3 -EsB .github/scripts/mirror_live_check.py\n"));
+  assert.equal(at, all.findIndex((step) => step.includes("ssh -T")) - 1, "the check is not right before the change");
+  for (const step of all.slice(at - 1, at + 1)) assert.deepEqual(step.match(/^ {8}if: .*$/gm), ["        if: inputs.mode == 'mirror-apply'"]);
+  assert.match(all[at - 1], /^ {10}fetch-depth: 0$/m, "the serving commit is not in a shallow checkout");
+  for (const step of [block.split("    steps:")[0], all[at], all[at + 1]]) assert.doesNotMatch(step, /continue-on-error|shell["']?:|\|\| true|always\(\)|cancelled\(\)|failure\(\)/);
+  assert.doesNotMatch(all[at + 1], /^ {8}["']?if["']?:/m);
+});
+
 test("a deploy asks production before it changes anything", () => {
   const text = workflow("deploy-production.yml");
   assert.deepEqual(liveCheckProblems(text), []);

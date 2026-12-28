@@ -80,10 +80,12 @@ def used_at_base(root, base_ref, name):
     return result.returncode == 0
 
 
-def check(root, base_ref):
+def check(root, base_ref, only=None):
     changed = git(root, "diff", "--name-only", "--diff-filter=AMR", f"{base_ref}...HEAD", "--", "migrations/*.sql").split()
     problems = []
     for path in changed:
+        if only is not None and path not in only:
+            continue
         for reason, name in violations((Path(root) / path).read_text(encoding="utf-8")):
             if name is not None and not used_at_base(root, base_ref, name):
                 continue
