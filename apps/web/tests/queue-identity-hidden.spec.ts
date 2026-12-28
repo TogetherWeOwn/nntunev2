@@ -217,7 +217,8 @@ async function delayGrant(page: Page, trackId: string) {
 	const grantedTracks: string[] = [];
 	const mediaTracks = new Set<string>();
 	await page.route('**/v1/plays', async (route) => {
-		const body = route.request().postDataJSON() as { track_id: string; session_id: string };
+		const body = route.request().postDataJSON() as { track_id: string; session_id: string; check?: boolean };
+		if (body.check) return route.fulfill({ json: { turnstile: null, playing: false } });
 		grantedTracks.push(body.track_id);
 		const playId = `pending-grant-${grantedTracks.length}`;
 		if (body.track_id === trackId) {

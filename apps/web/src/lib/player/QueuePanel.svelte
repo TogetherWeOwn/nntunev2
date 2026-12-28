@@ -14,11 +14,11 @@
 	const titleId = $props.id();
 	let root = $state<HTMLElement>();
 	let tab = $state<'queue' | 'recent'>('queue');
-	const played = $derived($queue.tracks.slice(0, Math.max(0, $queue.currentIndex)).reverse());
+	const played = $derived($queue.tracks.slice(0, Math.max(0, $queue.currentIndex)).map((track, index) => ({ track, index })).reverse());
 
-	function playNow(id: string): void {
+	function playNow(index: number): void {
 		claimPlay();
-		player.playQueued(id);
+		player.playQueued(index);
 	}
 
 	function close(): void {
@@ -52,9 +52,9 @@
 	</div>
 	{#if tab === 'recent'}
 		<ul class="recent" aria-label="Recently played">
-			{#each played as track (track.id)}
+			{#each played as { track, index } (index)}
 				<li>
-					<button type="button" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => playNow(track.id)}>
+					<button type="button" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => playNow(index)}>
 						<span class="art" aria-hidden="true"><Artwork src={track.artworkUrl} /></span>
 						<span class="text"><strong>{displayTitle(track)}</strong><small>{displayArtist(track)}</small></span>
 					</button>
