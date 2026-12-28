@@ -1593,6 +1593,32 @@ seed and enables the timer. If it lists them again, retry as above.
    `plan` and `apply`. Kept job code names tracks again from a later export, as
    its notes describe.
 
+## Recording corrections
+
+When MusicBrainz merges or replaces a recording, the mirror drops its old id. A published track keeps that id, so its audio stops playing from the album, playlists and Liked Songs. [metadata_correction.py](../scripts/metadata_correction.py) moves such tracks to the recording that the mirror now lists for the same release and position. It moves playlist entries, likes and other track preferences, hidden songs and library membership with them. Files, track ids and listening history stay as they are.
+
+`NNTUNE_APP_DATABASE_URL` and `NNTUNE_MIRROR_DATABASE_URL` name the two databases. Without arguments the script is a dry run. It prints the corrections, the digest of that plan, and under `review` every track that it will not decide on. Nothing changes those tracks or what members saved from them:
+
+| `reason` | Meaning |
+| --- | --- |
+| `release_missing` | The mirror no longer has the release. `editions` lists releases with the same recordings at the same positions, which can be a remaster with other audio. |
+| `position_moved` | The release lists the recording at another position. |
+| `recording_still_listed` | The recording still exists, but this release no longer has it. |
+| `merge_disagrees` | The merge target is not what the release lists there. |
+| `position_missing` | The release has nothing at that position. |
+| `different_song` | The title or length differs, or a length is unknown. |
+| `copies_disagree` | Copies of one recording would move to different places. |
+
+`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It waits up to five seconds for each table lock, then reads the mirror again. It refuses if the plan has changed. Playlist and preference writes can wait during the mirror read and until the transaction ends.
+
+Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Receipts hold account ids, so delete them when they are no longer needed.
+
+The receipt is written just before the commit, so an apply that was stopped can leave one that looks valid. Roll back only with the receipt of the apply that printed `applied`. After an apply that did not finish, start a new dry run. If it still lists the same corrections, nothing was applied: delete that receipt. If it no longer lists them, the commit went through and only its answer was lost: keep that receipt, because it is the one that undoes the apply.
+
+Requests and playlist entries without a published track are not corrected. Playlists saved in the old format that the web has not imported yet (`member_library_items.track_ids`) keep the old recording id, and later dry runs do not list them.
+
+A production run needs the owner's approval and a database role that can lock and write those tables.
+
 ## Turnstile
 
 Cloudflare Turnstile (free) can challenge sign-in starts (`register/start`, `login/start`,
