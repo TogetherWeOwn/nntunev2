@@ -224,6 +224,23 @@ for (const [way, first] of [['Next', listedSong], ['Previous', newest[0]!], ['Re
 	});
 }
 
+test('going Back to a used link lets a radio that still loads start', async ({ page, origin }) => {
+	await signIn(page, origin);
+	await openLink(page, origin);
+	await expect(nowPlaying(page)).toContainText(song.title);
+	const radio = Promise.withResolvers<Route>();
+	await page.route(`${origin}/v1/radio?**`, (route) => radio.resolve(route));
+	await library.pageAction(page, 'Go to song radio');
+	const held = await radio.promise;
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.waitForURL('**/home');
+	await page.goBack();
+	await expect(pagePlay(page)).toBeVisible();
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await held.fulfill({ json: { items: [{ ...song, mbid: '40000000-0000-4000-8000-000000000002', track_id: null, title: 'Radio Song' }] } });
+	await expect(nowPlaying(page)).toContainText('Radio Song');
+});
+
 test('a song removed after its timed link opened in a new tab stays away on reload, and Play plays it', async ({ page, origin }) => {
 	await signIn(page, origin);
 	await openLink(page, origin);

@@ -48,7 +48,7 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 	const isCurrent = () => !signal.aborted && session.isCurrent() && window.location.pathname === pathname && window.location.search === search;
 	const song = queuedTrack(track), target = { trackId: song.id, seconds };
 	const wasEmpty = !queue.snapshot.tracks.length;
-	let pending = true, presses = 0, isLatest = claimPlay();
+	let pending = true, presses = 0, isLatest = claimPlay.watch();
 
 	/** False if the link did not open, because it is used up. */
 	function select(): boolean {
@@ -68,6 +68,7 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 			player.replaceQueue(next);
 			return false;
 		}
+		claimPlay();
 		const intent = media.beginShareInput();
 		if (!player.replaceQueue(selectTrack(next, ids.indexOf(song.id)))) return false;
 		remember(player, song.id);
