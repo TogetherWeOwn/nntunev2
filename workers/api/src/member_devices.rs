@@ -498,7 +498,6 @@ pub async fn stop_others(
 pub async fn unsynced(
     db: &impl PgQuery,
     user: &str,
-    account_session: &str,
     device: &str,
     visit: u32,
     report: &Unsynced,
@@ -523,7 +522,6 @@ pub async fn unsynced(
             (&i16::from(state.volume), Type::INT2),
             (&i64::from(visit), Type::INT8),
             (&!report.bounded, Type::BOOL),
-            (&account_session, Type::TEXT),
         ],
     )
     .await
@@ -747,7 +745,7 @@ pub fn delivered_command(
 /// played alone (`solo`) leaves its name in `member_away`: losing contact does not say that it is silent. It counts as alone
 /// unless it says that it knows of another page (`$14`) and one is there. A player waits for a name for 24 h, so the names
 /// stay an hour longer.
-pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7) AND NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND NOT h.delivered AND h.created_at > now() - interval '30 seconds' AND (h.source = device_id OR device_id = ANY(h.waits) AND NOT (h.holds AND solo AND NOT paused))) RETURNING device_id, label, kind, visit, seen_at, account_session, solo AND NOT paused AS solo), parted AS (INSERT INTO public.member_away AS a (user_id, device_id, label, kind, visit, seen_at, account_session) SELECT $1, device_id, label, kind, visit, seen_at, account_session FROM evicted WHERE solo AND seen_at > now() - interval '25 hours' ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, visit = EXCLUDED.visit, seen_at = EXCLUDED.seen_at, account_session = EXCLUDED.account_session), returned AS (DELETE FROM public.member_away WHERE user_id = $1 AND (device_id = $2 OR seen_at <= now() - interval '25 hours' OR device_id NOT IN (SELECT device_id FROM public.member_away WHERE user_id = $1 ORDER BY seen_at DESC, device_id LIMIT 7))), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev, visit, account_session, solo) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11::text[] END, $12, $13, $15, $5 AND NOT $8 AND ($14 OR NOT EXISTS (SELECT 1 FROM public.member_devices o WHERE o.user_id = $1 AND o.device_id <> $2 AND o.seen_at > now() - interval '40 seconds')) FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, account_session = EXCLUDED.account_session, visit = GREATEST(d.visit, EXCLUDED.visit), solo = CASE WHEN $5 THEN EXCLUDED.solo ELSE d.solo END, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
+pub const UPSERT_SQL: &str = "WITH account AS MATERIALIZED (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE), evicted AS (DELETE FROM public.member_devices WHERE user_id = (SELECT id FROM account) AND device_id <> $2 AND device_id NOT IN (SELECT device_id FROM public.member_devices WHERE user_id = $1 AND device_id <> $2 AND seen_at > now() - interval '45 seconds' ORDER BY seen_at DESC, device_id LIMIT 7) AND NOT EXISTS (SELECT 1 FROM public.member_handoffs h WHERE h.user_id = $1 AND NOT h.delivered AND h.created_at > now() - interval '30 seconds' AND (h.source = device_id OR device_id = ANY(h.waits) AND NOT (h.holds AND solo AND NOT paused))) RETURNING device_id, label, kind, visit, seen_at, solo AND NOT paused AS solo), parted AS (INSERT INTO public.member_away AS a (user_id, device_id, label, kind, visit, seen_at) SELECT $1, device_id, label, kind, visit, seen_at FROM evicted WHERE solo AND seen_at > now() - interval '25 hours' ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, visit = EXCLUDED.visit, seen_at = EXCLUDED.seen_at), returned AS (DELETE FROM public.member_away WHERE user_id = $1 AND (device_id = $2 OR seen_at <= now() - interval '25 hours' OR device_id NOT IN (SELECT device_id FROM public.member_away WHERE user_id = $1 ORDER BY seen_at DESC, device_id LIMIT 7))), written AS (INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue, queue_rev, visit, solo) SELECT id, $2, $3, $4, $6, $7, $8, $9, CASE WHEN $5 THEN now() END, now(), CASE WHEN $10 THEN $11::text[] END, $12, $13, $5 AND NOT $8 AND ($14 OR NOT EXISTS (SELECT 1 FROM public.member_devices o WHERE o.user_id = $1 AND o.device_id <> $2 AND o.seen_at > now() - interval '40 seconds')) FROM account ON CONFLICT (user_id, device_id) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, seen_at = EXCLUDED.seen_at, visit = GREATEST(d.visit, EXCLUDED.visit), solo = CASE WHEN $5 THEN EXCLUDED.solo ELSE d.solo END, queue = CASE WHEN $10 THEN EXCLUDED.queue ELSE d.queue END, queue_rev = CASE WHEN $10 THEN EXCLUDED.queue_rev ELSE d.queue_rev END, track_id = CASE WHEN $5 THEN EXCLUDED.track_id ELSE d.track_id END, position_ms = CASE WHEN $5 THEN EXCLUDED.position_ms ELSE d.position_ms END, paused = CASE WHEN $5 THEN EXCLUDED.paused ELSE d.paused END, volume = CASE WHEN $5 THEN EXCLUDED.volume ELSE d.volume END, state_at = CASE WHEN $5 THEN EXCLUDED.state_at ELSE d.state_at END WHERE d.seen_at <= now() - interval '250 milliseconds' RETURNING 1) SELECT (SELECT count(*) FROM account) AS accounts, (SELECT count(*) FROM written) AS written";
 
 pub const LIST_SQL: &str = r#"
 SELECT device_id, label, kind, track_id, position_ms, paused, volume::int4 AS volume, device_id = $2 AS is_self, queue_rev,
@@ -1006,12 +1004,12 @@ pub const UNSYNCED_SQL: &str = r#"
 WITH account AS MATERIALIZED (
     SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 ), written AS (
-    INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev, visit, account_session, solo)
-    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending', $9, $11, NOT $7 AND $10 FROM account
+    INSERT INTO public.member_devices AS d (user_id, device_id, label, kind, track_id, position_ms, paused, volume, state_at, seen_at, queue_rev, visit, solo)
+    SELECT id, $2, $3, $4, $5, $6, $7, $8, now(), now(), 'q5-pending', $9, NOT $7 AND $10 FROM account
     WHERE (SELECT count(*) FROM public.member_devices WHERE user_id = $1 AND device_id <> $2) < 8
     ON CONFLICT (user_id, device_id) DO UPDATE SET track_id = EXCLUDED.track_id, position_ms = EXCLUDED.position_ms,
         paused = EXCLUDED.paused, volume = EXCLUDED.volume, state_at = EXCLUDED.state_at, seen_at = EXCLUDED.seen_at,
-        account_session = EXCLUDED.account_session, visit = GREATEST(d.visit, EXCLUDED.visit), solo = EXCLUDED.solo
+        visit = GREATEST(d.visit, EXCLUDED.visit), solo = EXCLUDED.solo
     RETURNING 1
 ), returned AS (
     DELETE FROM public.member_away WHERE user_id = $1 AND device_id = $2
@@ -1057,7 +1055,7 @@ WHERE user_id = $1 AND ($2 = ANY(waits) OR holds AND destination = $2 AND NOT de
 /// browser device and lease tied to `$2` (or every browser session of `$1` when `$2` is null, for revoke-all), leaving
 /// other browsers' auth sessions and service-account streams untouched.
 pub const REMOVE_SESSION_SQL: &str = r#"
-WITH receipts AS MATERIALIZED (
+WITH ids AS MATERIALIZED (
     SELECT session_id AS device_id FROM public.playback_leases
     WHERE user_id = $1 AND starts_with(play_id, 'private_browser_')
       AND browser_receipt->>'service_credential' IS NULL
@@ -1067,15 +1065,10 @@ WITH receipts AS MATERIALIZED (
     WHERE user_id = $1 AND starts_with(play_id, 'private_browser_')
       AND browser_receipt->>'service_credential' IS NULL
       AND ($2::text IS NULL OR browser_receipt->>'account_session' = $2)
-), owned AS MATERIALIZED (
-    SELECT device_id, account_session FROM public.member_devices WHERE user_id = $1
-    UNION ALL
-    SELECT device_id, account_session FROM public.member_away WHERE user_id = $1
-), ids AS MATERIALIZED (
-    SELECT device_id FROM owned WHERE $2::text IS NULL OR account_session = $2
     UNION
-    SELECT device_id FROM receipts r WHERE NOT EXISTS (
-        SELECT 1 FROM owned d WHERE d.device_id = r.device_id AND d.account_session <> $2)
+    SELECT device_id FROM public.member_devices WHERE user_id = $1 AND $2::text IS NULL
+    UNION
+    SELECT device_id FROM public.member_away WHERE user_id = $1 AND $2::text IS NULL
 ), gone AS (
     DELETE FROM public.member_devices WHERE user_id = $1 AND device_id IN (SELECT device_id FROM ids)
     RETURNING device_id

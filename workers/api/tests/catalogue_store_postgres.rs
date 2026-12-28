@@ -2543,7 +2543,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
             let (user, id) = (user.to_owned(), id.to_owned());
             let (fresh, sync) = (&fresh, &sync);
             async move {
-                match fresh().await?.device_sync(&user, "test-session", &sync(&id, state)?).await.map_err(|_| "sync failed")? {
+                match fresh().await?.device_sync(&user, &sync(&id, state)?).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -2574,7 +2574,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("second device view wrong".into());
         }
         db.execute("UPDATE public.member_devices SET seen_at = now() + interval '10 seconds' WHERE user_id = $1 AND device_id = 'd-b'", &[&alice]).await.map_err(|e| e.to_string())?;
-        let again = fresh().await?.device_sync(&alice, "test-session", &sync("d-b", false)?).await.map_err(|_| "resync failed")?;
+        let again = fresh().await?.device_sync(&alice, &sync("d-b", false)?).await.map_err(|_| "resync failed")?;
         if again != SyncOutcome::Throttled {
             return Err("a rapid resync was not throttled".into());
         }
@@ -2633,7 +2633,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
             let fresh = &fresh;
             async move {
                 let sync = Sync::parse(body.as_bytes()).ok_or("queue sync body")?;
-                match fresh().await?.device_sync(&user, "test-session", &sync).await.map_err(|_| "queue sync failed")? {
+                match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "queue sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -2714,7 +2714,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
         }
 
         db.execute("UPDATE public.users SET deleting_at = now() WHERE id = $1", &[&bob]).await.map_err(|e| e.to_string())?;
-        if fresh().await?.device_sync(&bob, "test-session", &sync("d-x", false)?).await.is_ok() {
+        if fresh().await?.device_sync(&bob, &sync("d-x", false)?).await.is_ok() {
             return Err("a deleting account synced".into());
         }
         db.execute("INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) VALUES ($1, 'd-x', 'pause', '{}', now())", &[&bob]).await.map_err(|e| e.to_string())?;
@@ -2756,7 +2756,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
                 let accepted = if state.contains("\"accepted\"") { "" } else { r#","accepted":0"# };
                 let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true,"queue_version":5{accepted}{state}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
-                match fresh().await?.device_sync(&user, "test-session", &sync).await.map_err(|_| "sync failed")? {
+                match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -2971,7 +2971,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
 
         // Legacy players start pulls locally and can truncate a queue. Only compatible peers may offer a move.
         let legacy = Sync::parse(br#"{"device_id":"old","label":"Legacy","kind":"phone","state":{"track_id":"t1","position_ms":0,"paused":true,"volume":70}}"#).ok_or("legacy sync")?;
-        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, "test-session", &legacy).await.map_err(|_| "legacy store")? else { return Err("legacy throttle".into()) };
+        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &legacy).await.map_err(|_| "legacy store")? else { return Err("legacy throttle".into()) };
         check(view.devices.iter().all(|d| d.is_self), "no legacy pull from a coordinated device")?;
         check(!sync(&alice, "new-target", &idle).await?.devices.iter().any(|d| d.device_id == "old"), "no coordinated pull from legacy")?;
         check(handoff(&alice, "new-source", "old", None).await? == HandoffOutcome::Unknown, "no legacy source")?;
@@ -2980,7 +2980,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(!fresh().await?.device_command(&alice, "new-source", &direct).await.map_err(|_| "legacy command")?, "no direct transfer into a coordinated player")?;
 
         let older = Sync::parse(br#"{"device_id":"q4","label":"Older","kind":"phone","coordinated":true,"accepted":0,"state":{"track_id":"t1","position_ms":7000,"paused":true,"volume":70}}"#).ok_or("q4 sync")?;
-        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, "test-session", &older).await.map_err(|_| "q4 sync")? else { return Err("q4 throttled".into()) };
+        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &older).await.map_err(|_| "q4 sync")? else { return Err("q4 throttled".into()) };
         check(view.devices.iter().all(|d| d.is_self), "the previous client cannot pick a new source")?;
         check(handoff(&alice, "q4", "new-source", None).await? == HandoffOutcome::Unknown, "no move to an older receiver")?;
         check(handoff(&alice, "new-source", "q4", None).await? == HandoffOutcome::Unknown, "no move from an older sender")?;
@@ -2992,7 +2992,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
                 db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = $1", &[alice]).await.map_err(|e| e.to_string())?;
                 let body = format!(r#"{{"device_id":"old","label":"Legacy","kind":"phone"{state}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("legacy body")?;
-                match fresh().await?.device_sync(alice, "test-session", &sync).await.map_err(|_| "legacy sync")? {
+                match fresh().await?.device_sync(alice, &sync).await.map_err(|_| "legacy sync")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -3054,7 +3054,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let report = |user: &str, label: &str, paused: bool| {
             let (user, fresh, visit) = (user.to_owned(), &fresh, visit.get());
             let device = serde_json::from_value(serde_json::json!({ "label": label, "kind": "phone", "state": { "track_id": null, "position_ms": 0, "paused": paused, "volume": 70 } }));
-            Box::pin(async move { fresh().await?.device_unsynced(&user, "test-session", "mute", visit, &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) })
+            Box::pin(async move { fresh().await?.device_unsynced(&user, "mute", visit, &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) })
         };
         check(report(&alice, "Mute", false).await? == Some(false), "nobody has asked it to stop")?;
         check(report(&alice, " ", false).await?.is_none(), "a label is required")?;
@@ -3154,7 +3154,7 @@ async fn member_start_waits_for_a_device_that_played_alone_until_it_is_heard_of(
                 age(&id, 1).await?;
                 let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true,"queue_version":5,"accepted":0,"heard":{heard},"bounded":{known},"queue":{{"rev":"q5-{id}","ids":["t"]}},"state":{{"track_id":"t","position_ms":5000,"paused":{paused},"volume":70}}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
-                match fresh().await?.device_sync(alice, "test-session", &sync).await.map_err(|_| "sync failed")? {
+                match fresh().await?.device_sync(alice, &sync).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
