@@ -350,25 +350,44 @@ $$;
 -- Release titles and artist names in the order a release search shows them, 256
 -- releases a page. A broad search stops after a few pages. One with no match
 -- reads the text once, instead of a packed page for every candidate.
--- U+0001 separates labels. Upstream text cannot hold it, and the CHECK proves it.
+-- U+0001 separates labels for that fast text scan. Any page where splitting on
+-- U+0001 would not recover the exact labels (a singleton empty label, or a
+-- label holding U+0001) also keeps its text array.
 CREATE TABLE mb_pruned.mb_release_rank_pages (
     page integer PRIMARY KEY,
     release_ids integer[] COMPRESSION lz4 NOT NULL,
     titles text COMPRESSION lz4 NOT NULL,
     artist_names text COMPRESSION lz4 NOT NULL,
-    CHECK (cardinality(string_to_array(titles, E'\x01')) = cardinality(release_ids)
-       AND cardinality(string_to_array(artist_names, E'\x01')) = cardinality(release_ids))
+    exact_titles text[] COMPRESSION lz4,
+    exact_artist_names text[] COMPRESSION lz4,
+    CHECK (cardinality(coalesce(exact_titles, string_to_array(titles, E'\x01'))) = cardinality(release_ids)
+       AND (exact_titles IS NULL OR (array_position(exact_titles, NULL) IS NULL
+            AND array_to_string(exact_titles, E'\x01') = titles))
+       AND cardinality(coalesce(exact_artist_names, string_to_array(artist_names, E'\x01'))) = cardinality(release_ids)
+       AND (exact_artist_names IS NULL OR (array_position(exact_artist_names, NULL) IS NULL
+            AND array_to_string(exact_artist_names, E'\x01') = artist_names)))
 );
 INSERT INTO mb_pruned.mb_release_rank_pages
-SELECT rank / 256, array_agg((bucket << 15) | slot ORDER BY rank),
-       string_agg(lower(title), E'\x01' ORDER BY rank),
-       -- Without an artist, repeat the title, which adds no match.
-       string_agg(lower(coalesce(name, title)), E'\x01' ORDER BY rank)
+SELECT page, ids, titles, artist_names,
+       CASE WHEN cardinality(string_to_array(titles, E'\x01')) <> cardinality(ids) THEN title_array END,
+       CASE WHEN cardinality(string_to_array(artist_names, E'\x01')) <> cardinality(ids) THEN artist_array END
 FROM (
-    SELECT r.bucket, r.slot, r.title, a.name,
-           (row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) - 1)::integer AS rank
-    FROM release_seed r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
-) ranked GROUP BY 1;
+    SELECT page, ids, title_array, artist_array,
+           array_to_string(title_array, E'\x01') AS titles,
+           array_to_string(artist_array, E'\x01') AS artist_names
+    FROM (
+        SELECT rank / 256 AS page,
+               array_agg((bucket << 15) | slot ORDER BY rank) AS ids,
+               array_agg(lower(title) ORDER BY rank) AS title_array,
+               -- Without an artist, repeat the title, which adds no match.
+               array_agg(lower(coalesce(name, title)) ORDER BY rank) AS artist_array
+        FROM (
+            SELECT r.bucket, r.slot, r.title, a.name,
+                   (row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) - 1)::integer AS rank
+            FROM release_seed r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+        ) ranked GROUP BY 1
+    ) grouped
+) pages;
 
 -- Every release that matches by title or artist, or NULL when that takes more
 -- than `most` candidates or matches.
@@ -415,15 +434,18 @@ DECLARE
 BEGIN
     IF hits IS NULL THEN
         FOR ranked IN
-            SELECT p.release_ids, p.titles, p.artist_names FROM mb_pruned.mb_release_rank_pages p
+            SELECT p.release_ids, p.titles, p.artist_names, p.exact_titles, p.exact_artist_names
+            FROM mb_pruned.mb_release_rank_pages p
             WHERE p.titles LIKE '%' || folded || '%' OR p.artist_names LIKE '%' || folded || '%'
             ORDER BY p.page
         LOOP
             ids := ids || ARRAY(
                 SELECT r.id
-                FROM unnest(ranked.release_ids, string_to_array(ranked.titles, E'\x01'),
-                            string_to_array(ranked.artist_names, E'\x01'))
-                    WITH ORDINALITY AS r(id, title, artist_name, place)
+                FROM unnest(
+                    ranked.release_ids,
+                    coalesce(ranked.exact_titles, string_to_array(ranked.titles, E'\x01')),
+                    coalesce(ranked.exact_artist_names, string_to_array(ranked.artist_names, E'\x01'))
+                ) WITH ORDINALITY AS r(id, title, artist_name, place)
                 WHERE r.title LIKE folded OR r.artist_name LIKE folded
                 ORDER BY r.place LIMIT wanted - cardinality(ids)
             );

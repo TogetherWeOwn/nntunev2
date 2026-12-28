@@ -304,7 +304,8 @@ INSERT INTO public.mb_release (mbid, title) VALUES
 -- limit on the matches before they are sorted shows only that artist.
 INSERT INTO public.mb_artist (mbid, name) VALUES
     ('20000000-0000-0000-0000-000000000003', '櫻庭椎と仲間'),
-    ('20000000-0000-0000-0000-000000000004', '櫻庭椎');
+    ('20000000-0000-0000-0000-000000000004', '櫻庭椎'),
+    ('20000000-0000-0000-0000-000000000005', 'Solo' || chr(1) || 'Act');
 INSERT INTO public.mb_release (mbid, artist_mbid, title, year)
 SELECT ('10000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, '20000000-0000-0000-0000-000000000003'::uuid, 'Live 100% ' || slot, 1999
 FROM generate_series(1, 1100) slot
@@ -313,7 +314,10 @@ SELECT ('f0000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, '2000000
 FROM generate_series(1, 25) slot;
 INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
     ('f0000000-0000-0000-0000-000000000099', '20000000-0000-0000-0000-000000000004', '櫻庭椎'),
-    ('f0000000-0000-0000-0001-000000000001', NULL, '');
+    ('f0000000-0000-0000-0001-000000000001', NULL, ''),
+    ('f0000000-0000-0000-0001-000000000002', NULL, 'Alpha' || chr(1) || 'Live'),
+    ('f0000000-0000-0000-0001-000000000003', '20000000-0000-0000-0000-000000000005', 'Quiet'),
+    ('f0000000-0000-0000-0001-000000000004', NULL, chr(1));
 \ir ../prune-mirror.sql
 DO $$
 DECLARE
@@ -326,7 +330,7 @@ BEGIN
             RAISE EXCEPTION 'substring search mismatch for % under ICU', wanted;
         END IF;
     END LOOP;
-    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', ''] LOOP
+    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', '', '%' || chr(1) || '%', '%alpha_live%', '%alpha' || chr(1) || 'live%', '%solo' || chr(1) || 'act%', '%quiet%', '_'] LOOP
         IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
            IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
                SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
@@ -336,6 +340,124 @@ BEGIN
             RAISE EXCEPTION 'the first releases for % differ from a full ranking', wanted;
         END IF;
     END LOOP;
+    IF NOT EXISTS (SELECT FROM mb_pruned.mb_release_rank_pages WHERE exact_titles IS NULL AND exact_artist_names IS NULL) THEN
+        RAISE EXCEPTION 'clean rank pages unexpectedly stored exact label arrays';
+    END IF;
 END $$;
 \connect :"home"
 DROP DATABASE "ts-nntunev2-folding-db";
+
+CREATE DATABASE "ts-nntunev2-edge-db";
+\connect "ts-nntunev2-edge-db"
+\ir ../../../migrations/0001_mb_mirror.sql
+\ir ../../../migrations/0014_mb_import_resume_dlq.sql
+\ir ../../../migrations/0016_mb_track.sql
+\ir ../../../migrations/0030_mb_mirror_w6b.sql
+\ir ../../../migrations/0064_mb_cc0_refresh_state.sql
+\ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0105_mb_track_title.sql
+CREATE EXTENSION roaringbitmap WITH SCHEMA public;
+INSERT INTO public.mb_cc0_refresh_state
+    (singleton, sequence, schema_sequence, published_at, snapshot_sha256)
+VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64));
+
+-- Singleton page with an empty title.
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0001-000000000001', NULL, '');
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    IF (SELECT exact_titles = ARRAY[''] AND exact_artist_names = ARRAY['']
+        FROM mb_pruned.mb_release_rank_pages WHERE page = 0) IS NOT TRUE THEN
+        RAISE EXCEPTION 'singleton empty title page did not store exact label arrays';
+    END IF;
+    FOREACH wanted IN ARRAY ARRAY['', '%', '_', '%a%'] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION 'singleton empty title mismatch for %', wanted;
+        END IF;
+    END LOOP;
+END $$;
+
+-- 257 releases where the 257th sits alone on page 1 with an empty artist name.
+DROP SCHEMA mb_pruned CASCADE;
+TRUNCATE public.mb_release, public.mb_artist CASCADE;
+INSERT INTO public.mb_artist (mbid, name) VALUES
+    ('20000000-0000-0000-0000-000000000099', '');
+INSERT INTO public.mb_release (mbid, title)
+SELECT ('10000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, 'Pad ' || lpad(slot::text, 3, '0')
+FROM generate_series(1, 256) slot;
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0000-000000000257', '20000000-0000-0000-0000-000000000099', 'ZZZZ Singleton Empty Artist');
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    IF (SELECT exact_titles IS NULL AND exact_artist_names IS NULL
+        FROM mb_pruned.mb_release_rank_pages WHERE page = 0) IS NOT TRUE THEN
+        RAISE EXCEPTION 'clean page 0 unexpectedly stored exact label arrays';
+    END IF;
+    IF (SELECT exact_titles IS NULL AND exact_artist_names = ARRAY['']
+        FROM mb_pruned.mb_release_rank_pages WHERE page = 1) IS NOT TRUE THEN
+        RAISE EXCEPTION 'singleton empty artist page 1 did not store exact_artist_names';
+    END IF;
+    FOREACH wanted IN ARRAY ARRAY['', '%', '%zzzz%', '%pad%'] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION '257-release empty artist mismatch for %', wanted;
+        END IF;
+    END LOOP;
+    BEGIN
+        UPDATE mb_pruned.mb_release_rank_pages SET exact_artist_names = NULL WHERE page = 1;
+        RAISE EXCEPTION 'clearing exact_artist_names on singleton empty page was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE mb_pruned.mb_release_rank_pages SET exact_artist_names = ARRAY['wrong'] WHERE page = 1;
+        RAISE EXCEPTION 'mismatched exact_artist_names on singleton empty page was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE mb_pruned.mb_release_rank_pages SET exact_artist_names = ARRAY[NULL::text] WHERE page = 1;
+        RAISE EXCEPTION 'NULL element in exact_artist_names was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+END $$;
+
+-- Singleton page with a U+0001 title.
+DROP SCHEMA mb_pruned CASCADE;
+TRUNCATE public.mb_release, public.mb_artist CASCADE;
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0001-000000000004', NULL, chr(1));
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['%' || chr(1) || '%', '_', '', '%'] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION 'singleton U+0001 title mismatch for %', wanted;
+        END IF;
+    END LOOP;
+END $$;
+\connect :"home"
+DROP DATABASE "ts-nntunev2-edge-db";
