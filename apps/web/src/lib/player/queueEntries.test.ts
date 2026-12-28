@@ -30,8 +30,8 @@ test.each([['one object', true], ['an object each', false]])('no edit takes one 
 			else if (kind === 1) player.removeQueuedTrack(from);
 			else player.replaceQueue(edit(queue.snapshot));
 			expect(ids(queue.snapshot)).toEqual(ids(edited));
-			// Two copies that change places leave a list that looks the same. Then nothing has moved for the member.
-			if (kind < 2 || ids(edited).join() !== before.join()) truth = edited;
+			// If one object that is there twice changes places with itself, the list is the same as before and nothing has moved.
+			if (!shared || kind < 2 || ids(edited).join() !== before.join()) truth = edited;
 			// A name that ends stays ended, also when the song is added again.
 			names = names.filter(({ id, title, name }) => {
 				const at = truth.tracks.findIndex((track) => track.title === title), found = queue.withEntry(name)?.currentIndex;
