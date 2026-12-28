@@ -247,13 +247,22 @@ test('Pause pressed while the radio’s code loads wins over the radio', async (
 	const gate = Promise.withResolvers<void>();
 	let held = 0;
 	await context.route('**/_app/immutable/**/*.js', async (route) => { held++; await gate.promise; await route.fallback(); });
+	const radios: string[] = [];
+	page.on('request', (request) => {
+		const { pathname, searchParams } = new URL(request.url());
+		if (pathname === '/v1/radio') radios.push(searchParams.get('seed')!.split(':')[0]!);
+	});
 	await item.click();
 	await expect.poll(() => held).toBeGreaterThan(0);
 	await transport(page, 'Pause');
-	gate.resolve();
-	await page.waitForTimeout(1_000);
-	expect(plays).toEqual(played('B', 'Chart', 2));
 	expect(await sounding(page)).toBe(false);
+	gate.resolve();
+	// Both radios wait for the same code and go on in order. Once the song's radio asks for its songs, the album's has asked too if it ever does.
+	await some(['search song radio'])[0]!.press(page, 'B');
+	await expect.poll(() => radios).toContain('track');
+	expect(radios).toEqual(['track']);
+	await expectStarted(page, 'B Radio Song 2');
+	expect(plays).toEqual([...played('B', 'Chart', 2), ...played('B', 'Radio', 2)]);
 });
 
 for (const start of some(['album Play', 'Library Play'])) {
