@@ -204,6 +204,8 @@ export function createMediaController(
 
 	const speed = createLivePlaybackSpeed(transportTarget);
 
+	/** Whether the entry that `state` has as current is the selected one now. Another copy of its song is another entry. */
+	const stillSelected = (state: QueueState) => queue.sameEntry(state)?.currentIndex === queue.snapshot.currentIndex;
 	const grantBusy = () => pendingGrant !== undefined && !pendingGrant.advisory;
 	/** Without a new grant, the old song's play is over for the API, so Play has to open another one. */
 	function settleReplaced(): void {
@@ -559,12 +561,14 @@ export function createMediaController(
 			retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent, edited
 		};
 		pendingGrant = request;
-		const revision = queue.revision, position = positionIntent, version = attachmentVersion;
+		const revision = queue.revision, position = positionIntent, version = attachmentVersion, base = queue.snapshot;
 		const sameIntent = () => !destroyed && !queue.purging && pendingGrant === request &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion;
 		const current = () => sameIntent() && queue.isCurrent(revision) && isEligible() && (!request.atEnd || request.atEnd());
 		// An edit makes this grant one for another queue, but the member still expects the music to go on.
-		const followEdit = () => sameIntent() && !queue.isCurrent(revision) ? request.edited?.() : undefined;
+		// Going to another copy of the same song keeps the attachment, but it is a newer choice and not an edit.
+		const followEdit = () => sameIntent() && !queue.isCurrent(revision) && (stillSelected(base) || !queue.sameEntry(base))
+			? request.edited?.() : undefined;
 		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false, follow: ReturnType<typeof followEdit>;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
@@ -615,12 +619,12 @@ export function createMediaController(
 		if (share) deferredShare = undefined;
 		const restoreShare = share && captureShareSeek(share.intent, share.target, share.current);
 
-		const receipt = queue.revoke();
+		const receipt = queue.revoke(), selected = queue.snapshot;
 		let attachment = current;
 		let version = attachmentVersion;
 		const intent = playIntent;
 		// Behind `gate`, the song is selected and waits for the one before it to end. An edit in that time leaves it the one to play.
-		const ownsQueue = () => !destroyed && source.isCurrent() && (gate ? !queue.purging : queue.isCurrent(receipt));
+		const ownsQueue = () => !destroyed && source.isCurrent() && (gate ? !queue.purging && stillSelected(selected) : queue.isCurrent(receipt));
 		const isCurrent = () => ownsQueue() && current === attachment && attachmentVersion === version;
 		const ownsPlay = () => isCurrent() && playIntent === intent;
 		const title = Array.from(target.title.trim() || target.id).slice(0, 60).join('');
@@ -904,7 +908,7 @@ export function createMediaController(
 			const armed = playIntent;
 			const atEnd = () => playIntent === armed && audio.ended && evidence.isCurrent() && ownsOrigin();
 			const edited: Edited = () => !destroyed && !queue.purging && playIntent === armed && audio.ended && generation === endGeneration &&
-				intent === positionIntent && version === attachmentVersion && queue.snapshot !== base && queue.sameEntry(base) && matchesOrigin() &&
+				intent === positionIntent && version === attachmentVersion && queue.snapshot !== base && stillSelected(base) && matchesOrigin() &&
 				naturalEndPolicy(queue.snapshot, { ...endContext, repeat: get(repeat) }).action === 'play' ? () => {
 					// The same end once more. As a sought end, it does not count twice for the sleep timer.
 					attachment.playing = attachment.soughtToEnd = true;

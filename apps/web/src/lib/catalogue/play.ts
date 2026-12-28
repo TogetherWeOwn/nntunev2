@@ -3,7 +3,7 @@ import { captureAuthFence, currentListener, type AccountSession, type Listener }
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { appendTracks, insertTracks, insertTracksNext, markTrackIdentity, type QueueState, type Suggestion, type Track } from '../player/queue.js';
+import { appendTracks, insertTracks, insertTracksNext, markTrackIdentity, selectTrack, type QueueState, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { type CatalogueTrack } from './client.js';
@@ -93,6 +93,12 @@ async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly
 	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker);
 }
 
+function placesOf(tracks: readonly Track[]): Map<string, number[]> {
+	const places = new Map<string, number[]>();
+	tracks.forEach(({ id }, at) => { const known = places.get(id); if (known) known.push(at); else places.set(id, [at]); });
+	return places;
+}
+
 /** Plays `playable` from position `start`; a song listed twice keeps both places. */
 export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, asker?: AccountSession): Promise<void> {
 	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
@@ -102,11 +108,21 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const chosen = new Set(playable.map((track) => track.id));
-	const from = queue.snapshot, before = new Set(from.tracks.map((track) => track.id));
+	const from = queue.snapshot, before = placesOf(from.tracks), listed = placesOf(playable);
 	const into = (now: QueueState): QueueState | undefined => {
 		// What the member has taken out of the queue since the press stays out.
-		const left = new Set(now.tracks.map((track) => track.id)), stays = ({ id }: Track) => left.has(id) || !before.has(id);
-		if (!stays(playable[start]!)) return;
+		const left = placesOf(now.tracks), out = new Set<number>();
+		for (const [id, had] of before) {
+			const places = listed.get(id) ?? [], copies = left.get(id)?.length ?? 0;
+			if (!copies) places.forEach((place) => out.add(place));
+			const drop = Math.min(had.length, places.length) - copies;
+			if (!copies || drop <= 0) continue;
+			// The first copy in the queue stands for the first one in the list, and so on.
+			const gone = had.flatMap((at, copy) => copy < places.length && !queue.sameEntry(selectTrack(from, at)) ? [places[copy]!] : []);
+			gone.slice(-drop).forEach((place) => out.add(place));
+		}
+		const stays = (_: Track, place: number) => !out.has(place);
+		if (out.has(start)) return;
 		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
 		const { tracks } = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
 		return { tracks, currentIndex: tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };

@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { currentTrack, insertTracks, type Track } from './queue.js';
 import { initial, setup } from './fixtures/browserPlayback.js';
+import { playQueue } from '../catalogue/play.js';
 
 type Fixture = ReturnType<typeof setup>;
 const addThird = ({ player, queue }: Fixture) => {
@@ -112,7 +113,7 @@ test('Previous and an edit stop the song as before when the API refuses the star
 });
 
 /** The songs in `tracks`, with the one at `playing` playing and the start that `press` asks for on its way. */
-async function opening(tracks: Track[], playing: number, press: (fixture: Fixture) => void) {
+async function opening(tracks: Track[], playing: number, press: (fixture: Fixture) => void, sounds = true) {
 	const fixture = setup();
 	fixture.player.replaceQueue({ tracks, currentIndex: 0 });
 	fixture.player.playQueued(playing);
@@ -123,7 +124,7 @@ async function opening(tracks: Track[], playing: number, press: (fixture: Fixtur
 	return { ...fixture, answer: async () => {
 		grant.reply(undefined);
 		await vi.waitFor(() => expect(fixture.media.preparing).toBe(false));
-		await vi.waitFor(() => expect(fixture.media.audio?.paused).toBe(false));
+		if (sounds) await vi.waitFor(() => expect(fixture.media.audio?.paused).toBe(false));
 	} };
 }
 
@@ -173,3 +174,86 @@ test('taking out the song that ended does not skip the repeat that took its plac
 	expect(ids(fixture)).toEqual(['first', 'second']);
 	expect(fixture.media.audio?.paused).toBe(false);
 });
+
+type Audio = ReturnType<Fixture['attach']> & { buffered?: unknown };
+const three: Track = { ...two, id: 'third' as Track['id'], title: 'third' };
+
+test.each(['Next', 'Previous'])('%s to another copy of the song that ended is not taken for an edit', async (press) => {
+	const fixture = setup();
+	const from = press === 'Next' ? 0 : 1;
+	fixture.player.replaceQueue({ tracks: [one, one, two], currentIndex: 0 });
+	fixture.player.playQueued(from);
+	await vi.waitFor(() => expect(fixture.media.audio?.paused).toBe(false));
+	const grant = fixture.delayGrant(), audio = fixture.media.audio as unknown as Audio;
+	audio.finish();
+	audio.paused = true;
+	await grant.started;
+	if (press === 'Next') fixture.media.nextFromQueue('system');
+	else fixture.media.previousFromTransport();
+	const chosen = 1 - from;
+	expect(fixture.queue.snapshot.currentIndex).toBe(chosen);
+	grant.reply(undefined);
+	await vi.waitFor(() => expect(fixture.media.preparing).toBe(false));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(fixture.queue.snapshot.currentIndex).toBe(chosen);
+	expect(opened(fixture)).toHaveLength(2);
+	await fixture.media.playCurrent();
+	expect(fixture.queue.snapshot.currentIndex).toBe(chosen);
+	expect(fixture.media.audio?.paused).toBe(false);
+});
+
+test.each([['a picked song', 2], ['Next', undefined]] as const)('%s does not start over a later step to another copy', async (_, pick) => {
+	const fixture = await opening([one, one, two], 1, ({ player, media }) => pick ? player.playQueued(pick) : media.nextFromQueue(), false);
+	const audio = fixture.media.audio as unknown as Audio;
+	audio.ended = audio.paused = true;
+	fixture.media.previousFromTransport();
+	expect(fixture.queue.snapshot.currentIndex).toBe(0);
+	await fixture.answer();
+	expect(fixture.queue.snapshot.currentIndex).toBe(0);
+	expect(opened(fixture)).toEqual(['first', 'second']);
+});
+
+for (const [name, edit, starts] of [
+	['taking out the selected copy', ({ player }: Fixture) => player.removeQueuedTrack(1), false],
+	['taking out the other copy', ({ player }: Fixture) => player.removeQueuedTrack(2), true],
+	['moving the selected copy', ({ player }: Fixture) => player.moveQueuedTrack(1, 2), true]
+] as const) {
+	test(`${name} while it waits for the last song to end ${starts ? 'still starts it' : 'does not start the other one'}`, async () => {
+		const fixture = setup();
+		await fixture.play(0);
+		fixture.player.replaceQueue({ tracks: [one, two, two], currentIndex: 0 });
+		const first = fixture.media.audio as unknown as Audio;
+		first.buffered = { length: 1, start: () => 0, end: () => 120 };
+		first.currentTime = 118;
+		first.dispatchEvent(new Event('timeupdate'));
+		await vi.waitFor(() => expect(fixture.media.transition.phase).toBe('starting'));
+		const next = fixture.media.audio as unknown as Audio;
+		expect(next).not.toBe(first);
+		expect(edit(fixture)).toBe(true);
+		first.finish();
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(next.play).toHaveBeenCalledTimes(starts ? 1 : 0);
+	});
+}
+
+for (const [name, start, removed, queue, playing] of [
+	['its other copy', 1, [3], ['first', 'second', 'third'], 1],
+	['the copy that was picked', 1, [1], ['first', 'third', 'second'], 0],
+	['both copies', 1, [3, 1], ['first', 'third'], 0],
+	['a copy of it, for a pick of another song', 3, [3], ['first', 'second', 'third'], 2]
+] as const) {
+	test(`a list that is opening leaves out what was taken out of the queue: ${name}`, async () => {
+		const fixture = setup();
+		await fixture.play(0);
+		fixture.queue.adoptCatalogueTracks([three.id]);
+		fixture.player.replaceQueue({ tracks: [one, two, three, two], currentIndex: 0 });
+		const grant = fixture.delayGrant();
+		const picked = playQueue(fixture.player as never, [one, two, two, three], start);
+		await grant.started;
+		for (const at of removed) expect(fixture.player.removeQueuedTrack(at)).toBe(true);
+		grant.reply(undefined);
+		await picked;
+		expect(ids(fixture)).toEqual(queue);
+		expect(fixture.queue.snapshot.currentIndex).toBe(playing);
+	});
+}
