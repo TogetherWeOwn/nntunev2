@@ -40,6 +40,7 @@ test('speed follows the current decoder and restores across source change and re
 	await expect(speed(page)).toHaveValue('1.3');
 	await expect.poll(() => stored(page)).toBe('1.3');
 	await enqueue(page, 1);
+	await expect(page.getByTestId('queue-item')).toHaveCount(2);
 	await openPlaybackOptions(page);
 	await old.evaluate((element) => {
 		(element as HTMLAudioElement).playbackRate = 0.25;
