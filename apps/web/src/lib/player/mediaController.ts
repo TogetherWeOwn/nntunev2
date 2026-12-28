@@ -118,7 +118,8 @@ export function createMediaController(
 	let endGeneration = 0;
 	let playIntent = 0;
 	let pauses = 0;
-	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean; edited?: Edited } | undefined;
+	/** `awaited`: this start is still coming, also when it has to begin again for an edited queue. */
+	let pendingGrant: { trackId: string; retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; awaited: () => boolean; atEnd?: () => boolean; edited?: Edited } | undefined;
 	/** Takes down the song whose play the API has replaced with one that an edit left unused. It waits for the start that follows the edit. */
 	let retireReplaced: (() => void) | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
@@ -556,19 +557,19 @@ export function createMediaController(
 		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void;
 			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined; wanted?: () => boolean; edited?: Edited } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
-		const intent = playIntent;
-		const request: NonNullable<typeof pendingGrant> = {
-			retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent, edited
-		};
-		pendingGrant = request;
-		const revision = queue.revision, position = positionIntent, version = attachmentVersion, { choices } = queue;
+		const intent = playIntent, revision = queue.revision, position = positionIntent, version = attachmentVersion, { choices } = queue;
 		const sameIntent = () => !destroyed && !queue.purging && pendingGrant === request &&
 			intent === playIntent && position === positionIntent && version === attachmentVersion;
-		const current = () => sameIntent() && queue.isCurrent(revision) && isEligible() && (!request.atEnd || request.atEnd());
+		const current = (): boolean => sameIntent() && queue.isCurrent(revision) && isEligible() && (!request.atEnd || request.atEnd());
 		// An edit makes this grant one for another queue, but the member still expects the music to go on.
 		// Going to another copy of the same song keeps the attachment, but it is a newer choice and not an edit.
 		const followEdit = () => sameIntent() && !queue.isCurrent(revision) && queue.choices === choices ? request.edited?.() : undefined;
 		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false, follow: ReturnType<typeof followEdit>;
+		const request: NonNullable<typeof pendingGrant> = {
+			trackId, retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent, edited,
+			awaited: () => current() || (!playback && !!followEdit())
+		};
+		pendingGrant = request;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
 				// The resume grant is complete. Native play() can still be pending at
@@ -1048,6 +1049,9 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
+		get awaitingCurrentGrant() {
+			return !!pendingGrant && pendingGrant.trackId === currentTrack(queue.snapshot)?.id && pendingGrant.awaited();
+		},
 		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
