@@ -905,6 +905,70 @@ test('search without words comes back for the next listener after a sign-out, al
 	await expect(main(page)).not.toContainText('Sign in to search');
 });
 
+/** /search without words, left open while A signs out and B signs in elsewhere. The page has B's library already. `tell` brings one of the words that the account changed, which come late. */
+async function searchBeforeLateWords(context: BrowserContext, page: Page, origin: string) {
+	const { hold } = await serve(context, origin);
+	await page.addInitScript(failCaches);
+	await page.addInitScript(() => addEventListener('storage', (event) => {
+		if (event.isTrusted && event.key === 'nntune.library.auth-transition.v1' && Reflect.get(window, 'late')) event.stopImmediatePropagation();
+	}, true));
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/search`);
+	const home = main(page).getByRole('link', { name: 'New releases', exact: true });
+	await expect(home).toBeVisible();
+	await signOutElsewhere(context, origin);
+	await expect(main(page)).toContainText('Sign in to search');
+	await page.evaluate(() => { Reflect.set(window, 'late', true); });
+	await switchToB(context, origin);
+	await expect(home).toBeVisible();
+	const tell = () => page.evaluate(() => { dispatchEvent(new StorageEvent('storage', { key: 'nntune.library.auth-transition.v1', newValue: 'late' })); });
+	return { hold, home, tell };
+}
+
+for (const when of ['while the page asks for them', 'after the page has their library'] as const) test(`search without words comes back for the next listener when another late word comes ${when}`, async ({ context, page, origin }) => {
+	const { hold, home, tell } = await searchBeforeLateWords(context, page, origin);
+	const release = hold('/api/library', 'B');
+	const asked = page.waitForRequest('**/api/library');
+	await tell();
+	await asked;
+	if (when === 'after the page has their library') {
+		release();
+		await expect(home).toBeVisible();
+	}
+	await tell();
+	release();
+	await expect(home).toBeVisible();
+	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+test('search without words comes back for the next listener when the browser could not say who is signed in after a late word', async ({ context, page, origin }) => {
+	const { home, tell } = await searchBeforeLateWords(context, page, origin);
+	await cachesFail(page, 1_000);
+	await tell();
+	await page.waitForTimeout(500);
+	await expect(main(page)).toContainText('Sign in to search');
+	await cachesFail(page, 0);
+	await expect(home).toBeVisible();
+	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+test('two search pages that are both signed out do not keep each other asking', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await signIn(page, origin, 'A');
+	const second = await context.newPage();
+	for (const tab of [page, second]) {
+		await tab.goto(`${origin}/search`);
+		await expect(main(tab).getByRole('link', { name: 'New releases', exact: true })).toBeVisible();
+	}
+	await signOutElsewhere(context, origin);
+	for (const tab of [page, second]) await expect(main(tab)).toContainText('Sign in to search');
+	await page.waitForTimeout(1_000);
+	let asked = 0;
+	context.on('request', (request) => { if (new URL(request.url()).pathname === '/api/library') asked++; });
+	await page.waitForTimeout(4_000);
+	expect(asked).toBe(0);
+});
+
 // ── A press while someone else signs in, and one while the page still finds out who is signed in. ──
 const TRY_AGAIN = /We couldn’t (do that|save (that change|this choice))\. Try again\./;
 const NEWS = 'News about NNTune';
