@@ -170,9 +170,9 @@ test('Edit details keeps a cropped photo that was not saved, until Cancel', asyn
 	expect(api.playlists.get('mix')!.cover).toBe(false);
 });
 
-for (const offline of [false, true]) test(`a rename does not bring back a photo that was saved without an answer and then removed in another tab${offline ? ', after an outage' : ''}`, async ({ page, origin }) => {
+for (const first of [true, false]) for (const offline of [false, true]) test(`a rename does not bring back ${first ? 'the first' : 'another'} photo that was saved without an answer and then removed in another tab${offline ? ', after an outage' : ''}`, async ({ page, origin }) => {
 	const api = seed(), mix = api.playlists.get('mix')!;
-	mix.cover = true;
+	mix.cover = !first;
 	await open(page, origin, 'mix', api);
 	await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
 	let down = false;

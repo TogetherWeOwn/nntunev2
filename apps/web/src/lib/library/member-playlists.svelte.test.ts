@@ -152,11 +152,11 @@ it('forgets text of Edit details that was saved although its answer was lost', a
 	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
 });
 
-/** A server with one playlist. `lose` says which requests are cut: before they arrive, or `after` the server has done them. */
-const photoServer = async (held: Blob | null = null) => {
+/** A server with one playlist. An older one does not say how often the photo changed (`counts`). `lose` says which requests are cut: before they arrive, or `after` the server has done them. */
+const photoServer = async (held: Blob | null = null, counts = true) => {
 	const at = { photo: held, version: held ? 1 : 0, sent: [] as (Blob | null)[], lose: (_method: string, _nth: number): 'before' | 'after' | undefined => undefined };
 	const put = (photo: Blob | null) => { at.photo = photo; at.version++; };
-	const shown = () => row('a', 'Mix', { cover_url: at.photo && `/v1/playlist-covers/a/${at.version}` });
+	const shown = () => row('a', 'Mix', { cover_url: at.photo && `/v1/playlist-covers/a/${at.version}`, ...(counts && { cover_version: at.version }) });
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [shown()] }));
 	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
 	await store.load();
@@ -185,11 +185,13 @@ it('does not offer a photo again when only its answer was lost, and does not say
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t check whether the cover was saved.']);
 });
 
-it.each<[string, Blob | null, Blob | null]>([['a photo', photos[0], null], ['the removal of a photo', null, photos[1]]])(
-	'never sends %s again over a later change of another device, whether it reads that before the dialog opens, while it is open or only at Save', async (_, mine, theirs) => {
-	for (const read of ['before', 'open', 'save']) {
+const old = new Blob(['old']);
+it.each<[string, Blob | null, Blob | null, Blob | null]>([
+	['the first photo', null, photos[0], null], ['another photo', old, photos[0], null], ['the removal of a photo', old, null, photos[1]]
+])('never sends %s again over a later change of another device, whether it reads that before the dialog opens, while it is open or only at Save', async (_, first, mine, theirs) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save']) {
 		newBrowser();
-		const { at, put, store, settled } = await photoServer(new Blob(['old']));
+		const { at, put, store, settled } = await photoServer(first, counts);
 		let down = false;
 		at.lose = (method) => {
 			if (method === 'GET') return down ? 'before' : undefined;
@@ -207,7 +209,7 @@ it.each<[string, Blob | null, Blob | null]>([['a photo', photos[0], null], ['the
 		if (read === 'open') await store.read('a');
 		store.saveDetails('a', { ...restored }, restored);
 		await settled();
-		expect([read, at.sent, at.photo]).toEqual([read, [mine], theirs]);
+		expect([counts, read, at.sent, at.photo]).toEqual([counts, read, [mine], theirs]);
 		expect(store.unsavedDetails('a')).toEqual({});
 	}
 });

@@ -17,7 +17,7 @@ export const MAX_PLAYLIST_DESCRIPTION = 300;
 
 /** What Edit details can change. `cover: null` takes the photo away. */
 export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
-type Draft = { id: string; key: string; value: unknown; failed: boolean; from?: string | null };
+type Draft = { id: string; key: string; value: unknown; failed: boolean; from?: number | string | null };
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 /**
  * How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell.
@@ -70,7 +70,7 @@ function createMemberPlaylists() {
 	let unstored: ReadonlySet<string> = new Set();
 	/**
 	 * What Edit details last sent of each playlist, until the server has it. `failed` once it was not saved.
-	 * `from` is the address of the photo that the server had right before this one was sent. Every change of the photo gives it another address.
+	 * `from` is the `coverMark` that the server had right before this photo was sent.
 	 */
 	let drafts: Draft[] = [];
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
@@ -151,13 +151,17 @@ function createMemberPlaylists() {
 		drafts = drafts.filter((one) => one.failed || !mine.includes(one));
 	}
 
-	/** Whether the photo must not be sent again: it was saved, or another device has changed the photo since. Which of the two, the address does not tell. */
-	const coverLanded = ({ value, from }: Draft, held: string | null) => (from !== undefined && from !== held) || (value === null && held === null);
+	/** Another one after every change of the photo. `null`: an API without `cover_version` does not tell, because there is no photo. */
+	const coverMark = (row: PlaylistSummary) => row.cover_version ?? row.cover_url;
+
+	/** Whether the photo must not be sent again: it was saved, or another device has changed the photo since, or nothing can tell. */
+	const coverLanded = ({ value, from }: Draft, held: PlaylistSummary) =>
+		(from !== undefined && (from === null || from !== coverMark(held))) || (value === null && !held.cover_url);
 
 	/** Drops what the server has after all, because only its answer was lost, and a photo that must not be sent again. */
 	const landed = (found: readonly PlaylistSummary[]) => (drafts = drafts.filter((one) => {
 		const row = one.failed && found.find(({ id }) => id === one.id);
-		return !row || !(one.key === 'cover' ? coverLanded(one, row.cover_url) : one.value === row[one.key as 'name' | 'description']);
+		return !row || !(one.key === 'cover' ? coverLanded(one, row) : one.value === row[one.key as 'name' | 'description']);
 	}));
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
@@ -828,9 +832,9 @@ function createMemberPlaylists() {
 					saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.',
 					// Without this answer nothing is sent, because nothing could tell later whether to send it again.
 					sending: draft && (async (api) => {
-						const { cover_url } = await api.readPlaylist(id);
-						done = coverLanded(draft, cover_url);
-						if (!done) draft.from = cover_url;
+						const held = await api.readPlaylist(id);
+						done = coverLanded(draft, held);
+						if (!done) draft.from = coverMark(held);
 					})
 				}
 			});
