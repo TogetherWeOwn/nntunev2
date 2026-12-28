@@ -44,6 +44,11 @@ function toPlaylistDetail(value: unknown, status: number): PlaylistDetail {
 	return { ...head, track_mbids: mbids };
 }
 
+async function orderHash(mbids: readonly string[]): Promise<string> {
+	const sum = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(mbids.join().toLowerCase()));
+	return Array.from(new Uint8Array(sum), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const PLAYLISTS = '/v1/me/playlists';
 const PLAYLIST_FOLDERS = '/v1/me/playlist-folders';
 const SESSION = '/v1/me/likes/session';
@@ -110,8 +115,10 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(mbid)}`, 'DELETE');
 	}
 
-	async reorderPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order`, 'PUT', { track_mbids });
+	/** `from` is the order that this one changes. The server refuses with 409 if another device has saved a different one since. It goes in the query for the same reason as `daylist`. */
+	async reorderPlaylistTracks(id: string, track_mbids: readonly string[], from?: readonly string[]): Promise<void> {
+		const query = from ? `?${new URLSearchParams({ from: await orderHash(from) })}` : '';
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order${query}`, 'PUT', { track_mbids });
 	}
 
 	async writePlaylistCover(id: string, cover: Blob | null): Promise<void> {
