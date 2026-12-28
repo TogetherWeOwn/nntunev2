@@ -631,22 +631,52 @@ it('still completes sign-out after the five-second wait when a single pending ed
 	}
 });
 
-it('retains PENDING_SIGN_OUT_KEY with the rotated generation when send() rejects with a transport abort', async () => {
-	const { out, sent, answer } = await signOutWithSw();
-	const plain = fetchMock.getMockImplementation()!;
-	fetchMock.mockImplementation((url: string, init: RequestInit) =>
-		url.endsWith('/logout') ? Promise.reject(new TypeError('navigation aborted')) : plain(url, init));
-	answer(0);
-	await sent(2);
-	answer(1);
-	await out;
-	const marker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
-	expect(marker).toMatchObject({
-		path: '/v1/session/logout',
-		from: 'first',
-		gen: window.localStorage.getItem(AUTH_GENERATION_KEY),
-		leftAt: expect.any(Number)
-	});
+it('keeps PENDING_SIGN_OUT_KEY only briefly on a transport error in send(), clearing it if the page stays open and keeping it on pagehide', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, sent, answer, swState } = await signOutWithSw();
+		const plain = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation((url: string, init: RequestInit) =>
+			url.endsWith('/logout') ? Promise.reject(new TypeError('network down')) : plain(url, init));
+		answer(0);
+		await sent(2);
+		answer(1);
+		await out;
+		expect(swState.heldLiveLock).toBe(true);
+		const marker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+		expect(marker).toMatchObject({
+			path: '/v1/session/logout',
+			from: 'first',
+			gen: window.localStorage.getItem(AUTH_GENERATION_KEY),
+			leftAt: expect.any(Number)
+		});
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(swState.liveLockReleased).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
+
+	newBrowser();
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, sent, answer, swState } = await signOutWithSw();
+		const plain = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation((url: string, init: RequestInit) =>
+			url.endsWith('/logout') ? Promise.reject(new TypeError('navigation aborted')) : plain(url, init));
+		answer(0);
+		await sent(2);
+		answer(1);
+		await out;
+		expect(swState.heldLiveLock).toBe(true);
+		window.dispatchEvent(new Event('pagehide'));
+		await Promise.resolve();
+		expect(swState.liveLockReleased).toBe(true);
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 it('does not block a second afterEdits call when there are no pending edits', async () => {

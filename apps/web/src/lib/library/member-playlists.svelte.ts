@@ -20,6 +20,7 @@ export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 /** How long edits can hold up a sign-out. */
 const SIGN_OUT_MS = 5000;
+const SEND_ABORT_GRACE_MS = 2000;
 const SIGN_OUT_SW = '/sign-out-sw.js';
 const SW_READY_MS = 2000;
 const SW_ACK_MS = 1000;
@@ -1113,17 +1114,30 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		if (ownsActive) activeSignOut = false;
 		guard.abort();
 		if (answered) window.removeEventListener?.('pagehide', leave, true);
+		let holdLive = false;
 		if (!left) {
 			postCancel();
-			if (sendRejected && !stale && !authPending()) {
-				const rotated = generation();
-				if (answered && canTell && signIn && rotated) {
-					writePendingSignOut({ id: watchId, path, from: signIn, gen: rotated, leftAt: Date.now() });
-				}
+			const rotated = sendRejected && !stale && !authPending() ? generation() : null;
+			if (answered && canTell && signIn && rotated) {
+				holdLive = true;
+				writePendingSignOut({ id: watchId, path, from: signIn, gen: rotated, leftAt: Date.now() });
+				const cleanup = () => {
+					clearTimeout(graceTimer);
+					window.removeEventListener?.('pagehide', onAbortLeave, true);
+					clearPendingSignOut(watchId);
+					releaseLiveLock();
+				};
+				const onAbortLeave = () => {
+					clearTimeout(graceTimer);
+					window.removeEventListener?.('pagehide', onAbortLeave, true);
+					releaseLiveLock();
+				};
+				const graceTimer = setTimeout(cleanup, SEND_ABORT_GRACE_MS);
+				window.addEventListener?.('pagehide', onAbortLeave, true);
 			} else {
 				clearPendingSignOut(watchId);
 			}
 		}
-		releaseLiveLock();
+		if (!holdLive) releaseLiveLock();
 	}
 }
