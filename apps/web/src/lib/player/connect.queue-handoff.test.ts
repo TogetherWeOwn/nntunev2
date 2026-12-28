@@ -5065,3 +5065,107 @@ for (const latency of [0, 50, 200]) for (const [presses, plays] of [['nothing', 
 		expect(on()).toEqual(plays ? ['computer'] : []);
 	});
 }
+
+type Press = 'Pause' | 'Play' | 'a row';
+const PRESSES: Press[][] = [['Pause'], ['a row'], ['Pause', 'Play'], ['Play', 'Pause'], ['a row', 'Pause'], ['Pause', 'a row']];
+async function pressHere({ computer, wait }: Awaited<ReturnType<typeof moveOut>>, presses: readonly Press[]) {
+	for (const press of presses) {
+		if (press === 'a row') pick(computer, 21);
+		else if (press === 'Play') void computer.media.playCurrent();
+		else computer.media.pauseCurrent();
+		await wait(300);
+	}
+}
+
+for (const way of ['taken with Play here', 'sent by the phone'] as const) for (const slow of ['songs', 'approval'] as const) for (const presses of PRESSES) {
+	test(`music ${way}, ${presses.join(', then ')} pressed here while its ${slow} load: the last press decides`, async () => {
+		const rig = await moveOut('phone', false), { server, computer, phone, delay, peer, until, watch, wait, on, seen } = rig;
+		if (slow === 'songs') server.readMs = 2_000;
+		else delay.grantMs = 2_000;
+		if (way === 'sent by the phone') void phone.connect.transferTo(peer(phone, computer));
+		else void computer.connect.playHereFromRemote();
+		await until(() => server.handoff?.delivered === true);
+		await wait(100);
+		watch();
+		await pressHere(rig, presses);
+		// Longer than an unanswered handoff counts, so a device that made way has had time to come back.
+		await wait(45_000);
+		// A row that was paused before its approval came was never selected.
+		const row = presses.includes('a row') && (slow === 'songs' || presses.at(-1) === 'a row');
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([presses.at(-1) === 'Pause' ? [] : ['computer'], QUEUE[row ? 21 : 0]!.id, 0, false]);
+	});
+}
+
+for (const fails of [true, false]) for (const [when, latency, after] of [['before', 300, 50], ['after', 0, 1_000]] as const) for (const presses of PRESSES) {
+	test(`${presses.join(', then ')} pressed here ${when} the API has a move from here that ${fails ? 'fails' : 'works'}: the last press decides`, async () => {
+		const rig = await moveOut('here', fails), { server, computer, watch, move, wait, on, seen } = rig;
+		server.latencyMs = latency;
+		watch();
+		move();
+		await wait(after);
+		expect(computer.playing()).toBe(when === 'before');
+		await pressHere(rig, presses);
+		await wait(50_000);
+		const row = presses.includes('a row'), silent = presses.at(-1) === 'Pause';
+		// Play and Pause here say nothing about the other device. Only a row keeps the music here when the move works.
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving])
+			.toEqual([!fails && !row ? ['phone'] : silent ? [] : ['computer'], QUEUE[row ? 21 : 0]!.id, 0, false]);
+	});
+}
+
+for (const how of ['is refused', 'loses its reply', 'cannot start there'] as const) for (const sounds of [true, false]) for (const latency of [0, 200]) for (const presses of [[], ['Play'], ...PRESSES.slice(2, 4)] as Press[][]) {
+	test(`${presses.join(', then ') || 'nothing'} pressed here during a move of ${sounds ? 'playing' : 'paused'} music that ${how}: the last press decides (${latency} ms each way)`, async () => {
+		const rig = await moveOut('here', how !== 'is refused'), { server, computer, watch, move, wait, on, seen } = rig;
+		if (!sounds) computer.media.pauseCurrent();
+		await wait(4_000);
+		server.latencyMs = latency;
+		const handle = server.handle.bind(server);
+		let asked = 0;
+		server.handle = (device, path, ...rest) => {
+			if (device !== computer.id || !path.endsWith('/handoff') || path.includes(computer.id) || asked++) return handle(device, path, ...rest);
+			if (how === 'is refused') return Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 });
+			const reply = handle(device, path, ...rest);
+			if (how === 'loses its reply') throw new TypeError('Failed to fetch');
+			return reply;
+		};
+		watch();
+		move();
+		await wait(50);
+		await pressHere(rig, presses);
+		await wait(50_000);
+		const plays = presses.length ? presses.at(-1) === 'Play' : sounds;
+		expect([asked, on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([1, plays ? ['computer'] : [], QUEUE[0]!.id, 0, false]);
+	});
+}
+
+test.each(['Play here', 'a row'] as const)('Pause pressed while %s waits for the phone to stop leaves both silent, and Play then goes on here', async (what) => {
+	const rig = await moveOut('phone', false), { server, computer, phone, watch, wait, on, seen } = rig;
+	phone.media.audio!.currentTime = 40;
+	server.latencyMs = 300;
+	watch();
+	if (what === 'a row') pick(computer, 21);
+	else void computer.connect.playHereFromRemote();
+	await wait(300);
+	expect(on()).toEqual(['phone']);
+	await pressHere(rig, ['Pause']);
+	await wait(45_000);
+	expect([on(), computer.ids()[0]]).toEqual([[], QUEUE[what === 'a row' ? 21 : 0]!.id]);
+	void computer.media.playCurrent();
+	await wait(5_000);
+	expect([on(), computer.ids()[0], seen.both]).toEqual([['computer'], QUEUE[what === 'a row' ? 21 : 0]!.id, 0]);
+	const place = computer.media.audio!.currentTime;
+	if (what === 'a row') expect(place).toBeLessThan(6);
+	else expect(place).toBeGreaterThanOrEqual(40);
+});
+
+test('music that the phone sends here plays, although a Play of this device was paused just before', async () => {
+	const { server, computer, phone, peer, until, wait, on } = await moveOut('phone', false);
+	void computer.connect.playHereFromRemote();
+	await wait(50);
+	const own = server.handoff!.seq;
+	computer.media.pauseCurrent();
+	void phone.connect.transferTo(peer(phone, computer));
+	await until(() => server.handoff!.seq > own);
+	await wait(20_000);
+	expect([on(), computer.ids()[0]]).toEqual([['computer'], QUEUE[0]!.id]);
+});

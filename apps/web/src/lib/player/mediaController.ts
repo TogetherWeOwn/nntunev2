@@ -45,6 +45,11 @@ export type MediaSelection = {
 };
 /** What a press chose, in the queue as it is by now. Undefined once the member has taken that out. */
 export type Chosen = () => QueueState | undefined;
+/**
+ * The last press here, written down as it is made: whether it asked for music, and how many pauses and picks there were by then.
+ * Work that waited compares it with the one it began from. `done` is the start that this press made by itself, without Connect.
+ */
+export type Press = { readonly plays: boolean; readonly pauses: number; readonly picks: number; done?: Promise<void> };
 
 const REPEAT_KEY = 'nntune:library-repeat:v1';
 const PREVIOUS_RESTART_SECONDS = 3;
@@ -115,7 +120,12 @@ export function createMediaController(
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
-	let pauses = 0, memberPauses = 0, memberPaused = false;
+	let pauses = 0;
+	let press: Press = { plays: false, pauses: 0, picks: 0 };
+	const pressed = (kind: 'play' | 'pause' | 'pick') => {
+		press = { plays: kind !== 'pause', pauses: press.pauses + Number(kind === 'pause'), picks: press.picks + Number(kind === 'pick') };
+	};
+	const starts = (done: Promise<void>) => press.done = done;
 	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
@@ -308,7 +318,10 @@ export function createMediaController(
 				const evidence = id && queue.sourceForQueuedPlay(id);
 				if (evidence) {
 					accepted?.();
-					return (!refused && selection.reclaim?.('start')) || playSelected(base, base.currentIndex, evidence);
+					const held = !refused && selection.reclaim?.('start');
+					if (held) return held;
+					const done = playSelected(base, base.currentIndex, evidence);
+					return accepted ? starts(done) : done;
 				}
 			} else if (id) {
 				const held = !refused && selection.reclaim?.('resume');
@@ -320,11 +333,12 @@ export function createMediaController(
 				if (target && (target.audio.paused || target.audio.ended) && !target.audio.error) {
 					if (grantBusy()) return Promise.resolve();
 					accepted?.();
-					return preparePlay(id, target.matches, () => startCurrent(false), {
+					const done = preparePlay(id, target.matches, () => startCurrent(false), {
 						retry: true,
 						refused: refused ?? (() => selection.reclaim?.('missing')),
 						offline: allowOffline && selection.canResumeOffline?.() ? () => startCurrent(false) : undefined
 					});
+					return accepted ? starts(done) : done;
 				}
 			}
 		}
@@ -365,8 +379,9 @@ export function createMediaController(
 	 */
 	function startPick(
 		chosen: QueueState, source: QueuedPlaySource, start: (next: QueueState, source: QueuedPlaySource) => Promise<void>,
-		again: (now: QueueState) => QueueState | undefined
+		again: (now: QueueState) => QueueState | undefined, kind: 'pick' | 'play' = 'play'
 	): Promise<void> {
+		pressed(kind);
 		const base = queue.snapshot;
 		const pick = () => queue.snapshot === base ? chosen : again(queue.snapshot);
 		return selection?.reclaim?.('pick', async () => {
@@ -374,7 +389,7 @@ export function createMediaController(
 			const evidence = next === chosen && source.isCurrent() ? source
 				: target && queue.sourceForQueuedPlay(target.id, resolveStreamUrl(target) || undefined);
 			if (next && evidence) await start(next, evidence);
-		}, pick) ?? start(chosen, source);
+		}, pick) ?? starts(start(chosen, source));
 	}
 
 	/** The step from the entry that was current at the press, wherever that one is now. */
@@ -488,14 +503,14 @@ export function createMediaController(
 		}
 	}
 
-	const pressPlay = () => { memberPaused = false; claimPlay(); };
 	/**
 	 * A press here takes a turn, so that a Play that still waits gives way to it. Connect's own calls, for what was asked for
-	 * before or somewhere else, are not `pressed` and take none.
+	 * before or somewhere else, are not `asked` and take none.
 	 */
+	const take = (kind: 'play' | 'pause') => { pressed(kind); claimPlay(); };
 	const controls = {
-		playCurrent: (refused?: () => Promise<void> | undefined, allowOffline?: boolean, pressed = !refused) => playCurrent(refused, allowOffline, pressed ? pressPlay : undefined),
-		pauseCurrent: (pressed = true) => pauseCurrent(pressed ? () => { memberPauses += 1; memberPaused = true; claimPlay(); } : undefined)
+		playCurrent: (refused?: () => Promise<void> | undefined, allowOffline?: boolean, asked = !refused) => playCurrent(refused, allowOffline, asked ? () => take('play') : undefined),
+		pauseCurrent: (asked = true) => pauseCurrent(asked ? () => take('pause') : undefined)
 	};
 	const queueTransport = { ...controls, onNext: () => nextFromQueue('system'), onPrevious: previousFromTransport };
 
@@ -1034,7 +1049,7 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
-		...controls, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true, false, pressPlay),
+		...controls, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true, false, () => take('play')),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
 			const guard = (run: () => void | Promise<void>) => () => {
@@ -1064,7 +1079,7 @@ export function createMediaController(
 			void graph.wake();
 			if (!base.tracks[index]) return Promise.resolve();
 			const chosen = selectTrack(base, index);
-			return startPick(chosen, source, (next, evidence) => playSelected(next, next.currentIndex, evidence, suffix), again ?? ((now) => selectSame(chosen, now)));
+			return startPick(chosen, source, (next, evidence) => playSelected(next, next.currentIndex, evidence, suffix), again ?? ((now) => selectSame(chosen, now)), 'pick');
 		},
 		restart,
 		jump,
@@ -1233,10 +1248,7 @@ export function createMediaController(
 		transition: { settle: transition.settle, get phase() { return transition.phase; } },
 		/** Counts every pause, so whoever stopped playback can tell whether somebody paused it since. */
 		get pauses() { return pauses; },
-		/** Counts only the pauses pressed here. */
-		get memberPauses() { return memberPauses; },
-		/** Of Pause and Play, Pause was pressed here last. */
-		get memberPaused() { return memberPaused; },
+		get press() { return press; },
 		// A queue revision would invalidate the member's outstanding selection or resume.
 		get preparing() { return grantBusy() && pendingGrant?.intent === playIntent; },
 		// Between tracks of its own accord: the old one has ended and the next one's grant is on its way, or the next one
