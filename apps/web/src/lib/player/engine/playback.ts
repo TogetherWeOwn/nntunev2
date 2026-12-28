@@ -254,7 +254,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.current === 'playing') {
 			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
 		}
-		if (status.state === 'ended' && !this.endedSent) {
+		// A jump that found no sound yet may still step back to it.
+		const passedOver = this.seekJob !== null && !status.seekReady;
+		if (status.state === 'ended' && !this.endedSent && !passedOver) {
 			this.endedSent = true;
 			this.dispatchEvent(new Event('ended'));
 		} else if (status.state !== 'ended') {
@@ -349,6 +351,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 				if (n <= this.lastIndex) return this.fail('unavailable');
 				return this.finishInput();
 			}
+			// A status received during fetch describes the queue before this piece.
+			// The worklet reports again after every push.
+			this.again = false;
 			this.pushed = n;
 			this.sendPiece(n, fetched.bytes, !fetched.sent, true);
 			this.unreported = this.status?.hasInfo === true;
@@ -482,7 +487,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (s.starved && s.queued === 0 && this.pushed >= 0 && (!this.seekJob || s.seekReady)) this.map.learn(this.pushed + 1, s.decodedUntilMs);
 		const job = this.seekJob;
 		if (job) return this.stepSeek(job, s);
-		if (this.inputFinished) return;
+		if (this.inputFinished || !s.hasInfo) return;
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 		const ahead = this.bufferedUntilMs() - s.positionMs;
@@ -491,7 +496,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
 		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
-			this.again = true;
 		}
 	}
 
@@ -506,9 +510,18 @@ export class Playback extends EventTarget implements EnginePlayback {
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
 			this.land(job);
-		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
+		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished) {
 			await this.feed(this.pushed + 1);
-			this.again = true;
+		} else if (s.starved && s.queued === 0 && this.inputFinished) {
+			// The last piece can hold only the tail of a frame that starts in the one before it.
+			if (job.piece > 0 && this.pushed === job.piece) {
+				job.piece--;
+				job.dragged = false;
+				return this.restartSeek(job);
+			}
+			// The audio is shorter than the track says, so nothing is left to play here.
+			job.done();
+			this.onStatus(s);
 		}
 	}
 

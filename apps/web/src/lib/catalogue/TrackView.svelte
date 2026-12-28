@@ -16,7 +16,7 @@
 	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack, type CatalogueTrack } from './client.js';
-	import { enqueueNext, enqueueTracks, playId, playSong } from './play.js';
+	import { enqueueNext, enqueueTracks, playId, playSong, resumeTrack } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 	import { openAtSharedTime } from './shared-time.js';
@@ -49,7 +49,7 @@
 	}
 
 	function play(track: CatalogueTrack, resume = false) {
-		act((session) => openShared?.('play') ?? (resume ? player.media.playCurrent() : playSong(player, track, session)));
+		act((session) => openShared?.('play') ?? (resume ? resumeTrack(player, session) : playSong(player, track, session)));
 	}
 
 	/** A timed link that still waits goes first, because it brings the saved queue back. */
