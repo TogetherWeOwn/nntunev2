@@ -23,7 +23,7 @@ test('invited playback keeps its decoder and grant session across member navigat
 			new URL('../../../fixtures/cc0/approved-design-silence/silence.flac', import.meta.url)
 		)
 	});
-	const grants: Array<{ session_id: string; track_id: string }> = [];
+	const grants: Array<{ session_id: string; track_id: string; play_id?: string }> = [];
 	page.on('request', (request) => {
 		if (request.url() === origin + player.plays && request.method() === 'POST')
 			grants.push(request.postDataJSON());
@@ -74,6 +74,7 @@ test('invited playback keeps its decoder and grant session across member navigat
 	expect(await paused()).toBe(true);
 	expect(await position()).toBeCloseTo(pausedAt, 3);
 	const session = grants[0].session_id;
+	const playId = fixture.mediaPath(first.id).split('/').at(-1);
 	expect(grants).toEqual([{ track_id: first.id, session_id: session }]);
 
 	await home.click();
@@ -86,8 +87,9 @@ test('invited playback keeps its decoder and grant session across member navigat
 	await expect
 		.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.1))
 		.toBe(true);
-	expect(grants).toEqual([
+	expect(grants).toStrictEqual([
 		{ track_id: first.id, session_id: session },
+		{ track_id: first.id, session_id: session, play_id: playId },
 		{ track_id: tracks[1].id, session_id: session }
 	]);
 
