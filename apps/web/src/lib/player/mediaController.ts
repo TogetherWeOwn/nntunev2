@@ -10,6 +10,7 @@ import { createAudioGraph, type AudioChannel, type AudioGraph } from './audioGra
 import { createNativeSound } from './nativeSound.js';
 import { playbackPrefs } from './playbackPrefs.js';
 import { createTransition, type Gate } from './transition.js';
+import { isShareTimestamp } from './shareTimestamp.js';
 import { createPendingShareSeek, type PositionTarget } from './pendingShareSeek.js';
 import { createLivePlaybackSpeed } from './livePlaybackSpeed.js';
 import { restartIsAvailable } from './restartAvailability.js';
@@ -78,7 +79,7 @@ type EndSuccessor = { trackId: string; queue: QueueState; index: number; base: Q
 export function createMediaController(
 	queue: QueueAuthority, selection?: MediaSelection, matchesNative = matchesNativeSource, skip?: SkipTrack, graph: AudioGraph = createAudioGraph()
 ) {
-	let current: (MediaAttachment & { listeners: AbortController; channel?: AudioChannel }) | undefined;
+	let current: (MediaAttachment & { listeners: AbortController; channel?: AudioChannel; settledSeconds?: number }) | undefined;
 	let pausedTransport: AbortController | undefined;
 	const retired = new Set<HTMLAudioElement>();
 	let attachmentVersion = 0;
@@ -234,12 +235,8 @@ export function createMediaController(
 				}
 				const rateTarget = { audio, matches: matchesAttempt };
 				const liveRate = speed.read(rateTarget);
-				let seconds = 0;
-				if (recoverPosition) {
-					const { attachment, duration, elapsed, seeking } = get(absoluteSeek);
-					seconds = attachment === attachmentVersion && duration > 0 && !seeking ? elapsed : audio.currentTime;
-				}
-				const restore = trackId && Number.isFinite(seconds) && seconds > 0 ?
+				const seconds = recoverPosition ? target.attachment.settledSeconds ?? audio.currentTime : undefined;
+				const restore = trackId && seconds !== undefined && isShareTimestamp(seconds) ?
 					captureShareSeek(++positionIntent, { trackId, seconds, restore: true }, matches) : undefined;
 				if (!matchesAttempt()) return;
 				load.call(audio);
@@ -653,7 +650,7 @@ export function createMediaController(
 		});
 	}
 
-	function observeAbsoluteSeek(audio: PlaybackElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): void {
+	function observeAbsoluteSeek(audio: PlaybackElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): number | undefined {
 		const attachment = attachmentVersion;
 		const observed = readAbsoluteSeek(audio);
 		if (!observed.enabled) onUnavailable?.();
@@ -672,6 +669,7 @@ export function createMediaController(
 			absoluteSeek.set({ ...observation, attachment, elapsed, feedback: message,
 				feedbackVersion: previous.feedbackVersion + Number(!!message && (replay || message !== previous.feedback)) });
 		}
+		if (observed.duration > 0 && !observed.seeking) return observed.position;
 	}
 
 	function seek(attachment: number, seconds: number, replay = true, system?: SystemSeekGuard): void {
@@ -963,7 +961,10 @@ export function createMediaController(
 				if (seekTarget?.audio !== audio) return;
 				const intent = positionIntent;
 				const matches = () => seekTarget.matches(() => positionIntent === intent && currentTrack(queue.snapshot)?.id === trackId);
-				if (matches()) observeAbsoluteSeek(audio, matches, undefined, false, type === 'seeking');
+				if (!matches()) return;
+				const seconds = observeAbsoluteSeek(audio, matches, undefined, false, type === 'seeking');
+				if (type === 'seeking') receipt.settledSeconds = undefined;
+				if (seconds !== undefined && (type === 'timeupdate' || type === 'seeked')) receipt.settledSeconds = seconds;
 			};
 			const capture = () => {
 				if (current === receipt && !receipt.channel && isNativeAudio(audio)) receipt.channel = graph.connect(audio, { silent: transition.silentStart });
