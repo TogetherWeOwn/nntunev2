@@ -70,7 +70,7 @@ cand AS (
                                           AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
       AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled))))
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
-       a.artist_mbid::text AS artist_mbid, h.artist_name AS artist, h.score::float8 AS score
+       a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
 FROM (SELECT c.mbid, c.name, c.artist_name,
              greatest(similarity(c.name, $1), similarity(c.search_text, $1),
                       0.8 * word_similarity($1, c.search_text))

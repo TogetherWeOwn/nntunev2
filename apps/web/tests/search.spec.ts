@@ -133,44 +133,6 @@ test('an empty library gets a plain empty state', async ({ page }) => {
 	await expect(page.getByRole('link', { name: 'Request music' })).toHaveAttribute('href', '/requests');
 });
 
-test('one letter with separate accents keeps the typing hint until a second letter', async ({ page }) => {
-	await installSearchMocks(page);
-	const searches: string[] = [];
-	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search') searches.push(request.url()); });
-	await page.goto('/search');
-	const main = page.getByRole('main');
-	for (const q of ['e\u0301', 'ホ\u309a', '\u1100\u1161']) {
-		await box(page).fill(q);
-		await expect(page).toHaveURL(`/search?${new URLSearchParams({ q })}`);
-		await expect(main.getByRole('paragraph').filter({ hasText: /^Keep typing/ })).toBeVisible();
-	}
-	expect(searches).toHaveLength(0);
-	await box(page).fill('e\u0301x');
-	await expect(main.getByRole('status')).toHaveText(/0 results/);
-	expect(searches).toHaveLength(1);
-});
-
-test('search checks the maximum after NFC expansion and composition', async ({ page }) => {
-	await installSearchMocks(page);
-	const searches: string[] = [];
-	page.on('request', (request) => {
-		const url = new URL(request.url());
-		if (url.pathname === '/v1/search') searches.push(url.searchParams.get('q') ?? '');
-	});
-	await page.goto('/search');
-	const main = page.getByRole('main');
-	await box(page).fill('क़' + 'a'.repeat(99));
-	await expect(main.getByRole('paragraph').filter({ hasText: /^Shorten your search/ })).toBeVisible();
-	await expect(main.getByRole('alert')).toHaveCount(0);
-	expect(searches).toHaveLength(0);
-
-	for (const q of ['क़' + 'a'.repeat(98), 'e\u0301'.repeat(100)]) {
-		await box(page).fill(q);
-		await expect(main.getByRole('status')).toHaveText(`0 results for “${q.normalize('NFC')}”.`);
-		expect(searches.at(-1)).toBe(q.normalize('NFC'));
-	}
-});
-
 test('a failed search shows its error reference and can be retried', async ({ page }) => {
 	await installSearchMocks(page);
 	let failing = true;

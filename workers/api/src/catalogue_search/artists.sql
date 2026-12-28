@@ -1,9 +1,7 @@
 -- $1 free text, $2 limit, $3 `like_pattern(text)`, $4 the artists to keep or NULL
 -- for all, $5 the `artist:` ILIKE pattern or NULL, $6 as albums.sql's $10, $7 the `genre:` LIKE pattern, a
 -- whole genre name, or NULL (the artists with that genre; it also narrows the 300), $8 to $10 as
--- albums.sql's $13 to $17 for the free text, `artist:` and `genre:`.
--- $11 is the searched text before LIKE expansion. Count its letters for both gates:
--- a single letter can take two pattern characters (e.g. ΐ becomes _%). Empty text matches every name
+-- albums.sql's $13 to $17 for the free text, `artist:` and `genre:`. Empty text matches every name
 -- and ranks by release count alone. Candidates are the 300 most released names that
 -- start with the query or with "The " and the query, read from the covering prefix index
 -- without visiting the heap ("who": The Who). Trigram matches (the pg_trgm thresholds stay at
@@ -47,7 +45,7 @@ cand AS (
     -- One arm each, so a closed gate skips its scan: inside an OR it would not.
     SELECT s.mbid, s.name, s.releases
     FROM public.mb_search_artist s
-    WHERE char_length($11) >= 4 AND ($11 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
+    WHERE char_length($3) >= 4 AND ($3 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
       AND s.name % $1
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR s.name ILIKE $5)
@@ -55,7 +53,7 @@ cand AS (
     UNION
     SELECT s.mbid, s.name, s.releases
     FROM public.mb_search_artist s
-    WHERE $11 !~ '[^ ]{4}' AND (SELECT count(*) FROM starts) < 50
+    WHERE $3 !~ '[^ ]{4}' AND (SELECT count(*) FROM starts) < 50
       AND s.name ILIKE '% ' || $3 || '%'
       AND ($8::text IS NULL OR s.name ~* (' ' || $8))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
@@ -69,7 +67,7 @@ cand AS (
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR s.name ILIKE $5)
       AND ($9::text IS NULL OR s.name ~* $9))
-SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country, h.score::float8 AS score
+SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country
 FROM (SELECT c.mbid, c.name,
              similarity(c.name, $1)
              + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($8::text IS NULL OR c.name ~* ('^' || $8)) THEN 0.35 ELSE 0 END
