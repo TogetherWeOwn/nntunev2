@@ -1,5 +1,5 @@
 import type { PaywallModel } from './planLimit.js';
-import type { AccountSession } from '../auth-fence.js';
+import { PAGE, type AccountSession } from '../auth-fence.js';
 import { isJsonBodyTooLarge, readCappedJson } from '../api/cappedJson.js';
 import { parseErrorBody } from '../api/errors.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
@@ -163,6 +163,7 @@ async function requestJson<T>(
 		assertCurrent();
 		const headers = fetchFn(path, {
 			...init,
+			headers: { ...init.headers as Record<string, string> | undefined, ...PAGE },
 			...(owner && { cache: 'no-store', redirect: 'error' } as const),
 			credentials: 'include',
 			signal: controller.signal
