@@ -5,7 +5,7 @@ import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import type { PickedId } from './ids.js';
 import { hidden } from '../settings/hidden.svelte.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks } from './play.js';
+import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, resumeTrack } from './play.js';
 import { createPlayerController } from '../player/controller.svelte.js';
 import { onToasts } from '../shell/toasts.js';
 import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
@@ -129,6 +129,32 @@ describe('after another listener signs in', () => {
 		onTestFinished(() => player.destroy());
 		return { player, queued: () => player.queue.snapshot.tracks.map(({ id }) => id) };
 	};
+
+	it('resumes the selected song after its queue-time session read failed', async () => {
+		const { player } = open(), { account } = listener();
+		session.read = async () => { throw new Error('Offline'); };
+		await enqueueTracks(player as never, [row('a', true)], undefined, account);
+		expect(player.queue.snapshot.tracks[0]?.id).toBe('a');
+		expect(player.selection.streamUrl).toBe('');
+		session.read = async () => binding;
+		await resumeTrack(player as never, account);
+		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
+	});
+
+	it('keeps Pause in effect when the session retry succeeds', async () => {
+		const { player } = open(), { account } = listener();
+		session.read = async () => null;
+		await enqueueTracks(player as never, [row('a', true)], undefined, account);
+		const reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const pending = resumeTrack(player as never, account);
+		player.media.pauseCurrent();
+		reply.resolve(binding);
+		await pending;
+		expect(player.selection.streamUrl).toBe('');
+		await resumeTrack(player as never, account);
+		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
+	});
 
 	it.each(actions)('%s takes the new listener’s songs and none of the earlier one’s', async (_, press) => {
 		const { player, queued } = open(), a = listener(), b = listener();
@@ -325,6 +351,18 @@ describe('enqueueNext', () => {
 		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('a', true), row('b', false)]);
 		expect(replaceQueue.mock.calls[0]![0].tracks.map((track) => track.id)).toEqual(['now', 'a', 'later']);
 		expect(announceQueue).toHaveBeenCalledWith('T a will play next.', true);
+	});
+
+	it('does not promise another play when the queued copies only gain their identity', async () => {
+		const copy = { id: 'a', title: 'A', artist: '', streamUrl: '' };
+		const queue = createQueueController(createQueue([copy, { ...copy, id: 'b' }, copy]));
+		const replaceQueue = vi.fn(() => true);
+		const announceQueue = vi.fn();
+		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('recording', true, 'a')]);
+		expect(replaceQueue).toHaveBeenCalledWith({
+			tracks: [{ ...copy, recordingMbid: 'recording' }, { ...copy, id: 'b' }, { ...copy, recordingMbid: 'recording' }], currentIndex: 0
+		});
+		expect(announceQueue).toHaveBeenCalledWith('Already next in the queue.', true);
 	});
 
 	it('says so, and queues nothing, when the song is already playing or next', async () => {
