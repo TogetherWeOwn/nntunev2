@@ -301,9 +301,16 @@
 
 <style>
 	.wrap { container-type: inline-size; }
+	:global(body:has(.nt-toasts)) :global(main):has(.duration.ask :global(.failure)) {
+		--request-clearance: calc(var(--nt-toasts-h) + var(--nt-space-3));
+		padding-block-end: var(--request-clearance);
+	}
+	ol, .row, .duration.ask :global(.failure), .duration.ask :global(button) { scroll-margin-block-end: var(--request-clearance, 0px); }
 	.songs { --cols: 2.5rem minmax(0, 1fr) var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 	.asks { --dur: 6.5rem; }
 	.duration.ask { white-space: nowrap; }
+	.duration.ask:has(:global(.failure)), .duration.ask :global(.request:has(.failure)) { display: contents; }
+	.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -361,6 +368,9 @@
 		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.date .date-cell { display: block; }
 	}
+	@container (width > 37.5rem) {
+		.duration.ask :global(.request:has(.failure) > .ask) { justify-self: end; }
+	}
 	@container (max-width: 37.5rem) {
 		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
@@ -370,8 +380,6 @@
 		.inline-plays { display: inline; }
 		.duration.ask, .duration.ask :global(.request) { display: contents; }
 		.duration.ask :global(.request > :is(.ask, .state)) { grid-column: 2; }
-		/* A failed request gets its own line, because its message is wider than the phone. */
-		.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
 		.more-cell { grid-area: 1 / 3; }
 		.row button.more { opacity: 1; }
 	}
