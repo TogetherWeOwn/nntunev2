@@ -133,10 +133,10 @@ jobs:
           # --known: versions from before each deploy marked its own. Remove these lines after the next deploy.
           scripts/shared-check live-base \
             --worker nntune-mb-production --worker nntune-stream --worker nntune-api --worker nntune-web \
-            --known 8c95e2c7-46b8-40c8-ab75-e7eea58ce107=e8c162a7350d1cbcec2f8cf6ba970182b47f9ba2 \
-            --known 1ce814dc-3523-417c-bf43-669048c3a25a=e8c162a7350d1cbcec2f8cf6ba970182b47f9ba2 \
-            --known aae5e2d7-b87f-4a7a-8aee-0e7e788dc806=e8c162a7350d1cbcec2f8cf6ba970182b47f9ba2 \
-            --known b901b055-87ff-4ee5-b77d-53cf0f376130=e8c162a7350d1cbcec2f8cf6ba970182b47f9ba2 \
+            --known 6e574c43-ab2c-4dec-9efc-5c67fd108079=2a563cd819472da8fa064e746eaab419e713eb64 \
+            --known 5d66c4f7-f952-4685-bce4-f6c159733db0=2a563cd819472da8fa064e746eaab419e713eb64 \
+            --known fb4811ec-902c-4d4f-81d9-a492560ab174=2a563cd819472da8fa064e746eaab419e713eb64 \
+            --known 73202eef-c886-4e9a-a12a-b3821d500173=2a563cd819472da8fa064e746eaab419e713eb64 \
             --pg "migrations/=$ledger" \
             -- python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref {base}
       - name: Install locked Wrangler
