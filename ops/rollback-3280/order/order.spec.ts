@@ -234,7 +234,8 @@ for (const moment of ['before', 'released', 'back'] as const) for (const kind of
 	const tab = kind === 'a new tab' ? await context.newPage() : first; if (tab !== first) await first.close();
 	const from = log.length; await openAlbum(tab); await heart(tab).click(); await expect.poll(() => keptOf(A), { timeout: 15_000 }).toEqual([ALBUM_NAME]);
 	await tab.reload(); await expect(heart(tab)).toHaveAttribute('aria-pressed', 'true'); await tab.close();
-	const next = await context.newPage(); if (moment === 'back') go('released'); await openAlbum(next); await expect(heart(next)).toHaveAttribute('aria-pressed', 'true');
+	// A tab that has not been on Library yet does not know what is saved, on main too.
+	const next = await context.newPage(); if (moment === 'back') go('released'); await next.goto(`${ORIGIN}/library`); await quiet(next); await openAlbum(next); await expect(heart(next)).toHaveAttribute('aria-pressed', 'true');
 	expect(await keptOf(A)).toEqual([ALBUM_NAME]); if (moment !== 'before') expect(refusals(from)).toEqual([]);
 });
 
@@ -251,7 +252,7 @@ for (const moment of ['released', 'back'] as const) test(`12 one member uses all
 	await tab.goto(`${ORIGIN}/playlist/${id}`); await expect(songs(tab).first()).toBeVisible(); await quiet(tab);
 	await pick('Edit details'); await box.getByRole('textbox').first().fill('Renamed'); await box.getByRole('button', { name: 'Save' }).click(); await seen(() => one(`SELECT name FROM member_playlists WHERE id = '${id}'`), 'Renamed');
 	await pick('Make public'); await seen(() => one(`SELECT is_public FROM member_playlists WHERE id = '${id}'`), true); await quiet(tab); await pick('Make private'); await seen(() => one(`SELECT is_public FROM member_playlists WHERE id = '${id}'`), false); await quiet(tab);
-	await songs(tab).first().click({ button: 'right' }); await tab.getByRole('menuitem', { name: 'Remove from this playlist' }).click(); await seen(() => one(tracks), count - 1); await quiet(tab);
+	await main.getByTestId('track-more').first().click(); await tab.getByRole('menuitem', { name: 'Remove from this playlist' }).click(); await seen(() => one(tracks), count - 1); await quiet(tab);
 	await pick('Duplicate'); await seen(() => one(`SELECT count(*)::int FROM member_playlists WHERE ${mine}`), 2); await quiet(tab);
 	await pick('Add to new folder'); await box.getByRole('textbox').fill('Folder'); await box.getByRole('button', { name: 'Save' }).click(); await seen(() => one(`SELECT f.name FROM member_playlists p JOIN member_playlist_folders f ON f.id = p.folder_id WHERE p.id = '${id}'`), 'Folder'); await quiet(tab);
 	await pick('Delete'); await box.getByRole('button', { name: 'Delete' }).click(); await seen(() => one(`SELECT count(*)::int FROM member_playlists WHERE ${mine}`), 1); await quiet(tab);
