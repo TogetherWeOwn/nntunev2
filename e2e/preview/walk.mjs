@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import albumVersions, { showUnavailable } from './album-versions.ts';
+import discography from './discography.mjs';
 
 function submitsRequest(request) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return false;
@@ -90,7 +91,7 @@ async function mixedFixture({ page, origin, check }) {
   check('fixture-empty-edition-restored', true);
 }
 
-export default async function walk({ page, origin, check }) {
+export default async function walk({ page, origin, shot, check }) {
   const context = page.context();
   let attempted = false;
   // A cancelled or rejected submission may never have a response.
@@ -101,6 +102,14 @@ export default async function walk({ page, origin, check }) {
       if (submitsRequest(request) || new URL(request.url()).origin !== origin) return route.abort();
       return route.fallback();
     });
+    page.on('response', response => {
+      if (response.status() >= 500) console.log(`HTTP ${response.status()} ${new URL(response.url()).pathname}`);
+    });
+    const desktop = page.viewportSize();
+    await discography({ page, origin, shot, check });
+    await page.setViewportSize(desktop);
+    expect(page.viewportSize()).toEqual(desktop);
+
     await previewEditions({ page, origin, check });
     await mixedFixture({ page, origin, check });
   } finally {

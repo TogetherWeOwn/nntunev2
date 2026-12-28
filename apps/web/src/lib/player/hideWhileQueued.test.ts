@@ -13,7 +13,8 @@ vi.mock('../auth-fence.js', async (original) => ({
 
 import type { AccountSession } from '../auth-fence.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
-import { enqueueNext, enqueueTracks, playTracks } from '../catalogue/play.js';
+import type { PickedId } from '../catalogue/ids.js';
+import { enqueueNext, enqueueTracks, playId, playTracks } from '../catalogue/play.js';
 import { albumRows } from '../catalogue/track-rows.js';
 import { identifyQueued } from '../library/identify-queued.js';
 import { rowsFromLibrary } from '../library/library-rows.js';
@@ -86,7 +87,7 @@ async function listen(ids: string[], knows?: Known) {
 	const rows = libraryRows(ids, knows);
 	player.reconcileLibrary(rows, () => true);
 	const app = player as unknown as Parameters<typeof playRows>[0];
-	const play = (name: string) => playRows(app, rows, name);
+	const play = (name: string) => playRows(app, rows, name as PickedId);
 	await play(ids[0]!);
 	return {
 		player, app, asked, started, play,
@@ -156,7 +157,7 @@ describe('a song queued from the Library that the member hides on its album', ()
 
 it("keeps a guest's song from its album when the Library names the release's artist and the member hides that one there", async () => {
 	const page = await listen(['now']);
-	await playTracks(page.app, [ALBUM[1]!, ALBUM[0]!, ALBUM[2]!], ALBUM[1]);
+	await playTracks(page.app, [ALBUM[1]!, ALBUM[0]!, ALBUM[2]!], ALBUM[1], playId(ALBUM[1]!) as PickedId);
 	page.choose(HIDE_ARTIST, 'song', libraryRows(['song'], "the release's artist"));
 	expect(hidden.artists.map((artist) => artist.id)).toEqual([BAND]);
 	await page.finish();
@@ -177,6 +178,35 @@ describe('a song that waits for permission to play', () => {
 		expect(page.asked).toEqual(['now', 'song', 'visible']);
 		expect(page.ids()).toEqual(['now', 'song', 'visible']);
 		expect(page.on()).toEqual(['visible', 'playing']);
+	});
+
+	it.each([
+		['Next', 'visible', 'Playing now.', 'Playing visible.'],
+		['Next', 'same', 'Playing now.', 'Playing now.'],
+		['the end of a song', 'visible', '', 'Playing visible.']
+	] as const)('reports no failure when a hidden song is refused after %s, and %s follows', async (from, follower, during, after) => {
+		const page = await listen(['now', 'song', follower]);
+		const first = page.hold();
+		if (from === 'Next') page.player.media.nextFromQueue('button');
+		else await page.finish();
+		await first.asked;
+		page.choose(HIDE_SONG);
+		const second = page.hold();
+		await first.reply(false);
+		await second.asked;
+		expect(page.player.queueAnnouncement.text).toBe(during);
+		if (follower === 'same') page.choose(HIDE_SONG, 'same');
+		await second.reply(follower !== 'same');
+		expect(page.player.queueAnnouncement.text).toBe(after);
+	});
+
+	it('still reports a refused song that nobody hid', async () => {
+		const page = await listen(['now', 'song', 'visible']);
+		const next = page.hold();
+		page.player.media.nextFromQueue('button');
+		await next.asked;
+		await next.reply(false);
+		expect({ on: page.on(), says: page.player.queueAnnouncement.text }).toEqual({ on: ['now', 'playing'], says: 'Could not start playback.' });
 	});
 
 	async function waiting(ids: string[], knows?: Known) {

@@ -118,7 +118,7 @@ verbatim into the dead-letter table (`src/lib.rs:76-92`):
 `bad_escape`, `null_in_not_null`, `bad_country`, `negative_duration`,
 `negative_position`, `bad_isrc`, `bad_bool`, `invalid_encoding`,
 `bad_line_number`, `bad_video_pair`. `invalid_encoding` is produced only
-by the binary for non-UTF8 input bytes (`src/main.rs:109-124`); the
+by the binary for non-UTF8 input bytes (`src/main.rs:110-125`); the
 `fk_missing_*` reasons are produced only by `import.sh`'s orphan split, not
 by this crate (`containers/mb-import/import.sh:474-549`).
 
@@ -178,7 +178,7 @@ the same way before comparing, so aliases cannot evade refusal
 ## `mb-validate` binary role
 
 Two modes; poison rows are expected data and never change the exit code
-(`src/main.rs:157-167`).
+(`src/main.rs:158-168`).
 
 - **Validate mode** (default):
   `mb-validate --table <table> --in <tsv>
@@ -186,12 +186,12 @@ Two modes; poison rows are expected data and never change the exit code
   (`src/main.rs:5-10,62-68`), where `<table>` is any name listed in the
   column contracts above. Writes normalized valid rows and
   `reason \t line_no \t escaped-raw` poison rows, then prints exactly
-  `valid=<n> poison=<m>` (`src/main.rs:128-145,157`). `import.sh` parses
+  `valid=<n> poison=<m>` (`src/main.rs:129-146,158`). `import.sh` parses
   that summary, recounts both files against it, and refuses on any
   disagreement (`containers/mb-import/import.sh:425-448`). Every output
   write and flush is checked: a short write (disk full, closed pipe) exits
   2 instead of printing counts the cursor would advance on
-  (`src/main.rs:109-156`).
+  (`src/main.rs:110-157`).
 - **Plan mode:**
   `mb-validate --plan --completed <n> --total <n> --size <n>` prints the
   1-based inclusive chunk ranges still pending after the resume cursor, one
@@ -208,7 +208,7 @@ Two modes; poison rows are expected data and never change the exit code
   extra empty line, while an empty file yields zero lines
   (`src/main.rs:82-88`). One trailing CR per line is stripped so CRLF
   dumps validate like the LF dumps COPY would read
-  (`src/main.rs:125-126`).
+  (`src/main.rs:109`).
 
 ## Checks
 

@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
-import { nextButton, openQueue, pageAction, queueSong } from './helpers/library-page.js';
-import { serveFlac, test as armed } from './helpers/private-music-fixture.js';
+import { nextButton, openQueue, pageAction, queueSong, setRepeat } from './helpers/library-page.js';
+import { pinEndOfTrackAdvance, queuedPlayName, serveFlac, test as armed } from './helpers/private-music-fixture.js';
 
 const armedTest = armed.extend({ baseURL: async ({ origin }, use) => use(origin) });
 const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!;
@@ -211,16 +211,16 @@ armedTest('album song queued first keeps blocked artist across reload against an
 	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
 });
 
-armedTest('duplicate-only album enrichment during a pending play grant preserves playback and merged identity', async ({ page }) => {
+async function delayGrant(page: Page, trackId: string) {
 	const grantRequested = Promise.withResolvers<string>();
 	const releaseGrant = Promise.withResolvers<void>();
 	const grantedTracks: string[] = [];
-	let grantCount = 0;
+	const mediaTracks = new Set<string>();
 	await page.route('**/v1/plays', async (route) => {
 		const body = route.request().postDataJSON() as { track_id: string; session_id: string };
 		grantedTracks.push(body.track_id);
-		const playId = `pending-grant-${++grantCount}`;
-		if (grantCount === 1) {
+		const playId = `pending-grant-${grantedTracks.length}`;
+		if (body.track_id === trackId) {
 			grantRequested.resolve(body.session_id);
 			await releaseGrant.promise;
 		}
@@ -234,8 +234,15 @@ armedTest('duplicate-only album enrichment during a pending play grant preserves
 			}
 		});
 	});
-	await page.route('**/v1/plays/media/**', (route) => serveFlac(route, tone.body));
+	await page.route('**/v1/plays/media/**', (route) => {
+		mediaTracks.add(new URL(route.request().url()).pathname.split('/')[4]!);
+		return serveFlac(route, tone.body);
+	});
+	return { grantRequested, releaseGrant, grantedTracks, mediaTracks };
+}
 
+armedTest('duplicate-only album enrichment during a pending play grant preserves playback and merged identity', async ({ page }) => {
+	const { grantRequested, releaseGrant, grantedTracks } = await delayGrant(page, 'cur-1');
 	await openLibrary(page, [lib.cur, lib.stale, lib.vis], byRecording());
 	await queueIds(page, ['cur-1', PLAY_ID, 'vis-1']);
 	await page.getByRole('main').evaluate((main, href) => {
@@ -259,9 +266,53 @@ armedTest('duplicate-only album enrichment during a pending play grant preserves
 
 	const audio = page.getByTestId('audio-player');
 	await expect(audio).toHaveAttribute('src', `/v1/plays/media/cur-1/${sessionId}/pending-grant-1`);
-	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused)).toBe(true);
+	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0)).toBe(true);
 	await openQueue(page);
 	await nextButton(page).click();
 	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
 	expect(grantedTracks).toEqual(['cur-1', 'vis-1']);
 });
+
+for (const [action, label, fixture, expected] of [
+	['Next', 'hidden recording', byRecording, 'vis-1'],
+	['Next', 'blocked artist', byArtist, 'vis-1'],
+	['Previous', 'hidden recording', byRecording, 'vis-1'],
+	['natural end', 'blocked artist', byArtist, 'vis-1'],
+	['repeat wrap', 'hidden recording', byRecording, 'vis-1'],
+	['Next', 'visible recording', none, PLAY_ID],
+	['explicit selection', 'hidden recording', byRecording, PLAY_ID]
+] as const) {
+	armedTest(`pending ${action} grant with album enrichment of a ${label}`, async ({ page }) => {
+		await pinEndOfTrackAdvance(page);
+		const { grantRequested, releaseGrant, grantedTracks, mediaTracks } = await delayGrant(page, PLAY_ID);
+		await openLibrary(page, [lib.cur, lib.stale, lib.vis], fixture());
+		const order = action === 'Previous' ? ['vis-1', PLAY_ID, 'cur-1']
+			: action === 'repeat wrap' ? [PLAY_ID, 'vis-1', 'cur-1'] : ['cur-1', PLAY_ID, 'vis-1'];
+		await queueIds(page, order);
+		if (action === 'repeat wrap') await setRepeat(page, 'queue');
+		const choose = (title: string) => page.getByTestId('queue-item').getByRole('button', { name: queuedPlayName(title) }).click();
+		await choose(lib.cur.title);
+		const audio = page.getByTestId('audio-player');
+		await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0)).toBe(true);
+
+		if (action === 'Previous') await previousButton(page).click();
+		else if (action === 'Next') await nextButton(page).click();
+		else if (action === 'explicit selection') await choose(lib.stale.title);
+		else await audio.evaluate((node: HTMLAudioElement) => { node.currentTime = node.duration - 0.5; });
+
+		try {
+			await grantRequested.promise;
+			await openAlbumAndAct(page, 'Add to queue');
+			await expect(page.getByTestId('queue-announcement')).toHaveText('Already in the queue.');
+			await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'cur-1');
+		} finally {
+			releaseGrant.resolve();
+		}
+
+		await expect.poll(() => audio.evaluate((node: HTMLAudioElement) =>
+			!node.paused && node.currentTime > 0 && !node.currentSrc.includes('/cur-1/'))).toBe(true);
+		expect([...mediaTracks]).toEqual(['cur-1', expected]);
+		await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', expected);
+		expect(grantedTracks).toEqual(expected === PLAY_ID ? ['cur-1', PLAY_ID] : ['cur-1', PLAY_ID, 'vis-1']);
+	});
+}

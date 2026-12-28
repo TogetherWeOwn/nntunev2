@@ -1,4 +1,4 @@
-use nntune_stream::yenc::{crc32, decode, decode_part, encode, encode_part, PartSpec};
+use nntune_stream::yenc::{crc32, decode, decode_part, encode, encode_part, PartSpec, YencError};
 
 const PAYLOAD: &[u8] = b"framing order payload, distinct bytes 0123456789";
 
@@ -88,15 +88,33 @@ fn second_ypart_replacing_placement_is_rejected() {
 #[test]
 fn framing_order_errors_are_deterministic_and_do_not_expose_payload() {
     let mut article = encode(PAYLOAD, "a.bin");
-    article.extend_from_slice(format!("=yend size={}\r\n", PAYLOAD.len()).as_bytes());
-    let first = decode(&article).expect_err("duplicate trailer must be rejected");
-    let second = decode(&article).expect_err("duplicate trailer must be rejected");
-    assert_eq!(first, second, "same malformed input, same error");
-    let rendered = format!("{first:?}");
-    assert!(
-        !rendered.contains("framing order payload"),
-        "error diagnostics must not embed payload data: {rendered}"
+    let trailer = find(&article, b"=yend ");
+    let mut wrong_size = article[..trailer].to_vec();
+    wrong_size.extend_from_slice(b"=yend size=0\r\n");
+    assert_eq!(
+        decode(&wrong_size),
+        Err(YencError::SizeMismatch {
+            expected: 0,
+            actual: PAYLOAD.len() as u64,
+        })
     );
+
+    wrong_size.extend_from_slice(&article[trailer..]);
+    article.extend_from_slice(format!("=yend size={}\r\n", PAYLOAD.len()).as_bytes());
+    for (case, duplicate) in [
+        ("CRC-less trailer after valid trailer", article),
+        ("valid trailer after wrong size", wrong_size),
+    ] {
+        let first = decode(&duplicate).err();
+        let second = decode(&duplicate).err();
+        assert_eq!(first, Some(YencError::BadFraming), "{case}");
+        assert_eq!(first, second, "same malformed input, same error");
+        let rendered = format!("{first:?}");
+        assert!(
+            !rendered.contains("framing order payload"),
+            "error diagnostics must not embed payload data: {rendered}"
+        );
+    }
 }
 
 #[test]

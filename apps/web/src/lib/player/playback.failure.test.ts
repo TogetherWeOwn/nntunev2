@@ -69,6 +69,30 @@ describe('playback failure visibility', () => {
 		expect(audio.play).toHaveBeenCalledTimes(2);
 		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
 	});
+
+	it.each([
+		{ intent: 'current', failures: 2 },
+		{ intent: 'paused', failures: 1 }
+	])('reports a rejected retry only if it is still current ($intent)', async ({ intent, failures }) => {
+		const retry = deferred();
+		const { audio } = fakeAudio({
+			play: vi.fn(() => retry.promise).mockRejectedValueOnce(new Error('NotAllowedError'))
+		});
+		const { playback, onPlaybackFailure } = setup(audio);
+
+		await playback.play();
+		expect(audio.play).toHaveBeenCalledTimes(1);
+		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
+
+		const pending = playback.play();
+		await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(2));
+		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
+		if (intent === 'paused') playback.pause();
+
+		retry.reject(new DOMException('Playback was aborted', 'AbortError'));
+		await expect(pending).resolves.toBeUndefined();
+		expect(onPlaybackFailure).toHaveBeenCalledTimes(failures);
+	});
 });
 
 describe('stale failures cannot overwrite newer intent', () => {
