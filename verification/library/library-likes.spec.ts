@@ -1,0 +1,107 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { expect, test } from './playwright.ts';
+import { evaluateJourney, validateJourneyMap, type JourneyMap, type JourneyObservation } from './model.ts';
+import { runCrossTabSwitchCheck, runLibraryLikesJourney } from './journey.ts';
+
+const map: JourneyMap = validateJourneyMap(
+	JSON.parse(readFileSync(new URL('./journey-map.json', import.meta.url), 'utf8'))
+);
+
+const evidence: {
+	journey: string;
+	lastVerifiedVersion: string;
+	live?: { ok: boolean; observation: JourneyObservation };
+	crossTab?: {
+		invalidatedOpenTab: boolean;
+		memberBSeesLikeOnTracks: boolean;
+		memberBSeesLikeOnLikedPage: boolean;
+	};
+	negativeReplays: Array<{ fault: string; detectedCodes: string[] }>;
+} = {
+	journey: map.journey,
+	lastVerifiedVersion: map.lastVerifiedVersion,
+	negativeReplays: []
+};
+
+test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+
+test.afterAll(() => {
+	const outPath = process.env['NNTUNE_VERIFY_EVIDENCE_OUT'];
+	if (!outPath) return;
+	mkdirSync(dirname(outPath), { recursive: true });
+	writeFileSync(outPath, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
+});
+
+test('library likes persist for Member A across reload, stay hidden from Member B, and restore cleanly', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const observation = await runLibraryLikesJourney(page, context, origin, map, { kind: 'none' });
+	const verdict = evaluateJourney(map, observation);
+	evidence.live = { ok: verdict.ok, observation };
+	expect(verdict.failures).toEqual([]);
+	expect(verdict.ok).toBe(true);
+});
+
+test('switching to Member B in another tab immediately invalidates Member A’s Liked Songs view', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const result = await runCrossTabSwitchCheck(page, context, origin, map);
+	evidence.crossTab = {
+		invalidatedOpenTab: result.invalidatedOpenTab,
+		memberBSeesLikeOnTracks: result.memberBSeesLikeOnTracks,
+		memberBSeesLikeOnLikedPage: result.memberBSeesLikeOnLikedPage
+	};
+	expect(result.invalidatedOpenTab).toBe(true);
+	expect(result.memberBSeesLikeOnTracks).toBe(false);
+	expect(result.memberBSeesLikeOnLikedPage).toBe(false);
+	expect(result.unexpectedRequests).toEqual([]);
+});
+
+test('browser negative replay catches a lost like after reload on the real candidate UI', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const observation = await runLibraryLikesJourney(page, context, origin, map, {
+		kind: 'drop-like-on-reload',
+		accountId: map.accounts.a.id,
+		trackId: map.tracks.primary.likeTargetId
+	});
+	const verdict = evaluateJourney(map, observation);
+	const detectedCodes = verdict.failures.map((failure) => failure.code);
+	evidence.negativeReplays.push({ fault: 'drop-like-on-reload', detectedCodes });
+	expect(verdict.ok).toBe(false);
+	expect(detectedCodes).toContain('lost-like-after-reload');
+	expect(observation.afterLikeA.tracksHeartPressed).toBe(true);
+	expect(observation.afterReloadA.tracksHeartPressed).toBe(false);
+	expect(observation.afterReloadA.likedPageShowsTrack).toBe(false);
+});
+
+test('browser negative replay catches a like leaked to Member B on the real candidate UI', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const observation = await runLibraryLikesJourney(page, context, origin, map, {
+		kind: 'leak-like-to-account',
+		sourceAccountId: map.accounts.a.id,
+		targetAccountId: map.accounts.b.id,
+		trackId: map.tracks.primary.likeTargetId
+	});
+	const verdict = evaluateJourney(map, observation);
+	const detectedCodes = verdict.failures.map((failure) => failure.code);
+	evidence.negativeReplays.push({ fault: 'leak-like-to-account', detectedCodes });
+	expect(verdict.ok).toBe(false);
+	expect(detectedCodes).toContain('wrong-account-like-shown');
+	expect(observation.asB.tracksHeartPressed).toBe(true);
+	expect(observation.asB.likedPageShowsTrack).toBe(true);
+});
