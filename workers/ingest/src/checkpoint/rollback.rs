@@ -9,11 +9,14 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio_postgres::Client;
 
+mod expiry;
+
 #[derive(Default)]
 struct Store {
     values: RefCell<HashMap<String, String>>,
     epoch: Cell<i64>,
     written: Cell<bool>,
+    expired: Cell<bool>,
     paused: Notify,
     resume: Notify,
 }
@@ -55,12 +58,19 @@ impl Store {
             return save(client, revision, cp, key, write).await;
         }
         // Without PostgreSQL, publish the pointer only when the commit future runs.
-        if revision.epoch != self.epoch.get() {
+        let done = cp.state == JobState::Done;
+        let eligible = match revision.restart_after_secs() {
+            Some(_) => !done && self.expired.get(),
+            None => self.written.get() == done,
+        };
+        if revision.epoch != self.epoch.get() || !eligible {
             return Ok(Commit::Superseded);
         }
         let epoch = revision.epoch + 1;
         publish(key, epoch, cp, write, async {
             self.epoch.set(epoch);
+            self.expired.set(false);
+            self.written.set(done);
             Ok(())
         })
         .await
@@ -76,16 +86,23 @@ impl Store {
     }
 
     async fn current(&self, db: &Option<Client>, job: &str) -> (Revision, Option<JobCheckpoint>) {
+        self.read(db, job).await.unwrap()
+    }
+
+    async fn read(
+        &self,
+        db: &Option<Client>,
+        job: &str,
+    ) -> Result<(Revision, Option<JobCheckpoint>)> {
         let revision = match db {
             Some(client) => read_revision(client, job).await.unwrap(),
-            None => (self.epoch.get(), self.written.get(), false),
+            None => (self.epoch.get(), self.written.get(), self.expired.get()),
         };
         let key = checkpoint_key(job).unwrap();
         read_snapshot(key, job, revision, async |name| {
             decode_json(self.values.borrow().get(name).cloned())
         })
         .await
-        .unwrap()
     }
 }
 
@@ -115,14 +132,18 @@ async fn with_database(test: impl AsyncFnOnce(&mut Option<Client>, Option<Client
     let schema = format!("rollback_{pid}");
     first
         .batch_execute(&format!(
-            "CREATE SCHEMA {schema};
-            SET search_path = {schema};
-            CREATE TABLE metered_admission (
-                job_id text, stage text, state text DEFAULT 'pending', claim_epoch bigint DEFAULT 0,
-                claimed_at timestamptz, queued_at timestamptz, PRIMARY KEY(job_id, stage))"
+            "CREATE SCHEMA {schema}; SET search_path = {schema}"
         ))
         .await
         .unwrap();
+    for migration in [
+        include_str!("../../../../migrations/0009_metered_admission.sql"),
+        include_str!("../../../../migrations/0010_metered_admission_claim.sql"),
+        include_str!("../../../../migrations/0011_metered_admission_claim_epoch.sql"),
+        include_str!("../../../../migrations/0012_metered_admission_replay_window.sql"),
+    ] {
+        first.batch_execute(migration).await.unwrap();
+    }
     second
         .batch_execute(&format!("SET search_path = {schema}"))
         .await

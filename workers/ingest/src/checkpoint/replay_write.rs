@@ -24,10 +24,19 @@ pub(super) async fn write(db: &mut Client, rev: &Revision, msg: &QueueMsg) -> Op
 }
 
 async fn save(db: &Client, rev: &Revision, done: bool) -> Option<i64> {
-    db.query_opt(SAVE_REVISION, &[&rev.job_id, &rev.epoch, &true, &done])
-        .await
-        .unwrap()
-        .map(|row| row.get(0))
+    db.query_opt(
+        SAVE_REVISION,
+        &[
+            &rev.job_id,
+            &rev.epoch,
+            &true,
+            &done,
+            &rev.restart_after_secs(),
+        ],
+    )
+    .await
+    .unwrap()
+    .map(|row| row.get(0))
 }
 
 #[tokio::test]
@@ -67,6 +76,7 @@ async fn replay_write() {
             job_id: msg.job_id.clone(),
             epoch: 0,
             state: Some(JobState::Writing),
+            retention: Retention::Timed,
         };
         let current = save(&db, &rev, false).await.unwrap();
         assert_eq!(save(&db, &rev, false).await, None, "old revision committed");

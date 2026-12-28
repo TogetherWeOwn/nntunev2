@@ -129,12 +129,20 @@ const SAVE_REVISION: &str = "INSERT INTO metered_admission
     (job_id, stage, claim_epoch, claimed_at)
     VALUES ($1, 'write', txid_current(), CASE WHEN $3 THEN now() END)
     ON CONFLICT (job_id, stage) DO UPDATE
-    SET claim_epoch = EXCLUDED.claim_epoch, claimed_at = EXCLUDED.claimed_at
-    WHERE metered_admission.claim_epoch = $2 AND (metered_admission.state = 'queued') = $4
+    SET claim_epoch = EXCLUDED.claim_epoch, claimed_at = EXCLUDED.claimed_at,
+        state = CASE WHEN $5::bigint IS NULL THEN metered_admission.state ELSE 'pending' END,
+        queued_at = CASE WHEN $5 IS NULL THEN metered_admission.queued_at END
+    WHERE metered_admission.claim_epoch = $2 AND
+        CASE WHEN $5 IS NULL THEN (metered_admission.state = 'queued') = $4
+             ELSE NOT $4 AND metered_admission.claimed_at <= now() - $5 * interval '1 second'
+        END
     RETURNING claim_epoch";
 
+// Only a legacy Writing snapshot lacks a ledger row. On conflict the
+// existing stamp already belongs to that snapshot and must not move.
 const RECORD_WRITE: &str = "INSERT INTO metered_admission
-    (job_id, stage, state, queued_at) VALUES ($1, 'write', 'queued', now())
+    (job_id, stage, state, queued_at, claimed_at)
+    VALUES ($1, 'write', 'queued', now(), CASE WHEN $3 THEN now() END)
     ON CONFLICT (job_id, stage) DO UPDATE SET state = 'queued', queued_at = now()
     WHERE metered_admission.claim_epoch = $2 AND metered_admission.state = 'pending'";
 
@@ -145,6 +153,13 @@ pub(crate) struct Revision {
     job_id: String,
     epoch: i64,
     state: Option<JobState>,
+    retention: Retention,
+}
+
+enum Retention {
+    Timed,
+    Permanent,
+    Expired,
 }
 
 pub(crate) struct WriteReceipt {
@@ -161,6 +176,10 @@ impl WriteEvent {
 }
 
 impl Revision {
+    fn restart_after_secs(&self) -> Option<i64> {
+        matches!(self.retention, Retention::Expired).then_some(CHECKPOINT_TTL_SECS as i64)
+    }
+
     pub(crate) fn needs_save(&self) -> bool {
         !self.state.is_some_and(crate::jobs::is_terminal)
     }
@@ -180,9 +199,13 @@ impl Revision {
         tx: tokio_postgres::Transaction<'_>,
         job_id: &str,
     ) -> std::result::Result<Option<WriteReceipt>, tokio_postgres::Error> {
+        let timed = matches!(self.retention, Retention::Timed);
         if self.job_id != job_id
             || self.state != Some(JobState::Writing)
-            || tx.execute(RECORD_WRITE, &[&job_id, &self.epoch]).await? != 1
+            || tx
+                .execute(RECORD_WRITE, &[&job_id, &self.epoch, &timed])
+                .await?
+                != 1
         {
             return Ok(None);
         }
@@ -282,6 +305,12 @@ async fn read_snapshot(
         job_id: job_id.to_owned(),
         epoch,
         state: loaded.as_ref().map(|cp| cp.state),
+        // A visible snapshot still owns its epoch even past the SQL deadline.
+        retention: match &loaded {
+            None if expired => Retention::Expired,
+            Some(cp) if retention_ttl_secs(cp).is_none() => Retention::Permanent,
+            _ => Retention::Timed,
+        },
     };
     if let Some(cp) = &mut loaded {
         validate_checkpoint(cp, job_id)?;
@@ -357,6 +386,7 @@ async fn save(
                 &revision.epoch,
                 &retention_ttl_secs(checkpoint).is_some(),
                 &(checkpoint.state == JobState::Done),
+                &revision.restart_after_secs(),
             ],
         )
         .await
