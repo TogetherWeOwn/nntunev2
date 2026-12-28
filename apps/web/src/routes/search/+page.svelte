@@ -63,11 +63,16 @@
 	let reread = false, signedOutHere = false;
 	/** Words that come in this generation make the page ask nobody: it opened in it, or the server has refused in it. */
 	let settledIn: string | null;
+	/** The server's refusal then was a 403: someone is signed in, without a library. Later words of the same generation change nothing about that. */
+	let signedInWithoutLibrary = false;
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
 		onAccessRefused: (status) => {
-			if (status) settledIn = generation();
+			if (status) {
+				settledIn = generation();
+				signedInWithoutLibrary = status === 403;
+			}
 			// After a purge the player admits only the signed-in listener's songs, so an earlier listener's leftover library must not stop them.
 			const ownSongs = player.needsAdmission && player.sessionOwner?.isCurrent();
 			if (status || !ownSongs) player.purgeAtAuthBoundary();
@@ -76,7 +81,7 @@
 			reread ||= !status;
 		},
 		onStateChange: (state, update) => {
-			requiresSignIn = state.requiresSignIn;
+			requiresSignIn = state.requiresSignIn && !(signedInWithoutLibrary && settledIn === generation());
 			if (update.authBoundary) {
 				session = null;
 				recents = [];
