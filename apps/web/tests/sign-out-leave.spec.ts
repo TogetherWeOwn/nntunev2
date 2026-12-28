@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, expect, firefox, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { chromium, expect, firefox, webkit, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { tracks } from './fixtures/catalogue-mocks.js';
 import { PlaylistApi } from './fixtures/playlist-mocks.js';
 
@@ -23,6 +23,8 @@ class Site {
 	logoutProcessSlow = 0;
 	/** Non-zero HTTP status returned by sign-out endpoints without ending the session. */
 	logoutFailStatus = 0;
+	/** How long /elsewhere waits before sending response headers. */
+	elsewhereSlow = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -68,7 +70,14 @@ class Site {
 		for await (const part of req) parts.push(part as Buffer);
 		const body = Buffer.concat(parts);
 		const json = (value: unknown, status = 200, headers = {}) => void res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(status === 204 ? undefined : JSON.stringify(value));
-		if (pathname === '/elsewhere') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Elsewhere</title>');
+		if (pathname === '/elsewhere') {
+			if (this.elsewhereSlow > 0) await new Promise<void>((done) => {
+				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.elsewhereSlow);
+				timer.unref?.();
+				this.timers.add(timer);
+			});
+			return void res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Elsewhere</title>');
+		}
 		if (!pathname.startsWith('/v1/') && pathname !== '/api/library') {
 			return void http.request({
 				host: this.upstreamHost,
@@ -671,6 +680,31 @@ test.describe('Firefox', () => {
 			});
 		}
 
+		test(`${button}: a member with one pending edit who opens a slow cross-site destination (500 ms TTFB) lands there and signs out once`, async ({ baseURL }) => {
+			test.setTimeout(90_000);
+			const ff = await launchFirefox();
+			const { browser } = ff;
+			const runSite = await new Site().open(baseURL);
+			const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+			try {
+				const page = await edit(context, runSite, button, 1, 20_000);
+				runSite.elsewhereSlow = 500;
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await sleep(300);
+				expect(runSite.outs, 'the sign-out still waits').toEqual([]);
+				await page.goto(runSite.elsewhere);
+				expect(page.url()).toBe(runSite.elsewhere);
+				await expect.poll(() => runSite.outs, { timeout: 10_000 }).toEqual([sent]);
+				await sleep(1000);
+				expect(runSite.outs).toEqual([sent]);
+			} finally {
+				await context.close().catch(() => {});
+				runSite.close();
+				await ff.close();
+			}
+		});
+
 		test(`${button}: slow logout after tab close never clears replacement sign-in`, async ({ site }) => {
 			test.setTimeout(60_000);
 			const ff = await launchFirefox();
@@ -767,4 +801,29 @@ test.describe('Firefox', () => {
 			}
 		});
 	}
+});
+
+test.describe('WebKit', () => {
+	test('the account menu: a member with one pending edit who opens a slow cross-site destination (500 ms TTFB) lands there and signs out once', async ({ baseURL }) => {
+		test.setTimeout(90_000);
+		const browser = await webkit.launch();
+		const runSite = await new Site().open(baseURL);
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+		try {
+			const page = await edit(context, runSite, 'the account menu', 1, 20_000);
+			runSite.elsewhereSlow = 500;
+			await BUTTONS['the account menu'].press(page);
+			await sleep(300);
+			expect(runSite.outs, 'the sign-out still waits').toEqual([]);
+			await page.goto(runSite.elsewhere);
+			expect(page.url()).toBe(runSite.elsewhere);
+			await expect.poll(() => runSite.outs, { timeout: 10_000 }).toEqual(['A logout']);
+			await sleep(1000);
+			expect(runSite.outs).toEqual(['A logout']);
+		} finally {
+			await context.close().catch(() => {});
+			runSite.close();
+			await browser.close();
+		}
+	});
 });

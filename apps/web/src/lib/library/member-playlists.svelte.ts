@@ -20,7 +20,6 @@ export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 /** How long edits can hold up a sign-out. */
 const SIGN_OUT_MS = 5000;
-const SETTLE_ON_ERROR_MS = 100;
 const SIGN_OUT_SW = '/sign-out-sw.js';
 const SW_READY_MS = 2000;
 const SW_ACK_MS = 1000;
@@ -465,7 +464,7 @@ function createMemberPlaylists() {
 		void registerSignOutWorker();
 		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
 		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
-		const done = run.then(() => {}, () => { writeFailureEpoch += 1; });
+		const done = run.then(() => {}, (cause) => { if (!(cause instanceof ApiError)) writeFailureEpoch += 1; });
 		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
 		if (lane && lane !== id) lanes.set(lane, done);
 		edits = done.then(() => others);
@@ -1074,17 +1073,19 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 	};
 	const inTurn = async () => {
 		if (!answered || !forPresser) return signOut(send);
+		const deadline = Date.now() + SIGN_OUT_MS;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
 		clearTimeout(timer);
-		if (!left && !stale && memberPlaylists.writeFailures() > failuresBefore) {
+		const remaining = deadline - Date.now();
+		if (!left && !stale && remaining > 0 && memberPlaylists.writeFailures() > failuresBefore) {
 			await new Promise<void>((resolve) => {
 				const wake = () => {
 					clearTimeout(settleTimer);
 					onLeave = undefined;
 					resolve();
 				};
-				const settleTimer = setTimeout(wake, SETTLE_ON_ERROR_MS);
+				const settleTimer = setTimeout(wake, remaining);
 				onLeave = wake;
 				guard.signal.addEventListener('abort', wake, { once: true });
 			});
