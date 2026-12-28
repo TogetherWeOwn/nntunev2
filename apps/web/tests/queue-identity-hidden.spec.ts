@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { nextButton, openQueue, pageAction, queueSong, setRepeat } from './helpers/library-page.js';
@@ -76,7 +76,15 @@ async function queueIds(page: Page, ids: string[]) {
 	for (const id of ids) await queueSong(libraryRow(page, id));
 }
 
-async function openAlbumAndAct(page: Page, action: 'Play next' | 'Add to queue') {
+const queueSays = (page: Page, message: string) => page.getByTestId('queue-announcement').filter({ hasText: message });
+const alreadyQueued = (page: Page, action: 'Play next' | 'Add to queue') =>
+	queueSays(page, action === 'Play next' ? 'Already next in the queue.' : 'Already in the queue.');
+/** Now playing has no artist to link to until the album song has told the Library row who it is. */
+const artistKnown = (page: Page) =>
+	page.getByRole('region', { name: 'About the artist', exact: true }).getByRole('link', { name: lib.stale.artist, exact: true });
+
+/** The menu runs an action after the click, and a reload before that would lose it. `done` shows up once it has run. */
+async function openAlbumAndAct(page: Page, action: 'Play next' | 'Add to queue', done: Locator) {
 	await page.getByRole('main').evaluate((main, href) => {
 		const link = Object.assign(document.createElement('a'), { href, textContent: 'Open fixture album' });
 		main.append(link);
@@ -85,7 +93,9 @@ async function openAlbumAndAct(page: Page, action: 'Play next' | 'Add to queue')
 	const list = page.getByRole('list', { name: `${album.title} tracks` });
 	await expect(list).toBeVisible();
 	await list.getByRole('button', { name: `More options for ${song.title}`, exact: true }).click();
+	await expect(done).toHaveCount(0);
 	await page.getByRole('menuitem', { name: action, exact: true }).click();
+	await expect(done).toHaveCount(1);
 }
 
 for (const action of ['Play next', 'Add to queue'] as const) {
@@ -101,7 +111,7 @@ for (const action of ['Play next', 'Add to queue'] as const) {
 		const showButton = page.getByRole('button', { name: 'Show this song', exact: true });
 		await expect(showButton).toBeVisible();
 
-		await openAlbumAndAct(page, action);
+		await openAlbumAndAct(page, action, artistKnown(page));
 		await expect(showButton).toBeVisible();
 		await showButton.click();
 
@@ -139,7 +149,7 @@ for (const action of ['Play next', 'Add to queue'] as const) {
 			await page.route((url) => url.pathname.startsWith('/v1/plays/'), (route) => route.abort());
 			await openLibrary(page, [lib.cur, lib.stale, lib.vis], fixture());
 			await queueIds(page, ['cur-1', PLAY_ID, 'vis-1']);
-			await openAlbumAndAct(page, action);
+			await openAlbumAndAct(page, action, alreadyQueued(page, action));
 
 			const hiddenReloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/me/hidden');
 			await page.goto('/library/tracks');
@@ -167,7 +177,7 @@ test('Now Playing one Show click clears both play-UUID and recording-UUID hides 
 	await queueIds(page, [PLAY_ID, 'vis-1']);
 
 	await page.locator('#nt-player-now').click();
-	await openAlbumAndAct(page, 'Add to queue');
+	await openAlbumAndAct(page, 'Add to queue', artistKnown(page));
 	const showButton = page.getByRole('button', { name: 'Show this song', exact: true });
 	await expect(showButton).toBeVisible();
 	await showButton.click();
@@ -195,9 +205,10 @@ armedTest('album song queued first keeps blocked artist across reload against an
 		}
 	}));
 	await queueSong(libraryRow(page, 'cur-1'));
-	await openAlbumAndAct(page, 'Add to queue');
+	await openAlbumAndAct(page, 'Add to queue', queueSays(page, `Added ${song.title} to the queue.`));
 	await page.goBack();
 	await queueSong(libraryRow(page, 'vis-1'));
+	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 
 	const hiddenReloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/me/hidden');
 	await page.goto('/library/tracks');
@@ -303,8 +314,7 @@ for (const [action, label, fixture, expected] of [
 
 		try {
 			await grantRequested.promise;
-			await openAlbumAndAct(page, 'Add to queue');
-			await expect(page.getByTestId('queue-announcement')).toHaveText('Already in the queue.');
+			await openAlbumAndAct(page, 'Add to queue', alreadyQueued(page, 'Add to queue'));
 			await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'cur-1');
 		} finally {
 			releaseGrant.resolve();
