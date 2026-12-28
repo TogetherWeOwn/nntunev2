@@ -134,6 +134,7 @@ pub(super) trait Deps {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Totals {
+    pub ready: Option<usize>,
     pub checked: usize,
     pub tracks: usize,
     pub matched: usize,
@@ -146,10 +147,11 @@ pub(super) struct Totals {
 pub(super) async fn check(
     deps: &impl Deps,
     requests: &[Request],
+    hour: u32,
     mut room: u32,
     totals: &mut Totals,
 ) {
-    let (releases, recordings): (Vec<_>, Vec<_>) =
+    let (mut releases, recordings): (Vec<_>, Vec<_>) =
         requests.iter().partition(|r| r.kind == "release");
     if !recordings.is_empty() {
         let batch: Vec<_> = recordings.iter().map(|r| (*r, recording(r))).collect();
@@ -157,6 +159,10 @@ pub(super) async fn check(
             skip(deps, &recordings, stage, totals);
         }
     }
+    // Reversing the hour bits spreads starts across halves, then quarters, etc.
+    // Each aligned block of 2^k hours starts once in each of 2^k equal slices.
+    let offset = (u64::from(hour.reverse_bits()) * releases.len() as u64) >> 32;
+    releases.rotate_left(offset as usize);
     for r in releases {
         let settled = match deps.release(&r.mbid).await {
             Ok(release) => settle(deps, &[(r, release)], &mut room, totals).await,
@@ -342,12 +348,13 @@ mod run {
         }
     }
 
-    pub(crate) async fn run(env: &Env) {
-        let trace = crate::logging::resolve_trace_id(None);
+    pub(crate) async fn run(env: &Env, trace: &str) {
         let mut totals = Totals::default();
-        let checked = within(TIMEOUT_SECS, check(env, &trace, &mut totals)).await;
+        // Give weekly retries their own window before the scan. Both spend the same hourly room.
         let rechecked = within(RECHECK_TIMEOUT_SECS, recheck(env)).await;
+        let checked = within(TIMEOUT_SECS, check(env, trace, &mut totals)).await;
         let mut fields = json!({
+            "ready": totals.ready,
             "checked": totals.checked,
             "tracks": totals.tracks,
             "matched": totals.matched,
@@ -359,18 +366,16 @@ mod run {
         match rechecked {
             Ok(queued) => fields["weekly_rechecks_queued"] = queued.into(),
             Err(stage) => {
-                let fields = json!({ "stage": format!("recheck_{stage}") });
-                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+                let mut failed = fields.clone();
+                failed["stage"] = format!("recheck_{stage}").into();
+                emit(Level::Error, "api.ready_check.failed", trace, failed);
             }
         }
         match checked {
-            Ok(ready) => {
-                fields["ready"] = ready.into();
-                emit(Level::Info, "api.ready_check.done", &trace, fields);
-            }
+            Ok(()) => emit(Level::Info, "api.ready_check.done", trace, fields),
             Err(stage) => {
                 fields["stage"] = stage.into();
-                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+                emit(Level::Error, "api.ready_check.failed", trace, fields);
             }
         }
     }
@@ -470,7 +475,7 @@ mod run {
         }
     }
 
-    async fn check(env: &Env, trace: &str, totals: &mut Totals) -> Result<usize, &'static str> {
+    async fn check(env: &Env, trace: &str, totals: &mut Totals) -> Result<(), &'static str> {
         let (app, mirror) = connect_fulfilment(env).await.map_err(|_| "database")?;
         let jobs = connect_fulfilment_app(env).await.map_err(|_| "database")?;
         let store = store(env, jobs);
@@ -485,7 +490,9 @@ mod run {
                 title: row.get(3),
             })
             .collect();
+        totals.ready = Some(requests.len());
         let now = unix_now()?;
+        let hour = u32::try_from(now / 3600).map_err(|_| "clock")?;
         let room = match budget(env) {
             Some(budget) => store.follow_up_room(budget, now).await,
             None => Ok(0),
@@ -498,8 +505,8 @@ mod run {
             mirror: Mutex::new(mirror),
             store,
         };
-        super::check(&live, &requests, room.map_err(|_| "jobs")?, totals).await;
-        Ok(requests.len())
+        super::check(&live, &requests, hour, room.map_err(|_| "jobs")?, totals).await;
+        Ok(())
     }
 }
 
