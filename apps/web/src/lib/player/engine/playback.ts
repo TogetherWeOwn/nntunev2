@@ -412,6 +412,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			const abort = new AbortController();
 			const parts: Uint8Array<ArrayBuffer>[] = [];
 			const read: PieceReader = async (response) => {
+				if (!this.link.pieceParts) return response.arrayBuffer();
 				const body = response.body!.getReader();
 				for (;;) {
 					const { done, value } = await body.read();

@@ -254,7 +254,7 @@
  					case 'budget': {
  						this.setBudgetWait(true);
  						const seconds = Math.min(MAX_BUDGET_WAIT_S, Math.max(MIN_BUDGET_WAIT_S, piece.retryAfterSeconds ?? MIN_BUDGET_WAIT_S));
-@@ -403,54 +404,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -403,55 +404,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  		}
  	}
  
@@ -267,6 +267,7 @@
 -			const abort = new AbortController();
 -			const parts: Uint8Array<ArrayBuffer>[] = [];
 -			const read: PieceReader = async (response) => {
+-				if (!this.link.pieceParts) return response.arrayBuffer();
 -				const body = response.body!.getReader();
 -				for (;;) {
 -					const { done, value } = await body.read();
@@ -309,7 +310,7 @@
  	private setBudgetWait(on: boolean): void {
  		if (this.budgetWait === on) return;
  		this.budgetWait = on;
-@@ -459,8 +412,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -460,8 +412,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  
  	private async pump(): Promise<void> {
  		if (this.pumping) {
@@ -318,7 +319,7 @@
  			this.again = true;
  			return;
  		}
-@@ -477,45 +428,30 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -478,45 +428,30 @@ export class Playback extends EventTarget implements EnginePlayback {
  
  	private async step(): Promise<void> {
  		const s = this.status;

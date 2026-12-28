@@ -40,7 +40,7 @@ afterEach(() => void vi.useRealTimers());
 /** A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
  * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
  * a test sends by hand, one entry for each request. The first part of a piece holds its first second. */
-async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}) {
+async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true) {
 	const requests: number[] = [];
 	const sent: string[] = [];
 	const pieces: WeakRef<ArrayBuffer>[] = [];
@@ -69,6 +69,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 		report();
 	};
 	const link = {
+		pieceParts,
 		handlers: null as WorkletLink['handlers'],
 		call: async (msg: Scoped) => {
 			if (msg.type !== 'seek') return { code: 0 };
@@ -296,6 +297,17 @@ test('a jump into the frame on a border between two pieces lands', async () => {
 	await jump(49_500);
 	await jump(50_050);
 	expect(requests).toEqual([0, 4, 5]);
+});
+
+test('a worklet without part support gets just one complete piece after a rollback', async () => {
+	const answer = arriving();
+	const { started, sent } = await open(EVEN, 100, { 0: [answer] }, false);
+	await answer.part(1);
+	await answer.part(2);
+	expect(sent).toEqual([]);
+	await answer.end();
+	expect(sent).toEqual(['0:first 1,2 last']);
+	expect(started).toHaveBeenCalledOnce();
 });
 
 test('the player starts on the first part of a piece, before the rest arrives', async () => {

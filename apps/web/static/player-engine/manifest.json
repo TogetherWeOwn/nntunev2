@@ -1,7 +1,7 @@
 {
 	"wasm": "engine.825fe813.wasm",
-	"worklet": "engine.worklet.d68e379a.js",
+	"worklet": "engine.worklet.95bc485a.js",
 	"protocol": 2,
 	"sha256": "825fe813d10edc5de03c1bcfc7a5a7b78e27c930b19a3ca1fa4c52ddca657aad",
-	"workletSha256": "d68e379a67b595af253548afe3b3fc2b69efb7f1f4dde269ed5429fa06ac8f52"
+	"workletSha256": "95bc485af4265bb7d232bc6cdfac36557b982ba5edaa3f50dff231928aea07fa"
 }

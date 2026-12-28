@@ -134,7 +134,10 @@ function arriving(bytes, signal, { gapMs, cutAfter = Infinity }) {
 	let sent = 0;
 	return new Response(
 		new ReadableStream({
-			start: (body) => signal.addEventListener('abort', () => body.error(signal.reason), { once: true }),
+			start: (body) => {
+				if (signal.aborted) return body.error(signal.reason);
+				signal.addEventListener('abort', () => body.error(signal.reason), { once: true });
+			},
 			pull: async (body) => {
 				await new Promise((resolve) => setTimeout(resolve, gapMs));
 				if (signal.aborted) return;

@@ -190,7 +190,7 @@ async function jump(engine, track, targetMs) {
 	const recording = engine.context.record();
 	const started = host.now;
 	await host.until(playback.seek(targetMs));
-	const fetched = [...log];
+	const fetched = log.map(({ bytes, stored }) => ({ bytes, stored }));
 	const seekMs = round(host.now - started, 3);
 	await host.run(LISTEN_MS);
 	engine.context.recording = null;

@@ -23,7 +23,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 				this.port.postMessage({ type: 'crash', message: String(error && error.message) });
 			}
 		};
-		this.port.postMessage({ type: 'ready', protocol: Engine.protocol() });
+		this.port.postMessage({ type: 'ready', protocol: Engine.protocol(), pieceParts: true });
 	}
 
 	handle(msg) {
