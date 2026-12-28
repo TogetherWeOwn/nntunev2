@@ -1,0 +1,114 @@
+{
+	"schemaVersion": 1,
+	"journey": "nntune-library-likes",
+	"goal": "Prove NNTune library likes persist for the correct member across reload and account switches.",
+	"lastVerifiedVersion": "444641d549f62ff7209f285933175104c6c4ff3f",
+	"accounts": {
+		"a": {
+			"id": "member-a",
+			"label": "Member A",
+			"email": "member-a@example.test",
+			"magicToken": "member-a",
+			"sessionBinding": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		},
+		"b": {
+			"id": "member-b",
+			"label": "Member B",
+			"email": "member-b@example.test",
+			"magicToken": "member-b",
+			"sessionBinding": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+		}
+	},
+	"tracks": {
+		"primary": {
+			"id": "00000000-0000-4000-8000-000000000101",
+			"likeTargetId": "00000000-0000-4000-8000-000000000101",
+			"title": "Coral Horizon",
+			"artist": "Synthetic Ensemble",
+			"durationMs": 185000
+		},
+		"control": {
+			"id": "00000000-0000-4000-8000-000000000102",
+			"likeTargetId": "00000000-0000-4000-8000-000000000102",
+			"title": "Tidal Echo",
+			"artist": "Synthetic Ensemble",
+			"durationMs": 212000
+		}
+	},
+	"reusedAssets": [
+		"apps/web/tests/library-account-likes.spec.ts",
+		"apps/web/tests/account-switch-library-playback.spec.ts",
+		"apps/web/tests/account-security-library-cache.spec.ts",
+		"apps/web/tests/private-library-like-write-isolation.spec.ts",
+		"e2e/helpers/private-music-journey.ts"
+	],
+	"setup": [
+		"Build and serve the candidate apps/web bundle on localhost.",
+		"Launch an isolated Playwright browser context with service workers blocked and non-origin traffic aborted.",
+		"Back /api/library, /v1/auth/magic/finish, /v1/session/logout, /v1/me/likes*, and /v1/me/taste/session with synthetic per-account state.",
+		"Start both synthetic accounts with zero liked tracks."
+	],
+	"steps": [
+		{
+			"id": "sign-in-a",
+			"actor": "member-a",
+			"routes": ["/auth/magic", "/library"],
+			"action": "Redeem Member A's synthetic magic link.",
+			"visibleOutcome": "Browser lands on /library with Member A's session cookie."
+		},
+		{
+			"id": "check-initial-a",
+			"actor": "member-a",
+			"routes": ["/library/tracks", "/library/liked"],
+			"action": "Open New on NNTune and Liked Songs as Member A.",
+			"visibleOutcome": "Coral Horizon and Tidal Echo hearts have aria-pressed=false and Liked Songs shows Nothing liked yet."
+		},
+		{
+			"id": "like-as-a",
+			"actor": "member-a",
+			"routes": ["/library/tracks"],
+			"action": "Click Like Coral Horizon on New on NNTune.",
+			"visibleOutcome": "Coral Horizon heart becomes aria-pressed=true while Tidal Echo stays aria-pressed=false."
+		},
+		{
+			"id": "reload-as-a",
+			"actor": "member-a",
+			"routes": ["/library/tracks", "/library/liked"],
+			"action": "Reload /library/tracks and open /library/liked as Member A.",
+			"visibleOutcome": "Coral Horizon heart stays aria-pressed=true and Liked Songs lists Coral Horizon."
+		},
+		{
+			"id": "switch-to-b",
+			"actor": "member-b",
+			"routes": ["/login", "/auth/magic", "/library/tracks", "/library/liked"],
+			"action": "Sign out Member A from Account menu, sign in as Member B, and open New on NNTune and Liked Songs.",
+			"visibleOutcome": "Coral Horizon heart is aria-pressed=false and Liked Songs shows Nothing liked yet."
+		},
+		{
+			"id": "return-to-a",
+			"actor": "member-a",
+			"routes": ["/login", "/auth/magic", "/library/tracks", "/library/liked"],
+			"action": "Sign out Member B from Account menu, sign in as Member A, and open New on NNTune and Liked Songs.",
+			"visibleOutcome": "Coral Horizon heart stays aria-pressed=true and Liked Songs lists Coral Horizon."
+		},
+		{
+			"id": "restore-initial-state",
+			"actor": "member-a",
+			"routes": ["/library/tracks", "/library/liked"],
+			"action": "Unlike Coral Horizon as Member A, reload /library/tracks, and open /library/liked.",
+			"visibleOutcome": "Coral Horizon heart is aria-pressed=false and Liked Songs shows Nothing liked yet."
+		}
+	],
+	"cleanup": {
+		"actor": "member-a",
+		"action": "If Coral Horizon is still liked, click Like Coral Horizon to unlike it, reload /library/tracks, and verify Liked Songs is empty.",
+		"visibleOutcome": "Coral Horizon heart is aria-pressed=false and Liked Songs shows Nothing liked yet."
+	},
+	"uncoveredFeatures": [
+		"album-and-release-likes",
+		"track-taste-preferences",
+		"legacy-device-favorites-import",
+		"multi-device-playback-handoff"
+	],
+	"undo": "Remove verification/library from the release reviewer procedure and keep apps/web/tests/library-account-likes.spec.ts and the existing account switch tests intact."
+}

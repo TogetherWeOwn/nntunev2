@@ -1,0 +1,321 @@
+export type AccountId = 'member-a' | 'member-b';
+
+export interface SyntheticAccount {
+	readonly id: AccountId;
+	readonly label: string;
+	readonly email: string;
+	readonly magicToken: string;
+	readonly sessionBinding: string;
+}
+
+export interface SyntheticTrack {
+	readonly id: string;
+	readonly likeTargetId: string;
+	readonly title: string;
+	readonly artist: string;
+	readonly durationMs: number;
+}
+
+export interface JourneyStep {
+	readonly id: string;
+	readonly actor: AccountId;
+	readonly routes: readonly string[];
+	readonly action: string;
+	readonly visibleOutcome: string;
+}
+
+export interface JourneyMap {
+	readonly schemaVersion: 1;
+	readonly journey: 'nntune-library-likes';
+	readonly goal: string;
+	readonly lastVerifiedVersion: string;
+	readonly accounts: {
+		readonly a: SyntheticAccount;
+		readonly b: SyntheticAccount;
+	};
+	readonly tracks: {
+		readonly primary: SyntheticTrack;
+		readonly control: SyntheticTrack;
+	};
+	readonly reusedAssets: readonly string[];
+	readonly setup: readonly string[];
+	readonly steps: readonly JourneyStep[];
+	readonly cleanup: {
+		readonly actor: AccountId;
+		readonly action: string;
+		readonly visibleOutcome: string;
+	};
+	readonly uncoveredFeatures: readonly string[];
+	readonly undo: string;
+}
+
+export interface SurfaceObservation {
+	readonly tracksHeartPressed: boolean;
+	readonly likedPageShowsTrack: boolean;
+	readonly controlHeartPressed: boolean;
+}
+
+export interface WriteEvent {
+	readonly accountId: AccountId;
+	readonly method: 'PUT' | 'DELETE';
+	readonly targetId: string;
+	readonly bindingMatched: boolean;
+}
+
+export interface JourneyObservation {
+	readonly initialA: SurfaceObservation;
+	readonly afterLikeA: Pick<SurfaceObservation, 'tracksHeartPressed' | 'controlHeartPressed'>;
+	readonly afterReloadA: SurfaceObservation;
+	readonly asB: SurfaceObservation;
+	readonly returnedA: SurfaceObservation;
+	readonly afterCleanupA: SurfaceObservation;
+	readonly writes: readonly WriteEvent[];
+	readonly unexpectedRequests: readonly string[];
+}
+
+export type FaultMode =
+	| { readonly kind: 'none' }
+	| { readonly kind: 'drop-like-on-reload'; readonly accountId: AccountId; readonly trackId: string }
+	| {
+		readonly kind: 'leak-like-to-account';
+		readonly sourceAccountId: AccountId;
+		readonly targetAccountId: AccountId;
+		readonly trackId: string;
+	};
+
+export type VerificationFailureCode =
+	| 'initial-state-dirty'
+	| 'like-not-applied'
+	| 'lost-like-after-reload'
+	| 'wrong-account-like-shown'
+	| 'lost-like-after-return'
+	| 'cleanup-not-restored'
+	| 'control-track-mutated'
+	| 'unexpected-write'
+	| 'unexpected-network';
+
+export interface VerificationFailure {
+	readonly code: VerificationFailureCode;
+	readonly message: string;
+}
+
+export type VerificationResult =
+	| { readonly ok: true; readonly failures: readonly [] }
+	| { readonly ok: false; readonly failures: readonly VerificationFailure[] };
+
+const VALID_BINDING = /^[\w-]{42}[AEIMQUYcgkosw048]$/;
+const VALID_COMMIT = /^[0-9a-f]{40}$/;
+const SYNTHETIC_EMAIL = /^[^@\s]+@example\.test$/;
+const REQUIRED_STEPS = [
+	'sign-in-a',
+	'check-initial-a',
+	'like-as-a',
+	'reload-as-a',
+	'switch-to-b',
+	'return-to-a',
+	'restore-initial-state'
+] as const;
+
+function asRecord(value: unknown, label: string): Record<string, unknown> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new Error(`${label} must be an object`);
+	}
+	return value as Record<string, unknown>;
+}
+
+function nonEmptyString(value: unknown, label: string): string {
+	if (typeof value !== 'string' || value.trim().length === 0) {
+		throw new Error(`${label} must be a non-empty string`);
+	}
+	return value;
+}
+
+function stringList(value: unknown, label: string): string[] {
+	if (!Array.isArray(value) || value.length === 0) {
+		throw new Error(`${label} must be a non-empty string array`);
+	}
+	return value.map((entry, index) => nonEmptyString(entry, `${label}[${index}]`));
+}
+
+function parseAccount(raw: unknown, expectedId: AccountId, label: string): SyntheticAccount {
+	const record = asRecord(raw, label);
+	const id = nonEmptyString(record['id'], `${label}.id`);
+	if (id !== expectedId) throw new Error(`${label}.id must be ${expectedId}`);
+	const email = nonEmptyString(record['email'], `${label}.email`);
+	if (!SYNTHETIC_EMAIL.test(email)) throw new Error(`${label}.email must use @example.test`);
+	const sessionBinding = nonEmptyString(record['sessionBinding'], `${label}.sessionBinding`);
+	if (!VALID_BINDING.test(sessionBinding)) {
+		throw new Error(`${label}.sessionBinding must be a valid 43-char session binding`);
+	}
+	return {
+		id: expectedId,
+		label: nonEmptyString(record['label'], `${label}.label`),
+		email,
+		magicToken: nonEmptyString(record['magicToken'], `${label}.magicToken`),
+		sessionBinding
+	};
+}
+
+function parseTrack(raw: unknown, label: string): SyntheticTrack {
+	const record = asRecord(raw, label);
+	const durationMs = record['durationMs'];
+	if (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs <= 0) {
+		throw new Error(`${label}.durationMs must be a positive integer`);
+	}
+	return {
+		id: nonEmptyString(record['id'], `${label}.id`),
+		likeTargetId: nonEmptyString(record['likeTargetId'], `${label}.likeTargetId`),
+		title: nonEmptyString(record['title'], `${label}.title`),
+		artist: nonEmptyString(record['artist'], `${label}.artist`),
+		durationMs
+	};
+}
+
+export function validateJourneyMap(raw: unknown): JourneyMap {
+	const root = asRecord(raw, 'journeyMap');
+	if (root['schemaVersion'] !== 1) throw new Error('journeyMap.schemaVersion must be 1');
+	if (root['journey'] !== 'nntune-library-likes') {
+		throw new Error('journeyMap.journey must be nntune-library-likes');
+	}
+	const lastVerifiedVersion = nonEmptyString(root['lastVerifiedVersion'], 'journeyMap.lastVerifiedVersion');
+	if (!VALID_COMMIT.test(lastVerifiedVersion)) {
+		throw new Error('journeyMap.lastVerifiedVersion must be a full 40-char git SHA');
+	}
+
+	const accountsRecord = asRecord(root['accounts'], 'journeyMap.accounts');
+	const a = parseAccount(accountsRecord['a'], 'member-a', 'journeyMap.accounts.a');
+	const b = parseAccount(accountsRecord['b'], 'member-b', 'journeyMap.accounts.b');
+	if (a.email === b.email || a.magicToken === b.magicToken || a.sessionBinding === b.sessionBinding) {
+		throw new Error('journeyMap.accounts.a and b must have distinct emails, tokens, and session bindings');
+	}
+
+	const tracksRecord = asRecord(root['tracks'], 'journeyMap.tracks');
+	const primary = parseTrack(tracksRecord['primary'], 'journeyMap.tracks.primary');
+	const control = parseTrack(tracksRecord['control'], 'journeyMap.tracks.control');
+	if (primary.id === control.id || primary.likeTargetId === control.likeTargetId || primary.title === control.title) {
+		throw new Error('journeyMap.tracks.primary and control must be distinct');
+	}
+
+	if (!Array.isArray(root['steps'])) throw new Error('journeyMap.steps must be an array');
+	const steps = root['steps'].map((entry, index): JourneyStep => {
+		const step = asRecord(entry, `journeyMap.steps[${index}]`);
+		const actor = nonEmptyString(step['actor'], `journeyMap.steps[${index}].actor`);
+		if (actor !== 'member-a' && actor !== 'member-b') {
+			throw new Error(`journeyMap.steps[${index}].actor must be member-a or member-b`);
+		}
+		return {
+			id: nonEmptyString(step['id'], `journeyMap.steps[${index}].id`),
+			actor,
+			routes: stringList(step['routes'], `journeyMap.steps[${index}].routes`),
+			action: nonEmptyString(step['action'], `journeyMap.steps[${index}].action`),
+			visibleOutcome: nonEmptyString(step['visibleOutcome'], `journeyMap.steps[${index}].visibleOutcome`)
+		};
+	});
+	const stepIds = steps.map((step) => step.id);
+	for (const required of REQUIRED_STEPS) {
+		if (!stepIds.includes(required)) throw new Error(`journeyMap.steps missing required step ${required}`);
+	}
+
+	const cleanupRecord = asRecord(root['cleanup'], 'journeyMap.cleanup');
+	const cleanupActor = nonEmptyString(cleanupRecord['actor'], 'journeyMap.cleanup.actor');
+	if (cleanupActor !== 'member-a') throw new Error('journeyMap.cleanup.actor must be member-a');
+
+	return {
+		schemaVersion: 1,
+		journey: 'nntune-library-likes',
+		goal: nonEmptyString(root['goal'], 'journeyMap.goal'),
+		lastVerifiedVersion,
+		accounts: { a, b },
+		tracks: { primary, control },
+		reusedAssets: stringList(root['reusedAssets'], 'journeyMap.reusedAssets'),
+		setup: stringList(root['setup'], 'journeyMap.setup'),
+		steps,
+		cleanup: {
+			actor: 'member-a',
+			action: nonEmptyString(cleanupRecord['action'], 'journeyMap.cleanup.action'),
+			visibleOutcome: nonEmptyString(cleanupRecord['visibleOutcome'], 'journeyMap.cleanup.visibleOutcome')
+		},
+		uncoveredFeatures: stringList(root['uncoveredFeatures'], 'journeyMap.uncoveredFeatures'),
+		undo: nonEmptyString(root['undo'], 'journeyMap.undo')
+	};
+}
+
+export function evaluateJourney(map: JourneyMap, observation: JourneyObservation): VerificationResult {
+	const failures: VerificationFailure[] = [];
+	const push = (code: VerificationFailureCode, message: string) => {
+		failures.push({ code, message });
+	};
+
+	if (observation.initialA.tracksHeartPressed || observation.initialA.likedPageShowsTrack) {
+		push('initial-state-dirty', 'Member A started with the primary track already liked.');
+	}
+
+	if (!observation.afterLikeA.tracksHeartPressed) {
+		push('like-not-applied', 'Clicking Like as Member A did not activate the heart on /library/tracks.');
+	}
+
+	if (!observation.afterReloadA.tracksHeartPressed || !observation.afterReloadA.likedPageShowsTrack) {
+		push(
+			'lost-like-after-reload',
+			`Member A lost the like after reload (tracksHeart=${observation.afterReloadA.tracksHeartPressed}, likedPage=${observation.afterReloadA.likedPageShowsTrack}).`
+		);
+	}
+
+	if (observation.asB.tracksHeartPressed || observation.asB.likedPageShowsTrack) {
+		push(
+			'wrong-account-like-shown',
+			`Member B saw Member A's like (tracksHeart=${observation.asB.tracksHeartPressed}, likedPage=${observation.asB.likedPageShowsTrack}).`
+		);
+	}
+
+	if (!observation.returnedA.tracksHeartPressed || !observation.returnedA.likedPageShowsTrack) {
+		push(
+			'lost-like-after-return',
+			`Member A did not see the persisted like after returning from Member B (tracksHeart=${observation.returnedA.tracksHeartPressed}, likedPage=${observation.returnedA.likedPageShowsTrack}).`
+		);
+	}
+
+	if (observation.afterCleanupA.tracksHeartPressed || observation.afterCleanupA.likedPageShowsTrack) {
+		push(
+			'cleanup-not-restored',
+			`Cleanup did not restore the unliked initial state (tracksHeart=${observation.afterCleanupA.tracksHeartPressed}, likedPage=${observation.afterCleanupA.likedPageShowsTrack}).`
+		);
+	}
+
+	const controlMutated = [
+		observation.initialA.controlHeartPressed,
+		observation.afterLikeA.controlHeartPressed,
+		observation.afterReloadA.controlHeartPressed,
+		observation.asB.controlHeartPressed,
+		observation.returnedA.controlHeartPressed,
+		observation.afterCleanupA.controlHeartPressed
+	].some(Boolean);
+	if (controlMutated) {
+		push('control-track-mutated', `Control track ${map.tracks.control.title} became liked unexpectedly.`);
+	}
+
+	const expectedWrites: readonly WriteEvent[] = [
+		{ accountId: map.accounts.a.id, method: 'PUT', targetId: map.tracks.primary.likeTargetId, bindingMatched: true },
+		{ accountId: map.accounts.a.id, method: 'DELETE', targetId: map.tracks.primary.likeTargetId, bindingMatched: true }
+	];
+	const writesMatch =
+		observation.writes.length === expectedWrites.length &&
+		observation.writes.every((write, index) => {
+			const expected = expectedWrites[index]!;
+			return (
+				write.accountId === expected.accountId &&
+				write.method === expected.method &&
+				write.targetId === expected.targetId &&
+				write.bindingMatched === expected.bindingMatched
+			);
+		});
+	if (!writesMatch) {
+		push('unexpected-write', `Expected [PUT, DELETE] by ${map.accounts.a.id} with matched session binding.`);
+	}
+
+	if (observation.unexpectedRequests.length > 0) {
+		push('unexpected-network', `Observed unexpected requests: ${observation.unexpectedRequests.join(', ')}`);
+	}
+
+	return failures.length === 0 ? { ok: true, failures: [] } : { ok: false, failures };
+}
