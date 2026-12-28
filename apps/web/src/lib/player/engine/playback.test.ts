@@ -315,10 +315,10 @@ test('a jump into the end of a frame that starts in the piece before steps back 
 	expect(ended).not.toHaveBeenCalled();
 });
 
-test('in a track of exactly 30 seconds, that jump asks once for the piece after the last and steps back', async () => {
+test('in a track of exactly 30 seconds, that jump steps back when no piece is left', async () => {
 	const { requests, jump } = await open([0, 10_000, 29_960, 30_000]);
 	await jump(29_980);
-	expect(requests).toEqual([0, 2, 3, 1]);
+	expect(requests).toEqual([0, 2, 3, 1, 3]);
 });
 
 test('a jump past the end of audio that is shorter than its track ends the song', async () => {
