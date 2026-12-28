@@ -9,8 +9,8 @@ import type { UnsyncedDevice } from './devicesApi.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
-import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type MovedTo, type QueueState, type SkipTrack, type Track } from './queue.js';
-import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
+import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
+import { createQueueController, type LibrarySources, type MovedTo, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
 

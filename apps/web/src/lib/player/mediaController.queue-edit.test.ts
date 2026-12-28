@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { currentTrack, insertTracks, type Track } from './queue.js';
+import { currentTrack, insertTracks, shuffleUpcoming, type Track } from './queue.js';
 import { initial, setup } from './fixtures/browserPlayback.js';
 import { playQueue } from '../catalogue/play.js';
 
@@ -18,6 +18,7 @@ const refuse = ({ fetchFn }: Fixture, ...refused: string[]) => {
 	});
 };
 const [one, two] = initial.tracks as [Track, Track];
+const three: Track = { ...two, id: 'third' as Track['id'], title: 'third' };
 const ids = ({ queue }: Fixture) => queue.snapshot.tracks.map(({ id }) => id);
 const opened = ({ requests }: Fixture) => requests().filter(({ play_id }) => !play_id).map(({ track_id }) => track_id);
 
@@ -115,6 +116,7 @@ test('Previous and an edit stop the song as before when the API refuses the star
 /** The songs in `tracks`, with the one at `playing` playing and the start that `press` asks for on its way. */
 async function opening(tracks: Track[], playing: number, press: (fixture: Fixture) => void, sounds = true) {
 	const fixture = setup();
+	fixture.queue.adoptCatalogueTracks([three.id]);
 	fixture.player.replaceQueue({ tracks, currentIndex: 0 });
 	fixture.player.playQueued(playing);
 	await vi.waitFor(() => expect(fixture.media.audio?.paused).toBe(false));
@@ -157,6 +159,19 @@ for (const [name, copy] of [['the same object', one], ['its own object', { ...on
 	});
 }
 
+// Shuffle puts the copy that was picked behind the other one. If the copies are one object, nobody can tell where it went.
+test.each([
+	['starts in the place that a shuffle gives it', { ...one }, 3, ['second', 'first', 'first']],
+	['does not start in the place of the other copy after a shuffle', one, 0, ['second', 'first']]
+] as const)('a picked repeat %s', async (_, copy, current, starts) => {
+	const fixture = await opening([two, one, three, copy], 0, ({ player }) => player.playQueued(1));
+	expect(fixture.player.replaceQueue(shuffleUpcoming(fixture.queue.snapshot, () => 0))).toBe(true);
+	expect(ids(fixture)).toEqual(['second', 'third', 'first', 'first']);
+	await fixture.answer();
+	expect(fixture.queue.snapshot.currentIndex).toBe(current);
+	expect(opened(fixture)).toEqual(starts);
+});
+
 test('taking out the song that ended does not skip the repeat that took its place', async () => {
 	const fixture = setup();
 	fixture.player.replaceQueue({ tracks: [one, one, two], currentIndex: 0 });
@@ -176,7 +191,6 @@ test('taking out the song that ended does not skip the repeat that took its plac
 });
 
 type Audio = ReturnType<Fixture['attach']> & { buffered?: unknown };
-const three: Track = { ...two, id: 'third' as Track['id'], title: 'third' };
 
 test.each(['Next', 'Previous'])('%s to another copy of the song that ended is not taken for an edit', async (press) => {
 	const fixture = setup();

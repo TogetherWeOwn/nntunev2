@@ -1,5 +1,5 @@
 import { browserStorage, clearLibraryQueue, libraryContextKey, LIBRARY_QUEUE_KEY, type SnapshotStorage } from '../library/cache.js';
-import { createQueue, decodeQueue, followCopies, selectTrack, serializeQueue, type QueueState, type Track } from './queue.js';
+import { createQueue, decodeQueue, selectSame, serializeQueue, type QueueState, type Track } from './queue.js';
 
 const MAX_QUEUE_LENGTH = 65_536;
 
@@ -43,8 +43,7 @@ export function createLibraryQueuePersistence() {
 		const keeps = state.tracks.map(({ id }) => listed.has(id));
 		const tracks = state.tracks.filter((_, index) => keeps[index]);
 		const kept = { tracks, currentIndex: keeps[state.currentIndex] ? keeps.slice(0, state.currentIndex).filter(Boolean).length : -1 };
-		const moved = followCopies(scope.kept.tracks, kept.tracks)(scope.kept.currentIndex);
-		scope.kept = kept.currentIndex < 0 && moved !== undefined ? selectTrack(kept, moved) : kept;
+		scope.kept = kept.currentIndex < 0 ? selectSame(scope.kept, kept) ?? kept : kept;
 		const raw = serializeQueue(scope.kept);
 		if (raw === saved) return;
 		try {
