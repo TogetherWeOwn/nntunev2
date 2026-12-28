@@ -248,9 +248,8 @@ it('sends no photo while it cannot read which one the server has, and keeps it',
 });
 
 /**
- * Every short history of one thing that Edit details keeps: whether my save arrived, with its answer lost either way, and then up to two changes on another
- * device, also back to what was there first. Then another field is saved here with the dialog as it opens. The newest change has to stay.
- * One limit is left: nothing tells that text was changed and then put back exactly as it was before mine. Then mine is still offered, and goes out with Save.
+ * Every short history: whether my save arrived, its answer lost either way, then up to two changes on another device, then another field saved here. The newest change stays.
+ * One limit: nothing tells that text was changed and then put back exactly as it was before mine. Then mine is still offered, and goes out with Save.
  */
 const steps = (from: string, values: readonly string[], length: number): string[][] => length === 0 ? [[]]
 	: [[], ...values.filter((value) => value !== from).flatMap((value) => steps(value, values, length - 1).map((rest) => [value, ...rest]))];
