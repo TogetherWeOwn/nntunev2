@@ -78,7 +78,9 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 			return false;
 		}
 		const intent = media.beginShareInput();
-		if (!player.replaceQueue(selectTrack(next, ids.indexOf(song.id)))) return false;
+		// The queue can hold the song twice: the current or an upcoming copy goes before one that has played.
+		const upcoming = ids.indexOf(song.id, Math.max(0, next.currentIndex));
+		if (!player.replaceQueue(selectTrack(next, upcoming < 0 ? ids.indexOf(song.id) : upcoming))) return false;
 		const seek = media.captureShareSeek(intent, target, () => session.isCurrent() && (pressed || onPage()));
 		if (seek) void tick().then(seek);
 		return true;

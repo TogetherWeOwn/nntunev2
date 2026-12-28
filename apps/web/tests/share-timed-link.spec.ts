@@ -225,6 +225,64 @@ for (const [way, first] of [['Next', listedSong], ['Previous', newest[0]!], ['Re
 	});
 }
 
+/** Puts the first song in the saved queue once more, at the end. */
+const repeatFirst = (page: Page, changes = {}) => page.evaluate((changes) => {
+	const key = Object.keys(sessionStorage).find((key) => key.startsWith('nntune.library.queue.v1.'))!;
+	const saved = JSON.parse(sessionStorage.getItem(key)!);
+	sessionStorage.setItem(key, JSON.stringify({ ...saved, orderIds: [...saved.orderIds, saved.orderIds[0]], ...changes }));
+}, changes);
+
+test('reloading a timed song keeps the later copy of it that is selected', async ({ page, origin }) => {
+	await saveQueue(page, origin, listedSong);
+	await repeatFirst(page);
+	await openLink(page, origin);
+	await library.openQueue(page);
+	const position = page.getByTestId('queue-position');
+	await expect(position).toContainText('Track 1 of 3');
+	await leave.Next(page);
+	await leave.Next(page);
+	await expect(position).toContainText('Track 3 of 3');
+	await page.reload();
+	await library.openQueue(page);
+	await expect(position).toContainText('Track 3 of 3');
+});
+
+test('a timed song opens at its upcoming copy', async ({ page, origin }) => {
+	await saveQueue(page, origin, listedSong);
+	await repeatFirst(page, { currentId: newest[2]!.id, currentIndex: 1 });
+	await openLink(page, origin);
+	await library.openQueue(page);
+	await expect(page.getByTestId('queue-position')).toContainText('Track 3 of 3');
+});
+
+test('a timed song outside the Library keeps the selected copy of a repeated song', async ({ page, origin }) => {
+	await saveQueue(page, origin, newest[0]!);
+	await repeatFirst(page, { currentIndex: 2 });
+	await openLink(page, origin);
+	await library.openQueue(page);
+	const position = page.getByTestId('queue-position');
+	await expect(position).toContainText('Track 4 of 4');
+	await page.goto(`${origin}/library/tracks`);
+	await library.openQueue(page);
+	await expect(position).toContainText('Track 3 of 3');
+});
+
+test('Play next during a slow session check puts the song of a used link next', async ({ page, origin }) => {
+	await openWithQueue(page, origin, newest[0]!);
+	await leave.Previous(page);
+	await leave.Previous(page);
+	await expect(nowPlaying(page)).toContainText('New Song 0');
+	const release = await stopChecks(page, origin, 0);
+	await page.reload();
+	await page.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Play next', exact: true }).click();
+	release();
+	await library.openQueue(page);
+	await expect(page.getByTestId('queue-position')).toContainText('Track 1 of 3');
+	await leave.Next(page);
+	await expect(nowPlaying(page)).toContainText(song.title);
+});
+
 test('reloading a used link keeps what was selected after a reload in Library', async ({ page, origin }) => {
 	await openWithQueue(page, origin, listedSong);
 	await library.visitNewSongs(page);
