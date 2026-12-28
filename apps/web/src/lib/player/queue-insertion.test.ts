@@ -403,7 +403,7 @@ describe('queue persistence preserves enriched recording and artist identity', (
 		expect(createLibraryQueuePersistence().restore(storage, createQueue([]), () => staleHuge)).toBeNull();
 	});
 
-	it('saves the songs Library lists and says which song was selected when that is another one', () => {
+	it('saves only the songs Library lists, and the last of them that was selected', () => {
 		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'ctx-outside']]), key = `${LIBRARY_QUEUE_KEY}.ctx-outside`;
 		const storage: SnapshotStorage = {
 			getItem: (key) => store.get(key) ?? null,
@@ -418,12 +418,9 @@ describe('queue persistence preserves enriched recording and artist identity', (
 		persistence.save({ tracks: [...listed, outside], currentIndex: 1 });
 		persistence.save({ tracks: [...listed, outside], currentIndex: 2 });
 
-		const reloaded = createLibraryQueuePersistence();
-		const restored = reloaded.restore(storage, createQueue([]), () => listed)!;
+		const restored = createLibraryQueuePersistence().restore(storage, createQueue([]), () => listed)!;
 		expect(restored.tracks.map(({ id }) => id)).toEqual(['a', 'b']);
-		expect([currentTrack(restored)?.id, reloaded.selectedId]).toEqual(['b', 'outside']);
-		reloaded.save(restored);
-		expect(reloaded.selectedId).toBe('b');
+		expect(currentTrack(restored)?.id).toBe('b');
 		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b'], currentId: 'b' });
 	});
 

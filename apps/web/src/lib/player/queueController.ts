@@ -43,7 +43,6 @@ export function createQueueController(initial: QueueState) {
 		},
 		restoreLibraryQueue: (storage: SnapshotStorage, catalogue: () => Track[], live = snapshot) =>
 			alive && !purging ? persistence.restore(storage, live, catalogue) : null,
-		get savedSelection() { return persistence.selectedId; },
 		clearSavedLibraryQueue: persistence.clear,
 		begin(next: QueueState, kind: QueueCommitKind, withLibrary = false): number {
 			if (!alive || purging) return -1;

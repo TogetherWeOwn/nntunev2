@@ -8,13 +8,32 @@ import type { CatalogueTrack } from './client.js';
 import { bindBrowserSession, claimPlay, playSong, queuedTrack, refuse } from './play.js';
 import { libraryItemTrack } from './track-rows.js';
 
-function restoreQueue({ device, queue }: AppPlayer, session: AccountSession, live = queue.snapshot) {
+const SELECTED_KEY = 'nntune.shared-time.selected.v1';
+let forget = () => {};
+
+/** Keeps for a reload of this tab whether the song that a timed link opened is still the selected one. */
+function remember({ queue }: AppPlayer, id: string) {
+	forget();
+	forget = queue.subscribe((state) => {
+		try {
+			if (currentTrack(state)?.id === id) browserStorage('session')?.setItem(SELECTED_KEY, id);
+			else browserStorage('session')?.removeItem(SELECTED_KEY);
+		} catch {}
+	});
+}
+
+function wasSelected(id: string) {
+	try { return browserStorage('session')?.getItem(SELECTED_KEY) === id; } catch { return false; }
+}
+
+/** The saved Library queue, for a player that was empty when the link opened. */
+function restoreQueue({ device, queue }: AppPlayer, session: AccountSession) {
 	if (!device) return;
 	const storage = scopeLibraryStorage(browserStorage('session'), session);
 	if (!storage || libraryScopeBinding(storage) !== device.binding) return;
 	const snapshot = loadSnapshot(storage);
 	if (!snapshot) return;
-	return queue.restoreLibraryQueue(storage, () => snapshot.items.map((item) => queuedTrack(libraryItemTrack(item))), live);
+	return queue.restoreLibraryQueue(storage, () => snapshot.items.map((item) => queuedTrack(libraryItemTrack(item))), createQueue([]));
 }
 
 /**
@@ -35,10 +54,10 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 	function select(): boolean {
 		pending = false;
 		// What was added to an empty player while the link waited comes after the saved queue and does not replace it.
-		const restored = restoreQueue(player, session, wasEmpty ? createQueue([]) : undefined);
+		const restored = wasEmpty && restoreQueue(player, session);
 		const live = queue.snapshot;
 		const base = restored ? appendTracks(restored, live.tracks) : live;
-		const movedOn = restored ? queue.savedSelection !== song.id : live.tracks.length > 0 && currentTrack(live)?.id !== song.id;
+		const movedOn = wasEmpty ? !wasSelected(song.id) : currentTrack(live)?.id !== song.id;
 		const opens = player.claimShareEntry?.(movedOn) !== false;
 		if (!opens && !restored) return false;
 		const next = opens ? addTrack(base, song) : base;
@@ -51,6 +70,7 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 		}
 		const intent = media.beginShareInput();
 		if (!player.replaceQueue(selectTrack(next, ids.indexOf(song.id)))) return false;
+		remember(player, song.id);
 		const seek = media.captureShareSeek(intent, target, isCurrent);
 		if (seek) void tick().then(seek);
 		return true;

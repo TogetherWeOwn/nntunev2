@@ -224,6 +224,24 @@ for (const [way, first] of [['Next', listedSong], ['Previous', newest[0]!], ['Re
 	});
 }
 
+test('a song removed after its timed link opened in a new tab stays away on reload, and Play plays it', async ({ page, origin }) => {
+	await signIn(page, origin);
+	await openLink(page, origin);
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await page.reload();
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await leave.Remove(page);
+	await expect(nowPlaying(page)).toHaveCount(0);
+	const checked = page.waitForResponse(`${origin}/v1/me/likes/session`);
+	await page.reload();
+	await (await checked).finished();
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await expect(nowPlaying(page)).toHaveCount(0);
+	await pagePlay(page).click();
+	await expect.poll(() => time(page)).toBeGreaterThan(0.25);
+	expect(await time(page)).toBeLessThan(30);
+});
+
 for (const status of [200, 503]) {
 	test(`one press on Play plays the song of a used link ${status === 503 ? 'after a failed' : 'during a slow'} session check`, async ({ page, origin }) => {
 		await openWithQueue(page, origin, listedSong);
