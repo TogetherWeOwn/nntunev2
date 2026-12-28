@@ -140,6 +140,10 @@ for (const action of ['Play next', 'Add to queue'] as const) {
 			await openLibrary(page, [lib.cur, lib.stale, lib.vis], fixture());
 			await queueIds(page, ['cur-1', PLAY_ID, 'vis-1']);
 			await openAlbumAndAct(page, action);
+			// The menu closes before the session check and queue save finish.
+			await expect(page.getByTestId('queue-announcement')).toHaveText(
+				action === 'Add to queue' ? 'Already in the queue.' : 'Already next in the queue.'
+			);
 
 			const hiddenReloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/me/hidden');
 			await page.goto('/library/tracks');
