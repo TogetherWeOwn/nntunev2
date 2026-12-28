@@ -186,6 +186,9 @@ class Playback(unittest.TestCase):
             site.playback_smoke('https://example.invalid', 'private key')
         self.assertEqual(str(caught.exception), 'Listener smoke failed (HTTP 206)')
         self.assertEqual(report.call_count, 1)
+        changes = [json.loads(call.args[0].data) for call in send.call_args_list if call.args[0].method == "PUT"]
+        self.assertEqual([body["max_concurrent_streams"] for body in changes], [2, 9, 1])
+        self.assertEqual(changes[-1]["expected"], 2)
         self.assertTrue(all(call.args[0].get_header('X-nntune-test-site-key') for call in send.call_args_list))
 
 

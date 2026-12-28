@@ -555,24 +555,26 @@ def playback_smoke(url, key):
             call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
                  {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
         allow(2, before)
+    try:
         print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
-    with Stage('Listener smoke') as stage:
-        cookie = sign_in(stage, playback.SMOKE)
-        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
-             status=404, Cookie=cookie)
-        binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
-        listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}
-        media = []
-        for track, _, sha256 in songs:
-            tab = str(uuid.uuid4())
-            start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
-            play = json.loads(call(stage, 'POST', '/v1/plays', start, **listener)[1])['playId']
-            media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
-        for path, sha256 in media:
-            reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
-        print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
-    with Stage('Owner smoke') as stage:
-        allow(before, 2)
+        with Stage('Listener smoke') as stage:
+            cookie = sign_in(stage, playback.SMOKE)
+            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
+                 status=404, Cookie=cookie)
+            binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
+            listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}
+            media = []
+            for track, _, sha256 in songs:
+                tab = str(uuid.uuid4())
+                start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
+                play = json.loads(call(stage, 'POST', '/v1/plays', start, **listener)[1])['playId']
+                media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
+            for path, sha256 in media:
+                reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
+            print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
+    finally:
+        with Stage('Owner smoke') as stage:
+            allow(before, 2)
     with Stage('Bot smoke') as stage:
         cookie = sign_in(stage, playback.SMOKE_BOT)
         made = json.loads(call(stage, 'POST', '/v1/credentials', {

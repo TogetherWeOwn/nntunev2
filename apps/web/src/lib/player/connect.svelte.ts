@@ -8,11 +8,11 @@ import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand, SoloDevice } from './devicesApi.js';
 import type { Chosen } from './mediaController.js';
-import { currentTrack, selectTrack, type QueueState, type Track } from './queue.js';
+import { currentTrack, selectSame, selectTrack, type QueueState, type Track } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
-type PendingQueue = { current: Track; ids: DeviceTrackId[]; onSync?: () => void };
+type PendingQueue = { replacement: number; ids: DeviceTrackId[]; onSync?: () => void };
 
 const wireId = ({ id, recordingMbid }: { id: PlayId; recordingMbid?: RecordingId }): DeviceTrackId => recordingMbid && recordingMbid !== (id as string) ? `${recordingMbid}_${id}` : (id as string);
 const parseWire = (wire: DeviceTrackId): { recording: RecordingId; edition?: PlayId } => {
@@ -197,7 +197,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 type Asked = { seq: number; since: number; held?: boolean; sent?: boolean; anyway?: boolean; displaced?: boolean; canceled?: boolean; gone?: boolean };
 /** `seq` stays 0 while its handoff is not known, and `queue` holds a pick that is not selected yet. Once `shown`, a new pick is selected at once.
  * Before that, one more of the member's own `pauses` takes it back. */
-type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: Chosen; shown?: boolean };
+type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: Chosen; shown?: boolean; selected?: QueueState };
 
 export function createDeviceConnect(player: Player, makeApi: (device: NonNullable<Player['device']>) => Api = defaultApi) {
 	const { media, queue } = player;
@@ -341,7 +341,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_PREFIX));
 		if (mineQueue?.of !== of || mineQueue.filling !== filling || mineQueue.hints !== hints) {
 			const ahead = of.currentIndex < 0 ? [] : of.tracks.slice(of.currentIndex).map(hints ? queueId : wireId);
-			let pending = filling && of.tracks.includes(filling.current) ? filling.ids : [];
+			let pending = filling && filling.replacement === queue.replacement ? filling.ids : [];
 			if (!hints) pending = pending.map((id) => queueEntry(id).wire);
 			mineQueue = { of, filling, hints, queue: boundedQueue([...ahead, ...pending], receivedTransfer) };
 		}
@@ -892,6 +892,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	/** What plays here is another song, or was paused or resumed. */
 	function changed(): void {
 		if (picked?.queue && !picked.queue()) drop();
+		if (picked?.selected) {
+			// Next and Previous change the selection without removing the row.
+			if (!selectSame(picked.selected, queue.snapshot)) drop();
+			else picked.selected = queue.snapshot;
+		}
 		if (playing) { resumableId = undefined; waiting = false; }
 		// Another device's newer press stops this one as well, and replaces the pick on its own.
 		else if (picked && !picked.shown && !interrupted && picked.pauses !== media.pauses) drop('Canceled.');
@@ -973,7 +978,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		priorSelection = null;
 		if (!queue.sourceForQueuedPlay(current.id)) return;
 		// Resuming our own selection keeps any outstanding reads for that same queue.
-		if (read) filling = later.length ? { current, ids: later } : undefined;
+		if (read) filling = later.length ? { replacement: queue.replacement, ids: later } : undefined;
 		const pending = filling;
 		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000, restore: true }, here);
@@ -988,7 +993,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// Start and advance grants depend on the queue revision. Append between grants, even on a
 	// paused source, but never let a late response write into a replacement move.
 	async function fillQueue(pending: PendingQueue, read: ReturnType<typeof queueReader>, delay = THROTTLED_MS) {
-		const owns = () => filling === pending && !stopped && !queue.purging && queue.snapshot.tracks.includes(pending.current);
+		const owns = () => filling === pending && !stopped && !queue.purging && queue.replacement === pending.replacement;
 		let more: Track[] = [];
 		let at = 0, reading = true;
 		// A later batch can be slow. Publish the ready prefix on the normal syncs as well as
@@ -1002,7 +1007,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				delay = THROTTLED_MS;
 				if (more.length) {
 					queue.adoptCatalogueTracks(more.map((track) => track.id));
-					player.replaceQueue({ ...queue.snapshot, tracks: [...queue.snapshot.tracks, ...more] });
+					const { currentIndex, tracks } = queue.snapshot;
+					player.replaceQueue({ currentIndex: Math.max(0, currentIndex), tracks: [...tracks, ...more] });
+					pending.replacement = queue.replacement;
 					more = [];
 				}
 			}
@@ -1121,7 +1128,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const next = turn.queue?.();
 		if (!next) return;
 		player.stopPlayback();
-		if (player.replaceQueue(next)) turn.play = playSelection;
+		if (player.replaceQueue(next)) {
+			turn.play = playSelection;
+			turn.selected = queue.snapshot;
+		}
 		turn.queue = undefined;
 	}
 
@@ -1134,7 +1144,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		waiting = false;
 		// A press while one waits only changes what will play.
 		if (picked) {
-			Object.assign(picked, { play, pauses: media.pauses, queue: next, since: Date.now(), anyway: false });
+			Object.assign(picked, { selected: undefined, play, pauses: media.pauses, queue: next, since: Date.now(), anyway: false });
 			waits(picked);
 			if (picked.shown) selectPicked(picked);
 			return Promise.resolve();

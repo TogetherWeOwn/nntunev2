@@ -11,6 +11,7 @@ import {
 	previousTrack,
 	removeTrack,
 	restoreQueue,
+	selectSame,
 	selectTrack,
 	serializeQueue,
 	type Track
@@ -25,6 +26,16 @@ describe('demo fixture', () => {
 });
 
 describe('queue navigation', () => {
+	it('tracks the picked occurrence when two rows share a track object', () => {
+		const track = DEMO_TRACKS[0]!;
+		const picked = selectTrack(createQueue([track, track, DEMO_TRACKS[1]!]), 1);
+		expect(selectSame(picked, removeTrack(picked, 1))).toBeUndefined();
+		expect(selectSame(picked, removeTrack(picked, 0))?.currentIndex).toBe(0);
+		const moved = moveTrack(picked, 1, 0);
+		expect(selectSame(picked, moved)?.currentIndex).toBe(0);
+		expect(selectSame(picked, removeTrack(moved, 0))).toBeUndefined();
+	});
+
 	it('plays through next/prev and clamps at both ends (no wrap)', () => {
 		let q = createQueue(DEMO_TRACKS);
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[0]?.id);
