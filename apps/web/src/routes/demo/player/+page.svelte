@@ -7,8 +7,7 @@
 	import { onMount, tick } from 'svelte';
 	import {
 		applySoundPreference,
-		loadSoundPreference,
-		saveSoundPreference,
+		soundPreference,
 		type SoundPreference
 	} from '#lib/player/soundPreference.js';
 	import { page } from '$app/state';
@@ -102,6 +101,7 @@
 	);
 	let restored = $state(false);
 	let audioEl: HTMLAudioElement | undefined = $state();
+	const savedSound = soundPreference();
 	let sound = $state.raw<SoundPreference & { restricted?: boolean }>({ volume: 1, muted: false });
 	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
 
@@ -835,11 +835,7 @@
 		if (!element) return;
 		const actual = applySoundPreference(element, preference);
 		actual.restricted ||= sound.restricted ?? false;
-		if (persist) {
-			if (sound.volume !== actual.volume || sound.muted !== actual.muted) {
-				saveSoundPreference(safeStorage(), actual);
-			}
-		}
+		if (persist) savedSound.update(sound, actual);
 		sound = actual;
 	}
 
@@ -1184,7 +1180,7 @@
 	});
 
 	onMount(() => {
-		sound = loadSoundPreference(safeStorage());
+		sound = savedSound.load();
 		updateSound(sound, audioEl, false);
 		(window as unknown as { __seekStorm?: typeof seekStorm }).__seekStorm = seekStorm;
 		levelingEnabled = loadLevelingEnabled(safeStorage());

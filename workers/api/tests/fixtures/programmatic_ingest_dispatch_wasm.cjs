@@ -229,6 +229,25 @@ module.exports = (dispatch) => {
     assert.equal(locks, 2);
     assert.equal(fetch.mock.callCount(), 1);
     fetch.mock.restore();
+    await t.test('a file the library already holds is refused by name', async (subtest) => {
+      const plaintext = readFileSync(join(__dirname, '../../../../fixtures/synthetic-flac/admin-upload/fixture-1.flac'));
+      const replies = [];
+      const upload = (sendS3) => exercise({
+        sendApi: async (request) => {
+          const response = await dispatch(request, env);
+          const { error } = await response.clone().json();
+          if (request.url.endsWith('/complete')) replies.push([response.status, error]);
+          return response;
+        },
+        sendS3, base: origin, origin: env.PROGRAMMATIC_INGEST_S3_ORIGIN, bucket, bearer, library, plaintext,
+      });
+      const first = mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN);
+      assert.equal((await upload(first)).state, 'completed');
+      first.mock.restore();
+      replies.length = 0;
+      await assert.rejects(upload(mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN)));
+      assert.deepEqual(replies, [[409, 'already_stored']]);
+    });
     await t.test('client-sealed ciphertext completes through the armed dispatcher', async (subtest) => {
       const s3 = mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN);
       const plaintext = readFileSync(join(__dirname, '../../../../fixtures/synthetic-flac/private-staging/tone-b.flac'));
@@ -238,6 +257,21 @@ module.exports = (dispatch) => {
       });
       assert.equal(result.state, 'completed');
       assert.equal(s3.mock.callCount(), 9);
+    });
+    await t.test('a cancelled upload leaves its file free for a new session', async (subtest) => {
+      const plaintext = readFileSync(join(__dirname, '../../../../fixtures/synthetic-flac/private-staging/tone-a.flac'));
+      const steps = [];
+      const upload = (sendS3) => exercise({
+        sendApi: (request) => dispatch(request, env), sendS3, base: origin,
+        origin: env.PROGRAMMATIC_INGEST_S3_ORIGIN, bucket, bearer, library, plaintext,
+        report: ({ step }) => steps.push(step),
+      });
+      const broken = mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN, { sidecarStatus: 500 });
+      await assert.rejects(upload(broken), /^Error: complete HTTP 503, expected 200$/);
+      assert.equal(steps.at(-1), 'abort failed exercise');
+      broken.mock.restore();
+      const result = await upload(mockStorage(subtest, env.PROGRAMMATIC_INGEST_S3_ORIGIN));
+      assert.equal(result.state, 'completed');
     });
   });
 
@@ -344,7 +378,7 @@ module.exports = (dispatch) => {
   });
 };
 
-function mockStorage(t, origin) {
+function mockStorage(t, origin, { sidecarStatus = 200 } = {}) {
   const checksum = (bytes) => createHash('sha256').update(bytes).digest('base64');
   const etag = '"fixture-etag"';
   let mediaKey, wire, sidecar;
@@ -398,6 +432,7 @@ function mockStorage(t, origin) {
     }
     assert.match(key, /^media-digests\/[0-9a-f]{32}\/[0-9a-f]{32}\/[0-9a-f]{32}\/00000000$/);
     if (method === 'PUT') {
+      if (sidecarStatus !== 200) return new Response(null, { status: sidecarStatus });
       sidecar = Buffer.from(await request.arrayBuffer());
       assert.equal(request.headers.get('x-amz-checksum-sha256'), checksum(sidecar));
       return new Response(null, { headers: { 'x-amz-version-id': 'fixture-sidecar-version' } });

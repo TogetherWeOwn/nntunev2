@@ -47,8 +47,7 @@
 		if (!mix) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		const made = await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) });
-		if (made) pushToast(`Saved ${name} to Your Library`);
+		await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) }, () => pushToast(`Saved ${name} to Your Library`));
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>
@@ -72,7 +71,7 @@
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
-			onplay={(picked) => mixes.act((session) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), undefined, session))} />
+			onplay={(picked) => mixes.act((session) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), picked.id, session))} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>

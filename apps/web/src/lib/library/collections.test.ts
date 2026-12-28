@@ -39,9 +39,17 @@ describe('member collections', () => {
 	});
 
 	it('rejects oversized, malformed and duplicate pages', async () => {
-		for (const payload of [{ items: [] }, [null], [release, { ...release, mbid: id.toUpperCase() }], Array(COLLECTION_LIMIT + 1).fill(release)]) {
-			await expect(loadCollections(clientFor(payload), 'albums')).rejects.toThrow();
-		}
+		const albums = (payload: unknown) => loadCollections(clientFor(payload), 'albums');
+		await expect(albums({ items: [] })).rejects.toThrow('Invalid catalogue page');
+		await expect(albums([null])).rejects.toThrow('Invalid catalogue row');
+		await expect(albums([release, { ...release, mbid: id.toUpperCase() }])).rejects.toThrow('Duplicate catalogue row');
+
+		const page = Array.from({ length: COLLECTION_LIMIT + 1 }, (_, index) => ({
+			...release,
+			mbid: `abcdef00-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+		}));
+		await expect(albums(page.slice(0, COLLECTION_LIMIT))).resolves.toHaveLength(COLLECTION_LIMIT);
+		await expect(albums(page)).rejects.toThrow('Invalid catalogue page');
 	});
 
 	it('sorts and filters loaded rows without changing catalogue order', async () => {
