@@ -40,7 +40,7 @@ afterEach(() => void vi.useRealTimers());
 /** A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
  * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
  * a test sends by hand, one entry for each request. The first part of a piece holds its first second. */
-async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true) {
+async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true, audioEndMs = starts.at(-1)!) {
 	const requests: number[] = [];
 	const sent: string[] = [];
 	const pieces: WeakRef<ArrayBuffer>[] = [];
@@ -51,6 +51,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	let last = -1;
 	let target = 0;
 	let allowLate = true;
+	let finished = false;
 	const report = () => {
 		const sent = { ...status };
 		setTimeout(() => link.handlers?.onStatus(sent), 1);
@@ -58,14 +59,16 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	const decode = (n: number) => {
 		if (status.lateMs >= 0) return;
 		const start = n === 0 ? 0 : starts[n]! + FRAME_MS;
-		const end = starts[n + 1]!;
+		const end = Math.min(starts[n + 1]!, audioEndMs);
 		status.hasInfo = true;
-		if (n === first && start > target && !allowLate) status.lateMs = start;
+		if (n === first && start >= end) Object.assign(status, { starved: true, queued: 0 });
+		else if (n === first && start > target && !allowLate) status.lateMs = start;
 		else {
 			if (end > target) status.seekReady = true;
 			status.decodedUntilMs = Math.min(end, status.positionMs + RING_MS);
 			if (end < status.positionMs + RING_MS) Object.assign(status, { starved: true, queued: 0 });
 		}
+		if (finished && status.starved && status.queued === 0) status.state = 'ended';
 		report();
 	};
 	const link = {
@@ -75,6 +78,8 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 			if (msg.type !== 'seek') return { code: 0 };
 			sent.push('seek');
 			first = -1;
+			finished = false;
+			status.state = 'paused';
 			target = msg.ms;
 			allowLate = msg.allowLate;
 			Object.assign(status, { starved: true, queued: 0, seekReady: false, seekSeq: msg.seq, lateMs: -1, positionMs: msg.ms, decodedUntilMs: msg.ms });
@@ -83,6 +88,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 			return reply;
 		},
 		post: (msg: Scoped) => {
+			if (msg.type === 'finish') finished = true;
 			if (msg.type === 'piece') {
 				if (answers[msg.n]) sent.push(`${msg.n}:${msg.first ? 'first ' : ''}${[...new Uint8Array(msg.bytes)]}${msg.last ? ' last' : ''}`);
 				if (first < 0) first = msg.n;
@@ -297,6 +303,35 @@ test('a jump into the frame on a border between two pieces lands', async () => {
 	await jump(49_500);
 	await jump(50_050);
 	expect(requests).toEqual([0, 4, 5]);
+});
+
+test('a jump into the end of a frame that starts in the piece before steps back to it', async () => {
+	const { playback, requests, jump } = await open([0, 10_000, 20_340, 20_400]);
+	const ended = vi.fn();
+	playback.addEventListener('ended', ended);
+	await jump(20_380);
+	expect(requests).toEqual([0, 2, 1]);
+	expect(ended).not.toHaveBeenCalled();
+});
+
+test('a jump past the end of audio that is shorter than its track ends the song', async () => {
+	const { playback, requests } = await open([0, 10_000, 20_000, 30_000], 100, {}, true, 25_000);
+	const [landed, ended] = [vi.fn(), vi.fn()];
+	playback.addEventListener('ended', ended);
+	void playback.seek(28_000).then(landed);
+	await vi.advanceTimersByTimeAsync(3_000);
+	expect(landed).toHaveBeenCalledOnce();
+	expect(ended).toHaveBeenCalledOnce();
+	expect(requests).toEqual([0, 2, 1]);
+});
+
+test('a learned start in a quiet part does not delay the request behind a loud part', async () => {
+	// Quiet and loud half minutes. A loud piece holds half as much sound as a quiet one.
+	const starts = [0, 15, 30, 37.5, 45, 52.5, 60, 75, 90, 97.5, 105, 112.5, 120].map((s) => s * 1_000);
+	const { playback, requests, jump, listen } = await open(starts);
+	await jump(22_000);
+	while (playback.positionMs() < 55_500) await listen(500);
+	expect(requests).toEqual([0, 2, 1, 3, 4, 5, 6]);
 });
 
 test('a worklet without part support gets just one complete piece after a rollback', async () => {

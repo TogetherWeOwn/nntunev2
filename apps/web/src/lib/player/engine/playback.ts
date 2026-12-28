@@ -254,7 +254,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.current === 'playing') {
 			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
 		}
-		if (status.state === 'ended' && !this.endedSent) {
+		// A jump that found no sound yet may still step back to it.
+		const passedOver = this.seekJob !== null && !status.seekReady;
+		if (status.state === 'ended' && !this.endedSent && !passedOver) {
 			this.endedSent = true;
 			this.dispatchEvent(new Event('ended'));
 		} else if (status.state !== 'ended') {
@@ -485,9 +487,12 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.inputFinished) return;
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
-		const ahead = this.bufferedUntilMs() - s.positionMs;
 		// After a short landing piece, a cached successor may already need the full load time.
 		const early = this.pushed > this.landed.piece || s.positionMs - this.landed.ms >= STAYED_MS;
+		// Behind a loud part the learned starts promise too much sound. The even guess caps them until decoding has passed it.
+		const evenMs = next * PIECE_MS;
+		const until = Math.min(this.bufferedUntilMs(), early && evenMs > s.decodedUntilMs ? evenMs : Infinity);
+		const ahead = until - s.positionMs;
 		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
 		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
@@ -509,6 +514,16 @@ export class Playback extends EventTarget implements EnginePlayback {
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
 			await this.feed(this.pushed + 1);
 			this.again = true;
+		} else if (s.starved && s.queued === 0 && this.inputFinished) {
+			// The last piece can hold only the tail of a frame that starts in the one before it.
+			if (job.piece > 0 && this.pushed === job.piece) {
+				job.piece--;
+				job.dragged = false;
+				return this.restartSeek(job);
+			}
+			// The audio is shorter than the track says, so nothing is left to play here.
+			job.done();
+			this.onStatus(s);
 		}
 	}
 
