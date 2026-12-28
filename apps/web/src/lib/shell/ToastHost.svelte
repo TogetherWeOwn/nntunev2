@@ -22,7 +22,7 @@
 
 <div {@attach measureStack} class="nt-toasts" role="status" aria-live="polite">
 	{#each toasts as toast (toast.id)}
-		<div class="nt-toast" data-testid="toast">
+		<div {@attach (node) => node.scrollIntoView({ block: 'nearest' })} class="nt-toast" data-testid="toast">
 			{#if toast.message}<span>{toast.message}</span>{/if}
 			{#if toast.requestId}<ErrorReference reference={toast.requestId} />{/if}
 			{#if toast.action}

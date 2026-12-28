@@ -88,3 +88,34 @@ test('each failed mix request copies its own code while notifications are visibl
 	await expect(notifications).toHaveCount(2);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
+
+test('a mix save error is readable while a failed request notification is still present', async ({ page, context }) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.setViewportSize({ width: 320, height: 568 });
+	await installHomeMocks(page);
+	const mix = {
+		id: 'daily-1', kind: 'daily', title: 'Daily Mix 1',
+		tracks: tracks.filter((track) => track.available).slice(0, 6),
+		missing: tracks.filter((track) => !track.available).slice(0, 1)
+	};
+	await page.route('**/v1/me/mixes*', (route) => route.fulfill({
+		json: { generated_for: '2026-12-09', mixes: [mix] }
+	}));
+	const failure = { code: 'unavailable', message: 'down', retryable: true };
+	await page.route('**/v1/track-requests', (route) => route.fulfill({
+		status: 503, json: { ...failure, request_id: reference }
+	}));
+	await page.goto('/made-for-you/daily-1');
+	await page.getByRole('button', { name: /^Request / }).click();
+	const request = page.getByTestId('toast').filter({ hasText: reference });
+	await expect(request).toBeInViewport();
+
+	await page.route('**/v1/me/playlists', (route) => route.fulfill({
+		status: 503, json: { ...failure, request_id: 'fedcba9876543210' }
+	}));
+	await page.evaluate(() => scrollTo(0, 0));
+	await page.getByRole('button', { name: 'Save to Your Library' }).click();
+	await expect(page.getByText('We couldn’t make that playlist.')).toBeInViewport({ ratio: 1, timeout: 2000 });
+	await request.getByRole('button', { name: 'Copy code' }).click({ timeout: 2000 });
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reference);
+});
