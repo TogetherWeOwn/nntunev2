@@ -34,6 +34,9 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
             && crate::native_rest::member_library_item(path).is_some_and(|(_, _, pin)| !pin))
     {
         MEMBER_LIST_BODY_LIMIT_BYTES
+    } else if method == "POST" && path.starts_with("/v1/me/devices/") {
+        // A device's queue rides on its sync and on a transfer: up to member_devices::MAX_QUEUE ids.
+        MEMBER_LIST_BODY_LIMIT_BYTES
     } else if method == "POST"
         && matches!(
             path,
@@ -636,12 +639,13 @@ pub trait Store {
         async { Ok(Default::default()) }
     }
 
+    /// With whether the plan has room for this start beside the devices that play.
     fn open_browser_playback(
         &self,
         _claims: &SessionClaims,
         _start: &crate::private_playback::browser::BrowserStart,
         _config: &Config,
-    ) -> impl Future<Output = Result<Option<browser_playback_relay::BrowserReceipt>, StoreError>>
+    ) -> impl Future<Output = Result<Option<(browser_playback_relay::BrowserReceipt, bool)>, StoreError>>
     {
         async { Ok(None) }
     }
@@ -826,11 +830,50 @@ pub trait Store {
     }
 
     #[cfg(not(feature = "browser-playback-worker"))]
+    fn device_handoff(
+        &self,
+        _user_id: &str,
+        _destination: &str,
+        _handoff: &crate::member_devices::Handoff,
+    ) -> impl Future<Output = Result<crate::member_devices::HandoffOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
     fn device_remove(
         &self,
         _user_id: &str,
         _device_id: &str,
+        _sign_off: &crate::member_devices::SignOff,
     ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn device_remove_session(
+        &self,
+        _user_id: &str,
+        _account_session: Option<&str>,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Ok(()) }
+    }
+
+    fn device_stop_others(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+        _visit: u32,
+    ) -> impl Future<Output = Result<(bool, Option<crate::member_devices::Solo>), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    fn device_unsynced(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+        _visit: u32,
+        _report: &crate::member_devices::Unsynced,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -1501,6 +1544,24 @@ pub trait Store {
         _source_ip: &str,
         _now: u64,
     ) -> impl Future<Output = Result<AdminWriteOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+    fn admin_plan_streams(
+        &self,
+        _actor_user_id: &str,
+    ) -> impl Future<Output = Result<Option<Vec<crate::plan_streams::PlanStreams>>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+    fn admin_set_plan_streams(
+        &self,
+        _actor_user_id: &str,
+        _plan_id: &str,
+        _expected: u32,
+        _max_concurrent_streams: u32,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::plan_streams::SetOutcome, StoreError>> {
         async { Err(StoreError) }
     }
     fn record_play_signal(
@@ -5044,21 +5105,23 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    match ctx
+    let revoked = match ctx
         .store
         .revoke_single_session(&claims.session_id, &claims.user_id)
         .await
     {
-        Ok(true) => {}
-        Ok(false) => {
-            let mut resp = json_response(200, serde_json::json!({"ok": true}));
-            resp.set_cookie = Some(session::clear_cookie_header());
-            return resp;
-        }
+        Ok(revoked) => revoked,
         Err(_) => return internal(),
-    }
-    ctx.audit(&claims.user_id, session::LOGOUT_AUDIT_ACTION, true)
+    };
+    #[cfg(not(feature = "browser-playback-worker"))]
+    let _ = ctx
+        .store
+        .device_remove_session(&claims.user_id, Some(&claims.session_id))
         .await;
+    if revoked {
+        ctx.audit(&claims.user_id, session::LOGOUT_AUDIT_ACTION, true)
+            .await;
+    }
     let mut resp = json_response(200, serde_json::json!({"ok": true}));
     resp.set_cookie = Some(session::clear_cookie_header());
     resp
@@ -5083,6 +5146,8 @@ where
         Ok(revoked) => revoked,
         Err(_) => return internal(),
     };
+    #[cfg(not(feature = "browser-playback-worker"))]
+    let _ = ctx.store.device_remove_session(&claims.user_id, None).await;
     ctx.audit(&claims.user_id, "session.revoke_all", true).await;
     if revoked_native > 0 {
         ctx.audit(&claims.user_id, "native_credentials_revoked_all", true)
@@ -6948,6 +7013,8 @@ mod daylist;
 
 #[path = "api_playback_http.rs"]
 mod api_playback_http;
+#[path = "plan_streams_http.rs"]
+mod plan_streams_http;
 #[path = "ripping_http.rs"]
 mod ripping_http;
 
@@ -8646,6 +8713,22 @@ where
             return invalid_request();
         }
     }
+    if let Some(device) = &input.device {
+        if device.plays() && input.play_id.is_none() {
+            return invalid_request();
+        }
+        match ctx
+            .store
+            .device_unsynced(&claims.user_id, &input.session_id, input.visit, device)
+            .await
+        {
+            // It may play on only while its play is still the member's newest one.
+            Ok(Some(false)) if device.plays() => {}
+            Ok(Some(stop)) => return json_response(200, serde_json::json!({ "stop": stop })),
+            Ok(None) => return invalid_request(),
+            Err(_) => return unavailable(),
+        }
+    }
     let challenge = if input.play_id.is_none() {
         match ctx
             .turnstile_play_gate(&claims.user_id, input.challenge.as_ref())
@@ -8657,12 +8740,12 @@ where
     } else {
         None
     };
-    let receipt = match ctx
+    let (receipt, room) = match ctx
         .store
         .open_browser_playback(&claims, &input, ctx.cfg)
         .await
     {
-        Ok(Some(receipt)) => receipt,
+        Ok(Some(opened)) => opened,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
@@ -8676,6 +8759,25 @@ where
             .is_some_and(|id| *id != receipt.lease.play_id)
     {
         return not_found();
+    }
+    if input.check {
+        // It names no play, because none was kept. A pass that this request earned still counts.
+        let pass = challenge.filter(|reply| reply.get("pass").is_some());
+        let mut reply = serde_json::json!({ "turnstile": pass, "room": room });
+        if input.stop_others {
+            match ctx
+                .store
+                .device_stop_others(&claims.user_id, &input.session_id, input.visit)
+                .await
+            {
+                Ok((playing, solo)) => {
+                    reply["playing"] = playing.into();
+                    reply["solo"] = serde_json::json!(solo);
+                }
+                Err(_) => return unavailable(),
+            }
+        }
+        return json_response(200, reply);
     }
     let server_pub = match input.client_pub.as_deref() {
         Some(client_pub) => match ctx
@@ -10684,7 +10786,11 @@ where
     );
     let optional = playback || matches!(route, PrivateSession);
     #[cfg(not(feature = "browser-playback-worker"))]
-    let optional = optional || matches!(route, DeviceSync | DeviceCommand(_) | DeviceRemove(_));
+    let optional = optional
+        || matches!(
+            route,
+            DeviceSync | DeviceCommand(_) | DeviceHandoff(_) | DeviceRemove(_)
+        );
     let binding = if required || (optional && expected.is_some()) {
         match require_session_binding(&claims, expected) {
             Ok(binding) => Some(binding),
@@ -10712,8 +10818,12 @@ where
             heap_route(|| member_devices_http::command(ctx, req, &claims, target)).await
         }
         #[cfg(not(feature = "browser-playback-worker"))]
+        DeviceHandoff(target) => {
+            heap_route(|| member_devices_http::handoff(ctx, req, &claims, target)).await
+        }
+        #[cfg(not(feature = "browser-playback-worker"))]
         DeviceRemove(target) => {
-            heap_route(|| member_devices_http::remove(ctx, &claims, target)).await
+            heap_route(|| member_devices_http::remove(ctx, req, &claims, target)).await
         }
         PlayIssue | PlayHeartbeat | PlayEnd(_) => {
             let strict = binding.is_some();
@@ -11084,6 +11194,12 @@ where
         ("PUT", path) if path.starts_with(api_playback_http::ADMIN_ITEM_PREFIX) => {
             heap_route(|| api_playback_http::approve(ctx, req)).await
         }
+        ("GET", plan_streams_http::ADMIN_PATH) => {
+            heap_route(|| plan_streams_http::list(ctx, req)).await
+        }
+        ("PUT", path) if path.starts_with(plan_streams_http::ADMIN_ITEM_PREFIX) => {
+            heap_route(|| plan_streams_http::set(ctx, req)).await
+        }
         ("GET", ripping_http::ADMIN_PATH) => heap_route(|| ripping_http::overview(ctx, req)).await,
         ("POST", "/v1/admin/ingest") => heap_route(|| admin_ingest_upload(ctx, req)).await,
         ("GET", path) if path == "/v1/admin/ingest" || path.starts_with("/v1/admin/ingest?") => {
@@ -11219,6 +11335,10 @@ pub(crate) mod tests {
 
     mod track_requests_http {
         include!("track_requests_http_tests.rs");
+    }
+
+    mod plan_streams_http {
+        include!("plan_streams_http_tests.rs");
     }
 
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
@@ -12234,10 +12354,11 @@ pub(crate) mod tests {
             _: &SessionClaims,
             _: &crate::private_playback::browser::BrowserStart,
             _: &Config,
-        ) -> Result<Option<browser_playback_relay::BrowserReceipt>, StoreError> {
+        ) -> Result<Option<(browser_playback_relay::BrowserReceipt, bool)>, StoreError> {
             self.browser_playback_opens
                 .set(self.browser_playback_opens.get() + 1);
-            Ok(self.browser_receipt.borrow().clone())
+            let receipt = self.browser_receipt.borrow().clone();
+            Ok(receipt.map(|receipt| (receipt, false)))
         }
 
         async fn open_protected_play(
@@ -12996,6 +13117,7 @@ pub(crate) mod tests {
             let slot = match crate::playback::choose_lease_slot(
                 &slots,
                 session_id,
+                &Default::default(),
                 max_streams,
                 takeover,
                 now,
@@ -13003,7 +13125,16 @@ pub(crate) mod tests {
                 crate::playback::SlotChoice::Held { retry_after_secs } => {
                     return Ok(crate::playback::LeaseAcquire::Held { retry_after_secs });
                 }
-                crate::playback::SlotChoice::Use(slot) => slot,
+                crate::playback::SlotChoice::Use { slot, ends } => {
+                    for ended in ends {
+                        let row = match ended {
+                            0 => leases.get_mut(user_id),
+                            _ => extra.get_mut(&(user_id.to_string(), ended)),
+                        };
+                        row.unwrap().expires_at = 0;
+                    }
+                    slot
+                }
             };
             let existing = if slot == 0 {
                 leases.get(user_id)
@@ -14514,6 +14645,62 @@ pub(crate) mod tests {
                 serde_json::json!({"old": previous, "new": new_role}),
             ));
             Ok(AdminWriteOutcome::Applied(Some(previous)))
+        }
+        async fn admin_plan_streams(
+            &self,
+            actor_user_id: &str,
+        ) -> Result<Option<Vec<crate::plan_streams::PlanStreams>>, StoreError> {
+            if !crate::admin::is_admin_role(self.user_role(actor_user_id).await?.as_deref()) {
+                return Ok(None);
+            }
+            let plans = self.plans.borrow();
+            Ok(Some(
+                plans
+                    .iter()
+                    .filter(|plan| plan.id != "free")
+                    .map(|plan| crate::plan_streams::PlanStreams {
+                        plan_id: plan.id.clone(),
+                        max_concurrent_streams: plan.max_concurrent_streams as u32,
+                    })
+                    .collect(),
+            ))
+        }
+        async fn admin_set_plan_streams(
+            &self,
+            actor_user_id: &str,
+            plan_id: &str,
+            expected: u32,
+            max_concurrent_streams: u32,
+            source_ip: &str,
+            now: u64,
+        ) -> Result<crate::plan_streams::SetOutcome, StoreError> {
+            use crate::plan_streams::SetOutcome;
+            if !crate::admin::is_admin_role(self.user_role(actor_user_id).await?.as_deref()) {
+                return Ok(SetOutcome::ActorNotAdmin);
+            }
+            let mut plans = self.plans.borrow_mut();
+            let Some(plan) = plans.iter_mut().find(|plan| plan.id == plan_id) else {
+                return Ok(SetOutcome::PlanMissing);
+            };
+            let previous = plan.max_concurrent_streams as u32;
+            if previous != expected {
+                return Ok(SetOutcome::Stale);
+            }
+            if previous != max_concurrent_streams {
+                plan.max_concurrent_streams = u64::from(max_concurrent_streams);
+                self.audits.borrow_mut().push(vault::audit_event_extended(
+                    actor_user_id,
+                    crate::plan_streams::CHANGED_AUDIT_ACTION,
+                    true,
+                    source_ip,
+                    now,
+                    None,
+                    serde_json::json!({
+                        "plan_id": plan_id, "old": previous, "new": max_concurrent_streams,
+                    }),
+                ));
+            }
+            Ok(SetOutcome::Applied { previous })
         }
         async fn track_request_plan_features(
             &self,
@@ -24774,6 +24961,8 @@ pub(crate) mod tests {
     include!("listen_history_receiver_tests.rs");
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
     include!("search_playable_postgres_tests.rs");
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    include!("plan_streams_postgres_tests.rs");
 
     fn assert_play_bearer_refused(
         h: &Harness,
@@ -25477,11 +25666,18 @@ pub(crate) mod tests {
         );
         let second = mint_secret(&serde_json::from_str(&minted.body).unwrap());
         let call = |key: &str, n: u64, now: u64, play: &serde_json::Value| {
-            let id = &play["play_id"];
-            let (path, body) = match n % 5 {
+            // Calls 4 to 7 of every 8 repeat the four live calls for an unknown track or play.
+            let unknown = serde_json::json!("noPlay");
+            let id = if n % 8 < 4 {
+                &play["play_id"]
+            } else {
+                &unknown
+            };
+            let track = if n % 8 == 4 { "nope" } else { "track-9" };
+            let (path, body) = match n % 4 {
                 0 => (
                     "/v1/plays".into(),
-                    serde_json::json!({"track_id": "track-9", "session_id": "p"}),
+                    serde_json::json!({"track_id": track, "session_id": "p"}),
                 ),
                 1 => (
                     "/v1/plays".into(),
@@ -25493,18 +25689,14 @@ pub(crate) mod tests {
                         "session_id": "p", "play_id": id, "lease_epoch": play["lease_epoch"],
                     }),
                 ),
-                3 => (
+                _ => (
                     end_path(id.as_str().unwrap()),
                     serde_json::json!({"session_id": "p", "lease_epoch": play["lease_epoch"]}),
-                ),
-                _ => (
-                    "/v1/plays".into(),
-                    serde_json::json!({"track_id": "nope", "session_id": "p"}),
                 ),
             };
             let mut ctx = h.ctx();
             ctx.now = now;
-            ctx.source_ip = format!("198.51.100.{}", n / 5 % 4 + 1);
+            ctx.source_ip = format!("198.51.100.{}", n / 4 % 4 + 1);
             let req = Request {
                 method: "POST".into(),
                 path,
@@ -25519,22 +25711,29 @@ pub(crate) mod tests {
         let mut play = serde_json::Value::Null;
         for n in 0..300 {
             let resp = call(&secret, n, NOW, &play);
-            let expected = if n % 5 == 4 { 404 } else { 200 };
-            assert_eq!(resp.status, expected, "call {n}: {}", resp.body);
-            if n % 5 == 0 {
-                play = serde_json::from_str(&resp.body).unwrap();
+            let status = match n % 8 {
+                4 => 404,
+                5 => 409,
+                _ => 200,
+            };
+            assert_eq!(resp.status, status, "call {n}: {}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            match n % 8 {
+                0 => play = body,
+                6 | 7 => assert_eq!(body["lease"], "superseded", "call {n}"),
+                _ => {}
             }
         }
         let resp = call(&second, 0, NOW + 59, &play);
         assert_eq!(resp.status, 200, "{}", resp.body);
         let play = serde_json::from_str(&resp.body).unwrap();
         let held = h.store.playback_leases.borrow().clone();
-        for n in 0..5 {
+        for n in 0..8 {
             let refused = call(&secret, n, NOW + 59, &play);
             assert_eq!(
                 refused.status,
                 crate::rate_limit::RATE_LIMIT_STATUS,
-                "route {n}"
+                "call {n}"
             );
             assert_eq!(refused.retry_after, Some(60));
         }

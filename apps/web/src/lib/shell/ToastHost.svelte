@@ -4,15 +4,25 @@
 
 	let { toasts }: { toasts: Toast[] } = $props();
 
+	function measureStack(stack: HTMLElement) {
+		const style = document.documentElement.style;
+		const observer = new ResizeObserver(() => style.setProperty('--nt-toasts-h', `${stack.clientHeight}px`));
+		observer.observe(stack);
+		return () => {
+			observer.disconnect();
+			style.removeProperty('--nt-toasts-h');
+		};
+	}
+
 	function onToastAction(toast: Toast): void {
 		toast.action?.run();
 		dismissToast(toast.id);
 	}
 </script>
 
-<div class="nt-toasts" role="status" aria-live="polite">
+<div {@attach measureStack} class="nt-toasts" role="status" aria-live="polite">
 	{#each toasts as toast (toast.id)}
-		<div class="nt-toast" data-testid="toast">
+		<div {@attach (node) => node.scrollIntoView({ block: 'nearest' })} class="nt-toast" data-testid="toast">
 			{#if toast.message}<span>{toast.message}</span>{/if}
 			{#if toast.requestId}<ErrorReference reference={toast.requestId} />{/if}
 			{#if toast.action}
@@ -32,6 +42,11 @@
 		flex-direction: column;
 		gap: var(--nt-space-2);
 		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
+	}
+
+	:global(body:has(.duration.ask .failure)) .nt-toasts {
+		max-block-size: 35dvh;
+		overflow-y: auto;
 	}
 
 	.nt-toast {
