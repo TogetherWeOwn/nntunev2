@@ -1643,7 +1643,9 @@ fn request_fulfilment_never_promises_a_member_what_only_the_owner_can_play() {
     let (mut h, _) = ready_album(&[(RELEASE, &[SONG_A])]);
     publish(&h, SONG_A, RELEASE);
     seed_user(&h, "member1", "member@example.com");
+    let cohort = h.config.private_listening.take();
     let member = magic_login(&h, "member@example.com");
+    h.config.private_listening = cohort;
     h.config.track_requests_paid = true;
     paid(&h, "member1", "plus");
     let id = h.store.track_requests.borrow()[0].id.clone();
