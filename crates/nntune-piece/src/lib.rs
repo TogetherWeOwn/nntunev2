@@ -7,7 +7,7 @@ mod seal;
 
 pub use geometry::PieceGeometry;
 pub use keys::{Agreement, PieceKey, PublicKey, SharedSecret, TransportKey};
-pub use seal::{open_piece, seal_piece, seal_piece_for, Header, SealedPiece};
+pub use seal::{open_piece, seal_piece, seal_piece_for, Header, PieceSealer, SealedPiece};
 
 pub const PROTOCOL_VERSION: u8 = 3;
 pub const PIECE_MS: u64 = 10_000;
