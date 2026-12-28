@@ -7,3 +7,5 @@
 ## Where tests live
 
 Tests sit next to the code they cover; for a full-browser `e2e/` journey, point `E2E_BASE_URL` at a `preview:site` PR preview (there is no staging deploy).
+
+What a listener sees in any client is in the [playback reference](./16_playback_reference.md). Every client runs the same scenarios.

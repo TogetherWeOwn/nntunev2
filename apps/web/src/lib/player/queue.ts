@@ -141,6 +141,15 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 	return { ...state, currentIndex: index };
 }
 
+/** `later` with the entry current that `state` has as current, or undefined once that one is gone. A song can be in the queue twice, so
+ * its copies are counted. */
+export function selectSame(state: QueueState, later: QueueState): QueueState | undefined {
+	const id = currentTrack(state)?.id;
+	const copies = later.tracks.flatMap((track, index) => track.id === id ? [index] : []);
+	const before = state.tracks.slice(0, state.currentIndex).filter((track) => track.id === id).length;
+	return copies.length ? selectTrack(later, copies[Math.min(before, copies.length - 1)]!) : undefined;
+}
+
 export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
 	const existingRecording = recordingOf(queued);
 	const incomingRecording = recordingOf(incoming);
@@ -230,41 +239,55 @@ export function insertTracks(
 	incoming: readonly Track[],
 	beforeId: string | null = null
 ): QueueState {
-	const existing = new Map(state.tracks.map((track) => [track.id, track]));
+	const existing = new Map<string, Track>();
+	for (const track of state.tracks) {
+		const prior = existing.get(track.id);
+		existing.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
+	}
 	if (beforeId !== null && !existing.has(beforeId)) return state;
-	const moving = new Map<string, Track>();
+	// One copy of a song can know the recording or artist that another lacks, and each of them must be skipped once that is hidden.
+	const known = new Map<string, Track>(existing);
 	for (const track of incoming) {
 		if (!track.id) continue;
-		const prior = moving.get(track.id) ?? existing.get(track.id);
-		moving.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
+		const prior = known.get(track.id);
+		known.set(track.id, prior ? mergeTrackIdentity(prior, track) : track);
 	}
-	if (moving.size === 0 || (beforeId !== null && moving.has(beforeId))) return state;
-	const remaining = state.tracks.filter((track) => !moving.has(track.id));
-	const at = beforeId === null ? remaining.length : remaining.findIndex((track) => track.id === beforeId);
-	const tracks = [...remaining.slice(0, at), ...moving.values(), ...remaining.slice(at)];
+	// A repeat in `incoming` stays: a playlist can hold one song in several places.
+	const moving = incoming.filter((track) => track.id).map((track) =>
+		mergeTrackIdentity(existing.get(track.id) ?? track, known.get(track.id)!));
+	const ids = new Set(moving.map((track) => track.id));
+	if (moving.length === 0 || (beforeId !== null && ids.has(beforeId))) return state;
+	// Positions, not ids, say which entry is which: the queue can hold one song twice.
+	const kept = state.tracks.flatMap((track, index) => (ids.has(track.id) ? [] : [{ track, index }]));
+	const upcoming = kept.findIndex(({ track, index }) => track.id === beforeId && index > state.currentIndex);
+	const at = beforeId === null ? kept.length
+		: upcoming >= 0 ? upcoming : kept.findIndex(({ track }) => track.id === beforeId);
+	const tracks = [...kept.slice(0, at), ...moving.map((track) => ({ track })), ...kept.slice(at)].map(({ track }) => track);
 	if (tracks.length === state.tracks.length && tracks.every((track, index) => track === state.tracks[index])) {
 		return state;
 	}
-	const currentId = currentTrack(state)?.id;
-	return {
-		tracks,
-		currentIndex: currentId === undefined ? 0 : tracks.findIndex((track) => track.id === currentId)
-	};
+	const current = currentTrack(state);
+	const stays = kept.findIndex(({ index }) => index === state.currentIndex);
+	const currentIndex = !current ? 0 : stays < 0 ? at + moving.findIndex((track) => track.id === current.id)
+		: stays < at ? stays : stays + moving.length;
+	return { tracks, currentIndex };
 }
 
 export function insertTracksNext(state: QueueState, incoming: readonly Track[]): QueueState {
-	const current = currentTrack(state);
-	const currentId = current?.id;
+	const currentId = currentTrack(state)?.id;
 	let base = state;
-	if (current) {
-		let updated = current;
-		for (const track of incoming) {
-			if (track.id === currentId) updated = mergeTrackIdentity(updated, track);
-		}
-		if (updated !== current) {
-			const tracks = [...state.tracks];
-			tracks[state.currentIndex] = updated;
-			base = { ...state, tracks };
+	if (currentId !== undefined) {
+		const same = incoming.filter((track) => track.id === currentId);
+		if (same.length > 0) {
+			let changed = false;
+			const updated = state.tracks.map((entry) => {
+				if (entry.id !== currentId) return entry;
+				let merged = entry;
+				for (const track of same) merged = mergeTrackIdentity(merged, track);
+				if (merged !== entry) changed = true;
+				return merged;
+			});
+			if (changed) base = { ...state, tracks: updated };
 		}
 	}
 	const tracks = incoming.filter((track) => track.id !== currentId);
@@ -291,14 +314,14 @@ export function moveTrack(state: QueueState, from: number, to: number): QueueSta
 	) {
 		return state;
 	}
-	const currentId = currentTrack(state)?.id ?? null;
 	const tracks = [...state.tracks];
 	const [moved] = tracks.splice(from, 1);
 	tracks.splice(to, 0, moved!);
-	return {
-		tracks,
-		currentIndex: currentId === null ? state.currentIndex : tracks.findIndex((t) => t.id === currentId)
-	};
+	// By position, not id: a queue may hold the same edition twice.
+	const current = state.currentIndex;
+	const currentIndex = current < 0 ? current : from === current ? to
+		: from < current && to >= current ? current - 1 : from > current && to <= current ? current + 1 : current;
+	return { tracks, currentIndex };
 }
 
 export function moveToTop(state: QueueState, index: number): QueueState {
@@ -452,6 +475,10 @@ function decodeIdentities(raw: unknown, allowedIds: ReadonlySet<string>): Map<Pl
 }
 
 export function serializeQueue(state: QueueState): string {
+	const orderIds = state.tracks.map((t) => t.id);
+	const currentId = currentTrack(state)?.id ?? null;
+	// Only a song the order holds twice needs its position to say which copy is current.
+	const repeated = orderIds.filter((id) => id === currentId).length > 1;
 	const identities: Record<string, SavedIdentity> = Object.create(null);
 	let hasIdentities = false;
 	for (const track of state.tracks) {
@@ -462,8 +489,9 @@ export function serializeQueue(state: QueueState): string {
 		}
 	}
 	return JSON.stringify({
-		orderIds: state.tracks.map((t) => t.id),
-		currentId: currentTrack(state)?.id ?? null,
+		orderIds,
+		currentId,
+		...(repeated && { currentIndex: state.currentIndex }),
 		...(hasIdentities && { identities })
 	});
 }
@@ -479,14 +507,13 @@ export function decodeQueue(
 	try {
 		const parsed = JSON.parse(raw) as unknown;
 		if (!isPlainObject(parsed)) return null;
-		const { orderIds, currentId, identities: rawIdentities } = parsed;
-		if (!Array.isArray(orderIds) || orderIds.length > catalogue.length ||
-			!orderIds.every((id): id is string => typeof id === 'string') ||
+		const { orderIds, currentId, currentIndex: at, identities: rawIdentities } = parsed;
+		if (!Array.isArray(orderIds) || !orderIds.every((id): id is string => typeof id === 'string') ||
 			(!allowInvalidCurrentId && currentId != null && typeof currentId !== 'string')) {
 			return null;
 		}
 		const uniqueIds = new Set(orderIds);
-		if (uniqueIds.size !== orderIds.length) return null;
+		if (uniqueIds.size > catalogue.length) return null;
 		const identities = decodeIdentities(rawIdentities, uniqueIds);
 		if (!identities) return null;
 		if (orderIds.length === 0) return { tracks: [], currentIndex: -1 };
@@ -499,8 +526,8 @@ export function decodeQueue(
 		});
 		if (tracks.some((t) => t === undefined)) return null;
 		const list = tracks as Track[];
-		const currentIndex =
-			typeof currentId === 'string' ? list.findIndex((t) => t.id === currentId) : -1;
+		const currentIndex = typeof at === 'number' && Number.isInteger(at) && list[at]?.id === currentId ? at
+			: typeof currentId === 'string' ? list.findIndex((t) => t.id === currentId) : -1;
 		return { tracks: list, currentIndex: currentIndex >= 0 ? currentIndex : 0 };
 	} catch {
 		return null;
