@@ -179,15 +179,16 @@ async fn a_separate_combining_dot_distinguishes_two_artists() {
     let dotted = "I\u{307}pekli";
     seed(&tx, &[(dotted, 0), ("Ipekli", 0)]).await;
 
-    for typed in [dotted, "i\u{307}pekli"] {
+    // NFC composes the capital I and dot to İ. Only the lowercase dot stays literal.
+    for (typed, expected) in [
+        (dotted, set([dotted, "Ipekli"])),
+        ("İpekli", set([dotted, "Ipekli"])),
+        ("i\u{307}pekli", set([dotted])),
+    ] {
         for prefix in ["", "artist:", "album:", "track:"] {
             let q = format!("{prefix}{typed}");
             let found = search(&tx, &q).await;
-            assert_eq!(
-                set(found.tracks.iter().map(|t| &*t.title)),
-                set([dotted]),
-                "{q}"
-            );
+            assert_eq!(set(found.tracks.iter().map(|t| &*t.title)), expected, "{q}");
         }
     }
 }
@@ -216,6 +217,110 @@ async fn a_capital_dotted_i_finds_the_same_title_on_libc_and_icu() {
         .await
         .unwrap();
     assert_eq!(set(suggested.iter().map(|s| &*s.title)), set(["İzmir"]));
+}
+
+#[tokio::test]
+async fn a_name_typed_with_separate_accents_finds_what_its_usual_form_finds() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("Déjàzz", 0), ("ポケモンzz", 0), ("İzzmir", 0)]).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, name) in [
+        ("Déjàzz", "Déjàzz"),
+        ("De\u{301}ja\u{300}zz", "Déjàzz"),
+        ("ポケモンzz", "ポケモンzz"),
+        ("ホ\u{309a}ケモンzz", "ポケモンzz"),
+        ("I\u{307}zzmir", "İzzmir"),
+    ] {
+        let expected = set([name]);
+        let found = search(&tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&format!("q={typed}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &suggest)
+            .await
+            .unwrap();
+        let tagged = search(&tx, &format!("artist:{typed}")).await;
+        for (place, titles) in [
+            ("artists", set(found.artists.iter().map(|a| &*a.name))),
+            ("albums", set(found.albums.iter().map(|a| &*a.title))),
+            ("songs", set(found.tracks.iter().map(|t| &*t.title))),
+            ("suggest", set(suggested.iter().map(|s| &*s.title))),
+            ("artist:", set(tagged.tracks.iter().map(|t| &*t.title))),
+        ] {
+            if titles != expected {
+                wrong.push(format!("{typed:?} in {place}: {titles:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_exact_alternate_prefix_beats_a_fuzzy_artist_at_limit_one() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let name = "H\u{331}adera";
+    seed(&tx, &[(name, 0), ("Hadera", 0)]).await;
+    let query = parse_search_query("q=h%CC%B1adera&type=artist&limit=1").unwrap();
+    let found = search_mirror(&tx, &query, None).await.unwrap();
+    assert_eq!(found.artists.len(), 1);
+    assert_eq!(found.artists[0].name, name);
+}
+
+#[tokio::test]
+async fn three_letter_word_starts_count_letters_before_like_expansion() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let name = "Ζζ Λοΐζος τοῦ φῶς baẖ";
+    seed(&tx, &[(name, 0), ("Ζζ Λοίζος του φως bah", 0)]).await;
+    for q in ["λοΐ", "λοι\u{308}\u{301}", "τοῦ", "φῶς", "baẖ", "-λοΐ"] {
+        let found = search(&tx, q).await;
+        assert_eq!(
+            set(found.artists.iter().map(|a| &*a.name)),
+            set([name]),
+            "{q}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn greek_prefix_keeps_the_iota_subscript() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let name = "Τῼ\u{342} ΘΕῼ\u{342}";
+    seed(&tx, &[(name, 0)]).await;
+    for q in ["τῳ\u{342}", "τῷ"] {
+        let found = search(&tx, q).await;
+        assert_eq!(set(found.artists.iter().map(|a| &*a.name)), set([name]));
+        assert_eq!(set(found.albums.iter().map(|a| &*a.title)), set([name]));
+        assert_eq!(set(found.tracks.iter().map(|t| &*t.title)), set([name]));
+    }
+}
+
+#[tokio::test]
+async fn lowercase_accents_match_titles_that_only_compose_in_lowercase() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let names = ["H\u{331}adera", "ẖadera"];
+    seed(&tx, &[(names[0], 0), (names[1], 0), ("Hadera", 0)]).await;
+    let expected = set(names);
+
+    for q in ["h\u{331}adera", "ẖadera"] {
+        let found = search(&tx, q).await;
+        assert_eq!(set(found.albums.iter().map(|a| &*a.title)), expected);
+        assert_eq!(set(found.tracks.iter().map(|t| &*t.title)), expected);
+        let tagged = search(&tx, &format!("artist:{q}")).await;
+        assert_eq!(set(tagged.tracks.iter().map(|t| &*t.title)), expected);
+        let query = crate::catalogue_suggest::parse_suggest_query(&format!("q={q}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &query)
+            .await
+            .unwrap();
+        assert_eq!(set(suggested.iter().map(|s| &*s.title)), expected);
+    }
 }
 
 #[tokio::test]
