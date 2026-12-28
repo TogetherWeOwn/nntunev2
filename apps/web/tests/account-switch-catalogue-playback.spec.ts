@@ -905,9 +905,16 @@ test('search without words comes back for the next listener after a sign-out, al
 	await expect(main(page)).not.toContainText('Sign in to search');
 });
 
+/** The server has named `who` and their library is stored. The start page of search shows earlier, as soon as the page asks. */
+const libraryArrived = (page: Page, who: Who) => expect.poll(() => page.evaluate(() => sessionStorage.getItem('nntune.library.session-binding.v1') ?? '')).toContain(binding(who));
+/** `who` is signed in and may search, but has no library. */
+const refuseLibrary = (context: BrowserContext, who: Who) => context.route('**/api/library', async (route) =>
+	(await route.request().headerValue('cookie'))?.includes(`sid=${who}`) ? route.fulfill({ status: 403, json: { code: 'forbidden', message: 'x', retryable: false } }) : route.fallback());
+
 /** /search without words, left open while A signs out and B signs in elsewhere. The page has B's library already. `tell` brings one of the words that the account changed, which come late. */
-async function searchBeforeLateWords(context: BrowserContext, page: Page, origin: string) {
+async function searchBeforeLateWords(context: BrowserContext, page: Page, origin: string, library: 'open' | 'refused' = 'open') {
 	const { hold } = await serve(context, origin);
+	if (library === 'refused') await refuseLibrary(context, 'B');
 	await page.addInitScript(failCaches);
 	await page.addInitScript(() => addEventListener('storage', (event) => {
 		if (event.isTrusted && event.key === 'nntune.library.auth-transition.v1' && Reflect.get(window, 'late')) event.stopImmediatePropagation();
@@ -920,6 +927,7 @@ async function searchBeforeLateWords(context: BrowserContext, page: Page, origin
 	await expect(main(page)).toContainText('Sign in to search');
 	await page.evaluate(() => { Reflect.set(window, 'late', true); });
 	await switchToB(context, origin);
+	if (library === 'open') await libraryArrived(page, 'B');
 	await expect(home).toBeVisible();
 	const tell = () => page.evaluate(() => { dispatchEvent(new StorageEvent('storage', { key: 'nntune.library.auth-transition.v1', newValue: 'late' })); });
 	return { hold, home, tell };
@@ -933,10 +941,11 @@ for (const when of ['while the page asks for them', 'after the page has their li
 	await asked;
 	if (when === 'after the page has their library') {
 		release();
-		await expect(home).toBeVisible();
+		await libraryArrived(page, 'B');
 	}
 	await tell();
 	release();
+	await libraryArrived(page, 'B');
 	await expect(home).toBeVisible();
 	await expect(main(page)).not.toContainText('Sign in to search');
 });
@@ -950,6 +959,41 @@ test('search without words comes back for the next listener when the browser cou
 	await cachesFail(page, 0);
 	await expect(home).toBeVisible();
 	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+test('search without words does not ask a signed-in listener without a library to sign in, however many late words come', async ({ context, page, origin }) => {
+	const { home, tell } = await searchBeforeLateWords(context, page, origin, 'refused');
+	for (let words = 0; words < 3; words++) {
+		const refused = page.waitForResponse('**/api/library', { timeout: 1_000 }).catch(() => {});
+		await tell();
+		await refused;
+		await expect(home).toBeVisible();
+		await expect(main(page)).not.toContainText('Sign in to search');
+	}
+	await signOutElsewhere(context, origin);
+	await tell();
+	await expect(main(page)).toContainText('Sign in to search');
+});
+
+test('two search pages of a listener without a library do not keep each other asking', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await refuseLibrary(context, 'A');
+	await signIn(page, origin, 'A');
+	const second = await context.newPage();
+	for (const tab of [page, second]) {
+		const refused = tab.waitForResponse('**/api/library');
+		await tab.goto(`${origin}/search`);
+		await refused;
+	}
+	await page.waitForTimeout(1_000);
+	let asked = 0;
+	context.on('request', (request) => { if (new URL(request.url()).pathname === '/api/library') asked++; });
+	await page.waitForTimeout(4_000);
+	expect(asked).toBe(0);
+	for (const tab of [page, second]) {
+		await expect(main(tab).getByRole('link', { name: 'New releases', exact: true })).toBeVisible();
+		await expect(main(tab)).not.toContainText('Sign in to search');
+	}
 });
 
 test('two search pages that are both signed out do not keep each other asking', async ({ context, page, origin }) => {
