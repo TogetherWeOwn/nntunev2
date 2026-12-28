@@ -1365,3 +1365,24 @@ for (const checked of [true, false]) test(`a profile that an API from before the
 	await expect.poll(() => own.B.country).toBe('FI');
 	expect([own.A.country, refused()]).toEqual(['SE', 1]);
 });
+
+test('after the cookie alone changed, a Hide that is refused also ends what another tab plays and shows for the earlier listener', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await watchSaves(context, origin);
+	const { own, refused } = await storeChoices(context, origin);
+	await signIn(page, origin, 'A');
+	const other = await context.newPage();
+	for (const tab of [other, page]) {
+		await tab.goto(origin + openPages.search[0]);
+		await expect(rows(tab).first()).toContainText('A Search Song 1');
+	}
+	await doubleClick(other);
+	await expectPlaying(other, twoSongs('A', 'Search'));
+	await onlyTheCookie(context, origin);
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(refused).toBe(1);
+	for (const tab of [other, page]) await expect(rows(tab).first()).toContainText('B Search Song 1');
+	await expect(other.getByText('A Search Song')).toHaveCount(0);
+	expect(await other.evaluate(() => [...document.querySelectorAll('audio')].some((audio) => !audio.paused))).toBe(false);
+	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
+});

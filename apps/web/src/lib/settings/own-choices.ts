@@ -1,6 +1,6 @@
 import { accountClient, ApiError, bindPress, type ApiClient, type Named, type OfSignIn } from '../api/client.js';
 import {
-	AUTH_GENERATION_KEY, endSessions, heldAccountSession, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession, type observeAccountSession
+	AUTH_GENERATION_KEY, endSessions, heldAccountSession, SESSION_BINDING_HEADER, signInSettled, validSessionBinding, type AccountSession, type observeAccountSession
 } from '../auth-fence.js';
 import { storageOwner } from '../library/cache.js';
 
@@ -19,12 +19,18 @@ function checkedAtFirst(session: AccountSession): string | undefined {
 }
 const signInOf = (session: AccountSession) => checkedAtFirst(session) ?? named.get(session);
 
-/** The page missed a sign-in. A new generation ends every session from before it, in every tab, as a sign-in in another tab does. */
-const missedSignIn = (session: AccountSession) => session.run(() => {
-	over = signInOf(session);
-	try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
-	endSessions();
-});
+/** The page missed a sign-in. A new generation ends every session from before it, in every tab, as a sign-in in another tab does.
+ *  A browser that is busy skips it, so it is tried again for as long as the session is there. */
+async function missedSignIn(session: AccountSession) {
+	for (let tries = 0; tries < 3 && session.isCurrent(); tries++) {
+		if (tries) await signInSettled();
+		await session.run(() => {
+			over = signInOf(session);
+			try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
+			endSessions();
+		});
+	}
+}
 
 export const isOtherSignIn = (cause: unknown) => cause instanceof ApiError && cause.status === 412;
 
@@ -37,10 +43,11 @@ export function ownChoices(account: ReturnType<typeof observeAccountSession>, st
 		/** An answer for another sign-in than the page's is dropped. */
 		async read<T extends OfSignIn>(ask: (api: ApiClient) => Promise<T>) {
 			const api = await accountClient(account), session = heldAccountSession(), answer = ask(api);
+			let question: Question | undefined;
 			if (session) {
-				const signIn = checkedAtFirst(session) ??
-					answer.then(({ session_binding: its }) => validSessionBinding(its) ? named.get(session) ?? its : undefined, () => undefined);
-				last = { session, signIn };
+				const first = last?.session !== session;
+				question = last = { session, signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
+					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, () => undefined) : undefined) };
 			}
 			const { session_binding: its, ...choices } = await answer;
 			if (session && validSessionBinding(its)) {
@@ -49,12 +56,13 @@ export function ownChoices(account: ReturnType<typeof observeAccountSession>, st
 					throw new Error('Account changed');
 				}
 				named.set(session, its);
+				if (last === question) last = { session, signIn: signInOf(session) };
 			}
 			return choices;
 		},
 		/**
-		 * Call it at the press. The browser adds the cookie when a question goes out, so the press can wait for an answer that is on its way.
-		 * One that was asked for later can be someone else's. Without a name only an API from before the names takes the change.
+		 * Call it at the press. It waits for the answer to the first question, which went out when the page opened. An answer to a later one, or to another
+		 * store, can be of someone who came since. Without a name only an API from before the names takes the change.
 		 */
 		press(asker?: AccountSession) {
 			const presser = bindPress(account, asker), session = heldAccountSession();

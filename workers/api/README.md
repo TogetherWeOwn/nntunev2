@@ -140,8 +140,8 @@ exact member job IDs keep their case.
 
 `PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and
 `DELETE /v1/me/taste-exclusions` require the same header. Use the `session_binding`
-that the `GET` of the same route returned, so a change goes to the listener whose
-choices the page shows. A binding of another session answers the same `412`, and a
+from `GET /v1/me/hidden`, `GET /v1/me/settings` or `GET /v1/me/taste-exclusions`, so a
+change goes to the listener whose choices the page shows. A binding of another session answers the same `412`, and a
 missing one answers `412 {"error":"this page is from an older web app, reload it"}`.
 Both store nothing.
 

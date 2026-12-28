@@ -140,12 +140,13 @@ Hide, the account settings and the taste profile require the header on every cha
 it, or with one of another session, answers `412` and stores nothing.
 
 The web app names the binding that it knew when the listener pressed. Each of the three keeps the
-one of its own answer. If its read failed or gave none, it is the one that the library data in
-this browser was last checked for, as long as nobody has signed in or out since. After a `412` for
-another binding, every tab drops what it had for the earlier listener, as it does when someone
-signs in in another tab. If there was none to name, the header is left out: an API from before
-this stores the change, and this one refuses it. Then only the refused one of the three loads
-again, and the next change names what that answer gave.
+one of its own answer. A Hide that is pressed while a page reads the list for the first time waits
+for that answer. If a read failed or gave no binding, the web app names the one that the library
+data in this browser was last checked for, as long as nobody has signed in or out since. After a
+`412` for another binding, every tab drops what it had for the earlier listener, as it does when
+someone signs in in another tab. If there was none to name, the header is left out: an API from
+before this stores the change, and this one refuses it. Then only the refused one of the three
+loads again, and the next change names what that answer gave.
 
 | Route | Purpose |
 |---|---|

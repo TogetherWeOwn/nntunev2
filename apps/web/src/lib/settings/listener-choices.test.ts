@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY, SESSION_BINDING_HEADER } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, SESSION_BINDING_HEADER } from '../auth-fence.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -73,6 +73,15 @@ const libraryChecked = (who: Who) => {
 	window.localStorage.setItem('nntune.library.owner.v1', `checked ${signInOf(who)}`);
 };
 const none = (): Rows => ({ hidden: [], taste: [], mono: false });
+
+/** A store that still loads when a test ends would ask again in the middle of a later one. */
+afterEach(async () => {
+	down = false, read = undefined;
+	vi.mocked(fetch).mockImplementation((url, init) => server(String(url), init));
+	const stores = await Promise.all(Object.values(choices).map(async (open) => (await open()).store));
+	for (const store of stores) await store.load();
+	await vi.waitFor(() => expect(stores.map(({ loaded }) => loaded)).not.toContain(false), 3_000);
+});
 
 describe.each(Object.entries(choices))('%s', (_, open) => {
 	it.each([[true, 'made'], [false, 'taken back']])('of a page that never heard of a switch is not stored for the next listener, whose own is (%s: %s)', async (on) => {
@@ -171,6 +180,65 @@ describe.each(Object.entries(choices))('%s', (_, open) => {
 		await store.load();
 		expect(generation()).not.toBe('checked');
 	});
+});
+
+it.each([1, 2, 3, 4, 5, 6])('a press that waits for the first list does not take the name that another answer gave meanwhile (slow look at the caches: %s)', async (slow) => {
+	const song = await choices['a hidden song'](), taste = await choices['a song left out of the taste profile']();
+	const ofA = await server('https://api.example.test/v1/me/hidden'), list = Promise.withResolvers<Response>();
+	vi.mocked(fetch).mockImplementationOnce(() => list.promise);
+	void song.store.load();
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+	const done = song.press(true);
+	cookie = 'B';
+	await taste.store.load();
+	expect(taste.store.loaded).toBe(true);
+	// The page ends the session and sends the press at the same time, and each looks at the caches first. Either can be the faster one.
+	let looks = 0;
+	vi.stubGlobal('caches', { keys: () => new Promise((resolve) => setTimeout(resolve, ++looks === slow ? 100 : 0, [])) });
+	list.resolve(ofA);
+	expect(await done).not.toBe(true);
+	expect(rows).toEqual({ A: none(), B: none() });
+});
+
+it('a press during a second try of the list is not stored for someone who came since the first', async () => {
+	const { store, press, kept } = await choices['a hidden song']();
+	down = true;
+	await store.load();
+	down = false;
+	cookie = 'B';
+	const answer = Promise.withResolvers<void>();
+	read = () => answer.promise;
+	vi.mocked(fetch).mockClear();
+	const loads = store.load();
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+	const done = press(true);
+	answer.resolve();
+	expect(await done).toBe(false);
+	await loads;
+	expect(rows).toEqual({ A: none(), B: none() });
+	await vi.waitFor(() => expect(store.loaded).toBe(true));
+	expect(await press(true)).toBe(true);
+	expect(rows).toEqual({ A: none(), B: { ...none(), ...kept } });
+});
+
+it('a page that is busy when it hears of another sign-in still loads for that one', async () => {
+	const { store, press, shows, kept } = await choices['a hidden song']();
+	rows.B = { ...none(), ...kept };
+	await store.load();
+	const before = generation();
+	cookie = 'B';
+	vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+		// Another tab holds the lock at the moment of the refusal.
+		await new Promise<void>((granted) => void navigator.locks.request(AUTH_LOCK, () => {
+			granted();
+			return new Promise((resolve) => setTimeout(resolve, 30));
+		}));
+		return server(String(url), init);
+	});
+	expect(await press(true)).toBe(false);
+	expect(generation()).not.toBe(before);
+	await vi.waitFor(() => expect(store.loaded).toBe(true));
+	expect(shows()).toBe(true);
 });
 
 it('storage that takes no writes does not make the page start over again and again', async () => {
