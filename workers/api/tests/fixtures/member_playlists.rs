@@ -19,6 +19,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         format!("{list}/cover"),
         format!("{list}/tracks/{MBID}"),
     );
+    let (from, from_nothing) = (format!("{order}?from={}", "a".repeat(64)), format!("{order}?from="));
     for (method, path, body) in [
         ("POST", "/v1/me/playlists", "[]"),
         ("POST", "/v1/me/playlists", r#"{"name":"  "}"#),
@@ -30,6 +31,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("PATCH", list.as_str(), r#"{"description":"x","name":""}"#),
         ("POST", tracks.as_str(), "{}"),
         ("PUT", order.as_str(), r#"{"track_mbids":["x"]}"#),
+        ("PUT", from_nothing.as_str(), r#"{"track_mbids":[]}"#),
         ("PUT", cover.as_str(), "not a jpeg"),
     ] {
         assert_eq!(me(method, path, Some(body)), 422, "{method} {path} {body}");
@@ -39,6 +41,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("POST", "/v1/me/playlists?daylist=2026-12-22-evening", r#"{"name":"Mix"}"#),
         ("PATCH", list.as_str(), r#"{"folder_id":null}"#),
         ("DELETE", track.as_str(), ""),
+        ("PUT", from.as_str(), r#"{"track_mbids":[]}"#),
     ] {
         assert_eq!(me(method, path, Some(body)), 503, "{method} {path}");
     }
@@ -61,6 +64,10 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     let url = || url::Url::parse(&format!("https://example.test{list}/recommendations?limit=5")).ok();
     let routed = crate::worker_entry::route_path(worker::Method::Get, format!("{list}/recommendations"), url);
     assert_eq!(routed, format!("{list}/recommendations?limit=5"));
+    // So does the order that a new one changes.
+    let url = || url::Url::parse(&format!("https://example.test{from}")).ok();
+    let routed = crate::worker_entry::route_path(worker::Method::Put, order.clone(), url);
+    assert_eq!(routed, from);
     // Playlist search needs a session, a good query reaches the store, and its query survives the router.
     assert_eq!(call("GET", "/v1/search/playlists?q=chill", None, None, None), 401);
     for bad in ["", "?q=c", "?q=chill&type=x", "?q=chill&limit=0", "?q=chill&limit=26", "?q=chill&q=again"] {
