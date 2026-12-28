@@ -31,10 +31,10 @@ from staging_apply import load_entries
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
 # Older schemas need non-additive changes. Require a fresh site instead of replaying them on reuse.
-PREVIEW_BASELINES = {'app': 96, 'mirror': 28}
+PREVIEW_BASELINES = {'app': 97, 'mirror': 28}
 # These mirror migrations replace some of their own intermediate objects.
 # Only install the reviewed set together, into a site with no mirror objects.
-MIRROR_BOOTSTRAP = 'e9fe04908b61ce532928e4cd1b7fd8b3bd613b6241dca698d6edb06f941eb5e9'
+MIRROR_BOOTSTRAP = '0f9b52463707aca0d0f075e3e1fdc6e96871a1982921fd9e66bd3e7ddde8a9a6'
 
 
 def site_settings(key, sha, subdomain):
