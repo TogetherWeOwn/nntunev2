@@ -32,7 +32,11 @@ describe('qr', () => {
 
 	it('grows the version with the payload and refuses what version 10 cannot hold', () => {
 		expect(qrMatrix('a'.repeat(100))).toHaveLength(41);
-		expect(qrMatrix('a'.repeat(213))).toHaveLength(57);
+		const maxPayload = qrMatrix('a'.repeat(213));
+		const changedLastByte = qrMatrix('a'.repeat(212) + 'b');
+		expect(maxPayload).toHaveLength(57);
+		expect(changedLastByte).toHaveLength(57);
+		expect(changedLastByte).not.toEqual(maxPayload);
 		expect(() => qrMatrix('a'.repeat(214))).toThrow(RangeError);
 	});
 

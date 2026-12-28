@@ -90,7 +90,7 @@ async function readFiniteBody(
 	let streamDone = false;
 	try {
 		while (collected < expectedLength) {
-			const { done, value } = await reader.read();
+			const { done, value } = await raceSignalAbort(reader.read(), signal);
 			if (signal.aborted) throw abortError();
 			if (done) {
 				streamDone = true;
@@ -108,7 +108,7 @@ async function readFiniteBody(
 			if (overflow) throw new Error(options.lengthMessage);
 			if (!streamDone) {
 				for (;;) {
-					const probe = await reader.read();
+					const probe = await raceSignalAbort(reader.read(), signal);
 					if (signal.aborted) throw abortError();
 					if (probe.done) {
 						streamDone = true;
@@ -157,7 +157,7 @@ async function readUnboundedBody(response: Response, signal: AbortSignal): Promi
 	let streamDone = false;
 	try {
 		for (;;) {
-			const { done, value } = await reader.read();
+			const { done, value } = await raceSignalAbort(reader.read(), signal);
 			if (signal.aborted) throw abortError();
 			if (done) {
 				streamDone = true;
@@ -215,11 +215,11 @@ export class SeekController {
 
 	async seek(start: number, end?: number): Promise<SeekResult> {
 		const rangeHeader = buildRangeHeader(start, end);
-		this.abortInFlight();
 		const controller = new AbortController();
-		this.current = controller;
 		this.generation += 1;
 		const generation = this.generation;
+		this.replaceCurrent(controller);
+		if (controller.signal.aborted) throw abortError();
 		const requestedStart = Number(/^bytes=(\d+)-/.exec(rangeHeader)?.[1]);
 		const requestedEndText = /-(\d+)$/.exec(rangeHeader)?.[1];
 		const requestedEnd = requestedEndText === undefined ? undefined : Number(requestedEndText);
@@ -334,14 +334,16 @@ export class SeekController {
 	}
 
 	abort(): void {
-		this.abortInFlight();
+		this.replaceCurrent(null);
 	}
 
-	private abortInFlight(): void {
-		if (this.current !== null) {
-			this.current.abort();
-			this.current = null;
+	private replaceCurrent(next: AbortController | null): void {
+		const previous = this.current;
+		// Aborting the previous stream can synchronously start another seek.
+		this.current = next;
+		if (previous !== null) {
 			this.aborted += 1;
+			previous.abort();
 		}
 	}
 }

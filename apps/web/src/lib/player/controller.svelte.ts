@@ -8,7 +8,7 @@ import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
+import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
@@ -211,6 +211,7 @@ export function createPlayerController(
 
 	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource): boolean {
 		if ((library && !library.isCurrent()) || grant?.isCurrent() === false || destroyed || queue.purging ||
+			(kind === 'enrich' && !isIdentityEnrichment(queue.snapshot, next)) ||
 			(!library && awaitingLibrary && !next.tracks.every(({ id }) => admitted.has(id)))) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
@@ -283,6 +284,10 @@ export function createPlayerController(
 		return commitQueue(next, 'replace');
 	}
 
+	function enrichQueue(next: QueueState): boolean {
+		return commitQueue(next, 'enrich');
+	}
+
 	function moveQueuedTrack(from: number, to: number): boolean {
 		const state = queue.snapshot;
 		const moved = state.tracks[from];
@@ -324,6 +329,6 @@ export function createPlayerController(
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),
-		reconcileLibrary, replaceQueue, purgeAtAuthBoundary, destroy
+		reconcileLibrary, replaceQueue, enrichQueue, purgeAtAuthBoundary, destroy
 	};
 }

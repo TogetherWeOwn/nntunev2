@@ -13,6 +13,7 @@ use crate::auth::{
     self, InviteRecord, MagicLinkRecord, PasskeyChallenge, PasskeyCredential, SingleUseStore,
 };
 use crate::b64::{decode as b64url_decode, encode as b64url_encode};
+use crate::catalogue_detail::ArtistList;
 use crate::session::{self, SessionClaims, SessionRecord};
 use crate::vault::{self, AuditEvent, ValidatedTarget};
 use crate::webauthn;
@@ -622,6 +623,7 @@ pub trait Store {
         _user_id: &str,
         _policy: &crate::private_listening::PrivateListening,
         _recordings: &[&str],
+        _releases: &[&str],
     ) -> impl Future<Output = Result<crate::catalogue::Playable, StoreError>> {
         async { Ok(Default::default()) }
     }
@@ -1310,6 +1312,17 @@ pub trait Store {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
+
+    /// See `member_playlists::earlier_sign_in`.
+    fn earlier_sign_in(
+        &self,
+        _user_id: &str,
+        _mark: &[u8],
+        _now: u64,
+        _end: bool,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
+        async { Err(StoreError) }
+    }
 
     fn session_with_private_library(
         &self,
@@ -2093,8 +2106,9 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
-    fn artist_recordings(
+    fn artist_list(
         &self,
+        _list: crate::catalogue_detail::ArtistList,
         _mbid: &str,
     ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
         async { Ok(Vec::new()) }
@@ -2526,13 +2540,30 @@ where
 
 pub(crate) const SESSION_BINDING_HEADER: &str = "x-nntune-session-binding";
 
-pub(crate) fn session_binding(claims: &SessionClaims) -> String {
+pub(crate) const SESSION_BINDING_PREFIX: &[u8] = b"nntune:likes-import:session-binding:v1\0";
+
+fn binding_hash(session_id: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
-    hash.update(b"nntune:likes-import:session-binding:v1\0");
-    hash.update(claims.session_id.as_bytes());
-    b64url_encode(&hash.finalize())
+    hash.update(SESSION_BINDING_PREFIX);
+    hash.update(session_id.as_bytes());
+    hash.finalize().into()
+}
+
+pub(crate) fn session_binding(claims: &SessionClaims) -> String {
+    b64url_encode(&binding_hash(&claims.session_id))
+}
+
+/// The hash of a binding. A browser keeps this of a sign-in that has left it, so the next one there does not find the binding.
+pub(crate) fn session_mark(session_id: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(binding_hash(session_id)).into()
+}
+
+pub(crate) fn decode_mark(raw: &str) -> Option<Vec<u8>> {
+    b64url_decode(raw).ok().filter(|mark| mark.len() == 32)
 }
 
 fn require_session_binding(
@@ -2549,6 +2580,61 @@ fn require_session_binding(
     Ok(binding)
 }
 
+/// Tells that a page in this browser still has something that it could not send. See [`require_import_binding`].
+const OLD_PAGE_COOKIE: &str = "__Host-nntune-old-page";
+
+/// An import that names no sign-in is of a page from before those names, which can be of the member before, so it is refused.
+/// The page still has what it wanted to send, and it deletes that when it signs someone in or learns that its own sign-in has ended.
+/// The web app of now keeps it, so until the page is reloaded it gets neither of the two. See [`holds_old_page`].
+fn require_import_binding(claims: &SessionClaims, named: Option<&str>) -> Result<(), Response> {
+    match require_session_binding(claims, named) {
+        Ok(_) => Ok(()),
+        Err(refusal) => Err(Response {
+            set_cookie: named.is_none().then(|| {
+                format!(
+                    "{OLD_PAGE_COOKIE}=1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={OLD_PAGE_SECS}"
+                )
+            }),
+            ..refusal
+        }),
+    }
+}
+
+/// How long a page can stay open and still be held back.
+const OLD_PAGE_SECS: u64 = 30 * 86_400;
+
+/// True for a page from before in a browser that has the cookie. The web app of now sends [`SESSION_BINDING_HEADER`] with every request that asks this.
+fn holds_old_page(req: &Request, named: Option<&str>) -> bool {
+    named.is_none() && cookie_value(req, OLD_PAGE_COOKIE).is_some()
+}
+
+/// Every page of the web app sends this with every request. It promises that the page acts only for the listener it shows,
+/// so a web app without the account checks of `auth-fence.ts` must never send it.
+pub(crate) const PAGE_HEADER: &str = "x-nntune-page";
+
+/// Refuses a write with a session cookie from a page that does not send [`PAGE_HEADER`]. That page can still show the listener before.
+/// It can ask who is signed in and name that one, and its Save and Hide name nobody, so nothing in the request or in the session tells the two apart.
+/// It can still read, sign in and sign out. Imports have their own refusal, see [`require_import_binding`].
+pub(crate) fn refuse_older_page(req: &Request, names_itself: bool) -> Option<Response> {
+    let path = req.path.split('?').next().unwrap_or_default();
+    let allowed = matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        || path.starts_with("/v1/auth/")
+        || matches!(
+            path,
+            "/v1/session/refresh"
+                | session::LOGOUT_PATH
+                | "/v1/me/playlists/import"
+                | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
+        );
+    let by_cookie = req.authorization.is_none() && session_cookie_value(req).is_some();
+    (by_cookie && !names_itself && !allowed).then(|| {
+        json_response(
+            412,
+            serde_json::json!({"error": "this page is from an older web app, reload it"}),
+        )
+    })
+}
+
 pub(crate) const BOUND_TASTE_PATH: &str = "/v1/me/taste/session";
 
 fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Response {
@@ -2558,7 +2644,14 @@ fn taste_response(mut body: serde_json::Value, binding: Option<String>) -> Respo
     json_response(200, body)
 }
 
-async fn me_likes_session<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+/// Names this sign-in. A browser that still holds something of an earlier one sends that one's
+/// mark. `same_member` says whether it was this member's, and `ended` whether nothing that it sent
+/// can still change who can open a playlist.
+async fn me_likes_session<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    earlier: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -2576,9 +2669,52 @@ where
             {
                 body["protected_player"] = true.into();
             }
+            if let Some(mark) = earlier.and_then(decode_mark) {
+                match (ctx.store)
+                    .earlier_sign_in(&claims.user_id, &mark, ctx.now, false)
+                    .await
+                {
+                    Ok(found) => {
+                        body["same_member"] = found.is_some().into();
+                        body["ended"] = (found == Some(true)).into();
+                    }
+                    Err(_) => return unavailable(),
+                }
+            }
             json_response(200, body)
         }
         Err(resp) => resp,
+    }
+}
+
+/// Ends an earlier sign-in of this member that no browser has the cookie of any more, so nothing that it sent can land after this.
+async fn me_end_earlier_session<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    earlier: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _) = match preference_authenticate(ctx, req, true).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let Some(mark) =
+        (earlier.and_then(decode_mark)).filter(|mark| mark[..] != session_mark(&claims.session_id))
+    else {
+        return not_found();
+    };
+    match (ctx.store)
+        .earlier_sign_in(&claims.user_id, &mark, ctx.now, true)
+        .await
+    {
+        Ok(Some(_)) => json_response(200, serde_json::json!({"ended": true})),
+        Ok(None) => not_found(),
+        Err(_) => unavailable(),
     }
 }
 
@@ -3249,12 +3385,16 @@ fn parse_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 }
 
 fn session_cookie_value(req: &Request) -> Option<String> {
+    cookie_value(req, session::COOKIE_NAME)
+}
+
+fn cookie_value(req: &Request, wanted: &str) -> Option<String> {
     let header = req.cookie.as_deref()?;
     for part in header.split(';') {
         let Some((name, value)) = part.trim().split_once('=') else {
             continue;
         };
-        if name.trim() == session::COOKIE_NAME {
+        if name.trim() == wanted {
             let value = value.trim();
             if !value.is_empty() {
                 return Some(value.to_string());
@@ -3325,20 +3465,23 @@ where
         Ok(resp)
     }
 
-    async fn private_listening_deadline(&self, user_id: &str) -> Result<Option<u64>, Response> {
+    async fn private_listening_allowed(&self, user_id: &str) -> Result<bool, StoreError> {
         let Some(policy) = &self.cfg.private_listening else {
-            return Ok(None);
+            return Ok(true);
         };
-        if self.now < policy.expires_at
+        Ok(self.now < policy.expires_at
             && self
                 .store
                 .private_listening_access(user_id, &policy.owner_user_id, &policy.invite_ids)
-                .await
-                .map_err(|_| internal())?
-        {
-            return Ok(Some(policy.expires_at));
+                .await?)
+    }
+
+    async fn private_listening_deadline(&self, user_id: &str) -> Result<Option<u64>, Response> {
+        match self.private_listening_allowed(user_id).await {
+            Ok(true) => Ok(self.cfg.private_listening.as_ref().map(|p| p.expires_at)),
+            Ok(false) => Err(private_listening_required()),
+            Err(_) => Err(internal()),
         }
-        Err(private_listening_required())
     }
 
     async fn authenticate(
@@ -5995,7 +6138,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    use crate::catalogue_detail::Kind;
+    use crate::catalogue_detail::{Kind, Page};
     let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -6016,39 +6159,80 @@ where
         _ => return validation_failed("invalid query"),
     };
     let wanted = wanted && bearer.is_none();
-    let mut only = None;
-    if wanted && kind == Kind::Artist && browser_playback_policy(ctx.store, ctx.cfg).is_some() {
-        let Ok(recordings) = ctx.store.artist_recordings(mbid).await else {
+    let browser_artist = kind == Kind::Artist
+        && bearer.is_none()
+        && browser_playback_policy(ctx.store, ctx.cfg).is_some();
+    let mut playable = None;
+    if browser_artist && wanted {
+        let Ok(listed) = ctx.store.artist_list(ArtistList::Songs, mbid).await else {
             return unavailable();
         };
-        let asked: Vec<&str> = recordings.iter().map(String::as_str).collect();
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, &asked).await {
-            Ok(only) => only,
+        playable = match artist_playable(ctx.store, ctx.cfg, &user_id, mbid, &listed, &[]).await {
+            Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
     }
-    let mut page = match ctx.store.catalogue_page(kind, mbid, only.as_ref()).await {
+    let mut page = match ctx
+        .store
+        .catalogue_page(kind, mbid, playable.as_ref())
+        .await
+    {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
+    if browser_artist && !wanted {
+        // The artist's list is cached apart from the page, so it can lack a song
+        // the page shows.
+        let listed = ctx
+            .store
+            .artist_list(ArtistList::Songs, mbid)
+            .await
+            .unwrap_or_default();
+        let on_page = page.recordings();
+        // If this fails, the page's own songs are still read below.
+        playable = artist_playable(ctx.store, ctx.cfg, &user_id, mbid, &listed, &on_page)
+            .await
+            .unwrap_or_default();
+        let held = playable.as_ref().filter(|held| !held.is_empty());
+        if let (Page::Artist(shown), Some(held)) = (&mut page, held) {
+            // Without its own cards the shared page still stands.
+            if let Ok(Some(Page::Artist(own))) =
+                ctx.store.catalogue_page(kind, mbid, Some(held)).await
+            {
+                shown.keep_playable(own.albums);
+            }
+        }
+    }
     if wanted && kind == Kind::ReleaseGroup {
-        only = match browser_playable(ctx.store, ctx.cfg, &user_id, &page.recordings()).await {
-            Ok(only) => only,
+        let asked = page.recordings();
+        playable = match browser_playable(ctx.store, ctx.cfg, &user_id, &asked).await {
+            Ok(playable) => playable,
             Err(_) => return unavailable(),
         };
     }
-    let playable_only = only.is_some();
-    let available = match only {
+    let playable_only = wanted && playable.is_some();
+    let recordings = page.recordings();
+    let mut available = match playable {
         Some(available) => available,
         None => {
-            let recordings = page.recordings();
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
                 Ok(available) => available,
                 Err(_) => return unavailable(),
             }
         }
     };
+    // A member can hold more copies than one read returns. Then ask again for the
+    // page's own songs, and first for their copies on its own releases.
+    if bearer.is_none() && copies_cut(&available) {
+        let releases = page.releases();
+        // If this fails, the first answer still plays what it holds.
+        if let Ok(Some(own)) =
+            browser_playable_on(ctx.store, ctx.cfg, &user_id, &recordings, &releases).await
+        {
+            available = own;
+        }
+    }
     let untitled = page.untitled(&available);
     let (shown, artist) = page.play_targets(&available);
     let since = ctx.now.saturating_sub(crate::play_counts::MONTH_SECS);
@@ -6405,8 +6589,11 @@ async fn held_artists(
     held: &mut std::collections::HashSet<String>,
 ) {
     for round in artists.chunks(artists.len().div_ceil(ARTIST_ROUNDS).max(1)) {
-        let lists =
-            futures_util::future::join_all(round.iter().map(|a| store.artist_recordings(a)));
+        let lists = futures_util::future::join_all(
+            round
+                .iter()
+                .map(|a| store.artist_list(ArtistList::Songs, a)),
+        );
         let lists = lists.await;
         let failed = lists.iter().any(Result::is_err);
         let lists: Vec<(&str, Vec<String>)> = (round.iter().zip(lists))
@@ -6455,6 +6642,16 @@ async fn browser_playable(
     user_id: &str,
     mbids: &[&str],
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    browser_playable_on(store, cfg, user_id, mbids, &[]).await
+}
+
+async fn browser_playable_on(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    mbids: &[&str],
+    releases: &[&str],
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let Some(policy) = browser_playback_policy(store, cfg) else {
         return Ok(None);
     };
@@ -6464,9 +6661,112 @@ async fn browser_playable(
         .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
         .collect();
     let found = store
-        .browser_playable_tracks(user_id, policy, &valid)
+        .browser_playable_tracks(user_id, policy, &valid, releases)
         .await?;
     Ok(Some(found))
+}
+
+fn copies_cut(available: &crate::catalogue::Playable) -> bool {
+    available.len() > crate::private_catalogue_playable::CATALOGUE_MAX
+}
+
+/// What the member can play by an artist, given the artist's song list and any
+/// other songs to check. A list cut short can't say what it lacks, so then this
+/// asks for everything the artist has out. The answer goes to the mirror, so it
+/// can't be the member's whole library (see `EveryPlayable`).
+async fn artist_playable(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    artist: &str,
+    listed: &[String],
+    also: &[&str],
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    let songs = listed.iter().map(String::as_str);
+    let mut songs: Vec<&str> = songs.chain(also.iter().copied()).collect();
+    let (cut, more, every);
+    if listed.len() < crate::catalogue_detail::ARTIST_RECORDINGS_MAX {
+        let found = browser_playable(store, cfg, user_id, &songs).await?;
+        if !found.as_ref().is_some_and(copies_cut) {
+            return Ok(found);
+        }
+        (cut, every) = (found, true);
+    } else {
+        (more, every) = artist_songs(store, artist).await;
+        songs.extend(more.iter().map(String::as_str));
+        cut = None;
+    }
+    let releases = store.artist_list(ArtistList::Releases, artist).await;
+    let releases = releases.unwrap_or_default();
+    let releases: Vec<&str> = releases.iter().map(String::as_str).collect();
+    match browser_playable_on(store, cfg, user_id, &songs, &releases).await {
+        Err(_) if cut.is_some() => Ok(cut),
+        Ok(Some(found)) if !every => Ok(Some(
+            with_song_blocks(store, cfg, user_id, artist, found).await,
+        )),
+        read => read,
+    }
+}
+
+/// `found`, with the songs whose only copy is on a release the mirror doesn't know. Only
+/// the artist's own song list leads to those, so this asks about all of it, one block at a
+/// time. It ends at the first block that fails or is cut short: the artist has more songs
+/// than these can cover, and the page stands without them.
+async fn with_song_blocks(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    artist: &str,
+    mut found: crate::catalogue::Playable,
+) -> crate::catalogue::Playable {
+    use crate::catalogue_detail::{ARTIST_RECORDINGS_MAX, SONG_BLOCKS};
+    for block in 0..SONG_BLOCKS {
+        if copies_cut(&found) {
+            break;
+        }
+        let list = store.artist_list(ArtistList::SongBlock(block), artist);
+        let Ok(songs) = list.await else { break };
+        let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
+        match browser_playable(store, cfg, user_id, &songs).await {
+            Ok(Some(more)) => found.add_missing(more),
+            _ => break,
+        }
+        if songs.len() >= ARTIST_RECORDINGS_MAX {
+            break;
+        }
+    }
+    found
+}
+
+/// Every song by an artist with more than one list holds, and whether it is every one.
+/// For an artist with too many to list, the ones that can be on another artist's release
+/// and the ones their page shows: a copy of any other song is on one of their own
+/// releases, or on one the mirror doesn't know.
+async fn artist_songs(store: &impl Store, artist: &str) -> (Vec<String>, bool) {
+    use crate::catalogue_detail::{Kind, ARTIST_RECORDINGS_MAX, SONG_PAGES};
+    let mut songs = Vec::new();
+    for page in 0..SONG_PAGES {
+        match store.artist_list(ArtistList::SongPage(page), artist).await {
+            Ok(found) if page > 0 || !found.is_empty() => {
+                let last = found.len() < ARTIST_RECORDINGS_MAX;
+                songs.extend(found);
+                if last {
+                    return (songs, true);
+                }
+            }
+            _ => break,
+        }
+    }
+    let (shared, page) = futures_util::future::join(
+        store.artist_list(ArtistList::SharedSongs, artist),
+        store.catalogue_page(Kind::Artist, artist, None),
+    )
+    .await;
+    songs.extend(shared.unwrap_or_default());
+    if let Ok(Some(page)) = page {
+        songs.extend(page.recordings().into_iter().map(String::from));
+    }
+    (songs, false)
 }
 
 async fn catalogue_service_query(
@@ -10383,6 +10683,8 @@ where
             | TasteClear { bound: true }
     );
     let optional = playback || matches!(route, PrivateSession);
+    #[cfg(not(feature = "browser-playback-worker"))]
+    let optional = optional || matches!(route, DeviceSync | DeviceCommand(_) | DeviceRemove(_));
     let binding = if required || (optional && expected.is_some()) {
         match require_session_binding(&claims, expected) {
             Ok(binding) => Some(binding),
@@ -10485,6 +10787,20 @@ where
         }
         return invalid_request();
     }
+    let held = holds_old_page(req, expected_session_binding);
+    if held
+        && matches!(
+            (req.method.as_str(), req.path.as_str()),
+            (
+                "POST",
+                "/v1/auth/passkey/register/finish"
+                    | "/v1/auth/passkey/login/finish"
+                    | "/v1/auth/magic/finish"
+            )
+        )
+    {
+        return unavailable();
+    }
     let mut bearer_user: Option<String> = None;
     let mut bearer_credential: Option<String> = None;
     let (bare_path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
@@ -10537,13 +10853,21 @@ where
             return heap_route(|| session_refresh(ctx, req)).await;
         }
         ("GET", "/v1/me/likes/session") => {
-            return heap_route(|| me_likes_session(ctx, req)).await;
+            return heap_route(|| me_likes_session(ctx, req, expected_session_binding)).await;
+        }
+        ("DELETE", "/v1/me/likes/session") => {
+            return heap_route(|| me_end_earlier_session(ctx, req, expected_session_binding)).await;
         }
         ("GET", "/v1/library") => {
             return heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await;
         }
         ("GET", "/api/library") => {
-            return heap_route(|| catalogue_library_alias(ctx, req)).await;
+            let response = heap_route(|| catalogue_library_alias(ctx, req)).await;
+            return if held && response.status == 401 {
+                not_found()
+            } else {
+                response
+            };
         }
         ("GET", "/v1/artists") => {
             return heap_route(|| catalogue_artists(ctx, req, bearer_user.as_deref())).await;
@@ -10633,7 +10957,10 @@ where
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
     }
     if let Some(route) = crate::native_rest::playlist_route(bare_path) {
-        return heap_route(|| member_playlists_http::serve(ctx, req, route, query)).await;
+        return heap_route(|| {
+            member_playlists_http::serve(ctx, req, route, query, expected_session_binding)
+        })
+        .await;
     }
     if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
         let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -10647,10 +10974,23 @@ where
     }
     if let Some((kind, id, pin)) = crate::native_rest::member_library_item(bare_path) {
         match (req.method.as_str(), pin) {
-            ("PUT", false) => return heap_route(|| member_library::save(ctx, req, kind, id)).await,
-            ("PUT", true) => return heap_route(|| member_library::pin(ctx, req, kind, id)).await,
+            ("PUT", false) => {
+                return heap_route(|| {
+                    member_library::save(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
+            }
+            ("PUT", true) => {
+                return heap_route(|| {
+                    member_library::pin(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
+            }
             ("DELETE", false) => {
-                return heap_route(|| member_library::remove(ctx, req, kind, id)).await
+                return heap_route(|| {
+                    member_library::remove(ctx, req, kind, id, expected_session_binding)
+                })
+                .await
             }
             _ => {}
         }
@@ -10888,6 +11228,13 @@ pub(crate) mod tests {
         include!("../tests/fixtures/private_playlist_library_reload.rs");
         include!("../tests/fixtures/private_playlist_owner_scope.rs");
     }
+    /// CI runs these with the store's own tests, by the path `member_playlists::postgres_tests`.
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    mod member_playlists {
+        mod postgres_tests {
+            include!("../tests/fixtures/member_playlists_postgres.rs");
+        }
+    }
 
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::noop();
@@ -11056,6 +11403,7 @@ pub(crate) mod tests {
         expire_invite_before_claim: std::cell::Cell<bool>,
         fail_user_role_lookup: RefCell<bool>,
         fail_session_lookup: RefCell<bool>,
+        fail_earlier_sign_in: RefCell<bool>,
         lose_magic_claim: RefCell<bool>,
         magic_redemptions: RefCell<usize>,
         fail_reauth_revocation: RefCell<bool>,
@@ -11127,6 +11475,10 @@ pub(crate) mod tests {
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
         explicit: RefCell<HashMap<String, Option<bool>>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
+        playable_page: RefCell<Option<crate::catalogue_detail::Page>>,
+        playable_page_fails: Cell<bool>,
+        failed_playable_reads: RefCell<Vec<usize>>,
+        artist_lists: RefCell<HashMap<ArtistList, Vec<String>>>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
@@ -11839,6 +12191,7 @@ pub(crate) mod tests {
             _: &str,
             _: &crate::private_listening::PrivateListening,
             recordings: &[&str],
+            releases: &[&str],
         ) -> Result<crate::catalogue::Playable, StoreError> {
             let slow = self.slow_playable.borrow().clone();
             if recordings.iter().any(|mbid| slow.contains(*mbid)) {
@@ -11847,11 +12200,22 @@ pub(crate) mod tests {
             self.playable_reads
                 .borrow_mut()
                 .push(recordings.iter().map(ToString::to_string).collect());
+            let read = self.playable_reads.borrow().len() - 1;
+            if self.failed_playable_reads.borrow().contains(&read) {
+                return Err(StoreError);
+            }
+            let asked: HashSet<&str> = recordings.iter().copied().collect();
             let playable = self.browser_playable.borrow();
             self.playable_asked.borrow_mut().push(recordings.len());
             Ok(playable
                 .iter()
-                .filter(|(mbid, _)| recordings.contains(&mbid.as_str()))
+                .filter(|(mbid, copy)| {
+                    asked.contains(mbid.as_str())
+                        || copy
+                            .release
+                            .as_deref()
+                            .is_some_and(|r| releases.contains(&r))
+                })
                 .cloned()
                 .collect())
         }
@@ -13096,6 +13460,25 @@ pub(crate) mod tests {
             }
             Ok(self.sessions.borrow().get(id).cloned())
         }
+        async fn earlier_sign_in(
+            &self,
+            user_id: &str,
+            mark: &[u8],
+            now: u64,
+            end: bool,
+        ) -> Result<Option<bool>, StoreError> {
+            if *self.fail_earlier_sign_in.borrow() {
+                return Err(StoreError);
+            }
+            let mut sessions = self.sessions.borrow_mut();
+            let found = sessions
+                .values_mut()
+                .find(|one| one.user_id == user_id && session_mark(&one.id)[..] == *mark);
+            Ok(found.map(|one| {
+                one.revoked |= end || one.expires_at <= now;
+                one.revoked
+            }))
+        }
         async fn dbsc_register(
             &self,
             id: &str,
@@ -13807,7 +14190,19 @@ pub(crate) mod tests {
             self.pause("suggest").await;
             Ok(self.suggestions.borrow().clone())
         }
-        async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
+        async fn artist_list(
+            &self,
+            list: ArtistList,
+            mbid: &str,
+        ) -> Result<Vec<String>, StoreError> {
+            if list != ArtistList::Songs {
+                return self
+                    .artist_lists
+                    .borrow()
+                    .get(&list)
+                    .cloned()
+                    .ok_or(StoreError);
+            }
             self.artist_reads.borrow_mut().push(mbid.to_owned());
             if self.artist_failures.borrow().contains(mbid) {
                 return Err(StoreError);
@@ -13845,7 +14240,15 @@ pub(crate) mod tests {
             self.catalogue_only
                 .borrow_mut()
                 .push(only.map(|p| p.recordings().cloned().collect()));
-            Ok(self.detail_page.borrow().clone())
+            if only.is_some() && self.playable_page_fails.get() {
+                return Err(StoreError);
+            }
+            let playable = self
+                .playable_page
+                .borrow()
+                .clone()
+                .filter(|_| only.is_some());
+            Ok(playable.or_else(|| self.detail_page.borrow().clone()))
         }
         async fn group_editions(
             &self,
@@ -15878,6 +16281,39 @@ pub(crate) mod tests {
         );
         h.config.stripe_portal_configuration = Some("bpc_fixture".into());
         h
+    }
+
+    /// `POST /v1/live-requests` from `user`'s service key, over a PostgreSQL store.
+    #[cfg(feature = "postgres-tests")]
+    pub(crate) async fn live_request_on(
+        store: &(impl Store + SingleUseStore),
+        policy: Option<crate::private_listening::PrivateListening>,
+        (user, mbid): (&str, &str),
+        now: u64,
+    ) -> Response {
+        let mut h = harness();
+        h.config.headless_playback = true;
+        h.config.private_listening = policy;
+        let ctx = Ctx {
+            cfg: &h.config,
+            store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now,
+            source_ip: h.ctx().source_ip,
+        };
+        let req = Request {
+            method: "POST".into(),
+            path: live_requests_http::PATH.into(),
+            cookie: None,
+            origin: None,
+            authorization: None,
+            stripe_signature: None,
+            body: serde_json::json!({"mbid": mbid}).to_string().into_bytes(),
+        };
+        live_requests_http::create(&ctx, &req, Some((user, "synthetic-key"))).await
     }
 
     impl Harness {
@@ -22218,6 +22654,77 @@ pub(crate) mod tests {
         binding.into()
     }
 
+    /// What a browser keeps of a sign-in that has left it.
+    fn mark_of(h: &Harness, cookie: &str) -> String {
+        use sha2::{Digest, Sha256};
+
+        let binding = b64url_decode(&current_likes_binding(h, cookie)).unwrap();
+        b64url_encode(&Sha256::digest(binding))
+    }
+
+    #[test]
+    fn an_earlier_sign_in_is_confirmed_and_ended_only_by_the_member_who_had_it() {
+        let h = harness();
+        seed_user(&h, "alice", "alice@example.com");
+        seed_user(&h, "bob", "bob@example.com");
+        let [earlier, alice, bob] = ["alice@example.com", "alice@example.com", "bob@example.com"]
+            .map(|email| magic_login(&h, email));
+        let call = |method: &str, cookie: &str, named: Option<&str>| {
+            let req = Request {
+                method: method.into(),
+                path: "/v1/me/likes/session".into(),
+                cookie: Some(cookie.into()),
+                origin: (method == "DELETE").then(|| ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            };
+            let resp = block_on(handle_with_session_binding(&h.ctx(), &req, named));
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            (
+                resp.status,
+                body["same_member"].as_bool(),
+                body["ended"].as_bool(),
+            )
+        };
+        let old = mark_of(&h, &earlier);
+        let unknown = b64url_encode(&[7; 32]);
+        let foreign = (200, Some(false), Some(false));
+        assert_eq!(
+            call("GET", &alice, Some(&old)),
+            (200, Some(true), Some(false))
+        );
+        assert_eq!(call("GET", &bob, Some(&old)), foreign);
+        assert_eq!(call("GET", &alice, Some(&unknown)), foreign);
+        // The binding itself is not a mark, so a page that still has one cannot be taken for one that has not.
+        let binding = current_likes_binding(&h, &earlier);
+        assert_eq!(call("GET", &alice, Some(&binding)), foreign);
+        for nothing in [None, Some("not base64!"), Some("AAAA")] {
+            assert_eq!(call("GET", &alice, nothing), (200, None, None));
+            assert_eq!(call("DELETE", &alice, nothing).0, 404);
+        }
+
+        assert_eq!(call("DELETE", &bob, Some(&old)).0, 404);
+        assert_eq!(call("DELETE", &alice, Some(&unknown)).0, 404);
+        assert_eq!(call("DELETE", &alice, Some(&mark_of(&h, &alice))).0, 404);
+        assert_eq!(call("GET", &earlier, None).0, 200);
+        for _ in 0..2 {
+            assert_eq!(call("DELETE", &alice, Some(&old)), (200, None, Some(true)));
+        }
+        assert_eq!(
+            call("GET", &alice, Some(&old)),
+            (200, Some(true), Some(true))
+        );
+        assert_eq!(call("GET", &earlier, None).0, 401);
+        assert_eq!(call("GET", &alice, None).0, 200);
+        assert_eq!(call("GET", &bob, None).0, 200);
+
+        *h.store.fail_earlier_sign_in.borrow_mut() = true;
+        assert_eq!(call("GET", &alice, Some(&old)).0, 503);
+        assert_eq!(call("DELETE", &alice, Some(&old)).0, 503);
+        assert_eq!(call("GET", &alice, None), (200, None, None));
+    }
+
     fn likes_import_request(h: &Harness) -> (Request, String) {
         seed_user(h, "alice", "alice@example.com");
         let cookie = magic_login(h, "alice@example.com");
@@ -22698,9 +23205,10 @@ pub(crate) mod tests {
             .preference_failure
             .set(Some((PreferenceFailure::Member, "Job_A")));
         let call = |req: &Request, expected: Option<&str>| {
-            let headers = expected
+            let mut headers = expected
                 .map(|value| HashMap::from([(SESSION_BINDING_HEADER.into(), value.into())]))
                 .unwrap_or_default();
+            headers.insert(PAGE_HEADER.into(), "1".into());
             block_on(crate::worker_entry::handle_with_transport_headers(
                 &h.ctx(),
                 req.clone(),
@@ -22862,9 +23370,10 @@ pub(crate) mod tests {
         };
         let ctx = h.ctx();
         let transport = |req: &Request, binding: Option<&str>| {
-            let headers = binding
+            let mut headers = binding
                 .map(|value| HashMap::from([("x-nntune-session-binding".into(), value.into())]))
                 .unwrap_or_default();
+            headers.insert(PAGE_HEADER.into(), "1".into());
             block_on(crate::worker_entry::handle_with_transport_headers(
                 &ctx,
                 req.clone(),
@@ -22994,7 +23503,10 @@ pub(crate) mod tests {
             stripe_signature: None,
             body: body.to_string().into_bytes(),
         };
-        let headers = HashMap::from([(SESSION_BINDING_HEADER.into(), binding.into())]);
+        let headers = HashMap::from([
+            (SESSION_BINDING_HEADER.into(), binding.into()),
+            (PAGE_HEADER.into(), "1".into()),
+        ]);
         block_on(crate::worker_entry::handle_with_transport_headers(
             &h.ctx(),
             req,
@@ -23211,6 +23723,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
     include!("../tests/fixtures/member_playlists.rs");
+    include!("../tests/fixtures/older_page.rs");
     include!("../tests/fixtures/play_counts_daylist.rs");
     include!("../tests/fixtures/member_mixes.rs");
     include!("../tests/fixtures/radio.rs");
@@ -23398,6 +23911,45 @@ pub(crate) mod tests {
             .is_none());
         assert!(h.store.takeover_before_next_lease_touch.borrow().is_none());
         assert_eq!(h.store.playback_leases.borrow()[user], replacement);
+    }
+
+    #[test]
+    fn unbound_renewal_does_not_overwrite_a_racing_takeover() {
+        use serde_json::{json, Value};
+        let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
+        for by_key in [false, true] {
+            let play = |body: Value| {
+                if by_key {
+                    return bearer_play_at(&h, NOW, &secret, "/v1/plays", body, None, None);
+                }
+                let resp = play_call(&h, &cookie, body);
+                (resp.status, serde_json::from_str(&resp.body).unwrap())
+            };
+            for takeover in [false, true] {
+                let (status, issued) =
+                    play(json!({"session_id":"old-tab", "track_id":"track-9", "takeover":true}));
+                assert_eq!(status, 200, "by key {by_key}: {issued}");
+                let mut replacement = h.store.playback_leases.borrow()["user-plays-1"].clone();
+                replacement.session_id = "new-tab".into();
+                replacement.play_id = "replacement-play".into();
+                replacement.epoch += 1;
+                *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(replacement.clone());
+
+                let (status, refused) = play(json!({"session_id":"old-tab", "track_id":"track-9",
+                    "play_id":issued["play_id"], "takeover":takeover}));
+                assert_eq!(
+                    (status, refused["code"].as_str()),
+                    (409, Some("conflict")),
+                    "by key {by_key}, takeover {takeover}: {refused}"
+                );
+                assert!(refused.get("grant").is_none());
+                assert!(h.store.takeover_before_next_lease_touch.borrow().is_none());
+                assert_eq!(
+                    h.store.playback_leases.borrow()["user-plays-1"],
+                    replacement
+                );
+            }
+        }
     }
 
     #[test]
@@ -24645,7 +25197,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn play_end_by_session_cookie_frees_the_lease() {
+    fn cookie_renewal_does_not_revive_a_play_ended_mid_request() {
         let h = headless_play_harness();
         let cookie = play_user(&h);
         seed_entitled(&h, "user-plays-1", "plus", 100);
@@ -24666,14 +25218,21 @@ pub(crate) mod tests {
             }),
         );
         assert_eq!(racing.status, 409, "{}", racing.body);
+        assert!(h.store.takeover_before_next_lease_touch.borrow().is_none());
         assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], released);
-        h.store.playback_leases.borrow_mut().insert(
-            "user-plays-1".into(),
-            crate::playback::LeaseRow {
-                expires_at: issued["lease_expires_at"].as_u64().unwrap(),
-                ..released
-            },
+    }
+
+    #[test]
+    fn play_end_by_session_cookie_frees_the_lease() {
+        let h = headless_play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        let issued = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
         );
+        let issued: serde_json::Value = serde_json::from_str(&issued.body).unwrap();
         let path = end_path(issued["play_id"].as_str().unwrap());
         let body = serde_json::json!({"session_id": "tab-a", "lease_epoch": issued["lease_epoch"]})
             .to_string();
@@ -24742,7 +25301,9 @@ pub(crate) mod tests {
             Some(cookie),
             Some(ORIGIN),
         );
-        assert!(late.body.contains("\"expired\""), "{}", late.body);
+        assert_eq!(late.status, 200, "{}", late.body);
+        let late: serde_json::Value = serde_json::from_str(&late.body).unwrap();
+        assert_eq!(late["lease"], "expired");
     }
 
     #[test]
@@ -24793,6 +25354,70 @@ pub(crate) mod tests {
         );
         assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
         assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+    }
+
+    #[test]
+    fn bearer_playback_ignores_another_accounts_cookie() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        seed_user(&h, "user-plays-2", "plays2@example.com");
+        seed_entitled(&h, "user-plays-2", "plus", 100);
+        let other_cookie = magic_login(&h, "plays2@example.com");
+        let other = serde_json::json!({"track_id": "track-9", "session_id": "player-1"});
+        assert_eq!(play_call(&h, &other_cookie, other.clone()).status, 200);
+        let other_lease = h.store.playback_leases.borrow()["user-plays-2"].clone();
+        let call = |now, path: &str, body| {
+            let (cookie, origin) = (Some(other_cookie.as_str()), Some(ORIGIN));
+            let (status, body) = bearer_play_at(&h, now, &secret, path, body, cookie, origin);
+            assert_eq!(status, 200, "{path}: {body}");
+            let leases = h.store.playback_leases.borrow();
+            assert_eq!(leases["user-plays-2"], other_lease, "{path}");
+            (body, leases["user-plays-1"].expires_at)
+        };
+        let (issued, expires) = call(NOW + 1, "/v1/plays", other.clone());
+        assert_eq!(expires, NOW + 46);
+        let mut renewal = other;
+        renewal["play_id"] = issued["play_id"].clone();
+        assert_eq!(call(NOW + 2, "/v1/plays", renewal).1, NOW + 47);
+        let mut ident = serde_json::json!({
+            "session_id": "player-1", "play_id": issued["play_id"],
+            "lease_epoch": issued["lease_epoch"],
+        });
+        let (beat, expires) = call(NOW + 3, "/v1/plays/heartbeat", ident.clone());
+        assert_eq!(
+            (beat["lease"].as_str(), expires),
+            (Some("active"), NOW + 48)
+        );
+        ident.as_object_mut().unwrap().remove("play_id");
+        let path = end_path(issued["play_id"].as_str().unwrap());
+        let (ended, expires) = call(NOW + 4, &path, ident);
+        assert_eq!((ended["lease"].as_str(), expires), (Some("released"), 0));
+    }
+
+    #[test]
+    fn bearer_start_refuses_a_track_only_another_account_holds() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        seed_user(&h, "user-plays-2", "plays2@example.com");
+        seed_entitled(&h, "user-plays-2", "plus", 100);
+        let other_cookie = magic_login(&h, "plays2@example.com");
+        let minted = mint_call(
+            &h,
+            &other_cookie,
+            serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
+        );
+        let other_secret = mint_secret(&serde_json::from_str(&minted.body).unwrap());
+        h.store.catalogue_library.borrow_mut().insert(
+            "user-plays-2".into(),
+            vec![unmatched_library_row("track-12")],
+        );
+        let start = |secret: &str| {
+            let body = serde_json::json!({
+                "track_id": "track-12", "session_id": "player-1", "takeover": true,
+            });
+            bearer_play_at(&h, NOW, secret, "/v1/plays", body, None, None).0
+        };
+        assert_eq!(start(&secret), 404);
+        assert!(h.store.playback_leases.borrow().is_empty());
+        assert_eq!(start(&other_secret), 200);
     }
 
     #[test]
@@ -24851,27 +25476,38 @@ pub(crate) mod tests {
             serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
         );
         let second = mint_secret(&serde_json::from_str(&minted.body).unwrap());
-        let call = |key: &str, n: u64, now: u64| {
-            let (path, body) = match n % 3 {
+        let call = |key: &str, n: u64, now: u64, play: &serde_json::Value| {
+            let id = &play["play_id"];
+            let (path, body) = match n % 5 {
                 0 => (
-                    "/v1/plays",
-                    serde_json::json!({"track_id": "nope", "session_id": "p"}),
+                    "/v1/plays".into(),
+                    serde_json::json!({"track_id": "track-9", "session_id": "p"}),
                 ),
                 1 => (
-                    "/v1/plays/heartbeat",
-                    serde_json::json!({"session_id": "p", "play_id": "noPlay", "lease_epoch": 1}),
+                    "/v1/plays".into(),
+                    serde_json::json!({"track_id": "track-9", "session_id": "p", "play_id": id}),
+                ),
+                2 => (
+                    "/v1/plays/heartbeat".into(),
+                    serde_json::json!({
+                        "session_id": "p", "play_id": id, "lease_epoch": play["lease_epoch"],
+                    }),
+                ),
+                3 => (
+                    end_path(id.as_str().unwrap()),
+                    serde_json::json!({"session_id": "p", "lease_epoch": play["lease_epoch"]}),
                 ),
                 _ => (
-                    "/v1/plays/noPlay/end",
-                    serde_json::json!({"session_id": "p", "lease_epoch": 1}),
+                    "/v1/plays".into(),
+                    serde_json::json!({"track_id": "nope", "session_id": "p"}),
                 ),
             };
             let mut ctx = h.ctx();
             ctx.now = now;
-            ctx.source_ip = format!("198.51.100.{}", n % 4 + 1);
+            ctx.source_ip = format!("198.51.100.{}", n / 5 % 4 + 1);
             let req = Request {
                 method: "POST".into(),
-                path: path.into(),
+                path,
                 cookie: None,
                 origin: None,
                 authorization: Some(format!("Bearer {key}")),
@@ -24880,16 +25516,21 @@ pub(crate) mod tests {
             };
             block_on(handle(&ctx, &req))
         };
+        let mut play = serde_json::Value::Null;
         for n in 0..300 {
-            let resp = call(&secret, n, NOW);
-            assert_ne!(
-                resp.status,
-                crate::rate_limit::RATE_LIMIT_STATUS,
-                "call {n}"
-            );
+            let resp = call(&secret, n, NOW, &play);
+            let expected = if n % 5 == 4 { 404 } else { 200 };
+            assert_eq!(resp.status, expected, "call {n}: {}", resp.body);
+            if n % 5 == 0 {
+                play = serde_json::from_str(&resp.body).unwrap();
+            }
         }
-        for n in 0..3 {
-            let refused = call(&secret, n, NOW + 59);
+        let resp = call(&second, 0, NOW + 59, &play);
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        let play = serde_json::from_str(&resp.body).unwrap();
+        let held = h.store.playback_leases.borrow().clone();
+        for n in 0..5 {
+            let refused = call(&secret, n, NOW + 59, &play);
             assert_eq!(
                 refused.status,
                 crate::rate_limit::RATE_LIMIT_STATUS,
@@ -24897,9 +25538,11 @@ pub(crate) mod tests {
             );
             assert_eq!(refused.retry_after, Some(60));
         }
-        assert_eq!(call(&second, 1, NOW + 59).status, 200);
-        assert_eq!(call(&secret, 1, NOW + 60).status, 200);
-        assert!(h.store.playback_leases.borrow().is_empty());
+        assert_eq!(*h.store.playback_leases.borrow(), held);
+        let ended = call(&secret, 3, NOW + 60, &play);
+        assert_eq!(ended.status, 200, "{}", ended.body);
+        let ended: serde_json::Value = serde_json::from_str(&ended.body).unwrap();
+        assert_eq!(ended["lease"], "released");
     }
 
     #[test]
@@ -33599,6 +34242,86 @@ pub(crate) mod tests {
                 "{missing}"
             );
         }
+    }
+
+    #[test]
+    fn the_artist_page_keeps_playable_releases_when_missing_music_is_shown() {
+        use crate::catalogue_detail::{ArtistAlbum, ArtistPage, Page};
+        let mut h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let (artist, recording) = paged_ids(0xa1);
+        let page = |cards: &[(&str, &str, Option<i16>, bool)]| {
+            Page::Artist(ArtistPage {
+                artist: crate::catalogue_search::ArtistHit {
+                    mbid: artist.clone(),
+                    name: "Artist".into(),
+                    r#type: None,
+                    country: None,
+                },
+                albums: (cards.iter())
+                    .map(|&(group, release, year, original)| ArtistAlbum {
+                        hit: crate::catalogue_search::AlbumHit {
+                            mbid: group.into(),
+                            title: if original { group } else { "Studio (Deluxe)" }.into(),
+                            r#type: None,
+                            year,
+                            artist_mbid: None,
+                            artist: None,
+                            art_url: String::new(),
+                        },
+                        release_mbid: release.into(),
+                        track_count: 1,
+                        reissue: false,
+                        original,
+                        issued: None,
+                    })
+                    .collect(),
+                candidates: Vec::new(),
+                pool: Vec::new(),
+            })
+        };
+        *h.store.detail_page.borrow_mut() = Some(page(&[
+            ("single", "missing", Some(2015), true),
+            ("studio", "deluxe", Some(2011), false),
+            ("studio", "first", Some(1991), true),
+        ]));
+        *h.store.playable_page.borrow_mut() = Some(page(&[
+            ("studio", "remaster", Some(2009), true),
+            ("demo", "tape", Some(1990), true),
+            ("live", "undated", None, true),
+        ]));
+        h.store
+            .artist_recordings
+            .borrow_mut()
+            .insert(artist.clone(), vec![recording.clone()]);
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": "u1", "invite_ids": [1], "expires_at": NOW + 3600})
+                .to_string(),
+        );
+        h.store.browser_playback_armed.set(true);
+        let shown = |query: &str| -> Vec<String> {
+            let path = format!("/v1/artists/{artist}{query}");
+            let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            (body["albums"].as_array().unwrap().iter())
+                .map(|card| card["release_mbid"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(shown(""), ["missing", "deluxe", "first"]);
+        h.store.browser_playable.borrow_mut().push((
+            recording,
+            crate::catalogue::Audio {
+                release: None,
+                track_id: None,
+            },
+        ));
+        assert_eq!(
+            shown(""),
+            ["missing", "deluxe", "remaster", "tape", "undated"]
+        );
+        assert_eq!(shown("?playable=1"), ["remaster", "tape", "undated"]);
     }
 
     #[test]

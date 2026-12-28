@@ -30,7 +30,11 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-test('bindPausedTransport onPlay catches async playCurrent rejections and logs error name', async () => {
+test.each([
+	{ kind: 'standard', error: new Error('synthetic play flush failure'), category: 'Error' },
+	{ kind: 'custom', error: Object.assign(new Error('private detail'), { name: 'Custom-track-123' }), category: 'unknown' },
+	{ kind: 'throwing', error: Object.defineProperty(new Error(), 'name', { get() { throw new Error('reading name'); } }), category: 'unknown' }
+])('paused Play handles a $kind error name and logs only $category', async ({ error, category }) => {
 	const handlers = new Map<string, () => void>();
 	vi.stubGlobal('MediaMetadata', class { constructor(public init: unknown) {} });
 	vi.stubGlobal('navigator', {
@@ -52,7 +56,7 @@ test('bindPausedTransport onPlay catches async playCurrent rejections and logs e
 		streamFor: () => '',
 		flush: () => {
 			rejectedFlushes += 1;
-			return Promise.reject(new Error('synthetic play flush failure'));
+			return Promise.reject(error);
 		},
 		browseCopy: { invalidate: () => {} },
 		announce: () => {},
@@ -78,7 +82,7 @@ test('bindPausedTransport onPlay catches async playCurrent rejections and logs e
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(rejectedFlushes).toBe(1);
 		expect(unhandled).toEqual([]);
-		expect(errors).toHaveBeenCalledWith('media controller callback failed', 'Error');
+		expect(errors.mock.calls).toEqual([['media controller callback failed', category]]);
 	} finally {
 		process.off('unhandledRejection', onRejection);
 		errors.mockRestore();

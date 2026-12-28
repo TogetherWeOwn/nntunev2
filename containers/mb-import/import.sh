@@ -93,19 +93,28 @@ for table in "${tables[@]}"; do
     artist_url|recording_url|recording_music_video|recording_isrc|recording_artist) ;;
     *) continue ;;
   esac
-  ts="$(awk -F'\t' '{ print $NF }' "$dump_dir/mbdump-$table.tsv" | { grep -E "$ts_re" || true; } | sort -u)"
+  tsv="$dump_dir/mbdump-$table.tsv"
+  # A uniform literal UTC timestamp needs no decoding. Otherwise only the
+  # validator can tell which rows count and how their timestamps decode.
+  ts="$(awk -F'\t' 'NR == 1 { ts = $NF } $NF != ts { ts = ""; exit } END { print ts }' "$tsv")"
+  if [[ ! "$ts" =~ $ts_re ]]; then
+    ts=""
+    split -l "$CHUNK_LINES" -d -a 6 "$tsv" "$work/check-"
+    for part in "$work"/check-*; do
+      "$VALIDATE_BIN" --table "$table" --in "$part" --valid-out "$work/valid.tsv" --poison-out /dev/null --line-offset 0 >/dev/null
+      rm -- "$part"
+      [[ -s "$work/valid.tsv" ]] || continue
+      part_ts="$(awk -F'\t' '{ print $(NF - 1) }' "$work/valid.tsv" | sort -u)"
+      if [[ -n "$ts" && "$part_ts" != "$ts" ]]; then
+        echo "import: refusing $table dump with more than one timestamp" >&2
+        exit 1
+      fi
+      ts="$part_ts"
+    done
+  fi
   if [[ ! "$ts" =~ $ts_re ]]; then
     echo "import: refusing $table dump without one curated timestamp" >&2
     exit 1
-  fi
-  # The validator loads more spellings than ts_re matches, so ask it about the rest.
-  awk -F'\t' -v ts="$ts" '$NF != ts' "$dump_dir/mbdump-$table.tsv" >"$work/other-ts.tsv"
-  if [[ -s "$work/other-ts.tsv" ]]; then
-    "$VALIDATE_BIN" --table "$table" --in "$work/other-ts.tsv" --valid-out "$work/valid.tsv" --poison-out "$work/poison.tsv" --line-offset 0 >/dev/null
-    if ! awk -F'\t' -v ts="$ts" '$(NF - 1) != ts { exit 1 }' "$work/valid.tsv"; then
-      echo "import: refusing $table dump with more than one timestamp" >&2
-      exit 1
-    fi
   fi
   if [[ "$(psql -v ON_ERROR_STOP=1 -tAX -c "SELECT coalesce(max(updated_at) > '$ts', false) FROM mb_$table;")" != "f" ]]; then
     echo "import: refusing $table dump older than stored rows; re-run the newer dump" >&2
@@ -135,7 +144,13 @@ for table in "${tables[@]}"; do
   chunk_guard_sql=""
   ts="${prune_ts[$table]:-}"
   if [[ -n "$ts" ]]; then
-    chunk_guard_sql="DO \$g\$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('mb_$table')); IF EXISTS (SELECT 1 FROM mb_$table WHERE updated_at > '$ts') THEN RAISE EXCEPTION '$table: newer rows stored; re-run the newer dump'; END IF; END \$g\$;"
+    # Wait for replay and refresh before taking the snapshot for the check.
+    chunk_guard_sql="LOCK TABLE mb_$table IN SHARE ROW EXCLUSIVE MODE;
+DO \$g\$ BEGIN
+  IF EXISTS (SELECT 1 FROM mb_$table WHERE updated_at > '$ts') THEN
+    RAISE EXCEPTION '$table: newer rows stored; re-run the newer dump';
+  END IF;
+END \$g\$;"
   fi
   case "$table" in
     artist)
