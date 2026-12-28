@@ -400,9 +400,11 @@ must work for the release still serving while it runs and for a revert
 afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
 first, drop or rename it only in a later release. That job compares a
-change with the `main` before it, not with the release that serves, so
-merge the drop or rename only after a deploy has shipped the code that
-stopped using it.
+change with the `main` before it. A deploy ships every merge since the
+live release, so `.github/scripts/live-release.sh` finds that release and
+the deploy runs the same check against it before anything migrates. When
+it stops the deploy, revert the migration that drops or renames, deploy,
+and merge it again.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,

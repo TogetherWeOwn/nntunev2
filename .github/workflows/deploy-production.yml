@@ -64,9 +64,13 @@ jobs:
     permissions:
       checks: read
       contents: read
+      statuses: read
     environment:
       name: production
       url: https://nntune.com
+    outputs:
+      # A run that stopped before this changed nothing: the status of a live commit stays.
+      started: ${{ steps.live.outcome == 'success' }}
     env:
       DEPLOY_SHA: ${{ github.sha }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
@@ -96,11 +100,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Check the release commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/release-gate.sh
+      - name: Check the migrations against the live release
+        id: live
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          live=$(bash .github/scripts/live-release.sh)
+          python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref "$live"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -300,7 +312,7 @@ jobs:
   status:
     name: Publish the deploy / production status
     needs: [build, deploy]
-    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && needs.deploy.outputs.started == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
