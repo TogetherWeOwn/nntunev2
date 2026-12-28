@@ -1,4 +1,4 @@
-import type { AccountSession } from '../auth-fence.js';
+import { heldAccountSession, type AccountSession } from '../auth-fence.js';
 import type { MenuAction } from '../interactions/context-menu.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import type { CatalogueTrack } from './client.js';
@@ -22,7 +22,10 @@ export const smartShuffleAction = (player: AppPlayer, songs: readonly CatalogueT
 });
 
 export const enhanceAction = (id: string): MenuAction => ({
-	label: 'Enhance', run: () => void import('./radio.js').then((radio) => radio.enhancePlaylist(id))
+	label: 'Enhance', run: () => {
+		const session = heldAccountSession();
+		void import('./radio.js').then((radio) => radio.enhancePlaylist(id, session));
+	}
 });
 
 export const playlistRadioAction = (player: AppPlayer, recordings: readonly string[], name: string, asker?: AccountSession) => ({

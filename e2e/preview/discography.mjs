@@ -23,8 +23,11 @@ export default async function walk({ page, origin, shot, check }) {
     }
   };
   const choose = async (menu, name) => {
-    await page.getByRole('button', { name: menu }).click();
+    const button = page.getByRole('button', { name: menu });
+    await button.click();
     await page.getByRole('menuitemcheckbox', { name, exact: true }).click();
+    // The menu closes before the account check finishes and applies the selection.
+    await button.and(page.getByRole('button', { name })).waitFor();
   };
   const grid = async (name, titles) => {
     await shown(cards.first(), name);
