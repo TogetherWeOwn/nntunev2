@@ -511,7 +511,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
 			this.land(job);
-		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
+		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished) {
 			await this.feed(this.pushed + 1);
 			this.again = true;
 		} else if (s.starved && s.queued === 0 && this.inputFinished) {

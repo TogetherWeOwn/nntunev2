@@ -122,6 +122,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 				signal.addEventListener('abort', cancel);
 				setTimeout(() => {
 					signal.removeEventListener('abort', cancel);
+					if (n * 10_000 >= starts.at(-1)!) return resolve({ kind: 'not_found' });
 					const bytes = new ArrayBuffer(8);
 					pieces.push(new WeakRef(bytes));
 					resolve({ kind: 'piece', bytes });
@@ -312,6 +313,12 @@ test('a jump into the end of a frame that starts in the piece before steps back 
 	await jump(20_380);
 	expect(requests).toEqual([0, 2, 1]);
 	expect(ended).not.toHaveBeenCalled();
+});
+
+test('in a track of exactly 30 seconds, that jump asks once for the piece after the last and steps back', async () => {
+	const { requests, jump } = await open([0, 10_000, 29_960, 30_000]);
+	await jump(29_980);
+	expect(requests).toEqual([0, 2, 3, 1]);
 });
 
 test('a jump past the end of audio that is shorter than its track ends the song', async () => {
