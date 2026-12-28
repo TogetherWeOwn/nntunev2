@@ -71,7 +71,9 @@ request cannot serve the track, end the play to free its lease.
    rechecks that the track is still in the account's library and gets 404
    if it is not, whether or not the play is live. Otherwise a renewal for a
    play that is no longer live gets `409 conflict` and never starts a new
-   play; start one without `play_id` instead.
+   play; start one without `play_id` instead. The same `409` answers a
+   renewal whose play ends or is taken over while the request runs, even
+   with `"takeover": true`, and the current holder keeps the lease.
 4. **Heartbeat:** every `heartbeat_interval_secs` (15 s), send
    `POST /v1/plays/heartbeat` with
    `{"session_id", "play_id", "lease_epoch"}`. The lease lapses 45 s after
@@ -218,6 +220,10 @@ account's devices. There is no push channel: each player polls.
 - `DELETE /v1/me/devices/{device_id}` signs a closing tab off. It is best
   effort, since a closed tab also lapses on its own.
 
+The web player names its sign-in in `x-nntune-session-binding`. If the cookie is
+of another one by then, all three routes answer `412` and change nothing, so the
+songs of the listener before never reach the devices of the next.
+
 A `transfer` carries track ids and a position, never a grant, URL or receipt.
 The target starts the track through its own `POST /v1/plays`, so the plan,
 monthly hours and private-listening rules apply to it exactly as to any other
@@ -251,6 +257,8 @@ nothing otherwise; the web Worker allows WebAssembly in its CSP only while its o
   demoted role stops new passes at once and a held one at its end. It differs in three ways: a lease that no longer holds the play is
   `409` `superseded` (media keeps `404`), a client `Range` is never forwarded,
   and the reply is an opaque `application/octet-stream`, never audio.
+  Stream seals and sends a piece while it reads storage, so a storage failure
+  after the first byte ends the body early and the player asks for the piece again.
 - **Pace.** Stream charges each granted piece to the account's listening clock
   and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
   no room; the API passes it through. The Durable Object keeps each play's

@@ -19,8 +19,7 @@
 	{@const { id, then } = request}
 	{#key request}
 		{@render confirm(`Delete “${target?.name ?? 'this playlist'}”?`, 'The playlist is removed from your account. The songs stay in the catalogue.', () => {
-			void memberPlaylists.remove(id);
-			then?.();
+			void memberPlaylists.remove(id, then);
 		})}
 	{/key}
 {:else if request?.kind === 'delete-folder'}

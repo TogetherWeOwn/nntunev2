@@ -499,7 +499,7 @@ pub async fn member_sweep_on(
     client: &mut impl PgConnect,
     user_id: &str,
     now: u64,
-) -> Result<bool, StoreError> {
+) -> Result<u64, StoreError> {
     let tx = client.transaction().await.map_err(|_| StoreError)?;
     let user = tx
         .query_typed_opt(
@@ -510,11 +510,11 @@ pub async fn member_sweep_on(
         .map_err(|_| StoreError)?;
     match user {
         Some(row) if !get::<bool>(&row, "deleting")? => {}
-        _ => return Ok(false),
+        _ => return Ok(0),
     }
-    sweep_fulfilled_on(&tx, now, Some(user_id)).await?;
+    let fulfilled = sweep_fulfilled_on(&tx, now, Some(user_id)).await?;
     tx.commit().await.map_err(|_| StoreError)?;
-    Ok(true)
+    Ok(fulfilled)
 }
 
 pub async fn sweep_fulfilled_on(

@@ -1155,6 +1155,86 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
 }
 
 #[tokio::test]
+async fn a_live_play_starts_on_a_stream_its_revoked_key_still_held() {
+    use crate::private_listening::PrivateListening;
+    use crate::private_playback::{browser::ServiceOpen, PrivatePlayback};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut client = connect_to("nntune_admission_ci").await;
+    let mbid = "0a0a0a0a-0000-4000-8000-0000000000c2";
+    let held = |play: &str| {
+        format!(
+            r#"'t', '{play}', 1, {end}, 1, '{{"play":"{play}","epoch":1,"service_credential":"ntc-old"}}'"#,
+            end = NOW + 900
+        )
+    };
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('rotate-owner', 'rotate-owner@example.test', 1, 'admin', NULL),
+               ('rotate-bot', 'rotate-bot@example.test', 1, 'member', 'h-rotate-bot');
+             INSERT INTO service_accounts (user_id, created_at, max_concurrent_streams)
+               VALUES ('rotate-bot', 1, 2);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (712, 'h-rotate-bot', TRUE, 1, 'rotate-owner', 'admin',
+                'rotate-bot@example.test', 100, 'rotate-bot', 2);
+             INSERT INTO native_rest_credentials (id, user_id, key_prefix, key_hmac,
+                 pepper_version, scopes, created_at, expires_at, created_from_ip) VALUES
+               ('ntc-old', 'rotate-bot', 'ntk_fixture', 'ntc-old', 1, ARRAY['stream:read'], 1,
+                4000000000, '192.0.2.1');
+             INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch,
+                 expires_at, updated_at, browser_receipt)
+               VALUES ('rotate-bot', 'guild-1', {});
+             INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch,
+                 expires_at, updated_at, browser_receipt, continuation_deadline)
+               VALUES ('rotate-bot', 1, 'guild-2', {}, {end});
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('rotate-play', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES ('rotate-play', 'rotate-bot', 1);",
+            held("private_browser_a"),
+            held("private_browser_b"),
+            end = NOW + 900,
+        ))
+        .await
+        .unwrap();
+    let observer = connect_to("nntune_admission_ci").await;
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    let mut live = job("rotate-play", "recording", mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-rotate-play"));
+    assert!(store.insert(&live).await.unwrap());
+
+    let policy = PrivateListening::parse(
+        r#"{"owner_user_id":"rotate-owner","invite_ids":[712],"expires_at":4000000000}"#,
+    );
+    let service = PrivatePlayback {
+        policy: policy.as_ref(),
+        grant_secret: b"synthetic live play grant secret 02",
+    };
+    let mut start = async || {
+        let at = || UNIX_EPOCH + Duration::from_secs(u64::try_from(NOW).unwrap());
+        service
+            .open_live_key(&mut client, "rotate-bot", mbid, "guild-3", at)
+            .await
+            .unwrap()
+    };
+    assert!(matches!(
+        start().await,
+        ServiceOpen::Held {
+            max_streams: 2,
+            retry_after_secs: 900
+        }
+    ));
+    let revoke = "UPDATE native_rest_credentials SET revoked_at = 2 WHERE id = 'ntc-old'";
+    observer.batch_execute(revoke).await.unwrap();
+    assert!(
+        matches!(start().await, ServiceOpen::Opened(_)),
+        "a revoked key's library plays no longer hold the streams"
+    );
+}
+
+#[tokio::test]
 async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_it() {
     use super::service_admission::{admit_recording, admit_requesters};
     use super::Admission;
@@ -1286,5 +1366,167 @@ async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_i
     assert_eq!(
         admit_mbid(Some(&all), bot, mbid).await,
         Admission::Unadmittable
+    );
+}
+
+#[tokio::test]
+async fn a_live_play_follows_the_private_listening_cohort_and_its_deadline() {
+    use crate::private_listening::PrivateListening;
+    use crate::private_playback::{browser::ServiceOpen, PrivatePlayback};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut client = connect_to("nntune_admission_ci").await;
+    let mbid = "0a0a0a0a-0000-4000-8000-0000000000c1";
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('live-owner', 'live-owner@example.test', 1, 'admin', NULL),
+               ('live-bot', 'live-bot@example.test', 1, 'member', 'h-live-bot');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('live-bot', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (711, 'h-live-bot', TRUE, 1, 'live-owner', 'admin', 'live-bot@example.test', 100,
+                'live-bot', 2);
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('live-play', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES ('live-play', 'live-bot', 1);"
+        ))
+        .await
+        .unwrap();
+    let observer = connect_to("nntune_admission_ci").await;
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    let mut live = job("live-play", "recording", mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-live-play"));
+    assert!(store.insert(&live).await.unwrap());
+
+    let now = u64::try_from(NOW).unwrap();
+    let mut end_of_play = async |invites: &str, deadline: u64| {
+        let policy = PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"live-owner","invite_ids":{invites},"expires_at":{deadline}}}"#
+        ));
+        let service = PrivatePlayback {
+            policy: policy.as_ref(),
+            grant_secret: b"synthetic live play grant secret 01",
+        };
+        let at = || UNIX_EPOCH + Duration::from_secs(now);
+        match service
+            .open_live_key(&mut client, "live-bot", mbid, "guild-1", at)
+            .await
+            .unwrap()
+        {
+            ServiceOpen::Opened(play) => {
+                assert_eq!(play.grant.exp_unix, play.lease.expires_at);
+                Some(play.lease.expires_at - now)
+            }
+            ServiceOpen::Refused => None,
+            _ => panic!("expected an opened or a refused live play"),
+        }
+    };
+    let far = now + 86_400;
+    let named = end_of_play("[711]", far).await;
+    let near_the_deadline = end_of_play("[711]", now + 60).await;
+    let after_the_deadline = end_of_play("[711]", now).await;
+    let removed_from_the_cohort = end_of_play("[]", far).await;
+    let revoke = "UPDATE invite_codes SET revoked_at = 3 WHERE id = 711";
+    observer.batch_execute(revoke).await.unwrap();
+    let revoked_invite = end_of_play("[711]", far).await;
+    assert_eq!(
+        [
+            named,
+            near_the_deadline,
+            after_the_deadline,
+            removed_from_the_cohort,
+            revoked_invite
+        ],
+        [Some(900), Some(60), None, None, None]
+    );
+}
+
+#[tokio::test]
+async fn a_live_request_is_charged_and_started_only_inside_the_private_listening_cohort() {
+    use super::fixtures::{deps, isrc_match, REC as SONG};
+    use crate::handlers::tests::live_request_on;
+    use crate::private_listening::PrivateListening;
+    use crate::worker_entry::{search_store_for_postgres_test, TEST_LIVE_SOURCE};
+
+    let database = "nntune_request_quota_ci";
+    let client = connect_to(database).await;
+    client
+        .batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID,
+               source_job_id TEXT, accepted_seq BIGINT, object_id UUID);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('ask-owner', 'ask-owner@example.test', 1, 'admin', NULL),
+               ('ask-bot', 'ask-bot@example.test', 1, 'member', 'h-ask-bot');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('ask-bot', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (721, 'h-ask-bot', TRUE, 1, 'ask-owner', 'admin', 'ask-bot@example.test', 100,
+                'ask-bot', 2);
+             INSERT INTO mb_artist (mbid, name)
+               VALUES ('0a0a0a0a-0000-4000-8000-0000000000d1', 'Artist');
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES
+               ('0a0a0a0a-0000-4000-8000-0000000000d2', '0a0a0a0a-0000-4000-8000-0000000000d1',
+                'Album');
+             INSERT INTO mb_recording (mbid, release_mbid, title)
+               VALUES ('{SONG}', '0a0a0a0a-0000-4000-8000-0000000000d2', 'Song');"
+        ))
+        .await
+        .unwrap();
+    let source = std::rc::Rc::new(deps(isrc_match()));
+    TEST_LIVE_SOURCE.set(Some(source.clone()));
+    let connect = move || async move { Ok(connect_to(database).await) };
+    let scope = ([1; 16], [2; 16], [3; 16], "synthetic-bucket", [4; 16]);
+    let store = search_store_for_postgres_test(connect, scope);
+
+    let now = u64::try_from(NOW).unwrap();
+    let ask = async |cohort: Option<(&str, u64)>| {
+        let policy = cohort.map(|(invites, deadline)| {
+            PrivateListening::parse(&format!(
+                r#"{{"owner_user_id":"ask-owner","invite_ids":{invites},"expires_at":{deadline}}}"#
+            ))
+            .unwrap()
+        });
+        let response = live_request_on(&store, policy, ("ask-bot", SONG), now).await;
+        let said: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let charged =
+            "SELECT count(*)::text FROM track_request_supporters WHERE user_id = 'ask-bot'";
+        let charged = text(&client, charged).await;
+        let started = source.source.started.borrow_mut().drain(..).count();
+        client
+            .batch_execute(&format!(
+                "DELETE FROM fulfilment_jobs WHERE target_mbid = '{SONG}';
+                 DELETE FROM track_requests WHERE target_mbid = '{SONG}';"
+            ))
+            .await
+            .unwrap();
+        let status = said["status"].as_str().unwrap_or_default();
+        format!(
+            "{} {status}, charged {charged}, started {started}",
+            response.status
+        )
+    };
+    let far = now + 86_400;
+    let unset = ask(None).await;
+    let named = ask(Some(("[721]", far))).await;
+    let after_the_deadline = ask(Some(("[721]", now))).await;
+    let removed_from_the_cohort = ask(Some(("[]", far))).await;
+    let revoke = "UPDATE invite_codes SET revoked_at = 3 WHERE id = 721";
+    client.batch_execute(revoke).await.unwrap();
+    let revoked_invite = ask(Some(("[721]", far))).await;
+    TEST_LIVE_SOURCE.set(None);
+
+    let live = "200 live, charged 1, started 1";
+    let refused = "200 not_available, charged 0, started 0";
+    assert_eq!(
+        [
+            unset,
+            named,
+            after_the_deadline,
+            removed_from_the_cohort,
+            revoked_invite
+        ],
+        [live, live, refused, refused, refused]
     );
 }
