@@ -210,6 +210,20 @@ WITH placement AS (
 )
 SELECT page, titles, recording_ends, recording_ids FROM labels JOIN postings USING (page);
 
+-- The trigrams that every text containing this one also has. Strip the
+-- word-boundary trigrams pg_trgm adds to each window.
+CREATE FUNCTION mb_pruned.mb_inner_trigrams(folded text) RETURNS text[]
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT array_agg(DISTINCT g.gram)
+    FROM (SELECT DISTINCT substr(folded, i, 3) AS part FROM generate_series(1, char_length(folded) - 2) AS i) w
+    CROSS JOIN LATERAL (
+        SELECT unnest(public.show_trgm(part)) AS gram
+        EXCEPT
+        SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
+    ) g
+$$;
+
 CREATE TEMP TABLE title_trigram_parts (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -255,6 +269,15 @@ FROM (
 ) bounds
 \gexec
 
+-- ILIKE folds a whole label, but pg_trgm folds each of its words. They can
+-- differ, as in a Greek final sigma. Keep the labels where that would hide a
+-- match as candidates for every pattern, under an empty trigram.
+INSERT INTO title_trigram_parts
+SELECT kind, '', public.rb_build_agg(id)
+FROM indexed_labels CROSS JOIN LATERAL (SELECT public.show_trgm(label) AS grams, lower(label) AS folded) l
+WHERE kind > 0 AND grams <> public.show_trgm(folded) AND NOT grams @> mb_pruned.mb_inner_trigrams(folded)
+GROUP BY kind;
+
 CREATE TABLE mb_pruned.mb_title_trigrams (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -275,38 +298,30 @@ SELECT kind, grams, public.rb_runoptimize(public.rb_or_agg(ids)) FROM title_leng
 DROP TABLE title_trigram_parts, title_length_parts;
 DROP VIEW indexed_labels;
 
--- A literal ASCII alphanumeric run in the pattern contributes only its interior
--- trigrams. Strip the word-boundary trigrams pg_trgm adds to each window.
--- Ignoring wildcard, escape and punctuation boundaries gives a superset,
--- which the caller rechecks with ILIKE. NULL means no usable trigram.
+-- Wildcards, escapes and punctuation are not word characters, so their windows
+-- have no trigrams. The rest give a superset, which the caller rechecks with
+-- ILIKE. NULL means no usable trigram.
 CREATE FUNCTION mb_pruned.mb_substring_candidates(label_kind smallint, pattern text)
 RETURNS public.roaringbitmap
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH words AS (
-        SELECT matches[1] AS word FROM regexp_matches(pattern COLLATE "C", '[0-9A-Za-z]{3,}', 'g') AS matches
-    ), windows AS (
-        SELECT DISTINCT substr(word, i, 3) AS part
-        FROM words CROSS JOIN LATERAL generate_series(1, char_length(word) - 2) AS i
-    ), grams AS (
-        SELECT DISTINCT g.gram
-        FROM windows CROSS JOIN LATERAL (
-            SELECT unnest(public.show_trgm(part)) AS gram
-            EXCEPT
-            SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
-        ) g
+    SELECT public.rb_or(
+        public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap)),
+        coalesce((SELECT u.ids FROM mb_pruned.mb_title_trigrams u WHERE u.kind = label_kind AND u.gram = ''), '{}')
     )
-    SELECT public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap))
-    FROM grams LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = grams.gram
+    FROM unnest(mb_pruned.mb_inner_trigrams(lower(pattern))) AS g(gram)
+    LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = g.gram
 $$;
 
+-- The planner expects more rows from rb_iterate than from unnest, and would
+-- then read every page instead of looking up those of the candidates.
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
 RETURNS TABLE (mbid uuid, name text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(1::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1], p.names[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_artist_pages p ON p.bucket = m.id & 65535
     WHERE p.names[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -322,7 +337,7 @@ LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(2::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_release_pages p ON p.bucket = m.id & 65535
     WHERE p.titles[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -519,10 +534,14 @@ CREATE TABLE mb_pruned.mb_track_pages (
     recording_ids integer[] COMPRESSION lz4 NOT NULL,
     medium_nos smallint[] COMPRESSION lz4 NOT NULL,
     track_nos smallint[] COMPRESSION lz4 NOT NULL,
-    CHECK (cardinality(track_ends) > 0
+    -- NULL where the edition prints the recording's own title.
+    titles text[] COMPRESSION lz4 NOT NULL,
+    CHECK (cardinality(recording_ids) <= 32767
+        AND cardinality(track_ends) > 0
         AND track_ends[cardinality(track_ends)] = cardinality(recording_ids)
         AND cardinality(recording_ids) = cardinality(medium_nos)
-        AND cardinality(recording_ids) = cardinality(track_nos))
+        AND cardinality(recording_ids) = cardinality(track_nos)
+        AND cardinality(recording_ids) = cardinality(titles))
 );
 INSERT INTO mb_pruned.mb_track_pages
 WITH release_counts AS (
@@ -541,14 +560,15 @@ WITH release_counts AS (
     SELECT mb_pruned.mb_bucket(t.release_mbid) AS bucket,
            array_agg((rec.bucket << 15) | rec.slot ORDER BY t.release_mbid, t.medium_no, t.track_no) AS recording_ids,
            array_agg(t.medium_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS medium_nos,
-           array_agg(t.track_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS track_nos
+           array_agg(t.track_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS track_nos,
+           array_agg(t.title ORDER BY t.release_mbid, t.medium_no, t.track_no) AS titles
     FROM public.mb_track t JOIN recording_seed rec ON rec.mbid = t.recording_mbid GROUP BY 1
 )
-SELECT bucket, track_ends, recording_ids, medium_nos, track_nos
+SELECT bucket, track_ends, recording_ids, medium_nos, track_nos, titles
 FROM directories JOIN occurrences USING (bucket);
 
 CREATE VIEW mb_pruned.mb_track AS
-SELECT r.mbid AS release_mbid, rec.mbids[t.recording_id & 32767] AS recording_mbid, t.medium_no, t.track_no
+SELECT r.mbid AS release_mbid, rec.mbids[t.recording_id & 32767] AS recording_mbid, t.medium_no, t.track_no, t.title
 FROM mb_pruned.mb_track_pages p
 JOIN mb_pruned.mb_release_pages releases USING (bucket)
 CROSS JOIN LATERAL unnest(releases.mbids) WITH ORDINALITY AS r(mbid, slot)
@@ -557,15 +577,16 @@ CROSS JOIN LATERAL (
 ) b
 CROSS JOIN LATERAL unnest(p.recording_ids[b.first_track:b.last_track],
                           p.medium_nos[b.first_track:b.last_track],
-                          p.track_nos[b.first_track:b.last_track])
-    AS t(recording_id, medium_no, track_no)
+                          p.track_nos[b.first_track:b.last_track],
+                          p.titles[b.first_track:b.last_track])
+    AS t(recording_id, medium_no, track_no, title)
 JOIN mb_pruned.mb_recording_pages rec ON rec.bucket = t.recording_id >> 15;
 
 CREATE FUNCTION mb_pruned.mb_tracks_for_release(wanted uuid)
-RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint)
+RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint, title text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    SELECT rec.mbids[t.recording_id & 32767], t.medium_no, t.track_no
+    SELECT rec.mbids[t.recording_id & 32767], t.medium_no, t.track_no, t.title
     FROM mb_pruned.mb_track_pages p
     JOIN mb_pruned.mb_release_pages releases USING (bucket)
     CROSS JOIN LATERAL (SELECT array_position(releases.mbids, wanted) AS slot) s
@@ -575,10 +596,56 @@ AS $$
     ) b
     CROSS JOIN LATERAL unnest(p.recording_ids[b.first_track:b.last_track],
                               p.medium_nos[b.first_track:b.last_track],
-                              p.track_nos[b.first_track:b.last_track])
-        AS t(recording_id, medium_no, track_no)
+                              p.track_nos[b.first_track:b.last_track],
+                              p.titles[b.first_track:b.last_track])
+        AS t(recording_id, medium_no, track_no, title)
     JOIN mb_pruned.mb_recording_pages rec ON rec.bucket = t.recording_id >> 15
     WHERE p.bucket = mb_pruned.mb_bucket(wanted)
+$$;
+
+-- The same occurrences by recording. A track ID is its release page and its
+-- place there, and track_ends follows the recording page's UUIDs.
+CREATE TABLE mb_pruned.mb_recording_track_pages (
+    bucket integer PRIMARY KEY,
+    track_ends integer[] COMPRESSION lz4 NOT NULL,
+    track_ids integer[] COMPRESSION lz4 NOT NULL,
+    CHECK (track_ends[cardinality(track_ends)] = cardinality(track_ids))
+);
+INSERT INTO mb_pruned.mb_recording_track_pages
+WITH occurrences AS (
+    SELECT t.recording_id, (p.bucket << 15) | t.place::integer AS track_id
+    FROM mb_pruned.mb_track_pages p
+    CROSS JOIN LATERAL unnest(p.recording_ids) WITH ORDINALITY AS t(recording_id, place)
+), recording_ends AS (
+    SELECT r.bucket, r.slot,
+           (sum(coalesce(c.tracks, 0)) OVER (PARTITION BY r.bucket ORDER BY r.slot))::integer AS end_at
+    FROM recording_seed r
+    LEFT JOIN (SELECT recording_id, count(*) AS tracks FROM occurrences GROUP BY 1) c
+        ON c.recording_id = (r.bucket << 15) | r.slot
+), directories AS (
+    SELECT bucket, array_agg(end_at ORDER BY slot) AS track_ends
+    FROM recording_ends GROUP BY bucket
+), pages AS (
+    SELECT recording_id >> 15 AS bucket, array_agg(track_id ORDER BY recording_id, track_id) AS track_ids
+    FROM occurrences GROUP BY 1
+)
+SELECT bucket, track_ends, track_ids FROM directories JOIN pages USING (bucket);
+
+CREATE FUNCTION mb_pruned.mb_tracks_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint, title text)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    -- The first directory entry at or past a place is that track's release.
+    SELECT releases.mbids[width_bucket(t.place - 1, p.track_ends) + 1],
+           p.medium_nos[t.place], p.track_nos[t.place], p.titles[t.place]
+    FROM mb_pruned.mb_recording_track_pages r
+    JOIN mb_pruned.mb_recording_pages rec USING (bucket)
+    CROSS JOIN LATERAL (SELECT array_position(rec.mbids, wanted) AS slot) s
+    CROSS JOIN LATERAL unnest(r.track_ids[coalesce(r.track_ends[s.slot - 1], 0) + 1:r.track_ends[s.slot]]) AS i(track_id)
+    CROSS JOIN LATERAL (SELECT i.track_id >> 15 AS bucket, i.track_id & 32767 AS place) t
+    JOIN mb_pruned.mb_track_pages p ON p.bucket = t.bucket
+    JOIN mb_pruned.mb_release_pages releases ON releases.bucket = t.bucket
+    WHERE r.bucket = mb_pruned.mb_bucket(wanted)
 $$;
 
 CREATE TABLE mb_pruned.mb_url_pages AS

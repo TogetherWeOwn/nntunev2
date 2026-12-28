@@ -38,7 +38,7 @@ const seed = () => new PlaylistApi({
 async function open(page: Page, origin: string, id: string, api = seed()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
-	await page.goto(`${origin}?id=${id}`);
+	await page.goto(`${origin}/playlist/${id}`);
 	return api;
 }
 const went = (page: Page) => page.evaluate(() => (window as unknown as { __went?: string }).__went);
@@ -138,6 +138,23 @@ test('Duplicate, Make public, Copy link and Add to folder work from the menu', a
 	await expect.poll(() => [...api.playlists.values()].some((row) => row.name === 'Late night drive (copy)' && !row.is_public)).toBe(true);
 });
 
+test('a page that was open before another device changed the order does not undo that', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	const grips = list.getByRole('button', { name: /^Reorder / });
+	await expect(grips).toHaveCount(6);
+	const theirs = [...mixed].reverse();
+	api.playlists.get('mix')!.track_mbids = theirs;
+	await grips.nth(0).focus();
+	await page.keyboard.press('Alt+ArrowDown');
+	await expect(page.getByText('We couldn’t save the new order.')).toBeVisible();
+	await expect(list.getByRole('listitem').nth(5)).toContainText('Northern Drift');
+	expect(api.playlists.get('mix')!.track_mbids).toEqual(theirs);
+	await grips.nth(5).focus();
+	await page.keyboard.press('Alt+ArrowUp');
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual([...theirs.slice(0, 4), theirs[5], theirs[4]]);
+});
+
 test('rows reorder from the keyboard and by dragging, and the new order is saved', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
@@ -231,16 +248,16 @@ test('another member’s public playlist opens read-only', async ({ page, origin
 	await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
 });
 
-test('a failed change is put back and shows its reference', async ({ page, origin }) => {
+test('a change that may not be saved leaves the visibility unknown and shows its reference', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	await page.route('**/v1/me/playlists/mix', (route) => route.request().method() === 'PATCH'
 		? route.fulfill({ status: 500, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'internal', message: 'Boom', retryable: true } })
 		: route.fallback());
 	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: /Make public/ }).click();
-	await expect(page.getByText('We couldn’t save that change.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that change was saved.')).toBeVisible();
 	await expect(page.getByText('0123456789abcdef').first()).toBeVisible();
-	await expect(page.getByText('Private', { exact: true })).toBeVisible();
+	await expect(page.getByRole('main').getByText('Visibility unknown')).toBeVisible();
 	expect(api.playlists.get('mix')!.is_public).toBe(false);
 });
 

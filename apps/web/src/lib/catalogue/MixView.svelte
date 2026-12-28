@@ -47,8 +47,7 @@
 		if (!mix) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		const made = await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) });
-		if (made) pushToast(`Saved ${name} to Your Library`);
+		await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) }, () => pushToast(`Saved ${name} to Your Library`));
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>
