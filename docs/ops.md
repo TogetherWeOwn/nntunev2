@@ -405,20 +405,12 @@ the same check again right before anything migrates. There it asks Cloudflare
 which commits serve and the ledger which migrations are applied, and runs the
 pending ones in a throwaway PostgreSQL ([how it works](https://github.com/TogetherWeOwn/mausbot-tools/tree/main/checks/live-base)).
 
-When it stops the deploy because the serving code still uses a dropped name, postpone
-the drop in the pending migration and update its `sha256` in the manifest:
-
-- Replace `DROP COLUMN legacy` with `ALTER COLUMN legacy DROP NOT NULL`. The new code
-  no longer fills that column, so a `NOT NULL` left on it would refuse new rows.
-- Take a `DROP TABLE` out. Check first that no foreign key or trigger of that table
-  stops what the new code writes.
-- Leave everything else as it is. The new code can need any of it.
-
-Deploy that, then merge the drop again under the next number.
-`migrations-gate` accepts exactly this edit, with a warning, and refuses every other
-change to a migration on `main`. It can't know whether production applied the file.
-The deploy does know, and stops when an applied one changed: put its text back.
-Write a drop as its own statement. Inside a `DO` block it can't be postponed.
+Deploy the release that stopped using a column or table before you merge its drop.
+Otherwise the next deploy finds the old code still serving and refuses the drop. After a
+rollback, put the newer version live again and start a new run. In any other case the
+drop has to come out of its migration. `migrations-gate` refuses every edit of a
+migration on `main`, so this needs a reviewed change to the gate for that one file. That
+review runs the new code's inserts on the schema that keeps the column or table.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,

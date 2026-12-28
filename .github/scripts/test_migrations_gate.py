@@ -1,6 +1,5 @@
 import hashlib
 import pathlib
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -217,70 +216,6 @@ class TestMigrationDrift(MigrationsGateTestCase):
         self.assert_violation(
             self.run_gate("--base-ref", base_ref), "applied-edited", "0001_first.sql"
         )
-
-    def edit(self, before, after, target="app"):
-        """Run the gate on an edit of a migration that is on the base already."""
-        header = "SET search_path = public, pg_catalog;\n"
-        with self.subTest(before=before, after=after, target=target):
-            for path in (self.root / ".git", self.migrations):
-                shutil.rmtree(path, ignore_errors=True)
-            self.migrations.mkdir()
-            self.write_migration("0001_first.sql", header + before)
-            self.write_manifest([self.manifest_entry("0001_first.sql")])
-            base_ref = self.init_git_base()
-            self.write_migration("0001_first.sql", header + after)
-            self.write_manifest([self.manifest_entry("0001_first.sql", target)])
-            yield self.run_gate("--base-ref", base_ref)
-
-    def test_a_refused_drop_can_be_postponed_when_everything_else_stays(self):
-        add = "ALTER TABLE users ADD COLUMN reader_key text;\n"
-        keep = "ALTER TABLE users ALTER COLUMN legacy DROP NOT NULL;\n"
-        for before, after in (
-            ("ALTER TABLE users DROP COLUMN legacy;", keep),
-            (add + "ALTER TABLE users DROP COLUMN legacy;", add + keep),
-            ("ALTER TABLE users ADD COLUMN reader_key numeric(9, 2), DROP COLUMN legacy;",
-             "ALTER TABLE users ADD COLUMN reader_key numeric(9, 2), ALTER COLUMN legacy DROP NOT NULL;"),
-            ("alter table if exists only public.users drop if exists legacy cascade;",
-             "ALTER TABLE IF EXISTS ONLY public.users ALTER COLUMN legacy DROP NOT NULL; -- postponed"),
-            ('ALTER TABLE users DROP COLUMN "Legacy", DROP COLUMN other;',
-             'ALTER TABLE users ALTER COLUMN "Legacy" DROP NOT NULL, DROP COLUMN other;'),
-            (add + "DROP TABLE IF EXISTS old_users CASCADE;", add),
-        ):
-            for result in self.edit(before, after):
-                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                self.assertIn("::warning::0001_first.sql: a drop is postponed", result.stdout)
-
-    def test_a_postponed_drop_takes_nothing_else_with_it(self):
-        add = "ALTER TABLE users ADD COLUMN reader_key text;\n"
-        drop = "ALTER TABLE users DROP COLUMN legacy;\n"
-        keep = "ALTER TABLE users ALTER COLUMN legacy DROP NOT NULL;\n"
-        backfill = "UPDATE users SET reader_key = 'a b';\n"
-        for before, after in (
-            (add + drop, ""),
-            (add + drop, keep),
-            ("ALTER TABLE users ADD COLUMN reader_key text, DROP COLUMN legacy;", ""),
-            ("ALTER TABLE users ADD COLUMN reader_key text, DROP COLUMN legacy;", keep),
-            (add + drop, add),  # The new code leaves the column out, so NOT NULL would refuse its rows.
-            (add + drop, add + "ALTER TABLE users ALTER COLUMN other DROP NOT NULL;"),
-            (add + backfill + drop, add + keep),
-            (add + backfill + drop, add + backfill.replace("a b", "a  b") + keep),
-            (add + backfill + drop, add + backfill.replace("a b", "A B") + keep),
-            (add + backfill + drop, backfill + add + keep),
-            (add + drop, add.replace("text", "int") + keep),
-            (drop, keep + backfill),
-            (add, "-- a new comment\n" + add),
-            ("ALTER TABLE users DROP CONSTRAINT legacy;", "ALTER TABLE users ALTER COLUMN legacy DROP NOT NULL;"),
-            ("ALTER TABLE users ALTER COLUMN legacy DROP DEFAULT;",
-             "ALTER TABLE users ALTER COLUMN legacy ALTER COLUMN DEFAULT DROP NOT NULL;"),
-            ("DO $$ BEGIN DROP TABLE a; CREATE TABLE b (id int); END $$;", ""),
-            ("INSERT INTO notes VALUES ('a; DROP TABLE b; c');", "INSERT INTO notes VALUES ('a;  c');"),
-            ("DROP VIEW a;", ""),
-        ):
-            for result in self.edit(before, after):
-                self.assert_violation(result, "applied-edited", "0001_first.sql")
-        for result in self.edit(drop, keep, target="mirror"):
-            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-            self.assertIn("applied-edited: 0001_first.sql: manifest target", result.stdout)
 
     def test_deleted_base_migration_is_reported(self):
         self.write_migration("0001_first.sql")

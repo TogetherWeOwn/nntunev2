@@ -20,7 +20,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import migration_history as history
 import migrations_base
-import apply_migration
 import migrations_gate
 import migrations_rename_check
 import staging_api_schema_gate as staging
@@ -591,26 +590,6 @@ class GitFixture(unittest.TestCase):
         files += [{"filename": "docs/new.md", "previous_filename": "docs/old.md", "status": "renamed"}]
         metadata = {"base": {"sha": self.base}, "head": {"sha": head}, "changed_files": len(files)}
         return [files[:100], files[100:]], metadata
-
-    def test_a_refused_drop_is_postponed_and_its_migration_not_removed(self):
-        name = "0068_drop.sql"
-        header = b"SET search_path = public, pg_catalog;\n"
-        self.write("0067_launch.sql", header + b"CREATE TABLE users(legacy text);\n")
-        self.write(name, header + b"ALTER TABLE users ADD COLUMN reader_key text, DROP COLUMN legacy;\n")
-        self.base = self.source_witness(self.entries())[0]
-        for status, passes in (("modified", True), ("removed", False)):
-            with self.subTest(status=status):
-                if passes:
-                    kept = header + b"ALTER TABLE users ADD COLUMN reader_key text, ALTER COLUMN legacy DROP NOT NULL;\n"
-                    self.write(name, kept)
-                    self.assertEqual(apply_migration.transaction_body(kept.decode()), kept.decode())
-                else:
-                    (self.root / "migrations" / name).unlink()
-                head = self.source_witness(self.entries())[0]
-                files = [{"filename": "migrations/" + name, "status": status},
-                         {"filename": "migrations/manifest.toml", "status": "modified"}]
-                result = self.run_workflow([files], {"base": {"sha": self.base}, "head": {"sha": head}, "changed_files": 2})
-                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
 
     def test_workflow_projects_large_patches_retaining_complete_pages_and_history(self):
         pages, metadata = self.workflow_inputs()
