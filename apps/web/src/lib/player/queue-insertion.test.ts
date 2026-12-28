@@ -79,6 +79,15 @@ describe('insertTracks', () => {
 		expect(result.currentIndex).toBe(2);
 	});
 
+	it('keeps every copy of a song listed twice, and the playing copy', () => {
+		const played = insertTracks(createQueue([]), [track('c'), track('n'), track('n'), track('c')], null);
+		expect(ids(played)).toEqual(['c', 'n', 'n', 'c']);
+		const second = { ...played, currentIndex: 2 };
+		const result = insertTracks(second, [track('x')], 'c');
+		expect(ids(result)).toEqual(['c', 'n', 'n', 'x', 'c']);
+		expect(result.currentIndex).toBe(2);
+	});
+
 	it('fills an empty queue and selects the first track', () => {
 		const result = insertTracks(createQueue([]), [track('x'), track('y')], null);
 		expect(ids(result)).toEqual(['x', 'y']);
@@ -207,6 +216,40 @@ describe('playing next a song already queued without its recording or artist', (
 		expect(insertTracksNext(state, [again]).tracks[1]).toEqual(track('library', expected));
 	});
 
+	describe('that repeats', () => {
+		const later = track('last');
+		const hiddenIds = [['recording', known.recordingMbid], ['artist', known.artistMbid]] as const;
+
+		it.each(hiddenIds)('skips every copy once its %s is hidden, whichever copy knew it', (_, hidden) => {
+			const copies = [[older, again], [again, older], [older, older, again]];
+			for (const incoming of copies) {
+				for (const start of [queue(['current']), { tracks: [track('current'), older], currentIndex: 0 }, { tracks: [track('current'), older, again], currentIndex: 0 }, { tracks: [track('current'), again, older], currentIndex: 0 }]) {
+					const state = insertTracks(insertTracksNext(start, incoming), [later]);
+					expect(ids(state)).toEqual(['current', ...incoming.map(({ id }) => id), 'last']);
+					expect(afterEnd(state, hidden)).toEqual(['play', 'last']);
+					expect(afterEnd(state)).toEqual(['play', 'library']);
+				}
+			}
+		});
+
+		it.each(hiddenIds)('keeps skipping a copy that knew its %s when only the other one is queued again', (_, hidden) => {
+			const state: QueueState = { tracks: [track('current'), again, track('visible'), older], currentIndex: 0 };
+			const result = insertTracksNext(state, [older]);
+			expect(ids(result)).toEqual(['current', 'library', 'visible']);
+			expect(afterEnd(result, hidden)).toEqual(['play', 'visible']);
+		});
+
+		it.each(hiddenIds)('plays the copy the listener chooses though its %s is hidden, and then goes on after it', (_, hidden) => {
+			const state = insertTracks(insertTracksNext(queue(['current', 'visible']), [older, again]), [older, later, again]);
+			for (const index of state.tracks.flatMap(({ id }, at) => id === 'library' ? [at] : [])) {
+				const chosen = selectTrack(state, index);
+				expect([chosen.currentIndex, currentTrack(chosen)?.id]).toEqual([index, 'library']);
+				const rest = ids(state).slice(index + 1).find((id) => id !== 'library');
+				expect(afterEnd(chosen, hidden)).toEqual(rest ? ['play', rest] : ['stop', 'library']);
+			}
+		});
+	});
+
 	it('still lets the listener choose the hidden song', () => {
 		const result = selectTrack(insertTracksNext(queued, [again]), 1);
 		expect(currentTrack(result)?.id).toBe('library');
@@ -231,7 +274,7 @@ describe('playing next a song already queued without its recording or artist', (
 
 	it('merges identity across repeated incoming entries for the same track', () => {
 		const result = insertTracksNext(queue(['current', 'visible']), [older, again]);
-		expect(ids(result)).toEqual(['current', 'library', 'visible']);
+		expect(ids(result)).toEqual(['current', 'library', 'library', 'visible']);
 		expect(afterEnd(result, known.recordingMbid)).toEqual(['play', 'visible']);
 		expect(afterEnd(result, known.artistMbid)).toEqual(['play', 'visible']);
 	});

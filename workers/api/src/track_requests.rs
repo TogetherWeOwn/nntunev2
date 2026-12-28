@@ -848,7 +848,10 @@ pub async fn target_states_on(
         .collect()
 }
 
-async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, StoreError> {
+pub(crate) async fn actor_is_admin(
+    tx: &impl PgQuery,
+    actor_user_id: &str,
+) -> Result<bool, StoreError> {
     tx.query_typed(
         "SELECT pg_advisory_xact_lock(hashtext('admin_writes'))",
         &[],
@@ -869,7 +872,7 @@ async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, 
     Ok(crate::admin::is_admin_role(Some(&role)) && !get::<bool>(&actor, "deleting")?)
 }
 
-async fn audit(
+pub(crate) async fn audit(
     tx: &impl PgQuery,
     actor_user_id: &str,
     action: &str,
