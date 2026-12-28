@@ -631,6 +631,38 @@ it('still completes sign-out after the five-second wait when a single pending ed
 	}
 });
 
+it('retains PENDING_SIGN_OUT_KEY with the rotated generation when send() rejects with a transport abort', async () => {
+	const { out, sent, answer } = await signOutWithSw();
+	const plain = fetchMock.getMockImplementation()!;
+	fetchMock.mockImplementation((url: string, init: RequestInit) =>
+		url.endsWith('/logout') ? Promise.reject(new TypeError('navigation aborted')) : plain(url, init));
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	const marker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+	expect(marker).toMatchObject({
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: window.localStorage.getItem(AUTH_GENERATION_KEY),
+		leftAt: expect.any(Number)
+	});
+});
+
+it('does not block a second afterEdits call when there are no pending edits', async () => {
+	await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let finishFirst!: () => void;
+	const first = afterEdits('/v1/session/logout', () => new Promise<boolean>((resolve) => {
+		finishFirst = () => resolve(true);
+	}));
+	const second = vi.fn(async () => true);
+	expect(await afterEdits('/v1/session/logout', second)).toBe(true);
+	expect(second).toHaveBeenCalledOnce();
+	finishFirst();
+	expect(await first).toBe(true);
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};

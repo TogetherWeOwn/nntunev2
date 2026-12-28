@@ -459,12 +459,16 @@ function createMemberPlaylists() {
 		} catch {}
 	}
 
-	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
+	const isTransportFailure = (cause: unknown) =>
+	cause instanceof TypeError ||
+	(typeof DOMException !== 'undefined' && cause instanceof DOMException && cause.name === 'AbortError');
+
+/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
 		void registerSignOutWorker();
 		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
 		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
-		const done = run.then(() => {}, (cause) => { if (!(cause instanceof ApiError)) writeFailureEpoch += 1; });
+		const done = run.then(() => {}, (cause) => { if (isTransportFailure(cause)) writeFailureEpoch += 1; });
 		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
 		if (lane && lane !== id) lanes.set(lane, done);
 		edits = done.then(() => others);
@@ -836,19 +840,17 @@ let activeSignOut = false;
  * A member who leaves the page before that is signed out as they leave. It goes out once, or never (false) if `signIn` is over: that would end someone else's session.
  */
 export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revoke-all', signOut: (send: typeof fetch) => Promise<boolean>, signIn = generation()): Promise<boolean> {
-	if (activeSignOut) return false;
-	activeSignOut = true;
 	const pending = memberPlaylists.answered();
 	const canTell = !!pending && storageWrites();
 	const answered = canTell ? pending : undefined;
-	if (canTell && signIn && generation() !== signIn) {
-		activeSignOut = false;
-		return false;
-	}
+	if (answered && activeSignOut) return false;
+	if (canTell && signIn && generation() !== signIn) return false;
+	const ownsActive = Boolean(answered);
+	if (ownsActive) activeSignOut = true;
 	const forPresser = answered && openedBy();
 	const failuresBefore = answered ? memberPlaylists.writeFailures() : 0;
 	const held = heldAccountSession();
-	let sent = false, left = false, stale = false, finishing = false;
+	let sent = false, sendRejected = false, left = false, stale = false, finishing = false;
 	let onLeave: (() => void) | undefined;
 	let known = Boolean(held?.isCurrent() && signIn && held.generation === signIn), back!: (signedOut: boolean) => void;
 	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
@@ -1069,6 +1071,9 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		return fetch(url, init).then((response) => {
 			if (answered && (response.ok || response.status === 401)) clearPendingSignOut(watchId);
 			return response;
+		}, (error) => {
+			if (answered && isTransportFailure(error)) sendRejected = true;
+			throw error;
 		});
 	};
 	const inTurn = async () => {
@@ -1078,7 +1083,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
 		clearTimeout(timer);
 		const remaining = deadline - Date.now();
-		if (!left && !stale && remaining > 0 && memberPlaylists.writeFailures() > failuresBefore) {
+		if (!left && !stale && remaining > 0 && (!signIn || generation() === signIn) && memberPlaylists.writeFailures() > failuresBefore) {
 			await new Promise<void>((resolve) => {
 				const wake = () => {
 					clearTimeout(settleTimer);
@@ -1104,12 +1109,19 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 			throw cause;
 		})]);
 	} finally {
-		activeSignOut = false;
+		if (ownsActive) activeSignOut = false;
 		guard.abort();
 		if (answered) window.removeEventListener?.('pagehide', leave, true);
 		if (!left) {
 			postCancel();
-			clearPendingSignOut(watchId);
+			if (sendRejected && !stale && !authPending()) {
+				const rotated = generation();
+				if (answered && canTell && signIn && rotated) {
+					writePendingSignOut({ id: watchId, path, from: signIn, gen: rotated, leftAt: Date.now() });
+				}
+			} else {
+				clearPendingSignOut(watchId);
+			}
 		}
 		releaseLiveLock();
 	}
