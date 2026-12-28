@@ -73,10 +73,13 @@ const previousButton = (page: Page) =>
 	page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Previous track', exact: true });
 
 async function queueIds(page: Page, ids: string[]) {
-	for (const id of ids) await queueSong(libraryRow(page, id));
+	for (const [index, id] of ids.entries()) {
+		await queueSong(libraryRow(page, id));
+		await expect(page.getByTestId('queue-item').nth(index)).toHaveAttribute('data-track-id', id);
+	}
 }
 
-const queueSays = (page: Page, message: string) => page.getByTestId('queue-announcement').filter({ hasText: message });
+const queueSays = (page: Page, message: string) => page.getByTestId('queue-announcement').and(page.getByText(message, { exact: true }));
 const alreadyQueued = (page: Page, action: 'Play next' | 'Add to queue') =>
 	queueSays(page, action === 'Play next' ? 'Already next in the queue.' : 'Already in the queue.');
 /** Now playing has no artist to link to until the album song has told the Library row who it is. */
@@ -204,7 +207,7 @@ armedTest('album song queued first keeps blocked artist across reload against an
 			tracks: tracks.filter((track) => track.release_mbid === album.release_mbid)
 		}
 	}));
-	await queueSong(libraryRow(page, 'cur-1'));
+	await queueIds(page, ['cur-1']);
 	await openAlbumAndAct(page, 'Add to queue', queueSays(page, `Added ${song.title} to the queue.`));
 	await page.goBack();
 	await queueSong(libraryRow(page, 'vis-1'));
