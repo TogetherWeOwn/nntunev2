@@ -21,7 +21,8 @@ type PendingQueue = {
 	artists: Map<RecordingId, Track | null | undefined>;
 	/** Recordings to ask for again, those that waited longest first. */
 	failed: Set<RecordingId>;
-	asking?: boolean;
+	/** Recordings whose answer has not come yet. */
+	asking: Set<RecordingId>;
 	after: number;
 	delay: number;
 };
@@ -992,7 +993,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		// Resuming our own selection keeps any outstanding reads for that same queue.
 		if (read) filling = base.transfer && arrival(base.transfer);
 		const pending = filling;
-		if (read && pending) void askArtists(pending);
+		if (read && pending) askArtists(pending);
 		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000, restore: true }, here);
 		await media.playCurrent(() => undefined);
@@ -1007,45 +1008,50 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	const owns = (pending: PendingQueue) => filling === pending && !stopped && !queue.purging && queue.snapshot.transfer === pending.owner;
 
 	function arrival(owner: symbol): PendingQueue {
-		const pending: PendingQueue = { owner, artists: new Map(), failed: new Set(), after: 0, delay: THROTTLED_MS, onSync: () => {
+		const pending: PendingQueue = { owner, artists: new Map(), failed: new Set(), asking: new Set(), after: 0, delay: THROTTLED_MS, onSync: () => {
 			if (!owns(pending)) return;
 			pending.append?.();
 			nameArtists(pending);
-			void askArtists(pending);
+			askArtists(pending);
 		} };
 		return pending;
 	}
 
-	/** Looks up the artists that Library songs lack. A song whose lookup fails plays on, and is skipped only while an artist is hidden. */
-	async function askArtists(pending: PendingQueue): Promise<void> {
+	/**
+	 * Looks up the artists that Library songs lack, a few at a time. Each answer counts at once, so a slow one holds up no other song.
+	 * A song whose lookup fails plays on, and is skipped only while an artist is hidden.
+	 */
+	function askArtists(pending: PendingQueue): void {
 		const client = api;
-		if (!client || pending.asking || Date.now() < pending.after) return;
-		pending.asking = true;
-		let refused = false;
-		while (owns(pending) && !refused) {
+		while (client && owns(pending) && pending.asking.size < FIRST_READ && Date.now() >= pending.after) {
 			const unknown = new Set(queue.snapshot.tracks.filter((track) => track.artistUnknown).map(recordingOf));
 			const fresh = [...unknown].filter((id) => !pending.artists.has(id) && !pending.failed.has(id));
-			const batch = [...fresh, ...[...pending.failed].filter((id) => unknown.has(id))].slice(0, FIRST_READ);
-			if (!batch.length) break;
-			const rows = await Promise.allSettled(batch.map((id) => readTrack(client, id, lifetime.signal)));
-			rows.forEach((row, index) => {
-				const id = batch[index]!;
-				pending.failed.delete(id);
-				if (row.status === 'fulfilled') {
-					const found = row.value && queuedTrack(row.value);
-					// An answer about another recording says nothing about this one.
-					pending.artists.set(id, found && found.recordingMbid !== id ? undefined : found?.artistMbid ? found : null);
-				} else if (row.reason instanceof ApiError && row.reason.status < 500 && row.reason.status !== 429) pending.artists.set(id, undefined);
-				else {
-					pending.failed.add(id);
-					refused = true;
-				}
-			});
+			const id = [...fresh, ...[...pending.failed].filter((id) => unknown.has(id))].find((id) => !pending.asking.has(id));
+			if (!id) return;
+			pending.asking.add(id);
+			void askArtist(pending, client, id);
 		}
-		pending.asking = false;
-		pending.after = refused ? Date.now() + pending.delay : 0;
-		pending.delay = refused ? Math.min(RETRY_MS, pending.delay * 2) : THROTTLED_MS;
+	}
+
+	async function askArtist(pending: PendingQueue, client: Api, id: RecordingId): Promise<void> {
+		const [row] = await Promise.allSettled([readTrack(client, id, lifetime.signal)]);
+		pending.asking.delete(id);
+		pending.failed.delete(id);
+		const waits = Date.now() < pending.after;
+		if (row.status === 'rejected' && !(row.reason instanceof ApiError && row.reason.status < 500 && row.reason.status !== 429)) {
+			pending.failed.add(id);
+			// Lookups that fail together count as one outage.
+			if (waits) return;
+			pending.after = Date.now() + pending.delay;
+			pending.delay = Math.min(RETRY_MS, pending.delay * 2);
+			return;
+		}
+		const found = row.status === 'fulfilled' ? row.value && queuedTrack(row.value) : undefined;
+		// A refusal, or an answer about another recording, says nothing about this one.
+		pending.artists.set(id, row.status === 'rejected' || (found && found.recordingMbid !== id) ? undefined : found?.artistMbid ? found : null);
+		if (!waits) pending.delay = THROTTLED_MS;
 		nameArtists(pending);
+		askArtists(pending);
 	}
 
 	/** Writes the artists found into the queue, between grants like `fillQueue`. */
@@ -1056,7 +1062,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const found = track.artistUnknown && pending.artists.get(recordingOf(track));
 			return found ? mergeTrackIdentity(track, found) : found === null ? { ...track, artistUnknown: undefined } : track;
 		});
-		if (tracks.some((track, index) => track !== snapshot.tracks[index])) player.replaceQueue({ ...snapshot, tracks });
+		if (tracks.some((track, index) => track !== snapshot.tracks[index])) player.enrichQueue({ ...snapshot, tracks });
 	}
 
 	// Start and advance grants depend on the queue revision. Append between grants, even on a
@@ -1108,7 +1114,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		}
 		reading = false;
 		append();
-		void askArtists(pending);
+		askArtists(pending);
 	}
 
 	const alone = () => !others.length && older === undefined;

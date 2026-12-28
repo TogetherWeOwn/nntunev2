@@ -4693,6 +4693,20 @@ test('Play Next can supply missing credits before or after a repeat arrives with
 	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91), mbid(91)]);
 });
 
+test('an artist that Play Next supplies while another song starts stays with the repeat that still loads', async () => {
+	const { phone, tick, finish } = await pendingMove([1, 2, 3, 4, 1, 5, 7].map((n) => entry(n)));
+	const grant = phone.delayGrant();
+	phone.player.playQueued(3);
+	await grant.started;
+	await enqueueNext(phone.player as never, [{ ...listed(1), artist_mbid: mbid(91) }]);
+	grant.reply(undefined);
+	await tick(1_000);
+	await finish();
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(1), edition(4)]);
+	expect(phone.ids()).toEqual([4, 1, 5, 7].map((n) => edition(n)));
+	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91)]);
+});
+
 /** A phone whose own Library has `songs`, without their artists. `artist` answers the phone's lookups. */
 async function libraryMove(songs: number[], order: (library: Track[]) => Track[], artist: (n: number) => Response | object) {
 	const rig = devices();
@@ -4730,6 +4744,22 @@ test('playback does not wait for the artists of Library songs', async () => {
 	expect([computer.playing(), phone.playing(), phone.media.audio!.currentTime]).toEqual([false, true, 27]);
 	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
 	expect(phone.queue.snapshot.tracks.every((track) => track.artistUnknown)).toBe(true);
+});
+
+test('a slow lookup holds up the artist of no other Library song, and keeps what the player says', async () => {
+	const { server, computer, phone, move, tick } = await libraryMove([1, 2, 3, 4, 5, 6], (own) => own, () => ({ artist_mbid: mbid(90) }));
+	const slow = Promise.withResolvers<void>();
+	server.beforeRead = async (path) => { if (path.endsWith(mbid(3))) await slow.promise; };
+	await move(computer, phone);
+	await tick(1_000);
+	const unknown = () => phone.queue.snapshot.tracks.filter((track) => track.artistUnknown).map(({ id }) => id);
+	expect(unknown()).toEqual([mbid(3)]);
+	phone.player.announceQueue('Added to queue.', true);
+	slow.resolve();
+	await tick(1_000);
+	expect(unknown()).toEqual([]);
+	expect(phone.player.queueAnnouncement.text).toBe('Added to queue.');
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([mbid(1)]);
 });
 
 test.each([1, 3])('an outage while the artist of song %i is looked up keeps playback and every repeat, and ends in its credit', async (refused) => {
