@@ -271,7 +271,7 @@ it('keeps a song removed while a mixed Add is still reading', async () => {
 	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(2)}`]);
 });
 
-it('updates the confirmed order after re-adding a song removed elsewhere, without bypassing a queued stale reorder', async () => {
+it('tracks confirmed order for mixed adds without letting a re-read overwrite another device’s saved order', async () => {
 	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
 	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
 	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
@@ -290,12 +290,22 @@ it('updates the confirmed order after re-adding a song removed elsewhere, withou
 		if (init.method === 'PUT') return new Response(null, { status: 204 });
 		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
 	});
+	// Normal mixed add updates confirmed order via sendTracks so the next reorder matches.
 	await store.read('a');
-	songs = [MBID(2)];
-	expect(await store.add('a', [MBID(1)])).toBe(true);
-	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
-	expect(calls().filter((call) => call.startsWith('PUT'))).toEqual([orderFrom(MBID(2), MBID(1))]);
+	expect(await store.add('a', [MBID(1), MBID(3)])).toBe(true);
+	expect(await store.reorderTracks('a', [MBID(3), MBID(1), MBID(2)])).toBe(true);
+	expect(calls().filter((call) => call.startsWith('PUT'))).toEqual([orderFrom(MBID(1), MBID(2), MBID(3))]);
 
+	// Another device reorders the playlist before a mixed add (as in Enhance); the re-read must not promote
+	// the remote order into confirmed, so a stale reorder built from the old list still sends the old orderFrom.
+	songs = [MBID(1), MBID(2), MBID(3)];
+	await store.read('a');
+	songs = [MBID(3), MBID(2), MBID(1)];
+	expect(await store.add('a', [MBID(3), MBID(4)])).toBe(true);
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2), MBID(3), MBID(4)])).toBe(true);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2), MBID(3), MBID(4)));
+
+	// Same protection when a stale reorder is queued behind a delayed add re-read.
 	songs = [MBID(1), MBID(2)];
 	await store.read('a');
 	songs = [MBID(2), MBID(1)];
@@ -306,7 +316,7 @@ it('updates the confirmed order after re-adding a song removed elsewhere, withou
 	const reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
 	releaseGet();
 	expect(await Promise.all([adding, reordering])).toEqual([true, true]);
-	expect(calls().filter((call) => call.startsWith('PUT'))).toEqual([orderFrom(MBID(2), MBID(1)), orderFrom(MBID(1), MBID(2))]);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2)));
 });
 
 it('sends writes to one playlist one after another', async () => {

@@ -718,7 +718,6 @@ function createMemberPlaylists() {
 				if (!current(at) || !result) return false;
 				if (lanes.get(id) === mine) {
 					setTracks(id, result.order);
-					confirmed.set(id, result.order);
 					patchRow(id, { track_count: result.order.length });
 				}
 				if (!result.added) {
