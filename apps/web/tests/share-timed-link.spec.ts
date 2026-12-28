@@ -33,6 +33,7 @@ test.use({
 
 const listedSong = { id: song.track_id, title: song.title, duration_ms: song.duration_ms };
 const time = (page: Page) => page.getByTestId('audio-player').evaluate((element: HTMLAudioElement) => element.currentTime);
+const nowPlaying = (page: Page) => page.getByTestId('library-now-playing');
 const pagePlay = (page: Page) => page.getByRole('button', { name: 'Play Harbor Song', exact: true });
 
 async function signIn(page: Page, origin: string, listed = newest) {
@@ -86,8 +87,9 @@ for (const listed of [true, false]) {
 	});
 }
 
-async function openDuringVerification(page: Page, origin: string) {
-	await signIn(page, origin);
+const openLink = (page: Page, origin: string) => page.goto(`${origin}/s/track/${mbid}?t=90`);
+
+async function openDuringVerification(page: Page, origin: string, visit: () => Promise<unknown> = () => openLink(page, origin)) {
 	const held = Promise.withResolvers<Route>();
 	const settled = Promise.withResolvers<void>();
 	let waiting = true;
@@ -105,7 +107,7 @@ async function openDuringVerification(page: Page, origin: string) {
 		page.on('requestfailed', settle);
 		held.resolve(check);
 	});
-	await page.goto(`${origin}/s/track/${mbid}?t=90`);
+	await visit();
 	const check = await held.promise;
 	return async (status = 200) => {
 		if (status === 503) await check.fulfill({ status, json: { code: 'unavailable', message: 'busy', retryable: true } });
@@ -116,6 +118,7 @@ async function openDuringVerification(page: Page, origin: string) {
 }
 
 test('leaving during verification keeps the abandoned song out of the player', async ({ page, origin }) => {
+	await signIn(page, origin);
 	const finish = await openDuringVerification(page, origin);
 	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await page.waitForURL('**/home');
@@ -124,6 +127,7 @@ test('leaving during verification keeps the abandoned song out of the player', a
 });
 
 test('early page Play uses the shared time and late verification respects a paused seek', async ({ page, origin }) => {
+	await signIn(page, origin);
 	const finish = await openDuringVerification(page, origin);
 	await pagePlay(page).click();
 	await expect.poll(() => time(page)).toBeGreaterThan(0.25);
@@ -137,6 +141,7 @@ test('early page Play uses the shared time and late verification respects a paus
 });
 
 test('page Play retries a temporary session failure at the shared time', async ({ page, origin }) => {
+	await signIn(page, origin);
 	const finish = await openDuringVerification(page, origin);
 	await finish(503);
 	await pagePlay(page).click();
@@ -144,35 +149,93 @@ test('page Play retries a temporary session failure at the shared time', async (
 	await expect.poll(() => time(page)).toBeGreaterThanOrEqual(90);
 });
 
-async function openWithQueue(page: Page, origin: string, first: typeof listedSong) {
+async function saveQueue(page: Page, origin: string, first: typeof listedSong) {
 	await signIn(page, origin, [first, newest[1]!, newest[2]!]);
 	await page.goto(`${origin}/library/tracks`);
 	for (const title of [first.title, 'New Song 2']) {
 		await library.queueSong(page.getByTestId('library-item').filter({ hasText: title }));
 	}
 	await expect(page.getByTestId('queue-item')).toContainText([first.title, 'New Song 2']);
-	await page.goto(`${origin}/s/track/${mbid}?t=90`);
-	await expect(page.getByTestId('library-now-playing')).toContainText(song.title);
 }
 
-test('Library keeps queue edits after opening an unlisted timed song', async ({ page, origin }) => {
-	await openWithQueue(page, origin, newest[0]!);
+async function openWithQueue(page: Page, origin: string, first: typeof listedSong) {
+	await saveQueue(page, origin, first);
+	await openLink(page, origin);
+	await expect(nowPlaying(page)).toContainText(song.title);
+}
+
+/** Adds one more song in Library, reloads and expects all three. */
+async function expectSavedQueue(page: Page) {
 	await library.visitNewSongs(page);
 	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 1' }));
 	const queue = page.getByTestId('queue-item');
 	await expect(queue.last()).toContainText('New Song 1');
 	await page.reload();
-	await expect(page.getByTestId('library-now-playing')).toContainText('New Song 0');
+	await expect(nowPlaying(page)).toContainText('New Song 0');
 	await library.openQueue(page);
 	await expect(queue).toHaveCount(3);
 	await expect(queue).toContainText(['New Song 0', 'New Song 2', 'New Song 1']);
+}
+
+test('Library keeps queue edits after opening an unlisted timed song', async ({ page, origin }) => {
+	await openWithQueue(page, origin, newest[0]!);
+	await expectSavedQueue(page);
 });
 
-test('reloading a timed song keeps the selection made with Next', async ({ page, origin }) => {
-	await openWithQueue(page, origin, listedSong);
-	await library.nextButton(page).click();
-	const current = page.getByTestId('library-now-playing');
-	await expect(current).toContainText('New Song 2');
+for (const status of [200, 503]) {
+	test(`Add to queue ${status === 503 ? 'after a failed' : 'during a slow'} session check keeps the saved queue`, async ({ page, origin }) => {
+		await saveQueue(page, origin, newest[0]!);
+		const finish = await openDuringVerification(page, origin);
+		if (status === 503) await finish(status);
+		await library.pageAction(page, 'Add to queue');
+		await expect(nowPlaying(page)).toContainText(song.title);
+		if (status !== 503) await finish();
+		await library.openQueue(page);
+		await expect(page.getByTestId('queue-position')).toContainText('Track 3 of 3');
+		await page.getByTestId('player-bar').getByRole('button', { name: 'Play', exact: true }).click();
+		await expect.poll(() => time(page)).toBeGreaterThanOrEqual(90);
+		await expectSavedQueue(page);
+	});
+}
+
+test('reloading an unlisted timed song opens it again while it is selected', async ({ page, origin }) => {
+	await openWithQueue(page, origin, newest[0]!);
 	await page.reload();
-	await expect(current).toContainText('New Song 2');
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await pagePlay(page).click();
+	await expect.poll(() => time(page)).toBeGreaterThanOrEqual(90);
 });
+
+const leave = {
+	Next: (page: Page) => library.nextButton(page).click(),
+	Previous: (page: Page) => page.getByRole('button', { name: 'Previous track', exact: true }).click(),
+	async Remove(page: Page) {
+		await library.openQueue(page);
+		await library.queueClick(page.getByRole('button', { name: 'Remove Harbor Song from queue', exact: true }));
+	}
+};
+for (const [way, first] of [['Next', listedSong], ['Previous', newest[0]!], ['Remove', listedSong], ['Remove', newest[0]!]] as const) {
+	test(`reloading a timed song keeps the selection made with ${way}, ${first === listedSong ? 'in' : 'outside'} the Library`, async ({ page, origin }) => {
+		await openWithQueue(page, origin, first);
+		await leave[way](page);
+		await expect(nowPlaying(page)).toContainText('New Song 2');
+		await page.reload();
+		await expect(nowPlaying(page)).toContainText('New Song 2');
+	});
+}
+
+for (const status of [200, 503]) {
+	test(`one press on Play plays the song of a used link ${status === 503 ? 'after a failed' : 'during a slow'} session check`, async ({ page, origin }) => {
+		await openWithQueue(page, origin, listedSong);
+		await leave.Next(page);
+		await expect(nowPlaying(page)).toContainText('New Song 2');
+		const finish = await openDuringVerification(page, origin, () => page.reload());
+		if (status === 503) await finish(status);
+		await pagePlay(page).click();
+		await expect(nowPlaying(page)).toContainText(song.title);
+		await expect.poll(() => time(page)).toBeGreaterThan(0.25);
+		if (status !== 503) await finish();
+		await expect(nowPlaying(page)).toContainText(song.title);
+		expect(await time(page)).toBeLessThan(30);
+	});
+}

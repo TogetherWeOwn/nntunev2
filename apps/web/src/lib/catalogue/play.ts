@@ -18,7 +18,7 @@ type Player = ReturnType<typeof getAppPlayer>;
 export const pressedBy = currentListener;
 
 /** A listener who has gone is told nothing. */
-function refuse(asker?: AccountSession, quiet = false): false {
+export function refuse(asker?: AccountSession, quiet = false): false {
 	if (asker?.isCurrent() && !quiet) pushToast('We couldn’t do that. Try again.');
 	return false;
 }
@@ -36,7 +36,7 @@ export async function stays(presser: Pick<Listener, 'isCurrent' | 'interrupted'>
 }
 
 /** False if the listener who pressed has gone by the time the session is ready or, for an `asker`, if the browser cannot tell. */
-async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
+export async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
 	const presser = asker ?? pressedBy(), needed = player.needsBrowserSession;
 	// During a sign-in there is no session yet, and afterwards it is someone else's.
 	if (!asker && !await stays(presser, quiet)) return false;

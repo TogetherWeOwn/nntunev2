@@ -40,7 +40,6 @@ export interface Track {
 	artworkUrl?: string | null;
 	durationMs?: number;
 	suggestion?: Suggestion;
-	fromTimedLink?: true;
 }
 
 /** A Library song, or a queue saved by an older version, has only `id`, which can be either. */

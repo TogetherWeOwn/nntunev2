@@ -4,8 +4,9 @@ import { currentTrack, decodeQueue, serializeQueue, type QueueState, type Track 
 const MAX_QUEUE_LENGTH = 65_536;
 
 export function createLibraryQueuePersistence() {
-	let scope: { storage: SnapshotStorage; key: string; saved: string | null; listed: Set<string>; currentId?: string } | undefined;
+	let scope: { storage: SnapshotStorage; key: string; saved: string | null; listed: Set<string>; currentId?: string; selectedId?: string } | undefined;
 
+	/** A queue in `live` replaces the saved one. */
 	function restore(storage: SnapshotStorage, live: QueueState, catalogue: () => Track[]): QueueState | null {
 		const key = libraryContextKey(storage, LIBRARY_QUEUE_KEY);
 		if (!key) return null;
@@ -26,8 +27,10 @@ export function createLibraryQueuePersistence() {
 			if (raw === null) return null;
 			const restored = raw.length <= MAX_QUEUE_LENGTH ? decodeQueue(raw, items) : null;
 			if (restored) {
+				const { selectedId } = JSON.parse(raw);
 				scope.saved = raw;
 				scope.currentId = currentTrack(restored)?.id;
+				scope.selectedId = typeof selectedId === 'string' ? selectedId : scope.currentId;
 			} else storage.removeItem(key);
 			return restored;
 		} catch {
@@ -38,13 +41,15 @@ export function createLibraryQueuePersistence() {
 	function save(state: QueueState): void {
 		if (!scope) return;
 		const { storage, key, saved, listed, currentId } = scope;
-		// A timed song can play outside the listing, but Library can only restore listed IDs.
-		const tracks = state.tracks.filter((track) => !track.fromTimedLink || listed.has(track.id));
-		const selected = currentTrack(state);
-		let currentIndex = selected ? tracks.indexOf(selected) : -1;
-		if (selected && currentIndex < 0) currentIndex = tracks.findIndex(({ id }) => id === currentId);
+		// Library can restore only what it lists. One other song would make it drop the whole queue.
+		const kept = state.tracks.map(({ id }) => listed.has(id));
+		const tracks = state.tracks.filter((_, index) => kept[index]);
+		const currentIndex = kept[state.currentIndex] ? kept.slice(0, state.currentIndex).filter(Boolean).length
+			: tracks.findIndex(({ id }) => id === currentId);
 		scope.currentId = tracks[currentIndex]?.id;
-		const raw = serializeQueue({ tracks, currentIndex });
+		scope.selectedId = currentTrack(state)?.id;
+		const { selectedId } = scope, queue = serializeQueue({ tracks, currentIndex });
+		const raw = selectedId === scope.currentId ? queue : JSON.stringify({ ...JSON.parse(queue), selectedId });
 		if (raw === saved) return;
 		try {
 			if (raw.length > MAX_QUEUE_LENGTH) storage.removeItem(key);
@@ -61,5 +66,9 @@ export function createLibraryQueuePersistence() {
 		clearLibraryQueue(browserStorage('session'));
 	}
 
-	return { restore, save, clear };
+	return {
+		restore, save, clear,
+		/** The song that was selected when the queue was saved, also one that Library cannot restore. */
+		get selectedId() { return scope?.selectedId; }
+	};
 }

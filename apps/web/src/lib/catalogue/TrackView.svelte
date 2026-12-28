@@ -30,7 +30,7 @@
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();
-	let playShared: ReturnType<typeof openAtSharedTime>;
+	let openShared: ReturnType<typeof openAtSharedTime>;
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const status = $derived(player.transportStatus);
@@ -49,7 +49,12 @@
 	}
 
 	function play(track: CatalogueTrack, resume = false) {
-		act((session) => playShared?.() ?? (resume ? player.media.playCurrent() : playSong(player, track, session)));
+		act((session) => openShared?.(true) ?? (resume ? player.media.playCurrent() : playSong(player, track, session)));
+	}
+
+	/** This checks the session again, so a timed link that still waits for that can open. */
+	function change(run: (session: AccountSession) => Promise<void>) {
+		act(async (session) => { await run(session); await openShared?.(false); });
 	}
 
 	async function load(id: string) {
@@ -63,7 +68,7 @@
 			if (!owner) return void (view = { kind: 'error' });
 			const track = await readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
 			if (signal.aborted) return;
-			playShared = track ? openAtSharedTime(player, track, owner, signal) : undefined;
+			openShared = track ? openAtSharedTime(player, track, owner, signal) : undefined;
 			view = track ? { kind: 'ready', track, session: owner } : { kind: 'missing' };
 		} catch (cause) {
 			if (signal.aborted) return;
@@ -95,7 +100,7 @@
 			lead={track.available ? undefined : requestSong}
 			onplay={() => play(track, current)} onpause={() => player.media.pauseCurrent()}
 			menu={[
-				...(track.available ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, [track], undefined, session)) }] : []),
+				...(track.available ? [{ label: 'Add to queue', run: () => change((session) => enqueueTracks(player, [track], undefined, session)) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
 				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
 				{ label: 'Show credits', run: () => void openCredits(track.mbid) },
@@ -106,8 +111,8 @@
 		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
 			onplay={() => play(track)}
-			onplaynext={() => act((session) => enqueueNext(player, [track], session))}
-			onqueue={() => act((session) => enqueueTracks(player, [track], undefined, session))}
+			onplaynext={() => change((session) => enqueueNext(player, [track], session))}
+			onqueue={() => change((session) => enqueueTracks(player, [track], undefined, session))}
 			onshare={() => shareTrack(track)}
 		/>
 		<section class="credits" aria-label="Credits"><h2>Credits</h2>{#await import('./TrackCredits.svelte') then { default: Credits }}<Credits mbid={track.mbid} />{/await}</section>
