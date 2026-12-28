@@ -62,9 +62,7 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
         }
     }
     let q = q.filter(|q| (2..=50).contains(&q.chars().count()) && !q.contains(char::is_control))?;
-    let q = q
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase();
+    let q = crate::catalogue_search::searched(&q);
     Some(SuggestQuery { q, playable })
 }
 
