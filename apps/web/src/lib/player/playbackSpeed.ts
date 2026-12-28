@@ -44,7 +44,10 @@ export function createPlaybackSpeed({
 		liveRate = parsePlaybackSpeed(lastSaved);
 	} catch {}
 
-	function persist(rate: number, restoring = false): void {
+	let restoreRate = liveRate;
+
+	function remember(rate: number, restoring = false): void {
+		restoreRate = rate;
 		try {
 			if (restoring && (lastSaved === undefined || storage.getItem(storageKey) !== lastSaved)) {
 				return;
@@ -68,16 +71,21 @@ export function createPlaybackSpeed({
 				lastVerified = undefined;
 				if (!restoring) {
 					liveRate = clampPlaybackSpeed(request);
-					persist(liveRate);
+					remember(liveRate);
 				}
 				return liveRate;
 			}
-			element.playbackRate = clampPlaybackSpeed(request);
+			let writeThrew = false;
+			try {
+				element.playbackRate = clampPlaybackSpeed(request);
+			} catch {
+				writeThrew = true;
+			}
 			const rate = readCurrentRate(element);
 			if (rate !== undefined) {
 				lastVerified = { element, rate };
 				liveRate = rate;
-				persist(rate, restoring);
+				if (!writeThrew) remember(rate, restoring);
 			}
 		} catch {}
 		return liveRate;
@@ -86,7 +94,7 @@ export function createPlaybackSpeed({
 	function adoptNativeRate(rate: number): number {
 		if (Number.isFinite(rate)) {
 			liveRate = rate;
-			persist(rate);
+			remember(rate);
 		}
 		return clampPlaybackSpeed(liveRate);
 	}
@@ -99,7 +107,7 @@ export function createPlaybackSpeed({
 			return writeAndVerify(rate);
 		},
 		apply() {
-			return writeAndVerify(liveRate, true);
+			return writeAndVerify(restoreRate, true);
 		},
 		observeNativeRate(element: RateTarget) {
 			try {

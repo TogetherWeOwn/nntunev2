@@ -10,7 +10,7 @@ export type CatalogueAlbum = {
 	mbid: string; title: string; type: string | null; year: number | null;
 	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
 	art_url: string | null;
-	track_count?: number; reissue?: true; original?: true;
+	track_count?: number; reissue?: true; original?: true; hasSeparateEdition?: true;
 };
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
@@ -119,7 +119,12 @@ export function parseArtist(value: unknown): ArtistDetail {
 	const body = obj(value) ?? {};
 	const head = artist(obj(body.artist) ?? {});
 	if (!head) throw new Error('Invalid artist');
-	return { artist: head, albums: rows(body.albums, album), top_tracks: rows(body.top_tracks, track) };
+	// The API limits the shared cards and adds every one this member can play.
+	const albums = rows(body.albums, album, Infinity);
+	// A group link can open the most playable edition, even when it already has its own card.
+	const editions = new Set(albums.filter(a => !a.original && a.release_mbid).map(a => a.mbid));
+	for (const a of albums) if (a.original && editions.has(a.mbid)) a.hasSeparateEdition = true;
+	return { artist: head, albums, top_tracks: rows(body.top_tracks, track) };
 }
 
 export function parseAlbum(value: unknown): AlbumDetail {
@@ -159,7 +164,8 @@ export async function searchCatalogue(client: Reader, q: string, type: 'artist' 
 const TAG = /(?:^|\s)(?:(?:artist|album|track|genre|label):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
 const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
-export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
+/** Counts words as the API does or fewer: it answers a query it counts under three words in with an error. */
+export const lyricsSearchable = (q: string) => (lyricsText(q).match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu)?.length ?? 0) >= LYRICS_WORDS;
 
 export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<ListedTrack[]> {
 	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });

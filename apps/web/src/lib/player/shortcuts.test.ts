@@ -112,9 +112,18 @@ describe('the shortcut table', () => {
 
 	it('lets the app handle every row and the mini player only the playback rows', () => {
 		expect(appShortcutActions).toEqual(SHORTCUTS.map((shortcut) => shortcut.action));
-		expect(playbackShortcutActions).toContain('toggle-play');
-		expect(playbackShortcutActions).not.toContain('toggle-queue');
-		expect(playbackShortcutActions).not.toContain('open-shortcuts');
+		expect([...playbackShortcutActions].sort()).toEqual([
+			'next-track',
+			'previous-track',
+			'restart-track',
+			'seek-back',
+			'seek-forward',
+			'toggle-like',
+			'toggle-mute',
+			'toggle-play',
+			'volume-down',
+			'volume-up'
+		]);
 	});
 });
 
