@@ -143,3 +143,36 @@ test('page Play retries a temporary session failure at the shared time', async (
 	await expect(page.getByTestId('audio-player')).toHaveCount(1);
 	await expect.poll(() => time(page)).toBeGreaterThanOrEqual(90);
 });
+
+async function openWithQueue(page: Page, origin: string, first: typeof listedSong) {
+	await signIn(page, origin, [first, newest[1]!, newest[2]!]);
+	await page.goto(`${origin}/library/tracks`);
+	for (const title of [first.title, 'New Song 2']) {
+		await library.queueSong(page.getByTestId('library-item').filter({ hasText: title }));
+	}
+	await expect(page.getByTestId('queue-item')).toContainText([first.title, 'New Song 2']);
+	await page.goto(`${origin}/s/track/${mbid}?t=90`);
+	await expect(page.getByTestId('library-now-playing')).toContainText(song.title);
+}
+
+test('Library keeps queue edits after opening an unlisted timed song', async ({ page, origin }) => {
+	await openWithQueue(page, origin, newest[0]!);
+	await library.visitNewSongs(page);
+	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 1' }));
+	const queue = page.getByTestId('queue-item');
+	await expect(queue.last()).toContainText('New Song 1');
+	await page.reload();
+	await expect(page.getByTestId('library-now-playing')).toContainText('New Song 0');
+	await library.openQueue(page);
+	await expect(queue).toHaveCount(3);
+	await expect(queue).toContainText(['New Song 0', 'New Song 2', 'New Song 1']);
+});
+
+test('reloading a timed song keeps the selection made with Next', async ({ page, origin }) => {
+	await openWithQueue(page, origin, listedSong);
+	await library.nextButton(page).click();
+	const current = page.getByTestId('library-now-playing');
+	await expect(current).toContainText('New Song 2');
+	await page.reload();
+	await expect(current).toContainText('New Song 2');
+});
