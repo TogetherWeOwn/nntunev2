@@ -34,7 +34,8 @@ test('an album that does not play in full keeps its way in and stays out of read
 		{ title: 'Eleven of twelve', progress: 'incomplete', playable: true, chip: 'Some songs missing' },
 		{ title: 'Silent edition', progress: 'incomplete', playable: false, chip: 'Not available yet' }
 	];
-	await installMember(page, [...myRequests, ...albums.map(({ chip: _, ...album }, n) => ({
+	const full = { ...myRequests[0], id: 'full', title: 'Full edition', status: 'fulfilled', resolved_at: 1, progress: 'ready' };
+	await installMember(page, [...myRequests, full, ...albums.map(({ chip: _, ...album }, n) => ({
 		...myRequests[0], ...album, id: `held${n}`, status: 'fulfilled', resolved_at: 1
 	}))]);
 	await page.goto('/requests');
@@ -45,8 +46,9 @@ test('an album that does not play in full keeps its way in and stays out of read
 		if (playable) await expect(link).toHaveAttribute('href', `/library?${new URLSearchParams({ album: title })}`);
 		else await expect(link).toHaveCount(0);
 	}
+	await expect(page.getByRole('link', { name: full.title })).toHaveAttribute('href', '/library?album=Full+edition');
 	await bell(page).click();
-	await expect(ready(page).getByRole('listitem')).toContainText([readyTitle]);
+	await expect(ready(page).getByRole('listitem')).toContainText([readyTitle, full.title]);
 	for (const { title } of albums) await expect(ready(page)).not.toContainText(title);
 });
 

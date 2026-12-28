@@ -11352,7 +11352,7 @@ pub(crate) mod tests {
         include!("paid_invite_clock_tests.rs");
     }
 
-    mod track_requests_http {
+    pub(crate) mod track_requests_http {
         include!("track_requests_http_tests.rs");
     }
 
@@ -11621,6 +11621,9 @@ pub(crate) mod tests {
         failed_playable_reads: RefCell<Vec<usize>>,
         artist_lists: RefCell<HashMap<ArtistList, Vec<String>>>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
+        /// Answers `group_editions` instead of `group_pages`.
+        #[cfg(feature = "postgres-tests")]
+        mirror: Option<tokio_postgres::Client>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
         artist_pick_id: RefCell<Option<String>>,
@@ -14413,17 +14416,23 @@ pub(crate) mod tests {
             if self.group_editions_fail.get() {
                 return Err(StoreError);
             }
+            #[cfg(feature = "postgres-tests")]
+            if let Some(mirror) = &self.mirror {
+                let pages = crate::catalogue_detail::group_editions(mirror, asked).await;
+                return pages.map_err(|_| StoreError);
+            }
             // A group brings all its editions, a release only its own.
             let mut pages = self.group_pages.borrow().clone();
             let named = |e: &crate::catalogue_detail::Edition| {
                 e.releases.iter().any(|r| asked.contains(&r.as_str()))
             };
-            for page in &mut pages {
-                if !asked.contains(&page.album.hit.mbid.as_str()) && page.editions.iter().any(named)
-                {
+            pages.retain_mut(|page| {
+                let known = |r: &String| asked.contains(&r.as_str());
+                if !known(&page.album.hit.mbid) && page.group.iter().any(known) {
                     page.editions.retain(named);
                 }
-            }
+                !page.editions.is_empty()
+            });
             Ok(pages)
         }
         async fn artist_extras(

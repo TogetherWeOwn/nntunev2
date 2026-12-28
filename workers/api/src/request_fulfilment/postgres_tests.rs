@@ -1678,6 +1678,45 @@ async fn a_follow_up_is_promised_only_while_it_runs_or_will_be_tried_again() {
 }
 
 #[tokio::test]
+async fn the_member_list_keeps_the_link_of_an_edition_the_mirror_has_no_tracks_of() {
+    use crate::handlers::tests::track_requests_http::{listed_on, RELEASE, SONG_A, SONG_B};
+    let group = "7a1c0e1e-0000-4000-8000-0000000000e0";
+    let sibling = "7a1c0e1e-0000-4000-8000-0000000000e1";
+    let pg = connect().await;
+    pg.batch_execute(&format!(
+        "INSERT INTO mb_release_group (mbid, name) VALUES ('{group}', 'Fixture');
+         INSERT INTO mb_release (mbid, title, year, release_group_mbid) VALUES
+           ('{RELEASE}', 'Fixture', 2020, '{group}'), ('{sibling}', 'Fixture', 2000, '{group}');
+         INSERT INTO mb_recording (mbid, title) VALUES ('{SONG_A}', 'A'), ('{SONG_B}', 'B');
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           VALUES ('{sibling}', '{SONG_B}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    let mut pg = pg;
+    for copies in [&[(SONG_B, sibling)][..], &[]] {
+        let (back, progress, playable) = listed_on(pg, copies).await;
+        assert_eq!((progress.as_str(), playable), ("incomplete", Some(true)));
+        pg = back;
+    }
+    pg.batch_execute(&format!(
+        "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           VALUES ('{RELEASE}', '{SONG_A}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    for (copies, expected) in [
+        (&[(SONG_A, RELEASE)][..], ("ready", None)),
+        (&[(SONG_B, sibling)], ("incomplete", Some(true))),
+        (&[], ("incomplete", Some(false))),
+    ] {
+        let (back, progress, playable) = listed_on(pg, copies).await;
+        assert_eq!((progress.as_str(), playable), expected, "{copies:?}");
+        pg = back;
+    }
+}
+
+#[tokio::test]
 async fn the_member_list_can_look_up_an_edition_by_release_without_losing_its_siblings() {
     let pg = connect().await;
     let group = "a0a00000-0000-4000-8000-000000000ec0";

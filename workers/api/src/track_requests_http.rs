@@ -272,8 +272,9 @@ async fn held_albums(
             Some((page, false)) => short.push((release, page)),
             None => {}
         }
+        // An edition without a track list says nothing of what plays, so its link stays.
         let progress = INCOMPLETE;
-        let playable = false;
+        let playable = true;
         held.insert(release.to_owned(), Held { progress, playable });
     }
     if short.is_empty() {

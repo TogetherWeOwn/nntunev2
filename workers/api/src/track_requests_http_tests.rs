@@ -2,9 +2,9 @@ use super::*;
 use crate::track_requests::{PlanFeatureRow, TargetKind, TrackRequestRow};
 use serde_json::json;
 
-const RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000001";
-const SONG_A: &str = "7a1c0e1e-0000-4000-8000-0000000000a1";
-const SONG_B: &str = "7a1c0e1e-0000-4000-8000-0000000000b1";
+pub(crate) const RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000001";
+pub(crate) const SONG_A: &str = "7a1c0e1e-0000-4000-8000-0000000000a1";
+pub(crate) const SONG_B: &str = "7a1c0e1e-0000-4000-8000-0000000000b1";
 const SONG_C: &str = "7a1c0e1e-0000-4000-8000-0000000000c1";
 
 fn routes() -> Vec<(&'static str, String, Option<String>)> {
@@ -1636,6 +1636,45 @@ fn request_fulfilment_links_an_album_only_when_some_edition_plays() {
     assert_eq!(shown(&h, &admin), says("incomplete", true));
     h.store.group_editions_fail.set(true);
     assert_eq!(shown(&h, &admin), says("incomplete", true), "an unread album promises nothing");
+}
+
+#[test]
+fn request_fulfilment_keeps_the_link_of_an_edition_without_a_track_list() {
+    let (h, admin) = ready_album(&[("sibling", &[SONG_A])]);
+    assert_eq!(shown(&h, &admin), says("incomplete", true), "nobody can tell what plays");
+    publish(&h, SONG_A, "sibling");
+    assert_eq!(shown(&h, &admin), says("incomplete", true), "a sibling never makes it ready");
+
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A]), ("sibling", &[SONG_B])]);
+    publish(&h, SONG_A, RELEASE);
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+}
+
+/// What the owner's list says of `RELEASE` when `mirror` holds its album and the owner has
+/// `copies`, as `(song, release)`. The follow-up for `SONG_A` found nothing.
+#[cfg(feature = "postgres-tests")]
+pub(crate) async fn listed_on(
+    mirror: tokio_postgres::Client,
+    copies: &[(&str, &str)],
+) -> (tokio_postgres::Client, String, Option<bool>) {
+    let (mut h, admin) = ready_album(&[]);
+    h.store.mirror = Some(mirror);
+    copies.iter().for_each(|(song, release)| publish(&h, song, release));
+    follow_up(&h, SONG_A, None);
+    let req = Request {
+        method: "GET".into(),
+        path: "/v1/me/track-requests".into(),
+        cookie: Some(admin.clone()),
+        origin: Some(ORIGIN.into()),
+        authorization: None,
+        stripe_signature: None,
+        body: Vec::new(),
+    };
+    let binding = binding_of(&h, &admin);
+    let list = body(&handle_with_session_binding(&h.ctx(), &req, Some(&binding)).await);
+    let row = &list["requests"][0];
+    let (progress, playable) = (row["progress"].as_str().unwrap().to_owned(), row["playable"].as_bool());
+    (h.store.mirror.take().unwrap(), progress, playable)
 }
 
 #[test]
