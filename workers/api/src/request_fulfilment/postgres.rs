@@ -210,7 +210,7 @@ fn in_scope() -> String {
 }
 
 const REQUEUES: &str = "COALESCE((job->>'requeues')::int, 0)";
-const REQUEUES_MAX: u32 = 7;
+const REQUEUES_MAX: &str = "7";
 
 /// The reason and the stage of the work on each of these gaps. The stage is `fetching` or
 /// `queued` while a job works on the target or will be tried again, and `None` once nothing
