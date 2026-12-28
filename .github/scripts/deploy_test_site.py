@@ -515,6 +515,8 @@ def playback_smoke(url, key):
     opener = smoke_opener()
 
     def call(stage, method, path, body=None, status=200, **headers):
+        if 'Cookie' in headers and method != 'GET':
+            headers['X_NNTune_Page'] = '1'
         probe = request.Request(url + path, method=method, data=None if body is None else json.dumps(body).encode(), headers={
             'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json', 'Origin': url,
             **{name.replace('_', '-'): value for name, value in headers.items()}})
