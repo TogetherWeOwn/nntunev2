@@ -156,7 +156,6 @@ export function resumePendingSignOut(): Promise<boolean> {
 		};
 		const dispatch = () => timedFetch(`${base}${marker.path}`, {
 			method: 'POST',
-			keepalive: true,
 			credentials: 'include',
 			cache: 'no-store',
 			redirect: 'error',

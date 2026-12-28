@@ -381,6 +381,7 @@ it('arms the service worker watchdog while holding the watch lock until normal c
 	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
 	expect(swState.watchLockReleased).toBe(true);
 	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(fetchMock.mock.calls.at(-1)![1]?.keepalive).toBeUndefined();
 	expect(writes()).toEqual([...REMOVED, LOGOUT]);
 	expect(window.location.href).toBe('/login');
 });

@@ -1059,7 +1059,7 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		if (answered && canTell && signIn && genNow) {
 			writePendingSignOut({ id: watchId, path, from: signIn, gen: genNow, leftAt: Date.now() });
 		}
-		return fetch(url, { ...init, keepalive: true }).then((response) => {
+		return fetch(url, init).then((response) => {
 			if (answered && (response.ok || response.status === 401)) clearPendingSignOut(watchId);
 			return response;
 		});

@@ -70,13 +70,13 @@ describe('resumePendingSignOut', () => {
 			expect(fetchMock.mock.calls[1]![0]).toBe(`https://api.example.test${path}`);
 			expect(fetchMock.mock.calls[1]![1]).toMatchObject({
 				method: 'POST',
-				keepalive: true,
 				credentials: 'include',
 				headers: {
 					'x-nntune-page': '1',
 					'x-nntune-session-binding': 'keeps-unsent'
 				}
 			});
+			expect(fetchMock.mock.calls[1]![1]?.keepalive).toBeUndefined();
 			expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 			expect(entries.get(AUTH_GENERATION_KEY)).not.toBe('gen-a');
 			expect(invalidateLibraryCache).toHaveBeenCalledOnce();
@@ -194,6 +194,29 @@ describe('resumePendingSignOut', () => {
 		await vi.advanceTimersByTimeAsync(3_500);
 		expect(await work).toBe(true);
 		expect(fetchMock).not.toHaveBeenCalled();
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('keeps polling through a 3500 ms slow page-sent logout when SW reports ok false without handled', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const marker: PendingSignOut = { id: 'm-sw-cancelled', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 10_000 };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		const controller = {
+			postMessage: vi.fn((data: { type: string; id: string }, ports?: MessagePort[]) => {
+				if (data.type === 'status' && data.id === 'm-sw-cancelled') {
+					ports?.[0]?.postMessage({ ok: false });
+				}
+			})
+		};
+		vi.stubGlobal('navigator', { serviceWorker: { controller } });
+		fetchMock.mockImplementation(async () => (Date.now() < 13_500 ? Response.json({ ok: true }, { status: 200 }) : new Response(null, { status: 401 })));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(3_500);
+		expect(await work).toBe(true);
+		expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/v1/me/likes/session'))).toBe(true);
 		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});

@@ -293,10 +293,6 @@ self.addEventListener('message', (event) => {
 			event.waitUntil(sendOnce(id, entry).then(replyStatus, () => replyStatus(false)));
 			return;
 		}
-		if (cancelled.has(id)) {
-			replyStatus(false);
-			return;
-		}
 		reply.postMessage({ ok: false });
 	}
 });

@@ -445,7 +445,7 @@ describe('sign-out-sw.js', () => {
 			fromGen: 'gen-a',
 			nextGen: 'gen-b'
 		}).reply()).toEqual({ ok: false });
-		expect(sw.sendMessage({ type: 'status', id: 'muted' }).reply()).toEqual({ ok: false, handled: true });
+		expect(sw.sendMessage({ type: 'status', id: 'muted' }).reply()).toEqual({ ok: false });
 		expect(sw.sendMessage({ type: 'status', id: 'never-seen' }).reply()).toEqual({ ok: false });
 		expect(sw.fetchMock).not.toHaveBeenCalled();
 
