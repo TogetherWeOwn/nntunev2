@@ -298,7 +298,7 @@ it('keeps it when Home names the next sign-in first', async () => {
 	await signsIn('A');
 	vi.stubGlobal('sessionStorage', Object.assign(window, { sessionStorage: (tab = storage()) }).sessionStorage);
 	const { createLibraryRefresher } = await import('./refresh.js');
-	const home = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache });
+	const home = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache: (status) => void invalidateLibraryCache(status) });
 	await home.refresh(async () => Response.json({ items: [] }, { headers: { [SESSION_BINDING_HEADER]: signIn.name } }));
 	home.dispose();
 	api = 'down';

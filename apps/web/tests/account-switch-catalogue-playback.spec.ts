@@ -13,6 +13,7 @@ const songs = (who: Who, kind: Kind) => (kind === 'Track' || kind === 'Pick' ? [
 const track = (who: Who) => songs(who, 'Track')[0]!.mbid;
 const artist = (who: Who) => id(who, 9, 1);
 const album = 'cccccccc-0000-4000-8000-000000000001';
+const albumCard = { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null };
 const playlist = { id: 'synthetic', name: 'Synthetic playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 2, updated_at: 1_700_000_000 };
 const binding = (who: Who) => `${who.repeat(42)}A`;
 
@@ -27,7 +28,7 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/v1/charts/albums/week': () => ({ items: [] }),
 		'/v1/charts/trending': (who) => chart(who, 'Trending'),
 		'/v1/search': (who) => ({ query: 'synthetic', artists: [], albums: [], tracks: songs(who, 'Search') }),
-		[`/v1/release-groups/${album}`]: (who) => ({ album: { mbid: album, title: 'Synthetic album', type: 'Album', year: 2025, artist: 'Band', artist_mbid: null, release_mbid: null, art_url: null }, tracks: songs(who, 'Album'), versions: [] }),
+		[`/v1/release-groups/${album}`]: (who) => ({ album: albumCard, tracks: songs(who, 'Album'), versions: [] }),
 		'/v1/me/playlists': () => ({ folders: [], playlists: [playlist] }),
 		'/v1/me/playlists/synthetic': () => ({ ...playlist, track_mbids: songs('A', 'Album').map(({ mbid }) => mbid) }),
 		...Object.fromEntries(songs('A', 'Album').map((song) => [`/v1/tracks/${song.mbid}`, () => song])),
@@ -40,7 +41,7 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		'/api/library': (who) => library === 'empty' ? [] : songs(who, 'Library').map(({ mbid, title }) => ({ id: mbid, title, duration_ms: 14_000 })),
 		...Object.fromEntries((['A', 'B'] as const).flatMap((owner) => [
 			[`/v1/tracks/${track(owner)}`, () => songs(owner, 'Track')[0]],
-			[`/v1/artists/${artist(owner)}`, () => ({ artist: { mbid: artist(owner), name: `${owner} Band` }, albums: [], top_tracks: songs(owner, 'Popular') })],
+			[`/v1/artists/${artist(owner)}`, () => ({ artist: { mbid: artist(owner), name: `${owner} Band` }, albums: [albumCard], top_tracks: songs(owner, 'Popular') })],
 			[`/v1/artists/${artist(owner)}/pick`, () => ({ pick: songs(owner, 'Pick')[0] })]
 		]))
 	};
@@ -59,7 +60,9 @@ async function serve(context: BrowserContext, origin: string, library: 'empty' |
 		await waitForHolds(pathname, who);
 		if (pathname.startsWith('/v1/plays/media/')) return serveFlac(route, audio);
 		if (pathname === '/v1/plays') {
-			const { track_id: trackId, session_id: playbackSessionId } = request.postDataJSON();
+			const { track_id: trackId, session_id: playbackSessionId, check } = request.postDataJSON();
+			// The player asks before the first answer about other devices. The question starts nothing.
+			if (check) return route.fulfill({ json: { turnstile: null, playing: false } });
 			plays.push(`${who} plays ${trackId}`);
 			return route.fulfill({ json: { sessionBinding: binding(who), playbackSessionId, trackId, playId: 'synthetic_play', durationMs: 14_000 } });
 		}
@@ -106,10 +109,11 @@ const doubleClick = (page: Page) => rows(page).first().dblclick();
 const nowPlaying = (page: Page) => page.getByTestId('library-now-playing').first();
 const missSwitches = (page: Page) => page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
 
-/** `path` names one listener's songs on track and artist pages. Charts and Search answer whoever asks. */
+/** `path` names one listener's songs on track and artist pages. The discography's album, charts and Search answer whoever asks. */
 const surfaces = {
 	track: { kind: 'Track', path: (who) => `/track/${track(who)}`, press: (page, who) => play(page, `${who} Track Song 1`), read: (who) => `/v1/tracks/${track(who)}` },
 	artist: { kind: 'Popular', path: (who) => `/artist/${artist(who)}`, press: (page, who) => play(page, `${who} Band`), read: (who) => `/v1/artists/${artist(who)}` },
+	discography: { kind: 'Album', path: (who) => `/artist/${artist(who)}/discography`, press: (page) => play(page, 'Synthetic album'), read: () => `/v1/release-groups/${album}` },
 	'top songs': { kind: 'Chart', path: () => '/browse/charts/songs', press: (page) => play(page, 'Top songs'), read: () => '/v1/charts/tracks/week' },
 	search: { kind: 'Search', path: () => '/search?q=synthetic', press: doubleClick, read: () => '/v1/search' },
 	'artist pick': { kind: 'Pick', path: (who) => `/artist/${artist(who)}`, press: (page, who) => play(page, `${who} Pick Song 1`), read: (who) => `/v1/artists/${artist(who)}/pick` },
@@ -118,7 +122,7 @@ const surfaces = {
 } satisfies Record<string, { kind: Kind; path: (who: Who) => string; press: (page: Page, who: Who) => Promise<void>; read: (who: Who) => string }>;
 type Surface = keyof typeof surfaces;
 const names = Object.keys(surfaces) as Surface[];
-const mainPages = names.slice(0, 4);
+const mainPages = names.slice(0, 5);
 
 async function expectPlaying(page: Page, list: { title: string }[]) {
 	await expect(nowPlaying(page)).toContainText(list[0]!.title);
@@ -367,7 +371,8 @@ async function expectNothingStarted(page: Page) {
 	await expect(page.locator('#nt-player-queue')).toHaveCount(0);
 }
 
-/** Opens one of A's pages, misses the switch to B, and holds the reply that B's press waits for. The page's timers stand still. */
+/** Opens one of A's pages, misses the switch to B, and holds the reply that B's press waits for. The page's timers stand still
+ * until the test resumes them, and no song starts before that: the player first asks about other devices. */
 async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origin: string, name: LeftOpen, waitsFor: string) {
 	const { plays, hold } = await serve(context, origin, 'empty', true);
 	await missSwitches(page);
@@ -385,27 +390,27 @@ async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origi
 
 	const clickPlay = () => main(page).getByRole('button', { name: label, exact: true }).click();
 	const pickSecond = () => rows(page).nth(1).dblclick();
-	/** A press on A's album plays nothing and loads the album for B, whose own press then counts. The other pages have no such step. */
-	const refreshStaleAlbum = async (press: () => Promise<void>) => {
-		if (name !== 'album') return;
-		const loaded = answered(page, `/v1/release-groups/${album}`, 'B');
+	/** A press on the page A left open plays nothing and loads it for B, whose own press then counts. */
+	const refreshStalePage = async (press: () => Promise<void>) => {
+		const reads = { album: `/v1/release-groups/${album}`, playlist: '/v1/me/playlists/synthetic', 'Recently played': '/v1/me/history' } as const;
+		const loaded = answered(page, reads[name], 'B');
 		await press();
 		await loaded;
-		await expect(main(page)).toHaveAttribute('aria-busy', 'false');
-		await expect(rows(page).first()).toContainText('B Album Song 1');
+		if (name !== 'Recently played') await expect(main(page)).toHaveAttribute('aria-busy', 'false');
+		await expect(rows(page).first()).toContainText(listed(name, 'B')[0]!.title);
 		await page.waitForTimeout(500);
 		expect(await waitingPlays()).toBe(0);
 		await expectNothingStarted(page);
 		expect(plays).toEqual([]);
 	};
 	const pressPlay = async () => {
-		await refreshStaleAlbum(clickPlay);
+		await refreshStalePage(clickPlay);
 		expect(await waitingPlays()).toBe(0);
 		await clickPlay();
 		await expect.poll(waitingPlays).toBe(1);
 	};
 	const pickAndWait = async () => {
-		await refreshStaleAlbum(pickSecond);
+		await refreshStalePage(pickSecond);
 		const before = sessionReads;
 		await pickSecond();
 		await expect.poll(() => sessionReads).toBe(before + 1);
@@ -447,10 +452,11 @@ for (const name of Object.keys(leftOpen) as LeftOpen[]) {
 			await expectNothingStarted(page);
 			if (ends === 'the list arrives') release();
 			else await page.clock.runFor(2_000);
+			await expect.poll(waitingPlays).toBe(0);
+			await page.clock.resume();
 			const song = listed(name, 'B')[ends === 'the list arrives' ? 1 : 0]!;
 			await expect.poll(() => plays).toEqual([`B plays ${song.mbid}`]);
 			await expect(nowPlaying(page)).toContainText(song.title);
-			expect(await waitingPlays()).toBe(0);
 		});
 
 		for (const next of ['switch', 'sign-out'] as const) {
@@ -462,6 +468,7 @@ for (const name of Object.keys(leftOpen) as LeftOpen[]) {
 				if (ends === 'the list arrives') release();
 				else await page.clock.runFor(2_000);
 				await expect.poll(waitingPlays).toBe(0);
+				await page.clock.resume();
 				await page.waitForTimeout(500);
 				await expectNothingStarted(page);
 				expect(plays).toEqual([]);
@@ -478,8 +485,9 @@ test('a picked song waiting for its session after one missed switch plays for th
 	await pickAndWait();
 	await expectNothingStarted(page);
 	release();
+	await page.clock.resume();
 	await expect(nowPlaying(page)).toContainText('B Album Song 2');
-	expect(plays).toEqual([`B plays ${listed('album', 'B')[1]!.mbid}`]);
+	await expect.poll(() => plays).toEqual([`B plays ${listed('album', 'B')[1]!.mbid}`]);
 });
 
 test('a picked song still waiting for its session at a second missed switch starts nothing, and a fresh press plays', async ({ context, page, origin }) => {
@@ -489,6 +497,7 @@ test('a picked song still waiting for its session at a second missed switch star
 	const late = answered(page, SESSION, 'B');
 	release();
 	await late;
+	await page.clock.resume();
 	await page.waitForTimeout(500);
 	await expectNothingStarted(page);
 	expect(plays).toEqual([]);
@@ -1123,6 +1132,81 @@ for (const heard of [true, false]) test(`the account settings work again by them
 	await country.selectOption('FI');
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect.poll(() => sent).toEqual([expect.stringMatching(/^B PUT .*"country":"FI"/)]);
+});
+
+/** The saved library as the API keeps it, and an album whose artist's list waits for A until `answer` runs. A write that names another sign-in is refused. */
+async function keepAlbums(context: BrowserContext, origin: string) {
+	const stored: string[] = [], list = Promise.withResolvers<void>(), kept: Record<Who, object[]> = { A: [], B: [] };
+	const card = { ...albumCard, artist: 'A Band', artist_mbid: artist('A') };
+	await context.route((url) => url.origin === origin && (url.pathname.startsWith('/v1/me/library') || [`/v1/release-groups/${album}`, `/v1/artists/${artist('A')}`].includes(url.pathname)), async (route) => {
+		const request = route.request(), { pathname } = new URL(request.url()), method = request.method(), headers = await request.allHeaders();
+		const who = /sid=([AB])/.exec(headers['cookie'] ?? '')?.[1] as Who | undefined;
+		if (!who) return route.fallback();
+		if (pathname.startsWith('/v1/release-groups/')) return route.fulfill({ json: { album: card, tracks: songs(who, 'Album'), versions: [] } });
+		if (pathname.startsWith('/v1/artists/')) {
+			if (who === 'A') await list.promise;
+			return route.fulfill({ json: { artist: { mbid: artist('A'), name: 'A Band' }, albums: [card], top_tracks: [] } });
+		}
+		if (method !== 'GET') {
+			const body = request.postDataJSON() as { session_binding?: string; items?: { id: string }[] } | null;
+			const named = method === 'POST' ? body?.session_binding : headers['x-nntune-session-binding'];
+			if (named !== binding(who)) return route.fulfill({ status: 412, json: { code: 'x', message: 'x', retryable: false } });
+			const [kind, item] = pathname.split('/').slice(4), now = { ...body, kind, id: item, saved_at: 1_700_000_000_000, pinned_at: null };
+			stored.push(...(body?.items ?? [now]).map(({ id }) => `${who} saves ${id}`));
+			kept[who].push(...(body?.items ?? [now]).map((row) => ({ pinned_at: null, ...row })));
+			if (method !== 'POST') return route.fulfill({ json: now });
+		}
+		return route.fulfill({ json: { items: kept[who], session_binding: binding(who) } });
+	});
+	return { stored, answer: list.resolve };
+}
+const heart = (page: Page) => main(page).getByRole('button', { name: 'Save to Your Library' });
+async function saveWhileListWaits(context: BrowserContext, page: Page, origin: string, before = async () => {}) {
+	const kept = await keepAlbums(context, origin);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/album/${album}`);
+	await expect(rows(page).first()).toContainText('A Album Song 1');
+	await before();
+	await heart(page).click();
+	await page.waitForTimeout(300);
+	expect(kept.stored).toEqual([]);
+	return kept;
+}
+for (const how of ['heard', 'missed', 'refused by storage'] as const) for (const left of [false, true]) {
+	test(`an album save that still waits is not stored for someone who signs in meanwhile, whose own save is (switch ${how}${left ? ', page left' : ''})`, async ({ context, page, origin }) => {
+		await serve(context, origin);
+		if (how === 'missed') await missSwitches(page);
+		const { stored, answer } = await saveWhileListWaits(context, page, origin);
+		if (left) await follow(page, '/browse/charts/songs');
+		await (how === 'heard' ? switchToB(context, origin) : switchUnheard(context, page, origin, how));
+		answer();
+		await page.waitForTimeout(2_500);
+		expect(stored).toEqual([]);
+
+		await follow(page, '/browse/charts');
+		await follow(page, `/album/${album}`);
+		await expect(rows(page).first()).toContainText('B Album Song 1');
+		await expect(heart(page)).toHaveAttribute('aria-pressed', 'false');
+		await heart(page).click();
+		await expect.poll(() => stored).toEqual([`B saves ${album}`]);
+	});
+}
+for (const marked of [false, true]) test(`an album save that waited is stored once for the listener who pressed${marked ? ', after a sign-in of theirs that storage refused' : ''}`, async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const known = Promise.withResolvers<void>();
+	const { stored, answer } = await saveWhileListWaits(context, page, origin, async () => {
+		if (!marked) return;
+		// Its answer would make the page find the mark before the save does.
+		await context.route('**/v1/me/likes/session', async (route) => { await known.promise; await route.fallback(); });
+		await leaveMark(context, page, origin);
+	});
+	answer();
+	await page.waitForTimeout(500);
+	known.resolve();
+	await expect.poll(() => stored).toEqual([`A saves ${album}`]);
+	await page.waitForTimeout(1_000);
+	expect(stored).toHaveLength(1);
+	await expect(heart(page)).toHaveAttribute('aria-pressed', 'true');
 });
 
 /** The API with what it stores of each listener's own choices. An answer names its sign-in, and a change that names another one is refused. */
