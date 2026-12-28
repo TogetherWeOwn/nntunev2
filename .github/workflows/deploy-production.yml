@@ -135,10 +135,10 @@ jobs:
           setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'
           scripts/shared-check live-base \
             --worker nntune-mb-production --worker nntune-stream --worker nntune-api --worker nntune-web \
-            --known 6e574c43-ab2c-4dec-9efc-5c67fd108079=2a563cd819472da8fa064e746eaab419e713eb64 \
-            --known 5d66c4f7-f952-4685-bce4-f6c159733db0=2a563cd819472da8fa064e746eaab419e713eb64 \
-            --known fb4811ec-902c-4d4f-81d9-a492560ab174=2a563cd819472da8fa064e746eaab419e713eb64 \
-            --known 73202eef-c886-4e9a-a12a-b3821d500173=2a563cd819472da8fa064e746eaab419e713eb64 \
+            --known 188688b1-a8ed-45a1-8097-8e6fa879400e=b560e844bab0752421076303c42420d3959d79cf \
+            --known f0fa5f08-f718-4ae8-b69f-1fa80c2719d6=b560e844bab0752421076303c42420d3959d79cf \
+            --known 082844db-0011-4c8b-a8e8-98a8db006c0b=b560e844bab0752421076303c42420d3959d79cf \
+            --known 2e095884-4f53-4e0a-a4ec-0d88acf06313=b560e844bab0752421076303c42420d3959d79cf \
             --pg "migrations/=$ledger" --pg-setup "$setup" \
             -- python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref {base}
       - name: Install locked Wrangler
