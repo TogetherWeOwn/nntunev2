@@ -3,8 +3,9 @@ import { get } from 'svelte/store';
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import type { AccountSession } from '../auth-fence.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks, queuedTrack } from '../catalogue/play.js';
+import { enqueueNext, enqueueTracks, playAll, playId, playTracks, queuedTrack } from '../catalogue/play.js';
 import type { PickedId } from '../catalogue/ids.js';
+import { claimPlay } from '../latest.js';
 import { LIBRARY_AUTH_CONTEXT_KEY } from '../library/cache.js';
 import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import type { AppPlayer } from './appPlayerContext.js';
@@ -258,7 +259,7 @@ beforeAll(() => import('./browserPlaybackSession.js'));
 afterEach(() => vi.restoreAllMocks());
 
 test.each(scenarios)('$id: $title', async ({ given, steps }) => {
-	vi.spyOn(hidden, 'load').mockResolvedValue(undefined);
+	vi.spyOn(hidden, 'known').mockResolvedValue(true);
 	const client = openClient();
 	await client.given(given);
 	check(client.observe(), given, 'given');

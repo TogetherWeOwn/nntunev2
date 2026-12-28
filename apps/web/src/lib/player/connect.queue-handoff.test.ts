@@ -4946,3 +4946,51 @@ test('a device yielded to another device stays paused offline even after that de
 	await resuming;
 	expect(computer.playing()).toBe(false);
 });
+
+/** The computer, a phone and a tablet, with the music on `from` and a move of it from the computer's picker to the third one. */
+async function moveOut(from: 'here' | 'phone', fails: boolean) {
+	const rig = owned(1), { server, computer, phone, all, peer, until, step } = rig, tablet = all[2]!;
+	const [source, target] = from === 'here' ? [computer, phone] : [phone, tablet];
+	await playing(source, 0, 10);
+	await until(() => rig.computer.connect.others.length === 2 && (from === 'here' || computer.connect.remote?.device_id === phone.id));
+	if (fails) server.offline.add(target.id);
+	const wait = async (ms: number) => { for (let at = 0; at < ms; at += 50) await step(); };
+	return { ...rig, tablet, source, target, wait, move: () => void computer.connect.transferTo(peer(computer, target)),
+		on: () => [computer, phone, tablet].filter((device) => device.playing()).map((device) => device === computer ? 'computer' : device === phone ? 'phone' : 'tablet') };
+}
+
+for (const from of ['here', 'phone'] as const) for (const fails of [false, true]) for (const after of [50, 2_500]) {
+	test(`a row pressed here ${after} ms after a move from ${from} that ${fails ? 'fails' : 'works'} is what plays`, async () => {
+		const { computer, seen, watch, move, wait, on } = await moveOut(from, fails);
+		watch();
+		move();
+		await wait(after);
+		pick(computer, 21);
+		await wait(50_000);
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([['computer'], QUEUE[21]!.id, 0, false]);
+	});
+}
+
+test.each([['Next', false, 1], ['Next, then a pause', true, 1], ['a pause', true, 0]] as const)('%s pressed here during a move from here decides what plays when it fails', async (_, pauses, at) => {
+	const { computer, move, wait, on } = await moveOut('here', true);
+	move();
+	await wait(1_000);
+	expect(on()).toEqual([]);
+	if (at) computer.media.nextFromQueue();
+	if (pauses) computer.media.pauseCurrent();
+	await wait(40_000);
+	expect([on(), computer.ids()[0]]).toEqual([pauses ? [] : ['computer'], QUEUE[at]!.id]);
+});
+
+test.each([['Play', 'play', true, 0], ['Next', 'next', false, 1]] as const)('%s in the bar just before a move that fails counts: the phone plays on', async (_, press, paused, at) => {
+	const { computer, phone, move, wait, on } = await moveOut('phone', true);
+	if (paused) {
+		await computer.connect.control('pause');
+		await wait(3_000);
+		expect(on()).toEqual([]);
+	}
+	await computer.connect.control(press);
+	move();
+	await wait(45_000);
+	expect([on(), phone.ids()[0]]).toEqual([['phone'], QUEUE[at]!.id]);
+});

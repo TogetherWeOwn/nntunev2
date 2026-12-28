@@ -2,6 +2,7 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
 import { createDevicesApi, type DeviceSync, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
+import { claimPlay } from '../latest.js';
 import { currentTrack } from './queue.js';
 import { binding, initial, setup } from './fixtures/browserPlayback.js';
 import { createPlayerController } from './controller.svelte.js';
@@ -29,14 +30,14 @@ function connected(bound = true) {
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
 	const deletes: { device: string; body: Record<string, any> }[] = [];
-	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
+	const reply: DeviceSync & { status?: number; refuse?: boolean } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
 	let seq = 0;
 	const fetchFn: typeof fetch = async (input, init) => {
 		const path = String(input);
 		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
 		if (path === '/v1/me/devices/sync') {
 			syncs.push(body);
-			const { status, ...rest } = reply;
+			const { status, refuse: _, ...rest } = reply;
 			if (status) return Response.json({ code: 'rate_limited', message: 'Slow down', retryable: true }, { status, headers: { 'retry-after': '1' } });
 			reply.commands = [];
 			return Response.json(rest);
@@ -44,6 +45,7 @@ function connected(bound = true) {
 		const command = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path);
 		if (command) { sent.push({ device: command[1]!, body }); return Response.json({ ok: true }, { status: 202 }); }
 		const handoff = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
+		if (handoff && reply.refuse) return Response.json({ code: 'conflict', message: 'x', retryable: false }, { status: 409 });
 		if (handoff) { sent.push({ device: handoff[1]!, body: { kind: 'handoff', ...body } }); return Response.json({ seq: ++seq }); }
 		const removal = init?.method === 'DELETE' && /^\/v1\/me\/devices\/([^/]+)$/.exec(path);
 		if (removal) { deletes.push({ device: removal[1]!, body }); return new Response(null, { status: 204 }); }
@@ -215,6 +217,78 @@ test('a move that fails after the session has ended does not start this player a
 	await tick(60_000);
 	expect(sent).toHaveLength(1);
 	expect(resume).not.toHaveBeenCalled();
+});
+
+test('a move the API refuses leaves a waiting Play wanted, and the song here plays on', async () => {
+	const { connect, media, play, reply, tick } = connected();
+	await tick(1);
+	const started = play(0);
+	await tick(1_000);
+	await started;
+	media.audio!.dispatchEvent(new Event('playing'));
+	reply.devices = [other(null)];
+	await tick(15_000);
+	expect([connect.playing, connect.others.length]).toEqual([true, 1]);
+	const waiting = claimPlay();
+	reply.refuse = true;
+	const done = connect.transferTo(connect.others[0]!);
+	await tick(1_000);
+	await done;
+	expect([waiting(), connect.playing]).toEqual([true, true]);
+	await expect(waiting.settled(1)).resolves.toBe(true);
+});
+
+test('a move the API has taken wins over a waiting Play', async () => {
+	const { connect, reply, tick } = connected();
+	reply.devices = [other(null)];
+	await tick(1);
+	const waiting = claimPlay();
+	void connect.transferTo(connect.others[0]!);
+	expect(waiting()).toBe(true);
+	await tick(1);
+	expect(waiting()).toBe(false);
+});
+
+test('a control that works after the session here has ended overtakes nothing', async () => {
+	const { connect, reply, tick, end } = connected();
+	reply.devices = [playing('second')];
+	await tick(1);
+	const waiting = claimPlay();
+	const pressed = connect.control('pause');
+	end();
+	await pressed;
+	expect(waiting()).toBe(true);
+	await expect(waiting.settled(1)).resolves.toBe(true);
+});
+
+const music = { kind: 'transfer' as const, args: { track_id: 'second', position_ms: 0, paused: false as const, queue: ['second'] } };
+
+test('music that was asked for here arrives without overtaking a Play pressed since', async () => {
+	const { player, connect, media, reply, tick } = connected();
+	reply.devices = [playing('second')];
+	await tick(1);
+	const before = claimPlay();
+	void connect.playHereFromRemote();
+	await tick(1);
+	expect(before()).toBe(false);
+	const waiting = claimPlay();
+	reply.handoff = { seq: 1, destination: player.device!.id };
+	reply.commands = [{ id: -1, handoff: 1, ...music }];
+	await tick(1_000);
+	expect([media.audio?.paused, waiting()]).toEqual([false, true]);
+});
+
+test.each<[string, (self: string) => Partial<DeviceSync>]>([
+	['music', (self) => ({ handoff: { seq: 1, destination: self }, commands: [{ id: -1, handoff: 1, ...music }] })],
+	['a pause', () => ({ commands: [{ id: 1, kind: 'pause' }] })],
+	['Next', () => ({ commands: [{ id: 1, kind: 'next' }] })]
+])('%s sent here from another device overtakes a Play that waits here', async (_, sent) => {
+	const { player, reply, tick } = connected();
+	await tick(1);
+	const waiting = claimPlay();
+	Object.assign(reply, sent(player.device!.id));
+	await tick(16_000);
+	expect(waiting()).toBe(false);
 });
 
 test('a song that goes on after Pause and Play is reported, though the browser never settles that play()', async () => {

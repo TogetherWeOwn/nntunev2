@@ -14,6 +14,8 @@ function createHidden() {
 	let artists = $state.raw<ReadonlyMap<string, HiddenArtist>>(new Map());
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
+	/** The server answered 401. Nothing asks again until the member presses Play or the account changes. */
+	let signedOut = false;
 	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
 
@@ -22,6 +24,7 @@ function createHidden() {
 		epoch++;
 		saves = Promise.resolve();
 		pending = undefined;
+		signedOut = false;
 		loaded = false;
 		tracks = new Map();
 		artists = new Map();
@@ -42,10 +45,25 @@ function createHidden() {
 				reload.done();
 			} catch (cause) {
 				if (run !== epoch) return;
-				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (cause instanceof ApiError && cause.status === 401) signedOut = true;
+				else pending = undefined;
 				reload.failed(cause);
 			}
 		})());
+	}
+
+	/** For a press: whether this listener's list is here, after waiting up to `ms` for it. An empty list is known. One that is late or failed is not. */
+	async function known(ms: number): Promise<boolean> {
+		account.prepare();
+		if (loaded) return true;
+		if (signedOut) {
+			signedOut = false;
+			pending = undefined;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([load(), new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+		clearTimeout(timer);
+		return loaded;
 	}
 
 	/** False if it failed, and undefined if the listener who pressed has gone while it waited. */
@@ -96,7 +114,11 @@ function createHidden() {
 		get loaded() {
 			return loaded;
 		},
+		get signedOut() {
+			return signedOut;
+		},
 		load,
+		known,
 		isTrackHidden: (target: HideTarget) => has(tracks, target.recordingMbid),
 		isArtistHidden: (target: HideTarget) => has(artists, target.artistMbid),
 		isBlocked: (target: HideTarget) => has(tracks, target.recordingMbid) || has(artists, target.artistMbid),
