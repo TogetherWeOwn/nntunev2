@@ -1016,6 +1016,52 @@ class GitFixture(unittest.TestCase):
                         self.assertRaisesRegex(history.HistoryError, diagnostic):
                     history.verify(self.root, self.base, head, manifest(entries), unapplied=tuple(records))
 
+    def test_a_file_edited_between_its_moves_needs_the_manifest_for_one_and_a_record_for_the_other(self):
+        entries, first_merge, first = self.unapplied_restack()
+        manifest_path = self.root / "migrations/manifest.toml"
+        edge = dict(zip(history.EDGE_KEYS, (first.reviewed_head, first_merge, first.old_path, first.new_path,
+                                            first.sha256, first.sha256)))
+
+        def commit(files, message, explained=True):
+            for name, body in files.items():
+                self.write(name, body)
+            entries = self.entries()
+            if explained:
+                entries[-1]["source_rename_history"] = [edge]
+            manifest_path.write_text(manifest(entries))
+            return entries, self.commit(message)
+
+        edited = BODY + b"-- edited after the first move\n"
+        _, reviewed = commit({"0002_purge.sql": edited}, "edit the moved file")
+        self.git("checkout", "-q", "main")
+        _, self.base = commit({"0002_other.sql": BODY + b"-- accepted second slot\n"}, "accept", explained=False)
+        self.git("checkout", "-qb", "second-restack")
+        self.git("merge", "-s", "ours", "--no-commit", "--no-ff", reviewed)
+        entries, head = commit({"0003_purge.sql": edited}, "renumber the edited bytes")
+        second = history.UnappliedRename(reviewed, self.base, first.new_path, "migrations/0003_purge.sql",
+                                         entries[-1]["sha256"], "app", head)
+        audit = {}
+        history.verify(self.root, self.base, head, manifest(entries), audit=audit, unapplied=(second,))
+        self.assertEqual([e["commit"] for e in audit["unapplied_renames"]], [head])
+
+        bare = [{k: v for k, v in entry.items() if k != "source_rename_history"} for entry in entries]
+        for manifested, pins, diagnostic in (
+                (entries, (), "lacks renamed_from"),
+                (bare, (second,), "lacks source_rename_history coverage"),
+                (entries, (first, second), "lacks the exact reviewed edge chain"),
+                (entries, (first,), "lacks renamed_from"),
+                (entries, (replace(first, sha256=second.sha256), second), "lacks the exact reviewed edge chain"),
+                (entries, (replace(second, reviewed_merge=None),), "requires an exact reviewed merge pin"),
+                (entries, (replace(second, sha256=first.sha256),), "differs from reviewed paths")):
+            with self.subTest(pins=pins, diagnostic=diagnostic), self.assertRaisesRegex(history.HistoryError, diagnostic):
+                history.verify(self.root, self.base, head, manifest(manifested), unapplied=pins)
+
+        for body, message in ((edited + b"-- again\n", "edit after the record"), (BODY, "return to the first bytes")):
+            changed, later = commit({"0003_purge.sql": body}, message)
+            with self.subTest(message), self.assertRaisesRegex(history.HistoryError, "exact reviewed edge chain"):
+                history.verify(self.root, self.base, later, manifest(changed), unapplied=(second,))
+            self.git("checkout", "-q", "--detach", head)
+
     def test_unapplied_rename_rejects_duplicate_reviewed_destinations(self):
         entries, original, legacy = self.unapplied_restack()
         exact = replace(legacy, reviewed_merge=original)
@@ -1313,10 +1359,15 @@ class CatalogueRenameRecords(unittest.TestCase):
         fork = migrations_rename_check.unapplied_policy(
             dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
         )
-        self.assertEqual(len({pin.new_path for pin in policy["unapplied"]}), 12)
+        first, second = "3c33ca8c2954c73713efc5288f01917dc24ad578", "726598f1873bbf283d4992581ad551f3aeeea43a"
+        moved = {merge: [int(pin.new_path[11:15]) for pin in policy["unapplied"] if pin.reviewed_merge == merge]
+                 for merge in (first, second)}
+        self.assertEqual(moved[second], list(range(108, 126)))
+        # The other five were edited after the first move, so #3245's manifest explains that one.
+        self.assertEqual(moved[first], [n for n in range(107, 124) if n not in (108, 111, 116, 118, 121)])
+        self.assertEqual(len(policy["unapplied"]), 30)
         for pin in policy["unapplied"]:
-            with self.subTest(path=pin.new_path):
-                self.assertEqual(pin.reviewed_merge, "3c33ca8c2954c73713efc5288f01917dc24ad578")
+            with self.subTest(path=pin.new_path, merge=pin.reviewed_merge):
                 old, new = (path.removeprefix("migrations/") for path in (pin.old_path, pin.new_path))
                 self.assertEqual((int(old[:4]) + 1, old[4:]), (int(new[:4]), new[4:]))
                 for scoped in (policy, other_pr, fork):
