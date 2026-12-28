@@ -84,8 +84,9 @@ def searched(query):
 
 def lower_variant(c):
     """The spelling PostgreSQL gets by lowercasing an NFC capital."""
-    upper = c.upper()
-    if len(upper) > 1:
+    if len(c.upper()) > 1:
+        parts = unicodedata.normalize("NFD", c)
+        upper = parts[0].upper() + parts[1:]
         lower = unicodedata.normalize("NFC", upper).lower()
         if len(lower) > 1 and unicodedata.normalize("NFC", lower) == c:
             return lower
@@ -120,9 +121,13 @@ def run(dsn, kind, query, limit, runs, floor="0.6"):
     rows, ms = run_prefix(dsn, kind, query, limit, runs, floor, prefix)
     if prefix and (other := lower_variant(prefix[0])):
         extra, elapsed = run_prefix(dsn, kind, query, limit, runs, floor, other + prefix[1:])
-        rows.extend(row for row in extra if row not in rows)
+        ranked = sorted(rows + extra, key=lambda row: float(row[-1]), reverse=True)
+        best = {}
+        for row in ranked:
+            best.setdefault(row[0], row)
+        rows = list(best.values())
         ms += elapsed
-    return rows[:limit], ms
+    return [row[:-1] for row in rows[:limit]], ms
 
 
 def run_prefix(dsn, kind, query, limit, runs, floor, prefix):

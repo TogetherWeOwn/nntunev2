@@ -67,7 +67,7 @@ cand AS (
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR s.name ILIKE $5)
       AND ($9::text IS NULL OR s.name ~* $9))
-SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country
+SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country, h.score::float8 AS score
 FROM (SELECT c.mbid, c.name,
              similarity(c.name, $1)
              + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($8::text IS NULL OR c.name ~* ('^' || $8)) THEN 0.35 ELSE 0 END

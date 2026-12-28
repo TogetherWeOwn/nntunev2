@@ -262,8 +262,13 @@ fn lower_variant(c: char) -> Option<String> {
     if c.is_ascii() || c.to_uppercase().count() == 1 {
         return None;
     }
-    let lower: String = c
+    // Uppercase only the base. Full uppercase turns a Greek iota subscript
+    // into a separate capital iota, which cannot compose back into the vowel.
+    let mut parts = std::iter::once(c).nfd();
+    let lower: String = parts
+        .next()?
         .to_uppercase()
+        .chain(parts)
         .nfc()
         .flat_map(char::to_lowercase)
         .collect();
@@ -436,7 +441,8 @@ async fn run<T: PartialEq>(
     Ok(found)
 }
 
-/// The two prefix reads can return the same fuzzy match. Keep the NFC results first.
+/// Each prefix supplies its best candidates. A fuzzy hit can also be an exact
+/// hit in the other read, so keep its highest score before applying limits.
 pub(crate) async fn prefix_hits<T: PartialEq>(
     pattern: String,
     hit: fn(&Row) -> Result<T, Error>,
@@ -447,14 +453,26 @@ pub(crate) async fn prefix_hits<T: PartialEq>(
         other.push_str(chars.as_str());
         other
     });
+    let rows = read(pattern).await.map_err(|_| StoreError)?;
+    let Some(other) = alternate else {
+        return rows
+            .iter()
+            .map(hit)
+            .collect::<Result<_, _>>()
+            .map_err(|_| StoreError);
+    };
+    let extra = read(other).await.map_err(|_| StoreError)?;
+    let mut ranked = Vec::new();
+    for row in rows.iter().chain(&extra) {
+        let score: f64 = row.try_get("score").map_err(|_| StoreError)?;
+        ranked.push((score, hit(row).map_err(|_| StoreError)?));
+    }
+    // Stable sort preserves SQL ordering within each prefix on equal scores.
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut found = Vec::new();
-    for pattern in std::iter::once(pattern).chain(alternate) {
-        let previous = found.len();
-        for row in &read(pattern).await.map_err(|_| StoreError)? {
-            let item = hit(row).map_err(|_| StoreError)?;
-            if !found[..previous].contains(&item) {
-                found.push(item);
-            }
+    for (_, item) in ranked {
+        if !found.contains(&item) {
+            found.push(item);
         }
     }
     Ok(found)

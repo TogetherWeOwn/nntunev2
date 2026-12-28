@@ -102,8 +102,10 @@
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
-	const query = $derived(applied.trim().slice(0, QUERY_MAX));
-	const tooShort = $derived([...query.normalize('NFC')].length < QUERY_MIN);
+	const query = $derived(applied.replace(/\p{White_Space}+/gu, ' ').trim().normalize('NFC'));
+	const queryLength = $derived([...query].length);
+	const lengthHint = $derived(queryLength < QUERY_MIN ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		: queryLength > QUERY_MAX ? `Shorten your search to ${QUERY_MAX} characters or fewer.` : '');
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
 	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
@@ -141,7 +143,7 @@
 		void catalogueVisibility.version;
 		const controller = new AbortController();
 		const { signal } = controller;
-		if (tooShort) {
+		if (lengthHint) {
 			phase = 'idle';
 			if (attempt) read(signal, async () => switched()).catch(() => {});
 			return () => controller.abort();
@@ -198,7 +200,7 @@
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
-		!query ? '' : tooShort ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		!query ? '' : lengthHint ? lengthHint
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
@@ -246,7 +248,7 @@
 			<p>Search isn’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
-	{:else if view && !tooShort}
+	{:else if view && !lengthHint}
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
 				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} onradio={(row) => act((session) => songRadio(player, session)(row))} />
@@ -263,8 +265,8 @@
 				</div>
 			{/if}
 		</div>
-	{:else if query && tooShort}
-		<p class="notice">Keep typing: search needs at least {QUERY_MIN} characters.</p>
+	{:else if query && lengthHint}
+		<p class="notice">{lengthHint}</p>
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
 	{:else if !query}
