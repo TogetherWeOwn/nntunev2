@@ -15,6 +15,9 @@ import { saved } from './saved.svelte.js';
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 
+/** What Edit details can change. `cover: null` takes the photo away. */
+export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
+type Draft = { id: string; key: string; value: unknown; failed: boolean; from?: number | string | null };
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 /**
  * How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell.
@@ -65,6 +68,11 @@ function createMemberPlaylists() {
 	let access = $state.raw<ReadonlyMap<string, PlaylistAccess>>(new Map());
 	/** Those that the browser had no room for. */
 	let unstored: ReadonlySet<string> = new Set();
+	/**
+	 * What Edit details last sent of each playlist, until the server has it. `failed` once it was not saved.
+	 * `from` is the `coverMark` that the server had right before this photo was sent.
+	 */
+	let drafts: Draft[] = [];
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
@@ -99,6 +107,7 @@ function createMemberPlaylists() {
 		slots.clear();
 		proofs.clear();
 		unsettled = new Set();
+		drafts = [];
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -134,6 +143,26 @@ function createMemberPlaylists() {
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
+
+	/** Keeps what is sent until it is saved. A newer save of the same thing takes its place, whichever of them ends first. */
+	async function keepDraft(mine: Draft[], send: (failed: () => void) => Promise<boolean>) {
+		drafts = [...drafts.filter((one) => !mine.some(({ id, key }) => one.id === id && one.key === key)), ...mine];
+		await send(() => mine.forEach((one) => (one.failed = true)));
+		drafts = drafts.filter((one) => one.failed || !mine.includes(one));
+	}
+
+	/** Another one after every change of the photo. `null`: an API without `cover_version` does not tell, because there is no photo. */
+	const coverMark = (row: PlaylistSummary) => row.cover_version ?? row.cover_url;
+
+	/** Whether the photo must not be sent again: it was saved, or another device has changed the photo since, or nothing can tell. */
+	const coverLanded = ({ value, from }: Draft, held: PlaylistSummary) =>
+		(from !== undefined && (from === null || from !== coverMark(held))) || (value === null && !held.cover_url);
+
+	/** Drops what the server has after all, because only its answer was lost, and a photo that must not be sent again. */
+	const landed = (found: readonly PlaylistSummary[]) => (drafts = drafts.filter((one) => {
+		const row = one.failed && found.find(({ id }) => id === one.id);
+		return !row || !(one.key === 'cover' ? coverLanded(one, row) : one.value === row[one.key as 'name' | 'description']);
+	}));
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
 
@@ -264,7 +293,9 @@ function createMemberPlaylists() {
 		told.set(id, ++replies);
 		agreed(id);
 		put(id, playlist);
-		if (playlist) heard(playlist);
+		if (!playlist) return;
+		landed([playlist]);
+		heard(playlist);
 	}
 
 	/** Songs are kept only of a playlist that was opened. */
@@ -346,6 +377,7 @@ function createMemberPlaylists() {
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
+		landed(playlists);
 		unlisted = new Set();
 		unsettled = new Set();
 		playlists.forEach(({ daylist }) => turnedUp(daylist));
@@ -478,7 +510,7 @@ function createMemberPlaylists() {
 	/** Shows the edit at once. One with `says` changes who has access, so it shows only that until the server confirms it. */
 	async function change(
 		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
-		{ lane, says, check }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check } = {}
+		{ lane, says, check, failed }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check; failed?: () => void } = {}
 	): Promise<boolean> {
 		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
 		if (gone(id, message) || (says && last?.says === says)) return false;
@@ -526,6 +558,7 @@ function createMemberPlaylists() {
 			return true;
 		} catch (cause) {
 			if (current(at)) settle();
+			failed?.();
 			await recover(at, cause, notice, id);
 			return false;
 		}
@@ -638,14 +671,33 @@ function createMemberPlaylists() {
 			}
 		},
 
-		update(id: string, patch: PlaylistPatch) {
+		/** What Edit details sent and the server did not save. */
+		unsavedDetails: (id: string): PlaylistDetails => Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
+		/** Drops only what the dialog opened with: another save can have failed behind it. */
+		discardDetails: (id: string, restored: PlaylistDetails) => void (drafts = drafts.filter((one) =>
+			one.id !== id || !one.failed || !(one.key in restored) || one.value !== restored[one.key as keyof PlaylistDetails])),
+
+		/** `restored` is what the dialog opened with from an earlier save. */
+		saveDetails(id: string, { cover, ...patch }: PlaylistDetails, restored: PlaylistDetails = {}) {
+			// Both take their turn now, so a cover chosen later cannot be overtaken by this one.
+			const texts = Object.entries(patch).map(([key, value]) => ({ id, key, value, failed: false }));
+			if (texts.length) void keepDraft(texts, (failed) => this.update(id, patch, failed));
+			const last = drafts.find((one) => one.id === id && one.key === 'cover' && one.failed && one.value === cover);
+			// A photo that is no longer kept turned out to be saved while the dialog was open.
+			if (cover === undefined || (cover === restored.cover && !last)) return;
+			const draft: Draft = { id, key: 'cover', value: cover, failed: false, from: last?.from };
+			void keepDraft([draft], (failed) => this.setCover(id, cover, failed, draft));
+		},
+
+		/** `failed` runs as soon as the edit is known not to be saved, before the library is read again. */
+		update(id: string, patch: PlaylistPatch, failed?: () => void) {
 			const name = patch.name === undefined ? undefined : cleanName(patch.name);
 			if (name === '') return Promise.resolve(false);
 			const next = { ...patch, ...(name !== undefined && { name }) };
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			let signIn: string | undefined;
 			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch, unsure = 'We couldn’t check whether that change was saved.';
-			if (is_public === undefined) return change(message, show, send, id, undefined, { check: {
+			if (is_public === undefined) return change(message, show, send, id, undefined, { failed, check: {
 				saved: (found) => !!found && Object.entries(next).every(([key, value]) => found[key as keyof PlaylistPatch] === value), unsure
 			} });
 			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
@@ -724,21 +776,57 @@ function createMemberPlaylists() {
 				pushToast('That song can’t go in a playlist.');
 				return false;
 			}
-			const have = tracks.get(id);
-			const fresh = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
-			if (!fresh.length) {
-				pushToast(`Already in ${nameOf(id)}`);
-				return true;
+			const message = 'We couldn’t add that song.', have = tracks.get(id);
+			const unseen = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
+			if (!have || unseen.length === mbids.length) {
+				return change(message, () => {
+					if (have) {
+						setTracks(id, [...have, ...unseen]);
+						patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
+					}
+				}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, unseen), (order) => [...new Set([...order, ...unseen])]), id, () => {
+					pushToast(`Added to ${nameOf(id)}`);
+					void refresh();
+				});
 			}
-			return change('We couldn’t add that song.', () => {
-				if (have) {
-					setTracks(id, [...have, ...fresh]);
-					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
+			if (gone(id, message)) return false;
+			const at = epoch;
+			if (unseen.length) {
+				setTracks(id, [...have, ...unseen]);
+				patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
+			}
+			let sent = false;
+			try {
+				// Another device can have removed the song since this page read the playlist, so ask in the same write lane as later edits.
+				const run = write(async (api) => {
+					const since = replies, found = await api.readPlaylist(id);
+					if (!current(at)) return;
+					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
+					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
+					sent = true;
+					await sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]);
+					const track_mbids = [...found.track_mbids, ...fresh];
+					return { added: true, playlist: { ...found, track_mbids, track_count: track_mbids.length }, since };
+				}, id);
+				const mine = lanes.get(id);
+				const result = await run;
+				if (!current(at) || !result) return false;
+				const alone = lanes.get(id) === mine && !waiting.some((ask) => ask.id === id);
+				if (alone || result.playlist.track_mbids.join() !== [...have, ...unseen].join()) {
+					void reconcile(at, result.playlist, result.since, alone);
 				}
-			}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]), id, () => {
+				if (!result.added) {
+					pushToast(`Already in ${nameOf(id)}`);
+					return true;
+				}
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
-			});
+				return true;
+			} catch (cause) {
+				if (sent || unseen.length || missing(cause)) await recover(at, cause, message, id);
+				else if (current(at)) fail(cause, message);
+				return false;
+			}
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {
@@ -763,17 +851,28 @@ function createMemberPlaylists() {
 			});
 		},
 
-		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (from) => api.reorderPlaylistTracks(id, order, from), () => order), id);
+		reorderTracks(id: string, order: readonly string[], from?: readonly string[]) {
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, known && (from ?? known)), () => order), id);
 		},
 
-		setCover(id: string, cover: Blob | null) {
-			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, () => {
-				if (!cover) patchRow(id, { cover_url: null });
+		/** With a `draft`, a photo that was sent before and has landed is not sent again: it can have been removed on another device since. */
+		setCover(id: string, cover: Blob | null, failed?: () => void, draft?: Draft) {
+			let done = false;
+			return change('We couldn’t save the cover.', () => {}, async (api) => { if (!done) await api.writePlaylistCover(id, cover); }, id, () => {
+				if (!cover && !done) patchRow(id, { cover_url: null });
 				return refresh();
 			}, {
-				// Another device can set a cover too, so a new address does not show that this one was saved. No cover at all does show a removal.
-				check: { saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.' }
+				failed,
+				check: {
+					// Another device can set a cover too, so a new address does not show that this one was saved. No cover at all does show a removal.
+					saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.',
+					// Without this answer nothing is sent, because nothing could tell later whether to send it again.
+					sending: draft && (async (api) => {
+						const held = await api.readPlaylist(id);
+						done = coverLanded(draft, held);
+						if (!done) draft.from = coverMark(held);
+					})
+				}
 			});
 		},
 

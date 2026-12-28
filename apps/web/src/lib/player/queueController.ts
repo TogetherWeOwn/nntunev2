@@ -3,7 +3,7 @@ import type { PlayId } from '../catalogue/ids.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import type { SnapshotStorage } from '../library/cache.js';
 import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
-import { createQueue, currentTrack, type QueueState, type Track } from './queue.js';
+import { createQueue, currentTrack, followCopies, selectTrack, type MovedTo, type QueueState, type Track } from './queue.js';
 import { createQueueRevision } from './queueRevision.js';
 
 export type LibrarySources = ReadonlyMap<string, ReadonlySet<string>>;
@@ -11,6 +11,9 @@ export interface QueuedPlaySource {
 	streamUrl: string;
 	isCurrent: () => boolean;
 }
+
+/** One place in the queue. It keeps its name through every edit, and a song that is taken out and added again gets a new one. */
+export type QueueEntry = symbol;
 
 export type QueueCommitKind = 'replace' | 'enrich' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
 
@@ -25,6 +28,27 @@ export function createQueueController(initial: QueueState) {
 	const store = writable(initial);
 	const persistence = createLibraryQueuePersistence();
 	let libraryBinding: string | undefined;
+	let entries: QueueEntry[] = [];
+	/** Where each entry is now. Play next can make one entry of two copies, and then both names lead to it. */
+	let places = new Map<QueueEntry, number>();
+	let choices = 0;
+	nameEntries(initial.tracks);
+
+	function nameEntries(tracks: readonly Track[], moved?: MovedTo): void {
+		const kept = new Map<QueueEntry, number>(), names: (QueueEntry | undefined)[] = tracks.map(() => undefined);
+		if (moved) for (const [entry, at] of places) {
+			const to = moved(at);
+			if (to === undefined) continue;
+			kept.set(entry, to);
+			names[to] ??= entry;
+		}
+		entries = names.map((name, at) => {
+			const entry = name ?? Symbol();
+			kept.set(entry, at);
+			return entry;
+		});
+		places = kept;
+	}
 
 	function isCurrentOperation(receipt: number): boolean {
 		return alive && !purging && operation === receipt;
@@ -89,11 +113,23 @@ export function createQueueController(initial: QueueState) {
 				isCurrent: () => alive && librarySources === evidence
 			};
 		},
-		publish(next: QueueState, receipt: number, sources?: LibrarySources): void {
+		/** The entry that `state` has as current, as long as `state` holds the songs that the queue holds now. */
+		entry: (state: QueueState = snapshot): QueueEntry | undefined => state.tracks === snapshot.tracks ? entries[state.currentIndex] : undefined,
+		/** The queue as it is now with `entry` as current, or undefined once that one was taken out. */
+		withEntry(entry: QueueEntry | undefined): QueueState | undefined {
+			const at = entry && places.get(entry);
+			return at === undefined ? undefined : selectTrack(snapshot, at);
+		},
+		/** Counts every time another entry was chosen. An edit that moves or takes out the current one is not a choice. */
+		get choices() { return choices; },
+		publish(next: QueueState, receipt: number, sources?: LibrarySources, moved: MovedTo = followCopies(snapshot.tracks, next.tracks)): void {
 			if (!isCurrentOperation(receipt)) return;
 			if (sources) librarySources = sources;
 			if (snapshot === next) return;
 			if (currentTrack(snapshot)?.id !== currentTrack(next)?.id) selectionGeneration++;
+			const same = snapshot.tracks === next.tracks, stays = same ? snapshot.currentIndex : moved(snapshot.currentIndex);
+			if (stays !== undefined && stays !== next.currentIndex) choices++;
+			if (!same) nameEntries(next.tracks, moved);
 			snapshot = next;
 			store.set(next);
 			if (isCurrentOperation(receipt)) persistence.save(next);
@@ -108,7 +144,9 @@ export function createQueueController(initial: QueueState) {
 			librarySources = new Map();
 			const previous = snapshot;
 			selectionGeneration++;
+			choices++;
 			if (previous.tracks.length || previous.currentIndex !== -1) snapshot = createQueue([]);
+			nameEntries(snapshot.tracks);
 			try {
 				retirePlayer();
 			} finally {

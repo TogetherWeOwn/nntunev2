@@ -35,7 +35,7 @@ export class PlaylistApi {
 
 	summary(row: FakePlaylist) {
 		const { track_mbids, cover: has, version, ...rest } = row;
-		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null };
+		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null, cover_version: version };
 	}
 
 	detail = (row: FakePlaylist) => ({ ...this.summary(row), track_mbids: row.track_mbids });

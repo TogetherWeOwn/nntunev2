@@ -459,3 +459,39 @@ for (const status of [200, 503]) {
 		expect(await time(page)).toBeLessThan(30);
 	});
 }
+
+const album = { mbid: '70000000-0000-4000-8000-000000000001', title: 'Harbor Album', type: 'Album', artist: song.artist, artist_mbid: null, year: 2019, release_mbid: null, art_url: null };
+const playlist = { id: 'harbor', name: 'Harbor Playlist', description: '', is_public: false, folder_id: null, cover_url: null, track_count: 1, updated_at: 1_700_000_000 };
+
+for (const [path, title] of [
+	[`/track/${mbid}`, song.title],
+	[`/album/${album.mbid}`, album.title],
+	[`/playlist/${playlist.id}`, playlist.name]
+] as const) {
+	for (const recovers of [true, false]) {
+		test(`main Play on ${path} ${recovers ? 'retries playback' : 'explains a persistent session failure'}`, async ({ page, origin }) => {
+			await signIn(page, origin, []);
+			await page.route(`${origin}/v1/release-groups/${album.mbid}*`, (route) => route.fulfill({ json: { album, tracks: [song], versions: [] } }));
+			await page.route(`${origin}/v1/me/playlists`, (route) => route.fulfill({ json: { folders: [], playlists: [playlist] } }));
+			await page.route(`${origin}/v1/me/playlists/${playlist.id}`, (route) => route.fulfill({ json: { ...playlist, track_mbids: [mbid] } }));
+			const session = `${origin}/v1/me/likes/session`;
+			let unavailable = false;
+			await page.route(session, (route) => unavailable ? route.fulfill({ status: 503 }) : route.fallback());
+			await page.goto(origin + path);
+			const play = page.getByRole('main').getByRole('button', { name: `Play ${title}`, exact: true }).first();
+			await expect(play).toBeVisible();
+			await page.getByTestId('track-more').click();
+			unavailable = true;
+			await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+			await expect(page.getByRole('main').locator('li[aria-current="true"]')).toContainText(song.title);
+			unavailable = !recovers;
+			await play.click();
+			if (!recovers) {
+				await expect(page.getByText('We couldn’t verify your playback session. Try Play again.')).toBeVisible();
+				return;
+			}
+			await expect(page.getByTestId('audio-player')).toHaveJSProperty('paused', false);
+			await expect.poll(() => time(page)).toBeGreaterThan(0);
+		});
+	}
+}
