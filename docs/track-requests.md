@@ -137,9 +137,15 @@ import also return `session_binding`, so the page can tell whose items it got.
 Hide, the account settings and the taste profile require the header on every change:
 `PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and `DELETE
 /v1/me/taste-exclusions`. The binding comes from the `GET` of the same routes. A change without
-it, or with one of another session, answers `412` and stores nothing. The web app then loads
-again for the listener of now, in every tab. It sends no header if no answer gave it a binding,
-as with an API from before this, which stores the change.
+it, or with one of another session, answers `412` and stores nothing.
+
+The web app names the binding that it knew when the listener pressed. Each of the three keeps the
+one of its own answer. If its read failed or gave none, it is the one that the library data in
+this browser was last checked for, as long as nobody has signed in or out since. After a `412` for
+another binding, every tab drops what it had for the earlier listener, as it does when someone
+signs in in another tab. If there was none to name, the header is left out: an API from before
+this stores the change, and this one refuses it. Then only the refused one of the three loads
+again, and the next change names what that answer gave.
 
 | Route | Purpose |
 |---|---|

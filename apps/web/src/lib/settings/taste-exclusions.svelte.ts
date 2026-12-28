@@ -1,6 +1,7 @@
-import { ApiError, bindPress, isOtherSignIn, readChoices, reloadAfterSwitch, sendChoice, type TasteKind } from '../api/client.js';
+import { ApiError, reloadAfterSwitch, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
+import { isOtherSignIn, ownChoices } from './own-choices.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
 
@@ -8,17 +9,22 @@ function createTasteExclusions() {
 	let excluded = $state.raw<ReadonlySet<string>>(new Set());
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
+	let wanted = false;
 	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
 
-	const account = observeAccountSession(() => {
-		const wanted = pending !== undefined;
+	const forget = () => {
 		epoch++;
 		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		excluded = new Set();
 		if (wanted) reload.start();
+	};
+	const account = observeAccountSession(forget);
+	const own = ownChoices(account, () => {
+		wanted = true;
+		forget();
 	});
 	const reload = reloadAfterSwitch(() => load());
 
@@ -30,11 +36,12 @@ function createTasteExclusions() {
 	};
 
 	function load() {
+		wanted = true;
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const { items } = await readChoices(account, (api) => api.getTasteExclusions());
+				const { items } = await own.read((api) => api.getTasteExclusions());
 				if (run === epoch) {
 					excluded = new Set(items.map(({ kind, target_id }) => keyOf(kind, target_id)));
 					loaded = true;
@@ -55,13 +62,13 @@ function createTasteExclusions() {
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
 		async set(kind: TasteKind, id: string, on: boolean, asker?: AccountSession) {
-			const presser = bindPress(account, asker);
+			const presser = own.press(asker);
 			const run = epoch;
 			const key = keyOf(kind, id);
 			write(key, on);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await sendChoice(presser, (api, named) => api.setTasteExclusion(kind, id, on, named));
+				await presser.send((api, named) => api.setTasteExclusion(kind, id, on, named));
 			});
 			saves = save.catch(() => {});
 			try {

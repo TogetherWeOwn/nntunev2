@@ -1,6 +1,6 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	actingListener, AUTH_GENERATION_KEY, captureAuthFence, currentListener, endSessions, heldAccountSession, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signingIn, signInMarks, signInSettled, validSessionBinding,
+	actingListener, captureAuthFence, currentListener, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signingIn, signInMarks, signInSettled, validSessionBinding,
 	type AccountSession, type Listener, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
@@ -571,9 +571,9 @@ const of = (signIn: string | null) => signIn ? { [SESSION_BINDING_HEADER]: signI
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
 
 /** The sign-in that an answer is for. An API from before those names leaves it out. */
-type OfSignIn = { session_binding?: unknown };
+export type OfSignIn = { session_binding?: unknown };
 /** The header that names the sign-in of a change. */
-type Named = Record<string, string>;
+export type Named = Record<string, string>;
 export type HiddenTrack = { id: string; title: string; artist: string };
 export type HiddenArtist = { id: string; name: string };
 export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] } & OfSignIn;
@@ -1483,46 +1483,6 @@ export async function accountClient(account: ObservedAccount): Promise<ApiClient
 	}
 	throw new NoAccountSession('No account session');
 }
-
-/**
- * The sign-in that this page's hidden list, account settings and taste profile were loaded for. Every change of them names it, and the API stores nothing (412)
- * if the cookie is of another one by then. That cookie can come without any other sign of it in the browser.
- */
-const choicesOf = new WeakMap<AccountSession, string>();
-
-export const isOtherSignIn = (cause: unknown) => cause instanceof ApiError && cause.status === 412;
-
-/** The page missed a sign-in. A new generation ends every session from before it, in every tab, and they load for the listener of now. */
-const missedSignIn = (owner: AccountSession) => owner.run(() => {
-	try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
-	endSessions();
-});
-
-/** Reads one of the three. An answer for another sign-in than the page's is dropped. */
-export async function readChoices<T extends OfSignIn>(account: ObservedAccount, read: (api: ApiClient) => Promise<T>) {
-	const api = await accountClient(account), owner = heldAccountSession();
-	const { session_binding: signIn, ...choices } = await read(api);
-	if (owner && validSessionBinding(signIn)) {
-		if ((choicesOf.get(owner) ?? signIn) !== signIn) {
-			await missedSignIn(owner);
-			throw new Error('Account changed');
-		}
-		choicesOf.set(owner, signIn);
-	}
-	return choices;
-}
-
-/** Sends one change of them. It names nobody if no answer has said whose the page is, and only an API from before the names takes that. */
-export const sendChoice = (presser: ReturnType<typeof bindPress>, change: (api: ApiClient, named?: Named) => Promise<unknown>) =>
-	presser.send(async (api, owner) => {
-		const signIn = choicesOf.get(owner);
-		try {
-			await change(api, of(signIn ?? null));
-		} catch (cause) {
-			if (signIn && isOtherSignIn(cause)) await missedSignIn(owner);
-			throw cause;
-		}
-	});
 
 /** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
 export function reloadAfterSwitch(load: () => unknown) {

@@ -1209,30 +1209,41 @@ for (const marked of [false, true]) test(`an album save that waited is stored on
 	await expect(heart(page)).toHaveAttribute('aria-pressed', 'true');
 });
 
-/** The API with what it stores of each listener's own choices. An answer names its sign-in, and a change that names another one is refused. */
+/**
+ * The API with what it stores of each listener's own choices. An answer names its sign-in, and a change that names another one is refused.
+ * While it is `down` no read works, and one from `before` the names neither gives nor asks for any.
+ */
 async function storeChoices(context: BrowserContext, origin: string) {
-	const own = { A: { hidden: [] as string[], taste: [] as string[], mono: false }, B: { hidden: [] as string[], taste: [] as string[], mono: false } };
+	const nothing = () => ({ hidden: [] as string[], taste: [] as string[], mono: false, country: null as string | null });
+	const own = { A: nothing(), B: nothing() }, api = { down: false, before: false, lists: 0 };
 	let refused = 0;
 	await context.route((url) => url.origin === origin && /^\/v1\/me\/(hidden|taste-exclusions|settings)/.test(url.pathname), async (route) => {
 		const request = route.request(), { pathname } = new URL(request.url()), method = request.method();
 		const who = /sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
 		if (!who) return route.fallback();
-		const mine = own[who], settings = () => ({ show_unavailable: true, mono_audio: mine.mono, session_binding: binding(who) });
+		const mine = own[who], name = api.before ? {} : { session_binding: binding(who) };
+		const settings = () => ({ show_unavailable: true, mono_audio: mine.mono, country: mine.country, ...name });
 		if (method === 'GET') {
+			if (api.down) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
 			if (pathname === '/v1/me/settings') return route.fulfill({ json: settings() });
-			if (pathname === '/v1/me/taste-exclusions') return route.fulfill({ json: { items: mine.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), session_binding: binding(who) } });
-			return route.fulfill({ json: { tracks: mine.hidden.map((id) => ({ id, title: 'Song', artist: 'Band' })), artists: [], session_binding: binding(who) } });
+			if (pathname === '/v1/me/taste-exclusions') return route.fulfill({ json: { items: mine.taste.map((target_id) => ({ kind: 'track', target_id, created_at: 1 })), ...name } });
+			api.lists++;
+			return route.fulfill({ json: { tracks: mine.hidden.map((id) => ({ id, title: 'Song', artist: 'Band' })), artists: [], ...name } });
 		}
-		if (await request.headerValue('x-nntune-session-binding') !== binding(who)) {
+		if (!api.before && await request.headerValue('x-nntune-session-binding') !== binding(who)) {
 			refused++;
 			return route.fulfill({ status: 412, json: { error: 'session binding mismatch' } });
 		}
-		if (pathname === '/v1/me/settings') mine.mono = request.postDataJSON().mono_audio;
+		const target = pathname.split('/').at(-1)!;
+		if (pathname === '/v1/me/settings') {
+			const { mono_audio: mono = mine.mono, country = mine.country } = request.postDataJSON();
+			Object.assign(mine, { mono, country });
+		}
 		else if (pathname === '/v1/me/taste-exclusions') mine.taste.push(request.postDataJSON().target_id);
-		else mine.hidden.push(pathname.split('/').at(-1)!);
+		else mine.hidden = [...mine.hidden.filter((id) => id !== target), ...(method === 'PUT' ? [target] : [])];
 		return route.fulfill({ json: pathname === '/v1/me/settings' ? settings() : { ok: true } });
 	});
-	return { own, refused: () => refused };
+	return { own, api, refused: () => refused };
 }
 /** Only the cookie changes. Nothing in the browser tells the open page. */
 const onlyTheCookie = (context: BrowserContext, origin: string) => context.addCookies([{ name: 'sid', value: 'B', url: origin, httpOnly: true, sameSite: 'Lax' }]);
@@ -1276,4 +1287,81 @@ test('an account setting: after the cookie alone changed, the earlier listenerâ€
 	await mono.click();
 	await expect.poll(() => own.B.mono).toBe(false);
 	expect(refused()).toBe(1);
+});
+
+/** Whether the browser has checked whose its library data is. Without that, as before the first check of a sign-in, a page has no name at all while no read works. */
+const library = (page: Page, checked: boolean) => checked ? page.waitForFunction(() => !!localStorage.getItem('nntune.library.owner.v1')) : page.addInitScript(() => {
+	const get = Storage.prototype.getItem;
+	Storage.prototype.getItem = function (key) { return key === 'nntune.library.owner.v1' ? null : get.call(this, key); };
+});
+for (const checked of [true, false]) test(`${HIDE}: pressed after no read had worked and the cookie alone changed, stores nothing for the next listener (library ${checked ? '' : 'not '}checked)`, async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await watchSaves(context, origin);
+	const { own, api, refused } = await storeChoices(context, origin);
+	await signIn(page, origin, 'A');
+	await library(page, checked);
+	api.down = true;
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	await page.waitForTimeout(500);
+	api.down = false;
+	await onlyTheCookie(context, origin);
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(refused).toBe(1);
+	await expect(page.getByText(/Try again\./)).toBeVisible();
+	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
+	// Without any name before the press, the page cannot tell that somebody else is there.
+	if (!checked) return;
+	await expect(rows(page).first()).toContainText('B Search Song 1');
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(() => own.B.hidden).toEqual([twoSongs('B', 'Search')[0]!.mbid]);
+	expect(own.A.hidden).toEqual([]);
+});
+
+test('a song that was hidden stays shown after Hide and Show pressed quickly while the hidden list had not worked, also once it has', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await watchSaves(context, origin);
+	const { own, api, refused } = await storeChoices(context, origin), song = twoSongs('A', 'Search')[0]!.mbid;
+	own.A.hidden = [song];
+	await signIn(page, origin, 'A');
+	await library(page, true);
+	api.down = true;
+	await page.goto(origin + openPages.search[0]);
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	await page.waitForTimeout(500);
+	api.down = false;
+	await pressMenu(page, 0, HIDE);
+	await pressMenu(page, 0, 'Show this song');
+	await expect.poll(() => own.A.hidden).toEqual([]);
+	api.lists = 0;
+	await follow(page, '/daylist');
+	await expect.poll(() => api.lists).toBe(1);
+	await follow(page, openPages.search[0]);
+	await rows(page).first().click({ button: 'right' });
+	await expect(menuItem(page, HIDE)).toBeVisible();
+	expect(own.A.hidden).toEqual([]);
+	expect(refused()).toBe(0);
+});
+
+for (const checked of [true, false]) test(`a profile that an API from before the names gave is not saved for the next listener, who then sees their own (library ${checked ? '' : 'not '}checked)`, async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const { own, api, refused } = await storeChoices(context, origin);
+	own.A.country = 'SE';
+	own.B.country = 'NO';
+	await signIn(page, origin, 'A');
+	await library(page, checked);
+	api.before = true;
+	await page.goto(`${origin}/account/profile`);
+	const country = page.getByLabel('Country or region'), save = page.getByRole('button', { name: 'Save', exact: true });
+	await expect(country).toHaveValue('SE');
+	api.before = false;
+	await onlyTheCookie(context, origin);
+	await save.click();
+	await expect.poll(refused).toBe(1);
+	await expect(country).toHaveValue('NO');
+	expect([own.A.country, own.B.country]).toEqual(['SE', 'NO']);
+	await country.selectOption('FI');
+	await save.click();
+	await expect.poll(() => own.B.country).toBe('FI');
+	expect([own.A.country, refused()]).toEqual(['SE', 1]);
 });
