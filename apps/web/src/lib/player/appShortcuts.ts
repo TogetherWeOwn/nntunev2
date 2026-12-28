@@ -32,11 +32,13 @@ const libraryChip = (label: string): Handler => (_player, _help, scope) => {
 };
 
 const handlers: Partial<Record<ShortcutAction, Handler>> = {
-	'toggle-play': ({ media, selection, transportStatus: status }) => {
+	'toggle-play': ({ media, connect, selection, transportStatus: status }) => {
+		// A start that waits for another device has nothing to play yet. As with the button, Play brings up that wait.
+		if (connect.pending) return void media.playCurrent();
 		if (!selection.canPlay || status === 'unavailable') return false;
-		if (status === 'retrying') return;
+		if (status === 'playing' || status === 'starting') return media.pauseCurrent();
+		if (status === 'retrying' || media.awaitingCurrentGrant) return;
 		if (status === 'error') void media.retryCurrent();
-		else if (status === 'playing' || status === 'starting') media.pauseCurrent();
 		else void media.playCurrent();
 	},
 	'next-track': ({ media, queue }) => {

@@ -35,14 +35,20 @@ is about to play, so selecting a song while paused opens nothing and counts no p
 | Sleep at end of track | | Stops at the end of this song, then turns itself off | The same |
 
 Restart, jump and the seek bar do nothing until the current song has been opened, for example after a
-reload. On the web the same goes for mute, volume, speed and sleep at end of track. Next on the last song
-and Previous on the first do nothing, also with repeat on. Lock screen and headset controls follow Play,
-Pause, Next, Previous and seek above.
+reload. On the web the same goes for mute, volume, speed and sleep at end of track.
+
+Next and Previous never wrap, even with repeat on. Next does nothing on the last song. On the first song,
+Previous restarts the song if it is playing and the position is at least 3 seconds. Before 3 seconds
+or while paused, it does nothing. Lock screen and headset controls follow the rules for Play, Pause,
+Next, Previous and seek above.
 
 ## Queue
 
-- **Play on an album or playlist** puts its songs, in order, after the current song and starts the first.
-  Songs that were next stay behind them. Songs that cannot play are left out.
+- **Play on an album or playlist** resumes the paused song at its current position if it belongs
+  to the playable songs in that list. The queue stays as it was and the player does not open the song again.
+  Otherwise, Play puts the playable songs in order after the current song.
+  Songs that were next stay behind them. Play starts the first playable song that is not hidden.
+  If all playable songs are hidden, Play starts the first playable song.
 - **Picking a song in a list** queues the whole list and starts that song.
 - **Picking a song in the queue** plays it and leaves the order alone.
 - **Play next** puts a song right after the current one. A song that is already queued moves there.
@@ -52,8 +58,8 @@ Pause, Next, Previous and seek above.
 - **Removing the current song** stops playback and selects the song that took its place, or the new last
   song. It stays paused.
 - **Clear** stops playback and empties the queue.
-- **Hidden songs** stay in the queue. Next, Previous and the end of a song skip them, and Play on a list
-  starts on the first song that is not hidden. A hidden song that the listener picks still plays.
+- **Hidden songs** stay in the queue. Next, Previous and the end of a song skip them.
+  A hidden song that the listener picks still plays.
 - **Reopening** restores the order and the current song, paused at 0. The web player keeps this for as
   long as the browser tab lives.
 
@@ -70,11 +76,13 @@ The first line that applies decides:
 On the web, moving the seek bar to the very end while playing does not count as an end for sleep at end of
 track. Lines 2 to 5 decide what follows, usually the next song, and the timer waits for the next end.
 
-With autoplay on, similar songs join the queue while the last one plays, so line 3 applies. The web
-player may open the next song a few seconds early to avoid a gap.
+With autoplay on, similar songs join the queue while the last one plays, so line 3 applies.
 
-A song that the server refuses changes nothing: the current song stays selected, and keeps playing if it
-was playing. The listener can pick the song again.
+When the current song is fully buffered, the web player can request the next song a few seconds early.
+If the server accepts, the player uses that one request. If the server refuses, the current song keeps
+playing and the player asks again at the end. Without an early request, it asks only at the end.
+If the server still refuses, the current song stays selected, paused at its end. The listener can pick
+the next song again. A refused Next during playback leaves the current song playing.
 
 ## Test another client
 
@@ -86,10 +94,18 @@ was playing. The listener can pick the song again.
 
 `position` is in seconds, and `"end"` is the length of the song. Compare it exactly where the test controls
 the clock. On a real device allow 2 seconds, and for `previous` check the 3 second limit from both sides.
-`opens` lists the songs the client asked the server to open during the step, refused ones included. Where
-the client can't show that, skip it and say so. With `upcomingReordered`, the same songs follow the current
-one, in any order except the one in `queue`. Only what `expect` names is checked, so `repeat`, `volume`,
-`muted`, `speed` and `opens` can be missing.
+
+`opens` lists song IDs in request order. Count early requests, refusals and retries. If the client
+can't show requests, skip `opens` and say so. Only check the fields in `expect`.
+
+For `finish` with `buffered: true`, buffer the whole current song before the last 5 seconds and let the
+server reply before the song ends. With `buffered: false`, keep part of the song outside the buffer so
+the player waits until the end to request the next song. If the step omits `buffered`, either works.
+
+With `upcomingReordered`, check that the queue through the current song stays unchanged and the same
+songs follow it in any order except the one in `queue`. For Shuffle, choose a random input that should
+move a song. If you cannot control the input, repeat the step as the table says. A single shuffle can
+leave the order unchanged by chance.
 
 | Step | Meaning |
 | --- | --- |
@@ -101,7 +117,8 @@ one, in any order except the one in `queue`. Only what `expect` names is checked
 | `set-volume`, `press-mute`, `set-speed` | Set the volume (0 to 1) or speed to `to`, or press Mute once |
 | `pick`, `remove` | Pick or remove `song` in the queue |
 | `move` | Move `song` in the queue to place `to`, counted from 0 |
-| `play-release` | Press Play on `release`, or pick the song `from` in it |
+| `play-release` | Press Play on album `release` (resume if the paused song belongs to it), or pick the song `from` in it |
+| `play-playlist` | Press Play on a playlist containing `songs` in order. Resume if the paused song belongs to the playable list |
 | `play-next`, `add-to-queue` | Use that action on each of `songs` |
 | `hide` | Hide `songs` for this listener |
 | `listen` | Let `seconds` of the song play |
