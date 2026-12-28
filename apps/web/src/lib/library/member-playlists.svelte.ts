@@ -257,6 +257,42 @@ function createMemberPlaylists() {
 		throw cause;
 	}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)) || (toldOf(found?.daylist, since) && inSlot(found?.daylist)?.id !== id), signal);
 
+	/** Takes in a reply about one playlist that no other reply or edit has overtaken. `null`: the server does not have it. */
+	function learn(id: string, playlist: PlaylistDetail | null) {
+		// Another tab can have stored a change since this one asked.
+		recall();
+		told.set(id, ++replies);
+		agreed(id);
+		put(id, playlist);
+		if (playlist) heard(playlist);
+	}
+
+	/** Songs are kept only of a playlist that was opened. */
+	function learnSongs(id: string, order: readonly string[]) {
+		if (tracks.get(id)?.join() !== order.join()) setTracks(id, order);
+		confirmed.set(id, order);
+	}
+
+	/**
+	 * Takes in the read that showed an edit without an answer to be saved, because it can also show what another device has changed.
+	 * `alone` is false while other edits to the playlist are under way: the read does not have those, so it is read again after them.
+	 */
+	async function reconcile(at: number, found: PlaylistDetail, since: number, alone: boolean) {
+		const { id, daylist } = found, take = (playlist: PlaylistDetail | null) => {
+			learn(id, playlist);
+			if (playlist && tracks.has(id)) learnSongs(id, playlist.track_mbids);
+		};
+		if (alone && (told.get(id) ?? 0) <= since && listed <= since && !toldOf(daylist, since)) return take(found);
+		// Until then, it is not certain who can open it.
+		disagrees(id, found);
+		try {
+			const playlist = await ask(await client(at), id);
+			if (current(at)) take(playlist);
+		} catch {
+			if (current(at)) await refresh();
+		}
+	}
+
 	/** `slot` is what the save asked for: an older API does not say it in its answer. It is `proof` if nothing else was learned while it was under way. */
 	function take(row: PlaylistSummary, slot: string | undefined, proof = true) {
 		replaceOthers(row);
@@ -447,7 +483,7 @@ function createMemberPlaylists() {
 		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
 		if (gone(id, message) || (says && last?.says === says)) return false;
 		const at = epoch, ask = { id, says };
-		let notice = message;
+		let notice = message, shown: { found: PlaylistDetail; since: number } | undefined;
 		const settle = () => (waiting = waiting.filter((other) => other !== ask));
 		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */
 		const verified = async (api: PlaylistClient) => {
@@ -461,20 +497,26 @@ function createMemberPlaylists() {
 				if (!check || refused(cause)) throw cause;
 				const reference = cause instanceof ApiError ? cause.requestId : undefined;
 				hideReference(reference);
-				const found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
-				if (found !== undefined && check.saved(found)) return;
+				const since = replies, found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
+				if (found !== undefined && check.saved(found)) {
+					if (found && !says) shown = { found, since };
+					return;
+				}
 				// The old state proves nothing while the write can still finish.
 				if (found === undefined || !missing(cause)) notice = check.unsure;
 				else answered(false);
-				if (current(at)) showRequestReference(reference);
+				// The message about any other answer has the reference in it.
+				if (current(at) && !missing(cause)) showRequestReference(reference);
 				throw cause;
 			}
 		};
 		if (says) waiting = [...waiting, ask];
 		else show();
 		try {
-			await write(verified, id, lane);
+			const sent = write(verified, id, lane), mine = lanes.get(id);
+			await sent;
 			if (!current(at)) return false;
+			if (shown) void reconcile(at, shown.found, shown.since, lanes.get(id) === mine && !waiting.some((ask) => ask.id === id));
 			if (says) {
 				await show();
 				if (!current(at)) return false;
@@ -538,15 +580,9 @@ function createMemberPlaylists() {
 			const api = await client(), at = epoch;
 			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');
-			// Another tab can have stored a change since this one asked.
-			recall();
-			told.set(id, ++replies);
-			agreed(id);
-			put(id, playlist);
+			learn(id, playlist);
 			if (playlist) {
-				setTracks(id, playlist.track_mbids);
-				confirmed.set(id, playlist.track_mbids);
-				heard(playlist);
+				learnSongs(id, playlist.track_mbids);
 				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
 			}
@@ -706,12 +742,24 @@ function createMemberPlaylists() {
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {
-			const have = tracks.get(id);
+			const at = epoch, have = tracks.get(id), without = (order: readonly string[]) => order.filter((entry) => entry !== mbid);
+			let before: readonly string[] | undefined;
 			return change('We couldn’t remove that song.', () => {
-				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
+				if (have) setTracks(id, without(have));
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
-			}, (api) => sendTracks(id, () => api.removePlaylistTrack(id, mbid), (order) => order.filter((entry) => entry !== mbid)), id, undefined, {
-				check: { saved: (found) => !!found && !found.track_mbids.includes(mbid), unsure: 'We couldn’t check whether that song was removed.' }
+			}, (api) => {
+				before = confirmed.get(id);
+				return sendTracks(id, () => api.removePlaylistTrack(id, mbid), without);
+			}, id, undefined, {
+				check: {
+					saved(found) {
+						if (!found || found.track_mbids.includes(mbid)) return false;
+						// A move that is queued now was made from this order, so the server has to refuse it if another device has saved a newer one.
+						if (before && current(at)) confirmed.set(id, without(before));
+						return true;
+					},
+					unsure: 'We couldn’t check whether that song was removed.'
+				}
 			});
 		},
 
