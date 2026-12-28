@@ -671,3 +671,8 @@ sha256 = "5db8e68ae5d6194481f325331c8b90820fbb749b35016e165f3b9c66c1981fa6"
 file = "0125_validate_edition_checks.sql"
 target = "app"
 sha256 = "5c46565d1c01d958d5edd7ae9b2729cfc8fae6f482bc89d4b63296618b6f17d7"
+
+[[migration]]
+file = "0126_member_device_sessions.sql"
+target = "app"
+sha256 = "1841ad5f8e5b5066ccc9e0727b74175d9b288c842d3c7923d54e077e36dbaa89"
