@@ -44,7 +44,7 @@ function restoreQueue({ device, queue }: AppPlayer, session: AccountSession) {
 
 /**
  * Selects the song of a link shared at a time, paused there, once the session is known. Once for each history entry, and on a reload while
- * `mayReopen`. The result tries again for a press that plays or changes the queue, and gives false if it was refused.
+ * `mayReopen`. The result tries again for a press that plays or changes the queue. False: it was refused, or something newer plays.
  */
 export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, session: AccountSession, signal: AbortSignal) {
 	const { pathname, search } = window.location;
@@ -57,14 +57,16 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 	const stays = wasEmpty ? mayReopen(song.id) : currentTrack(queue.snapshot)?.id === song.id;
 	// Decided now, because the listener can leave and play something else before the session is known.
 	const opens = player.claimShareEntry?.(!stays) !== false || (wasEmpty && stays && isLastPlay());
-	let pending = true, presses = 0, isLatest = opens ? (isLastPlay = claimPlay()) : claimPlay.watch();
+	let pending = true, isLatest = opens ? (isLastPlay = claimPlay()) : claimPlay.watch();
+	/** The turn of a press on Play that still waits. A newer play or radio ends it. */
+	let waiting: (() => boolean) | undefined;
 	if (opens) remember(player, song.id);
 	else if (!stays) note();
 
 	/** False if the link did not open: it is used up, or the listener left without a press on Play. */
 	function select(): boolean {
 		pending = false;
-		const pressed = presses > 0, opening = opens && (pressed || onPage());
+		const pressed = !!waiting?.(), opening = opens && (pressed || onPage());
 		const restored = wasEmpty && restoreQueue(player, session);
 		if (!opening && !restored) return false;
 		// What another page added to an empty player meanwhile comes after the saved queue and does not replace it.
@@ -86,25 +88,23 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 		return true;
 	}
 
-	async function open(press?: 'play' | 'queue'): Promise<boolean> {
-		if (press === 'play') {
-			presses++;
-			isLatest = isLastPlay = claimPlay();
-		}
+	async function open(press?: 'play' | 'radio' | 'queue'): Promise<boolean> {
+		const turn = press === 'play' || press === 'radio' ? (isLatest = isLastPlay = claimPlay()) : () => true;
+		if (press === 'play') waiting = turn;
 		try {
 			if (!await bindBrowserSession(player, session, !press)) return false;
-			if (!pending || !isLatest() || (!press && !presses && !onPage())) return true;
+			if (!pending || !isLatest() || (!press && !waiting?.() && !onPage())) return turn();
 			// Nothing goes into the queue before the saved one can be read, or it would replace that.
 			if (player.needsBrowserSession) return refuse(session, !press);
 			const opened = select();
 			// The first check that ends opens the link, also for a press that still waits for its own.
-			if (presses) await (opened ? media.playCurrent() : playSong(player, track, session));
-			return true;
+			if (waiting?.()) await (opened ? media.playCurrent() : playSong(player, track, session));
+			return turn();
 		} finally {
-			if (press === 'play') presses--;
+			if (waiting === turn) waiting = undefined;
 		}
 	}
 
 	void open();
-	return (press: 'play' | 'queue') => pending ? open(press) : undefined;
+	return (press: 'play' | 'radio' | 'queue') => pending ? open(press) : undefined;
 }

@@ -384,6 +384,25 @@ test('song radio after a failed session check keeps the saved queue', async ({ p
 	await expectSavedQueue(page);
 });
 
+for (const last of ['Play', 'song radio']) {
+	test(`of Play and song radio during a slow session check the last press wins, here ${last}`, async ({ page, origin }) => {
+		await signIn(page, origin);
+		let asked = 0;
+		await page.route(`${origin}/v1/radio?**`, (route) => { asked++; return route.fulfill({ json: { items: [radioSong] } }); });
+		const release = await stopChecks(page, origin, 0);
+		await openLink(page, origin);
+		if (last !== 'Play') await pagePlay(page).click();
+		await library.pageAction(page, 'Go to song radio');
+		if (last === 'Play') await pagePlay(page).click();
+		release();
+		await expect(nowPlaying(page)).toContainText(last === 'Play' ? song.title : 'Radio Song');
+		await expect.poll(() => time(page)).toBeGreaterThan(last === 'Play' ? 90 : 0.25);
+		await page.waitForLoadState('networkidle');
+		await expect(nowPlaying(page)).toContainText(last === 'Play' ? song.title : 'Radio Song');
+		expect(asked).toBe(last === 'Play' ? 0 : 1);
+	});
+}
+
 test('Play still plays from the shared time when the listener leaves during a slow session check', async ({ page, origin }) => {
 	await signIn(page, origin);
 	const release = await stopChecks(page, origin, 0);
