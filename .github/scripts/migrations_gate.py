@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import traceback
 from pathlib import Path
 
 from migration_history import HistoryError, edge_key, validate_history
@@ -448,6 +449,9 @@ def main(argv=None):
         return 1 if violations else 0
     except GateError as exc:
         print(f"migrations-gate: {exc}", file=sys.stderr)
+        return 2
+    except Exception:  # Python would exit with 1, which means a finding.
+        traceback.print_exc()
         return 2
 
 

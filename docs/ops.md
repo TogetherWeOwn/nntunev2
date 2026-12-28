@@ -405,12 +405,14 @@ the same check again right before anything migrates. There it asks Cloudflare
 which commits serve and the ledger which migrations are applied, and runs the
 pending ones in a throwaway PostgreSQL ([how it works](https://github.com/TogetherWeOwn/mausbot-tools/tree/main/checks/live-base)).
 
-When it stops the deploy, remove the pending migration that drops or renames, with
-its manifest entry. Deploy code that no longer uses the name. After that, merge
-the drop again under the next number. Replace a rename: add the new name, move the
-code, then drop the old one. The `migrations-gate` job only warns about a changed or
-removed migration, because it can't know whether production applied it. The deploy
-does know, and stops when an applied one changed or is missing: put its text back.
+When it stops the deploy, take the statement that drops or renames out of the pending
+migration and update its `sha256` in the manifest. Keep the file, even if only the
+`SET search_path` line is left: `migrations-staging` refuses a removed migration.
+Deploy code that no longer uses the name. After that, merge the drop again under the
+next number. Replace a rename: add the new name, move the code, then drop the old one.
+The `migrations-gate` job only warns about a changed migration, because it can't know
+whether production applied it. The deploy does know, and stops when an applied one
+changed: put its text back.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,

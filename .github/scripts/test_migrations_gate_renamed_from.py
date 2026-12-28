@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -83,6 +84,15 @@ class RenamedFromTests(unittest.TestCase):
         self.git("add", "migrations")
         self.git("commit", "-qm", "base migrations")
         return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_a_crash_after_a_finding_is_not_a_finding(self):
+        def crash(*_):
+            migrations_gate.report("applied-edited", "0001_a.sql", "changed")
+            raise RuntimeError("unexpected")
+        with mock.patch.object(migrations_gate, "check_manifest", side_effect=crash):
+            code, output = self.run_gate("")
+        self.assertEqual(code, 2, output)
+        self.assertIn("RuntimeError: unexpected", output)
 
     def run_drift(self, base_ref, renamed_from):
         (self.migrations / "manifest.toml").write_text(

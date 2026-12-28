@@ -298,8 +298,9 @@ jobs:
           sed 's/^migrations-gate: applied-/::warning::&/' found.txt
           # Any other finding fails, and so does a check that did not run.
           other=$(grep '^migrations-gate: ' found.txt | grep -vc '^migrations-gate: applied-' || true)
+          warned=$(grep -c '^migrations-gate: applied-' found.txt || true)
           rm found.txt
-          ((found <= 1 && other == 0))
+          ((other == 0 && (found == 0 || (found == 1 && warned > 0))))
       - name: Parity check on this repo
         run: python3 .github/scripts/binding_parity.py
       - name: Run the bounded-pool offline suite

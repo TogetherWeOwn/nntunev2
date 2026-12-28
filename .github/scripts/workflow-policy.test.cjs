@@ -421,6 +421,8 @@ test("ci.yml: a changed migration on main only warns, and every other finding of
   assert.equal(warned.stdout.match(/^::warning::migrations-gate: applied-/gm).length, 2);
   for (const other of ["missing-search-path", "out-of-order", "source-history-removed"]) assert.notEqual(run("1", "applied-edited", other).status, 0, other);
   assert.notEqual(run("2").status, 0, "a check that did not run passes");
+  assert.notEqual(run("1").status, 0, "a check that crashed without a finding passes");
+  assert.notEqual(run("2", "applied-edited").status, 0, "a check that crashed after a finding passes");
 });
 
 test("every job that checks out code does not keep the token unless it pushes", () => {
