@@ -130,17 +130,19 @@ test("a job image in ci.yml is reported before or after the steps", () => {
   }
 });
 
+// A name on one line is text for people. One with an expression, an escape or a second line stays.
+const withoutNames = (text) => text.replace(/^ *(?:- )?name: (?:[\w(][^$\\\n]*|"[^"$\\\n]*"|'[^'$\\\n]*')$/gm, "");
+
 // Outside the steps of a job the word may not appear at all, because YAML can spread one expression over several lines.
 // An escape such as "\\x73" could spell it, so that counts too.
-// Only a plain name on one line is free, because it is text for people.
 function sharedSecrets(text) {
   const named = /\bsecrets\b|\\[xu]/i;
-  const outsideSteps = (block) => block.replace(/^ {4}steps:\n(?: {6}.*\n| *\n)*/m, "").replace(/^ {4}name: \w[\w ,.()/-]*$/m, "");
+  const outsideSteps = (block) => block.replace(/^ {4}steps:\n(?: {6}.*\n| *\n)*/m, "");
   return [
-    ...(named.test(text.split(/^jobs:\n/m)[0].replace(/^name: \w[\w ,.()/-]*$/m, "")) ? ["the workflow"] : []),
+    ...(named.test(withoutNames(text.split(/^jobs:\n/m)[0])) ? ["the workflow"] : []),
     ...Object.entries(jobs(text))
       // A call of a reusable workflow passes secrets: explicitly.
-      .filter(([, block]) => !/^ {4}uses: /m.test(block) && named.test(outsideSteps(block)))
+      .filter(([, block]) => !/^ {4}uses: /m.test(block) && named.test(withoutNames(outsideSteps(block))))
       .map(([name]) => name),
   ];
 }
@@ -233,8 +235,11 @@ test("a secret for a whole workflow or job is seen in every form, in any workflo
 
 test("a name may mention secrets, and an expression in it may not", () => {
   const text = (name, more = "") => `name: ${name}\non: push\njobs:\n  a:\n    name: ${name}\n${more}    steps:\n      - run: echo\n`;
-  assert.deepEqual(sharedSecrets(text("Deploy production without shared secrets")), []);
-  for (const name of ["${{ secrets.A }}", '"${{ secrets.A }}"', "all\n      ${{ secrets.A }}", '"\\x73ecrets"', ">-\n      ${{\n      secrets.A }}"]) {
+  for (const name of ["Deploy production without shared secrets", "No secrets!", "(no) secrets & more: none", '"No secrets, please"']) {
+    assert.deepEqual(sharedSecrets(text(name)), [], name);
+    assert.equal(withoutNames(`      - name: ${name}\n        run: echo\n`), "\n        run: echo\n", name);
+  }
+  for (const name of ["${{ secrets.A }}", '"${{ secrets.A }}"', "all\n      ${{ secrets.A }}", "a ${{ secrets.A }}", '"no\n      ${{ secrets.A }}"', '"\\x73ecrets"', ">-\n      ${{\n      secrets.A }}"]) {
     assert.deepEqual(sharedSecrets(text(name)), ["the workflow", "a"], name);
   }
   assert.deepEqual(sharedSecrets(text("secrets", "    env:\n      name: ${{ secrets.A }}\n")), ["a"]);
@@ -367,7 +372,7 @@ function ungatedJobs(text) {
   return Object.entries(jobs(text))
     .filter(([, block]) => {
       const all = steps(block);
-      const secret = all.findIndex((step) => /secrets|\\[xu]/i.test(step));
+      const secret = all.findIndex((step) => /secrets|\\[xu]/i.test(withoutNames(step)));
       const gate = all.findIndex(gateStep);
       return secret >= 0 && (gate < 0 || gate >= secret || (/^ {4}["']?continue-on-error["']?\s*:/m.test(header(block)) || otherShell(text.split(/^jobs:/m)[0]) || otherShell(header(block))));
     })
@@ -377,6 +382,9 @@ function ungatedJobs(text) {
 test("each production job checks its commit before it reads a secret", () => {
   const text = workflow("deploy-production.yml");
   assert.deepEqual(ungatedJobs(text), []);
+  const renamed = text.replaceAll("- name: Check the release commit\n", "- name: Check the release commit before reading secrets\n");
+  assert.notEqual(renamed, text);
+  assert.deepEqual(ungatedJobs(renamed), [], "a step name is no secret");
   const run = "        run: bash .github/scripts/release-gate.sh\n";
   for (const broken of [
     "",
@@ -409,7 +417,7 @@ function liveCheckProblems(text) {
   expect(at > all.findIndex((step) => step.includes("release-gate.sh")), "no check follows the release gate");
   expect(at < all.findIndex((step) => /id: production$/m.test(step)), "production changes before the check");
   expect(!/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:|\|\||set \+e/m.test(check), "the check can be skipped or its failure ignored");
-  expect(all.slice(0, at).every((step) => !/secrets|\\[xu]/i.test(step)), "a step before the check reads a secret");
+  expect(all.slice(0, at).every((step) => !/secrets|\\[xu]/i.test(withoutNames(step))), "a step before the check reads a secret");
   for (const name of ["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"]) expect(check.includes(`--worker ${name} `), `${name} is not asked`);
   const ledger = check.indexOf('production_migrate.py ledger "$ledger"\n');
   expect(ledger > 0 && ledger < check.indexOf("shared-check live-base"), "nothing reads production's ledger");
