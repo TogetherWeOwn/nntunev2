@@ -70,6 +70,7 @@ jobs:
               assertReleaseSource,
               shouldReleaseNightly,
               resolveLatestNightlyCommit,
+              resolveLiveCommit,
             } = require('./.github/scripts/check-nightly-release.cjs');
 
             const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
@@ -81,9 +82,13 @@ jobs:
 
             await assertReleaseSource({ github, context, releaseChannel });
 
-            if (context.eventName === 'schedule') {
-              core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
-              core.setOutput('ref', context.sha);
+            if (releaseChannel === 'nightly') {
+              const sha = await resolveLiveCommit({ core });
+              await assertCommitOnDefaultBranch({ github, context, sha });
+              if (context.eventName === 'schedule') {
+                core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core, sha }));
+              }
+              core.setOutput('ref', sha);
             } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
               const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
               await assertCommitOnDefaultBranch({ github, context, sha });

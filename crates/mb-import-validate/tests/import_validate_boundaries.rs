@@ -73,6 +73,28 @@ fn chunk_plan_streams_prefix_without_materializing_the_remaining_ranges() {
 }
 
 #[test]
+fn release_credit_join_phrase_keeps_trailing_space() {
+    let second_artist = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let [literal, octal] = [" & ", r"\040\046\040"].map(|join| {
+        let rows = format!(
+            "{A}\t0\t{B}\tAlphaé\t{join}\t{TS}\n\
+             {A}\t1\t{second_artist}\tBeta\t\t{TS}\n"
+        );
+        release_credits::lookup(rows.as_bytes(), A).unwrap()
+    });
+
+    assert_eq!(literal, octal);
+    assert_eq!(literal.len(), 2);
+    assert_eq!(literal[0].join_phrase, " & ");
+    assert_eq!(literal[1].join_phrase, "");
+    let display: String = literal
+        .iter()
+        .flat_map(|credit| [credit.credited_name.as_str(), credit.join_phrase.as_str()])
+        .collect();
+    assert_eq!(display, "Alphaé & Beta");
+}
+
+#[test]
 fn credit_position_requires_canonical_decoded_decimal_on_unmatched_rows() {
     let matching = format!("{A}\t\\061\t{B}\tName\t\t{TS}\n");
     let credits = release_credits::lookup(matching.as_bytes(), A).unwrap();

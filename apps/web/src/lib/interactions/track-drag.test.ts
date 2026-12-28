@@ -93,7 +93,11 @@ describe('track drag', () => {
 		expect(mod.droppedTrackDrag(externalEvent({ [TYPE]: 'forged' }))).toBeNull();
 		expect(mod.droppedTrackDrag(externalEvent({ [TYPE]: '' }))).toBeNull();
 		expect(mod.droppedTrackDrag({ dataTransfer: null } as unknown as DragEvent)).toBeNull();
-		expect(mod.activeTrackDrag(externalEvent({ [TYPE]: 'forged' }))).not.toBeNull();
+		expect(mod.activeTrackDrag(externalEvent({ [TYPE]: 'forged' }))).toEqual({
+			ids: ['a'],
+			queue: null,
+			token: e.dataTransfer?.getData(TYPE)
+		});
 	});
 
 	it('rejects a valid-looking token when no session is active', () => {

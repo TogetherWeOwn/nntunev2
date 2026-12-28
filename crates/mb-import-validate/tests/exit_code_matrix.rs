@@ -203,16 +203,16 @@ fn validate_refuses_line_numbers_beyond_bigint_before_touching_outputs() {
     std::fs::write(&input, bytes).unwrap();
     let limit = i64::MAX as u64;
 
-    let run = |offset: u64| {
+    let run = |table: &str, offset: u64| {
         run_validate_argv(validate_args(
-            "artist",
+            table,
             &input,
             &valid,
             &poison,
             &offset.to_string(),
         ))
     };
-    let output = run(limit - 2);
+    let output = run("artist", limit - 2);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"valid=1 poison=1\n");
     let good_bytes = std::fs::read(&valid).unwrap();
@@ -223,16 +223,33 @@ fn validate_refuses_line_numbers_beyond_bigint_before_touching_outputs() {
     );
     assert!(poison_bytes.starts_with(format!("bad_uuid\t{limit}\t").as_bytes()));
 
-    for offset in [limit - 1, u64::MAX] {
-        let output = run(offset);
-        assert_exit_2(&output, "line number exceeds BIGINT");
+    let assert_rejected = |output: &Output, case: &str| {
+        assert_exit_2(output, case);
         assert!(output.stdout.is_empty());
         assert_eq!(std::fs::read(&valid).unwrap(), good_bytes);
         assert_eq!(std::fs::read(&poison).unwrap(), poison_bytes);
+    };
+    for offset in [limit - 1, u64::MAX] {
+        assert_rejected(&run("artist", offset), "line number exceeds BIGINT");
     }
 
     std::fs::write(&input, b"").unwrap();
-    let output = run(u64::MAX);
+    let output = run("artists", u64::MAX);
+    assert_rejected(&output, "unknown table");
+    let usage = String::from_utf8(output.stderr).unwrap();
+    let listed = usage
+        .split_once("--table ")
+        .and_then(|(_, rest)| rest.split_whitespace().next());
+    assert_eq!(
+        listed,
+        Some(concat!(
+            "artist|release_group|release|recording|track|url|artist_url|recording_url|",
+            "recording_music_video|recording_isrc|recording_artist|recording_redirect|artist_redirect"
+        )),
+        "{usage}"
+    );
+
+    let output = run("artist", u64::MAX);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"valid=0 poison=0\n");
     let _ = std::fs::remove_dir_all(&dir);
