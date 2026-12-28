@@ -141,6 +141,15 @@ def optional(sql, types):
             and not re.search(rf"~\* (?:\('\^' \|\| )?\${number}\b", sql)]
 
 
+def cast_to_uuid(sql, number):
+    """Whether a cast to uuid follows the parameter, or the column that `unnest($1, $2) AS p(a, b)` makes of it."""
+    forms = [rf"\${number}(?:::text(?:\[\])?)?"]
+    for arrays, table, columns in re.findall(r"\bunnest\(([^()]*)\)(?: WITH ORDINALITY)? AS (\w+)\(([^()]*)\)", sql):
+        forms += [rf"(?<![\w.])(?:{table}\.)?{column.strip()}" for array, column in zip(arrays.split(","), columns.split(","))
+                  if re.match(rf"\s*\${number}\b", array)]
+    return any(re.search(rf"{form}::uuid", sql) for form in forms)
+
+
 def fill(sql, types, given, text):
     """The statement with a value for each parameter. The optional ones are left out, or all but `given`."""
     def value(match):
@@ -157,7 +166,7 @@ def fill(sql, types, given, text):
             return known[kind]
         # A filter is slowest alone, as in the search `label:warp`, so the other text is then empty.
         sample = text if given in (None, number) else ""
-        if "uuid" in kind or re.search(rf"\${number}(::text(\[\])?)?::uuid", sql):
+        if "uuid" in kind or cast_to_uuid(sql, number):
             sample = login.ID
         elif re.search(rf"\bisrc = \${number}\b", sql):
             sample = ISRC
