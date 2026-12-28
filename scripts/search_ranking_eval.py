@@ -45,12 +45,12 @@ CASES = [
     ("the w", "artists", "The Who", None),
 ]
 TYPES = {
-    "artists": "text[], text, text, text, text, text, text",
+    "artists": "text[], text, text, text, text, text, text, text",
     "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text",
     "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text",
 }
 FILTERS = {
-    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL",
+    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'searched'",
     "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL",
     "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL",
 }
@@ -136,7 +136,7 @@ def run_prefix(dsn, kind, query, limit, runs, floor, prefix):
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs
     out = subprocess.run(
-        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={prefix}", "-v", f"x={exact_pattern(query)}"],
+        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={prefix}", "-v", f"searched={searched(query)}", "-v", f"x={exact_pattern(query)}"],
         input="\n".join(script), capture_output=True, text=True, check=True,
     ).stdout.splitlines()
     times = [float(m[1]) for line in out if (m := re.match(r"Time: ([0-9.]+) ms", line))]

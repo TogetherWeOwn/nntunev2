@@ -272,6 +272,22 @@ async fn an_exact_alternate_prefix_beats_a_fuzzy_artist_at_limit_one() {
 }
 
 #[tokio::test]
+async fn three_letter_word_starts_count_letters_before_like_expansion() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let name = "Ζζ Λοΐζος τοῦ φῶς baẖ";
+    seed(&tx, &[(name, 0), ("Ζζ Λοίζος του φως bah", 0)]).await;
+    for q in ["λοΐ", "λοι\u{308}\u{301}", "τοῦ", "φῶς", "baẖ", "-λοΐ"] {
+        let found = search(&tx, q).await;
+        assert_eq!(
+            set(found.artists.iter().map(|a| &*a.name)),
+            set([name]),
+            "{q}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn greek_prefix_keeps_the_iota_subscript() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();

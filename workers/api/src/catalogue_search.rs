@@ -384,15 +384,20 @@ async fn run<T: PartialEq>(
         &filters.label,
     ]
     .map(|value| value.as_deref().and_then(exact_pattern));
+    let artist_text;
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
-        Kind::Artists => vec![
-            (&artist, Type::TEXT),
-            (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-        ],
+        Kind::Artists => {
+            artist_text = searched(&query.text);
+            vec![
+                (&artist, Type::TEXT),
+                (&wide, Type::TEXT),
+                (&genre, Type::TEXT),
+                (&text_exact, Type::TEXT),
+                (&artist_exact, Type::TEXT),
+                (&genre_exact, Type::TEXT),
+                (&artist_text, Type::TEXT),
+            ]
+        }
         Kind::Albums => vec![
             (&artist, Type::TEXT),
             (&album, Type::TEXT),
