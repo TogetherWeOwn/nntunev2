@@ -502,6 +502,16 @@ class UnappliedRename:
             raise HistoryError("unapplied rename does not have unique byte-identical Git blobs")
 
 
+def reviewed_chains(pins):
+    """Each reviewed path with its own file's records in order. One PR may renumber several files."""
+    chains = {}
+    for pin in pins:
+        if pin.new_path in chains:
+            raise HistoryError(f"duplicate reviewed unapplied rename destination {pin.new_path}")
+        chains[pin.new_path] = (*chains.get(pin.old_path, ()), pin)
+    return chains
+
+
 def verify_unapplied_chain(history, entries, entry, pins, events):
     if len(pins) != len(events):
         raise HistoryError("unapplied rename lacks the exact reviewed edge chain")
@@ -541,7 +551,7 @@ def verify(root, base, head, manifest_text, coverage=None, *, budget=None, audit
     states = history.collect()
     owners, result = {}, {}
     chronology = {commit: i for i, (commit, _parents) in enumerate(history.commits)}
-    reviewed_chains = {pin.new_path: unapplied[:i] for i, pin in enumerate(unapplied, 1)}
+    chains = reviewed_chains(unapplied)
     for entry in entries:
         name, path = entry["file"], "migrations/" + entry["file"]
         if history.sha(head, path) != entry["sha256"]:
@@ -566,11 +576,11 @@ def verify(root, base, head, manifest_text, coverage=None, *, budget=None, audit
                 raise HistoryError("new applied alias lacks genuine byte-identical historical provenance")
         ordered = sorted(events, key=lambda e: (chronology[e[1]], e))
         unapplied_edges = ()
-        if path in reviewed_chains and name not in previous:
-            verify_unapplied_chain(history, entries, entry, reviewed_chains[path], ordered)
+        if path in chains and name not in previous:
+            verify_unapplied_chain(history, entries, entry, chains[path], ordered)
             unapplied_edges = events
             if audit is not None:
-                audit["unapplied_renames"] = [dict(zip(EDGE_KEYS, edge)) for edge in ordered]
+                audit.setdefault("unapplied_renames", []).extend(dict(zip(EDGE_KEYS, edge)) for edge in ordered)
         for event in events:
             if event in owners and owners[event] != name:
                 raise HistoryError("rename edge resolves to multiple current entries")

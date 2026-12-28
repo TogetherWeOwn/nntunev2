@@ -1,19 +1,22 @@
 import { browserStorage, clearLibraryQueue, libraryContextKey, LIBRARY_QUEUE_KEY, type SnapshotStorage } from '../library/cache.js';
-import { decodeQueue, serializeQueue, type QueueState, type Track } from './queue.js';
+import { currentTrack, decodeQueue, serializeQueue, type QueueState, type Track } from './queue.js';
 
 const MAX_QUEUE_LENGTH = 65_536;
 
 export function createLibraryQueuePersistence() {
-	let scope: { storage: SnapshotStorage; key: string; saved: string | null } | undefined;
+	let scope: { storage: SnapshotStorage; key: string; saved: string | null; listed: Set<string>; currentId?: string } | undefined;
 
 	function restore(storage: SnapshotStorage, live: QueueState, catalogue: () => Track[]): QueueState | null {
 		const key = libraryContextKey(storage, LIBRARY_QUEUE_KEY);
 		if (!key) return null;
+		const items = catalogue();
+		const listed = new Set(items.map(({ id }) => id));
 		if (scope?.key === key) {
 			scope.storage = storage;
+			scope.listed = listed;
 			return null;
 		}
-		scope = { storage, key, saved: null };
+		scope = { storage, key, saved: null, listed };
 		if (live.tracks.length) {
 			save(live);
 			return null;
@@ -21,9 +24,11 @@ export function createLibraryQueuePersistence() {
 		try {
 			const raw = storage.getItem(key);
 			if (raw === null) return null;
-			const restored = raw.length <= MAX_QUEUE_LENGTH ? decodeQueue(raw, catalogue()) : null;
-			if (restored) scope.saved = raw;
-			else storage.removeItem(key);
+			const restored = raw.length <= MAX_QUEUE_LENGTH ? decodeQueue(raw, items) : null;
+			if (restored) {
+				scope.saved = raw;
+				scope.currentId = currentTrack(restored)?.id;
+			} else storage.removeItem(key);
 			return restored;
 		} catch {
 			return null;
@@ -32,8 +37,14 @@ export function createLibraryQueuePersistence() {
 
 	function save(state: QueueState): void {
 		if (!scope) return;
-		const { storage, key, saved } = scope;
-		const raw = serializeQueue(state);
+		const { storage, key, saved, listed, currentId } = scope;
+		// A timed song can play outside the listing, but Library can only restore listed IDs.
+		const tracks = state.tracks.filter((track) => !track.fromTimedLink || listed.has(track.id));
+		const selected = currentTrack(state);
+		let currentIndex = selected ? tracks.indexOf(selected) : -1;
+		if (selected && currentIndex < 0) currentIndex = tracks.findIndex(({ id }) => id === currentId);
+		scope.currentId = tracks[currentIndex]?.id;
+		const raw = serializeQueue({ tracks, currentIndex });
 		if (raw === saved) return;
 		try {
 			if (raw.length > MAX_QUEUE_LENGTH) storage.removeItem(key);
