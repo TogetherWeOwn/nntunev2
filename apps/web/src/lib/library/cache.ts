@@ -1,7 +1,9 @@
+import { browserStorage, type SnapshotStorage } from '../settings/storage.js';
 import { clearUsageWarnings } from '../billing/usageWarnings.js';
 import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
 import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from './storage-keys.js';
 
+export { browserStorage, type SnapshotStorage, type StorageKind } from '../settings/storage.js';
 export { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY };
 
 export interface LibraryItem {
@@ -32,8 +34,14 @@ export const LIBRARY_OWNER_KEY = 'nntune.library.owner.v1';
 /** The key of `signed-in-email.ts`. Importing it from there puts `/login` over its first-load limit. */
 const SIGNED_IN_EMAIL_KEY = 'nntune:signed-in-email';
 
-function libraryContext(session: SnapshotStorage | null): string | null {
-	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return null; }
+function libraryContext(session: SnapshotStorage | null): string | null | undefined {
+	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return undefined; }
+}
+
+export function readLibraryContextKey(session: SnapshotStorage | null, base: string): string | null | undefined {
+	if (ownerInDoubt(session)) return undefined;
+	const context = libraryContext(session);
+	return context == null ? context : `${base}.${context}`;
 }
 
 /** Empty if no page of this version has checked it yet. */
@@ -136,29 +144,6 @@ function snapshotKey(storage: SnapshotStorage | null, createContext = false): st
 export const MAX_SNAPSHOT_ITEMS = 200;
 
 export const MAX_SNAPSHOT_BYTES = 200 * 1024;
-
-export interface SnapshotStorage {
-	getItem(key: string): string | null;
-	setItem(key: string, value: string): void;
-	removeItem(key: string): void;
-}
-
-export type StorageKind = 'session' | 'local';
-
-/**
- * Resolve a Web Storage area without ever throwing. Merely reading
- * `window.sessionStorage` / `window.localStorage` raises a `SecurityError`
- * where storage is blocked (disabled cookies, sandboxed or opaque origins),
- * so call sites must never evaluate the getter themselves: a throw there
- * lands in their auth catch after the session cookie is already set.
- */
-export function browserStorage(kind: StorageKind): SnapshotStorage | null {
-	try {
-		return kind === 'session' ? window.sessionStorage : window.localStorage;
-	} catch {
-		return null;
-	}
-}
 
 export function isLibraryItem(value: unknown): value is LibraryItem {
 	if (typeof value !== 'object' || value === null) return false;

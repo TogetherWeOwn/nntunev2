@@ -66,6 +66,9 @@ or cookies to S3.
   session. A lost verification outcome leaves the reservation occupied.
   If completion conflicts with that reservation, the client can query status
   or abort and create a fresh session with a new FileKey.
+  A library stores the same plaintext once, whatever the tags say. If it already
+  holds this file, completion returns `409 already_stored` after the readback.
+  That answer is final: abort the session and do not send the file again.
 - `POST /v1/ingest/sessions/{session_id}/abort` takes no body. `200` returns the
   GET response for `aborted`, including repeat requests. Abort and completion
   serialize under the same session fence. Abort tombstones the reservation and
@@ -77,9 +80,10 @@ Errors have the single JSON field `error`. The stable status/code pairs are
 `400 invalid_request`, `401 unauthenticated`, `403 forbidden`, `404 not_found`
 (including disabled routes or a session outside the grant), `409 conflict`
 (including mismatched replay, concurrent progress or incompatible terminal
-state), `413 body_too_large`, `422 invalid_media`, and `503 unavailable`
-(including uncertain storage or database outcomes). Do not log plaintext,
-claims, fingerprints, key material, credentials or upload URLs.
+state), `409 already_stored` (completion only), `413 body_too_large`,
+`422 invalid_media`, and `503 unavailable` (including uncertain storage or
+database outcomes). Do not log plaintext, claims, fingerprints, key material,
+credentials or upload URLs.
 
 ## Reservation and deduplication
 The idempotency key is 1–128 ASCII bytes in `0x21..=0x7e`. Its exact bytes are
