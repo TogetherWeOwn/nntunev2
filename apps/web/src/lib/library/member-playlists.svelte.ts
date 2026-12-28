@@ -459,11 +459,7 @@ function createMemberPlaylists() {
 		} catch {}
 	}
 
-	const isTransportFailure = (cause: unknown) =>
-	cause instanceof TypeError ||
-	(typeof DOMException !== 'undefined' && cause instanceof DOMException && cause.name === 'AbortError');
-
-/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
+	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
 		void registerSignOutWorker();
 		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
@@ -832,6 +828,11 @@ function authPending() {
 		return Object.keys(window.localStorage).some((key) => key.startsWith(PENDING_PREFIX));
 	} catch { return true; }
 }
+
+/** Whether an error came from a dropped or aborted network request rather than an HTTP response or auth boundary error. */
+const isTransportFailure = (cause: unknown) =>
+	cause instanceof TypeError ||
+	(typeof DOMException !== 'undefined' && cause instanceof DOMException && cause.name === 'AbortError');
 
 let activeSignOut = false;
 
