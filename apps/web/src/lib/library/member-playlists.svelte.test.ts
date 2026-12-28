@@ -81,6 +81,9 @@ const loaded = async (playlists: object[] = [], folders: object[] = []) => {
 	return memberPlaylists;
 };
 
+/** The next read of playlist `a` finds these songs. */
+const holds = (...track_mbids: string[]) => fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids }));
+
 it('reads the list once and numbers a new playlist after the ones the member has', async () => {
 	const store = await loaded([row('a', 'My playlist #2'), row('b', 'Road')]);
 	await store.load();
@@ -108,13 +111,322 @@ it('adds a song once and says when it is already there', async () => {
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1)] }));
 	await store.read('a');
 	expect(store.tracksOf('a')).toEqual([MBID(1)]);
+	holds(MBID(1));
 	expect(await store.add('a', [MBID(1), 'not-a-recording'])).toBe(true);
 	expect((await toasts()).at(-1)?.message).toBe('Already in Mix');
-	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
+	holds(MBID(1)).mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
 	await store.add('a', [MBID(1), MBID(2)]);
-	expect(bodyOf(2)).toEqual({ track_mbids: [MBID(2)] });
+	expect(bodyOf(4)).toEqual({ track_mbids: [MBID(2)] });
 	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
 	expect(store.holds('a', MBID(2))).toBe(true);
+});
+
+it('adds a song again that another device has removed', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	holds(MBID(1), MBID(2));
+	await store.read('a');
+	holds(MBID(2)).mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	expect(calls().slice(2, 4)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks']);
+	expect(bodyOf(3)).toEqual({ track_mbids: [MBID(1)] });
+	expect(store.tracksOf('a')).toEqual([MBID(2), MBID(1)]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['Added to Mix']);
+});
+
+it('does not say that a song is already there when the playlist cannot be read or is gone', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	holds(MBID(1));
+	await store.read('a');
+	fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	fetchMock.mockImplementation(async () => new Response(null, { status: 404 }));
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	expect(calls().filter((call) => call.startsWith('POST'))).toEqual([]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t add that song.', 'We couldn’t add that song.']);
+});
+
+it('adds nothing when another account signs in while the playlist is read again', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	holds(MBID(1));
+	await store.read('a');
+	fetchMock.mockImplementation(async () => {
+		switchAccount();
+		return Response.json({ ...row('a', 'Mix'), track_mbids: [] });
+	});
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	expect(calls().filter((call) => call.startsWith('POST'))).toEqual([]);
+	expect(await toasts()).toEqual([]);
+});
+
+it('keeps a song removed when Remove follows an Add whose read is still under way', async () => {
+	let songs = [MBID(1)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'DELETE') {
+			const mbid = url.split('/').at(-1)!;
+			songs = songs.filter((entry) => entry !== mbid);
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	delayNextGet = true;
+	const adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a']));
+	const removing = store.removeTrack('a', MBID(1));
+	await turn();
+	expect(calls().filter((call) => call.startsWith('DELETE'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, removing])).toEqual([true, true]);
+	expect(songs).toEqual([]);
+	expect(store.tracksOf('a')).toEqual([]);
+	expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a', `DELETE /v1/me/playlists/a/tracks/${MBID(1)}`]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['Already in Mix']);
+});
+
+it('orders a re-add after another device removed a song before a later Remove on this device', async () => {
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'DELETE') {
+			const mbid = url.split('/').at(-1)!;
+			songs = songs.filter((entry) => entry !== mbid);
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	songs = [MBID(2)];
+	delayNextGet = true;
+	const adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a']));
+	const removing = store.removeTrack('a', MBID(1));
+	await turn();
+	expect(calls().filter((call) => call.startsWith('POST') || call.startsWith('DELETE'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, removing])).toEqual([true, true]);
+	expect(songs).toEqual([MBID(2)]);
+	expect(store.tracksOf('a')).toEqual([MBID(2)]);
+	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(1)}`]);
+});
+
+it('keeps a song removed while a mixed Add is still reading', async () => {
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'DELETE') {
+			const mbid = url.split('/').at(-1)!;
+			songs = songs.filter((entry) => entry !== mbid);
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	delayNextGet = true;
+	const adding = store.add('a', [MBID(1), MBID(3)]);
+	await vi.waitFor(() => expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a']));
+	const removing = store.removeTrack('a', MBID(2));
+	await turn();
+	expect(calls().filter((call) => call.startsWith('POST') || call.startsWith('DELETE'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, removing])).toEqual([true, true]);
+	expect(songs).toEqual([MBID(1), MBID(3)]);
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(3)]);
+	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(2)}`]);
+});
+
+it('keeps confirmed order in sync on add re-read without letting Enhance overwrite another device’s saved order', async () => {
+	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false, releaseRadio = () => {}, radioItems: object[] = [];
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (url.includes('/v1/radio')) {
+			await new Promise<void>((resolve) => (releaseRadio = resolve));
+			return Response.json({ items: radioItems });
+		}
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'PUT') {
+			const from = new URL(url).searchParams.get('from');
+			if (from && from !== hash(songs)) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			songs = (JSON.parse(init.body as string) as { track_mbids: string[] }).track_mbids;
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+
+	// 1. Move immediately after re-adding a remotely removed song succeeds (no false 409).
+	await store.read('a');
+	songs = [MBID(2)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	expect(songs).toEqual([MBID(2), MBID(1)]);
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(songs).toEqual([MBID(1), MBID(2)]);
+
+	// 2. Duplicate add refreshes display and confirmed; if another device restores the old order, moving row 4 conflicts instead of reversing rows 1–2.
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1), MBID(3), MBID(4)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	expect(await store.reorderTracks('a', [MBID(2), MBID(1), MBID(4), MBID(3)])).toBe(false);
+	expect(songs).toEqual([MBID(1), MBID(2), MBID(3), MBID(4)]);
+
+	// 3. A stale reorder queued behind a delayed add re-read still sends the pre-read precondition and is refused.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1)];
+	delayNextGet = true;
+	let before = calls().length;
+	let adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	let reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
+	releaseGet();
+	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2)));
+	expect(songs).toEqual([MBID(2), MBID(1)]);
+
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1), MBID(3), MBID(4)];
+	delayNextGet = true;
+	before = calls().length;
+	adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	reordering = store.reorderTracks('a', [MBID(1), MBID(2), MBID(4), MBID(3)]);
+	releaseGet();
+	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2), MBID(3), MBID(4)));
+	expect(songs).toEqual([MBID(2), MBID(1), MBID(3), MBID(4)]);
+
+	// 4. Enhance passes its own captured precondition so a remote reorder during readRadio + mixed add is not overwritten.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	radioItems = [
+		{ mbid: MBID(3), track_id: MBID(3), title: 'S3', artist: 'A', available: true },
+		{ mbid: MBID(4), track_id: MBID(4), title: 'S4', artist: 'A', available: true }
+	];
+	const { enhancePlaylist } = await import('../catalogue/radio.js');
+	const enhancing = enhancePlaylist('a', { isCurrent: () => true } as never);
+	await vi.waitFor(() => expect(calls().some((call) => call.includes('/v1/radio'))).toBe(true));
+	expect(await store.add('a', [MBID(3)])).toBe(true);
+	songs = [MBID(3), MBID(2), MBID(1)];
+	releaseRadio();
+	await enhancing;
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1), MBID(4)]);
+});
+
+it('reconciles tracks and confirmed order after a Rename joins an Add re-read', async () => {
+	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
+	let name = 'Mix', songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', name, { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', name, { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'PATCH') {
+			name = (JSON.parse(init.body as string) as { name?: string }).name ?? name;
+			return Response.json(row('a', name, { track_count: songs.length }));
+		}
+		if (init.method === 'PUT') {
+			const from = new URL(url).searchParams.get('from');
+			if (from && from !== hash(songs)) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			songs = (JSON.parse(init.body as string) as { track_mbids: string[] }).track_mbids;
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', name, { track_count: songs.length })] });
+	});
+
+	// Re-add + Rename: server becomes [2, 3, 1]; tracks and confirmed order must reconcile to 3 rows, not stay at 2.
+	await store.read('a');
+	songs = [MBID(2), MBID(3)];
+	delayNextGet = true;
+	let before = calls().length;
+	let adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	let renaming = store.update('a', { name: 'Renamed' });
+	await turn();
+	expect(calls().slice(before).filter((call) => call.startsWith('PATCH'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, renaming])).toEqual([true, true]);
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(2), MBID(3), MBID(1)]));
+	expect(store.get('a')).toMatchObject({ name: 'Renamed', track_count: 3 });
+	expect(songs).toEqual([MBID(2), MBID(3), MBID(1)]);
+	expect(await store.reorderTracks('a', [MBID(3), MBID(2), MBID(1)])).toBe(true);
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1)]);
+
+	// Duplicate-only remote reorder + Rename: server stays [2, 1]; tracks and confirmed order must reconcile.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1)];
+	delayNextGet = true;
+	before = calls().length;
+	adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	renaming = store.update('a', { name: 'Renamed 2' });
+	await turn();
+	expect(calls().slice(before).filter((call) => call.startsWith('PATCH'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, renaming])).toEqual([true, true]);
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(2), MBID(1)]));
+	expect(store.get('a')).toMatchObject({ name: 'Renamed 2', track_count: 2 });
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(songs).toEqual([MBID(1), MBID(2)]);
 });
 
 it('sends writes to one playlist one after another', async () => {
@@ -1241,8 +1553,8 @@ const REPLIES: [string, () => Promise<Response>, string, (failed: string, unsure
 	['is a 404', answers(404), 'saved', () => []],
 	['is lost', lost, 'not saved yet', (_, unsure) => [unsure]],
 	['is a 503', answers(503), 'not saved yet', (_, unsure) => [CODE, unsure]],
-	['is a 404', answers(404), 'not saved', (failed) => [CODE, failed]],
-	['is a 404', answers(404), 'unreadable', (_, unsure) => [CODE, unsure]],
+	['is a 404', answers(404), 'not saved', (failed) => [failed]],
+	['is a 404', answers(404), 'unreadable', (_, unsure) => [unsure]],
 	['is lost', lost, 'unreadable', (_, unsure) => [unsure]],
 	['is a refusal', answers(403), 'unreadable', (failed) => [failed]]
 ];
@@ -1261,6 +1573,178 @@ it.each(ENDS.flatMap(([name, end, failed, unsure]) => REPLIES.map(([reply, send,
 		const unsure = name === 'Make private' && said.some((text) => text.includes('couldn’t check')) && { pending: 'Visibility unknown' };
 		expect(store.get('a')).toEqual(state !== 'saved' ? { ...before, ...unsure } : name === 'Delete' ? undefined : expect.objectContaining({ is_public: false }));
 	});
+
+/** One playlist on a server that stores an edit, or not, before it gives `answer`. `read` is false while the playlist itself cannot be read. */
+async function storing(answer: () => Promise<Response>, { stores = true, read = true } = {}) {
+	const cover_url = '/v1/playlist-covers/a/1';
+	let found = row('a', 'Mix', { cover_url, folder_id: 'old', track_count: 3, track_mbids: [MBID(1), MBID(2), MBID(3)] }) as ReturnType<typeof row> & { track_mbids: string[] };
+	const copies: object[] = [], folders = [{ id: 'old', name: 'Old' }, { id: 'new', name: 'New' }];
+	const store = await loaded([found], folders), server = { answer, stores, read, list: true };
+	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
+		if (method === 'GET' && !url.endsWith('/a')) return server.list ? Response.json({ folders, playlists: [...copies, found] }) : lost();
+		if (method === 'GET') return server.read ? Response.json(found) : lost();
+		if (!server.stores) return server.answer();
+		if (url.includes('/tracks/order')) {
+			if (url.includes('?') && !orderFrom(...found.track_mbids).endsWith(url.split('?')[1]!)) return Response.json({ code: 'conflict' }, { status: 409 });
+			found = { ...found, track_mbids: JSON.parse(body as string).track_mbids };
+			return new Response(null, { status: 204 });
+		}
+		if (method === 'POST') copies.push(row('copy', 'Mix (copy)'));
+		if (method === 'PATCH') found = { ...found, ...JSON.parse(body as string) };
+		if (url.endsWith('/cover')) found = { ...found, cover_url: method === 'PUT' ? '/v1/playlist-covers/a/2' : null } as typeof found;
+		if (url.includes('/tracks/')) {
+			const track_mbids = found.track_mbids.filter((mbid) => !url.endsWith(mbid));
+			found = { ...found, track_mbids, track_count: track_mbids.length };
+		}
+		return server.answer();
+	});
+	await store.read('a');
+	/** What another device saves. */
+	const elsewhere = (change: object) => void (found = { ...found, ...change });
+	return { store, server, elsewhere, songs: () => found.track_mbids, said: async () => (await toasts()).map(({ message, requestId }) => message || requestId) };
+}
+const sentEdits = () => calls().filter((call) => !call.startsWith('GET '));
+
+/** Edits of which a read of the playlist shows that they were saved, what it then has, and what is said of one that failed or may have. */
+const SHOWN: [string, (store: typeof memberPlaylists) => Promise<boolean>, object, string, string][] = [
+	['a removed song', (store) => store.removeTrack('a', MBID(1)), { track_count: 2 }, 'We couldn’t remove that song.', 'We couldn’t check whether that song was removed.'],
+	['a rename', (store) => store.update('a', { name: 'Trip' }), { name: 'Trip' }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a move to a folder', (store) => store.update('a', { folder_id: 'new' }), { folder_id: 'new' }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a move out of a folder', (store) => store.update('a', { folder_id: null }), { folder_id: null }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a removed cover', (store) => store.setCover('a', null), { cover_url: null }, 'We couldn’t save the cover.', 'We couldn’t check whether the cover was saved.']
+];
+/** Edits of which no read shows that they were saved, and what the list then has. */
+const UNSHOWN: [string, (store: typeof memberPlaylists) => Promise<unknown>, object, string, string][] = [
+	['a new cover', (store) => store.setCover('a', new Blob(['cover'])), { id: 'a', cover_url: '/v1/playlist-covers/a/2' }, 'We couldn’t save the cover.', 'We couldn’t check whether the cover was saved.'],
+	['a duplicate', (store) => store.duplicate('a'), { id: 'copy' }, 'We couldn’t duplicate that playlist.', 'We couldn’t check whether that playlist was duplicated.']
+];
+const UNANSWERED: [string, () => Promise<Response>][] = [['is lost', lost], ['is a 503', answers(503)], ['cannot be read', async () => new Response('<p>', { status: 200, headers: { 'content-type': 'application/json' } })]];
+
+it.each(SHOWN.flatMap(([name, edit, shows]) => UNANSWERED.map(([reply, answer]) => ({ name, edit, shows, reply, answer }))))(
+	'says nothing of $name that was saved when its answer $reply', async ({ edit, shows, answer }) => {
+		const { store, said } = await storing(answer);
+		expect(await edit(store)).toBe(true);
+		expect(store.get('a')).toMatchObject(shows);
+		expect(await said()).toEqual([]);
+		expect(sentEdits()).toHaveLength(1);
+	});
+
+it.each(UNSHOWN)('says that it could not check %s, and shows what was saved, when its answer is lost', async (_, edit, shows, __, unsure) => {
+	const { store, said } = await storing(lost);
+	expect(await edit(store)).toBeFalsy();
+	expect(store.playlists).toContainEqual(expect.objectContaining(shows));
+	expect(await said()).toEqual([unsure]);
+	expect(sentEdits()).toHaveLength(1);
+});
+
+it.each([...SHOWN, ...UNSHOWN])('tells %s that failed from one that may still be saved', async (_, edit, __, failed, unsure) => {
+	const { store, server, said } = await storing(answers(403), { stores: false });
+	await edit(store);
+	expect(await said()).toEqual([failed]);
+	server.answer = answers(404);
+	await edit(store);
+	expect(await said()).toEqual([failed, failed]);
+	expect((await toasts()).at(-1)?.requestId).toBe(CODE);
+	server.answer = lost;
+	await edit(store);
+	server.read = false;
+	await edit(store);
+	expect(await said()).toEqual([failed, failed, unsure, unsure]);
+	expect(sentEdits()).toHaveLength(4);
+});
+
+it('keeps both songs out when the first of two removals was saved and its answer is lost', async () => {
+	const { store, said } = await storing(async () => sentEdits().length === 1 ? lost() : new Response(null, { status: 204 }));
+	const seen: (readonly string[] | undefined)[] = [];
+	const removals = [1, 2].map((n) => store.removeTrack('a', MBID(n)).finally(() => seen.push(store.tracksOf('a'))));
+	expect(await Promise.all(removals)).toEqual([true, true]);
+	expect(seen).toEqual([[MBID(3)], [MBID(3)]]);
+	expect(store.get('a')?.track_count).toBe(1);
+	expect(await said()).toEqual([]);
+});
+
+it('lets the server refuse a move after a removal without an answer only when another device was first', async () => {
+	const [one, two, three] = [1, 2, 3].map(MBID) as [string, string, string];
+	const { store, server, elsewhere, songs, said } = await storing(lost);
+	// Another device has removed the song already.
+	server.answer = answers(404);
+	elsewhere({ track_mbids: [two, three], track_count: 2 });
+	expect(await store.removeTrack('a', one)).toBe(true);
+	expect(await store.reorderTracks('a', [three, two])).toBe(true);
+	expect(songs()).toEqual([three, two]);
+	expect(await said()).toEqual([]);
+
+	elsewhere({ track_mbids: [one, two, three], track_count: 3 });
+	await store.read('a');
+	server.answer = lost;
+	expect(await store.removeTrack('a', one)).toBe(true);
+	elsewhere({ track_mbids: [three, two] });
+	expect(await store.reorderTracks('a', [two, three])).toBe(false);
+	expect(songs()).toEqual([three, two]);
+	expect(await said()).toEqual(['We couldn’t save the new order.']);
+});
+
+it.each([['refuses', [3, 2, 4], false], ['saves', [2, 3, 4], true]] as const)('%s a move that waits behind a removal without an answer when another device left the order %j', async (_, theirs, saved) => {
+	const { store, server, elsewhere, songs } = await storing(lost), mine = [4, 2, 3].map(MBID);
+	elsewhere({ track_mbids: [1, 2, 3, 4].map(MBID), track_count: 4 });
+	await store.read('a');
+	server.answer = async () => {
+		elsewhere({ track_mbids: theirs.map(MBID), track_count: 3 });
+		return lost();
+	};
+	expect(await Promise.all([store.removeTrack('a', MBID(1)), store.reorderTracks('a', mine)])).toEqual([true, saved]);
+	expect(songs()).toEqual(saved ? mine : theirs.map(MBID));
+	expect(sentEdits().at(-1)).toBe(orderFrom(...[2, 3, 4].map(MBID)));
+});
+
+it.each(SHOWN)('shows what another device changed when a read finds %s saved', async (_, edit, shows) => {
+	const { store, elsewhere, songs, said } = await storing(lost);
+	elsewhere({ is_public: true, description: 'Theirs', track_mbids: [MBID(3), MBID(2), MBID(1)] });
+	expect(await edit(store)).toBe(true);
+	expect(store.get('a')).toMatchObject({ ...shows, is_public: true, description: 'Theirs' });
+	expect(store.get('a')?.pending).toBeUndefined();
+	expect(store.tracksOf('a')).toEqual(songs());
+	expect(await said()).toEqual([]);
+});
+
+it.each([true, false])('says Private no more once a read finds a playlist public, and keeps the edit behind it: the next read works is %s', async (works) => {
+	const { store, server, elsewhere } = await storing(lost);
+	let release = () => {};
+	server.answer = async () => {
+		if (sentEdits().length === 1) return lost();
+		await new Promise<void>((resolve) => (release = resolve));
+		return Response.json(row('a', 'Trip 2'));
+	};
+	elsewhere({ is_public: true });
+	const first = store.update('a', { name: 'Trip' }), second = store.update('a', { name: 'Trip 2' });
+	expect(await first).toBe(true);
+	await vi.waitFor(() => expect(sentEdits()).toHaveLength(2));
+	expect(store.get('a')).toMatchObject({ name: 'Trip 2', pending: 'Visibility unknown' });
+	server.read = works;
+	release();
+	expect(await second).toBe(true);
+	await vi.waitFor(() => expect(store.get('a')?.pending).toBeUndefined());
+	expect(store.get('a')).toMatchObject({ name: 'Trip 2', is_public: true });
+});
+
+it.each<[string, () => Promise<Response>]>([['is lost', lost], ['arrives', async () => new Response(null, { status: 204 })]])('shows no cover after a removal whose answer %s, also when the library cannot be read again', async (_, answer) => {
+	const { store, server, said } = await storing(answer);
+	server.list = false;
+	expect(await store.setCover('a', null)).toBe(true);
+	expect(store.get('a')?.cover_url).toBeNull();
+	expect(await said()).toEqual([]);
+});
+
+it('says that a duplicate failed when it was not sent, and that it could not check one that was', async () => {
+	const { store, said } = await storing(lost), { navigator } = globalThis;
+	vi.stubGlobal('navigator', {});
+	await store.duplicate('a');
+	expect(sentEdits()).toEqual([]);
+	expect(await said()).toEqual(['We couldn’t duplicate that playlist.']);
+	vi.stubGlobal('navigator', navigator);
+	await store.duplicate('a');
+	expect(await said()).toEqual(['We couldn’t duplicate that playlist.', 'We couldn’t check whether that playlist was duplicated.']);
+});
 
 it('keeps saying “Deleting…”, and deletes once, when the playlist is made private meanwhile', async () => {
 	const store = await loaded([row('a', 'Mix', { is_public: true })]);

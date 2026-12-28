@@ -42,7 +42,7 @@ test('the engine and its worklet are fetched at the same time, and a failed one 
 	const close = vi.fn(async () => {});
 	vi.stubGlobal('fetch', (url: string) => {
 		asked.push(url);
-		if (!url.endsWith('manifest.json')) return engine.promise;
+		if (!url.endsWith('current.json')) return engine.promise;
 		return Promise.resolve(Response.json({ wasm: 'engine.a.wasm', worklet: 'engine.worklet.a.js', protocol: ENGINE_PROTOCOL, sha256: '' }));
 	});
 	vi.stubGlobal('AudioWorkletNode', class {});
@@ -52,7 +52,7 @@ test('the engine and its worklet are fetched at the same time, and a failed one 
 	});
 
 	const load = EngineClient.load();
-	await vi.waitFor(() => expect(asked).toEqual(['manifest.json', 'engine.a.wasm', 'engine.worklet.a.js'].map((file) => `/player-engine/${file}`)));
+	await vi.waitFor(() => expect(asked).toEqual(['current.json', 'engine.a.wasm', 'engine.worklet.a.js'].map((file) => `/player-engine/${file}`)));
 	engine.resolve(new Response(null, { status: 503 }));
 	await expect(load).rejects.toMatchObject({ code: 'wasm_failed' });
 	expect(close).toHaveBeenCalledOnce();

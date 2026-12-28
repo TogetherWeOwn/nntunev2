@@ -1,6 +1,7 @@
 {
 	"$schema": "./node_modules/oxlint/configuration_schema.json",
 	"plugins": ["typescript"],
+	"jsPlugins": ["./oxlint-plugin.mjs"],
 	"categories": {
 		"correctness": "off",
 		"suspicious": "off",
@@ -12,6 +13,7 @@
 	},
 	"ignorePatterns": [".svelte-kit/**", "build/**", ".wrangler/**", "dist/**"],
 	"rules": {
+		"nntune/no-timed-route": "error",
 		"typescript/no-floating-promises": "error",
 		"typescript/no-misused-promises": "error",
 		"typescript/switch-exhaustiveness-check": [

@@ -115,7 +115,7 @@ export function createMediaController(
 	let endGeneration = 0;
 	let playIntent = 0;
 	let pauses = 0;
-	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean } | undefined;
+	let pendingGrant: { trackId: string; retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; current: () => boolean; atEnd?: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
 	const sound = createNativeSound();
@@ -540,14 +540,13 @@ export function createMediaController(
 		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void;
 			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined; wanted?: () => boolean } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
-		const intent = playIntent;
+		const intent = playIntent, revision = queue.revision, position = positionIntent, version = attachmentVersion;
+		const current = (): boolean => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
+			intent === playIntent && position === positionIntent && version === attachmentVersion && (!request.atEnd || request.atEnd());
 		const request: NonNullable<typeof pendingGrant> = {
-			retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent
+			trackId, retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent, current
 		};
 		pendingGrant = request;
-		const revision = queue.revision, position = positionIntent, version = attachmentVersion;
-		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
-			intent === playIntent && position === positionIntent && version === attachmentVersion && (!request.atEnd || request.atEnd());
 		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
@@ -584,7 +583,10 @@ export function createMediaController(
 			return currentEntry ? mergeTrackIdentity(track, currentEntry) : track;
 		});
 		if (!grant) tracks[index] = withTrackStream(tracks[index]!, streamUrl);
-		if (!selection.commit(selectTrack({ ...base, tracks }, index), grant) || !source.isCurrent() || destroyed) return;
+		// A song of the same move that still loads can have learned its artist too.
+		const live = queue.snapshot.transfer === base.transfer ? queue.snapshot.loading : undefined;
+		const loading = base.loading?.map((entry) => live?.find(({ position }) => position === entry.position) ?? entry);
+		if (!selection.commit(selectTrack({ ...base, tracks, ...(loading && { loading }) }, index), grant) || !source.isCurrent() || destroyed) return;
 		const share = deferredShare?.target.trackId === target.id ? deferredShare : undefined;
 		if (share) deferredShare = undefined;
 		const restoreShare = share && captureShareSeek(share.intent, share.target, share.current);
@@ -1005,6 +1007,10 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
+		get playIntent() { return playIntent; },
+		get awaitingCurrentGrant() {
+			return !!pendingGrant && pendingGrant.trackId === currentTrack(queue.snapshot)?.id && pendingGrant.current();
+		},
 		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();

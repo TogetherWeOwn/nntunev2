@@ -6,7 +6,9 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 import production_migrate
@@ -57,6 +59,24 @@ class MigratePending(unittest.TestCase):
     def test_already_complete_ledger_applies_nothing(self):
         calls = self.run_pending(environment(), rows=(LEDGER, LEDGER))
         self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 0)
+
+    def write(self, rows, **over):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "ledger.json")
+            with mock.patch.object(production_migrate, "migrate_pending", lambda env, *, query, apply:
+                                   production_migrate.write_ledger(env, path, query=query)):
+                self.run_pending(environment(), rows=(rows,), **over)
+            self.assertFalse(any(isinstance(call, tuple) for call in self.calls), "reading the ledger applied something")
+            return json.loads(path.read_text())
+
+    def test_the_ledger_file_names_what_production_has_and_lacks(self):
+        self.assertEqual(self.write(LEDGER[:-2]), {"applied": [row[:2] for row in LEDGER[:-2]], "pending": [row[0] for row in LEDGER[-2:]]})
+        self.assertEqual(self.write(LEDGER), {"applied": [row[:2] for row in LEDGER], "pending": []})
+
+    def test_the_ledger_file_needs_a_valid_production_ledger(self):
+        for rows, over in ((LEDGER[:1] + LEDGER[2:], {}), (LEDGER[:-1], {"guard": "f"}), (LEDGER, {"observed": "99:nntunev2_production"})):
+            with self.subTest(rows=len(rows), **over), self.assertRaises(ValueError):
+                self.write(rows, **over)
 
     def test_refuses_a_writable_or_short_ledger_before_applying(self):
         for label, before, guard in (

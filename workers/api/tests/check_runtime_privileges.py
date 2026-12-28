@@ -64,6 +64,7 @@ ID = "00000000-0000-0000-0000-000000000001"
 # on mb_title_trigrams, for one.
 LOOKUPS = (
     "mb_artist_like('%Performer%')", "mb_release_like('%Album%')", "mb_artist_search('Performer', 1, 0)",
+    "mb_release_first('%', 20)",  # No trigram narrows this pattern, so it reads the ranked pages.
     "mb_release_search('Album', 1, 0)", "mb_recording_search('Track', 1, 0)", f"mb_artist_lookup('{{{ID}}}')",
     f"mb_release_lookup('{{{ID}}}')", f"mb_recording_lookup('{{{ID}}}')", f"mb_release_group_lookup('{ID}')",
     f"mb_linked_releases('{ID}', 'artist')", f"mb_tracks_for_release('{ID}')", f"mb_tracks_for_recording('{ID}')",

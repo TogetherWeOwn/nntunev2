@@ -155,6 +155,30 @@ test('a page that was open before another device changed the order does not undo
 	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual([...theirs.slice(0, 4), theirs[5], theirs[4]]);
 });
 
+for (const addBack of [false, true]) test(`moving a song after ${addBack ? 're-adding a removed song' : 'a duplicate add'} keeps the order in sync`, async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const mix = api.playlists.get('mix')!, grips = page.locator('.grip');
+	await page.getByRole('button', { name: 'More options for Northern Drift', exact: true }).click();
+	mix.track_mbids = addBack ? mixed.slice(1) : [mixed[1]!, mixed[0]!, ...mixed.slice(2)];
+	await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
+	await page.getByRole('menuitemcheckbox', { name: /Late night drive/ }).click();
+	await expect(page.getByText(/(Added to|Already in) Late night drive/)).toBeVisible();
+	if (addBack) {
+		expect(mix.track_mbids).toEqual([...mixed.slice(1), mixed[0]]);
+		await expect(grips.last()).toHaveAccessibleName(/Northern Drift/);
+	} else mix.track_mbids = mixed.slice();
+	const put = page.waitForResponse((response) => response.request().method() === 'PUT');
+	await grips.nth(addBack ? 5 : 3).press('Alt+ArrowUp');
+	const code = (await put).status();
+	if (addBack) {
+		expect(code).toBe(204);
+		expect(mix.track_mbids).toEqual([...mixed.slice(1, 5), mixed[0], mixed[5]]);
+	} else {
+		expect(code).toBe(409);
+		expect(mix.track_mbids.slice(0, 2)).toEqual(mixed.slice(0, 2));
+	}
+});
+
 test('rows reorder from the keyboard and by dragging, and the new order is saved', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
@@ -192,7 +216,7 @@ test('a drag ends when an earlier edit fails and the list loads again', async ({
 	await page.mouse.move(grip.x + 8, 495, { steps: 4 });
 	await expect(page.locator('html')).toHaveAttribute('data-row-dragging');
 	goOffline();
-	await expect(page.getByText('We couldn’t remove that song.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that song was removed.')).toBeVisible();
 	await expect(list.getByRole('listitem')).toHaveCount(6);
 	await expect(page.locator('html')).not.toHaveAttribute('data-row-dragging');
 	const scrolled = await page.evaluate(async () => {
