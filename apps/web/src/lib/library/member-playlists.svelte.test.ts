@@ -145,7 +145,11 @@ it('keeps only the newest text of Edit details, and nothing once that is saved',
 });
 
 it('forgets text of Edit details that was saved although its answer was lost', async () => {
-	const store = await editing(() => row('a', 'Mix', { description: 'Hills' }), cutOff);
+	let arrived = false;
+	const store = await editing(() => row('a', 'Mix', { description: arrived ? 'Hills' : '' }), () => {
+		arrived = true;
+		return cutOff();
+	});
 	store.saveDetails('a', { name: 'Run', description: 'Hills' });
 	await vi.waitFor(() => expect(store.get('a')?.name).toBe('Mix'));
 	expect(patches()).toBe(1);
@@ -241,6 +245,57 @@ it('sends no photo while it cannot read which one the server has, and keeps it',
 	expect(at.sent).toEqual([]);
 	expect(store.unsavedDetails('a')).toEqual({ cover: photos[0] });
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t save the cover.']);
+});
+
+/**
+ * Every short history of one thing that Edit details keeps: whether my save arrived, with its answer lost either way, and then up to two changes on another
+ * device, also back to what was there first. Then another field is saved here with the dialog as it opens. The newest change has to stay.
+ * One limit is left: nothing tells that text was changed and then put back exactly as it was before mine. Then mine is still offered, and goes out with Save.
+ */
+const steps = (from: string, values: readonly string[], length: number): string[][] => length === 0 ? [[]]
+	: [[], ...values.filter((value) => value !== from).flatMap((value) => steps(value, values, length - 1).map((rest) => [value, ...rest]))];
+const histories = (['cover', 'name', 'description'] as const).flatMap((key) => [true, false].flatMap((arrived) =>
+	steps(arrived ? 'mine' : 'first', ['first', 'other'], 2).map((later) => ({ key, arrived, later }))));
+it.each(histories)('keeps the newest $key when mine arrived ($arrived) without an answer and another device then made it $later', async ({ key, arrived, later }) => {
+	for (const read of ['before', 'open', 'save']) {
+		newBrowser();
+		const blobs = new Map(['other', 'mine'].map((one) => [one, new Blob([one])]));
+		const server = { cover: 'first', name: 'first', description: 'first', cover_version: 0 };
+		const set = (what: 'cover' | 'name' | 'description', value: string) => { server[what] = value; if (what === 'cover') server.cover_version++; };
+		const shown = () => ({ ...row('a', server.name), description: server.description, cover_version: server.cover_version,
+			cover_url: server.cover === 'first' ? null : `/v1/playlist-covers/a/${server.cover_version}` });
+		let net: 'up' | 'losing' | 'down' = 'up';
+		fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+			if (init.method === 'GET') {
+				if (net === 'down') throw new TypeError('Failed to fetch');
+				return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+			}
+			if (net === 'up' || arrived) {
+				if (init.method === 'PATCH') for (const [what, value] of Object.entries(JSON.parse(init.body as string))) set(what as 'name', value as string);
+				else set('cover', init.method === 'DELETE' ? 'first' : [...blobs].find(([, blob]) => blob === init.body)![0]);
+			}
+			if (net !== 'up') { net = 'down'; throw new TypeError('Failed to fetch'); }
+			return Response.json(shown());
+		});
+		const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+		const settled = async () => { for (let n = 0; n < 25; n++) await turn(); };
+		await store.load();
+		net = 'losing';
+		store.saveDetails('a', { [key]: key === 'cover' ? blobs.get('mine') : 'mine' });
+		await settled();
+		expect(server[key]).toBe(arrived ? 'mine' : 'first');
+		for (const value of later) set(key, value);
+		net = 'up';
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		if (read === 'open') await store.read('a');
+		const other = key === 'description' ? 'name' : 'description';
+		store.saveDetails('a', { ...restored, [other]: 'edited' }, restored);
+		await settled();
+		const putBack = key !== 'cover' && later.at(-1) === 'first';
+		expect([read, server[key], server[other]]).toEqual([read, putBack ? 'mine' : later.at(-1) ?? 'mine', 'edited']);
+		if (!putBack) expect([store.get('a')?.[other], key === 'cover' || store.get('a')?.[key] === server[key]]).toEqual(['edited', true]);
+	}
 });
 
 it.each([['failed', true], ['is still on its way', false]])('keeps no text of Edit details for the next account when the save %s', async (_, ended) => {

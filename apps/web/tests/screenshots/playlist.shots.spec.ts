@@ -109,7 +109,6 @@ const editDetails = async (page: Page) => {
 	return page.getByRole('dialog', { name: 'Edit details' });
 };
 const cut = (route: Route) => route.abort();
-const notSaved = (page: Page) => page.getByText('We couldn’t check whether that change was saved.');
 
 for (const offline of [false, true]) test(`Edit details keeps the text when ${offline ? 'the connection is gone' : 'only the save is lost'}, and Save sends it again`, async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
@@ -121,7 +120,8 @@ for (const offline of [false, true]) test(`Edit details keeps the text when ${of
 	await dialog.getByLabel('Description').fill('Easy pace, then hills.');
 	await dialog.getByRole('button', { name: 'Save' }).click();
 	await expect(dialog).toHaveCount(0);
-	await expect(notSaved(page)).toBeVisible();
+	// Without a connection nothing is sent, so there is nothing to check.
+	await expect(page.getByText(offline ? 'We couldn’t save that change.' : 'We couldn’t check whether that change was saved.')).toBeVisible();
 	const retry = page.getByRole('main').getByRole('button', { name: 'Try again' });
 	if (offline) await expect(retry).toBeVisible();
 	down = false;
@@ -206,6 +206,41 @@ for (const first of [true, false]) for (const offline of [false, true]) test(`a 
 	await page.waitForLoadState('networkidle');
 	expect(api.calls.filter((call) => !call.startsWith('GET'))).toEqual(['PUT /v1/me/playlists/mix/cover', 'DELETE /v1/me/playlists/mix/cover', 'PATCH /v1/me/playlists/mix']);
 	expect(mix.cover).toBe(false);
+});
+
+test('a rename does not bring back a description that was saved without an answer and then changed in another tab', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix'), mix = api.playlists.get('mix')!;
+	await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
+	let down = false;
+	await page.route('**/v1/me/playlists**', (route) => {
+		if (down) return cut(route);
+		if (route.request().method() !== 'PATCH' || mix.description === 'Mine.') return route.fallback();
+		down = true;
+		return api.handle({ request: () => route.request(), fulfill: () => cut(route) } as unknown as Route);
+	});
+	let dialog = await editDetails(page);
+	await dialog.getByLabel('Description').fill('Mine.');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByText('We couldn’t check whether that change was saved.')).toBeVisible();
+	expect(mix.description).toBe('Mine.');
+
+	const other = await page.context().newPage();
+	await open(other, origin, 'mix', api);
+	const theirs = await editDetails(other);
+	await theirs.getByLabel('Description').fill('Newer.');
+	await theirs.getByRole('button', { name: 'Save' }).click();
+	await expect.poll(() => mix.description).toBe('Newer.');
+
+	await page.unroute('**/v1/me/playlists**');
+	await installPlaylistMocks(page, api);
+	await page.getByRole('main').getByRole('button', { name: 'Try again' }).click();
+	dialog = await editDetails(page);
+	await dialog.getByLabel('Name').fill('Morning run');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect.poll(() => mix.name).toBe('Morning run');
+	await page.waitForLoadState('networkidle');
+	expect(mix.description).toBe('Newer.');
+	await expect(page.locator('header.collection').getByText('Newer.')).toBeVisible();
 });
 
 test('Cancel keeps a photo whose save failed behind the open dialog', async ({ page, origin }) => {
