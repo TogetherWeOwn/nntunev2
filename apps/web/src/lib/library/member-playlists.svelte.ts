@@ -726,7 +726,7 @@ function createMemberPlaylists() {
 			}
 			const message = 'We couldn’t add that song.', have = tracks.get(id);
 			const unseen = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
-			if (unseen.length === mbids.length) {
+			if (!have || unseen.length === mbids.length) {
 				return change(message, () => {
 					if (have) {
 						setTracks(id, [...have, ...unseen]);
@@ -739,7 +739,7 @@ function createMemberPlaylists() {
 			}
 			if (gone(id, message)) return false;
 			const at = epoch;
-			if (have && unseen.length) {
+			if (unseen.length) {
 				setTracks(id, [...have, ...unseen]);
 				patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
 			}
@@ -747,21 +747,21 @@ function createMemberPlaylists() {
 			try {
 				// Another device can have removed the song since this page read the playlist, so ask in the same write lane as later edits.
 				const run = write(async (api) => {
-					const found = await api.readPlaylist(id);
+					const since = replies, found = await api.readPlaylist(id);
 					if (!current(at)) return;
 					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
-					if (!fresh.length) return { added: false, order: found.track_mbids };
+					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
 					sent = true;
 					await sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]);
-					return { added: true, order: [...found.track_mbids, ...fresh] };
+					const track_mbids = [...found.track_mbids, ...fresh];
+					return { added: true, playlist: { ...found, track_mbids, track_count: track_mbids.length }, since };
 				}, id);
 				const mine = lanes.get(id);
 				const result = await run;
 				if (!current(at) || !result) return false;
-				if (lanes.get(id) === mine) {
-					setTracks(id, result.order);
-					confirmed.set(id, result.order);
-					patchRow(id, { track_count: result.order.length });
+				const alone = lanes.get(id) === mine && !waiting.some((ask) => ask.id === id);
+				if (alone || result.playlist.track_mbids.join() !== [...have, ...unseen].join()) {
+					void reconcile(at, result.playlist, result.since, alone);
 				}
 				if (!result.added) {
 					pushToast(`Already in ${nameOf(id)}`);

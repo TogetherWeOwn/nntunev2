@@ -323,13 +323,27 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 	await store.read('a');
 	songs = [MBID(2), MBID(1)];
 	delayNextGet = true;
-	const before = calls().length;
-	const adding = store.add('a', [MBID(1)]);
+	let before = calls().length;
+	let adding = store.add('a', [MBID(1)]);
 	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
-	const reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
+	let reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
 	releaseGet();
 	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
 	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2)));
+	expect(songs).toEqual([MBID(2), MBID(1)]);
+
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1), MBID(3), MBID(4)];
+	delayNextGet = true;
+	before = calls().length;
+	adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	reordering = store.reorderTracks('a', [MBID(1), MBID(2), MBID(4), MBID(3)]);
+	releaseGet();
+	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2), MBID(3), MBID(4)));
+	expect(songs).toEqual([MBID(2), MBID(1), MBID(3), MBID(4)]);
 
 	// 4. Enhance passes its own captured precondition so a remote reorder during readRadio + mixed add is not overwritten.
 	songs = [MBID(1), MBID(2)];
@@ -346,6 +360,73 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 	releaseRadio();
 	await enhancing;
 	expect(songs).toEqual([MBID(3), MBID(2), MBID(1), MBID(4)]);
+});
+
+it('reconciles tracks and confirmed order after a Rename joins an Add re-read', async () => {
+	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
+	let name = 'Mix', songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', name, { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', name, { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'PATCH') {
+			name = (JSON.parse(init.body as string) as { name?: string }).name ?? name;
+			return Response.json(row('a', name, { track_count: songs.length }));
+		}
+		if (init.method === 'PUT') {
+			const from = new URL(url).searchParams.get('from');
+			if (from && from !== hash(songs)) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			songs = (JSON.parse(init.body as string) as { track_mbids: string[] }).track_mbids;
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', name, { track_count: songs.length })] });
+	});
+
+	// Re-add + Rename: server becomes [2, 3, 1]; tracks and confirmed order must reconcile to 3 rows, not stay at 2.
+	await store.read('a');
+	songs = [MBID(2), MBID(3)];
+	delayNextGet = true;
+	let before = calls().length;
+	let adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	let renaming = store.update('a', { name: 'Renamed' });
+	await turn();
+	expect(calls().slice(before).filter((call) => call.startsWith('PATCH'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, renaming])).toEqual([true, true]);
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(2), MBID(3), MBID(1)]));
+	expect(store.get('a')).toMatchObject({ name: 'Renamed', track_count: 3 });
+	expect(songs).toEqual([MBID(2), MBID(3), MBID(1)]);
+	expect(await store.reorderTracks('a', [MBID(3), MBID(2), MBID(1)])).toBe(true);
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1)]);
+
+	// Duplicate-only remote reorder + Rename: server stays [2, 1]; tracks and confirmed order must reconcile.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1)];
+	delayNextGet = true;
+	before = calls().length;
+	adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	renaming = store.update('a', { name: 'Renamed 2' });
+	await turn();
+	expect(calls().slice(before).filter((call) => call.startsWith('PATCH'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, renaming])).toEqual([true, true]);
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(2), MBID(1)]));
+	expect(store.get('a')).toMatchObject({ name: 'Renamed 2', track_count: 2 });
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(songs).toEqual([MBID(1), MBID(2)]);
 });
 
 it('sends writes to one playlist one after another', async () => {
