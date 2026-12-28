@@ -72,7 +72,14 @@ mod metadata_correction {
         c.on(12, 15, 6);
         c.on(13, 15, 6);
         c.published(6, 15, 12);
-        c.0.push("UPDATE tracks t SET title = r.title FROM mb_recording r WHERE r.mbid = t.mbid".into());
+        c.0.push("UPDATE tracks SET medium_no = medium_no + 1000".into());
+        c.0.push(
+            "UPDATE tracks t SET title = r.title, medium_no = m.medium_no, track_no = m.track_no
+             FROM mb_recording r, mb_track m
+             WHERE r.mbid = t.mbid AND m.release_mbid = t.release_id
+               AND m.recording_mbid = t.mbid"
+                .into(),
+        );
         c.0
     }
 
@@ -326,7 +333,11 @@ mod metadata_correction {
         }
         let audio = rows(&db, &AUDIO).await;
         assert_eq!(opens(10).await, (200, Some(uid(TRACK, 1))));
-        assert_eq!(script(&[]).unwrap()["corrections"], serde_json::json!([]));
+        let before = script(&[]).unwrap();
+        assert_eq!(
+            (&before["corrections"], &before["review"], &before["unchanged"]),
+            (&serde_json::json!([]), &serde_json::json!([]), &serde_json::json!(6))
+        );
 
         // The gap: after the mirror's correction the saved songs open nothing, and the album lists
         // the new recording without its audio.
