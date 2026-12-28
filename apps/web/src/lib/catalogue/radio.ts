@@ -91,7 +91,7 @@ export async function enhancePlaylist(id: string, session: AccountSession | unde
 		if (!(await memberPlaylists.add(id, added))) return;
 		const fresh = [...added];
 		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
-		await memberPlaylists.reorderTracks(id, [...order, ...fresh]);
+		await memberPlaylists.reorderTracks(id, [...order, ...fresh], [...before, ...added]);
 		if (!session.isCurrent()) return;
 		pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
 			action: { label: 'Undo', run: () => void (session.isCurrent() && Promise.all(added.map((mbid) => memberPlaylists.removeTrack(id, mbid)))) }
