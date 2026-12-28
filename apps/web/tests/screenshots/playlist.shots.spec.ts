@@ -243,6 +243,40 @@ test('a rename does not bring back a description that was saved without an answe
 	await expect(page.locator('header.collection').getByText('Newer.')).toBeVisible();
 });
 
+for (const what of ['description', 'photo']) test(`a rename does not undo the ${what} of another tab after an outage in which ${what === 'photo' ? 'removing the photo' : 'another one'} was never sent`, async ({ page, origin }) => {
+	const api = seed(), mix = api.playlists.get('mix')!, isPhoto = what === 'photo';
+	mix.cover = true;
+	await open(page, origin, 'mix', api);
+	await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
+	let down = true;
+	await page.route('**/v1/me/playlists**', (route) => down ? cut(route) : route.fallback());
+	let dialog = await editDetails(page);
+	if (isPhoto) await dialog.getByRole('button', { name: 'Remove photo' }).click();
+	else await dialog.getByLabel('Description').fill('Mine.');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByText(isPhoto ? 'We couldn’t save the cover.' : 'We couldn’t save that change.')).toBeVisible();
+
+	const other = await page.context().newPage();
+	await open(other, origin, 'mix', api);
+	const theirs = await editDetails(other);
+	if (isPhoto) {
+		await theirs.locator('input[type=file]').setInputFiles(photo);
+		await other.getByRole('button', { name: 'Use photo' }).click();
+	} else await theirs.getByLabel('Description').fill('Newer.');
+	await theirs.getByRole('button', { name: 'Save' }).click();
+	await expect.poll(() => isPhoto ? mix.version : mix.description).toBe(isPhoto ? 1 : 'Newer.');
+
+	down = false;
+	await page.getByRole('main').getByRole('button', { name: 'Try again' }).click();
+	dialog = await editDetails(page);
+	await dialog.getByLabel('Name').fill('Morning run');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect.poll(() => mix.name).toBe('Morning run');
+	await page.waitForLoadState('networkidle');
+	expect(api.calls.filter((call) => !call.startsWith('GET'))).toEqual([isPhoto ? 'PUT /v1/me/playlists/mix/cover' : 'PATCH /v1/me/playlists/mix', 'PATCH /v1/me/playlists/mix']);
+	expect(mix).toMatchObject({ name: 'Morning run', description: isPhoto ? 'Slow roads and neon.' : 'Newer.', cover: true });
+});
+
 test('Cancel keeps a photo whose save failed behind the open dialog', async ({ page, origin }) => {
 	await open(page, origin, 'mix');
 	let fail = () => {};
