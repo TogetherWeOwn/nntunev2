@@ -985,6 +985,33 @@ mod plan_streams {
         }
     }
 
+    #[tokio::test]
+    async fn logout_forgets_an_away_device_even_after_lease_takeover() {
+        let rig = rig().await;
+        let a = rig.browser(MEMBER).await;
+        rig.play(&a, "laptop", 0, None).await.unwrap();
+        rig.sync(&a, "laptop", Some(0), false, 0).await;
+        rig.unheard(MEMBER, "laptop", 60).await;
+        let b = rig.browser(MEMBER).await;
+        rig.sync(&b, "phone", Some(1), true, 0).await;
+        let (_, reply) = rig.send(&b, "/v1/me/devices/phone/handoff", json!({"from":"phone","local":true})).await;
+        assert_eq!(reply["seq"], 1);
+        assert_eq!(rig.told_to(MEMBER, &b, "phone", 1, true, 0).await, ["play"]);
+        rig.play(&b, "phone", 1, None).await.unwrap();
+        assert_eq!(rig.holders(MEMBER).await, ["phone"]);
+        let away = async || rig.db.query(
+            "SELECT device_id FROM public.member_away WHERE user_id = $1", &[&MEMBER],
+        ).await.unwrap();
+        assert_eq!(away().await.len(), 1);
+        assert_eq!(rig.send(&a, "/v1/session/logout", json!({})).await.0, 200);
+        assert!(away().await.is_empty());
+        assert_eq!(rig.holders(MEMBER).await, ["phone"]);
+        assert_eq!(rig.send(&b, "/v1/session/logout", json!({})).await.0, 200);
+        let c = rig.browser(MEMBER).await;
+        let seq = rig.ask(MEMBER, &c, "tablet", "tablet", 2).await;
+        assert_eq!(rig.told_to(MEMBER, &c, "tablet", 2, true, seq - 1).await, ["play"]);
+    }
+
     /// Signing out revokes the browser's auth session before its page can send DELETE, so logout and revoke-all
     /// clear the matching browser devices, away entries, and lease places server-side without touching other sessions
     /// or service-account streams.

@@ -3,7 +3,7 @@ import type { PlayId } from '../catalogue/ids.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import type { SnapshotStorage } from '../library/cache.js';
 import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
-import { createQueue, currentTrack, type QueueState, type Track } from './queue.js';
+import { continuesQueue, createQueue, currentTrack, type QueueState, type Track } from './queue.js';
 import { createQueueRevision } from './queueRevision.js';
 
 export type LibrarySources = ReadonlyMap<string, ReadonlySet<string>>;
@@ -19,6 +19,7 @@ export function createQueueController(initial: QueueState) {
 	let librarySources: LibrarySources = new Map();
 	let operation = 0;
 	let selectionGeneration = 0;
+	let replacement = 0;
 	let alive = true;
 	let purging = false;
 	const revision = createQueueRevision();
@@ -32,6 +33,7 @@ export function createQueueController(initial: QueueState) {
 
 	return {
 		get snapshot() { return snapshot; },
+		get replacement() { return replacement; },
 		get selectionGeneration() { return selectionGeneration; },
 		get purging() { return purging; },
 		get revision() { return revision.revision; },
@@ -94,6 +96,7 @@ export function createQueueController(initial: QueueState) {
 			if (sources) librarySources = sources;
 			if (snapshot === next) return;
 			if (currentTrack(snapshot)?.id !== currentTrack(next)?.id) selectionGeneration++;
+			if (!continuesQueue(snapshot.tracks, next.tracks)) replacement++;
 			snapshot = next;
 			store.set(next);
 			if (isCurrentOperation(receipt)) persistence.save(next);
@@ -106,6 +109,7 @@ export function createQueueController(initial: QueueState) {
 			operation += 1;
 			revision.revoke();
 			librarySources = new Map();
+			replacement++;
 			const previous = snapshot;
 			selectionGeneration++;
 			if (previous.tracks.length || previous.currentIndex !== -1) snapshot = createQueue([]);

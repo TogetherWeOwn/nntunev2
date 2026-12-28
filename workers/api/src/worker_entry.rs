@@ -5603,6 +5603,7 @@ impl Store for PgStore {
     async fn device_sync(
         &self,
         user_id: &str,
+        account_session: &str,
         sync: &crate::member_devices::Sync,
     ) -> Result<crate::member_devices::SyncOutcome, StoreError> {
         use crate::member_devices as devices;
@@ -5638,6 +5639,7 @@ impl Store for PgStore {
                             (&queue_rev, Type::TEXT),
                             (&i64::from(sync.visit), Type::INT8),
                             (&!sync.bounded, Type::BOOL),
+                            (&account_session, Type::TEXT),
                         ],
                     )
                     .await
@@ -5977,6 +5979,7 @@ impl Store for PgStore {
     async fn device_unsynced(
         &self,
         user_id: &str,
+        account_session: &str,
         device_id: &str,
         visit: u32,
         report: &crate::member_devices::Unsynced,
@@ -5984,7 +5987,15 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let db = self.connect().await?;
-                crate::member_devices::unsynced(&db, user_id, device_id, visit, report).await
+                crate::member_devices::unsynced(
+                    &db,
+                    user_id,
+                    account_session,
+                    device_id,
+                    visit,
+                    report,
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )

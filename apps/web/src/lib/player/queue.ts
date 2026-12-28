@@ -140,13 +140,61 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 	return { ...state, currentIndex: index };
 }
 
-/** `later` with the entry current that `state` has as current, or undefined once that one is gone. A song can be in the queue twice, so
- * its copies are counted. */
+// A repeated song can even share the same Track object. Carry occurrence identity
+// through positional edits without adding anything to saved or transferred queues.
+type Entries = { family: symbol; ids: symbol[] };
+const entries = new WeakMap<Track[], Entries>();
+function occurrences(tracks: Track[]): Entries {
+	let rows = entries.get(tracks);
+	if (!rows) {
+		rows = { family: Symbol(), ids: tracks.map(() => Symbol()) };
+		entries.set(tracks, rows);
+	}
+	return rows;
+}
+
+/** Preserve row identity across insertions and metadata updates. A replacement
+ * queue must not inherit the previous transfer's outstanding reads. */
+export function continuesQueue(before: Track[], after: Track[]): boolean {
+	if (before === after) return true;
+	const previous = occurrences(before);
+	const known = entries.get(after);
+	if (known) return previous.family === known.family;
+	if (before.length && before.length === after.length && before.every((row, i) => row.id === after[i]!.id)) {
+		entries.set(after, previous);
+		return true;
+	}
+	const positions = new Map<Track, symbol[]>();
+	for (let i = before.length - 1; i >= 0; i--) {
+		const track = before[i]!;
+		const copies = positions.get(track) ?? [];
+		copies.push(previous.ids[i]!);
+		positions.set(track, copies);
+	}
+	let shared = false;
+	const ids = after.map((track) => {
+		const id = positions.get(track)?.pop();
+		if (id) shared = true;
+		return id ?? Symbol();
+	});
+	if (shared) entries.set(after, { family: previous.family, ids });
+	return shared;
+}
+
 export function selectSame(state: QueueState, later: QueueState): QueueState | undefined {
-	const id = currentTrack(state)?.id;
-	const copies = later.tracks.flatMap((track, index) => track.id === id ? [index] : []);
-	const before = state.tracks.slice(0, state.currentIndex).filter((track) => track.id === id).length;
-	return copies.length ? selectTrack(later, copies[Math.min(before, copies.length - 1)]!) : undefined;
+	const track = currentTrack(state);
+	if (!track) return;
+	const from = occurrences(state.tracks), to = occurrences(later.tracks);
+	if (from.family === to.family) {
+		const index = to.ids.indexOf(from.ids[state.currentIndex]!);
+		return index < 0 ? undefined : selectTrack(later, index);
+	}
+	// A rebuilt queue may contain fresh track objects. Do not guess which
+	// occurrence disappeared if there are fewer copies than before.
+	const copies = later.tracks.flatMap((item, index) => item.id === track.id ? [index] : []);
+	if (copies.length < state.tracks.filter((item) => item.id === track.id).length) return;
+	const before = state.tracks.slice(0, state.currentIndex).filter((item) => item.id === track.id).length;
+	return selectTrack(later, copies[before]!);
 }
 
 export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
@@ -316,6 +364,10 @@ export function moveTrack(state: QueueState, from: number, to: number): QueueSta
 	const tracks = [...state.tracks];
 	const [moved] = tracks.splice(from, 1);
 	tracks.splice(to, 0, moved!);
+	const { family, ids: previous } = occurrences(state.tracks);
+	const ids = [...previous];
+	ids.splice(to, 0, ...ids.splice(from, 1));
+	entries.set(tracks, { family, ids });
 	// By position, not id: a queue may hold the same edition twice.
 	const current = state.currentIndex;
 	const currentIndex = current < 0 ? current : from === current ? to
@@ -349,6 +401,10 @@ export function removeTrack(state: QueueState, index: number): QueueState {
 	if (!Number.isInteger(index) || index < 0 || index >= len) return state;
 	const tracks = [...state.tracks];
 	tracks.splice(index, 1);
+	const { family, ids: previous } = occurrences(state.tracks);
+	const ids = [...previous];
+	ids.splice(index, 1);
+	entries.set(tracks, { family, ids });
 	if (tracks.length === 0) return { tracks, currentIndex: -1 };
 	let currentIndex = state.currentIndex;
 	if (index < currentIndex) currentIndex -= 1;

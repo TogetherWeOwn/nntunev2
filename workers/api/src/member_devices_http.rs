@@ -31,7 +31,11 @@ where
     let Some(sync) = Sync::parse(&req.body) else {
         return invalid_request();
     };
-    match ctx.store.device_sync(&claims.user_id, &sync).await {
+    match ctx
+        .store
+        .device_sync(&claims.user_id, &claims.session_id, &sync)
+        .await
+    {
         Ok(SyncOutcome::Synced(reply)) => json_response(
             200,
             serde_json::json!({
