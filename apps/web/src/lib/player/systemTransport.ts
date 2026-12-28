@@ -24,7 +24,9 @@ export function bindSystemTransport(
 		if (!signal.aborted && readTrack()) action();
 	};
 	const handlers = {
-		onPlay: guard(() => void playCurrent()), onPause: guard(pauseCurrent),
+		onPlay: guard(() => void playCurrent()),
+		// A tab that missed an account switch has no current track but still plays this audio.
+		onPause: () => { if (!signal.aborted) pauseCurrent(); },
 		onNext: onNext && guard(onNext), onPrevious: onPrevious && guard(onPrevious)
 	};
 	let published: Track | null = null;

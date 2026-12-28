@@ -18,9 +18,9 @@ const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ART = /^\/v1\/art\/(?:placeholder|[a-z-]+\/[a-f0-9-]{36}\/\d+)$/;
 const TIMEOUT_MS = 5_000;
 
-const text = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value : null);
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 const optionalText = (value: unknown) => (value === null ? null : text(value));
-const year = (value: unknown) => (value === null ? null : Number.isSafeInteger(value) ? (value as number) : undefined);
+const year = (value: unknown) => (value === null ? null : typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined);
 
 function parse(kind: SharedKind, mbid: string, body: unknown): Share {
 	const row = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
@@ -29,7 +29,7 @@ function parse(kind: SharedKind, mbid: string, body: unknown): Share {
 	const album = optionalText(row.album);
 	const first = year(row.year);
 	const art = row.art_url;
-	if (row.kind !== kind || row.mbid !== mbid || !title || artist === undefined || album === undefined ||
+	if (row.kind !== kind || row.mbid !== mbid || title === undefined || artist === undefined || album === undefined ||
 		first === undefined || typeof art !== 'string' || !ART.test(art)) {
 		throw new ShareUnavailableError('The share response is malformed');
 	}

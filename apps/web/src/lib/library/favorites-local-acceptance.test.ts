@@ -37,12 +37,12 @@ describe('favorites auth-boundary clearing', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('[FAV-U01] crossing the auth boundary clears the scoped favorites key', () => {
+	it('[FAV-U01] crossing the auth boundary clears the scoped favorites key', async () => {
 		const { session, local } = installWindow();
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 		local.setItem(scopedFavoritesKey('account-a'), JSON.stringify(['track-a', 'track-b']));
 
-		invalidateLibraryCache();
+		await invalidateLibraryCache();
 
 		expect(
 			local.getItem(scopedFavoritesKey('account-a')),
@@ -51,12 +51,12 @@ describe('favorites auth-boundary clearing', () => {
 		expect(session.getItem(LIBRARY_AUTH_CONTEXT_KEY)).toBeNull();
 	});
 
-	it('[FAV-U02] crossing the auth boundary clears the legacy unscoped favorites key', () => {
+	it('[FAV-U02] crossing the auth boundary clears the legacy unscoped favorites key', async () => {
 		const { session, local } = installWindow();
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 		local.setItem(FAVORITES_KEY_BASE, JSON.stringify(['track-legacy']));
 
-		invalidateLibraryCache();
+		await invalidateLibraryCache();
 
 		expect(
 			local.getItem(FAVORITES_KEY_BASE),

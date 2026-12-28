@@ -68,7 +68,7 @@ fn not_eligible() -> Response {
 }
 
 /// A JSON object body only: serde structs also accept positional arrays.
-fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
+pub(super) fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     if req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
         return None;
     }

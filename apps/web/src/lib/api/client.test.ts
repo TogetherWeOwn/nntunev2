@@ -57,15 +57,16 @@ describe('ApiClient.fetchPlayPiece', () => {
 		}) as unknown as typeof fetch;
 		const client = new ApiClient({ baseUrl: '', fetchFn });
 		const signal = new AbortController().signal;
-		const piece = await client.fetchPlayPiece('track', 'tab', 'play', 0, signal);
+		const read = (response: Response) => response.arrayBuffer();
+		const piece = await client.fetchPlayPiece('track', 'tab', 'play', 0, signal, read);
 		expect(piece.kind === 'piece' && [...new Uint8Array(piece.bytes)]).toEqual([1, 2, 3]);
 		expect(urls).toEqual(['/v1/plays/pieces/track/tab/play/0']);
-		expect(await client.fetchPlayPiece('track', 'tab', 'play', 1, signal)).toEqual({ kind: 'budget', retryAfterSeconds: 7 });
-		expect(await client.fetchPlayPiece('track', 'tab', 'play', 2, signal)).toEqual({ kind: 'superseded' });
-		expect(await client.fetchPlayPiece('track', 'tab', 'play', 3, signal)).toEqual({ kind: 'not_found' });
-		await expect(client.fetchPlayPiece('track', 'tab', 'play', 4, signal)).rejects.toBeInstanceOf(ApiError);
-		await expect(client.fetchPlayPiece('track', 'tab', 'play', -1, signal)).rejects.toBeInstanceOf(RangeError);
-		await expect(new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }).fetchPlayPiece('track', 'tab', 'play', 0, signal)).rejects.toThrow('same-origin');
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 1, signal, read)).toEqual({ kind: 'budget', retryAfterSeconds: 7 });
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 2, signal, read)).toEqual({ kind: 'superseded' });
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 3, signal, read)).toEqual({ kind: 'not_found' });
+		await expect(client.fetchPlayPiece('track', 'tab', 'play', 4, signal, read)).rejects.toBeInstanceOf(ApiError);
+		await expect(client.fetchPlayPiece('track', 'tab', 'play', -1, signal, read)).rejects.toBeInstanceOf(RangeError);
+		await expect(new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }).fetchPlayPiece('track', 'tab', 'play', 0, signal, read)).rejects.toThrow('same-origin');
 	});
 });
 
@@ -408,6 +409,7 @@ describe('one-shot writes', () => {
 		['issueMemberInvite', (api) => api.issueMemberInvite(signal()), { code, expires_at: 1_800_000_000 }],
 		['createTrackRequest', (api) => api.createTrackRequest('recording', 'a1b2c3d4-e5f6-4789-8abc-def012345678', signal()), null],
 		['setAdminTrackRequestStatus', (api) => api.setAdminTrackRequestStatus('r1', 'fulfilled', { status: 'open', revision: 1 }, signal()), null],
+		['writePlanStreams', (api) => api.writePlanStreams('plus', 2, 1, signal()), null],
 		['setRippingDetector', (api) => api.setRippingDetector(true, signal()), null],
 		['setApiPlaybackApproval', (api) => api.setApiPlaybackApproval('u1', true, signal()), null],
 		['setApiPlaybackSwitch', (api) => api.setApiPlaybackSwitch(true, signal()), null],
