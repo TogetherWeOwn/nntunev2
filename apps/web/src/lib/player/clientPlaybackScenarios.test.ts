@@ -172,7 +172,7 @@ function openClient() {
 		'set-volume': ({ to }) => player.media.sound.setVolume(to!),
 		'set-speed': ({ to }) => player.media.speed.set(to!),
 		'sleep-at-end-of-song': () => player.media.sleepTimer.start({ kind: 'end-of-track' }, ''),
-		'pick': ({ song }) => { claimPlay(); player.playQueued(song!); },
+		'pick': ({ song }) => { claimPlay(); player.playQueued(at(song)); },
 		'move': ({ song, to }) => player.moveQueuedTrack(at(song), to!),
 		'remove': ({ song }) => player.removeQueuedTrack(at(song)),
 		'clear': () => player.clearQueuedTracks(),

@@ -28,7 +28,7 @@ const unique = (rows: readonly TrackRow[]) => dedupeTracks(rows.filter((row) => 
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: PickedId): Promise<void> {
 	const playable = unique(rows);
 	const start = playable.find((track) => track.id === startId) ?? playable.find((track) => !isQueueTrackBlocked(track)) ?? playable[0];
-	if (start) await playQueue(player, playable, start.id);
+	if (start) await playQueue(player, playable, playable.indexOf(start));
 }
 
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {

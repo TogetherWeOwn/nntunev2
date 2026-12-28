@@ -94,6 +94,18 @@ Whole song from 0:00, no jump, on slower links (`main` to this fix: stops and to
 
 At 20 Mbps a track start still asks for 1 piece (`[0]`), and all three tracks play cleanly from 0:00.
 
+Then the player began to play a piece while it still arrives (#3255). `run.mjs` now hands over the bytes as the link delivers them. The prototype plays whole answers, so its numbers stay the same. With the same seeds, before and after that change:
+
+| | Even CD audio | CD song | 96 kHz, 24-bit song |
+| --- | --- | --- | --- |
+| Median wait for sound after a jump, 20 Mbps | 1,042 to 531 ms | 1,071 to 615 ms | 2,432 to 1,036 ms |
+| The same, 5 Mbps | 2,670 to 1,106 ms | 2,563 to 1,498 ms | 8,111 to 4,648 ms |
+| Listens of 40 that stop, 3 Mbps | 16 to 1 | 4 to 0 | 40 to 40 |
+| Listens of 40 that stop, 5 Mbps | 8 to 1 | 2 to 0 | 27 to 0 |
+| Longest silence after a quick jump, 20 Mbps | 18.4 to 19.4 s | 19.2 to 19.7 s | 17.2 to 19.0 s |
+
+The last row gets a little worse. The listening clock refills with time, and sound that starts sooner leaves it less time between two quick jumps.
+
 - **It guesses the piece from the average bitrate.** On the CD song, a jump needs 1.7 pieces on average and up to 3.
 - **It starts before it has enough.** A jump near the end of a piece plays, then stops for up to 1.2 s until the next piece arrives.
 - **Every jump costs at least 10 seconds of the listening clock.** The clock holds 60 seconds, so quick jumps soon wait for it to refill.
