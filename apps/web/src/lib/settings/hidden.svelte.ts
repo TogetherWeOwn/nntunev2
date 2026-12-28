@@ -1,9 +1,8 @@
-import { ApiError, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiError, isOtherSignIn, ownChoices, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
 import { pushToast } from '../shell/toasts.js';
-import { isOtherSignIn, ownChoices } from './own-choices.js';
 
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 

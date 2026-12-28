@@ -125,6 +125,11 @@ async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
 }
 export const heldAccountSession = () => account?.scope;
 
+/** Whose the account data in this browser is: the auth generation it was last checked in, and that sign-in's session binding. Only `-` once that is over. */
+export const LIBRARY_OWNER_KEY = 'nntune.library.owner.v1';
+/** Empty if no page of this version has checked it yet. */
+export const storageOwner = () => withStorage<[generation?: string, binding?: string]>((storage) => storage.getItem(LIBRARY_OWNER_KEY)?.split(' ') as [string, string?] ?? [], []);
+
 /** A sign-in in any tab holds the lock, so this waits for the account it leaves. */
 export const signInSettled = async (signal?: AbortSignal) => void await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', ...(signal && { signal }) }, () => {});
 

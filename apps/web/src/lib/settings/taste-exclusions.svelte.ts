@@ -1,7 +1,6 @@
-import { ApiError, reloadAfterSwitch, type TasteKind } from '../api/client.js';
+import { ApiError, isOtherSignIn, ownChoices, reloadAfterSwitch, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
-import { isOtherSignIn, ownChoices } from './own-choices.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
 

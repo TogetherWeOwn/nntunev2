@@ -1,6 +1,5 @@
-import { ApiError, DEFAULT_MEMBER_SETTINGS, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
+import { ApiError, DEFAULT_MEMBER_SETTINGS, ownChoices, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
-import { ownChoices } from './own-choices.js';
 
 function createMemberSettings() {
 	let value = $state.raw<MemberSettings>(DEFAULT_MEMBER_SETTINGS);
