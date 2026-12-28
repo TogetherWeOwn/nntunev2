@@ -108,7 +108,7 @@ const editDetails = async (page: Page) => {
 	return page.getByRole('dialog', { name: 'Edit details' });
 };
 const cut = (route: Route) => route.abort();
-const notSaved = (page: Page) => page.getByText('We couldn’t save that change.');
+const notSaved = (page: Page) => page.getByText('We couldn’t check whether that change was saved.');
 
 for (const offline of [false, true]) test(`Edit details keeps the text when ${offline ? 'the connection is gone' : 'only the save is lost'}, and Save sends it again`, async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
@@ -155,7 +155,7 @@ test('Edit details keeps a cropped photo that was not saved, until Cancel', asyn
 
 	dialog = await editDetails(page);
 	await expect(dialog.locator('.tile img')).toHaveAttribute('src', /^blob:/);
-	await expect(page.getByText('We couldn’t save the cover.').first()).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether the cover was saved.').first()).toBeVisible();
 	await saveFails();
 	expect(covers[1]!.equals(covers[0]!)).toBe(true);
 
@@ -184,7 +184,7 @@ for (const offline of [false, true]) test(`a rename does not bring back a photo 
 	let dialog = await editDetails(page);
 	await dialog.locator('input[type=file]').setInputFiles(photo);
 	await page.getByRole('button', { name: 'Use photo' }).click();
-	const known = offline ? page.getByText('We couldn’t save the cover.').waitFor() : page.waitForResponse((response) => response.url().endsWith('/v1/me/playlists'));
+	const known = offline ? page.getByText('We couldn’t check whether the cover was saved.').waitFor() : page.waitForResponse((response) => response.url().endsWith('/v1/me/playlists'));
 	await dialog.getByRole('button', { name: 'Save' }).click();
 	await known;
 	expect(mix.version).toBe(1);
@@ -220,7 +220,7 @@ test('Cancel keeps a photo whose save failed behind the open dialog', async ({ p
 	dialog = await editDetails(page);
 	await expect(dialog.getByRole('button', { name: 'Remove photo' })).toHaveCount(0);
 	fail();
-	await expect(page.getByText('We couldn’t save the cover.')).toBeAttached();
+	await expect(page.getByText('We couldn’t check whether the cover was saved.')).toBeAttached();
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	dialog = await editDetails(page);
 	await expect(dialog.locator('.tile img')).toHaveAttribute('src', /^blob:/);
@@ -315,7 +315,7 @@ test('a drag ends when an earlier edit fails and the list loads again', async ({
 	await page.mouse.move(grip.x + 8, 495, { steps: 4 });
 	await expect(page.locator('html')).toHaveAttribute('data-row-dragging');
 	goOffline();
-	await expect(page.getByText('We couldn’t remove that song.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that song was removed.')).toBeVisible();
 	await expect(list.getByRole('listitem')).toHaveCount(6);
 	await expect(page.locator('html')).not.toHaveAttribute('data-row-dragging');
 	const scrolled = await page.evaluate(async () => {
