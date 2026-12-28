@@ -15,9 +15,17 @@ function fixture(status = 'paused') {
 		setRepeat: vi.fn(),
 		sound: { state: writable({ volume: 0.5, muted: false, restricted: false, ready: true }), setVolume: vi.fn(), toggleMute: vi.fn() }
 	};
-	const player = { media, transportStatus: status, selection: { canPlay: true }, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
+	const connect: { pending?: object } = {};
+	const player = { media, connect, transportStatus: status, selection: { canPlay: true }, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
 	const help: ShortcutHelpHost = { isOpen: () => false, open: vi.fn() };
-	return { media, player, help };
+	return { media, player, help, connect };
+}
+
+/** The browser's own player, while no start waits for another device. */
+function realPlayer() {
+	const made = setup();
+	Object.assign(made.player, { connect: {} });
+	return made;
 }
 
 function press(key: string, player: AppPlayer, help: ShortcutHelpHost, flags: object = {}, scope: object = {}) {
@@ -42,8 +50,15 @@ describe('app shortcuts', () => {
 		expect(press(' ', player, help).preventDefault).not.toHaveBeenCalled();
 	});
 
+	it('Space brings up a start that waits for another device', () => {
+		const { media, player, help, connect } = fixture('unavailable');
+		connect.pending = {};
+		expect(press(' ', player, help).preventDefault).toHaveBeenCalled();
+		expect(media.playCurrent).toHaveBeenCalled();
+	});
+
 	it.each(['k', ' '])('opens a restored song that has not been opened yet with "%s"', async (key) => {
-		const { player, media, requests } = setup();
+		const { player, media, requests } = realPlayer();
 		expect([get(media.playbackStatus), media.audio]).toEqual(['unavailable', undefined]);
 		expect(press(key, player as AppPlayer, fixture().help).preventDefault).toHaveBeenCalled();
 		await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
@@ -51,7 +66,7 @@ describe('app shortcuts', () => {
 	});
 
 	it.each(['k', ' '])('retries a failed song with "%s", as the Play button does', async (key) => {
-		const { player, media, play, attach, requests } = setup();
+		const { player, media, play, attach, requests } = realPlayer();
 		await play(0);
 		const audio = attach();
 		audio.failAt(36);
@@ -64,7 +79,7 @@ describe('app shortcuts', () => {
 
 	it.each([['Play', 'k'], ['Play', ' '], ['Retry', 'k'], ['Retry', ' ']])(
 		'keeps the first %s request when "%s" is pressed before the server replies', async (action, key) => {
-			const { player, media, play, attach, delayGrant, requests } = setup();
+			const { player, media, play, attach, delayGrant, requests } = realPlayer();
 			if (action === 'Retry') {
 				await play(0);
 				attach().failAt(36);
@@ -88,7 +103,7 @@ describe('app shortcuts', () => {
 	});
 
 	it('leaves Space alone when the queue is empty', () => {
-		const { player, requests } = setup();
+		const { player, requests } = realPlayer();
 		player.clearQueuedTracks();
 		expect(press(' ', player as AppPlayer, fixture().help).preventDefault).not.toHaveBeenCalled();
 		expect(requests()).toEqual([]);

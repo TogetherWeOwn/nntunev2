@@ -3,7 +3,8 @@ import { get } from 'svelte/store';
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import type { AccountSession } from '../auth-fence.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playTracks, queuedTrack } from '../catalogue/play.js';
+import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks, queuedTrack } from '../catalogue/play.js';
+import type { PickedId } from '../catalogue/ids.js';
 import { LIBRARY_AUTH_CONTEXT_KEY } from '../library/cache.js';
 import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import type { AppPlayer } from './appPlayerContext.js';
@@ -16,7 +17,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 type State = { queue: string[]; current: string | null; playback: string; position: number | 'end' };
 type Expected = State & { upcomingInAnyOrder?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
-type Step = { do: string; expect: Expected; release?: string; from?: string; song?: string; songs?: string[]; to?: number; seconds?: number };
+type Step = { do: string; expect: Expected; release?: string; from?: string; song?: string; songs?: string[]; to?: number; seconds?: number; buffered?: boolean };
 type Song = { id: string; recording: string; title: string; artist: string; seconds: number; available: boolean };
 type Fixture = {
 	library: { songs: Song[]; releases: { id: string; title: string; songs: string[] }[] };
@@ -43,7 +44,7 @@ class Deck extends EventTarget {
 	paused = true; ended = false; seeking = false; isConnected = true;
 	volume = 1; muted = false; playbackRate = 1;
 	readonly error = null; readonly readyState = 4; readonly HAVE_METADATA = 1;
-	readonly buffered = range(0); readonly played = range(0); readonly seekable: ReturnType<typeof range>;
+	buffered = range(0); readonly played = range(0); readonly seekable: ReturnType<typeof range>;
 	#time = 0;
 	constructor(readonly song: string, readonly src: string, readonly duration: number) { super(); this.seekable = range(duration); }
 	get currentTime() { return this.#time; }
@@ -144,7 +145,12 @@ function openClient() {
 		return mounted.deck;
 	};
 	const at = (song: string | undefined) => player.queue.snapshot.tracks.indexOf(named(player.queue.snapshot.tracks, song));
-	const pick = (song: string) => player.media.playSelected(player.queue.snapshot, at(song), player.queue.sourceForQueuedPlay(song)!);
+	const queueIds = () => player.queue.snapshot.tracks.map(({ id }) => id as string);
+	function playList(rows: CatalogueTrack[]) {
+		const current = currentTrack(player.queue.snapshot)?.id;
+		if (rows.some((track) => track.available && playId(track) === current)) return player.media.playCurrent();
+		return playAll(player as AppPlayer, rows);
+	}
 	const steps: Record<string, (step: Step) => unknown> = {
 		'play': () => player.media.playCurrent(),
 		'pause': () => player.media.pauseCurrent(),
@@ -153,21 +159,28 @@ function openClient() {
 		'restart': () => press('0'),
 		'jump-back': () => press('j'),
 		'jump-forward': () => press('l'),
-		'shuffle-upcoming': () => press('s'),
+		'shuffle-upcoming': () => {
+			const before = queueIds();
+			// Choose a draw that changes the order without prescribing a permutation to other clients.
+			vi.spyOn(Math, 'random').mockReturnValue(0);
+			press('s');
+			expect(queueIds()).not.toEqual(before);
+		},
 		'press-repeat': () => press('r'),
 		'seek': ({ to }) => player.media.seek(player.media.attachmentVersion, to!),
 		'press-mute': () => press('m'),
 		'set-volume': ({ to }) => player.media.sound.setVolume(to!),
 		'set-speed': ({ to }) => player.media.speed.set(to!),
 		'sleep-at-end-of-song': () => player.media.sleepTimer.start({ kind: 'end-of-track' }, ''),
-		'pick': ({ song }) => { claimPlay(); return pick(song!); },
+		'pick': ({ song }) => { claimPlay(); player.playQueued(at(song)); },
 		'move': ({ song, to }) => player.moveQueuedTrack(at(song), to!),
 		'remove': ({ song }) => player.removeQueuedTrack(at(song)),
 		'clear': () => player.clearQueuedTracks(),
 		'play-release': ({ release, from }) => {
 			const rows = named(library.releases, release).songs.map(row);
-			return from ? playTracks(player as AppPlayer, rows, rows.find(({ track_id }) => track_id === from)) : playAll(player as AppPlayer, rows);
+			return from ? playTracks(player as AppPlayer, rows, rows.find(({ track_id }) => track_id === from), from as PickedId) : playList(rows);
 		},
+		'play-playlist': ({ songs }) => playList(songs!.map(row).filter((track) => track.available)),
 		'play-next': ({ songs }) => enqueueNext(player as AppPlayer, songs!.map(row)),
 		'add-to-queue': ({ songs }) => enqueueTracks(player as AppPlayer, songs!.map(row)),
 		'hide': ({ songs }) => {
@@ -176,7 +189,17 @@ function openClient() {
 		},
 		'refuse': ({ songs }) => { refused = songs!.map((id) => named(library.songs, id).id); },
 		'listen': ({ seconds }) => deck().listen(seconds!),
-		'finish': () => deck().finish(),
+		'finish': async ({ buffered }) => {
+			const audio = deck();
+			audio.buffered = range(buffered ? audio.duration : 0);
+			// Give the player time to request the next song and act on the reply before ended.
+			for (const left of [3, 1]) {
+				if (audio.duration - audio.currentTime <= left) continue;
+				audio.listen(audio.duration - audio.currentTime - left);
+				await settle();
+			}
+			audio.finish();
+		},
 		'reopen': () => {
 			mounted?.deck.pause();
 			mounted = undefined;
@@ -192,7 +215,7 @@ function openClient() {
 			const tracks = queue.map((id) => queuedTrack(row(id)));
 			if (tracks.length) player.replaceQueue(selectTrack(createQueue(tracks), queue.indexOf(current!)));
 			if (playback === 'playing' || position) {
-				await pick(current!);
+				await player.media.playCurrent();
 				await settle();
 				deck().listen(Number(position));
 				if (playback === 'paused') player.media.pauseCurrent();
@@ -210,7 +233,7 @@ function openClient() {
 			const { queue, media } = player;
 			const position = mounted?.deck.currentTime ?? 0;
 			return {
-				queue: queue.snapshot.tracks.map(({ id }) => id as string), current: (currentTrack(queue.snapshot)?.id as string) ?? null,
+				queue: queueIds(), current: (currentTrack(queue.snapshot)?.id as string) ?? null,
 				playback: player.transportStatus as string, position: mounted?.deck.ended ? 'end' as const : position,
 				repeat: get(media.repeat) as string, opens,
 				volume: mounted?.deck.volume, muted: mounted?.deck.muted, speed: mounted?.deck.playbackRate, sounding: decks.filter(({ paused }) => !paused).map(({ song }) => song)

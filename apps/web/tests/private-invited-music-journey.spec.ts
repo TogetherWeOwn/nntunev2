@@ -184,7 +184,11 @@ test('a catalogue album opened first plays its published track and Next advances
 		tracks: rows.map(({ art_url: _art, release: _release, year: _year, ...row }) => row)
 	} }));
 	const grants: { track_id?: string }[] = [];
-	page.on('request', (request) => { if (request.url() === origin + player.plays) grants.push(request.postDataJSON()); });
+	page.on('response', (response) => {
+		const request = response.request();
+		// Pressed before the first device check has an answer, so the page asks before it starts.
+		if (request.url() === origin + player.plays && !request.postDataJSON().check) grants.push(request.postDataJSON());
+	});
 
 	await page.goto(`${origin}/album/${album.mbid}`);
 	await page.getByRole('button', { name: `1. Play ${rows[0]!.title}` }).click();

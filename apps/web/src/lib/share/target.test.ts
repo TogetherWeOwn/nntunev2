@@ -34,11 +34,16 @@ describe('share urls', () => {
 
 describe('embed code', () => {
 	it('defaults per kind and escapes the title out of the attribute', () => {
+		const sources = (html: string) =>
+			Array.from(html.matchAll(/\ssrc\s*=\s*(["'])(.*?)\1/gi), (match) => match[2]);
+
 		const song = embedCode(origin, { kind: 'track', id, title: 'Say "hi" <b>' });
-		expect(song).toContain(`src="${origin}/embed/track/${id}"`);
+		expect(sources(song)).toEqual([`${origin}/embed/track/${id}`]);
 		expect(song).toContain('title="Say &quot;hi&quot; &lt;b&gt; on NNTune"');
 		expect(song).toContain('width="352" height="152"');
-		expect(embedCode(origin, { kind: 'album', id, title: 'A' })).toContain('height="420"');
+		const album = embedCode(origin, { kind: 'album', id: 'a/b', title: 'A' });
+		expect(sources(album)).toEqual([`${origin}/embed/album/a%2Fb`]);
+		expect(album).toContain('height="420"');
 		expect(embedCode(origin, { kind: 'track', id, title: 'A' }, { width: 352, height: 352 })).toContain('height="352"');
 	});
 });

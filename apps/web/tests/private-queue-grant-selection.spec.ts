@@ -29,7 +29,8 @@ test('the newest private queue choice wins while an earlier grant is pending', a
 
 	await context.route('**/*', (route) => {
 		const url = new URL(route.request().url());
-		return url.origin !== origin || /^\/(?:api|v1)\//.test(url.pathname) ? route.abort() : route.continue();
+		if (url.origin !== origin) return route.abort();
+		return /^\/(?:api|v1)\//.test(url.pathname) ? route.fulfill({ status: 404 }) : route.continue();
 	});
 	await context.addCookies([{ name: fixtureCookie, value: listener, url: origin, httpOnly: true }]);
 	await page.route(`${origin}/v1/me/likes/session`, async (route) => await bound(route.request())

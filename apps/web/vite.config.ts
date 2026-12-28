@@ -60,6 +60,16 @@ export default defineConfig(({ command, mode, isPreview }) => {
 					}
 				}
 			},
+			// A click before the page hydrates does nothing. In the build that browser tests use, no element takes one until then,
+			// so Playwright tries again until the click works.
+			videoFixtures && {
+				name: 'no-clicks-before-hydration',
+				apply: 'build' as const,
+				enforce: 'pre' as const,
+				transform: (css: string, id: string) => id.endsWith('/src/app.css')
+					? `${css}\nhtml:not([data-hydrated]) :is(body, body *) { pointer-events: none !important; }\n`
+					: undefined
+			},
 			sveltekit({
 				compilerOptions: {
 					runes: ({ filename }) =>
