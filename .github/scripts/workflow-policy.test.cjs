@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { readdirSync, readFileSync } = require("node:fs");
+const { execFileSync, spawnSync } = require("node:child_process");
+const { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
 
@@ -22,6 +23,9 @@ function jobs(text) {
   return found;
 }
 
+const workflow = (file) => workflows.find((w) => w.file === file).text;
+// A shell other than bash can skip a script and still succeed.
+const otherShell = (text) => /^ *["']?shell["']?\s*:(?! *bash *$)/m.test(text);
 const header = (block) => block.split(/^ {4}steps:\n/m)[0];
 const steps = (block) => block.split(/^ {6}- /m).slice(1);
 const canWrite = (block) =>
@@ -126,6 +130,9 @@ test("a job image in ci.yml is reported before or after the steps", () => {
   }
 });
 
+// A secret that an expression reads. The word alone is text.
+const readsSecret = /\$\{\{[^}]*\bsecrets\b/i;
+
 for (const { file, text } of workflows) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
     for (const m of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
@@ -179,6 +186,241 @@ for (const { file, text } of workflows) {
   }
 }
 
+// The names under `on:`, in any of the forms that GitHub accepts. An inline mapping also returns its inner keys.
+function triggers(text) {
+  const [, inline, block] = /^["']?on["']?:(.*)\n((?:(?: .*)?\n)*)/m.exec(text);
+  const flow = inline.replace(/#.*/, "").trim();
+  if (flow) return `${flow}\n${block.replace(/#.*/g, "")}`.match(/\w+/g) ?? [];
+  const indent = /^ +/.exec(block)[0];
+  return [...block.matchAll(new RegExp(`^${indent}(?:- *)?["']?(\\w+)`, "gm"))].map((m) => m[1]);
+}
+
+// A job reaches production through the environment that holds its credentials, or by starting a workflow that does.
+// A workflow that names a production deploy counts, however it would start one. A message about it does not.
+const reachesProduction = (text) =>
+  Object.values(jobs(text)).some((block) =>
+    /production|\$\{\{/i.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? ""),
+  ) || /deploy(?:-[\w-]*| )production/i.test(text.replace(/^name:.*$|^ *#.*$|^ *echo "(?:[^"$`]|\$\{?\w)*"(?: >&2)?$/gm, ""));
+
+test("only a manual run starts a workflow that can reach production", () => {
+  const reaching = workflows.filter(({ text }) => reachesProduction(text));
+  assert.ok(reaching.some(({ file }) => file === "deploy-production.yml"), "deploy-production.yml is not recognized");
+  for (const { file, text } of reaching) {
+    assert.deepEqual(triggers(text), ["workflow_dispatch"], `${file} can reach production without a manual run`);
+  }
+});
+
+test("the manual-run rule sees every way to name a production deploy", () => {
+  for (const command of [
+    "gh workflow run deploy-production.yml --ref main",
+    "gh workflow run \\\n            deploy-production.yml",
+    "gh workflow run --ref main deploy-production.yml",
+    "gh workflow run -R o/r 'Deploy production'",
+    "gh api -X POST repos/o/r/actions/workflows/deploy-production.yml/dispatches",
+    'echo "$(gh workflow run --ref main deploy-production.yml)"',
+  ]) {
+    assert.equal(reachesProduction(`on: push\njobs:\n  a:\n    steps:\n      - run: |\n            ${command}\n`), true, command);
+  }
+  assert.equal(reachesProduction('on: push\njobs:\n  a:\n    steps:\n      # deploy-production.yml\n      - run: |\n          echo "Start deploy-production.yml."\n'), false);
+});
+
+test("no automatic workflow has a token that can start another workflow", () => {
+  const starts = (text) => /actions["']?: *["']?write|write-all/.test(text) || !/^permissions:/m.test(text);
+  // Closes issues without an answer; it needs the permission for its own saved state.
+  const allowed = ["stale-needs-more-info.yml"];
+  const found = workflows.filter(({ file, text }) => starts(text) && triggers(text).some((name) => name !== "workflow_dispatch") && !allowed.includes(file));
+  assert.deepEqual(found.map(({ file }) => file), []);
+});
+
+test("the manual-run rule sees an automatic trigger in every form", () => {
+  for (const on of [
+    "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n",
+    "on:\n  workflow_dispatch:\n  schedule:\n    - cron: \"17 9 * * *\"\n",
+    "on:\n  workflow_run: # after CI\n    workflows: [CI]\n",
+    "on:\n  - workflow_dispatch\n  - push\n",
+    "on: [push, workflow_dispatch]\n",
+    "on: [workflow_dispatch,\n  push]\n",
+    "on: [\n  workflow_dispatch, push]\n",
+    "on: push\n",
+    "on: { push: { branches: [main] } }\n",
+  ]) {
+    assert.notDeepEqual(triggers(`name: x\n\n${on}\njobs:\n`), ["workflow_dispatch"], on);
+  }
+  assert.deepEqual(triggers("on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: string\n\njobs:\n"), [
+    "workflow_dispatch",
+  ]);
+});
+
+test("a run that stops before it deploys leaves the production status of its commit alone", () => {
+  const publish = jobs(workflow("deploy-production.yml"));
+  assert.match(header(publish["status"]), /^ {4}if: .*needs\.deploy\.outputs\.started == 'true'/m);
+  assert.match(header(publish.deploy), /^ {6}started: \$\{\{ steps\.production\.outputs\.started \}\}$/m);
+  // The mark comes right before the first step that changes production, so a failed install or check before it is no deploy.
+  const all = steps(publish.deploy);
+  const mark = all.findIndex((text) => text.includes('run: echo "started=true" >> "$GITHUB_OUTPUT"') && /id: production$/m.test(text));
+  assert.equal(mark, all.findIndex((text) => text.includes("production_app_pool.py")) - 1);
+  assert.doesNotMatch(all[mark], /^ {8}["']?(?:if|continue-on-error)["']?\s*:/m);
+});
+
+test("a release stops unless its commit is the head of main with a passed Check", (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "release-gate-"));
+  t.after(() => rmSync(bin, { recursive: true }));
+  writeFileSync(
+    join(bin, "gh"),
+    '#!/usr/bin/env bash\ncase $2 in\n  */commits/main) cat "$MAIN" ;;\n  */check-runs\\?check_name=Check*) echo "$CHECKS"; [[ -z $NEXT ]] || echo "$NEXT" > "$MAIN" ;;\n  *) exit 1 ;;\nesac\n',
+    { mode: 0o755 },
+  );
+  const sha = "a".repeat(40);
+  // `next` is where main moves to while the gate reads the Check.
+  const gateWhile = (next, main, ...check_runs) => {
+    writeFileSync(join(bin, "main"), main && JSON.stringify({ sha: main }));
+    return spawnSync("bash", [join(__dirname, "release-gate.sh")], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_SHA: sha,
+        MAIN: join(bin, "main"),
+        NEXT: next && JSON.stringify({ sha: next }),
+        CHECKS: JSON.stringify({ check_runs }),
+      },
+    });
+  };
+  const gate = (...answers) => gateWhile("", ...answers);
+  const passed = { status: "completed", conclusion: "success" };
+  assert.equal(gate(sha, passed).status, 0);
+  const moved = gate("b".repeat(40), passed);
+  assert.equal(moved.status, 1);
+  assert.match(moved.stdout, /main is at b{40}/);
+  assert.equal(gateWhile("b".repeat(40), sha, passed).status, 1, "main moved while the gate read the Check");
+  for (const [name, stopped] of Object.entries({
+    failed: gate(sha, { status: "completed", conclusion: "failure" }),
+    "still running": gate(sha, { status: "in_progress", conclusion: null }),
+    "one of two failed": gate(sha, passed, { status: "completed", conclusion: "failure" }),
+    missing: gate(sha),
+    "unreadable main": gate("", passed),
+  })) {
+    assert.notEqual(stopped.status, 0, `a release starts with a Check that is ${name}`);
+  }
+});
+
+// The gate counts only as a step of its own that always runs and whose failure stops the job.
+const gateStep = (step) =>
+  /^ {8}run: bash \.github\/scripts\/release-gate\.sh$/m.test(step) && !otherShell(step) && !/^(?: {8})?["']?(?:if|continue-on-error)["']?\s*:/m.test(step);
+
+function ungatedJobs(text) {
+  return Object.entries(jobs(text))
+    .filter(([, block]) => {
+      const all = steps(block);
+      const secret = all.findIndex((step) => readsSecret.test(step));
+      const gate = all.findIndex(gateStep);
+      return secret >= 0 && (gate < 0 || gate >= secret || (/^ {4}["']?continue-on-error["']?\s*:/m.test(header(block)) || otherShell(text.split(/^jobs:/m)[0]) || otherShell(header(block))));
+    })
+    .map(([name]) => name);
+}
+
+test("each production job checks its commit before it reads a secret", () => {
+  const text = workflow("deploy-production.yml");
+  assert.deepEqual(ungatedJobs(text), []);
+  const renamed = text.replace(/^( {6}- name: ).*$/gm, "$1No secrets here");
+  assert.deepEqual(ungatedJobs(renamed), [], "a step name is no secret");
+  const run = "        run: bash .github/scripts/release-gate.sh\n";
+  for (const broken of [
+    "",
+    `        if: false\n${run}`,
+    `        continue-on-error: true\n${run}`,
+    `        shell: echo {0}\n${run}`,
+    `        "continue-on-error": true\n${run}`,
+    `        'if': false\n${run}`,
+    `${run}        env:\n          TOKEN: \${{ secrets.TOKEN }}\n`,
+    `${run}        env:\n          TOKEN: \${{ secrets['TOKEN'] }}\n`,
+    `${run}        env:\n          ALL: \${{ toJSON(secrets) }}\n`,
+  ]) {
+    assert.notDeepEqual(ungatedJobs(text.replace(run, broken)), [], broken || "the gate removed");
+  }
+  const shell = "defaults:\n  run:\n    shell: echo {0}\n";
+  for (const broken of [text.replace(/^jobs:/m, `${shell}$&`), text.replace(/^ {4}steps:/gm, `${shell.replace(/^/gm, "    ").trimEnd()}\n$&`)]) {
+    assert.notDeepEqual(ungatedJobs(broken), [], "a shell that does not run the gate");
+  }
+});
+
+// What is wrong with the step that asks production, or nothing. `text` is the deploy workflow.
+function liveCheckProblems(text) {
+  const problems = [];
+  const expect = (good, problem) => good || problems.push(problem);
+  const block = jobs(text)["deploy"];
+  expect(/^ {10}fetch-depth: 0$/m.test(block), "the serving commit is not in a shallow checkout");
+  const all = steps(block);
+  const at = all.findIndex((step) => step.includes("scripts/shared-check live-base"));
+  const check = all[at] ?? "";
+  expect(at > all.findIndex((step) => step.includes("release-gate.sh")), "no check follows the release gate");
+  expect(at < all.findIndex((step) => /id: production$/m.test(step)), "production changes before the check");
+  expect(!/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:|\|\||set \+e/m.test(check), "the check can be skipped or its failure ignored");
+  expect(all.slice(0, at).every((step) => !readsSecret.test(step)), "a step before the check reads a secret");
+  for (const name of ["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"]) expect(check.includes(`--worker ${name} `), `${name} is not asked`);
+  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'`;
+  expect(check.includes(`${setup}\n`), "the blocks for the production database do not run");
+  const ledger = check.indexOf('production_migrate.py ledger "$ledger"\n');
+  expect(ledger > 0 && ledger < check.indexOf("shared-check live-base"), "nothing reads production's ledger");
+  expect(/ --pg "migrations\/=\$ledger" --pg-setup "\$setup" \\\n +-- python3 -I \.github\/scripts\/migration_rollback_safe\.py --root \. --base-ref \{base\}\n/.test(check), "the pending migrations are not checked");
+  for (const name of ["mb", "stream", "api"]) expect(block.includes(`wrangler deploy --config "$${name}" --tag "$DEPLOY_SHA"\n`), `the ${name} version has no tag`);
+  expect(/versions upload [^|]* --var "RELEASE_SHA:\$DEPLOY_SHA" --tag "\$DEPLOY_SHA" \|/.test(block), "the web version has no mark");
+  return problems;
+}
+
+test("a mirror migration is compared with the Workers that serve before it is applied", () => {
+  const block = jobs(workflow("mb-mirror-release.yml"))["mirror"];
+  const all = steps(block);
+  const at = all.findIndex((step) => step.includes("run: python3 -EsB .github/scripts/mirror_live_check.py\n"));
+  assert.equal(at, all.findIndex((step) => step.includes("ssh -T")) - 1, "the check is not right before the change");
+  for (const step of all.slice(at - 1, at + 1)) assert.deepEqual(step.match(/^ {8}if: .*$/gm), ["        if: inputs.mode == 'mirror-apply'"]);
+  assert.match(all[at - 1], /^ {10}fetch-depth: 0$/m, "the serving commit is not in a shallow checkout");
+  for (const step of [block.split("    steps:")[0], all[at], all[at + 1]]) assert.doesNotMatch(step, /continue-on-error|shell["']?:|\|\| true|always\(\)|cancelled\(\)|failure\(\)/);
+  assert.doesNotMatch(all[at + 1], /^ {8}["']?if["']?:/m);
+});
+
+test("a deploy asks production before it changes anything", () => {
+  const text = workflow("deploy-production.yml");
+  assert.deepEqual(liveCheckProblems(text), []);
+  const name = "      - name: Check the pending migrations against production\n";
+  const step = name + jobs(text)["deploy"].split(name)[1].split(/^ {6}(?:- |#)/m)[0];
+  const gate = "      - name: Check the release commit\n";
+  const deploy = text.indexOf("\n  deploy:\n");
+  const inDeploy = (from, to) => text.slice(0, deploy) + text.slice(deploy).replace(from, () => to);
+  const without = inDeploy(step, "");
+  const put = (before) => without.slice(0, deploy) + without.slice(deploy).replace(before, () => step + before);
+  for (const [broken, problem] of [
+    [inDeploy("fetch-depth: 0", "fetch-depth: 1"), /shallow/],
+    [without, /no check follows/],
+    [put(gate), /no check follows/],
+    [put("      - name: Apply pending app migrations\n"), /production changes before/],
+    [inDeploy(name, `${name}        if: false\n`), /skipped or its failure/],
+    [inDeploy(name, `${name}        "continue-on-error": true\n`), /skipped or its failure/],
+    [inDeploy(name, `${name}        shell: echo {0}\n`), /skipped or its failure/],
+    [inDeploy("--base-ref {base}\n", "--base-ref {base} || true\n"), /skipped or its failure/],
+    [inDeploy(gate, `${gate}        env:\n          T: \${{ secrets.T }}\n`), /reads a secret/],
+    ...["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"].map((worker) => [inDeploy(`--worker ${worker} `, ""), new RegExp(`${worker} is not asked`)]),
+    [inDeploy(/ +python3 .*production_migrate\.py ledger .*\n/, ""), /nothing reads production's ledger/],
+    [inDeploy("--base-ref {base}\n", "--base-ref main\n"), /are not checked/],
+    [inDeploy(' --pg-setup "$setup"', ""), /are not checked/],
+    [inDeploy("connect nntunev2_production'", "connect postgres'"), /production database do not run/],
+    [inDeploy('"migrations/=$ledger"', '"other/=$ledger"'), /are not checked/],
+    ...["mb", "stream", "api"].map((worker) => [inDeploy(`--config "$${worker}" --tag "$DEPLOY_SHA"`, `--config "$${worker}"`), new RegExp(`${worker} version has no tag`)]),
+    [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" ', ""), /web version has no mark/],
+    [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" --tag "$DEPLOY_SHA"', '--var "RELEASE_SHA:$DEPLOY_SHA"'), /web version has no mark/],
+  ]) {
+    assert.notEqual(broken, text, `${problem} changed nothing`);
+    assert.match(liveCheckProblems(broken).join("\n"), problem);
+  }
+});
+
+test("ci.yml: a finding of the migrations gate fails the job", () => {
+  const all = steps(jobs(workflow("ci.yml"))["migrations-gate"]).filter((step) => step.includes("migrations_gate.py --root"));
+  assert.equal(all.length, 1);
+  assert.doesNotMatch(all[0], /^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:/m);
+  assert.match(all[0], /^ {8}run: python3 \.github\/scripts\/migrations_gate\.py --root \. --base-ref "\$MIGRATIONS_BASE_REF"$/m);
+});
+
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
@@ -191,10 +433,6 @@ test("every job that checks out code does not keep the token unless it pushes", 
     }
   }
 });
-
-const { spawnSync } = require("node:child_process");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
 
 const REPO_ROOT = join(__dirname, "..", "..");
 const PINNED_RUST = /^\d+\.\d+\.\d+(?:-[a-z0-9_]+-[a-z0-9_-]+)?$/;

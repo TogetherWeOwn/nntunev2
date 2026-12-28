@@ -545,20 +545,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())
-        ignored = [
-            "crates/*/tests/**",
-            "workers/*/tests/**",
-            "apps/web/src/**/*.test.ts",
-            ".github/workflows/deploy-production.yml",
-            ".github/scripts/check-nightly-release.cjs",
-            ".github/scripts/check-nightly-release.test.cjs",
-            ".github/scripts/test_worker_build_workflow.py",
-            ".github/workflows/release.yml",
-            "docs/operations/03_release.md",
-            "docs/ops.md",
-        ]
-        self.assertEqual(workflow[True], {"push": {"branches": ["main"], "paths-ignore": ignored},
-                                          "workflow_dispatch": None})
+        self.assertEqual(workflow[True], {"workflow_dispatch": None})
         for name, spec in workflow["jobs"].items():
             self.assertIn("github.ref == 'refs/heads/main'", spec["if"], name)
 
@@ -584,7 +571,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             env = {"PATH": f"{temp}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
                    "PRODUCTION_ZONE_ID": "fixture", "CLOUDFLARE_API_TOKEN": ""}
             version = "11111111-1234-1234-1234-123456789abc"
-            tag = "a" * 40 + "-42-1"
+            tag = "a" * 40
             headers = {"Cloudflare-Workers-Version-Key": {"operation": "set", "expression": "ip.src"}}
             rule = {"enabled": True, "expression": 'http.host eq "nntune.com"', "action_parameters": {"headers": headers}}
             for rules, percent, protected, ok in [([rule], 100, "admin", True), ([rule], 100, "off", True),
@@ -595,19 +582,21 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 Path(temp, "rules").write_text(json.dumps({"result": {"rules": rules}}))
                 Path(temp, "live").write_text(json.dumps({"versions": [{"version_id": version, "percentage": percent}]}))
                 Path(temp, "view").write_text(json.dumps({"resources": {"bindings": [
-                    {"name": "PROTECTED_PLAYER", "text": protected}]}, "annotations": {"workers/tag": tag, "workers/message": "c" * 64}}))
+                    {"name": "PROTECTED_PLAYER", "text": protected}]}, "annotations": {"workers/tag": tag, "workers/message": "c" * 64 + "-42-1"}}))
                 result = subprocess.run(["bash", "-c", check["run"]], env=env, cwd=temp, capture_output=True)
                 self.assertEqual(result.returncode == 0, ok)
                 if percent == 90:
                     self.assertIn(b"Inspect production traffic", result.stdout)
                 if ok:
-                    self.assertEqual(output.read_text(), f"version={version}\n" + ("" if protected == "off" else f"tag={tag}\ndigest={'c' * 64}\n"))
+                    self.assertEqual(output.read_text(), f"version={version}\n" + ("" if protected == "off" else f"snapshot={tag}-42-1\ndigest={'c' * 64}\n"))
 
             Path(temp, "live").write_text(json.dumps({"versions": [{"version_id": version, "percentage": 100}]}))
-            Path(temp, "view").write_text(json.dumps({"resources": {"bindings": [
-                {"name": "PROTECTED_PLAYER", "text": "on"}]}, "annotations": {"workers/tag": tag}}))
-            result = subprocess.run(["bash", "-c", check["run"]], env=env, cwd=temp, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
+            for message in (None, "c" * 64, "c" * 64 + "-42-x", "c" * 63 + "-42-1"):
+                Path(temp, "view").write_text(json.dumps({"resources": {"bindings": [
+                    {"name": "PROTECTED_PLAYER", "text": "on"}]},
+                    "annotations": {"workers/tag": tag, "workers/message": message}}))
+                result = subprocess.run(["bash", "-c", check["run"]], env=env, cwd=temp, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_protected_web_deploy_carries_only_the_previous_immutable_generation(self):
         import yaml
@@ -745,7 +734,8 @@ exit "$status"
                         self.assertEqual(len(calls), 1)
                     else:
                         self.assertEqual(len(calls), 2)
-                        self.assertIn("--message " + "c" * 64, args.read_text())
+                        self.assertIn("--message " + "c" * 64 + "-1-1 ", args.read_text())
+                        self.assertIn("--tag " + env["DEPLOY_SHA"], args.read_text())
                         self.assertIn(env["PREVIOUS_VERSION"] + "@90% 12345678-1234-1234-1234-123456789abc@10%", calls[0])
             env["PROTECTED_PLAYER_PRODUCTION"] = "admin"
             synthetic = "del(.member) | . + {before:2,fetched:[1,2],renewal:{protocol:2,rms:0.3},replacement:{protocol:3,rms:0.3}}"

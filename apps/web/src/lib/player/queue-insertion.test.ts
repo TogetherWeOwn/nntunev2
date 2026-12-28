@@ -403,6 +403,34 @@ describe('queue persistence preserves enriched recording and artist identity', (
 		expect(createLibraryQueuePersistence().restore(storage, createQueue([]), () => staleHuge)).toBeNull();
 	});
 
+	it('saves only the songs Library lists, and the last of them that was selected', () => {
+		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'ctx-outside']]), key = `${LIBRARY_QUEUE_KEY}.ctx-outside`;
+		const storage: SnapshotStorage = {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => { store.set(key, value); },
+			removeItem: (key) => { store.delete(key); }
+		};
+		const listed = [track('a'), track('b')], outside = track('outside');
+		const persistence = createLibraryQueuePersistence();
+		persistence.restore(storage, createQueue([]), () => listed);
+		persistence.save({ tracks: [listed[0]!, outside, listed[1]!, listed[0]!], currentIndex: 3 });
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b', 'a'], currentId: 'a', currentIndex: 2 });
+		persistence.save({ tracks: [...listed, outside], currentIndex: 1 });
+		persistence.save({ tracks: [...listed, outside], currentIndex: 2 });
+
+		const restored = createLibraryQueuePersistence().restore(storage, createQueue([]), () => listed)!;
+		expect(restored.tracks.map(({ id }) => id)).toEqual(['a', 'b']);
+		expect(currentTrack(restored)?.id).toBe('b');
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b'], currentId: 'b' });
+
+		// While a song outside the list is selected, the same copy of a repeated song stays selected in what is saved.
+		persistence.save({ tracks: [listed[0]!, listed[1]!, listed[0]!, outside], currentIndex: 2 });
+		persistence.save({ tracks: [listed[0]!, listed[1]!, listed[0]!, outside], currentIndex: 3 });
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b', 'a'], currentId: 'a', currentIndex: 2 });
+		persistence.save({ tracks: [listed[1]!, listed[0]!, outside], currentIndex: 2 });
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['b', 'a'], currentId: 'a' });
+	});
+
 	it('round-trips enriched MBIDs over a stale catalogue without overriding fresher catalogue identity', () => {
 		const staleCatalogue = [
 			track('cur'),
