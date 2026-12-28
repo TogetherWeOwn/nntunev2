@@ -6871,23 +6871,6 @@ impl Store for PgStore {
         .await
     }
 
-    async fn earlier_sign_in(
-        &self,
-        user_id: &str,
-        mark: &[u8],
-        now: u64,
-        end: bool,
-    ) -> Result<Option<bool>, StoreError> {
-        Self::bounded(
-            async {
-                let mut db = self.connect().await?;
-                crate::member_playlists::earlier_sign_in(&mut db, user_id, mark, now, end).await
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
     async fn session_with_private_library(
         &self,
         id: &str,
@@ -11329,7 +11312,7 @@ pub(crate) fn route_path(
             Method::Get,
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
         ) => (),
-        (Method::Get, "/v1/radio") | (Method::Post, "/v1/me/playlists") => (),
+        (Method::Get, "/v1/radio") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}
