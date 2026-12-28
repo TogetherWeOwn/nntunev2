@@ -892,7 +892,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	/** What plays here is another song, or was paused or resumed. */
 	function changed(): void {
 		if (picked?.queue && !picked.queue()) drop();
-		if (picked?.selected && selectSame(picked.selected, queue.snapshot)?.currentIndex !== queue.snapshot.currentIndex) drop();
+		if (picked?.selected) {
+			// Next and Previous change the selection without removing the row.
+			if (!selectSame(picked.selected, queue.snapshot)) drop();
+			else picked.selected = queue.snapshot;
+		}
 		if (playing) { resumableId = undefined; waiting = false; }
 		// Another device's newer press stops this one as well, and replaces the pick on its own.
 		else if (picked && !picked.shown && !interrupted && picked.pauses !== media.pauses) drop('Canceled.');

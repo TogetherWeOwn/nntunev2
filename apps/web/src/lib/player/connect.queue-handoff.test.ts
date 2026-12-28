@@ -4052,7 +4052,7 @@ test.each(['queue', 'list'])('a song taken out of the queue while it waits does 
 	expect([computer.connect.moving, computer.player.queueAnnouncement.text]).toEqual([false, 'Song 21a removed from the queue.']);
 });
 
-test('removing a shown pick cancels the wait without stopping another device', async () => {
+test.each(['remove', 'next'])('a shown pick waits through navigation but not removal (%s)', async (action) => {
 	const { computer, server, tablet, wait } = await twoStreams();
 	tablet.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
 	tablet.player.replaceQueue({ tracks: QUEUE, currentIndex: 0 });
@@ -4060,11 +4060,12 @@ test('removing a shown pick cancels the wait without stopping another device', a
 	tablet.player.playQueued(12);
 	await wait(3_000);
 	expect([tablet.playing(), at(tablet)]).toEqual([false, edition(13)]);
-	tablet.player.removeQueuedTrack(12);
+	if (action === 'remove') tablet.player.removeQueuedTrack(12);
+	else tablet.media.nextFromQueue('system');
 	tablet.connect.changed();
 	server.offline.delete(computer.id);
 	await wait(10_000);
-	expect([tablet.playing(), at(tablet), computer.playing()]).toEqual([false, edition(14), true]);
+	expect([tablet.playing(), at(tablet), computer.playing()]).toEqual([action === 'next', edition(14), action === 'remove']);
 });
 
 test('removing a waiting pick does not start another copy after a plan reduction', async () => {
