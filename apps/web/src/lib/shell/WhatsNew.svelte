@@ -44,7 +44,7 @@
 			const binding = await api.readSessionBinding(signal);
 			const summary = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner, binding } }).readTrackRequests(signal);
 			if (summary.binding !== binding) return null;
-			return summary.requests.filter((row) => row.status === 'fulfilled').sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
+			return summary.requests.filter((row) => row.status === 'fulfilled' && (!row.progress || row.progress === 'ready')).sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
 		} catch (cause) {
 			return cause instanceof ApiError && cause.status === 404 ? [] : null;
 		}
