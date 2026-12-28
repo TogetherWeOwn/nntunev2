@@ -261,9 +261,10 @@ for (const action of ACTIONS) {
 		await begin(page, action);
 		// As a playlist edit without an answer does.
 		await page.evaluate(() => window.addEventListener('beforeunload', (event) => event.preventDefault(), { once: true }));
-		const asked = page.waitForEvent('dialog');
+		// The page answers nothing else while it asks, so the release ends only after this.
+		const stayed = page.waitForEvent('dialog').then((dialog) => dialog.dismiss());
 		await release(page, action, 200);
-		await (await asked).dismiss();
+		await stayed;
 		const button = page.getByRole('button', { name: action.button });
 		await expect(button).toBeEnabled();
 		expect(observed.external).toEqual([]);
