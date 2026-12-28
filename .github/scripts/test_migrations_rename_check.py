@@ -592,17 +592,18 @@ class GitFixture(unittest.TestCase):
         metadata = {"base": {"sha": self.base}, "head": {"sha": head}, "changed_files": len(files)}
         return [files[:100], files[100:]], metadata
 
-    def test_a_refused_pending_migration_is_emptied_and_not_removed(self):
+    def test_a_refused_drop_is_postponed_and_its_migration_not_removed(self):
         name = "0068_drop.sql"
         header = b"SET search_path = public, pg_catalog;\n"
         self.write("0067_launch.sql", header + b"CREATE TABLE users(legacy text);\n")
-        self.write(name, header + b"ALTER TABLE users DROP COLUMN legacy;\n")
+        self.write(name, header + b"ALTER TABLE users ADD COLUMN reader_key text, DROP COLUMN legacy;\n")
         self.base = self.source_witness(self.entries())[0]
         for status, passes in (("modified", True), ("removed", False)):
             with self.subTest(status=status):
                 if passes:
-                    self.write(name, header)
-                    self.assertEqual(apply_migration.transaction_body(header.decode()), header.decode())
+                    kept = header + b"ALTER TABLE users ADD COLUMN reader_key text, ALTER COLUMN legacy DROP NOT NULL;\n"
+                    self.write(name, kept)
+                    self.assertEqual(apply_migration.transaction_body(kept.decode()), kept.decode())
                 else:
                     (self.root / "migrations" / name).unlink()
                 head = self.source_witness(self.entries())[0]

@@ -405,14 +405,20 @@ the same check again right before anything migrates. There it asks Cloudflare
 which commits serve and the ledger which migrations are applied, and runs the
 pending ones in a throwaway PostgreSQL ([how it works](https://github.com/TogetherWeOwn/mausbot-tools/tree/main/checks/live-base)).
 
-When it stops the deploy, take the statement that drops or renames out of the pending
-migration and update its `sha256` in the manifest. Keep the file, even if only the
-`SET search_path` line is left: `migrations-staging` refuses a removed migration.
-Deploy code that no longer uses the name. After that, merge the drop again under the
-next number. Replace a rename: add the new name, move the code, then drop the old one.
-The `migrations-gate` job only warns about a changed migration, because it can't know
-whether production applied it. The deploy does know, and stops when an applied one
-changed: put its text back.
+When it stops the deploy because the serving code still uses a dropped name, postpone
+the drop in the pending migration and update its `sha256` in the manifest:
+
+- Replace `DROP COLUMN legacy` with `ALTER COLUMN legacy DROP NOT NULL`. The new code
+  no longer fills that column, so a `NOT NULL` left on it would refuse new rows.
+- Take a `DROP TABLE` out. Check first that no foreign key or trigger of that table
+  stops what the new code writes.
+- Leave everything else as it is. The new code can need any of it.
+
+Deploy that, then merge the drop again under the next number.
+`migrations-gate` accepts exactly this edit, with a warning, and refuses every other
+change to a migration on `main`. It can't know whether production applied the file.
+The deploy does know, and stops when an applied one changed: put its text back.
+Write a drop as its own statement. Inside a `DO` block it can't be postponed.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,

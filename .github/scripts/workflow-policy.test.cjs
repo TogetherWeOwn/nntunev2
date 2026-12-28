@@ -414,26 +414,11 @@ test("a deploy asks production before it changes anything", () => {
   }
 });
 
-test("ci.yml: a changed migration on main only warns, and every other finding of the gate fails", (t) => {
+test("ci.yml: a finding of the migrations gate fails the job", () => {
   const all = steps(jobs(workflow("ci.yml"))["migrations-gate"]).filter((step) => step.includes("migrations_gate.py --root"));
-  assert.equal(all.length, 2);
-  for (const step of all) assert.doesNotMatch(step, /^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:/m);
-  assert.match(all[0], /^ {8}run: python3 \.github\/scripts\/migrations_gate\.py --root \.$/m);
-  const script = /^ {8}run: \|\n((?: {10}.*\n)+)/m.exec(all[1])[1].replace(/^ {10}/gm, "");
-  assert.match(script, /--base-ref "\$MIGRATIONS_BASE_REF"/);
-  const root = mkdtempSync(join(tmpdir(), "gate-warning-"));
-  t.after(() => rmSync(root, { recursive: true }));
-  writeFileSync(join(root, "python3"), '#!/usr/bin/env bash\nprintf "%s" "$SAID"\nexit "$FOUND"\n', { mode: 0o755 });
-  const run = (FOUND, ...findings) =>
-    spawnSync("bash", ["-e", "-o", "pipefail", "-c", script], { cwd: root, encoding: "utf8", env: { PATH: `${root}:${process.env.PATH}`, MIGRATIONS_BASE_REF: "a", FOUND, SAID: findings.map((f) => `migrations-gate: ${f}: a.sql: x\n`).join("") } });
-  assert.equal(run("0").status, 0);
-  const warned = run("1", "applied-removed", "applied-edited");
-  assert.equal(warned.status, 0);
-  assert.equal(warned.stdout.match(/^::warning::migrations-gate: applied-/gm).length, 2);
-  for (const other of ["missing-search-path", "out-of-order", "source-history-removed"]) assert.notEqual(run("1", "applied-edited", other).status, 0, other);
-  assert.notEqual(run("2").status, 0, "a check that did not run passes");
-  assert.notEqual(run("1").status, 0, "a check that crashed without a finding passes");
-  assert.notEqual(run("2", "applied-edited").status, 0, "a check that crashed after a finding passes");
+  assert.equal(all.length, 1);
+  assert.doesNotMatch(all[0], /^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:/m);
+  assert.match(all[0], /^ {8}run: python3 \.github\/scripts\/migrations_gate\.py --root \. --base-ref "\$MIGRATIONS_BASE_REF"$/m);
 });
 
 test("every job that checks out code does not keep the token unless it pushes", () => {

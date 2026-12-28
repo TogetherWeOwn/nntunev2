@@ -8,9 +8,9 @@ import re
 import subprocess
 import sys
 import tomllib
-import traceback
 from pathlib import Path
 
+from apply_migration import ApplyError, sql_statements
 from migration_history import HistoryError, edge_key, validate_history
 
 
@@ -30,6 +30,8 @@ CREATE_TABLE = re.compile(
     r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"]+)", re.I
 )
 DROP_TABLE = re.compile(r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([\w.\",\s]+?)\s*(?:CASCADE|RESTRICT)?\s*;", re.I)
+DROP_COLUMN = re.compile(
+    r'(ALTER TABLE (?:IF EXISTS )?(?:ONLY )?\S+(?: \. \S+)?) DROP (?:COLUMN )?(?:IF EXISTS )?(\w+|"[^" ]+")(?: CASCADE| RESTRICT)?')
 GRANT_ON = re.compile(r"\bGRANT\s[^;]*?\bON\s+(?:TABLE\s+)?([^;]*?)\s+TO\s+([^;]*);", re.I)
 
 
@@ -341,7 +343,10 @@ def check_drift(root, base_ref):
         except OSError as exc:
             raise GateError(f"cannot read {current}: {exc}") from exc
         contents_changed = contents != original
-        if contents_changed:
+        if contents_changed and only_postpones_drops(original, contents):
+            # The deploy reads production's ledger and stops if this migration was applied.
+            print(f"::warning::{filename}: a drop is postponed. If production applied it, the next deploy stops")
+        elif contents_changed:
             report("applied-edited", filename, f"migration contents differ from base {base_ref}")
             violations += 1
         if has_base_manifest and Path(path).parent == Path("migrations"):
@@ -381,6 +386,54 @@ def check_drift(root, base_ref):
                    f"source_rename_history is append-only against base {base_ref}")
             violations += 1
     return violations
+
+
+def sql_units(sql):
+    """Split SQL into statements, and an ALTER TABLE into one statement per change. Each is a tuple of its tokens."""
+    units = []
+    for tokens, _ in sql_statements(sql):
+        words = tuple(sql[start:end].upper() if token.isidentifier() else sql[start:end] for token, start, end in tokens)
+        if words[:2] != ("ALTER", "TABLE"):
+            units.append(words)
+            continue
+        name = 2 + 2 * (words[2:4] == ("IF", "EXISTS"))
+        name += words[name:name + 1] == ("ONLY",)
+        name += 3 if words[name + 1:name + 2] == (".",) else 1
+        change = ()
+        for word in words[name:]:
+            if word == ",":  # A comma inside parentheses splits both versions alike.
+                units.append(words[:name] + change)
+                change = ()
+            else:
+                change += (word,)
+        units.append(words[:name] + change)
+    return units
+
+
+def postponed_column_drop(unit):
+    """What replaces a column drop: the column stays, and code that no longer fills it can still insert rows."""
+    match = DROP_COLUMN.fullmatch(" ".join(unit))
+    return tuple(f"{match[1]} ALTER COLUMN {match[2]} DROP NOT NULL".split(" ")) if match else None
+
+
+def only_postpones_drops(before, after):
+    """True when `after` is `before` with at least one drop postponed and nothing else changed."""
+    try:
+        old, new = sql_units(before.decode()), sql_units(after.decode())
+    except (ApplyError, UnicodeError):
+        return False
+    position, postponed = 0, False
+    for unit in old:
+        here = new[position] if position < len(new) else None
+        if here == unit:
+            position += 1
+        elif here is not None and here == postponed_column_drop(unit):
+            position, postponed = position + 1, True
+        elif unit[:2] == ("DROP", "TABLE"):
+            postponed = True
+        else:
+            return False
+    return postponed and position == len(new)
 
 
 def table_names(text):
@@ -449,9 +502,6 @@ def main(argv=None):
         return 1 if violations else 0
     except GateError as exc:
         print(f"migrations-gate: {exc}", file=sys.stderr)
-        return 2
-    except Exception:  # Python would exit with 1, which means a finding.
-        traceback.print_exc()
         return 2
 
 

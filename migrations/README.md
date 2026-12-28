@@ -19,7 +19,7 @@ This rule applies to every open migration PR; earlier conditional or exclusive n
 
 Numbering does not waive independent Security and QA review, exact-head Actions/CodeQL and required checks, provenance, qualification/rollback evidence or applicable exact-head production approval. Catalogue changes also retain the [Clean-room, YouTube and MetaBrainz guardrails](../docs/guardrails.md).
 
-Never edit or rename an applied migration. Migrations are forward-only: correct a deployed schema with a new migration, not by changing history. Accepted `main` migrations are immutable regardless of whether fresh target evidence is available. The one exception is a pending migration that a production deploy refused ([what to change](../docs/ops.md#migrations)).
+Never edit or rename an applied migration. Migrations are forward-only: correct a deployed schema with a new migration, not by changing history. Accepted `main` migrations are immutable regardless of whether fresh target evidence is available. The one exception is postponing a drop that a production deploy refused ([how](../docs/ops.md#migrations)).
 (Source: `.github/scripts/migrations_gate.py` `check_drift` — `applied-edited` and `applied-removed`.)
 
 Applied migrations are recorded in each database's `public.schema_migrations` table (`file`, `sha256`, `applied_at`, `applied_by`), written by `.github/scripts/apply_migration.py` in the same transaction as the apply. The production deploy's schema gate compares those rows against this manifest, so a migration that was applied but not recorded (or recorded but never applied) fails the deploy.
