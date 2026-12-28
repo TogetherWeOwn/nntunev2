@@ -115,7 +115,7 @@ export function createMediaController(
 	let attachmentVersion = 0;
 	let endGeneration = 0;
 	let playIntent = 0;
-	let pauses = 0, memberPauses = 0;
+	let pauses = 0, memberPauses = 0, memberPaused = false;
 	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
@@ -488,13 +488,14 @@ export function createMediaController(
 		}
 	}
 
+	const pressPlay = () => { memberPaused = false; claimPlay(); };
 	/**
 	 * A press here takes a turn, so that a Play that still waits gives way to it. Connect's own calls, for what was asked for
 	 * before or somewhere else, are not `pressed` and take none.
 	 */
 	const controls = {
-		playCurrent: (refused?: () => Promise<void> | undefined, allowOffline?: boolean, pressed = !refused) => playCurrent(refused, allowOffline, pressed ? claimPlay : undefined),
-		pauseCurrent: (pressed = true) => pauseCurrent(pressed ? () => { memberPauses += 1; claimPlay(); } : undefined)
+		playCurrent: (refused?: () => Promise<void> | undefined, allowOffline?: boolean, pressed = !refused) => playCurrent(refused, allowOffline, pressed ? pressPlay : undefined),
+		pauseCurrent: (pressed = true) => pauseCurrent(pressed ? () => { memberPauses += 1; memberPaused = true; claimPlay(); } : undefined)
 	};
 	const queueTransport = { ...controls, onNext: () => nextFromQueue('system'), onPrevious: previousFromTransport };
 
@@ -1033,7 +1034,7 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
-		...controls, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true, false, claimPlay),
+		...controls, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true, false, pressPlay),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
 			const guard = (run: () => void | Promise<void>) => () => {
@@ -1234,6 +1235,8 @@ export function createMediaController(
 		get pauses() { return pauses; },
 		/** Counts only the pauses pressed here. */
 		get memberPauses() { return memberPauses; },
+		/** Of Pause and Play, Pause was pressed here last. */
+		get memberPaused() { return memberPaused; },
 		// A queue revision would invalidate the member's outstanding selection or resume.
 		get preparing() { return grantBusy() && pendingGrant?.intent === playIntent; },
 		// Between tracks of its own accord: the old one has ended and the next one's grant is on its way, or the next one

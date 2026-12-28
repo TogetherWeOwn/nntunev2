@@ -324,6 +324,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// Undefined with an API from before this field, which refuses it.
 	let heard: number | undefined = 0;
 	let starts = 0, starting = 0;
+	// While the songs of a move that starts here are looked up: the newest pick made meanwhile, which plays instead of them.
+	let arriving: { pick?: Promise<void> } | undefined;
 	let delivered: { seq: number; done: Promise<void> } | undefined;
 	let startBy = 0;
 	let mineQueue: { of: QueueState; filling: typeof filling; hints: boolean; queue: DeviceQueue } | undefined;
@@ -428,11 +430,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		age();
 	}
 
-	/** Whether that playback still goes on here if it comes back. A pause pressed here since then asks for silence. */
-	const goesBack = () => !!interrupted && interrupted.pauses === media.memberPauses;
+	/** Whether that playback still goes on here if it comes back. A pause pressed here since then asks for silence, until Play is pressed. */
+	const goesBack = () => !!interrupted && (interrupted.pauses === media.memberPauses || !media.memberPaused);
 
-	function interrupt(seq: number): void {
-		if (!goesBack()) interrupted = { seq, pauses: media.memberPauses };
+	function interrupt(seq: number, pauses = media.memberPauses): void {
+		if (!goesBack()) interrupted = { seq, pauses };
 	}
 
 	/** Stops for another device. What the member picked here can still wait for its turn. */
@@ -972,6 +974,16 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		return track ? playHere(wireId(track), place, undefined, allowed) : undefined;
 	}
 
+	/** What `reading` finds, or undefined once a song that was picked here meanwhile has started. A pick that was refused changes nothing. */
+	async function unlessPicked<T>(reading: Promise<T>): Promise<T | undefined> {
+		const arrival: NonNullable<typeof arriving> = arriving = {};
+		try {
+			const found = await reading;
+			for (let pick; pick !== arrival.pick;) await (pick = arrival.pick)?.catch(() => undefined);
+			return arrival.pick && player.selection.streamUrl ? undefined : found;
+		} finally { if (arriving === arrival) arriving = undefined; }
+	}
+
 	async function playHere(trackId: DeviceTrackId, positionMs: number, ids: readonly DeviceTrackId[] | undefined, allowed: number): Promise<void> {
 		const session = mine, client = api;
 		if (!session || !client) return;
@@ -990,8 +1002,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const at = ids?.findIndex((id) => queueEntry(id).wire === trackId) ?? -1;
 			const order = at >= 0 ? ids!.slice(at) : [trackId, ...(ids ?? [])];
 			read = queueReader(client, lifetime.signal, queue.snapshot.tracks);
-			const rows = await read(order.slice(0, FIRST_READ));
-			if (!here()) return;
+			const rows = await unlessPicked(read(order.slice(0, FIRST_READ)));
+			if (!rows || !here()) return;
 			// Only upcoming entries can be skipped. A failed selection needs an explicit new move.
 			if (!rows[0]) return void player.announceQueue('Could not start playback.', true);
 			const gap = rows.indexOf(undefined);
@@ -1432,7 +1444,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const asked = target === session.id ? wanted : undefined;
 		const over = () => client !== api || mine !== session || !!picked || (!!asked && wanted !== asked);
 		const wasPlaying = source ? isPlaying(source) : target === session.id ? playing : plays();
-		const since = Date.now();
+		const since = Date.now(), pausesBefore = media.memberPauses;
 		const previous = seen, self = !source && target === session.id;
 		if (self && others.some(isPlaying) && !full() && await player.mayPlay(player.selection.track?.id) === 'room') return over() ? undefined : 'room';
 		// Its queue cannot be had any more, or the member no longer waits for it: then what is selected here plays.
@@ -1517,7 +1529,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (over()) return undefined;
 		if (seen > seq) return 'replaced';
 		if (!source && !self) {
-			if (wasPlaying) interrupt(seq);
+			if (wasPlaying) interrupt(seq, pausesBefore);
 			media.pauseCurrent(false);
 		}
 		if (self && delivered?.seq === seq) return 'delivered';
@@ -1597,7 +1609,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	function reclaim(reason: 'start' | 'resume' | 'missing' | 'pick', play?: () => Promise<void>, next?: Chosen): Promise<void> | undefined {
 		const holder = active, session = mine;
 		if (!session) return;
-		if (reason === 'pick') return take(play, next);
+		if (reason === 'pick') return arriving && play ? arriving.pick = play() : take(play, next);
 		if (moving) {
 			// What waits is waiting already, so Play brings up what the member can do about it.
 			if (pending) called++;

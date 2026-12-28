@@ -4994,3 +4994,74 @@ test.each([['Play', 'play', true, 0], ['Next', 'next', false, 1]] as const)('%s 
 	await wait(45_000);
 	expect([on(), phone.ids()[0]]).toEqual([['phone'], QUEUE[at]!.id]);
 });
+
+/** Music that the phone plays comes here, and its songs take `readMs` to look up. */
+async function moveIn(way: 'Play here' | 'sent by the phone', readMs: number) {
+	const rig = await moveOut('phone', false), { server, computer, phone, peer, until, watch } = rig;
+	server.readMs = readMs;
+	watch();
+	if (way === 'Play here') void computer.connect.playHereFromRemote();
+	else void phone.connect.transferTo(peer(phone, computer));
+	await until(() => server.handoff?.delivered === true);
+	return rig;
+}
+
+for (const way of ['Play here', 'sent by the phone'] as const) {
+	for (const [readMs, after] of [[400, 100], [4_000, 2_500]] as const) test(`a row picked while moved music loads here keeps playing (${way}, after ${after} of ${readMs} ms)`, async () => {
+		const { computer, seen, wait, on } = await moveIn(way, readMs);
+		await wait(after);
+		pick(computer, 21);
+		await wait(150);
+		expect([computer.playing(), computer.ids()[0]]).toEqual([true, QUEUE[21]!.id]);
+		const starts = approvals(computer);
+		await wait(40_000);
+		expect([on(), computer.ids().slice(0, 5), approvals(computer), seen.both, computer.connect.moving]).toEqual([['computer'], QUEUE.slice(21).map(({ id }) => id), starts, 0, false]);
+	});
+
+	for (const works of [true, false]) test(`a row picked just before moved music has loaded here ${works ? 'plays, however slowly it starts' : 'leaves that music to play when it is refused'} (${way})`, async () => {
+		const { computer, seen, wait, on } = await moveIn(way, 400);
+		const grant = computer.fetchFn.getMockImplementation()!;
+		computer.fetchFn.mockImplementation(async (path, init) => {
+			if (String(path) !== '/v1/plays' || JSON.parse(String(init?.body)).track_id !== QUEUE[21]!.id) return grant(path, init);
+			await new Promise((done) => setTimeout(done, 3_000));
+			return works ? grant(path, init) : new Response(null, { status: 503 });
+		});
+		await wait(200);
+		pick(computer, 21);
+		await wait(40_000);
+		expect([on(), computer.ids()[0], seen.both]).toEqual([['computer'], QUEUE[works ? 21 : 0]!.id, 0]);
+	});
+
+	test(`of two rows picked while moved music loads here, the last one plays (${way})`, async () => {
+		const { computer, wait, on } = await moveIn(way, 1_000);
+		await wait(100);
+		pick(computer, 21);
+		await wait(300);
+		pick(computer, 9);
+		await wait(40_000);
+		expect([on(), computer.ids()[0]]).toEqual([['computer'], QUEUE[9]!.id]);
+	});
+
+	test(`moved music that loads slowly here plays when nothing is picked (${way})`, async () => {
+		const { computer, seen, wait, on } = await moveIn(way, 4_000);
+		await wait(40_000);
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([['computer'], QUEUE[0]!.id, 0, false]);
+	});
+}
+
+for (const latency of [0, 50, 200]) for (const [presses, plays] of [['nothing', true], ['Pause', false], ['Pause, Play', true], ['Pause, Play, Pause', false]] as const) for (const after of [50, 2_000]) {
+	test(`${presses} pressed here ${after} ms into a move from here decides whether the music goes on when the move fails (${latency} ms each way)`, async () => {
+		const { server, computer, move, wait, on } = await moveOut('here', true);
+		server.latencyMs = latency;
+		move();
+		await wait(after);
+		if (after < latency) expect(computer.playing()).toBe(true);
+		for (const press of presses.split(', ')) {
+			if (press === 'Pause') computer.media.pauseCurrent();
+			else if (press === 'Play') void computer.media.playCurrent();
+			await wait(200);
+		}
+		await wait(50_000);
+		expect(on()).toEqual(plays ? ['computer'] : []);
+	});
+}
