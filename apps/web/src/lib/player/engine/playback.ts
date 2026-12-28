@@ -254,7 +254,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.current === 'playing') {
 			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
 		}
-		if (status.state === 'ended' && !this.endedSent) {
+		// A jump that found no sound yet may still step back to it.
+		const passedOver = this.seekJob !== null && !status.seekReady;
+		if (status.state === 'ended' && !this.endedSent && !passedOver) {
 			this.endedSent = true;
 			this.dispatchEvent(new Event('ended'));
 		} else if (status.state !== 'ended') {
@@ -506,9 +508,19 @@ export class Playback extends EventTarget implements EnginePlayback {
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
 			this.land(job);
-		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
+		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished) {
 			await this.feed(this.pushed + 1);
 			this.again = true;
+		} else if (s.starved && s.queued === 0 && this.inputFinished) {
+			// The last piece can hold only the tail of a frame that starts in the one before it.
+			if (job.piece > 0 && this.pushed === job.piece) {
+				job.piece--;
+				job.dragged = false;
+				return this.restartSeek(job);
+			}
+			// The audio is shorter than the track says, so nothing is left to play here.
+			job.done();
+			this.onStatus(s);
 		}
 	}
 
