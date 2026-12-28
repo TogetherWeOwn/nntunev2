@@ -1607,7 +1607,7 @@ async fn a_release_follow_up_can_repair_a_playable_job_and_recheck_the_same_edit
 /// What the member list says of a gap: nothing is known of it, or the stage of its follow-up.
 async fn stage(pg: &Client, kind: super::TargetKind, mbid: &str) -> Option<Option<String>> {
     let jobs = super::follow_up_jobs(pg, kind, &[mbid]).await.unwrap();
-    jobs.into_values().next().map(|job| job.stage)
+    jobs.into_values().next().map(|job| job.1)
 }
 
 #[tokio::test]

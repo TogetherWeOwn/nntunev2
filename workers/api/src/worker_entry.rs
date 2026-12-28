@@ -9749,7 +9749,7 @@ impl Store for PgStore {
                 let jobs = crate::request_fulfilment::follow_up_jobs(&client, kind, mbids)
                     .await
                     .map_err(|_| StoreError)?;
-                Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.stage)).collect())
+                Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.1)).collect())
             },
             TOTAL_TIMEOUT_MS,
         )

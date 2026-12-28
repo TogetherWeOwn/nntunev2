@@ -45,7 +45,7 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
     ) -> Res<super::ready_check::Reasons> {
         let client = self.client.lock().await;
         let jobs = follow_up_jobs(&*client, kind, mbids).await?;
-        Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.reason)).collect())
+        Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.0)).collect())
     }
 
     #[cfg(any(
@@ -212,20 +212,15 @@ fn in_scope() -> String {
 const REQUEUES: &str = "COALESCE((job->>'requeues')::int, 0)";
 const REQUEUES_MAX: u32 = 7;
 
-pub(crate) struct FollowUpJob {
-    pub reason: Option<String>,
-    /// `fetching` or `queued` while a job works on the target or will be tried again.
-    /// `None` once nothing more is planned but the weekly look for what the source lacks.
-    pub stage: Option<String>,
-}
-
-/// What is known about filling each of these gaps. A target without a job is left out: the
-/// hourly check queues one when it gets there.
+/// The reason and the stage of the work on each of these gaps. The stage is `fetching` or
+/// `queued` while a job works on the target or will be tried again, and `None` once nothing
+/// more is planned but the weekly look for what the source lacks. A target without a job is
+/// left out: the hourly check queues one when it gets there.
 pub(crate) async fn follow_up_jobs(
     pg: &impl PgQuery,
     kind: TargetKind,
     mbids: &[&str],
-) -> Res<HashMap<String, FollowUpJob>> {
+) -> Res<HashMap<String, (Option<String>, Option<String>)>> {
     let sql = format!(
         "SELECT mbid, CASE WHEN fetching OR queued THEN 'fetch_pending' ELSE reason END, \
            CASE WHEN fetching THEN 'fetching' \
@@ -251,8 +246,8 @@ pub(crate) async fn follow_up_jobs(
     ];
     let rows = db(pg.query_typed(&sql, &params).await)?;
     let job = |row: &tokio_postgres::Row| {
-        let (reason, stage) = (db(row.try_get(1))?, db(row.try_get(2))?);
-        Ok((db(row.try_get(0))?, FollowUpJob { reason, stage }))
+        let known = (db(row.try_get(1))?, db(row.try_get(2))?);
+        Ok((db(row.try_get(0))?, known))
     };
     rows.iter().map(job).collect()
 }
