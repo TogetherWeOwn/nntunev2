@@ -395,11 +395,22 @@ fails closed while any other role holds a write grant on it, or on a
 missing, unlisted, sha-mismatched or double-applied migration. That
 comparison, not PR text, is the source of truth for what production has.
 
-Because every merge to `main` deploys production immediately, a migration
+A production deploy ships everything on `main` at once, so a migration
 must work for the release still serving while it runs and for a revert
 afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
-first, drop or rename it only in a later release.
+first, drop or rename it only in a later release. That job compares a
+change with the `main` before it. A deploy can ship several merges, so it runs
+the same check again right before anything migrates. There it asks Cloudflare
+which commits serve and the ledger which migrations are applied, and runs the
+pending ones in a throwaway PostgreSQL ([how it works](https://github.com/TogetherWeOwn/mausbot-tools/tree/main/checks/live-base)).
+
+Deploy the release that stopped using a column or table before you merge its drop.
+Otherwise the next deploy finds the old code still serving and refuses the drop. After a
+rollback, put the newer version live again and start a new run. In any other case the
+drop has to come out of its migration. `migrations-gate` refuses every edit of a
+migration on `main`, so this needs a reviewed change to the gate for that one file. That
+review runs the new code's inserts on the schema that keeps the column or table.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,
@@ -602,10 +613,10 @@ Production keeps `PRODUCTION_INVITES_REQUIRED=true` and issues the owner's
 email-bound invitation. The owner redeems it and enrolls a passkey.
 `production_migrate.py`'s database-admission-gated `migrate` path
 (`ensure_owner_invitation`) issues that invitation; the routine `apply`
-path the production deploy runs on every merge does not. If the owner is
+path the production deploy runs does not. If the owner is
 still a member after signup, this phase needs its own dispatch; now that
-`production-feature-arm.yml` is retired (every merge deploys production
-directly, [Production deploys](#production-deploys)), that dispatch has
+`production-feature-arm.yml` is retired (one workflow deploys production,
+[Production deploys](#production-deploys)), that dispatch has
 not been reconciled with the new single deploy job — resolve this with
 the deploy's owner before relying on the phases below. The phase refuses a ledger with
 pending migrations. Use the same backup, restore rehearsal, database
@@ -863,7 +874,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
-| Migration secret | `PLANETSCALE_MIGRATOR_URL_STAGING` | `PRODUCTION_MIGRATOR_URL`; the production deploy applies pending migrations on every merge ([Migrations](#migrations)) |
+| Migration secret | `PLANETSCALE_MIGRATOR_URL_STAGING` | `PRODUCTION_MIGRATOR_URL`; the production deploy applies pending migrations ([Migrations](#migrations)) |
 
 ## Binding parity check
 
@@ -1239,17 +1250,24 @@ site key and the secrets, so after one the bot needs the new header and a new ke
 
 ## Production deploys
 
-Every merge to `main` deploys production, unless it changes only the files
-in the deploy workflow's `paths-ignore`, mainly tests. There is no gate, no board
-approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
-builds the api and stream Workers, then in one job applies pending
+A merge to `main` changes nothing in production. Start a deploy of the head of
+`main` once its `Check` is green:
+
+```sh
+gh workflow run deploy-production.yml --ref main
+```
+
+Nothing else starts it. `.github/scripts/release-gate.sh` stops the deploy job before
+it changes anything when `main` has moved on or its `Check` has not passed. Start a new
+run then; a rerun keeps the old commit. There is no staging deploy first.
+`.github/workflows/deploy-production.yml` builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
 the commit, applies the web Worker's query-string redaction, uploads and deploys
 the web Worker version at 100%, then confirms `https://nntune.com` serves the
-deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
-current `main`, for example after a variable change with no code change.
+deployed commit (`bin/smoke.mjs --expected-sha`). Start it again
+to redeploy current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
-on `main`, which deploys the previous code again through the same job.
+on `main`, then start a deploy of the result.
 [One release](#releases-that-old-pages-cannot-write-to) must not be reverted that way.
 
 The deploy ships code only.
@@ -1267,8 +1285,8 @@ Migrations apply in that same job through
 `.github/scripts/production_migrate.py` (reusing `apply_migration.py` and
 the read-only schema gate, now read against `nntunev2_production`): every
 pending `migrations/*.sql` file in manifest order, each recorded in
-`public.schema_migrations` in the same transaction as its effects. Because
-production deploys the moment a PR merges, a migration must work for the
+`public.schema_migrations` in the same transaction as its effects. A deploy ships everything on
+`main` at once, so a migration must work for the
 release still serving while it runs and for a revert afterward — add a
 column or table first, drop or rename it only in a later release. The
 `migration-rollback-safe` Check job (`.github/scripts/migration_rollback_safe.py`)
@@ -1308,9 +1326,8 @@ The API refuses writes from web pages that do not send `x-nntune-page`
 In between, every page is an old page: it can read and sign in, but it cannot save or start
 a song. The order must stay, and the gap must be short.
 
-**Before the merge**, check the web app on the merge result. A merge deploys at once, and the
-job builds the web app only after the API is live. This needs no credentials and uploads
-nothing:
+**Before you start the deploy**, check the web app on the commit you deploy. The job builds the
+web app only after the API is live. This needs no credentials and uploads nothing:
 
 ```sh
 cd apps/web && pnpm install --frozen-lockfile && pnpm build
@@ -1327,8 +1344,8 @@ Finish the web app:
 1. If the log shows a `Worker Version ID`, the version is uploaded. Send it live from
    `apps/web` with `npx wrangler versions deploy "<id>@100%" --env production --yes`.
 2. Otherwise run the failed job again (`gh run rerun <run> --failed`, within a day, while its
-   build artifacts exist) or dispatch `deploy-production.yml` on `main`. Migrations that are
-   already recorded are skipped.
+   build artifacts exist). If `main` has moved, that run is refused: dispatch
+   `deploy-production.yml` on `main` instead. Migrations that are already recorded are skipped.
 3. If the web app does not build, fix it on `main`. An older web version does not help: it
    can only read too.
 
@@ -1397,7 +1414,11 @@ After a merge that changes the command, a mirror migration or the job code:
 2. Dispatch `rollback`.
 3. For a mirror migration, dispatch `mirror-plan`, have its approval merged,
    then dispatch `mirror-apply` (or `mirror-record`) on the new head with the
-   same plan. Follow the migration's own notes on backups and read windows, as
+   same plan. `mirror-apply` first asks Cloudflare which commit serves the API and the
+   MusicBrainz Worker, and stops when that code still uses a name that a mirror migration
+   on `main` drops or renames. Then deploy production and plan again. It also stops for a
+   version that no deploy marked with its commit.
+   Follow the migration's own notes on backups and read windows, as
    in [mirror slimming](../containers/mb-import/README.md#mirror-slimming-0065).
 4. Dispatch `plan`, then `apply` with its digest. A refused `apply` leaves the
    timer off and both checkpoints in place: fix the cause and plan again.
