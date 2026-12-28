@@ -271,6 +271,44 @@ it('keeps a song removed while a mixed Add is still reading', async () => {
 	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(2)}`]);
 });
 
+it('updates the confirmed order after re-adding a song removed elsewhere, without bypassing a queued stale reorder', async () => {
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'PUT') return new Response(null, { status: 204 });
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	songs = [MBID(2)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(calls().filter((call) => call.startsWith('PUT'))).toEqual([orderFrom(MBID(2), MBID(1))]);
+
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1)];
+	delayNextGet = true;
+	const before = calls().length;
+	const adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	const reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
+	releaseGet();
+	expect(await Promise.all([adding, reordering])).toEqual([true, true]);
+	expect(calls().filter((call) => call.startsWith('PUT'))).toEqual([orderFrom(MBID(2), MBID(1)), orderFrom(MBID(1), MBID(2))]);
+});
+
 it('sends writes to one playlist one after another', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1), MBID(2)] }));
