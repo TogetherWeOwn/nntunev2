@@ -53,7 +53,7 @@
 	}
 
 	/** A timed link that still waits goes first, because it brings the saved queue back. */
-	function change(run: (session: AccountSession) => Promise<void>) {
+	function change(run: (session: AccountSession) => unknown) {
 		act(async (session) => { if (await openShared?.('queue') !== false) await run(session); });
 	}
 
@@ -104,11 +104,11 @@
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
 				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
 				{ label: 'Show credits', run: () => void openCredits(track.mbid) },
-				...(track.available ? [{ label: 'Go to song radio', run: () => act((session) => songRadio(player, session)(catalogueRow(track, 0))) }] : []),
+				...(track.available ? [{ label: 'Go to song radio', run: () => change((session) => songRadio(player, session)(catalogueRow(track, 0))) }] : []),
 				shareMenuAction(trackShareTarget(track))
 			]}
 		/>
-		<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))}
+		<TrackTable onradio={(row) => change((session) => songRadio(player, session)(row))}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
 			onplay={() => play(track)}
 			onplaynext={() => change((session) => enqueueNext(player, [track], session))}

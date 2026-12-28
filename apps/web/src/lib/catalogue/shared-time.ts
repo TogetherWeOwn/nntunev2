@@ -42,7 +42,7 @@ function restoreQueue({ device, queue }: AppPlayer, session: AccountSession) {
 /**
  * Selects the song of a link shared at a time, paused there. Once for each history entry, so Back does not take over what plays since, and a reload
  * opens it again only if it still waited or its song was still selected. The link waits until the session is known. The result tries again meanwhile
- * for a press on Play or on Add to queue. It gives false if that press was refused.
+ * for a press on Play or on something else that changes the queue. It gives false if that press was refused.
  */
 export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, session: AccountSession, signal: AbortSignal) {
 	const { pathname, search } = window.location;

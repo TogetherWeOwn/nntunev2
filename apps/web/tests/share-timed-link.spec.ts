@@ -265,12 +265,13 @@ const goHome = async (page: Page) => {
 	await page.waitForURL('**/home');
 };
 
-/** Answers every session check with 503, or with nothing for a `status` of 0, until the returned function runs. */
+/** Answers every session check of the song page with 503, or with nothing for a `status` of 0, until the returned function runs. */
 async function stopChecks(page: Page, origin: string, status: number) {
 	const gate = Promise.withResolvers<void>();
 	let stopped = true;
 	await page.route(`${origin}/v1/me/likes/session`, async (check) => {
-		if (stopped && status) return check.fulfill({ status, json: { code: 'unavailable', message: 'busy', retryable: true } });
+		if (!stopped || !page.url().startsWith(`${origin}/track/`)) return check.fallback();
+		if (status) return check.fulfill({ status, json: { code: 'unavailable', message: 'busy', retryable: true } });
 		await gate.promise;
 		await check.fallback();
 	});
@@ -301,6 +302,17 @@ test('Add to queue says so and keeps the saved queue while the session check kee
 	await expectSavedQueue(page);
 });
 
+test('song radio during a slow session check keeps the saved queue', async ({ page, origin }) => {
+	await saveQueue(page, origin, newest[0]!);
+	await page.route(`${origin}/v1/radio?**`, (route) => route.fulfill({ json: { items: [radioSong] } }));
+	const release = await stopChecks(page, origin, 0);
+	await openLink(page, origin);
+	await library.pageAction(page, 'Go to song radio');
+	release();
+	await expect(nowPlaying(page)).toContainText('Radio Song');
+	await expectSavedQueue(page);
+});
+
 test('Play still plays from the shared time when the listener leaves during a slow session check', async ({ page, origin }) => {
 	await signIn(page, origin);
 	const release = await stopChecks(page, origin, 0);
@@ -315,6 +327,7 @@ test('Play still plays from the shared time when the listener leaves during a sl
 test('a link that the listener left before it opened does not take over on Back', async ({ page, origin }) => {
 	await signIn(page, origin);
 	const finish = await openDuringVerification(page, origin);
+	await expect(pagePlay(page)).toBeVisible();
 	await library.visitNewSongs(page);
 	await finish();
 	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 7' }));
@@ -329,6 +342,7 @@ for (const [way, status] of [['Back', 200], ['a reload', 503]] as const) {
 	test(`a link that did not open yet opens after ${way}`, async ({ page, origin }) => {
 		await signIn(page, origin);
 		const finish = await openDuringVerification(page, origin);
+		await expect(pagePlay(page)).toBeVisible();
 		if (way === 'Back') await goHome(page);
 		await finish(status);
 		await expect(nowPlaying(page)).toHaveCount(0);
