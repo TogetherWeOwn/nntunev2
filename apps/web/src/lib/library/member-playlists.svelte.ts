@@ -718,6 +718,7 @@ function createMemberPlaylists() {
 				if (!current(at) || !result) return false;
 				if (lanes.get(id) === mine) {
 					setTracks(id, result.order);
+					confirmed.set(id, result.order);
 					patchRow(id, { track_count: result.order.length });
 				}
 				if (!result.added) {
@@ -742,8 +743,8 @@ function createMemberPlaylists() {
 			}, (api) => sendTracks(id, () => api.removePlaylistTrack(id, mbid), (order) => order.filter((entry) => entry !== mbid)), id);
 		},
 
-		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (from) => api.reorderPlaylistTracks(id, order, from), () => order), id);
+		reorderTracks(id: string, order: readonly string[], from?: readonly string[]) {
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, known && (from ?? known)), () => order), id);
 		},
 
 		setCover(id: string, cover: Blob | null) {

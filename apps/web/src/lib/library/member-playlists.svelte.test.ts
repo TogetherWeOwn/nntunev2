@@ -271,10 +271,15 @@ it('keeps a song removed while a mixed Add is still reading', async () => {
 	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(2)}`]);
 });
 
-it('tracks confirmed order for mixed adds without letting a re-read overwrite another device’s saved order', async () => {
-	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+it('keeps confirmed order in sync on add re-read without letting Enhance overwrite another device’s saved order', async () => {
+	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false, releaseRadio = () => {}, radioItems: object[] = [];
 	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
 	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (url.includes('/v1/radio')) {
+			await new Promise<void>((resolve) => (releaseRadio = resolve));
+			return Response.json({ items: radioItems });
+		}
 		if (init.method === 'GET' && url.endsWith('/a')) {
 			if (delayNextGet) {
 				delayNextGet = false;
@@ -287,25 +292,33 @@ it('tracks confirmed order for mixed adds without letting a re-read overwrite an
 			songs = [...new Set([...songs, ...track_mbids])];
 			return new Response(null, { status: 204 });
 		}
-		if (init.method === 'PUT') return new Response(null, { status: 204 });
+		if (init.method === 'PUT') {
+			const from = new URL(url).searchParams.get('from');
+			if (from && from !== hash(songs)) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			songs = (JSON.parse(init.body as string) as { track_mbids: string[] }).track_mbids;
+			return new Response(null, { status: 204 });
+		}
 		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
 	});
-	// Normal mixed add updates confirmed order via sendTracks so the next reorder matches.
-	await store.read('a');
-	expect(await store.add('a', [MBID(1), MBID(3)])).toBe(true);
-	expect(await store.reorderTracks('a', [MBID(3), MBID(1), MBID(2)])).toBe(true);
-	expect(calls().filter((call) => call.startsWith('PUT'))).toEqual([orderFrom(MBID(1), MBID(2), MBID(3))]);
 
-	// Another device reorders the playlist before a mixed add (as in Enhance); the re-read must not promote
-	// the remote order into confirmed, so a stale reorder built from the old list still sends the old orderFrom.
-	songs = [MBID(1), MBID(2), MBID(3)];
+	// 1. Move immediately after re-adding a remotely removed song succeeds (no false 409).
 	await store.read('a');
-	songs = [MBID(3), MBID(2), MBID(1)];
-	expect(await store.add('a', [MBID(3), MBID(4)])).toBe(true);
-	expect(await store.reorderTracks('a', [MBID(1), MBID(2), MBID(3), MBID(4)])).toBe(true);
-	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2), MBID(3), MBID(4)));
+	songs = [MBID(2)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	expect(songs).toEqual([MBID(2), MBID(1)]);
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(songs).toEqual([MBID(1), MBID(2)]);
 
-	// Same protection when a stale reorder is queued behind a delayed add re-read.
+	// 2. Duplicate add refreshes display and confirmed; if another device restores the old order, moving row 4 conflicts instead of reversing rows 1–2.
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1), MBID(3), MBID(4)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	expect(await store.reorderTracks('a', [MBID(2), MBID(1), MBID(4), MBID(3)])).toBe(false);
+	expect(songs).toEqual([MBID(1), MBID(2), MBID(3), MBID(4)]);
+
+	// 3. A stale reorder queued behind a delayed add re-read still sends the pre-read precondition and is refused.
 	songs = [MBID(1), MBID(2)];
 	await store.read('a');
 	songs = [MBID(2), MBID(1)];
@@ -315,8 +328,24 @@ it('tracks confirmed order for mixed adds without letting a re-read overwrite an
 	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
 	const reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
 	releaseGet();
-	expect(await Promise.all([adding, reordering])).toEqual([true, true]);
+	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
 	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2)));
+
+	// 4. Enhance passes its own captured precondition so a remote reorder during readRadio + mixed add is not overwritten.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	radioItems = [
+		{ mbid: MBID(3), track_id: MBID(3), title: 'S3', artist: 'A', available: true },
+		{ mbid: MBID(4), track_id: MBID(4), title: 'S4', artist: 'A', available: true }
+	];
+	const { enhancePlaylist } = await import('../catalogue/radio.js');
+	const enhancing = enhancePlaylist('a', { isCurrent: () => true } as never);
+	await vi.waitFor(() => expect(calls().some((call) => call.includes('/v1/radio'))).toBe(true));
+	expect(await store.add('a', [MBID(3)])).toBe(true);
+	songs = [MBID(3), MBID(2), MBID(1)];
+	releaseRadio();
+	await enhancing;
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1), MBID(4)]);
 });
 
 it('sends writes to one playlist one after another', async () => {
