@@ -15,6 +15,7 @@
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
+	import { onStay } from '#lib/on-stay.js';
 
 	let plans = $state<Plan[]>(listSelectablePlans());
 	let mounted = $state(false);
@@ -45,6 +46,7 @@
 		try {
 			const url = await startCheckout(planId);
 			if (!alive) return;
+			onStay(() => { if (alive) pendingPlan = null; });
 			window.location.href = url;
 		} catch (err) {
 			if (!alive) return;

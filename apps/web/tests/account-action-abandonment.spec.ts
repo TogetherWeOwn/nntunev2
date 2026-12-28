@@ -256,6 +256,24 @@ for (const action of ACTIONS) {
 		expect(observed.pageErrors).toEqual([]);
 	});
 
+	if (action.destination.startsWith('https:')) test(`${action.name}: staying when the browser asks allows a retry`, async ({ page }) => {
+		const observed = await fixtures(page, action, true);
+		await begin(page, action);
+		// As a playlist edit without an answer does.
+		await page.evaluate(() => window.addEventListener('beforeunload', (event) => event.preventDefault(), { once: true }));
+		const asked = page.waitForEvent('dialog');
+		await release(page, action, 200);
+		await (await asked).dismiss();
+		const button = page.getByRole('button', { name: action.button });
+		await expect(button).toBeEnabled();
+		expect(observed.external).toEqual([]);
+		await button.click();
+		await expect.poll(() => page.evaluate(() => window.__abandonment.requests.length)).toBe(2);
+		await release(page, action, 200);
+		await expect(page).toHaveURL(action.destination);
+		expect(observed.pageErrors).toEqual([]);
+	});
+
 	test(`${action.name}: live failure settles busy state and allows a retry`, async ({ page }) => {
 		const observed = await fixtures(page, action);
 		await begin(page, action);

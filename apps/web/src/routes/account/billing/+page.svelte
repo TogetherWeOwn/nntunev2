@@ -10,6 +10,7 @@
 		markUsageWarningsShown,
 		pendingUsageWarnings
 	} from '#lib/billing/usageWarnings.js';
+	import { onStay } from '#lib/on-stay.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -116,6 +117,7 @@
 			if (!current()) return;
 			if (!result) throw new Error('Could not verify your billing session.');
 			if ('cause' in result) throw result.cause;
+			onStay(() => { if (current()) busy = null; });
 			window.location.href = result.url;
 		} catch (err) {
 			if (!current()) return;
