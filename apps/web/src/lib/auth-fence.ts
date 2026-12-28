@@ -26,6 +26,7 @@ function retireAccountSession() {
 
 export const PENDING_PREFIX = 'nntune.auth.pending.v1.';
 export const PENDING_SIGN_OUT_KEY = 'nntune.auth.pending-signout.v1';
+export const LIVE_SIGN_OUT_LOCK_PREFIX = 'nntune.signout.live.';
 export type PendingSignOutPath = '/v1/session/logout' | '/v1/session/revoke-all';
 export type PendingSignOutState = 'signed-in' | 'signed-out' | 'unknown';
 export interface PendingSignOut {
@@ -35,7 +36,7 @@ export interface PendingSignOut {
 	readonly gen: string;
 	readonly leftAt?: number;
 }
-const PENDING_SIGN_OUT_MS = 5_000;
+const PENDING_SIGN_OUT_MS = 20_000;
 const PENDING_SIGN_OUT_PATHS = new Set<string>(['/v1/session/logout', '/v1/session/revoke-all']);
 function parsePendingSignOut(raw: string | null): PendingSignOut | null {
 	if (!raw) return null;
@@ -100,12 +101,13 @@ if (typeof window !== 'undefined') {
 		if (data?.type !== 'signed-out' || typeof data.fromGen !== 'string' || typeof data.nextGen !== 'string') return;
 		const { fromGen, nextGen } = data;
 		if (generation() !== fromGen) return;
+		clearPendingSignOut(typeof data.id === 'string' ? data.id : undefined);
+		if (pending > 0) return;
 		withStorage((storage) => {
 			if (storage.getItem(AUTH_GENERATION_KEY) === fromGen) {
 				storage.setItem(AUTH_GENERATION_KEY, nextGen);
 			}
 		}, undefined);
-		clearPendingSignOut(typeof data.id === 'string' ? data.id : undefined);
 		endSessions();
 	});
 }
@@ -427,16 +429,20 @@ export async function runPendingSignOut(
 	marker: PendingSignOut,
 	verify: () => Promise<PendingSignOutState>,
 	dispatch: () => Promise<Response>
-): Promise<'signed-out' | 'stale' | 'unknown'> {
+): Promise<'signed-out' | 'stale' | 'live' | 'unknown'> {
+	const locks = globalThis.navigator?.locks;
 	const matches = () => {
 		const current = generation();
 		return current === marker.from || current === marker.gen;
 	};
-	const run = async (): Promise<'signed-out' | 'stale' | 'unknown'> => {
+	const run = async (): Promise<'signed-out' | 'stale' | 'live' | 'unknown'> => {
 		const latest = readPendingSignOut();
 		if (!latest || latest.id !== marker.id || !matches()) {
 			if (!matches()) clearPendingSignOut(marker.id);
 			return 'stale';
+		}
+		if (locks && !await locks.request(`${LIVE_SIGN_OUT_LOCK_PREFIX}${marker.id}`, { mode: 'shared', ifAvailable: true }, (lock) => !!lock)) {
+			return 'live';
 		}
 		const state = await verify();
 		if (!matches()) {
@@ -468,7 +474,6 @@ export async function runPendingSignOut(
 		}
 		return 'unknown';
 	};
-	const locks = globalThis.navigator?.locks;
 	if (!locks) {
 		try { return await run(); } catch { return 'unknown'; }
 	}

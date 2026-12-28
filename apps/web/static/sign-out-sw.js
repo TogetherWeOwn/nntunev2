@@ -120,7 +120,7 @@ function sendOnce(id, entry) {
 							},
 							signal: fetchTimeout.signal
 						});
-						if (response.ok) {
+						if (response.ok || response.status === 401) {
 							await notifyOtherTabs(id, entry);
 							return true;
 						}
@@ -235,6 +235,41 @@ self.addEventListener('message', (event) => {
 		return;
 	}
 
+	if (data.type === 'leave') {
+		const { id, base, path, fromGen, nextGen } = data;
+		if (typeof id !== 'string' || !id || cancelled.has(id)) {
+			reply?.postMessage({ ok: false });
+			return;
+		}
+		const pending = inflight.get(id);
+		if (pending) {
+			event.waitUntil(pending.then((ok) => reply?.postMessage({ ok }), () => reply?.postMessage({ ok: false })));
+			return;
+		}
+		const done = results.get(id);
+		if (done) {
+			reply?.postMessage({ ok: done.ok });
+			return;
+		}
+		let entry = armed.get(id);
+		if (!entry) {
+			const url = buildUrl(base, path);
+			if (!url || typeof fromGen !== 'string' || !fromGen || typeof nextGen !== 'string' || !nextGen) {
+				reply?.postMessage({ ok: false });
+				return;
+			}
+			const sourceId = event.source && typeof event.source === 'object' && 'id' in event.source
+				? event.source.id
+				: undefined;
+			entry = { url, fromGen, nextGen, sourceId };
+			armed.set(id, entry);
+		} else if (typeof nextGen === 'string' && nextGen) {
+			entry.nextGen = nextGen;
+		}
+		event.waitUntil(sendOnce(id, entry).then((ok) => reply?.postMessage({ ok }), () => reply?.postMessage({ ok: false })));
+		return;
+	}
+
 	if (data.type === 'status') {
 		if (!reply) return;
 		const { id } = data;
@@ -242,19 +277,24 @@ self.addEventListener('message', (event) => {
 			reply.postMessage({ ok: false });
 			return;
 		}
+		const replyStatus = (ok) => reply.postMessage(ok ? { ok: true } : { ok: false, handled: true });
 		const pending = inflight.get(id);
 		if (pending) {
-			event.waitUntil(pending.then((ok) => reply.postMessage({ ok }), () => reply.postMessage({ ok: false })));
+			event.waitUntil(pending.then(replyStatus, () => replyStatus(false)));
 			return;
 		}
 		const done = results.get(id);
 		if (done) {
-			reply.postMessage({ ok: done.ok });
+			replyStatus(done.ok);
 			return;
 		}
 		const entry = armed.get(id);
 		if (entry && !cancelled.has(id)) {
-			event.waitUntil(sendOnce(id, entry).then((ok) => reply.postMessage({ ok }), () => reply.postMessage({ ok: false })));
+			event.waitUntil(sendOnce(id, entry).then(replyStatus, () => replyStatus(false)));
+			return;
+		}
+		if (cancelled.has(id)) {
+			replyStatus(false);
 			return;
 		}
 		reply.postMessage({ ok: false });

@@ -1,13 +1,16 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	clearPendingSignOut, generation, KEEPS_UNSENT, PAGE, readPendingSignOut, runPendingSignOut,
-	subscribeAuthFenceInvalidation, type PendingSignOutState
+	clearPendingSignOut, generation, KEEPS_UNSENT, LIVE_SIGN_OUT_LOCK_PREFIX, PAGE, readPendingSignOut,
+	runPendingSignOut, subscribeAuthFenceInvalidation, type PendingSignOutState
 } from '../auth-fence.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
 
-const FETCH_TIMEOUT_MS = 5_000;
-const LEAVE_SETTLE_MS = 1_500;
+const FETCH_TIMEOUT_MS = 15_000;
+const LEAVE_SETTLE_MS = 5_000;
+const LEAVE_POLL_MS = 500;
+const SW_REG_MS = 300;
+const SW_STATUS_MS = 18_000;
 // Matches public-routes.ts PUBLIC_BASES without forcing it to be exported from the root layout chunk.
 const PUBLIC_PATH = /^\/(?:$|login(?:\/|$)|signup(?:\/|$)|pricing(?:\/|$)|demo(?:\/|$)|auth(?:\/|$)|s(?:\/|$))/;
 
@@ -52,6 +55,68 @@ async function finishLocally(): Promise<void> {
 	}
 }
 
+async function isSignOutTabAlive(id: string): Promise<boolean> {
+	const locks = globalThis.navigator?.locks;
+	if (!locks) return false;
+	try {
+		const free = await locks.request(`${LIVE_SIGN_OUT_LOCK_PREFIX}${id}`, { mode: 'shared', ifAvailable: true }, (lock) => !!lock);
+		return !free;
+	} catch {
+		return false;
+	}
+}
+
+async function querySignOutWorkerStatus(id: string, signal: AbortSignal): Promise<{ ok: boolean; handled?: boolean } | null> {
+	const sw = globalThis.navigator?.serviceWorker;
+	if (!sw || typeof MessageChannel === 'undefined' || signal.aborted) return null;
+	let worker: ServiceWorker | null | undefined = sw.controller;
+	if (!worker && sw.getRegistration) {
+		let regTimer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const reg = await Promise.race([
+				sw.getRegistration('/'),
+				new Promise<undefined>((resolve) => (regTimer = setTimeout(resolve, SW_REG_MS, undefined)))
+			]);
+			worker = reg?.active;
+		} catch {
+			return null;
+		} finally {
+			clearTimeout(regTimer);
+		}
+	}
+	if (!worker || signal.aborted) return null;
+	return await new Promise<{ ok: boolean; handled?: boolean } | null>((resolve) => {
+		let done = false;
+		const channel = new MessageChannel();
+		const finish = (value: { ok: boolean; handled?: boolean } | null) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			signal.removeEventListener('abort', onAbort);
+			try { channel.port1.close(); } catch {}
+			resolve(value);
+		};
+		const onAbort = () => finish(null);
+		const timer = setTimeout(() => finish(null), SW_STATUS_MS);
+		signal.addEventListener('abort', onAbort, { once: true });
+		channel.port1.onmessage = ({ data }) => {
+			if (data && typeof data === 'object' && 'ok' in data) {
+				finish({
+					ok: Boolean(data.ok),
+					...('handled' in data && data.handled ? { handled: true } : {})
+				});
+			} else {
+				finish(null);
+			}
+		};
+		try {
+			worker.postMessage({ type: 'status', id }, [channel.port2]);
+		} catch {
+			finish(null);
+		}
+	});
+}
+
 export function resumePendingSignOut(): Promise<boolean> {
 	if (typeof window === 'undefined') return Promise.resolve(false);
 	if (active) return active;
@@ -66,6 +131,7 @@ export function resumePendingSignOut(): Promise<boolean> {
 		return Promise.resolve(false);
 	}
 	const run = (async () => {
+		if (await isSignOutTabAlive(marker.id)) return false;
 		const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
 		const guard = new AbortController();
 		let aborted = false;
@@ -99,22 +165,37 @@ export function resumePendingSignOut(): Promise<boolean> {
 		}, guard.signal);
 		try {
 			if (marker.leftAt !== undefined) {
-				const first = await verify();
+				const swStatus = await querySignOutWorkerStatus(marker.id, guard.signal);
 				if (aborted || !matches()) {
 					if (!matches()) clearPendingSignOut(marker.id);
 					return false;
 				}
-				if (first === 'signed-out') {
+				if (swStatus?.ok) {
 					clearPendingSignOut(marker.id);
 					await finishLocally();
 					return true;
 				}
-				if (first !== 'signed-in') return false;
-				const remaining = Math.min(LEAVE_SETTLE_MS, Math.max(0, LEAVE_SETTLE_MS - (Date.now() - marker.leftAt)));
-				await waitUnlessAborted(remaining, guard.signal);
-				if (aborted || !matches()) {
-					if (!matches()) clearPendingSignOut(marker.id);
-					return false;
+				if (!swStatus?.handled) {
+					while (true) {
+						const state = await verify();
+						if (aborted || !matches()) {
+							if (!matches()) clearPendingSignOut(marker.id);
+							return false;
+						}
+						if (state === 'signed-out') {
+							clearPendingSignOut(marker.id);
+							await finishLocally();
+							return true;
+						}
+						if (state !== 'signed-in') return false;
+						const remaining = Math.min(LEAVE_SETTLE_MS, Math.max(0, LEAVE_SETTLE_MS - (Date.now() - marker.leftAt)));
+						if (remaining <= 0) break;
+						await waitUnlessAborted(Math.min(LEAVE_POLL_MS, remaining), guard.signal);
+						if (aborted || !matches()) {
+							if (!matches()) clearPendingSignOut(marker.id);
+							return false;
+						}
+					}
 				}
 			}
 			const outcome = await runPendingSignOut(marker, verify, dispatch);

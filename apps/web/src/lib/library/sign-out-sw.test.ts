@@ -362,6 +362,109 @@ describe('sign-out-sw.js', () => {
 		expect(sw.sendMessage({ type: 'status', id: 'status' }).reply()).toEqual({ ok: true });
 	});
 
+	it('sends immediately on leave without waiting for watch lock release and works after idle restart without prior arm', async () => {
+		const sw = createSwHarness();
+		const res = sw.sendMessage({
+			type: 'leave',
+			id: 'cold-leave',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		}, 'tab-1');
+		await sw.drain();
+		expect(res.reply()).toEqual({ ok: true });
+		expect(sw.fetchMock).toHaveBeenCalledOnce();
+		expect(sw.fetchMock).toHaveBeenCalledWith('https://api.nntune.test/v1/session/logout', expect.objectContaining({ method: 'POST' }));
+
+		// Repeating leave for the same id reuses the cached result and never sends a second POST.
+		expect(sw.sendMessage({
+			type: 'leave',
+			id: 'cold-leave',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		}, 'tab-1').reply()).toEqual({ ok: true });
+		expect(sw.fetchMock).toHaveBeenCalledOnce();
+	});
+
+	it('deduplicates leave with an armed watch and treats 401 as signed out', async () => {
+		const other = { id: 'tab-2', postMessage: vi.fn() };
+		const sw = createSwHarness({
+			clients: [other],
+			fetch: vi.fn(async () => new Response(null, { status: 401 }))
+		});
+		const watch = sw.holdLock('nntune.signout.watch.dup');
+		sw.sendMessage({
+			type: 'arm',
+			id: 'dup',
+			lock: 'nntune.signout.watch.dup',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/revoke-all',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		}, 'tab-1');
+		const leave = sw.sendMessage({
+			type: 'leave',
+			id: 'dup',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/revoke-all',
+			fromGen: 'gen-a',
+			nextGen: 'gen-c'
+		}, 'tab-1');
+		watch.release();
+		await sw.drain();
+		expect(leave.reply()).toEqual({ ok: true });
+		expect(sw.fetchMock).toHaveBeenCalledOnce();
+		expect(other.postMessage).toHaveBeenCalledExactlyOnceWith({
+			type: 'signed-out',
+			id: 'dup',
+			fromGen: 'gen-a',
+			nextGen: 'gen-c'
+		});
+	});
+
+	it('leave respects auth-mutation and exclusive AUTH_LOCK and status distinguishes handled vs unknown ids', async () => {
+		const sw = createSwHarness();
+		sw.sendMessage({
+			type: 'arm',
+			id: 'muted',
+			lock: 'nntune.signout.watch.muted',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		});
+		sw.sendMessage({ type: 'auth-mutation' });
+		expect(sw.sendMessage({
+			type: 'leave',
+			id: 'muted',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		}).reply()).toEqual({ ok: false });
+		expect(sw.sendMessage({ type: 'status', id: 'muted' }).reply()).toEqual({ ok: false, handled: true });
+		expect(sw.sendMessage({ type: 'status', id: 'never-seen' }).reply()).toEqual({ ok: false });
+		expect(sw.fetchMock).not.toHaveBeenCalled();
+
+		const auth = sw.holdLock(AUTH_LOCK, 'exclusive');
+		const blocked = sw.sendMessage({
+			type: 'leave',
+			id: 'blocked',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		});
+		await sw.drain();
+		auth.release();
+		expect(blocked.reply()).toEqual({ ok: false });
+		expect(sw.sendMessage({ type: 'status', id: 'blocked' }).reply()).toEqual({ ok: false, handled: true });
+		expect(sw.fetchMock).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		['disallowed path', { path: '/v1/other', base: 'https://api.nntune.test', lock: 'nntune.signout.watch.bad' }],
 		['bad protocol', { path: '/v1/session/logout', base: 'javascript:alert(1)', lock: 'nntune.signout.watch.bad' }],

@@ -8,6 +8,7 @@
 	import { notifyLocalAuthTransition } from '#lib/auth-transition.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
+	import { signingOut } from '#lib/shell/signing-out.svelte.js';
 
 	type Props = { data?: Partial<PageProps['data']> | void };
 	let { data = { sessionCheckFailed: false } }: Props = $props();
@@ -34,71 +35,72 @@
 	// So that a press does not have to wait for it.
 	onMount(() => void playlists());
 
-	let busy = $state<'local' | 'everywhere' | null>(null);
 	let actionError = $state<string | null>(null);
 	let revokeIncomplete = $state(false);
 
 	async function signOut() {
-		if (!alive || busy !== null) return;
-		busy = 'local';
-		actionError = null;
-		revokeIncomplete = false;
+		if (!alive) return;
+		const token = signingOut.begin('local');
+		if (!token) return;
 		try {
-			const loaded = await playlists();
-			const run = (send?: typeof fetch) => client(send).logout().then(() => true);
-			if (!await (loaded ? loaded.afterEdits('/v1/session/logout', run) : run())) {
-				busy = null;
+			actionError = null;
+			revokeIncomplete = false;
+			try {
+				const loaded = await playlists();
+				const run = (send?: typeof fetch) => client(send).logout().then(() => true);
+				if (!await (loaded ? loaded.afterEdits('/v1/session/logout', run) : run())) {
+					return;
+				}
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 401) {
+					await crossAuthBoundary();
+					redirectToLogin();
+					return;
+				}
+				if (!alive) return;
+				actionError = 'Could not sign out. Please try again.';
 				return;
 			}
-		} catch (error) {
-			if (error instanceof ApiError && error.status === 401) {
-				await crossAuthBoundary();
-				redirectToLogin();
-				return;
-			}
-			if (!alive) return;
-			actionError = 'Could not sign out. Please try again.';
-			busy = null;
-			return;
+			await crossAuthBoundary();
+			redirectToLogin();
 		} finally {
-			if (!alive) busy = null;
+			signingOut.end(token);
 		}
-		await crossAuthBoundary();
-		redirectToLogin();
 	}
 
 	async function signOutEverywhere() {
-		if (!alive || busy !== null) return;
-		busy = 'everywhere';
+		if (!alive) return;
+		const token = signingOut.begin('everywhere');
+		if (!token) return;
 		try {
-			const [loaded, owner] = await Promise.all([playlists(), captureAuthFence()]);
-			if (!owner) throw new Error('No account session');
-			if (!alive || !window.confirm('Sign out on every device?')) { busy = null; return; }
-			actionError = null;
-			revokeIncomplete = false;
-			// The yes counts only for who was signed in when the question came, and also after the member has gone to another page of the app.
-			const run = (send?: typeof fetch) => client(send).revokeAllSessions(() => owner.isCurrent()).then((done) => !!done);
-			const revoked = await (loaded ? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation) : run());
-			if (!revoked) { busy = null; return; }
-		} catch (error) {
-			if (error instanceof ApiError && error.status === 401) {
-				crossAuthBoundary();
+			try {
+				const [loaded, owner] = await Promise.all([playlists(), captureAuthFence()]);
+				if (!owner) throw new Error('No account session');
+				if (!alive || !window.confirm('Sign out on every device?')) return;
+				actionError = null;
+				revokeIncomplete = false;
+				// The yes counts only for who was signed in when the question came, and also after the member has gone to another page of the app.
+				const run = (send?: typeof fetch) => client(send).revokeAllSessions(() => owner.isCurrent()).then((done) => !!done);
+				const revoked = await (loaded ? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation) : run());
+				if (!revoked) return;
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 401) {
+					crossAuthBoundary();
+					if (!alive) return;
+					actionError =
+						'Your session expired before other devices were signed out. Sign in again and repeat Sign out everywhere.';
+					revokeIncomplete = true;
+					return;
+				}
 				if (!alive) return;
-				actionError =
-					'Your session expired before other devices were signed out. Sign in again and repeat Sign out everywhere.';
-				revokeIncomplete = true;
-				busy = null;
+				actionError = 'Could not confirm sign out everywhere. Please try again.';
 				return;
 			}
-			if (!alive) return;
-			actionError = 'Could not confirm sign out everywhere. Please try again.';
-			busy = null;
-			return;
+			await crossAuthBoundary();
+			redirectToLogin();
 		} finally {
-			if (!alive) busy = null;
+			signingOut.end(token);
 		}
-		await crossAuthBoundary();
-		redirectToLogin();
 	}
 </script>
 
@@ -124,11 +126,11 @@
 {/if}
 
 <div class="nt-panel nt-actions">
-	<button class="nt-button" type="button" onclick={signOut} disabled={busy !== null}>
-		{busy === 'local' ? 'Signing out…' : 'Sign out'}
+	<button class="nt-button" type="button" onclick={signOut} disabled={signingOut.now}>
+		{signingOut.scope === 'local' ? 'Signing out…' : 'Sign out'}
 	</button>
-	<button class="nt-button nt-button--ghost" type="button" onclick={signOutEverywhere} disabled={busy !== null}>
-		{busy === 'everywhere' ? 'Signing out everywhere…' : 'Sign out everywhere'}
+	<button class="nt-button nt-button--ghost" type="button" onclick={signOutEverywhere} disabled={signingOut.now}>
+		{signingOut.scope === 'everywhere' ? 'Signing out everywhere…' : 'Sign out everywhere'}
 	</button>
 </div>
 

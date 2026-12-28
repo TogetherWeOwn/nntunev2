@@ -119,7 +119,7 @@ describe('resumePendingSignOut', () => {
 			.mockResolvedValueOnce(new Response(null, { status: 401 }));
 		const { resumePendingSignOut } = await import('./resume-sign-out.js');
 		const work = resumePendingSignOut();
-		await vi.advanceTimersByTimeAsync(1_500);
+		await vi.advanceTimersByTimeAsync(500);
 		expect(await work).toBe(true);
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
 			'https://api.example.test/v1/me/likes/session',
@@ -129,21 +129,92 @@ describe('resumePendingSignOut', () => {
 		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});
 
+	it('waits through a 3500 ms slow logout via polling without sending a duplicate POST', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const marker: PendingSignOut = { id: 'm4b', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 10_000 };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		fetchMock.mockImplementation(async () => (Date.now() < 13_500 ? Response.json({ ok: true }, { status: 200 }) : new Response(null, { status: 401 })));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(3_500);
+		expect(await work).toBe(true);
+		expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/v1/me/likes/session'))).toBe(true);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
 	it('sends one POST when a recent leftAt session is still 200 after the settle window', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(10_000);
 		const marker: PendingSignOut = { id: 'm5', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 9_900 };
 		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		fetchMock.mockImplementation(async (url: string) =>
+			Response.json({ ok: true }, { status: url.endsWith('/logout') ? 200 : 200 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(await work).toBe(true);
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/v1/session/logout'))).toHaveLength(1);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('leaves the marker untouched and sends zero requests when the originating tab still holds its live lock', async () => {
+		const marker: PendingSignOut = { id: 'm-live', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-a', marker);
+		vi.stubGlobal('navigator', {
+			locks: {
+				request: vi.fn(async (name: string, _opts: LockOptions, cb: (lock: Lock | null) => unknown) =>
+					cb(name === 'nntune.signout.live.m-live' ? null : ({ name, mode: 'shared' } as Lock)))
+			}
+		});
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		expect(await resumePendingSignOut()).toBe(false);
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+		expect(replace).not.toHaveBeenCalled();
+	});
+
+	it('awaits a slow in-flight SW logout status reply without issuing any fetch', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const marker: PendingSignOut = { id: 'm-sw', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 9_950 };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		const controller = {
+			postMessage: vi.fn((data: { type: string; id: string }, ports?: MessagePort[]) => {
+				if (data.type === 'status' && data.id === 'm-sw') {
+					setTimeout(() => ports?.[0]?.postMessage({ ok: true }), 3_500);
+				}
+			})
+		};
+		vi.stubGlobal('navigator', { serviceWorker: { controller } });
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(3_500);
+		expect(await work).toBe(true);
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('skips the settle poll and runs recovery immediately when SW reports handled false', async () => {
+		const marker: PendingSignOut = { id: 'm-sw-fail', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: Date.now() };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		const controller = {
+			postMessage: vi.fn((data: { type: string; id: string }, ports?: MessagePort[]) => {
+				if (data.type === 'status' && data.id === 'm-sw-fail') {
+					ports?.[0]?.postMessage({ ok: false, handled: true });
+				}
+			})
+		};
+		vi.stubGlobal('navigator', { serviceWorker: { controller } });
 		fetchMock
-			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
 			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
 			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
 		const { resumePendingSignOut } = await import('./resume-sign-out.js');
-		const work = resumePendingSignOut();
-		await vi.advanceTimersByTimeAsync(1_500);
-		expect(await work).toBe(true);
+		expect(await resumePendingSignOut()).toBe(true);
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-			'https://api.example.test/v1/me/likes/session',
 			'https://api.example.test/v1/me/likes/session',
 			'https://api.example.test/v1/session/logout'
 		]);

@@ -768,4 +768,50 @@ describe('sign-out service worker coordination', () => {
 		expect(fence.readPendingSignOut()).toBeNull();
 		expect(removeItem).toHaveBeenCalledWith(fence.PENDING_SIGN_OUT_KEY);
 	});
+
+	it('returns live from runPendingSignOut without clearing the marker or verifying while live lock is held', async () => {
+		vi.resetModules();
+		const { write } = setup();
+		vi.stubGlobal('navigator', {
+			locks: {
+				request: vi.fn(async (name: string, _opts: LockOptions, cb: (lock: Lock | null) => unknown) =>
+					cb(name === 'nntune.signout.live.p-live' ? null : ({ name, mode: 'exclusive' } as Lock)))
+			}
+		});
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		const marker = { id: 'p-live', path: '/v1/session/logout' as const, from: 'gen-a', gen: 'gen-b' };
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(marker));
+		const verify = vi.fn(async () => 'signed-in' as const);
+		const dispatch = vi.fn(async () => new Response(null, { status: 200 }));
+		expect(await fence.runPendingSignOut(marker, verify, dispatch)).toBe('live');
+		expect(verify).not.toHaveBeenCalled();
+		expect(dispatch).not.toHaveBeenCalled();
+		expect(fence.readPendingSignOut()?.id).toBe('p-live');
+	});
+
+	it('clears the marker on matching signed-out message without rotating generation while an auth mutation is pending', async () => {
+		vi.resetModules();
+		const { read, write } = setup();
+		const sw = stubSw(null);
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ id: 'p-race', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' }));
+		const owner = (await fence.captureAuthFence())!;
+		let finishMutation!: () => void;
+		const mutation = fence.runAuthMutation(new AbortController().signal, () => new Promise<void>((resolve) => {
+			finishMutation = resolve;
+		}));
+		await vi.waitFor(() => expect(finishMutation).toBeTypeOf('function'));
+		const genDuringMutation = read();
+		sw.dispatchEvent(Object.assign(new MessageEvent('message', {
+			data: { type: 'signed-out', id: 'p-race', fromGen: genDuringMutation, nextGen: 'gen-old-logout' }
+		})));
+		expect(fence.readPendingSignOut()).toBeNull();
+		expect(read()).toBe(genDuringMutation);
+		expect(owner.isCurrent()).toBe(false);
+		finishMutation();
+		await mutation;
+		expect(read()).toBe(genDuringMutation);
+	});
 });

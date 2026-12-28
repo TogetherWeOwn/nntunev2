@@ -19,6 +19,8 @@ class Site {
 	slow = 0;
 	/** How long a sign-out response is held back (still sending Set-Cookie clear when it returns). */
 	logoutSlow = 0;
+	/** How long the server processes sign-out before invalidating the session. */
+	logoutProcessSlow = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -86,6 +88,11 @@ class Site {
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
 			this.outs.push(`${who} ${pathname.split('/').at(-1)}`);
+			if (this.logoutProcessSlow > 0) await new Promise<void>((done) => {
+				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutProcessSlow);
+				timer.unref?.();
+				this.timers.add(timer);
+			});
 			this.signedIn.delete(who);
 			if (this.logoutSlow > 0) await new Promise<void>((done) => {
 				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutSlow);
@@ -214,6 +221,48 @@ for (const button of buttons) {
 		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
 	});
 
+	test(`${button}: opening another app tab while edits wait keeps all three edits and signs out once`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 3, 1500);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(250);
+		const extra = await context.newPage();
+		await extra.goto(`${site.origin}/library`);
+		await page.waitForURL('**/login', { timeout: 15_000 });
+		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+	});
+
+	test(`${button}: reload during a slow 3500 ms sign-out sends only one request`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 2, 1500);
+		site.logoutProcessSlow = 3500;
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(300);
+		await page.reload();
+		await sleep(4500);
+		expect(site.outs).toEqual([sent]);
+		const again = await context.newPage();
+		await expectSignedOutPage(again, site.origin);
+	});
+
+	test(`${button}: reload during a slow 3500 ms sign-out with service workers blocked sends only one request`, async ({ browser, site }) => {
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+		try {
+			const page = await edit(context, site, button, 2, 1500);
+			site.logoutProcessSlow = 3500;
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await sleep(300);
+			await page.reload();
+			await sleep(5500);
+			expect(site.outs).toEqual([sent]);
+			const again = await context.newPage();
+			await expectSignedOutPage(again, site.origin);
+		} finally {
+			await context.close();
+		}
+	});
+
 	test(`${button}: an edit without an answer holds the sign-out up for about five seconds, and the button says so`, async ({ context, site }) => {
 		const page = await edit(context, site, button, 1, 20_000);
 		page.on('dialog', (dialog) => void dialog.accept());
@@ -264,6 +313,31 @@ for (const button of ['Sign out on Account security', 'Sign out everywhere'] as 
 	expect(site.songs()).toBe(3);
 });
 
+test('Sign out everywhere stays active and disables the account menu during the edit wait', async ({ context, site }) => {
+	const page = await edit(context, site, 'Sign out everywhere', 3, 1500);
+	page.on('dialog', (dialog) => void dialog.accept());
+	await BUTTONS['Sign out everywhere'].press(page);
+	await sleep(600);
+	await page.getByRole('button', { name: 'Account menu' }).click();
+	const menuSignOut = page.getByRole('menuitem', { name: 'Signing out…' });
+	await expect(menuSignOut).toBeVisible();
+	await expect(menuSignOut).toHaveAttribute('aria-disabled', 'true');
+	await menuSignOut.click({ force: true });
+	await page.waitForURL('**/login', { timeout: 15_000 });
+	expect([site.songs(), site.outs]).toEqual([2, ['A revoke-all']]);
+});
+
+test('Account menu Sign out stays active and disables Account security controls during the edit wait', async ({ context, site }) => {
+	const page = await edit(context, site, 'the account menu', 3, 1500);
+	await BUTTONS['the account menu'].press(page);
+	await sleep(300);
+	await follow(page, '/account/security');
+	await expect(page.getByRole('button', { name: 'Signing out…', exact: true })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeDisabled();
+	await page.waitForURL('**/login', { timeout: 15_000 });
+	expect([site.songs(), site.outs]).toEqual([2, ['A logout']]);
+});
+
 for (const button of buttons) test(`${button}: Back after leaving sends no second sign-out`, async ({ site }, info) => {
 	// Playwright turns the back/forward cache off.
 	const browser = await chromium.launch({ ignoreDefaultArgs: ['--disable-back-forward-cache'] });
@@ -312,16 +386,18 @@ for (const button of buttons) {
 				}
 				await Promise.race([closed, sleep(2000)]);
 				await context.close().catch(() => {});
+				let deliveredBeforeQuit = false;
 				if (how === 'only-tab close') {
 					await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
 				} else {
-					expect(site.outs, 'whole-browser quit skips pagehide').toEqual([]);
+					expect([[], [sent]]).toContainEqual(site.outs);
+					deliveredBeforeQuit = site.outs.length > 0;
 				}
 				context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
 				const reopened = await context.newPage();
 				await reopened.goto(`${site.origin}/library`);
 				await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
-				if (how === 'whole-browser quit') {
+				if (how === 'whole-browser quit' && !deliveredBeforeQuit) {
 					await expect(reopened).toHaveURL(/\/login/, { timeout: 10_000 });
 				}
 				const status = await reopened.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
@@ -334,6 +410,46 @@ for (const button of buttons) {
 			}
 		});
 	}
+
+	test(`persistent Chromium ${button}: storage recovery works when pagehide is suppressed and service workers are blocked`, async ({ site }) => {
+		test.setTimeout(90_000);
+		const dir = mkdtempSync(join(tmpdir(), 'nntune-ch-recover-'));
+		let context: BrowserContext | undefined;
+		try {
+			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+			await context.addInitScript(() => {
+				const orig = EventTarget.prototype.addEventListener;
+				EventTarget.prototype.addEventListener = function (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+					if (type === 'pagehide') return;
+					return orig.call(this, type, listener, options);
+				};
+			});
+			const page = await edit(context, site, button, 1, 20_000);
+			for (const extra of context.pages()) if (extra !== page) await extra.close();
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await sleep(300);
+			expect(site.outs, 'the sign-out still waits').toEqual([]);
+			const closed = new Promise<void>((resolve) => context!.once('close', () => resolve()));
+			const cdp = await context.newCDPSession(page);
+			await cdp.send('Browser.close').catch(() => {});
+			await Promise.race([closed, sleep(2000)]);
+			await context.close().catch(() => {});
+			expect(site.outs, 'pagehide and service worker were both suppressed').toEqual([]);
+			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+			const reopened = await context.newPage();
+			await reopened.goto(`${site.origin}/library`);
+			await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+			await expect(reopened).toHaveURL(/\/login/, { timeout: 10_000 });
+			const status = await reopened.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+			expect(status).toBe(401);
+			await sleep(500);
+			expect(site.outs).toEqual([sent]);
+		} finally {
+			await context?.close().catch(() => {});
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	test(`Chromium ${button}: slow logout after tab close never clears replacement sign-in`, async ({ context, site }) => {
 		const other = await context.newPage();
@@ -351,6 +467,27 @@ for (const button of buttons) {
 		await sleep(2000);
 		const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
 		console.log(`Chromium race ${button}: outs=${JSON.stringify(site.outs)} bStatus=${status}`);
+		expect(site.signedIn.has('B')).toBe(true);
+		expect(status).toBe(200);
+		expect([[], [sent]]).toContainEqual(site.outs);
+	});
+
+	test(`Chromium ${button}: slow logout after closing the only tab never clears a subsequent sign-in`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 1, 20_000);
+		site.logoutSlow = 3000;
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(400);
+		await Promise.all([page.waitForEvent('close'), page.close()]);
+		await sleep(25);
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		await other.waitForURL('**/library', { timeout: 15_000 });
+		await sleep(4000);
+		const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+		console.log(`Chromium reopen race ${button}: outs=${JSON.stringify(site.outs)} bStatus=${status}`);
 		expect(site.signedIn.has('B')).toBe(true);
 		expect(status).toBe(200);
 		expect([[], [sent]]).toContainEqual(site.outs);
@@ -517,6 +654,35 @@ test.describe('Firefox', () => {
 				await sleep(2000);
 				const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
 				console.log(`Firefox race ${button}: outs=${JSON.stringify(site.outs)} bStatus=${status}`);
+				expect(site.signedIn.has('B')).toBe(true);
+				expect(status).toBe(200);
+				expect([[], [sent]]).toContainEqual(site.outs);
+			} finally {
+				await ff.close();
+			}
+		});
+
+		test(`${button}: slow logout after closing the only tab never clears a subsequent sign-in`, async ({ site }) => {
+			test.setTimeout(60_000);
+			const ff = await launchFirefox();
+			const { browser } = ff;
+			try {
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				const page = await edit(context, site, button, 1, 20_000);
+				site.logoutSlow = 3000;
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await sleep(400);
+				await Promise.all([page.waitForEvent('close'), page.close()]);
+				await sleep(25);
+				const other = await context.newPage();
+				await other.goto(`${site.origin}/auth/magic?token=b`);
+				await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+				await other.getByRole('button', { name: /sign in with this link/i }).click();
+				await other.waitForURL('**/library', { timeout: 15_000 });
+				await sleep(4000);
+				const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+				console.log(`Firefox reopen race ${button}: outs=${JSON.stringify(site.outs)} bStatus=${status}`);
 				expect(site.signedIn.has('B')).toBe(true);
 				expect(status).toBe(200);
 				expect([[], [sent]]).toContainEqual(site.outs);
