@@ -790,21 +790,57 @@ function createMemberPlaylists() {
 				pushToast('That song can’t go in a playlist.');
 				return false;
 			}
-			const have = tracks.get(id);
-			const fresh = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
-			if (!fresh.length) {
-				pushToast(`Already in ${nameOf(id)}`);
-				return true;
+			const message = 'We couldn’t add that song.', have = tracks.get(id);
+			const unseen = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
+			if (!have || unseen.length === mbids.length) {
+				return change(message, () => {
+					if (have) {
+						setTracks(id, [...have, ...unseen]);
+						patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
+					}
+				}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, unseen), (order) => [...new Set([...order, ...unseen])]), id, () => {
+					pushToast(`Added to ${nameOf(id)}`);
+					void refresh();
+				});
 			}
-			return change('We couldn’t add that song.', () => {
-				if (have) {
-					setTracks(id, [...have, ...fresh]);
-					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
+			if (gone(id, message)) return false;
+			const at = epoch;
+			if (unseen.length) {
+				setTracks(id, [...have, ...unseen]);
+				patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
+			}
+			let sent = false;
+			try {
+				// Another device can have removed the song since this page read the playlist, so ask in the same write lane as later edits.
+				const run = write(async (api) => {
+					const since = replies, found = await api.readPlaylist(id);
+					if (!current(at)) return;
+					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
+					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
+					sent = true;
+					await sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]);
+					const track_mbids = [...found.track_mbids, ...fresh];
+					return { added: true, playlist: { ...found, track_mbids, track_count: track_mbids.length }, since };
+				}, id);
+				const mine = lanes.get(id);
+				const result = await run;
+				if (!current(at) || !result) return false;
+				const alone = lanes.get(id) === mine && !waiting.some((ask) => ask.id === id);
+				if (alone || result.playlist.track_mbids.join() !== [...have, ...unseen].join()) {
+					void reconcile(at, result.playlist, result.since, alone);
 				}
-			}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]), id, () => {
+				if (!result.added) {
+					pushToast(`Already in ${nameOf(id)}`);
+					return true;
+				}
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
-			});
+				return true;
+			} catch (cause) {
+				if (sent || unseen.length || missing(cause)) await recover(at, cause, message, id);
+				else if (current(at)) fail(cause, message);
+				return false;
+			}
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {
@@ -829,8 +865,8 @@ function createMemberPlaylists() {
 			});
 		},
 
-		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (from) => api.reorderPlaylistTracks(id, order, from), () => order), id);
+		reorderTracks(id: string, order: readonly string[], from?: readonly string[]) {
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, known && (from ?? known)), () => order), id);
 		},
 
 		/** With a `draft`, a photo that was sent before and has landed is not sent again: it can have been removed on another device since. */

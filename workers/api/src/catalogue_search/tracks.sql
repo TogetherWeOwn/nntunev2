@@ -121,7 +121,7 @@ scored AS (
                         AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
                         AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC')))))
 SELECT h.mbid::text AS mbid, h.title, t.artist_mbid::text AS artist_mbid, h.artist_name AS artist,
-       h.release_mbid::text AS release_mbid, rel.title AS release_title, rel.year, t.duration_ms
+       h.release_mbid::text AS release_mbid, rel.title AS release_title, rel.year, t.duration_ms, h.score::float8 AS score
 FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.score
       FROM (SELECT DISTINCT ON (c.mbid) c.mbid, coalesce(d.title, c.title) AS title,
                    c.artist_name, c.release_mbid, c.score
