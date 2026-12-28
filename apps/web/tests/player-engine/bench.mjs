@@ -30,7 +30,7 @@ export async function processTiming({ url, seconds, outRate }) {
 	const now = Math.floor(Date.now() / 1000);
 	while (engine.state() !== 3 && times.length < 200_000) {
 		if (next < count && (engine.starved() || engine.queued_pieces() === 0)) {
-			if (engine.push_piece(next, new Uint8Array(pieces[next]), now) !== 0) throw new Error('push failed');
+			if (engine.push_part(next, new Uint8Array(pieces[next]), now, true, true) !== 0) throw new Error('push failed');
 			next++;
 		} else if (next >= count && engine.queued_pieces() === 0) {
 			engine.finish_input();

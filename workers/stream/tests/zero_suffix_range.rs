@@ -5,7 +5,7 @@ use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
 use nntune_stream::play::{play, PlayError, PlayInput, PlayResponse, PlayStream, StreamPool};
 use nntune_stream::pool::Pool;
-use nntune_stream::range::{parse, RangeOutcome};
+use nntune_stream::range::{parse, ByteRange, RangeOutcome};
 
 const SECRET: &[u8] = b"zero-suffix-range-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
@@ -18,11 +18,16 @@ fn body() -> Vec<u8> {
 
 #[test]
 fn zero_suffix_on_nonempty_body_is_unsatisfiable() {
-    assert_eq!(
-        parse(Some("bytes=-0"), BODY_LEN as u64),
-        RangeOutcome::Unsatisfiable,
-        "bytes=-0 on a nonempty body must not select full-body or partial delivery"
-    );
+    for (header, expected) in [
+        ("bytes=-0", RangeOutcome::Unsatisfiable),
+        ("bytes=-00", RangeOutcome::Unsatisfiable),
+        (
+            "bytes=-01",
+            RangeOutcome::Partial(ByteRange { start: 99, end: 99 }),
+        ),
+    ] {
+        assert_eq!(parse(Some(header), BODY_LEN as u64), expected, "{header}");
+    }
     assert_eq!(parse(Some("bytes=-0"), 1), RangeOutcome::Unsatisfiable);
 }
 

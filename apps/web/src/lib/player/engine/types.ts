@@ -1,6 +1,7 @@
 import type { PlayPiece } from '../../api/client.js';
 
-export type PieceFetch = (n: number, signal: AbortSignal) => Promise<PlayPiece>;
+export type PieceReader = (response: Response) => Promise<ArrayBuffer>;
+export type PieceFetch = (n: number, signal: AbortSignal, read: PieceReader) => Promise<PlayPiece>;
 export type EngineState = 'idle' | 'loading' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error';
 export type EngineErrorCode = 'unsupported' | 'wasm_failed' | 'worklet_failed' | 'decode' | 'auth' | 'superseded' | 'unavailable' | 'budget';
 
