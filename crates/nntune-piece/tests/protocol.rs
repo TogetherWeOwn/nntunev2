@@ -153,9 +153,20 @@ fn key_agreement_matches_vectors() {
         );
     }
 
+    let shared = SharedSecret::from_bytes(arr(&a["shared"]));
+    let legacy = TransportKey::derive_for(2, &shared, &binding).unwrap();
+    let k = &v["piece_key"];
+    let key = PieceKey::derive_for(2, &legacy, &vector_slot(k), &arr(&k["salt"])).unwrap();
+    assert_eq!(
+        nntune_piece::seal_piece_for(2, &sealed_header(&v), &key, &[]).unwrap(),
+        hex(concat!(
+            "02000e706c61792d303030312d61616161000000000000000300000002",
+            "101112131415161718191a1b1c1d1e1f000000006b189a00a780aa53623bba1aa73c72f638b65258"
+        ))
+    );
+
     let mut other = binding;
     other.epoch = Epoch(num(&a["epoch"]) + 1);
-    let shared = SharedSecret::from_bytes(arr(&a["shared"]));
     assert_ne!(
         TransportKey::derive(&shared, &other).unwrap().as_bytes(),
         &expected
