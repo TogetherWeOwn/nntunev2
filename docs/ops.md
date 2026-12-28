@@ -405,9 +405,10 @@ live release, so `.github/scripts/live-release.sh` finds that release, every lat
 the deploy runs the same check against each before anything migrates. When
 it stops the deploy, revert the migration that drops or renames. Then deploy
 code that no longer uses the name, and merge the migration again after that.
-This works only while no deploy can have applied the migration, and only for
-one that adds nothing the code still names. Otherwise CI keeps it until all
-code is back to that of the live release. One that a deploy can have applied
+This works only while no deploy can have applied the migration, and CI lets only a
+plain drop go that no later migration builds on. Anything else, a rename too, goes
+only together with all code and migrations merged since the live release. One that a
+deploy can have applied
 stays, and the code has to work without the name.
 
 Every actual runner database child session overrides caller `PGOPTIONS`

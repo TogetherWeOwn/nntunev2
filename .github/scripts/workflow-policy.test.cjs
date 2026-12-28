@@ -359,7 +359,11 @@ test("a deploy checks its migrations against every release that can be live, not
   const scripts = Object.fromEntries(
     [".github/scripts/live-release.sh", ".github/scripts/removed-migrations.cjs", ".github/scripts/migration_rollback_safe.py"].map((file) => [file, readFileSync(join(__dirname, "../..", file), "utf8")]),
   );
-  const before = commit({ ...scripts, "workers/a.rs": "SELECT id FROM things\n", "migrations/0001_things.sql": "CREATE TABLE things (id TEXT, live_col TEXT);\n" });
+  const { createHash } = require("node:crypto");
+  const manifest = (...files) =>
+    files.map((file) => `[[migration]]\nfile = "${file}"\ntarget = "app"\nsha256 = "${createHash("sha256").update(readFileSync(join(repo, "migrations", file))).digest("hex")}"\n`).join("\n");
+  commit({ ...scripts, "workers/a.rs": "SELECT id FROM things\n", "migrations/0001_things.sql": "CREATE TABLE things (id TEXT, live_col TEXT);\n" });
+  const before = commit({ "migrations/manifest.toml": manifest("0001_things.sql") });
   const reads = commit({ "workers/a.rs": "SELECT live_col FROM things\n" });
   // GitHub names the step that decides whether a deploy goes on, so its name has to be the one the script looks for.
   const liveCheck = /^check="(.+)"$/m.exec(scripts[".github/scripts/live-release.sh"])?.[1] ?? "Check the migrations against the live release";
@@ -549,9 +553,6 @@ test("a deploy checks its migrations against every release that can be live, not
 
   // A merge is no release: the pull request that takes the drop out again has to pass CI, or no deploy can start any more.
   const gateFiles = Object.fromEntries([".github/scripts/migrations_gate.py", ".github/scripts/migration_history.py"].map((file) => [file, readFileSync(join(__dirname, "../..", file), "utf8")]));
-  const { createHash } = require("node:crypto");
-  const manifest = (...files) =>
-    files.map((file) => `[[migration]]\nfile = "${file}"\ntarget = "app"\nsha256 = "${createHash("sha256").update(readFileSync(join(repo, "migrations", file))).digest("hex")}"\n`).join("\n");
   const merged = commit({ ...gateFiles, "migrations/manifest.toml": manifest("0001_things.sql", "0002_drop.sql") });
   const list = { "migrations/manifest.toml": manifest("0001_things.sql") };
   const runs = [...workflow("ci.yml").matchAll(/^ {8}run: (?:\|\n((?: {10}.*\n)+)|(.*)\n)/gm)].map(([, lines, line]) => lines ?? line);
@@ -615,6 +616,7 @@ test("a deploy checks its migrations against every release that can be live, not
     ["adds an index that the code relies on", index, reader("INSERT INTO things (id) VALUES (1) ON CONFLICT (id) DO NOTHING")],
     ["drops one column and adds another", `ALTER TABLE things DROP COLUMN live_col;\n${column}`, reader("SELECT generation FROM things")],
     ["hides an addition behind a comment", `-- '\n${column}-- '\n`, reader("SELECT generation FROM things")],
+    ["adds a column that no code names", column, more],
     ["writes rows", "INSERT INTO things (id) VALUES ('a');\n", more],
   ]) {
     const partial = takeOut(sql, stays);
@@ -623,7 +625,6 @@ test("a deploy checks its migrations against every release that can be live, not
   }
   for (const [why, sql, stays] of [
     ["only drops a column", "-- Unused.\nALTER TABLE things DROP COLUMN live_col;\n", more],
-    ["adds a column that no code names", column, more],
     ["adds an index, with all code as in the live release", index, {}],
   ]) {
     const whole = takeOut(sql, stays);
@@ -644,6 +645,7 @@ test("a deploy checks its migrations against every release that can be live, not
     put(to);
     return deploy({ [stopped]: ["success"] }, "", [], `node .github/scripts/removed-migrations.cjs ${both} ${stopped} migrations`);
   };
+  const fill = "UPDATE things SET generation = 1;\nUPDATE things SET generation = 2;\n";
   const dropped = "ALTER TABLE things DROP COLUMN generation;\n";
   for (const [why, from, to] of [
     ["leaves a copy in the docs", single, { "/docs/design/schema.sql": column }],
@@ -652,6 +654,7 @@ test("a deploy checks its migrations against every release that can be live, not
     ["leaves the file unlisted", single, { ...single }],
     ["has an older twin that was dropped again", { ...single, "0003_drop.sql": dropped, "0004_again.sql": column }, { ...single, "0003_drop.sql": dropped }],
     ["now comes before the drop", { "0002_drop.sql": dropped, "0003_next.sql": column }, { "0002_next.sql": column, "0003_drop.sql": dropped }],
+    ["is used after the drop now", { ...single, "0003_fill.sql": fill, "0004_drop.sql": dropped }, { ...single, "0003_drop.sql": dropped, "0004_fill.sql": fill }],
     ["was replaced in its file", single, { "0002_next.sql": index }],
   ]) {
     const moved = swap(why, from, to);
@@ -661,11 +664,41 @@ test("a deploy checks its migrations against every release that can be live, not
   for (const [why, from, to] of [
     ["has another name", single, { "0003_next.sql": column }],
     ["has a new comment", single, { "0002_next.sql": `-- For the counter.\n${column}` }],
+    ["loses a drop with a time limit", { "0002_drop.sql": "SET lock_timeout = '5s';\nALTER TABLE things DROP COLUMN live_col;\n" }, {}],
     ["is split", { "0002_next.sql": `BEGIN;\n${column}${index}COMMIT;\n` }, { "0002_next.sql": column, "0003_index.sql": index }],
   ]) {
     const same = swap(why, from, to);
     assert.equal(same.status, 0, `a migration is refused although it only ${why}: ${same.stdout}${same.stderr}`);
   }
+  // SQL that stays can need it too, also when the code is that of the live release.
+  const trigger = "CREATE TRIGGER note AFTER INSERT ON things BEGIN INSERT INTO history (id) VALUES (NEW.id); END;\n";
+  const history = "CREATE TABLE history (id TEXT);\n";
+  const unused = "ALTER TABLE things DROP COLUMN live_col;\n";
+  const pending = (from, keep, code, how = ci) => {
+    git("reset", "-q", "--hard", clean);
+    const files = Object.keys(from);
+    commit({ ...Object.fromEntries(files.map((file) => [`migrations/${file}`, from[file]])), ...code });
+    const both = commit(listed("0001_things.sql", ...files));
+    for (const file of files) if (!keep.includes(file)) git("rm", "-q", `migrations/${file}`);
+    commit(listed("0001_things.sql", ...keep));
+    return deploy({ [stopped]: ["success"] }, "", [], how.replace("BOTH", both), both);
+  };
+  for (const code of [{}, more]) {
+    const because = `with ${code === more ? "other" : "the live"} code`;
+    for (const [why, from, keep] of [
+      ["makes the table that a trigger writes to", { "0002_history.sql": history, "0003_note.sql": trigger }, ["0003_note.sql"]],
+      ["drops what a later one adds again", { "0002_drop.sql": unused, "0003_again.sql": "ALTER TABLE things ADD COLUMN live_col TEXT;\n" }, ["0003_again.sql"]],
+      ["drops the table that a later one makes again", { "0002_drop.sql": "DROP TABLE IF EXISTS history;\n", "0003_history.sql": history }, ["0003_history.sql"]],
+    ]) {
+      const partial = pending(from, keep, code);
+      assert.notEqual(partial.status, 0, `a migration goes that ${why}, ${because}`);
+      assert.match(partial.stdout, /Keep this migration/, `${why}, ${because}: ${partial.stdout}${partial.stderr}`);
+    }
+    const apart = pending({ "0002_drop.sql": unused, "0003_history.sql": history }, ["0003_history.sql"], code, `node .github/scripts/removed-migrations.cjs BOTH ${stopped} migrations`);
+    assert.equal(apart.status, 0, `a drop has to stay that no later migration builds on, ${because}: ${apart.stdout}${apart.stderr}`);
+  }
+  const whole = pending({ "0002_history.sql": history, "0003_note.sql": trigger }, [], {});
+  assert.equal(whole.status, 0, `a full revert is refused: ${whole.stdout}${whole.stderr}`);
   // CI asks this for a file that is edited in place too.
   git("reset", "-q", "--hard", clean);
   commit({ "migrations/0002_next.sql": column, ...reader("SELECT generation FROM things") });
