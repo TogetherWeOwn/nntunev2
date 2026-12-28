@@ -24,7 +24,7 @@ async function play({ tab, track }) {
 	const { clientPub } = await engine.begin();
 	const issued = await request('/v1/plays', {
 		method: 'POST',
-		headers: { 'content-type': 'application/json', 'x-nntune-session-binding': binding, 'x-nntune-browser-playback': '1' },
+		headers: { 'content-type': 'application/json', 'x-nntune-session-binding': binding, 'x-nntune-browser-playback': '1', 'x-nntune-page': '1' },
 		body: JSON.stringify({ session_id: tab, track_id: track, client_pub: clientPub, protocol: engine.protocol })
 	});
 	requireOk(Number(issued.headers.get('x-nntune-playback-ttl')) > 22);
