@@ -1241,8 +1241,8 @@ const REPLIES: [string, () => Promise<Response>, string, (failed: string, unsure
 	['is a 404', answers(404), 'saved', () => []],
 	['is lost', lost, 'not saved yet', (_, unsure) => [unsure]],
 	['is a 503', answers(503), 'not saved yet', (_, unsure) => [CODE, unsure]],
-	['is a 404', answers(404), 'not saved', (failed) => [CODE, failed]],
-	['is a 404', answers(404), 'unreadable', (_, unsure) => [CODE, unsure]],
+	['is a 404', answers(404), 'not saved', (failed) => [failed]],
+	['is a 404', answers(404), 'unreadable', (_, unsure) => [unsure]],
 	['is lost', lost, 'unreadable', (_, unsure) => [unsure]],
 	['is a refusal', answers(403), 'unreadable', (failed) => [failed]]
 ];
@@ -1272,6 +1272,11 @@ async function storing(answer: () => Promise<Response>, { stores = true, read = 
 		if (method === 'GET' && !url.endsWith('/a')) return server.list ? Response.json({ folders, playlists: [...copies, found] }) : lost();
 		if (method === 'GET') return server.read ? Response.json(found) : lost();
 		if (!server.stores) return server.answer();
+		if (url.includes('/tracks/order')) {
+			if (url.includes('?') && !orderFrom(...found.track_mbids).endsWith(url.split('?')[1]!)) return Response.json({ code: 'conflict' }, { status: 409 });
+			found = { ...found, track_mbids: JSON.parse(body as string).track_mbids };
+			return new Response(null, { status: 204 });
+		}
 		if (method === 'POST') copies.push(row('copy', 'Mix (copy)'));
 		if (method === 'PATCH') found = { ...found, ...JSON.parse(body as string) };
 		if (url.endsWith('/cover')) found = { ...found, cover_url: method === 'PUT' ? '/v1/playlist-covers/a/2' : null } as typeof found;
@@ -1282,7 +1287,9 @@ async function storing(answer: () => Promise<Response>, { stores = true, read = 
 		return server.answer();
 	});
 	await store.read('a');
-	return { store, server, said: async () => (await toasts()).map(({ message, requestId }) => message || requestId) };
+	/** What another device saves. */
+	const elsewhere = (change: object) => void (found = { ...found, ...change });
+	return { store, server, elsewhere, songs: () => found.track_mbids, said: async () => (await toasts()).map(({ message, requestId }) => message || requestId) };
 }
 const sentEdits = () => calls().filter((call) => !call.startsWith('GET '));
 
@@ -1324,12 +1331,13 @@ it.each([...SHOWN, ...UNSHOWN])('tells %s that failed from one that may still be
 	expect(await said()).toEqual([failed]);
 	server.answer = answers(404);
 	await edit(store);
-	expect((await said()).filter((text) => text !== CODE)).toEqual([failed, failed]);
+	expect(await said()).toEqual([failed, failed]);
+	expect((await toasts()).at(-1)?.requestId).toBe(CODE);
 	server.answer = lost;
 	await edit(store);
 	server.read = false;
 	await edit(store);
-	expect((await said()).filter((text) => text !== CODE)).toEqual([failed, failed, unsure, unsure]);
+	expect(await said()).toEqual([failed, failed, unsure, unsure]);
 	expect(sentEdits()).toHaveLength(4);
 });
 
@@ -1341,6 +1349,70 @@ it('keeps both songs out when the first of two removals was saved and its answer
 	expect(seen).toEqual([[MBID(3)], [MBID(3)]]);
 	expect(store.get('a')?.track_count).toBe(1);
 	expect(await said()).toEqual([]);
+});
+
+it('lets the server refuse a move after a removal without an answer only when another device was first', async () => {
+	const [one, two, three] = [1, 2, 3].map(MBID) as [string, string, string];
+	const { store, server, elsewhere, songs, said } = await storing(lost);
+	// Another device has removed the song already.
+	server.answer = answers(404);
+	elsewhere({ track_mbids: [two, three], track_count: 2 });
+	expect(await store.removeTrack('a', one)).toBe(true);
+	expect(await store.reorderTracks('a', [three, two])).toBe(true);
+	expect(songs()).toEqual([three, two]);
+	expect(await said()).toEqual([]);
+
+	elsewhere({ track_mbids: [one, two, three], track_count: 3 });
+	await store.read('a');
+	server.answer = lost;
+	expect(await store.removeTrack('a', one)).toBe(true);
+	elsewhere({ track_mbids: [three, two] });
+	expect(await store.reorderTracks('a', [two, three])).toBe(false);
+	expect(songs()).toEqual([three, two]);
+	expect(await said()).toEqual(['We couldn’t save the new order.']);
+});
+
+it.each([['refuses', [3, 2, 4], false], ['saves', [2, 3, 4], true]] as const)('%s a move that waits behind a removal without an answer when another device left the order %j', async (_, theirs, saved) => {
+	const { store, server, elsewhere, songs } = await storing(lost), mine = [4, 2, 3].map(MBID);
+	elsewhere({ track_mbids: [1, 2, 3, 4].map(MBID), track_count: 4 });
+	await store.read('a');
+	server.answer = async () => {
+		elsewhere({ track_mbids: theirs.map(MBID), track_count: 3 });
+		return lost();
+	};
+	expect(await Promise.all([store.removeTrack('a', MBID(1)), store.reorderTracks('a', mine)])).toEqual([true, saved]);
+	expect(songs()).toEqual(saved ? mine : theirs.map(MBID));
+	expect(sentEdits().at(-1)).toBe(orderFrom(...[2, 3, 4].map(MBID)));
+});
+
+it.each(SHOWN)('shows what another device changed when a read finds %s saved', async (_, edit, shows) => {
+	const { store, elsewhere, songs, said } = await storing(lost);
+	elsewhere({ is_public: true, description: 'Theirs', track_mbids: [MBID(3), MBID(2), MBID(1)] });
+	expect(await edit(store)).toBe(true);
+	expect(store.get('a')).toMatchObject({ ...shows, is_public: true, description: 'Theirs' });
+	expect(store.get('a')?.pending).toBeUndefined();
+	expect(store.tracksOf('a')).toEqual(songs());
+	expect(await said()).toEqual([]);
+});
+
+it.each([true, false])('says Private no more once a read finds a playlist public, and keeps the edit behind it: the next read works is %s', async (works) => {
+	const { store, server, elsewhere } = await storing(lost);
+	let release = () => {};
+	server.answer = async () => {
+		if (sentEdits().length === 1) return lost();
+		await new Promise<void>((resolve) => (release = resolve));
+		return Response.json(row('a', 'Trip 2'));
+	};
+	elsewhere({ is_public: true });
+	const first = store.update('a', { name: 'Trip' }), second = store.update('a', { name: 'Trip 2' });
+	expect(await first).toBe(true);
+	await vi.waitFor(() => expect(sentEdits()).toHaveLength(2));
+	expect(store.get('a')).toMatchObject({ name: 'Trip 2', pending: 'Visibility unknown' });
+	server.read = works;
+	release();
+	expect(await second).toBe(true);
+	await vi.waitFor(() => expect(store.get('a')?.pending).toBeUndefined());
+	expect(store.get('a')).toMatchObject({ name: 'Trip 2', is_public: true });
 });
 
 it.each<[string, () => Promise<Response>]>([['is lost', lost], ['arrives', async () => new Response(null, { status: 204 })]])('shows no cover after a removal whose answer %s, also when the library cannot be read again', async (_, answer) => {
