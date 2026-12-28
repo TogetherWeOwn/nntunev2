@@ -34,6 +34,7 @@ let switchAccount: (heard?: boolean) => void;
 let sessions: (init: RequestInit) => Response;
 let kept: Map<string, string>;
 let scope: Map<string, string>;
+let onPendingMarker: ((op: 'write' | 'clear') => void) | undefined;
 /** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
 const prove = (signIn = 'sign-in', generation = 'first') => {
 	scope.set(LIBRARY_AUTH_CONTEXT_KEY, 'tab').set(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['tab', signIn]));
@@ -53,6 +54,7 @@ const newBrowser = () => {
 	sessions = () => Response.json({ session_binding: 'sign-in', same_member: true, ended: false });
 	let generation = 'first';
 	kept = new Map();
+	onPendingMarker = undefined;
 	owner.settle = () => kept.clear();
 	owner.signIn = () => JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? '[]')[1];
 	scope = new Map();
@@ -60,7 +62,14 @@ const newBrowser = () => {
 	// The keys of a browser's storage are its own properties.
 	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
-		setItem: (key: string, value: string) => void (key === AUTH_GENERATION_KEY ? (generation = value) : kept.set(key, value)), removeItem: (key: string) => void kept.delete(key)
+		setItem: (key: string, value: string) => {
+			if (key === PENDING_SIGN_OUT_KEY) onPendingMarker?.('write');
+			if (key === AUTH_GENERATION_KEY) generation = value;
+			else kept.set(key, value);
+		}, removeItem: (key: string) => {
+			if (key === PENDING_SIGN_OUT_KEY) onPendingMarker?.('clear');
+			kept.delete(key);
+		}
 	}, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }), sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
@@ -290,16 +299,7 @@ const signOutWithSw = async (statusReply = true, hasOther = false, throwOnLeave 
 		liveLockReleased: false,
 		statusReply
 	};
-	const originalSetItem = window.localStorage.setItem.bind(window.localStorage);
-	window.localStorage.setItem = (key: string, value: string) => {
-		if (key === PENDING_SIGN_OUT_KEY) order.push('marker:write');
-		originalSetItem(key, value);
-	};
-	const originalRemoveItem = window.localStorage.removeItem.bind(window.localStorage);
-	window.localStorage.removeItem = (key: string) => {
-		if (key === PENDING_SIGN_OUT_KEY) order.push('marker:clear');
-		originalRemoveItem(key);
-	};
+	onPendingMarker = (op) => order.push(`marker:${op}`);
 	const worker = {
 		scriptURL: 'https://api.example.test/sign-out-sw.js',
 		state: 'activated',

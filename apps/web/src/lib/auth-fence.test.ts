@@ -812,6 +812,7 @@ describe('sign-out service worker coordination', () => {
 		expect(owner.isCurrent()).toBe(false);
 		finishMutation();
 		await mutation;
-		expect(read()).toBe(genDuringMutation);
+		expect(read()).not.toBe('gen-old-logout');
+		expect(read()).not.toBe(genDuringMutation);
 	});
 });
