@@ -24,7 +24,7 @@
 	<p class="status">Charts are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
 {:else if view.kind === 'error'}
 	<div class="error" role="alert">
-		<p>This chart didn’t load.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
+		<p>This chart didn’t load. {#if view.reference}<ErrorReference reference={view.reference} />{/if}</p>
 		<button type="button" onclick={retry}>Try again</button>
 	</div>
 {/if}

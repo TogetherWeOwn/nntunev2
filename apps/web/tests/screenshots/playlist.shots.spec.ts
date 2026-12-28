@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { installCatalogueMocks, tracks } from '../fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from '../fixtures/playlist-mocks.js';
+import { routeOnce } from '../helpers/route-once.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
@@ -177,10 +178,10 @@ for (const first of [true, false]) for (const offline of [false, true]) test(`a 
 	await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
 	let down = false;
 	await page.route('**/v1/me/playlists**', (route) => down ? cut(route) : route.fallback());
-	await page.route('**/v1/me/playlists/mix/cover', async (route) => {
+	await routeOnce(page, '**/v1/me/playlists/mix/cover', async (route) => {
 		down = offline;
 		await api.handle({ request: () => route.request(), fulfill: () => cut(route) } as unknown as Route);
-	}, { times: 1 });
+	});
 	let dialog = await editDetails(page);
 	await dialog.locator('input[type=file]').setInputFiles(photo);
 	await page.getByRole('button', { name: 'Use photo' }).click();
