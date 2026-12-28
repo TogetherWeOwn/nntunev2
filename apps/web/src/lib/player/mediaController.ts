@@ -614,7 +614,10 @@ export function createMediaController(
 			return currentEntry ? mergeTrackIdentity(track, currentEntry) : track;
 		});
 		if (!grant) tracks[index] = withTrackStream(tracks[index]!, streamUrl);
-		if (!selection.commit(selectTrack({ ...base, tracks }, index), grant) || !source.isCurrent() || destroyed) return;
+		// A song of the same move that still loads can have learned its artist too.
+		const live = queue.snapshot.transfer === base.transfer ? queue.snapshot.loading : undefined;
+		const loading = base.loading?.map((entry) => live?.find(({ position }) => position === entry.position) ?? entry);
+		if (!selection.commit(selectTrack({ ...base, tracks, ...(loading && { loading }) }, index), grant) || !source.isCurrent() || destroyed) return;
 		const share = deferredShare?.target.trackId === target.id ? deferredShare : undefined;
 		if (share) deferredShare = undefined;
 		const restoreShare = share && captureShareSeek(share.intent, share.target, share.current);
@@ -1049,6 +1052,7 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
+		get playIntent() { return playIntent; },
 		get awaitingCurrentGrant() {
 			return !!pendingGrant && pendingGrant.trackId === currentTrack(queue.snapshot)?.id && pendingGrant.awaited();
 		},
