@@ -49,12 +49,12 @@
 	}
 
 	function play(track: CatalogueTrack, resume = false) {
-		act((session) => openShared?.(true) ?? (resume ? player.media.playCurrent() : playSong(player, track, session)));
+		act((session) => openShared?.('play') ?? (resume ? player.media.playCurrent() : playSong(player, track, session)));
 	}
 
-	/** This checks the session again, so a timed link that still waits for that can open. */
+	/** A timed link that still waits goes first, because it brings the saved queue back. */
 	function change(run: (session: AccountSession) => Promise<void>) {
-		act(async (session) => { await run(session); await openShared?.(false); });
+		act(async (session) => { if (await openShared?.('queue') !== false) await run(session); });
 	}
 
 	async function load(id: string) {

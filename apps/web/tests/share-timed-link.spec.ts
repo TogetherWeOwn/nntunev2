@@ -9,6 +9,7 @@ const song = {
 	mbid, track_id: '50000000-0000-4000-8000-000000000001', title: 'Harbor Song', artist: 'Rope Walk', artist_mbid: null,
 	release_mbid: null, release: null, year: 2019, duration_ms: SECONDS * 1000, art_url: null, available: true
 };
+const radioSong = { ...song, mbid: '40000000-0000-4000-8000-000000000002', track_id: '50000000-0000-4000-8000-000000000002', title: 'Radio Song' };
 // `/api/library` lists only the 50 newest songs.
 const newest = Array.from({ length: 50 }, (_, n) => ({ id: `60000000-0000-4000-8000-${String(n).padStart(12, '0')}`, title: `New Song ${n}`, duration_ms: 60_000 }));
 
@@ -39,7 +40,7 @@ const pagePlay = (page: Page) => page.getByRole('button', { name: 'Play Harbor S
 async function signIn(page: Page, origin: string, listed = newest) {
 	const audio = silentWav();
 	const fixture = await mockInvitedLibraryPlayback(page, origin, {
-		libraryItems: () => listed, playableTrackId: (id) => (id === song.track_id ? id : undefined),
+		libraryItems: () => listed, playableTrackId: (id) => (id === song.track_id || id === radioSong.track_id ? id : undefined),
 		durationMsFor: () => song.duration_ms, audio: (route) => serveRangedAudio(route, audio, 'audio/wav')
 	});
 	await fixture.signIn();
@@ -237,7 +238,7 @@ test('going Back to a used link lets a radio that still loads start', async ({ p
 	await page.goBack();
 	await expect(pagePlay(page)).toBeVisible();
 	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-	await held.fulfill({ json: { items: [{ ...song, mbid: '40000000-0000-4000-8000-000000000002', track_id: null, title: 'Radio Song' }] } });
+	await held.fulfill({ json: { items: [radioSong] } });
 	await expect(nowPlaying(page)).toContainText('Radio Song');
 });
 
@@ -258,6 +259,85 @@ test('a song removed after its timed link opened in a new tab stays away on relo
 	await expect.poll(() => time(page)).toBeGreaterThan(0.25);
 	expect(await time(page)).toBeLessThan(30);
 });
+
+const goHome = async (page: Page) => {
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.waitForURL('**/home');
+};
+
+/** Answers every session check with 503, or with nothing for a `status` of 0, until the returned function runs. */
+async function stopChecks(page: Page, origin: string, status: number) {
+	const gate = Promise.withResolvers<void>();
+	let stopped = true;
+	await page.route(`${origin}/v1/me/likes/session`, async (check) => {
+		if (stopped && status) return check.fulfill({ status, json: { code: 'unavailable', message: 'busy', retryable: true } });
+		await gate.promise;
+		await check.fallback();
+	});
+	return () => { stopped = false; gate.resolve(); };
+}
+
+test('Add to queue keeps the saved queue when the listener leaves during a slow session check', async ({ page, origin }) => {
+	await saveQueue(page, origin, newest[0]!);
+	const release = await stopChecks(page, origin, 0);
+	await openLink(page, origin);
+	await library.pageAction(page, 'Add to queue');
+	await goHome(page);
+	release();
+	await expect(nowPlaying(page)).toContainText('New Song 0');
+	await library.openQueue(page);
+	await expect(page.getByTestId('queue-item')).toContainText(['New Song 0', 'New Song 2', song.title]);
+	await expectSavedQueue(page);
+});
+
+test('Add to queue says so and keeps the saved queue while the session check keeps failing', async ({ page, origin }) => {
+	await saveQueue(page, origin, newest[0]!);
+	const release = await stopChecks(page, origin, 503);
+	await openLink(page, origin);
+	await library.pageAction(page, 'Add to queue');
+	await expect(page.getByText('We couldn’t do that. Try again.')).toBeVisible();
+	await expect(nowPlaying(page)).toHaveCount(0);
+	release();
+	await expectSavedQueue(page);
+});
+
+test('Play still plays from the shared time when the listener leaves during a slow session check', async ({ page, origin }) => {
+	await signIn(page, origin);
+	const release = await stopChecks(page, origin, 0);
+	await openLink(page, origin);
+	await pagePlay(page).click();
+	await goHome(page);
+	release();
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await expect.poll(() => time(page)).toBeGreaterThanOrEqual(90);
+});
+
+test('a link that the listener left before it opened does not take over on Back', async ({ page, origin }) => {
+	await signIn(page, origin);
+	const finish = await openDuringVerification(page, origin);
+	await library.visitNewSongs(page);
+	await finish();
+	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 7' }));
+	await expect(nowPlaying(page)).toContainText('New Song 7');
+	while (!page.url().includes('/track/')) await page.goBack();
+	await expect(pagePlay(page)).toBeVisible();
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await expect(nowPlaying(page)).toContainText('New Song 7');
+});
+
+for (const [way, status] of [['Back', 200], ['a reload', 503]] as const) {
+	test(`a link that did not open yet opens after ${way}`, async ({ page, origin }) => {
+		await signIn(page, origin);
+		const finish = await openDuringVerification(page, origin);
+		if (way === 'Back') await goHome(page);
+		await finish(status);
+		await expect(nowPlaying(page)).toHaveCount(0);
+		await (way === 'Back' ? page.goBack() : page.reload());
+		await expect(nowPlaying(page)).toContainText(song.title);
+		await pagePlay(page).click();
+		await expect.poll(() => time(page)).toBeGreaterThanOrEqual(90);
+	});
+}
 
 for (const status of [200, 503]) {
 	test(`one press on Play plays the song of a used link ${status === 503 ? 'after a failed' : 'during a slow'} session check`, async ({ page, origin }) => {
