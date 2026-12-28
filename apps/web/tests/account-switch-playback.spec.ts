@@ -69,11 +69,14 @@ async function signIn(page: Page, origin: string, who: Who) {
 /** Holds back the scripts the page asks for while `press` runs, as a slow connection would. */
 async function pressBeforeScripts(page: Page, press: () => Promise<void>) {
 	const gate = Promise.withResolvers<void>();
-	const asked = page.waitForRequest('**/_app/**/*.js');
+	const asked = Promise.withResolvers<void>();
 	let holding = true;
-	await page.route('**/_app/**/*.js', async (route) => { if (holding) await gate.promise; await route.fallback(); });
+	await page.route('**/_app/**/*.js', async (route) => {
+		if (holding) { asked.resolve(); await gate.promise; }
+		await route.fallback();
+	});
 	await press();
-	await asked;
+	await asked.promise;
 	holding = false;
 	return () => gate.resolve();
 }
