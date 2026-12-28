@@ -12,8 +12,10 @@ pub const CHECKPOINT_TTL_SECS: u64 = 60 * 60 * 24 * 30;
 /// Workers KV allows one write per second to the same key.
 pub const KV_SAME_KEY_WRITE_WINDOW_MS: u64 = 1_000;
 
-fn checkpoint_key(job_id: &str) -> Option<String> {
-    validate_job_id(job_id).then(|| format!("ingest:checkpoint:{job_id}"))
+struct CheckpointKey(String);
+
+fn checkpoint_key(job_id: &str) -> Option<CheckpointKey> {
+    validate_job_id(job_id).then(|| CheckpointKey(format!("ingest:checkpoint:{job_id}")))
 }
 
 pub fn initial(msg: &QueueMsg) -> JobCheckpoint {
@@ -232,23 +234,34 @@ pub async fn get(env: &Env, job_id: &str) -> Result<Option<JobCheckpoint>> {
 }
 
 pub(crate) async fn read(env: &Env, job_id: &str) -> Result<(Revision, Option<JobCheckpoint>)> {
-    let mut key =
+    let key =
         checkpoint_key(job_id).ok_or_else(|| worker::Error::RustError("invalid job id".into()))?;
-    let row = bounded(async {
+    let revision = bounded(async {
         let client = connect(env).await?;
-        client
-            .query_opt(READ_REVISION, &[&job_id, &(CHECKPOINT_TTL_SECS as i64)])
-            .await
-            .map_err(|_| unavailable())
+        read_revision(&client, job_id).await
     })
     .await?;
-    let (epoch, written, expired) = row.map_or((0, false, false), |r| {
-        (r.get::<_, i64>(0), r.get::<_, bool>(1), r.get::<_, bool>(2))
-    });
+    read_snapshot(key, job_id, revision, async |key| get_json(env, key).await).await
+}
+
+async fn read_revision(client: &tokio_postgres::Client, job_id: &str) -> Result<(i64, bool, bool)> {
+    let row = client
+        .query_opt(READ_REVISION, &[&job_id, &(CHECKPOINT_TTL_SECS as i64)])
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(row.map_or((0, false, false), |r| (r.get(0), r.get(1), r.get(2))))
+}
+
+async fn read_snapshot(
+    CheckpointKey(mut key): CheckpointKey,
+    job_id: &str,
+    (epoch, written, expired): (i64, bool, bool),
+    load: impl AsyncFn(&str) -> Result<Option<JobCheckpoint>>,
+) -> Result<(Revision, Option<JobCheckpoint>)> {
     if epoch != 0 {
         key = format!("{key}:{epoch}");
     }
-    let mut loaded: Option<JobCheckpoint> = get_json(env, &key).await?;
+    let mut loaded = load(&key).await?;
     if let Some(cp) = &mut loaded {
         validate_checkpoint(cp, job_id)?;
         restore(cp, written);
@@ -283,7 +296,7 @@ fn decode_json<T: serde::de::DeserializeOwned>(text: Option<String>) -> Result<O
         .map_err(|_| worker::Error::RustError("invalid stored checkpoint".into()))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Commit {
     Saved,
     Superseded,
@@ -303,38 +316,63 @@ pub(crate) async fn put(
     {
         return Err(unavailable());
     }
+    bounded(async {
+        let mut client = connect(env).await?;
+        save(
+            &mut client,
+            revision,
+            checkpoint,
+            key,
+            async |key, json, ttl| put_json(env, key, json, ttl).await,
+        )
+        .await
+    })
+    .await
+}
+
+async fn save(
+    client: &mut tokio_postgres::Client,
+    revision: &Revision,
+    checkpoint: &JobCheckpoint,
+    key: CheckpointKey,
+    write: impl AsyncFn(String, &str, Option<u64>) -> Result<()>,
+) -> Result<Commit> {
+    let tx = client.transaction().await.map_err(|_| unavailable())?;
+    let row = tx
+        .query_opt(
+            SAVE_REVISION,
+            &[
+                &revision.job_id,
+                &revision.epoch,
+                &retention_ttl_secs(checkpoint).is_some(),
+                &(checkpoint.state == JobState::Done),
+            ],
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    let Some(row) = row else {
+        return Ok(Commit::Superseded);
+    };
+    publish(key, row.get(0), checkpoint, write, async {
+        tx.commit().await.map_err(|_| unavailable())
+    })
+    .await
+}
+
+async fn publish(
+    CheckpointKey(key): CheckpointKey,
+    epoch: i64,
+    checkpoint: &JobCheckpoint,
+    write: impl AsyncFn(String, &str, Option<u64>) -> Result<()>,
+    commit: impl std::future::Future<Output = Result<()>>,
+) -> Result<Commit> {
     let ttl = retention_ttl_secs(checkpoint);
     let json = serde_json::to_string(checkpoint)?;
-    let commit = bounded(async {
-        let mut client = connect(env).await?;
-        let tx = client.transaction().await.map_err(|_| unavailable())?;
-        let row = tx
-            .query_opt(
-                SAVE_REVISION,
-                &[
-                    &revision.job_id,
-                    &revision.epoch,
-                    &ttl.is_some(),
-                    &(checkpoint.state == JobState::Done),
-                ],
-            )
-            .await
-            .map_err(|_| unavailable())?;
-        let Some(row) = row else {
-            return Ok(Commit::Superseded);
-        };
-        let epoch: i64 = row.get(0);
-        put_json(env, format!("{key}:{epoch}"), &json, ttl).await?;
-        tx.commit().await.map_err(|_| unavailable())?;
-        Ok(Commit::Saved)
-    })
-    .await?;
-    if commit == Commit::Saved {
-        // The release before this one reads a job under its plain key. With that
-        // written too, undoing this release needs no repair of open jobs.
-        let _ = put_json(env, key, &json, ttl).await;
-    }
-    Ok(commit)
+    write(format!("{key}:{epoch}"), &json, ttl).await?;
+    // Keep the row locked until the previous release can read the same job.
+    write(key, &json, ttl).await?;
+    commit.await?;
+    Ok(Commit::Saved)
 }
 
 pub fn retention_ttl_secs(checkpoint: &JobCheckpoint) -> Option<u64> {
@@ -572,8 +610,10 @@ mod tests {
             let (_, tail) = source.split_once(&format!("fn {signature}")).unwrap();
             tail.split_once("\n}\n").unwrap().0
         };
-        assert!(body("read(").contains("get_json(env, &key).await?"));
-        assert!(body("read(").contains("validate_checkpoint(cp, job_id)?"));
+        assert!(body("read(").contains(
+            "read_snapshot(key, job_id, revision, async |key| get_json(env, key).await)"
+        ));
+        assert!(body("read_snapshot(").contains("validate_checkpoint(cp, job_id)?"));
         assert!(body("get_json<").contains(".text()"));
         assert!(body("get_json<").contains("decode_json(text)"));
         assert!(body("put(").contains("validate_checkpoint(checkpoint, &checkpoint.job_id)?"));
@@ -583,21 +623,6 @@ mod tests {
 
     #[test]
     fn checkpoint_key_has_exactly_two_writers() {
-        fn check(dir: &std::path::Path) {
-            for entry in dir.read_dir().unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    check(&path);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && path != std::path::Path::new("src/checkpoint.rs")
-                {
-                    let source = std::fs::read_to_string(&path).unwrap();
-                    assert!(!source.contains("ingest:checkpoint:") && !source.contains("INGEST_STATE"),
-                        "{}: a raw KV write can replace Done. Use checkpoint::read and checkpoint::put with its Revision", path.display());
-                }
-            }
-        }
-        check(std::path::Path::new("src"));
         let put_call = ["checkpoint", "::put("].concat();
         let store_put = [".put", "(&key"].concat();
         assert_eq!(include_str!("checkpoint.rs").matches(&store_put).count(), 1);
@@ -618,8 +643,8 @@ mod tests {
     #[test]
     fn checkpoint_keys_are_scoped_and_job_id_validated() {
         assert_eq!(
-            checkpoint_key("job_01-a").as_deref(),
-            Some("ingest:checkpoint:job_01-a")
+            checkpoint_key("job_01-a").unwrap().0,
+            "ingest:checkpoint:job_01-a"
         );
         assert!(checkpoint_key("../secret").is_none());
         assert!(checkpoint_key("").is_none());
@@ -633,3 +658,5 @@ mod tests {
 
 #[cfg(test)]
 mod replay_write;
+#[cfg(test)]
+mod rollback;

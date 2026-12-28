@@ -111,7 +111,8 @@ impl ContentCache {
         self.evictions
     }
 
-    pub fn put_track(&mut self, track_id: &str, plaintext: Vec<u8>) -> String {
+    #[cfg(test)]
+    pub(crate) fn put_track(&mut self, track_id: &str, plaintext: Vec<u8>) -> String {
         self.put(track_id, plaintext, PlayTime(None))
     }
 
@@ -412,6 +413,35 @@ mod tests {
             ),
             "exactly at the end of the SWR window the entry still serves stale"
         );
+    }
+
+    #[test]
+    fn shared_blob_survives_expiry_of_one_track() {
+        const SHARED: &[u8] = b"shared-audio-bytes";
+        let expired = 1_000 + CACHE_FRESH_TTL_SECS + CACHE_SWR_WINDOW_SECS + 1;
+        let mut cache = ContentCache::new();
+        cache.put_track_at("t1", SHARED.to_vec(), 1_000);
+        cache.put_track("t2", SHARED.to_vec());
+        assert_eq!(cache.blob_count(), 1, "identical audio is stored once");
+
+        assert!(
+            cache.get_track_at("t1", expired).is_none(),
+            "t1 is past fresh + SWR and must miss"
+        );
+        assert!(
+            cache.get_track("t1").is_none(),
+            "the expired track pointer must be pruned"
+        );
+        assert_eq!(
+            cache.blob_count(),
+            1,
+            "the shared blob is still referenced by t2 and must survive t1's expiry"
+        );
+        let (data, serve) = cache
+            .get_track_at("t2", expired)
+            .expect("the untimed peer keeps serving the shared blob");
+        assert_eq!(data.as_ref(), SHARED);
+        assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
     }
 
     #[test]

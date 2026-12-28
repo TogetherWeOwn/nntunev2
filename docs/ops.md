@@ -480,10 +480,11 @@ renumbering it, bypassing numbering/search-path rules, or relaxing hashes.
 
 A confirmed-unapplied byte-identical renumber needs a source-only record
 in the trusted checker, pinned to the repository, PR, reviewed Git parent,
-paths, digest and target. Both passes require exact Git lineage and an
-unchanged accepted prefix; neither accepts a new applied alias for the
-recorded identity, even in a different PR. Trigger a fresh PR event after
-the checker lands; rerunning a prior event tests its original integration commit. If the slot
+paths, digest and target. A PR that renumbers several files needs one record
+per file and rename, and each file is checked against its own records.
+Both passes require exact Git lineage and an unchanged accepted prefix;
+neither accepts a new applied alias for the recorded identity, even in a
+different PR. Trigger a fresh PR event after the checker lands; rerunning a prior event tests its original integration commit. If the slot
 changes, reconcile the new path with the checker owner before retrying.
 
 The secretless PR gate pins the tested integration commit and runs the
@@ -1126,8 +1127,8 @@ Every preview arms the mint seam from
 [threat-model §14](security/threat-model.md#14-staging-only-emailed-code-retrieval-seam-post-apitest-codes),
 so an agent can act as a member with no passkey or mailbox. The site's
 `QA_AUTH_TOKEN` is generated at each deploy, lives only as a Worker secret and
-dies with the site; the preview Worker adds it to `POST /api/test-accounts`, so
-nobody holds it, and production never sets the seam flag; on `nntune.com` the
+dies with the site; the preview Worker adds it to `POST /api/test-accounts` and
+`POST /api/test-codes`, so nobody holds it, and production never sets the seam flag; on `nntune.com` the
 path answers like any unknown `/api/` path, a generic 401 without a session.
 Every request still needs the gateway header `X-NNTune-Test-Site-Key` (the
 first 43 hex characters of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under
@@ -1137,9 +1138,9 @@ answers 404.
 **Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
 gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
 Environment job. The module's default export receives
-`{ page, origin, shot, check }`: `shot('name')` saves a full-page PNG,
+`{ page, origin, shot, check, device }`: `shot('name')` saves a full-page PNG,
 `check('name', ok)` records a pass or fail, and names are lowercase letters,
-digits and hyphens. A walk that records nothing fails.
+digits and hyphens. `device()` opens a signed-out page in a browser of its own. A walk that records nothing fails.
 `e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
 the session as the `__Host-nntune-session` cookie, and adds the gateway header
 by a request route only when the request origin is this PR's `-web` or `-app`
@@ -1181,9 +1182,60 @@ Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
 regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
-and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
-needs private-playback storage and cohort access a minted member lacks, so
-playable-only filtering cannot be checked on a preview.
+and an EP), at `/artist/<mbid>`. Their tracks are never playable.
+
+### Playback on a preview
+
+One more album, `/album/0bbeff2d-9260-5630-a62f-a0621ca47991` (Test Tones),
+holds two 14-second CC0 tones that play.
+[`site_playback.py`](../.github/scripts/site_playback.py) seeds it with synthetic
+accounts. Only these get an API with playback (`SitePlayback`): a minted member has
+nothing to play and sees the preview as before.
+
+| Account | Role |
+| --- | --- |
+| `preview-owner@example.test` | Admin. Edits the devices per plan at `/admin/invite-policy`. |
+| `preview-listener@example.test` | Member on the Plus plan. |
+| `preview-bot@example.test` | Service account with three streams of its own, as a music bot has. |
+| `preview-smoke`, `preview-smoke-bot`, `preview-walk` | For the deploy's own checks, so that they never stop a song you play. |
+
+A preview has no encrypted music storage, so `SiteStream` in
+[`test_site_app.mjs`](../.github/scripts/test_site_app.mjs) stands in for the
+Stream Worker and serves the tones from the site's own bucket. The API still
+signs every grant, and each read asks it for a live lease as Stream does. The
+stand-in does not decrypt, meter or limit, and the preview does not run the
+Stream Worker, so check those elsewhere. Production has none of this: the script,
+the accounts and the secrets exist on preview sites only.
+
+Every deploy proves it after `SMOKE PASS`: the owner sets the plan to two
+devices, two tabs of one member read different songs, and one bot key reads
+different songs for two guilds, each byte for byte. The browser proof then plays
+the songs in two browsers, and checks Play here, Pause and Play in both directions.
+Both change the Plus plan for a moment and then put your setting back.
+
+To try it by hand with the seed in the environment, open one window per device.
+Each signs in by itself, and needs no mailbox:
+
+```sh
+TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs open --pr <N> \
+  --sha <preview head sha> --subdomain <subdomain> --as listener [--browser webkit]
+```
+
+`--as owner` opens the admin page. Change the Plus plan there, and the next song
+that a listener window starts counts the new limit.
+
+A bot needs three things, and its own configuration must keep them secret: the
+site's origin as its API base, the gateway header on every request, and a key.
+Sign in as `preview-bot@example.test` (`POST /v1/auth/magic/start`, then the
+`magic_token` of `POST /api/test-codes` to `POST /v1/auth/magic/finish`) and make
+the key with `POST /v1/credentials` and the scopes `library:read` and
+`stream:read`. It starts a song with `POST /v1/plays`
+(`{"track_id": "<recording mbid>", "session_id": "<guild>"}`) and reads the audio
+from `GET /play/<recording mbid>` with `Authorization: Bearer <grant>`. The reply
+has no `stream_url`: the API names only the two known Stream hosts. The
+recordings are `338817c4-eb11-50e0-b7b4-cfa24a523fcb` (Tone A) and
+`a407f4ec-7784-5a02-8da4-e190c57b271e` (Tone B). A push replaces the
+site key and the secrets, so after one the bot needs the new header and a new key.
 
 ## Production deploys
 
@@ -1198,6 +1250,7 @@ deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
+[One release](#releases-that-old-pages-cannot-write-to) must not be reverted that way.
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1247,6 +1300,42 @@ Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
 phase, not by the production deploy itself.
+
+### Releases that old pages cannot write to
+
+The API refuses writes from web pages that do not send `x-nntune-page`
+([why](track-requests.md)). The deploy sends the API live first and the web app after it.
+In between, every page is an old page: it can read and sign in, but it cannot save or start
+a song. The order must stay, and the gap must be short.
+
+**Before the merge**, check the web app on the merge result. A merge deploys at once, and the
+job builds the web app only after the API is live. This needs no credentials and uploads
+nothing:
+
+```sh
+cd apps/web && pnpm install --frozen-lockfile && pnpm build
+npx wrangler versions upload --env production --var PUBLIC_BROWSER_PLAYBACK:1 \
+  --var PROTECTED_PLAYER:off --dry-run
+```
+
+Also wait until no other deploy is running, and have the next steps at hand.
+
+**If the API is live and the web app is not**, `https://nntune.com/api/build` still names the
+old commit. No press is stored for the wrong listener, but nobody can start a song or save.
+Finish the web app:
+
+1. If the log shows a `Worker Version ID`, the version is uploaded. Send it live from
+   `apps/web` with `npx wrangler versions deploy "<id>@100%" --env production --yes`.
+2. Otherwise run the failed job again (`gh run rerun <run> --failed`, within a day, while its
+   build artifacts exist) or dispatch `deploy-production.yml` on `main`. Migrations that are
+   already recorded are skipped.
+3. If the web app does not build, fix it on `main`. An older web version does not help: it
+   can only read too.
+
+**To go back**, keep the web app and the page check, and take back only the rest of the API,
+in one commit on `main`. The deploy always sends out the API and the web app of the same
+commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
+write for the next listener, and a web app that does not send the header.
 
 ## MusicBrainz mirror releases
 

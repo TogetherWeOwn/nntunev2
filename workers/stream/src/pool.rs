@@ -252,7 +252,8 @@ impl<C> Pool<C> {
             .unwrap_or_default()
     }
 
-    pub fn record_provider_error(&mut self) {
+    #[cfg(test)]
+    pub(crate) fn record_provider_error(&mut self) {
         let Ok(mut state) = self.slots.lock() else {
             return;
         };
