@@ -1,5 +1,5 @@
 import { ApiError } from '#lib/api/errors.js';
-import { buildShareQuery, parseTimestampParam } from '#lib/player/shareTimestamp.js';
+import { parseTimestampParam } from '#lib/player/shareTimestamp.js';
 import type { ShareKind } from '#lib/share/target.js';
 import { realPage } from './meta.js';
 
@@ -21,5 +21,5 @@ export async function forwardTarget(client: Reader, kind: ShareKind, id: string,
 	const seconds = parseTimestampParam(t);
 	if (seconds === null) return realPage(kind, id);
 	if (typeof body.track_id !== 'string' || !MBID.test(body.track_id)) return realPage(kind, id);
-	return `/library/tracks?${buildShareQuery(body.track_id.toLowerCase(), seconds)}`;
+	return `${realPage(kind, id)}?t=${Math.floor(seconds)}`;
 }
