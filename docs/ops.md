@@ -480,10 +480,11 @@ renumbering it, bypassing numbering/search-path rules, or relaxing hashes.
 
 A confirmed-unapplied byte-identical renumber needs a source-only record
 in the trusted checker, pinned to the repository, PR, reviewed Git parent,
-paths, digest and target. Both passes require exact Git lineage and an
-unchanged accepted prefix; neither accepts a new applied alias for the
-recorded identity, even in a different PR. Trigger a fresh PR event after
-the checker lands; rerunning a prior event tests its original integration commit. If the slot
+paths, digest and target. A PR that renumbers several files needs one record
+per file and rename, and each file is checked against its own records.
+Both passes require exact Git lineage and an unchanged accepted prefix;
+neither accepts a new applied alias for the recorded identity, even in a
+different PR. Trigger a fresh PR event after the checker lands; rerunning a prior event tests its original integration commit. If the slot
 changes, reconcile the new path with the checker owner before retrying.
 
 The secretless PR gate pins the tested integration commit and runs the
