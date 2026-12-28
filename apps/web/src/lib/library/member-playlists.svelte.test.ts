@@ -179,7 +179,8 @@ const photoServer = async (held: Blob | null = null, counts = true) => {
 	const settled = async () => { for (let n = 0; n < 20; n++) await turn(); };
 	return { at, put, store, settled };
 };
-const photos = [new Blob(['one']), new Blob(['two'])] as const;
+/** Each has its own size, because that is all `toEqual` compares of a Blob. */
+const photos = [new Blob(['one']), new Blob(['second'])] as const;
 
 it('does not offer a photo again when only its answer was lost, and does not say that it was saved', async () => {
 	const { at, store, settled } = await photoServer();
@@ -192,7 +193,7 @@ it('does not offer a photo again when only its answer was lost, and does not say
 	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t check whether the cover was saved.']);
 });
 
-const old = new Blob(['old']);
+const old = new Blob(['old one']);
 it.each<[string, Blob | null, Blob | null, Blob | null]>([
 	['the first photo', null, photos[0], null], ['another photo', old, photos[0], null], ['the removal of a photo', old, null, photos[1]]
 ])('never sends %s again over a later change of another device, whether it reads that before the dialog opens, while it is open or only at Save', async (_, first, mine, theirs) => {
