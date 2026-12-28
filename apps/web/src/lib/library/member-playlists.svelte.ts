@@ -20,6 +20,7 @@ export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 /** How long edits can hold up a sign-out. */
 const SIGN_OUT_MS = 5000;
+const SETTLE_ON_ERROR_MS = 100;
 const SIGN_OUT_SW = '/sign-out-sw.js';
 const SW_READY_MS = 2000;
 const SW_ACK_MS = 1000;
@@ -109,6 +110,7 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
+	let writeFailureEpoch = 0;
 	/** How many replies this tab has taken in, and which of them was the last list and the last about each playlist. */
 	let replies = 0, listed = 0;
 	const told = new Map<string, number>();
@@ -463,7 +465,7 @@ function createMemberPlaylists() {
 		void registerSignOutWorker();
 		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
 		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
-		const done = run.then(() => {}, () => {});
+		const done = run.then(() => {}, () => { writeFailureEpoch += 1; });
 		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
 		if (lane && lane !== id) lanes.set(lane, done);
 		edits = done.then(() => others);
@@ -593,6 +595,7 @@ function createMemberPlaylists() {
 		client,
 		/** Settles once every edit has an answer, also one made meanwhile. Undefined if there was no edit. */
 		answered: () => edits && (async () => { for (let last; last !== edits;) await (last = edits); })(),
+		writeFailures: () => writeFailureEpoch,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
@@ -844,8 +847,10 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		return false;
 	}
 	const forPresser = answered && openedBy();
+	const failuresBefore = answered ? memberPlaylists.writeFailures() : 0;
 	const held = heldAccountSession();
 	let sent = false, left = false, stale = false, finishing = false;
+	let onLeave: (() => void) | undefined;
 	let known = Boolean(held?.isCurrent() && signIn && held.generation === signIn), back!: (signedOut: boolean) => void;
 	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
 	const checkSigningIn = answered ? signingIn().then((during) => (known = !during)) : undefined;
@@ -991,6 +996,9 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 			return;
 		}
 		sent = left = true;
+		onLeave?.();
+		const leaveId = finishing ? crypto.randomUUID() : watchId;
+		if (finishing) clearPendingSignOut(watchId);
 		let expected = signIn;
 		const writeNextGen = () => {
 			try {
@@ -1003,11 +1011,11 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 			writeNextGen();
 			let posted = false;
 			try {
-				worker.postMessage({ type: 'leave', id: watchId, base, path, fromGen: signIn, nextGen: expected });
+				worker.postMessage({ type: 'leave', id: leaveId, base, path, fromGen: signIn, nextGen: expected });
 				posted = true;
 			} catch {}
 			if (posted) {
-				writePendingSignOut({ id: watchId, path, from: signIn, gen: expected, leftAt: Date.now() });
+				writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, leftAt: Date.now() });
 				releaseLiveLock();
 				const release = releaseWatch;
 				releaseWatch = undefined;
@@ -1024,13 +1032,13 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 						closed = true;
 						clearTimeout(timer);
 						try { channel.port1.close(); } catch {}
-						if (ok) clearPendingSignOut(watchId);
+						if (ok) clearPendingSignOut(leaveId);
 						done(ok);
 					};
 					const timer = setTimeout(() => finish(false), PAGESHOW_MS);
 					channel.port1.onmessage = ({ data }) => finish(Boolean(data && typeof data === 'object' && 'ok' in data && data.ok));
 					try {
-						worker.postMessage({ type: 'status', id: watchId }, [channel.port2]);
+						worker.postMessage({ type: 'status', id: leaveId }, [channel.port2]);
 					} catch {
 						finish(false);
 					}
@@ -1042,12 +1050,12 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 			method: 'POST', keepalive: true, credentials: 'include', cache: 'no-store', redirect: 'error', body: '{}',
 			headers: { ...PAGE, ...KEEPS_UNSENT, accept: 'application/json', 'content-type': 'application/json' }
 		}).then((response) => {
-			if (response.ok || response.status === 401) clearPendingSignOut(watchId);
+			if (response.ok || response.status === 401) clearPendingSignOut(leaveId);
 			return response.ok;
 		}, () => false);
 		postCancel();
 		writeNextGen();
-		writePendingSignOut({ id: watchId, path, from: signIn, gen: expected, leftAt: Date.now() });
+		writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, leftAt: Date.now() });
 		releaseLiveLock();
 		waitOnPageshow(expected, (done) => void reply.then(done));
 	};
@@ -1069,6 +1077,18 @@ export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revok
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
 		clearTimeout(timer);
+		if (!left && !stale && memberPlaylists.writeFailures() > failuresBefore) {
+			await new Promise<void>((resolve) => {
+				const wake = () => {
+					clearTimeout(settleTimer);
+					onLeave = undefined;
+					resolve();
+				};
+				const settleTimer = setTimeout(wake, SETTLE_ON_ERROR_MS);
+				onLeave = wake;
+				guard.signal.addEventListener('abort', wake, { once: true });
+			});
+		}
 		const sending: Promise<boolean>[] = [];
 		if (!left) await forPresser(() => {
 			finishing = true;

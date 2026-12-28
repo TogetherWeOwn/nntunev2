@@ -535,6 +535,75 @@ it('clears the pending sign-out marker when sign-out fails while the tab stays o
 	expect(window.location.href).toBe('/library');
 });
 
+it('hands off via SW leave when a single pending edit rejects right before pagehide', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const messages: Array<{ type: string; id?: string }> = [];
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
+			else if (data.type === 'status') ports?.[0]?.postMessage({ ok: true });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) =>
+				((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' })
+		},
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => ({ active: worker, waiting: null, installing: null })),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	let rejectEdit!: (error: Error) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((_, reject) => (rejectEdit = reject));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	const { signOut } = await import('../shell/sign-out.js');
+	void store.removeTrack('a', MBID(1));
+	const out = signOut();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	await vi.waitFor(() => expect(rejectEdit).toBeTypeOf('function'));
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	rejectEdit(new TypeError('navigation aborted'));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(calls().filter((call) => !call.startsWith('GET'))).not.toContain(LOGOUT);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'leave' && msg.id === arm.id)).toBe(true);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(calls().filter((call) => !call.startsWith('GET'))).not.toContain(LOGOUT);
+});
+
+it('still completes sign-out after a brief pause when a single pending edit rejects without pagehide', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let rejectEdit!: (error: Error) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((_, reject) => (rejectEdit = reject));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	const { signOut } = await import('../shell/sign-out.js');
+	void store.removeTrack('a', MBID(1));
+	const out = signOut();
+	await vi.waitFor(() => expect(rejectEdit).toBeTypeOf('function'));
+	rejectEdit(new TypeError('offline'));
+	await out;
+	expect(calls().filter((call) => !call.startsWith('GET'))).toContain(LOGOUT);
+	expect(window.location.href).toBe('/login');
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};

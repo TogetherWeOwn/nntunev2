@@ -9,13 +9,20 @@
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
 	import { signingOut } from '#lib/shell/signing-out.svelte.js';
+	import { pushToast } from '#lib/shell/toasts.js';
 
 	type Props = { data?: Partial<PageProps['data']> | void };
 	let { data = { sessionCheckFailed: false } }: Props = $props();
 	const client = (fetchFn?: typeof fetch) => new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, fetchFn });
 	let alive = true;
+	let activeToken: symbol | null = null;
+	let waitingForEdits = false;
 	onDestroy(() => {
 		alive = false;
+		if (activeToken && !waitingForEdits) {
+			signingOut.end(activeToken);
+			activeToken = null;
+		}
 	});
 
 	function crossAuthBoundary() {
@@ -26,8 +33,17 @@
 	}
 
 	function redirectToLogin() {
-		if (!alive) return;
+		if (!alive && !waitingForEdits) return;
 		window.location.href = '/login';
+	}
+
+	function reportError(message: string, incomplete = false) {
+		if (alive) {
+			actionError = message;
+			revokeIncomplete = incomplete;
+		} else if (waitingForEdits) {
+			pushToast(message);
+		}
 	}
 
 	// A static import would add to the list that every page loads, and /login is at its size limit.
@@ -42,11 +58,14 @@
 		if (!alive) return;
 		const token = signingOut.begin('local');
 		if (!token) return;
+		activeToken = token;
+		waitingForEdits = false;
 		try {
 			actionError = null;
 			revokeIncomplete = false;
 			try {
 				const loaded = await playlists();
+				waitingForEdits = Boolean(loaded?.memberPlaylists.answered());
 				const run = (send?: typeof fetch) => client(send).logout().then(() => true);
 				if (!await (loaded ? loaded.afterEdits('/v1/session/logout', run) : run())) {
 					return;
@@ -57,13 +76,14 @@
 					redirectToLogin();
 					return;
 				}
-				if (!alive) return;
-				actionError = 'Could not sign out. Please try again.';
+				reportError('Could not sign out. Please try again.');
 				return;
 			}
 			await crossAuthBoundary();
 			redirectToLogin();
 		} finally {
+			if (activeToken === token) activeToken = null;
+			waitingForEdits = false;
 			signingOut.end(token);
 		}
 	}
@@ -72,6 +92,8 @@
 		if (!alive) return;
 		const token = signingOut.begin('everywhere');
 		if (!token) return;
+		activeToken = token;
+		waitingForEdits = false;
 		try {
 			try {
 				const [loaded, owner] = await Promise.all([playlists(), captureAuthFence()]);
@@ -79,6 +101,7 @@
 				if (!alive || !window.confirm('Sign out on every device?')) return;
 				actionError = null;
 				revokeIncomplete = false;
+				waitingForEdits = Boolean(loaded?.memberPlaylists.answered());
 				// The yes counts only for who was signed in when the question came, and also after the member has gone to another page of the app.
 				const run = (send?: typeof fetch) => client(send).revokeAllSessions(() => owner.isCurrent()).then((done) => !!done);
 				const revoked = await (loaded ? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation) : run());
@@ -86,19 +109,20 @@
 			} catch (error) {
 				if (error instanceof ApiError && error.status === 401) {
 					crossAuthBoundary();
-					if (!alive) return;
-					actionError =
-						'Your session expired before other devices were signed out. Sign in again and repeat Sign out everywhere.';
-					revokeIncomplete = true;
+					reportError(
+						'Your session expired before other devices were signed out. Sign in again and repeat Sign out everywhere.',
+						true
+					);
 					return;
 				}
-				if (!alive) return;
-				actionError = 'Could not confirm sign out everywhere. Please try again.';
+				reportError('Could not confirm sign out everywhere. Please try again.');
 				return;
 			}
 			await crossAuthBoundary();
 			redirectToLogin();
 		} finally {
+			if (activeToken === token) activeToken = null;
+			waitingForEdits = false;
 			signingOut.end(token);
 		}
 	}

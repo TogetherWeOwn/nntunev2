@@ -21,6 +21,8 @@ class Site {
 	logoutSlow = 0;
 	/** How long the server processes sign-out before invalidating the session. */
 	logoutProcessSlow = 0;
+	/** Non-zero HTTP status returned by sign-out endpoints without ending the session. */
+	logoutFailStatus = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -87,6 +89,7 @@ class Site {
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
+			if (this.logoutFailStatus > 0) return json({ code: 'internal', message: 'boom', retryable: true }, this.logoutFailStatus);
 			this.outs.push(`${who} ${pathname.split('/').at(-1)}`);
 			if (this.logoutProcessSlow > 0) await new Promise<void>((done) => {
 				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutProcessSlow);
@@ -310,7 +313,19 @@ for (const button of ['Sign out on Account security', 'Sign out everywhere'] as 
 	await BUTTONS[button].press(page);
 	await follow(page, '/library');
 	await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([BUTTONS[button].sent]);
+	await page.waitForURL('**/login', { timeout: 10_000 });
 	expect(site.songs()).toBe(3);
+});
+
+test('Sign out everywhere: reports failure toast after navigating to another page of the app during edit wait', async ({ context, site }) => {
+	const page = await edit(context, site, 'Sign out everywhere', 2, 1000);
+	site.logoutFailStatus = 500;
+	page.on('dialog', (dialog) => void dialog.accept());
+	await BUTTONS['Sign out everywhere'].press(page);
+	await follow(page, '/library');
+	await expect(page.getByText('Could not confirm sign out everywhere. Please try again.')).toBeVisible({ timeout: 10_000 });
+	expect(new URL(page.url()).pathname).toBe('/library');
+	expect(site.signedIn.has('A')).toBe(true);
 });
 
 test('Sign out everywhere stays active and disables the account menu during the edit wait', async ({ context, site }) => {
@@ -628,6 +643,29 @@ test.describe('Firefox', () => {
 					console.log(`Firefox ${button} ${how}: ${3 - failures.length}/3 signed out${failures.length ? ` — ${failures.join('; ')}` : ''}`);
 					expect(failures).toEqual([]);
 				} finally {
+					await ff.close();
+				}
+			});
+
+			test(`${button}: a member with one pending edit who ${how} in the only tab is signed out, once`, async ({ baseURL }) => {
+				test.setTimeout(90_000);
+				const ff = await launchFirefox();
+				const { browser } = ff;
+				const runSite = await new Site().open(baseURL);
+				const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+				try {
+					const page = await edit(context, runSite, button, 1, 1500);
+					page.on('dialog', (dialog) => void dialog.accept());
+					await press(page);
+					await sleep(300);
+					expect(runSite.outs, 'the sign-out still waits').toEqual([]);
+					await LEAVES[how]!(page, runSite);
+					await expect.poll(() => runSite.outs, { timeout: 10_000 }).toEqual([sent]);
+					await sleep(1000);
+					expect(runSite.outs).toEqual([sent]);
+				} finally {
+					await context.close().catch(() => {});
+					runSite.close();
 					await ff.close();
 				}
 			});
