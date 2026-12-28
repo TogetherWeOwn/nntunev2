@@ -506,6 +506,8 @@ def reviewed_chains(pins):
     """Each reviewed path with its own file's records in order. One PR may renumber several files."""
     chains = {}
     for pin in pins:
+        if pin.new_path in chains:
+            raise HistoryError(f"duplicate reviewed unapplied rename destination {pin.new_path}")
         chains[pin.new_path] = (*chains.get(pin.old_path, ()), pin)
     return chains
 

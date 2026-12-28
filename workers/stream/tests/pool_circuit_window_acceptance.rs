@@ -1,4 +1,6 @@
-use nntune_stream::pool::{CircuitState, Pool, CIRCUIT_WINDOW_MS};
+use nntune_stream::pool::{
+    CircuitState, Lane, Pool, CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_MS, CIRCUIT_WINDOW_MS,
+};
 
 #[test]
 fn two_close_failures_then_window_expiry_restarts_streak() {
@@ -20,4 +22,21 @@ fn two_close_failures_then_window_expiry_restarts_streak() {
         pool.quarantined(),
         "three new-window failures must open the breaker"
     );
+}
+
+#[test]
+fn stale_failure_at_cooldown_expiry_still_allows_recovery_probe() {
+    let mut pool = Pool::<()>::new(4);
+    let stale = pool.try_acquire(Lane::Playback).unwrap();
+    for _ in 0..CIRCUIT_FAILURE_THRESHOLD {
+        pool.record_provider_error();
+    }
+    pool.advance(CIRCUIT_OPEN_MS);
+    pool.record_provider_error_for(stale.id);
+    pool.release(stale, None);
+
+    assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
+    let probe = pool.try_acquire(Lane::Playback).expect("probe admitted");
+    assert!(pool.record_probe_success_for(probe.id));
+    assert_eq!(pool.circuit_state(), CircuitState::Closed);
 }
