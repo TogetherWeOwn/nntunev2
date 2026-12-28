@@ -6,6 +6,7 @@ import {
 import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
+import { guardPage } from '../leave-guard.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import { hasUnsent } from './cache.js';
 import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
@@ -51,12 +52,7 @@ function createMemberPlaylists() {
 	let edits: Promise<void> | undefined;
 	/** The edits of this member without an answer. Those that still wait to be sent exist only in this page, so the browser asks before it leaves. */
 	let unanswered = 0;
-	const stay = (event: Event) => event.preventDefault();
-	/** Listens only while it has to, because some browsers keep no page that listens ready for Back. */
-	function setUnanswered(count: number) {
-		unanswered = count;
-		if (typeof window !== 'undefined') window[count ? 'addEventListener' : 'removeEventListener']?.('beforeunload', stay);
-	}
+	const setUnanswered = (count: number) => guardPage((unanswered = count) > 0);
 	/** How many replies this tab has taken in, and which of them was the last list and the last about each playlist. */
 	let replies = 0, listed = 0;
 	const told = new Map<string, number>();
