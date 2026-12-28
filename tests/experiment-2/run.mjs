@@ -17,6 +17,7 @@ const { values: args } = parseArgs({ options: {
 	mbps: { type: 'string', default: '20' },
 	'admit-ms': { type: 'string', default: '10' },
 	'lead-ms': { type: 'string' },
+	'listen-ms': { type: 'string', default: '10000' },
 	out: { type: 'string' }
 } });
 
@@ -24,7 +25,7 @@ const FIRST_BYTE_MS = Number(args['first-byte-ms']);
 const BYTES_PER_MS = Number(args.mbps) * 125;
 const EXTRA_STORAGE_READ_MS = 50;
 const ADMIT_MS = Number(args['admit-ms']);
-const LISTEN_MS = 10_000;
+const LISTEN_MS = Number(args['listen-ms']);
 const HOPS = 10;
 const HOP_LISTEN_MS = 1_000;
 const DRAG_MS = 1_000;
@@ -250,7 +251,7 @@ for (const spec of TRACKS) {
 			meanSoundBytes: average(rows, 'soundBytes'),
 			medianSoundMs: round(quantile(rows.map((row) => row.soundMs), 0.5)), worstSoundMs: round(quantile(rows.map((row) => row.soundMs), 1)),
 			medianSeekMs: round(quantile(rows.map((row) => row.seekMs), 0.5)), worstSeekMs: round(quantile(rows.map((row) => row.seekMs), 1)),
-			tenSecondsLater: { meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
+			listening: { listenMs: LISTEN_MS, meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
 		},
 		hops: { jumpsEach: HOPS, meanBytes: average(hops, 'bytes'), meanStoredBytes: average(hops, 'stored'), meanRequests: average(hops, 'requests'),
 			meanRefused: average(hops, 'refused'), worstSilentMs: round(Math.max(...hops.map((row) => row.worstSilentMs))), soundless: sum(hops, 'soundless'), errors: sum(hops, 'errors') },
