@@ -236,24 +236,65 @@ for (const [name, edit, starts] of [
 	});
 }
 
-for (const [name, start, removed, queue, playing] of [
-	['its other copy', 1, [3], ['first', 'second', 'third'], 1],
-	['the copy that was picked', 1, [1], ['first', 'third', 'second'], 0],
-	['both copies', 1, [3, 1], ['first', 'third'], 0],
-	['a copy of it, for a pick of another song', 3, [3], ['first', 'second', 'third'], 2]
+test.each(['a picked song', 'Next'])('%s does not start over a later step, also once the copy that played is taken out', async (press) => {
+	const fixture = await opening([one, one, two], 1, ({ player, media }) => press === 'Next' ? media.nextFromQueue() : player.playQueued(2), false);
+	const audio = fixture.media.audio as unknown as Audio;
+	audio.finish();
+	audio.paused = true;
+	fixture.media.previousFromTransport();
+	expect(fixture.player.removeQueuedTrack(1)).toBe(true);
+	await fixture.answer();
+	expect(fixture.queue.snapshot.currentIndex).toBe(0);
+	expect(opened(fixture)).toEqual(['first', 'second']);
+});
+
+test('a picked song that is taken out and added again stays canceled', async () => {
+	const fixture = await opening([one, two], 0, ({ player }) => player.playQueued(1));
+	expect(fixture.player.removeQueuedTrack(1)).toBe(true);
+	fixture.player.replaceQueue(insertTracks(fixture.queue.snapshot, [two]));
+	expect(ids(fixture)).toEqual(['first', 'second']);
+	await fixture.answer();
+	expect(fixture.queue.snapshot.currentIndex).toBe(0);
+	expect(opened(fixture)).toEqual(['first', 'second']);
+});
+
+// A list that starts again would put its own songs and order back over the edit.
+for (const [name, list, edit, edited] of [
+	['taking out a copy', [one, two, two, three], ({ player }: Fixture) => void player.removeQueuedTrack(3), ['first', 'second', 'third']],
+	['taking out the picked copy', [one, two, two, three], ({ player }: Fixture) => void player.removeQueuedTrack(1), ['first', 'third', 'second']],
+	['moving a song', [one, two, { ...two }, three], ({ player }: Fixture) => void player.moveQueuedTrack(3, 1), ['first', 'second', 'second', 'third']],
+	['taking the picked song out and adding it again', [one, two, three, { ...three, id: 'fourth' as Track['id'] }], ({ player, queue }: Fixture) => {
+		player.removeQueuedTrack(3);
+		player.removeQueuedTrack(1);
+		player.replaceQueue(insertTracks(queue.snapshot, [two]));
+	}, ['first', 'third', 'second']]
 ] as const) {
-	test(`a list that is opening leaves out what was taken out of the queue: ${name}`, async () => {
+	test(`${name} while an album opens leaves the queue as edited, and the song that plays goes on`, async () => {
 		const fixture = setup();
 		await fixture.play(0);
 		fixture.queue.adoptCatalogueTracks([three.id]);
 		fixture.player.replaceQueue({ tracks: [one, two, three, two], currentIndex: 0 });
 		const grant = fixture.delayGrant();
-		const picked = playQueue(fixture.player as never, [one, two, two, three], start);
+		const picked = playQueue(fixture.player as never, list, 1);
 		await grant.started;
-		for (const at of removed) expect(fixture.player.removeQueuedTrack(at)).toBe(true);
+		edit(fixture);
 		grant.reply(undefined);
 		await picked;
-		expect(ids(fixture)).toEqual(queue);
-		expect(fixture.queue.snapshot.currentIndex).toBe(playing);
+		expect(ids(fixture)).toEqual(edited);
+		expect(fixture.queue.snapshot.currentIndex).toBe(0);
+		expect(fixture.media.audio?.paused).toBe(false);
+		expect(opened(fixture)).toEqual(['first', 'second']);
 	});
 }
+
+test('opening an album again that is in the queue keeps a move that comes while it opens', async () => {
+	const fixture = setup(), repeated = { ...three, id: 'repeated' as Track['id'] }, list = [repeated, { ...repeated }, one, two];
+	await playQueue(fixture.player as never, list, 1);
+	const grant = fixture.delayGrant();
+	const picked = playQueue(fixture.player as never, list, 1);
+	await grant.started;
+	expect(fixture.player.moveQueuedTrack(3, 2)).toBe(true);
+	grant.reply(undefined);
+	await picked;
+	expect(ids(fixture)).toEqual(['repeated', 'repeated', 'second', 'first']);
+});

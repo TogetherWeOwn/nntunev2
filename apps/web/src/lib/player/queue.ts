@@ -140,13 +140,18 @@ export function selectTrack(state: QueueState, index: number): QueueState {
 	return { ...state, currentIndex: index };
 }
 
-/** `later` with the entry current that `state` has as current, or undefined once that one is gone. A song can be in the queue twice, so
- * its copies are counted. */
-export function selectSame(state: QueueState, later: QueueState): QueueState | undefined {
-	const id = currentTrack(state)?.id;
-	const copies = later.tracks.flatMap((track, index) => track.id === id ? [index] : []);
-	const before = state.tracks.slice(0, state.currentIndex).filter((track) => track.id === id).length;
-	return copies.length ? selectTrack(later, copies[Math.min(before, copies.length - 1)]!) : undefined;
+/** Where an edit left the entry that was at a position. Undefined if it took that one out. */
+export type MovedTo = (at: number) => number | undefined;
+
+/** For an edit that says no more than its result. A song can be in the queue twice, so its copies are counted. */
+export function followCopies(before: readonly Track[], after: readonly Track[]): MovedTo {
+	const later = new Map<PlayId, number[]>(), seen = new Map<PlayId, number>();
+	after.forEach(({ id }, at) => { const copies = later.get(id); if (copies) copies.push(at); else later.set(id, [at]); });
+	const copy = before.map(({ id }) => { const count = seen.get(id) ?? 0; seen.set(id, count + 1); return count; });
+	return (at) => {
+		const copies = before[at] && later.get(before[at].id);
+		return copies && copies[Math.min(copy[at]!, copies.length - 1)];
+	};
 }
 
 export function mergeTrackIdentity(queued: Track, incoming: Track): Track {
