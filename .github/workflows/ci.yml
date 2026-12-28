@@ -263,11 +263,6 @@ jobs:
 
   migrations-gate:
     name: migrations-gate
-    permissions:
-      contents: read
-      # Find the releases that can be live.
-      actions: read
-      statuses: read
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
     steps:
@@ -290,19 +285,21 @@ jobs:
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Verify Python version
         run: python3 -c "import sys, tomllib; assert sys.version_info >= (3, 11), sys.version"
-      - name: Check migration manifest and drift
+      - name: Check migration manifest
+        run: python3 .github/scripts/migrations_gate.py --root .
+      # Only a warning: main can be ahead of production, and a migration can change until it is applied.
+      # The deploy reads production's ledger and stops when an applied migration changed.
+      - name: Warn about changes to migrations on main
         env:
-          GH_TOKEN: ${{ github.token }}
           MIGRATIONS_BASE_REF: ${{ steps.base.outputs.sha }}
         run: |
-          if ! python3 .github/scripts/migrations_gate.py --root . --base-ref "$MIGRATIONS_BASE_REF"; then
-            echo "Main can be ahead of production. Checking against every release that can be live."
-            releases=$(bash .github/scripts/live-release.sh)
-            node .github/scripts/removed-migrations.cjs "$MIGRATIONS_BASE_REF" "$releases" migrations
-            for live in $releases; do
-              python3 .github/scripts/migrations_gate.py --root . --base-ref "$live"
-            done
-          fi
+          found=0
+          python3 .github/scripts/migrations_gate.py --root . --base-ref "$MIGRATIONS_BASE_REF" > found.txt || found=$?
+          sed 's/^migrations-gate: applied-/::warning::&/' found.txt
+          # Any other finding fails, and so does a check that did not run.
+          other=$(grep '^migrations-gate: ' found.txt | grep -vc '^migrations-gate: applied-' || true)
+          rm found.txt
+          ((found <= 1 && other == 0))
       - name: Parity check on this repo
         run: python3 .github/scripts/binding_parity.py
       - name: Run the bounded-pool offline suite

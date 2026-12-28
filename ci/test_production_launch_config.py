@@ -199,7 +199,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["vars"], {
             "RP_ID": "nntune.com",
             "RP_ORIGIN": "https://nntune.com",
-            "BUILD_SHA": BASE["DEPLOY_SHA"],
+            "BUILD_SHA": BASE["DEPLOY_SHA"], "RELEASE_SHA": BASE["DEPLOY_SHA"],
             "SESSION_TTL_SECS": "86400",
             "VAULT_KEK_VERSION": "1",
             "HYPERDRIVE_CACHING_DISABLED": "1",
@@ -335,7 +335,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
         self.assertNotIn("routes", config)
-        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
+        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "RELEASE_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
                                           "ART_ENABLED": "1"})
         self.assertEqual(config["hyperdrive"], [{"binding": "MB_DB", "id": MB_DB}])
         self.assertEqual(config["r2_buckets"], [{"binding": "ART_CACHE", "bucket_name": "nntunev2-art-prod"}])

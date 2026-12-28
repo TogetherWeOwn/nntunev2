@@ -400,16 +400,17 @@ must work for the release still serving while it runs and for a revert
 afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
 first, drop or rename it only in a later release. That job compares a
-change with the `main` before it. A deploy ships every merge since the
-live release, so `.github/scripts/live-release.sh` finds that release, every later commit whose deploy may have changed production and the versions that Cloudflare serves after a rollback by hand, and
-the deploy runs the same check against each before anything migrates. When
-it stops the deploy, revert the migration that drops or renames. Then deploy
-code that no longer uses the name, and merge a drop again after that. Replace a rename: add the new name, move the code, then drop the old one.
-This works only while no deploy can have applied the migration, and CI lets only a
-plain drop go that no later migration builds on. Anything else, a rename too, goes
-only together with all code and migrations merged since the live release. One that a
-deploy can have applied
-stays, and the code has to work without the name.
+change with the `main` before it. A deploy can ship several merges, so it runs
+the same check again right before anything migrates. There it asks Cloudflare
+which commits serve and the ledger which migrations are applied, and runs the
+pending ones in a throwaway PostgreSQL ([how it works](https://github.com/TogetherWeOwn/mausbot-tools/tree/main/checks/live-base)).
+
+When it stops the deploy, remove the pending migration that drops or renames, with
+its manifest entry. Deploy code that no longer uses the name. After that, merge
+the drop again under the next number. Replace a rename: add the new name, move the
+code, then drop the old one. The `migrations-gate` job only warns about a changed or
+removed migration, because it can't know whether production applied it. The deploy
+does know, and stops when an applied one changed or is missing: put its text back.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,
