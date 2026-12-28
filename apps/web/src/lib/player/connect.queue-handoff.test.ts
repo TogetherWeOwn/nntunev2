@@ -9,6 +9,8 @@ import { enqueueNext, enqueueTracks, playQueue } from '../catalogue/play.js';
 import { rowsFromLibrary } from '../library/library-rows.js';
 import { queuedRow } from '../library/play-rows.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
+import { handleAppShortcut } from './appShortcuts.js';
+import type { AppPlayer } from './appPlayerContext.js';
 
 // Synthetic catalogue: 25 recordings, and recording 05 again later in the queue as its second edition.
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -5137,6 +5139,21 @@ for (const how of ['is refused', 'loses its reply', 'cannot start there'] as con
 		expect([asked, on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([1, plays ? ['computer'] : [], QUEUE[0]!.id, 0, false]);
 	});
 }
+
+test.each([['k', 1], ['k', 2], [' ', 1], [' ', 2]] as const)('the key "%s" pressed here %i times during a move that fails counts like the buttons', async (key, times) => {
+	const { server, computer, move, wait, on } = await moveOut('here', true);
+	server.latencyMs = 300;
+	move();
+	await wait(50);
+	for (let press = 0; press < times; press++) {
+		// The first press pauses the song that still plays, and the second one plays it.
+		const event = { key, target: { tagName: 'BODY' }, preventDefault() {} } as unknown as KeyboardEvent;
+		handleAppShortcut(event, Object.create(computer.player, { connect: { value: computer.connect } }) as AppPlayer, { isOpen: () => false, open() {} }, { querySelector: () => null, querySelectorAll: () => [] } as unknown as Document);
+		await wait(100);
+	}
+	await wait(50_000);
+	expect(on()).toEqual(times === 2 ? ['computer'] : []);
+});
 
 test.each(['Play here', 'a row'] as const)('Pause pressed while %s waits for the phone to stop leaves both silent, and Play then goes on here', async (what) => {
 	const rig = await moveOut('phone', false), { server, computer, phone, watch, wait, on, seen } = rig;

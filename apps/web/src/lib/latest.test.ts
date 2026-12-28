@@ -27,6 +27,18 @@ it.each<[string, number, (kit: ReturnType<typeof setup>) => unknown]>([
 	expect(await stillWanted(index, act)).toBe(false);
 });
 
+it.each<[string, boolean, (kit: ReturnType<typeof setup>) => unknown]>([
+	['Pause', true, ({ media }) => media.pauseCurrent()],
+	['Next', false, ({ media }) => media.nextFromQueue()],
+	['a play somewhere else', false, () => claimPlay()]
+])('after %s, a timed link that waits may still open its song: %s', async (_, opens, act) => {
+	const kit = setup();
+	await kit.play(0);
+	const start = claimPlay(), nothingPlayed = claimPlay.watch();
+	await act(kit);
+	expect([start(), nothingPlayed()]).toEqual([false, opens]);
+});
+
 it.each([['pause', 0], ['nexttrack', 0], ['previoustrack', 1]] as const)('the system %s control overtakes a waiting Play', async (action, index) => {
 	const actions = captureSystemActions();
 	expect(await stillWanted(index, () => actions.get(action)!())).toBe(false);

@@ -971,7 +971,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		else if (command.kind === 'play') await media.playCurrent();
 		// A pause for a move that was asked for here is part of that move.
 		else if (command.kind === 'pause') {
-			if (!moving) claimPlay();
+			if (!moving) claimPlay(false);
 			media.pauseCurrent(false);
 		}
 		else if (command.kind === 'next') media.nextFromQueue();
@@ -1747,7 +1747,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		/** Counts how often Play was pressed while that waits. */
 		get called() { return called; },
 		cancelPending(): void {
-			claimPlay();
+			claimPlay(false);
 			drop(plays() ? 'Canceled.' : 'Canceled. Nothing plays here.');
 		},
 		/** Only a press on the offer comes here. It counts until that device is heard of again. */

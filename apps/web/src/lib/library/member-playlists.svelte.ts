@@ -34,6 +34,8 @@ const missing = (cause: unknown) => cause instanceof ApiError && cause.status ==
 /** How soon the list is read again while a change of visibility can still land, and at most how much later than the last time. */
 const RECHECK_MS = 15_000, MAX_RECHECK_MS = 300_000;
 const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && !missing(cause);
+/** Nobody is signed in, so the edit was not sent. */
+class NotSent extends Error {}
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
@@ -128,7 +130,7 @@ function createMemberPlaylists() {
 		const owner = await account.capture();
 		// Until this store has read something, nothing else tells it of another sign-in.
 		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
-		if (!owner || at !== epoch) throw new Error('No account session');
+		if (!owner || at !== epoch) throw new NotSent('No account session');
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
@@ -254,6 +256,42 @@ function createMemberPlaylists() {
 		if (missing(cause)) return null;
 		throw cause;
 	}), (found, since) => (told.get(id) ?? 0) > since || (listed > since && disagrees(id, found)) || (toldOf(found?.daylist, since) && inSlot(found?.daylist)?.id !== id), signal);
+
+	/** Takes in a reply about one playlist that no other reply or edit has overtaken. `null`: the server does not have it. */
+	function learn(id: string, playlist: PlaylistDetail | null) {
+		// Another tab can have stored a change since this one asked.
+		recall();
+		told.set(id, ++replies);
+		agreed(id);
+		put(id, playlist);
+		if (playlist) heard(playlist);
+	}
+
+	/** Songs are kept only of a playlist that was opened. */
+	function learnSongs(id: string, order: readonly string[]) {
+		if (tracks.get(id)?.join() !== order.join()) setTracks(id, order);
+		confirmed.set(id, order);
+	}
+
+	/**
+	 * Takes in the read that showed an edit without an answer to be saved, because it can also show what another device has changed.
+	 * `alone` is false while other edits to the playlist are under way: the read does not have those, so it is read again after them.
+	 */
+	async function reconcile(at: number, found: PlaylistDetail, since: number, alone: boolean) {
+		const { id, daylist } = found, take = (playlist: PlaylistDetail | null) => {
+			learn(id, playlist);
+			if (playlist && tracks.has(id)) learnSongs(id, playlist.track_mbids);
+		};
+		if (alone && (told.get(id) ?? 0) <= since && listed <= since && !toldOf(daylist, since)) return take(found);
+		// Until then, it is not certain who can open it.
+		disagrees(id, found);
+		try {
+			const playlist = await ask(await client(at), id);
+			if (current(at)) take(playlist);
+		} catch {
+			if (current(at)) await refresh();
+		}
+	}
 
 	/** `slot` is what the save asked for: an older API does not say it in its answer. It is `proof` if nothing else was learned while it was under way. */
 	function take(row: PlaylistSummary, slot: string | undefined, proof = true) {
@@ -445,7 +483,7 @@ function createMemberPlaylists() {
 		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
 		if (gone(id, message) || (says && last?.says === says)) return false;
 		const at = epoch, ask = { id, says };
-		let notice = message;
+		let notice = message, shown: { found: PlaylistDetail; since: number } | undefined;
 		const settle = () => (waiting = waiting.filter((other) => other !== ask));
 		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */
 		const verified = async (api: PlaylistClient) => {
@@ -459,20 +497,26 @@ function createMemberPlaylists() {
 				if (!check || refused(cause)) throw cause;
 				const reference = cause instanceof ApiError ? cause.requestId : undefined;
 				hideReference(reference);
-				const found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
-				if (found !== undefined && check.saved(found)) return;
+				const since = replies, found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
+				if (found !== undefined && check.saved(found)) {
+					if (found && !says) shown = { found, since };
+					return;
+				}
 				// The old state proves nothing while the write can still finish.
 				if (found === undefined || !missing(cause)) notice = check.unsure;
 				else answered(false);
-				if (current(at)) showRequestReference(reference);
+				// The message about any other answer has the reference in it.
+				if (current(at) && !missing(cause)) showRequestReference(reference);
 				throw cause;
 			}
 		};
 		if (says) waiting = [...waiting, ask];
 		else show();
 		try {
-			await write(verified, id, lane);
+			const sent = write(verified, id, lane), mine = lanes.get(id);
+			await sent;
 			if (!current(at)) return false;
+			if (shown) void reconcile(at, shown.found, shown.since, lanes.get(id) === mine && !waiting.some((ask) => ask.id === id));
 			if (says) {
 				await show();
 				if (!current(at)) return false;
@@ -536,15 +580,9 @@ function createMemberPlaylists() {
 			const api = await client(), at = epoch;
 			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');
-			// Another tab can have stored a change since this one asked.
-			recall();
-			told.set(id, ++replies);
-			agreed(id);
-			put(id, playlist);
+			learn(id, playlist);
 			if (playlist) {
-				setTracks(id, playlist.track_mbids);
-				confirmed.set(id, playlist.track_mbids);
-				heard(playlist);
+				learnSongs(id, playlist.track_mbids);
 				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
 			}
@@ -606,8 +644,10 @@ function createMemberPlaylists() {
 			const next = { ...patch, ...(name !== undefined && { name }) };
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			let signIn: string | undefined;
-			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch;
-			if (is_public === undefined) return change(message, show, send, id);
+			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch, unsure = 'We couldn’t check whether that change was saved.';
+			if (is_public === undefined) return change(message, show, send, id, undefined, { check: {
+				saved: (found) => !!found && Object.entries(next).every(([key, value]) => found[key as keyof PlaylistPatch] === value), unsure
+			} });
 			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
 				// Another tab can have stored a change since this one last looked.
 				recall();
@@ -620,7 +660,7 @@ function createMemberPlaylists() {
 				lane: `access ${id}`, says: is_public ? 'Making public…' : 'Making private…',
 				check: {
 					saved: (found) => !!found && current(at) && heard(found) && found.is_public === is_public,
-					unsure: 'We couldn’t check whether that change was saved.',
+					unsure,
 					async sending(api) {
 						// What it leaves without an answer is told by what became of its sign-in, so without that it is not sent.
 						const { confirmSignIn, signInMark } = await import('./scope.js');
@@ -672,7 +712,9 @@ function createMemberPlaylists() {
 				done?.(row);
 				return row;
 			} catch (cause) {
-				await recover(at, cause, 'We couldn’t duplicate that playlist.');
+				// Another device can make a copy too, so one in the list does not show that this one was made.
+				await recover(at, cause, refused(cause) || missing(cause) || cause instanceof NotSent ? 'We couldn’t duplicate that playlist.'
+					: 'We couldn’t check whether that playlist was duplicated.');
 			}
 		},
 
@@ -682,37 +724,93 @@ function createMemberPlaylists() {
 				pushToast('That song can’t go in a playlist.');
 				return false;
 			}
-			const have = tracks.get(id);
-			const fresh = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
-			if (!fresh.length) {
-				pushToast(`Already in ${nameOf(id)}`);
-				return true;
+			const message = 'We couldn’t add that song.', have = tracks.get(id);
+			const unseen = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
+			if (!have || unseen.length === mbids.length) {
+				return change(message, () => {
+					if (have) {
+						setTracks(id, [...have, ...unseen]);
+						patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
+					}
+				}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, unseen), (order) => [...new Set([...order, ...unseen])]), id, () => {
+					pushToast(`Added to ${nameOf(id)}`);
+					void refresh();
+				});
 			}
-			return change('We couldn’t add that song.', () => {
-				if (have) {
-					setTracks(id, [...have, ...fresh]);
-					patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + fresh.length });
+			if (gone(id, message)) return false;
+			const at = epoch;
+			if (unseen.length) {
+				setTracks(id, [...have, ...unseen]);
+				patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
+			}
+			let sent = false;
+			try {
+				// Another device can have removed the song since this page read the playlist, so ask in the same write lane as later edits.
+				const run = write(async (api) => {
+					const since = replies, found = await api.readPlaylist(id);
+					if (!current(at)) return;
+					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
+					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
+					sent = true;
+					await sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]);
+					const track_mbids = [...found.track_mbids, ...fresh];
+					return { added: true, playlist: { ...found, track_mbids, track_count: track_mbids.length }, since };
+				}, id);
+				const mine = lanes.get(id);
+				const result = await run;
+				if (!current(at) || !result) return false;
+				const alone = lanes.get(id) === mine && !waiting.some((ask) => ask.id === id);
+				if (alone || result.playlist.track_mbids.join() !== [...have, ...unseen].join()) {
+					void reconcile(at, result.playlist, result.since, alone);
 				}
-			}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]), id, () => {
+				if (!result.added) {
+					pushToast(`Already in ${nameOf(id)}`);
+					return true;
+				}
 				pushToast(`Added to ${nameOf(id)}`);
 				void refresh();
-			});
+				return true;
+			} catch (cause) {
+				if (sent || unseen.length || missing(cause)) await recover(at, cause, message, id);
+				else if (current(at)) fail(cause, message);
+				return false;
+			}
 		},
 
 		removeTrack(id: string, mbid: RecordingId) {
-			const have = tracks.get(id);
+			const at = epoch, have = tracks.get(id), without = (order: readonly string[]) => order.filter((entry) => entry !== mbid);
+			let before: readonly string[] | undefined;
 			return change('We couldn’t remove that song.', () => {
-				if (have) setTracks(id, have.filter((entry) => entry !== mbid));
+				if (have) setTracks(id, without(have));
 				patchRow(id, { track_count: Math.max(0, (playlists.find((row) => row.id === id)?.track_count ?? 1) - 1) });
-			}, (api) => sendTracks(id, () => api.removePlaylistTrack(id, mbid), (order) => order.filter((entry) => entry !== mbid)), id);
+			}, (api) => {
+				before = confirmed.get(id);
+				return sendTracks(id, () => api.removePlaylistTrack(id, mbid), without);
+			}, id, undefined, {
+				check: {
+					saved(found) {
+						if (!found || found.track_mbids.includes(mbid)) return false;
+						// A move that is queued now was made from this order, so the server has to refuse it if another device has saved a newer one.
+						if (before && current(at)) confirmed.set(id, without(before));
+						return true;
+					},
+					unsure: 'We couldn’t check whether that song was removed.'
+				}
+			});
 		},
 
-		reorderTracks(id: string, order: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (from) => api.reorderPlaylistTracks(id, order, from), () => order), id);
+		reorderTracks(id: string, order: readonly string[], from?: readonly string[]) {
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, known && (from ?? known)), () => order), id);
 		},
 
 		setCover(id: string, cover: Blob | null) {
-			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, refresh);
+			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, () => {
+				if (!cover) patchRow(id, { cover_url: null });
+				return refresh();
+			}, {
+				// Another device can set a cover too, so a new address does not show that this one was saved. No cover at all does show a removal.
+				check: { saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.' }
+			});
 		},
 
 		async createFolder(name: string): Promise<PlaylistFolder | undefined> {

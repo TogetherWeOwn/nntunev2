@@ -13,6 +13,8 @@ export function latest(): () => () => boolean {
 let turn = 0;
 /** The newest turn that took effect. */
 let newest = 0;
+/** The newest one that asked for music. */
+let played = 0;
 /** Controls sent to another device that has not answered yet, by turn. */
 const sent = new Map<number, Promise<void>>();
 
@@ -33,10 +35,11 @@ export type Claim = (() => boolean) & {
 	settled(ms: number): Promise<boolean>;
 };
 
-/** Every play takes a turn, and so does every transport control that does something. One that waited can then tell when the member has chosen something else since. */
-export function claimPlay(): Claim {
+/** Every play takes a turn, and so does every transport control that does something. One that waited can then tell when the member has chosen something else since. A pause is no play (`plays` false). */
+export function claimPlay(plays = true): Claim {
 	const mine = acting ?? ++turn;
 	newest = Math.max(newest, mine);
+	if (plays) played = Math.max(played, mine);
 	const isLatest = () => mine === newest;
 	return Object.assign(isLatest, {
 		async settled(ms: number) {
@@ -53,6 +56,12 @@ export function claimPlay(): Claim {
 		}
 	});
 }
+
+/** True until something else is asked to play here. Takes no turn, and a pause does not count. */
+claimPlay.watch = (): (() => boolean) => {
+	const seen = played;
+	return () => seen === played;
+};
 
 /**
  * For a control sent to another device. Its turn is the press, but it only counts once `worked` runs, so a failed one overtakes nothing

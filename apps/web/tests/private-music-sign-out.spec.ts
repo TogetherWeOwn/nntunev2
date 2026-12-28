@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 test('sign-out stops active private playback and clears the invited queue', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -105,8 +106,8 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	expect(await storedQueue()).toEqual([{ orderIds: [track.id, companion.id], currentId: track.id }]);
 
 	const loginUrl = `${origin}/login`;
-	await page.route(loginUrl, (route) => route.request().isNavigationRequest()
-		? route.fulfill({ status: 204 }) : route.fallback(), { times: 1 });
+	await routeOnce(page, loginUrl, (route) => route.request().isNavigationRequest()
+		? route.fulfill({ status: 204 }) : route.fallback());
 	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
 	const [logout, redirect] = await Promise.all([
 		page.waitForResponse(logoutUrl),

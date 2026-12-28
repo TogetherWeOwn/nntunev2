@@ -18,7 +18,7 @@ type Player = ReturnType<typeof getAppPlayer>;
 export const pressedBy = currentListener;
 
 /** A listener who has gone is told nothing. */
-function refuse(asker?: AccountSession, quiet = false): false {
+export function refuse(asker?: AccountSession, quiet = false): false {
 	if (asker?.isCurrent() && !quiet) pushToast('We couldn’t do that. Try again.');
 	return false;
 }
@@ -36,7 +36,7 @@ export async function stays(presser: Pick<Listener, 'isCurrent' | 'interrupted'>
 }
 
 /** False if the listener who pressed has gone by the time the session is ready or, for an `asker`, if the browser cannot tell. */
-async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
+export async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
 	const presser = asker ?? pressedBy(), needed = player.needsBrowserSession;
 	// During a sign-in there is no session yet, and afterwards it is someone else's.
 	if (!asker && !await stays(presser, quiet)) return false;
@@ -80,6 +80,20 @@ export async function startFirstOpen<T>(songs: readonly T[], isHidden: (song: T)
 	if (!await mayStart(isLatest, presser)) return;
 	if (!known) return void pushToast(hidden.signedOut ? 'You’re signed out. Sign in to play.' : 'We couldn’t check your hidden songs, so nothing started. Try again.');
 	await start(songs.find((song) => !isHidden(song)) ?? first, isLatest);
+}
+
+export async function resumeTrack(player: Player, asker?: AccountSession): Promise<void> {
+	const isLatest = claimPlay();
+	if (player.needsBrowserSession) {
+		const revision = player.queue.revision, intent = player.media.playIntent;
+		if (!await bindBrowserSession(player, asker)) return;
+		if (!isLatest() || !player.queue.isCurrent(revision) || intent !== player.media.playIntent) return;
+		if (player.needsBrowserSession) {
+			pushToast('We couldn’t verify your playback session. Try Play again.');
+			return;
+		}
+	}
+	return player.media.playCurrent();
 }
 
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */

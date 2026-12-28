@@ -126,7 +126,7 @@ export function createMediaController(
 		press = { plays: kind !== 'pause', pauses: press.pauses + Number(kind === 'pause'), picks: press.picks + Number(kind === 'pick') };
 	};
 	const starts = (done: Promise<void>) => press.done = done;
-	let pendingGrant: { retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; atEnd?: () => boolean } | undefined;
+	let pendingGrant: { trackId: string; retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; current: () => boolean; atEnd?: () => boolean } | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
 	const playbackStatus = writable<PlaybackStatus>('unavailable');
 	const sound = createNativeSound();
@@ -507,7 +507,7 @@ export function createMediaController(
 	 * A press here takes a turn, so that a Play that still waits gives way to it. Connect's own calls, for what was asked for
 	 * before or somewhere else, are not `asked` and take none.
 	 */
-	const take = (kind: 'play' | 'pause') => { pressed(kind); claimPlay(); };
+	const take = (kind: 'play' | 'pause') => { pressed(kind); claimPlay(kind === 'play'); };
 	const controls = {
 		playCurrent: (refused?: () => Promise<void> | undefined, allowOffline?: boolean, asked = !refused) => playCurrent(refused, allowOffline, asked ? () => take('play') : undefined),
 		pauseCurrent: (asked = true) => pauseCurrent(asked ? () => take('pause') : undefined)
@@ -580,14 +580,13 @@ export function createMediaController(
 		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void;
 			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined; wanted?: () => boolean } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
-		const intent = playIntent;
+		const intent = playIntent, revision = queue.revision, position = positionIntent, version = attachmentVersion;
+		const current = (): boolean => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
+			intent === playIntent && position === positionIntent && version === attachmentVersion && (!request.atEnd || request.atEnd());
 		const request: NonNullable<typeof pendingGrant> = {
-			retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent
+			trackId, retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent, current
 		};
 		pendingGrant = request;
-		const revision = queue.revision, position = positionIntent, version = attachmentVersion;
-		const current = () => !destroyed && pendingGrant === request && queue.isCurrent(revision) && isEligible() &&
-			intent === playIntent && position === positionIntent && version === attachmentVersion && (!request.atEnd || request.atEnd());
 		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
@@ -1049,6 +1048,10 @@ export function createMediaController(
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
+		get playIntent() { return playIntent; },
+		get awaitingCurrentGrant() {
+			return !!pendingGrant && pendingGrant.trackId === currentTrack(queue.snapshot)?.id && pendingGrant.current();
+		},
 		...controls, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true, false, () => take('play')),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { hideNoSongs } from './helpers/hidden-list.js';
 import { visitNewSongs } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const SNAPSHOT = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT = 'nntune.library.auth-context.v1';
@@ -324,7 +325,7 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 			await clientNavigate(page, '/library/tracks');
 		} else await page.goto('/library/tracks');
 		const audio = await startNativePlayback(page);
-		if (typeof signal === 'number') await page.route('**/api/library', (route) => route.fulfill({ status: signal }), { times: 1 });
+		if (typeof signal === 'number') await routeOnce(page, '**/api/library', (route) => route.fulfill({ status: signal }));
 		if (signal === 'Billing') {
 			await page.route(/\/v1\/me\/(subscription|usage)$/, (route) => route.fulfill({ status: 401, json: { error: 'unauthorized' } }));
 			await clientNavigate(page, '/account/billing', false);
