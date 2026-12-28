@@ -71,7 +71,7 @@ jobs:
       url: https://nntune.com
     outputs:
       # A run that stopped before this changed nothing: the status of a live commit stays.
-      started: ${{ steps.live.outcome == 'success' }}
+      started: ${{ steps.production.outputs.started }}
     env:
       DEPLOY_SHA: ${{ github.sha }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
@@ -142,6 +142,10 @@ jobs:
           name: worker-mb
           path: workers/mb/build
 
+      # From here on production can change, so from here on the commit status says how the deploy ended.
+      - id: production
+        name: Start changing production
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
       - name: Hold the API's Hyperdrive pool below its login limit
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
