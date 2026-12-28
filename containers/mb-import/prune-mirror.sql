@@ -210,6 +210,20 @@ WITH placement AS (
 )
 SELECT page, titles, recording_ends, recording_ids FROM labels JOIN postings USING (page);
 
+-- The trigrams that every text containing this one also has. Strip the
+-- word-boundary trigrams pg_trgm adds to each window.
+CREATE FUNCTION mb_pruned.mb_inner_trigrams(folded text) RETURNS text[]
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT array_agg(DISTINCT g.gram)
+    FROM (SELECT DISTINCT substr(folded, i, 3) AS part FROM generate_series(1, char_length(folded) - 2) AS i) w
+    CROSS JOIN LATERAL (
+        SELECT unnest(public.show_trgm(part)) AS gram
+        EXCEPT
+        SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
+    ) g
+$$;
+
 CREATE TEMP TABLE title_trigram_parts (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -255,6 +269,15 @@ FROM (
 ) bounds
 \gexec
 
+-- ILIKE folds a whole label, but pg_trgm folds each of its words. They can
+-- differ, as in a Greek final sigma. Keep the labels where that would hide a
+-- match as candidates for every pattern, under an empty trigram.
+INSERT INTO title_trigram_parts
+SELECT kind, '', public.rb_build_agg(id)
+FROM indexed_labels CROSS JOIN LATERAL (SELECT public.show_trgm(label) AS grams, lower(label) AS folded) l
+WHERE kind > 0 AND grams <> public.show_trgm(folded) AND NOT grams @> mb_pruned.mb_inner_trigrams(folded)
+GROUP BY kind;
+
 CREATE TABLE mb_pruned.mb_title_trigrams (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -275,38 +298,30 @@ SELECT kind, grams, public.rb_runoptimize(public.rb_or_agg(ids)) FROM title_leng
 DROP TABLE title_trigram_parts, title_length_parts;
 DROP VIEW indexed_labels;
 
--- A literal ASCII alphanumeric run in the pattern contributes only its interior
--- trigrams. Strip the word-boundary trigrams pg_trgm adds to each window.
--- Ignoring wildcard, escape and punctuation boundaries gives a superset,
--- which the caller rechecks with ILIKE. NULL means no usable trigram.
+-- Wildcards, escapes and punctuation are not word characters, so their windows
+-- have no trigrams. The rest give a superset, which the caller rechecks with
+-- ILIKE. NULL means no usable trigram.
 CREATE FUNCTION mb_pruned.mb_substring_candidates(label_kind smallint, pattern text)
 RETURNS public.roaringbitmap
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH words AS (
-        SELECT matches[1] AS word FROM regexp_matches(pattern COLLATE "C", '[0-9A-Za-z]{3,}', 'g') AS matches
-    ), windows AS (
-        SELECT DISTINCT substr(word, i, 3) AS part
-        FROM words CROSS JOIN LATERAL generate_series(1, char_length(word) - 2) AS i
-    ), grams AS (
-        SELECT DISTINCT g.gram
-        FROM windows CROSS JOIN LATERAL (
-            SELECT unnest(public.show_trgm(part)) AS gram
-            EXCEPT
-            SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
-        ) g
+    SELECT public.rb_or(
+        public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap)),
+        coalesce((SELECT u.ids FROM mb_pruned.mb_title_trigrams u WHERE u.kind = label_kind AND u.gram = ''), '{}')
     )
-    SELECT public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap))
-    FROM grams LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = grams.gram
+    FROM unnest(mb_pruned.mb_inner_trigrams(lower(pattern))) AS g(gram)
+    LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = g.gram
 $$;
 
+-- The planner expects more rows from rb_iterate than from unnest, and would
+-- then read every page instead of looking up those of the candidates.
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
 RETURNS TABLE (mbid uuid, name text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(1::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1], p.names[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_artist_pages p ON p.bucket = m.id & 65535
     WHERE p.names[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -322,7 +337,7 @@ LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(2::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_release_pages p ON p.bucket = m.id & 65535
     WHERE p.titles[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
