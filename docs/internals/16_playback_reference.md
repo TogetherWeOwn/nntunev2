@@ -34,8 +34,7 @@ is about to play, so selecting a song while paused opens nothing and counts no p
 | Speed | | 0.5 to 2 times. Applies at once and stays for the next songs | The same |
 | Sleep at end of track | | Stops at the end of this song, then turns itself off | The same |
 
-Restart, jump and the seek bar do nothing until the current song has been opened. On the web `K` and Space
-also wait for that. The Play button works. Other clients need not copy this keyboard limitation.
+Restart, jump and the seek bar do nothing until the current song has been opened.
 
 Next and Previous never wrap, even with repeat on. Next does nothing on the last song. On the first song,
 Previous restarts the song if it is playing and the position is at least 3 seconds. Before 3 seconds
