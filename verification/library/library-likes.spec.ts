@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { expect, test } from './playwright.ts';
 import { evaluateJourney, validateJourneyMap, type JourneyMap, type JourneyObservation } from './model.ts';
@@ -8,7 +8,7 @@ const map: JourneyMap = validateJourneyMap(
 	JSON.parse(readFileSync(new URL('./journey-map.json', import.meta.url), 'utf8'))
 );
 
-const evidence: {
+interface EvidenceRecord {
 	journey: string;
 	lastVerifiedVersion: string;
 	live?: { ok: boolean; observation: JourneyObservation };
@@ -18,20 +18,20 @@ const evidence: {
 		memberBSeesLikeOnLikedPage: boolean;
 	};
 	negativeReplays: Array<{ fault: string; detectedCodes: string[] }>;
-} = {
-	journey: map.journey,
-	lastVerifiedVersion: map.lastVerifiedVersion,
-	negativeReplays: []
-};
+}
 
-test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
-
-test.afterAll(() => {
+function recordEvidence(update: (current: EvidenceRecord) => void): void {
 	const outPath = process.env['NNTUNE_VERIFY_EVIDENCE_OUT'];
 	if (!outPath) return;
+	const current: EvidenceRecord = existsSync(outPath)
+		? (JSON.parse(readFileSync(outPath, 'utf8')) as EvidenceRecord)
+		: { journey: map.journey, lastVerifiedVersion: map.lastVerifiedVersion, negativeReplays: [] };
+	update(current);
 	mkdirSync(dirname(outPath), { recursive: true });
-	writeFileSync(outPath, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
-});
+	writeFileSync(outPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+}
+
+test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 
 test('library likes persist for Member A across reload, stay hidden from Member B, and restore cleanly', async ({
 	page,
@@ -41,7 +41,9 @@ test('library likes persist for Member A across reload, stay hidden from Member 
 	const origin = new URL(baseURL!).origin;
 	const observation = await runLibraryLikesJourney(page, context, origin, map, { kind: 'none' });
 	const verdict = evaluateJourney(map, observation);
-	evidence.live = { ok: verdict.ok, observation };
+	recordEvidence((current) => {
+		current.live = { ok: verdict.ok, observation };
+	});
 	expect(verdict.failures).toEqual([]);
 	expect(verdict.ok).toBe(true);
 });
@@ -53,11 +55,13 @@ test('switching to Member B in another tab immediately invalidates Member A’s 
 }) => {
 	const origin = new URL(baseURL!).origin;
 	const result = await runCrossTabSwitchCheck(page, context, origin, map);
-	evidence.crossTab = {
-		invalidatedOpenTab: result.invalidatedOpenTab,
-		memberBSeesLikeOnTracks: result.memberBSeesLikeOnTracks,
-		memberBSeesLikeOnLikedPage: result.memberBSeesLikeOnLikedPage
-	};
+	recordEvidence((current) => {
+		current.crossTab = {
+			invalidatedOpenTab: result.invalidatedOpenTab,
+			memberBSeesLikeOnTracks: result.memberBSeesLikeOnTracks,
+			memberBSeesLikeOnLikedPage: result.memberBSeesLikeOnLikedPage
+		};
+	});
 	expect(result.invalidatedOpenTab).toBe(true);
 	expect(result.memberBSeesLikeOnTracks).toBe(false);
 	expect(result.memberBSeesLikeOnLikedPage).toBe(false);
@@ -77,7 +81,12 @@ test('browser negative replay catches a lost like after reload on the real candi
 	});
 	const verdict = evaluateJourney(map, observation);
 	const detectedCodes = verdict.failures.map((failure) => failure.code);
-	evidence.negativeReplays.push({ fault: 'drop-like-on-reload', detectedCodes });
+	recordEvidence((current) => {
+		current.negativeReplays = [
+			...current.negativeReplays.filter((item) => item.fault !== 'drop-like-on-reload'),
+			{ fault: 'drop-like-on-reload', detectedCodes }
+		];
+	});
 	expect(verdict.ok).toBe(false);
 	expect(detectedCodes).toContain('lost-like-after-reload');
 	expect(observation.afterLikeA.tracksHeartPressed).toBe(true);
@@ -99,7 +108,12 @@ test('browser negative replay catches a like leaked to Member B on the real cand
 	});
 	const verdict = evaluateJourney(map, observation);
 	const detectedCodes = verdict.failures.map((failure) => failure.code);
-	evidence.negativeReplays.push({ fault: 'leak-like-to-account', detectedCodes });
+	recordEvidence((current) => {
+		current.negativeReplays = [
+			...current.negativeReplays.filter((item) => item.fault !== 'leak-like-to-account'),
+			{ fault: 'leak-like-to-account', detectedCodes }
+		];
+	});
 	expect(verdict.ok).toBe(false);
 	expect(detectedCodes).toContain('wrong-account-like-shown');
 	expect(observation.asB.tracksHeartPressed).toBe(true);

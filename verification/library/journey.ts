@@ -172,7 +172,7 @@ export async function runCrossTabSwitchCheck(
 	const other = await context.newPage();
 	try {
 		await signInAs(other, origin, map.accounts.b);
-		await expect(page.getByRole('alert')).toContainText(/session changed/i);
+		await expect(page.getByRole('main').getByRole('alert')).toContainText('Sign in to see your Liked Songs.');
 		await expect(page.getByRole('main').getByRole('listitem')).toHaveCount(0);
 		const invalidatedOpenTab = (await page.getByRole('main').getByRole('listitem').count()) === 0;
 

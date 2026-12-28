@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -40,10 +40,12 @@ export function parsePlaywrightJson(stdout) {
 					const results = Array.isArray(entry?.results) ? entry.results : [];
 					if (results.length > 1) retries += results.length - 1;
 					const last = results.at(-1);
+					const errorMessage = typeof last?.error?.message === 'string' ? last.error.message.slice(0, 300) : undefined;
 					tests.push({
 						title: String(spec?.title ?? ''),
 						status: String(last?.status ?? 'unknown'),
-						durationMs: Math.round(Number(last?.duration ?? 0))
+						durationMs: Math.round(Number(last?.duration ?? 0)),
+						...(errorMessage ? { error: errorMessage } : {})
 					});
 				}
 			}
@@ -157,6 +159,7 @@ function runPlaywrightSide(side, pairIndex, baseURL, evidenceDir) {
 	const started = performance.now();
 	const evidenceFile =
 		side === 'pilot-d' && evidenceDir ? join(evidenceDir, `pilot-d-run-${pairIndex}.json`) : undefined;
+	if (evidenceFile) rmSync(evidenceFile, { force: true });
 	const args =
 		side === 'baseline'
 			? ['--dir', WEB_DIR, 'exec', 'playwright', 'test', 'tests/library-account-likes.spec.ts', '--reporter=json']
