@@ -486,6 +486,10 @@ account's devices. There is no push channel: each player polls.
   against other devices once back online; HTTP refusals, protected playback,
   and devices beside another page still stay paused.
 
+The web player names its sign-in in `x-nntune-session-binding`. If the cookie is
+of another one by then, all four routes answer `412` and change nothing, so the
+songs of the listener before never reach the devices of the next.
+
 A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
 The selected entry must resolve in its own slot. A later entry cannot take
 its place. The sender confirms a move only on a fresh playing report for

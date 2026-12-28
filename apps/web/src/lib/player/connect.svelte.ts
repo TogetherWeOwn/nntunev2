@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
-import { ApiClient, ApiError } from '../api/client.js';
+import { ApiClient, ApiError, holdOwner } from '../api/client.js';
 import { isMbid, readAlbum, readTrack, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { queuedTrack } from '../catalogue/play.js';
@@ -166,7 +166,7 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 	};
 }
 
-const STOP_STATUSES = new Set([401, 403, 404]);
+const STOP_STATUSES = new Set([401, 403, 404, 412]);
 const PIN_MS = 6_000;
 
 const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
@@ -174,11 +174,17 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 	let loaded: DevicesApi | undefined;
 	let loading: Promise<DevicesApi> | undefined;
 	const load = () => (loading ??= import('./devicesApi.js').then((mod) => (loaded = mod.createDevicesApi(client))));
+	/** A report, command or handoff can carry the listener's songs, so none is sent once the browser may have someone else's cookie. A sign-off carries none and is not held back. */
+	const send = async <T>(ask: (api: DevicesApi) => Promise<T>) => {
+		const api = await load(), sent = await holdOwner(owner, () => ask(api), 0);
+		if (!sent) throw new Error('Account changed');
+		return sent.reply;
+	};
 	return {
 		get: client.get.bind(client),
-		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
-		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
-		requestHandoff: async (deviceId, body) => (await load()).requestHandoff(deviceId, body),
+		syncDevices: (body, signal) => send((api) => api.syncDevices(body, signal)),
+		sendDeviceCommand: (deviceId, command) => send((api) => api.sendDeviceCommand(deviceId, command)),
+		requestHandoff: (deviceId, body) => send((api) => api.requestHandoff(deviceId, body)),
 		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
 		forgetDevice: async (deviceId, visit) => loaded ? loaded.forgetDevice(deviceId, visit)
 			: loading ? (await loading).forgetDevice(deviceId, visit) : undefined

@@ -11,6 +11,11 @@ function ok(body: unknown): Response {
 }
 
 describe('billingClient redirects', () => {
+	it('says that a page of now sends the request', async () => {
+		const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => ok({ url: 'https://checkout.stripe.com/c/pay_1' }));
+		await startCheckout('plus', fetchFn);
+		expect(new Headers(fetchFn.mock.calls[0]![1]?.headers).get('x-nntune-page')).toBe('1');
+	});
 
 	it('rejects invalid plan ids before any request', async () => {
 		const fetchFn = vi.fn();

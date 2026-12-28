@@ -4,7 +4,8 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { goto } from '$app/navigation';
 	import { ApiClient, ApiError } from '../api/client.js';
-	import { AUTH_LOCK, heldAccountSession, observeAccountSession, type AccountSession } from '../auth-fence.js';
+	import { AUTH_LOCK, observeAccountSession, type AccountSession } from '../auth-fence.js';
+	import { openedBy } from '../interactions/opened-by.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -68,15 +69,16 @@
 		return cards.filter((other) => !seen.has(other.mbid) && seen.add(other.mbid)).slice(0, 12);
 	});
 	async function save(album: AlbumDetail['album']) {
-		const link = pageId(album);
-		const session = heldAccountSession();
+		const link = pageId(album), asPresser = openedBy();
 		const keep = !saved.has('album', savedId(link, cards));
 		const from = (await cardsRead) || cards;
-		const ids = savedIds(link, from);
-		// Another account may have signed in while this waited.
-		if (!session?.isCurrent() || saved.has('album', ids.id) === keep) return;
-		const { title, art_url } = cardFor(link, from) ?? album;
-		saved.toggle({ kind: 'album', ...ids, title, subtitle: album.artist ?? '', artPath: art_url });
+		// Another account may have signed in while this waited, also in a way that this tab has not heard of.
+		await asPresser(() => {
+			const ids = savedIds(link, from);
+			if (saved.has('album', ids.id) === keep) return;
+			const { title, art_url } = cardFor(link, from) ?? album;
+			saved.toggle({ kind: 'album', ...ids, title, subtitle: album.artist ?? '', artPath: art_url });
+		});
 	}
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 
@@ -157,7 +159,7 @@
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
 			onplay={() => act((session) => (inAlbum ? player.media.playCurrent() : playAll(player, order, undefined, session)))} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => act((session) => playAll(player, shuffled(open), undefined, session))}
-			saved={saved.has('album', savedId(pageId(album), cards))} saveLabel="Save to Your Library" onsave={() => void save(album)}
+			saved={saved.has('album', savedId(pageId(album), cards))} saveLabel="Save to Your Library" onsave={() => act(() => save(album))}
 			menu={[
 				...(open.length ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, open, undefined, session)) }] : []),
 				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),
