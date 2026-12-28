@@ -90,6 +90,9 @@ function createHidden() {
 		get artists(): readonly HiddenArtist[] {
 			return [...artists.values()].reverse();
 		},
+		get hasArtists() {
+			return artists.size > 0;
+		},
 		get loaded() {
 			return loaded;
 		},
@@ -111,7 +114,8 @@ const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export const isQueueTrackBlocked = (track: Track) => {
 	const playId = track.id as string;
-	return hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid }) ||
+	return (!!track.artistUnknown && hidden.hasArtists) ||
+		hidden.isBlocked({ recordingMbid: recordingOf(track), artistMbid: track.artistMbid }) ||
 		(!sameId(recordingOf(track), playId) && hidden.isTrackHidden({ recordingMbid: playId }));
 };
 
