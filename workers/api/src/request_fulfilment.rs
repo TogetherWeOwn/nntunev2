@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod dedupe_tests;
 mod deps;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
@@ -18,6 +20,8 @@ mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
 mod matching;
+#[cfg(test)]
+mod matching_connection_tests;
 #[cfg(test)]
 mod matching_tests;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]

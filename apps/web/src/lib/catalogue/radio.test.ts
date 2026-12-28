@@ -4,7 +4,9 @@ import { createQueue } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import type { CatalogueTrack } from './client.js';
+import type { PickedId } from './ids.js';
 import { playTracks } from './play.js';
+import { ApiClient } from '../api/client.js';
 import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
@@ -74,11 +76,27 @@ describe('a radio that answers after the member chose another song', () => {
 		const { player: fake, playSelected } = player();
 		const reply = late();
 		const started = start(fake);
-		await playTracks(fake, [song('chosen')], song('chosen'));
+		const picked = 'chosen' as PickedId;
+		await playTracks(fake, [song('chosen')], song('chosen'), picked);
 		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
 		await started;
 		expect(playSelected).toHaveBeenCalledOnce();
 		expect(playSelected.mock.calls[0][0].tracks.map((track: { id: string }) => track.id)).toEqual(['chosen']);
+	});
+
+	it('drops the radio answer once the listener who asked has gone', async () => {
+		const { player: fake, playSelected } = player();
+		const reply = late();
+		const get = vi.spyOn(ApiClient.prototype, 'get').mockImplementation(() => reply.promise as never);
+		let current = true;
+		const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => work() } as never;
+		const started = startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test', asker);
+		await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+		current = false;
+		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
+		await started;
+		expect(playSelected).not.toHaveBeenCalled();
+		get.mockRestore();
 	});
 
 	it('still plays when nothing else was chosen meanwhile', async () => {

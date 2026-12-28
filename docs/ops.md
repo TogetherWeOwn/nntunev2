@@ -1188,7 +1188,8 @@ playable-only filtering cannot be checked on a preview.
 
 ## Production deploys
 
-Every merge to `main` deploys production. There is no gate, no board
+Every merge to `main` deploys production, unless it changes only the files
+in the deploy workflow's `paths-ignore`, mainly tests. There is no gate, no board
 approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
 builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
@@ -1198,6 +1199,7 @@ deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
 current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
+[One release](#releases-that-old-pages-cannot-write-to) must not be reverted that way.
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
@@ -1247,6 +1249,42 @@ Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
 phase, not by the production deploy itself.
+
+### Releases that old pages cannot write to
+
+The API refuses writes from web pages that do not send `x-nntune-page`
+([why](track-requests.md)). The deploy sends the API live first and the web app after it.
+In between, every page is an old page: it can read and sign in, but it cannot save or start
+a song. The order must stay, and the gap must be short.
+
+**Before the merge**, check the web app on the merge result. A merge deploys at once, and the
+job builds the web app only after the API is live. This needs no credentials and uploads
+nothing:
+
+```sh
+cd apps/web && pnpm install --frozen-lockfile && pnpm build
+npx wrangler versions upload --env production --var PUBLIC_BROWSER_PLAYBACK:1 \
+  --var PROTECTED_PLAYER:off --dry-run
+```
+
+Also wait until no other deploy is running, and have the next steps at hand.
+
+**If the API is live and the web app is not**, `https://nntune.com/api/build` still names the
+old commit. No press is stored for the wrong listener, but nobody can start a song or save.
+Finish the web app:
+
+1. If the log shows a `Worker Version ID`, the version is uploaded. Send it live from
+   `apps/web` with `npx wrangler versions deploy "<id>@100%" --env production --yes`.
+2. Otherwise run the failed job again (`gh run rerun <run> --failed`, within a day, while its
+   build artifacts exist) or dispatch `deploy-production.yml` on `main`. Migrations that are
+   already recorded are skipped.
+3. If the web app does not build, fix it on `main`. An older web version does not help: it
+   can only read too.
+
+**To go back**, keep the web app and the page check, and take back only the rest of the API,
+in one commit on `main`. The deploy always sends out the API and the web app of the same
+commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
+write for the next listener, and a web app that does not send the header.
 
 ## MusicBrainz mirror releases
 
@@ -1330,7 +1368,8 @@ session of the replay role is still open on the mirror, that run refuses with
 `replay_still_writing` instead. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
 neither runs against a mirror that replay keeps: over such a mirror `import.sh`
-exits 0 but keeps every row replay made newer, and the old checkpoint. To
+refuses a dump older than a stored link, and a newer dump exits 0 but keeps every
+row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
 checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
 the link backfill never move the checkpoint, so before `plan` read the current
