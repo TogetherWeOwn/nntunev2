@@ -8,7 +8,7 @@
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
-	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, shuffled } from '../catalogue/play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, resumeTrack, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
@@ -225,7 +225,7 @@
 		</CollectionHeader>
 		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
 		<ActionRow {playing} canPlay={status.kind === 'ready' && playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
-			onplay={() => act((session) => (inPlaylist ? player.media.playCurrent() : playAll(player, playable, undefined, session)))}
+			onplay={() => act((session) => (inPlaylist ? resumeTrack(player, session) : playAll(player, playable, undefined, session)))}
 			onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => act((session) => playAll(player, shuffled(playable), undefined, session))}
 			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />
