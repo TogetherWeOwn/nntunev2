@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import datetime as dt
+import json
 import os
 from pathlib import Path
 import re
@@ -153,11 +154,11 @@ def ledger_prefix(root, connection, query, *, complete):
     least = len(expected) if complete else [e[0] for e in expected].index(LAUNCH_HEAD) + 1
     if not least <= len(rows) <= len(expected) or not compare(expected[:len(rows)], rows):
         raise ValueError("Production ledger is not a checksum-valid manifest prefix from the launch")
-    return len(rows) == len(expected)
+    return expected[:len(rows)], expected[len(rows):]
 
 
-def migrate_pending(env, *, query=psql, apply=apply_files):
-    root = Path(__file__).resolve().parents[2]
+def checked_ledger(root, env, query):
+    """Return the URL, the connection and what the ledger has and lacks, after checking that this is production."""
     url = normalize_url(env["PRODUCTION_MIGRATOR_URL"], DATABASE)
     receipt = {
         "direct_host": env["PRODUCTION_DB_HOST"],
@@ -169,9 +170,23 @@ def migrate_pending(env, *, query=psql, apply=apply_files):
     with stage("migrator target check"):
         _, connection = admitted_target(root, env, receipt, branch, waiting)
     with stage("ledger check"):
-        if ledger_prefix(root, connection, waiting, complete=False):
-            print("No pending app migrations; the ledger already matches the manifest.")
-            return
+        return url, connection, *ledger_prefix(root, connection, waiting, complete=False)
+
+
+def write_ledger(env, path, *, query=psql):
+    """Write what production applied and lacks, for checks/live-base of mausbot-tools. Reads only."""
+    _, _, applied, pending = checked_ledger(Path(__file__).resolve().parents[2], env, query)
+    ledger = {"applied": [[file, sha] for file, sha, _ in applied], "pending": [file for file, _, _ in pending]}
+    Path(path).write_text(json.dumps(ledger), encoding="utf-8")
+    print(f"Production has {len(applied)} app migrations and lacks {len(pending)}.")
+
+
+def migrate_pending(env, *, query=psql, apply=apply_files):
+    root = Path(__file__).resolve().parents[2]
+    url, connection, _, pending = checked_ledger(root, env, query)
+    if not pending:
+        print("No pending app migrations; the ledger already matches the manifest.")
+        return
     with stage("migration apply"):
         apply_app(root, env, url, apply)
     with stage("ledger readback"):
@@ -188,8 +203,10 @@ if __name__ == "__main__":
         elif sys.argv[1:] == ["apply"]:
             migrate_pending(os.environ)
             print("Production migrations applied or verified; ledger matches the manifest.")
+        elif len(sys.argv) == 3 and sys.argv[1] == "ledger":
+            write_ledger(os.environ, sys.argv[2])
         else:
-            sys.exit("usage: production_migrate.py verify-runtime|apply")
+            sys.exit("usage: production_migrate.py verify-runtime|apply|ledger FILE")
     except (ApplyError, StagingApplyError, GateError, CategorizedFailure, OSError, TypeError, ValueError, KeyError,
             IndexError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
         cause = f" <- {type(error.__cause__).__name__}" if error.__cause__ else ""

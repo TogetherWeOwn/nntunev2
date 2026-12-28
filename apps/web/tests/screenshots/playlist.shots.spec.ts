@@ -192,7 +192,7 @@ test('a drag ends when an earlier edit fails and the list loads again', async ({
 	await page.mouse.move(grip.x + 8, 495, { steps: 4 });
 	await expect(page.locator('html')).toHaveAttribute('data-row-dragging');
 	goOffline();
-	await expect(page.getByText('We couldn’t remove that song.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that song was removed.')).toBeVisible();
 	await expect(list.getByRole('listitem')).toHaveCount(6);
 	await expect(page.locator('html')).not.toHaveAttribute('data-row-dragging');
 	const scrolled = await page.evaluate(async () => {
