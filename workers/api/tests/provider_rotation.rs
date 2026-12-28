@@ -97,18 +97,19 @@ fn rotation_rejects_when_old_row_cannot_be_decrypted() {
         vault::encrypt_vault(&test_kek(), 1, "user-2", &full_row_plaintext("old-s3cret"))
             .expect("encrypt foreign");
     let new_config = provider_with_password("new-s3cret-rotated");
-    assert!(
+    let rotate = |user_id| {
         vault::rotate_provider_credentials(
             &test_kek(),
             1,
-            "user-1",
+            user_id,
             &foreign_blob,
             &new_config,
             &FakeDns,
         )
-        .is_err(),
-        "rotation must fail closed when the stored row cannot be decrypted"
-    );
+    };
+
+    assert_eq!(rotate("user-1").unwrap_err(), vault::VaultError::Crypto);
+    rotate("user-2").expect("the row owner can rotate credentials");
 }
 
 #[test]

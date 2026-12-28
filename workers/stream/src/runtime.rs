@@ -37,6 +37,7 @@ const AUDIO_CACHE_BINDING: &str = "AUDIO_CACHE";
 pub(crate) const POOL_BINDING: &str = "NNTP_POOL";
 const POOL_DELIVERED_URL: &str = "https://nntp-pool/delivered";
 const POOL_ADMIT_URL: &str = "https://nntp-pool/admit";
+const PIECE_ROUTE: &str = "GET /piece/{track_id}/{n}";
 const POOL_PLAY_OPEN_URL: &str = "https://nntp-pool/play-open";
 pub(crate) const POOL_PIECE_URL: &str = "https://nntp-pool/piece";
 const OPEN_PLAYS_KEY: &str = "open_plays";
@@ -74,8 +75,8 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             ),
             PublicRoute::PlayOpen => (routes::INTERNAL_PLAY_OPEN_PATH, play_open(req, &env).await),
             PublicRoute::Piece { track_id, n } => (
-                "GET /piece/{track_id}/{n}",
-                piece_fetch(req, &env, &track_id, n, &trace_id).await,
+                PIECE_ROUTE,
+                piece_fetch(req, env, ctx, &track_id, n, &trace_id).await,
             ),
             PublicRoute::NotFound => {
                 let (status, body) = routes::decide_public_fetch();
@@ -87,7 +88,18 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             }
         };
     let response = response.or_else(|_| api_error_response(&ApiError::internal_error(), None))?;
-    finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)
+    // A piece's only 429 is the listening clock pacing the player, not a client error.
+    let paced = route == PIECE_ROUTE && response.status_code() == 429;
+    let error_class = paced.then_some(clock::EXHAUSTED_CODE);
+    finish_worker_request!(
+        response,
+        Stream,
+        &trace_id,
+        route,
+        &build_sha,
+        start_ms,
+        error_class
+    )
 }
 
 async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response> {
@@ -171,7 +183,8 @@ async fn play_open(mut req: Request, env: &Env) -> Result<Response> {
 
 async fn piece_fetch(
     req: Request,
-    env: &Env,
+    env: Env,
+    ctx: Context,
     track_id: &str,
     n: u32,
     trace_id: &str,
@@ -188,7 +201,7 @@ async fn piece_fetch(
         range: None,
         trace_id: Some(trace_id.to_owned()),
     };
-    crate::enrolled_playback::route::worker::piece::serve(env, request, secret, n).await
+    crate::enrolled_playback::route::worker::piece::serve(req, env, ctx, request, secret, n).await
 }
 
 async fn play_fetch(

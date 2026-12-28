@@ -102,6 +102,23 @@ class RepositoryTests(unittest.TestCase):
         END $$;""")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
 
+    def test_a_changed_or_renamed_pending_migration_is_checked_too(self):
+        for name in ("0002_change.sql", "0003_renamed.sql"):
+            with self.subTest(name=name):
+                root = self.repo("SELECT label FROM users", "ALTER TABLE users ADD COLUMN label text;\n" * 20)
+                (root / "migrations/0002_change.sql").rename(root / "migrations" / name)
+                with (root / "migrations" / name).open("a") as migration:
+                    migration.write("ALTER TABLE users ALTER COLUMN label SET NOT NULL;\n")
+                self.run_git(root, "add", "-A")
+                self.run_git(root, "commit", "-q", "-m", "edit")
+                self.assertEqual(safe.check(root, "HEAD~1"), [f"migrations/{name}: SET NOT NULL"])
+
+    def test_a_failed_search_is_not_an_unused_name(self):
+        root = self.repo("SELECT id FROM users", "SELECT 1;")
+        self.assertFalse(safe.used_at_base(root, "HEAD~1", "legacy_flag"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            safe.used_at_base(root, "missing", "legacy_flag")
+
 
 if __name__ == "__main__":
     unittest.main()

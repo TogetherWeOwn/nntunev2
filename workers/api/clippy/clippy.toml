@@ -36,4 +36,5 @@ disallowed-methods = [
     "tokio_postgres::GenericClient::query_opt",
     "tokio_postgres::GenericClient::execute",
     "tokio_postgres::GenericClient::execute_raw",
+    { path = "worker::Fetch::send", reason = "it waits without a limit: use send_with_signal and abort when the time is up" },
 ]

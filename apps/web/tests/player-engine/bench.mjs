@@ -4,7 +4,7 @@ const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.floor(so
 
 export async function processTiming({ url, seconds, outRate }) {
 	const glue = await import('/bench/glue.mjs');
-	const manifest = await (await fetch('/player-engine/manifest.json')).json();
+	const manifest = await (await fetch('/player-engine/current.json')).json();
 	glue.initSync({ module: await WebAssembly.compile(await (await fetch(`/player-engine/${manifest.wasm}`)).arrayBuffer()) });
 	const file = new Uint8Array(await (await fetch(url)).arrayBuffer());
 	const durationMs = seconds * 1000;
@@ -30,7 +30,7 @@ export async function processTiming({ url, seconds, outRate }) {
 	const now = Math.floor(Date.now() / 1000);
 	while (engine.state() !== 3 && times.length < 200_000) {
 		if (next < count && (engine.starved() || engine.queued_pieces() === 0)) {
-			if (engine.push_piece(next, new Uint8Array(pieces[next]), now) !== 0) throw new Error('push failed');
+			if (engine.push_part(next, new Uint8Array(pieces[next]), now, true, true) !== 0) throw new Error('push failed');
 			next++;
 		} else if (next >= count && engine.queued_pieces() === 0) {
 			engine.finish_input();
@@ -61,7 +61,7 @@ export async function processTiming({ url, seconds, outRate }) {
 
 export async function firstSample(engineModule, { seconds = 20 } = {}) {
 	const support = await import('/support.mjs');
-	const manifest = await (await fetch('/player-engine/manifest.json')).json();
+	const manifest = await (await fetch('/player-engine/current.json')).json();
 	const runs = [];
 	for (let i = 0; i < 5; i++) {
 		const engine = await engineModule.loadEngine();

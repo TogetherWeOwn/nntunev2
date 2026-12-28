@@ -240,7 +240,12 @@ fn rotation_checks_run_state_and_target_version() {
     ));
     assert_eq!(store.claims.get(), 1);
     assert!(validate_new_run("test", 0, i32::MAX as u32).is_ok());
-    assert!(validate_new_run("test", 1, i32::MAX as u32 + 1).is_err());
+    assert_eq!(validate_new_run("test", 1, i32::MAX as u32), Ok(()));
+    let result = validate_new_run("test", 1, i32::MAX as u32 + 1);
+    assert!(
+        matches!(result, Err(JobError::InvalidParams(_))),
+        "{result:?}"
+    );
 }
 
 #[test]

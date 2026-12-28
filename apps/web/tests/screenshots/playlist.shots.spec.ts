@@ -38,7 +38,7 @@ const seed = () => new PlaylistApi({
 async function open(page: Page, origin: string, id: string, api = seed()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
-	await page.goto(`${origin}?id=${id}`);
+	await page.goto(`${origin}/playlist/${id}`);
 	return api;
 }
 const went = (page: Page) => page.evaluate(() => (window as unknown as { __went?: string }).__went);
@@ -138,6 +138,47 @@ test('Duplicate, Make public, Copy link and Add to folder work from the menu', a
 	await expect.poll(() => [...api.playlists.values()].some((row) => row.name === 'Late night drive (copy)' && !row.is_public)).toBe(true);
 });
 
+test('a page that was open before another device changed the order does not undo that', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	const grips = list.getByRole('button', { name: /^Reorder / });
+	await expect(grips).toHaveCount(6);
+	const theirs = [...mixed].reverse();
+	api.playlists.get('mix')!.track_mbids = theirs;
+	await grips.nth(0).focus();
+	await page.keyboard.press('Alt+ArrowDown');
+	await expect(page.getByText('We couldn’t save the new order.')).toBeVisible();
+	await expect(list.getByRole('listitem').nth(5)).toContainText('Northern Drift');
+	expect(api.playlists.get('mix')!.track_mbids).toEqual(theirs);
+	await grips.nth(5).focus();
+	await page.keyboard.press('Alt+ArrowUp');
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual([...theirs.slice(0, 4), theirs[5], theirs[4]]);
+});
+
+for (const addBack of [false, true]) test(`moving a song after ${addBack ? 're-adding a removed song' : 'a duplicate add'} keeps the order in sync`, async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const mix = api.playlists.get('mix')!, grips = page.locator('.grip');
+	await page.getByRole('button', { name: 'More options for Northern Drift', exact: true }).click();
+	mix.track_mbids = addBack ? mixed.slice(1) : [mixed[1]!, mixed[0]!, ...mixed.slice(2)];
+	await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
+	await page.getByRole('menuitemcheckbox', { name: /Late night drive/ }).click();
+	await expect(page.getByText(/(Added to|Already in) Late night drive/)).toBeVisible();
+	if (addBack) {
+		expect(mix.track_mbids).toEqual([...mixed.slice(1), mixed[0]]);
+		await expect(grips.last()).toHaveAccessibleName(/Northern Drift/);
+	} else mix.track_mbids = mixed.slice();
+	const put = page.waitForResponse((response) => response.request().method() === 'PUT');
+	await grips.nth(addBack ? 5 : 3).press('Alt+ArrowUp');
+	const code = (await put).status();
+	if (addBack) {
+		expect(code).toBe(204);
+		expect(mix.track_mbids).toEqual([...mixed.slice(1, 5), mixed[0], mixed[5]]);
+	} else {
+		expect(code).toBe(409);
+		expect(mix.track_mbids.slice(0, 2)).toEqual(mixed.slice(0, 2));
+	}
+});
+
 test('rows reorder from the keyboard and by dragging, and the new order is saved', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
@@ -154,6 +195,37 @@ test('rows reorder from the keyboard and by dragging, and the new order is saved
 	await page.mouse.move(from.x + 10, to.y + 4, { steps: 6 });
 	await page.mouse.up();
 	await expect.poll(() => api.playlists.get('mix')!.track_mbids[0]).toBe(mixed[4]);
+});
+
+test('a drag ends when an earlier edit fails and the list loads again', async ({ page, origin }) => {
+	await page.setViewportSize({ width: 390, height: 500 });
+	await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	let goOffline = () => {};
+	const offline = new Promise<void>((resolve) => (goOffline = resolve));
+	await page.route('**/v1/me/playlists/mix/tracks/*', async (route) => {
+		await offline;
+		await route.abort('internetdisconnected');
+	});
+	await list.getByRole('button', { name: 'More options for Northern Drift', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(list.getByRole('listitem')).toHaveCount(5);
+	const grip = (await list.getByRole('button', { name: /^Reorder / }).first().boundingBox())!;
+	await page.mouse.move(grip.x + 8, grip.y + 8);
+	await page.mouse.down();
+	await page.mouse.move(grip.x + 8, 495, { steps: 4 });
+	await expect(page.locator('html')).toHaveAttribute('data-row-dragging');
+	goOffline();
+	await expect(page.getByText('We couldn’t check whether that song was removed.')).toBeVisible();
+	await expect(list.getByRole('listitem')).toHaveCount(6);
+	await expect(page.locator('html')).not.toHaveAttribute('data-row-dragging');
+	const scrolled = await page.evaluate(async () => {
+		scrollTo({ top: 0, behavior: 'instant' });
+		for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame);
+		return scrollY;
+	});
+	expect(scrolled).toBe(0);
+	await page.mouse.up();
 });
 
 test('Recommended songs add to the playlist and refresh', async ({ page, origin }) => {
@@ -200,16 +272,16 @@ test('another member’s public playlist opens read-only', async ({ page, origin
 	await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
 });
 
-test('a failed change is put back and shows its reference', async ({ page, origin }) => {
+test('a change that may not be saved leaves the visibility unknown and shows its reference', async ({ page, origin }) => {
 	const api = await open(page, origin, 'mix');
 	await page.route('**/v1/me/playlists/mix', (route) => route.request().method() === 'PATCH'
 		? route.fulfill({ status: 500, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'internal', message: 'Boom', retryable: true } })
 		: route.fallback());
 	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: /Make public/ }).click();
-	await expect(page.getByText('We couldn’t save that change.')).toBeVisible();
+	await expect(page.getByText('We couldn’t check whether that change was saved.')).toBeVisible();
 	await expect(page.getByText('0123456789abcdef').first()).toBeVisible();
-	await expect(page.getByText('Private', { exact: true })).toBeVisible();
+	await expect(page.getByRole('main').getByText('Visibility unknown')).toBeVisible();
 	expect(api.playlists.get('mix')!.is_public).toBe(false);
 });
 

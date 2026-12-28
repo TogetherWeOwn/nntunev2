@@ -281,12 +281,14 @@ run_checks() {
 
   local gh_py=()
   local other_py=()
+  local gh_prefix=".github/scripts/"
   local path
   for path in "$@"; do
-    case "$path" in
-      .github/scripts/*) gh_py+=("${path#.github/scripts/}") ;;
-      *) other_py+=("$path") ;;
-    esac
+    if [[ "${path#"$gh_prefix"}" != "$path" ]]; then
+      gh_py+=("${path#"$gh_prefix"}")
+    else
+      other_py+=("$path")
+    fi
   done
 
   (

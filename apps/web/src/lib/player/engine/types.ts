@@ -1,6 +1,7 @@
 import type { PlayPiece } from '../../api/client.js';
 
-export type PieceFetch = (n: number, signal: AbortSignal) => Promise<PlayPiece>;
+export type PieceReader = (response: Response) => Promise<ArrayBuffer>;
+export type PieceFetch = (n: number, signal: AbortSignal, read: PieceReader) => Promise<PlayPiece>;
 export type EngineState = 'idle' | 'loading' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error';
 export type EngineErrorCode = 'unsupported' | 'wasm_failed' | 'worklet_failed' | 'decode' | 'auth' | 'superseded' | 'unavailable' | 'budget';
 
@@ -18,6 +19,8 @@ export interface EnginePlayback extends EventTarget {
 }
 
 export interface PlayerEngine {
+	readonly protocol: number;
+	forNextTrack(): Promise<PlayerEngine>;
 	begin(): Promise<{ clientPub: string }>;
 	open(args: { trackId: string; playId: string; serverPub: string; durationMs: number; fetchPiece: PieceFetch; protocol?: number }): Promise<EnginePlayback>;
 	readonly context: AudioContext;
