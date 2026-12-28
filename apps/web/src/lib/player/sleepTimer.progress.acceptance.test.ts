@@ -69,7 +69,11 @@ describe('sleep progress from the single existing authority', () => {
 			expect(() => timer.start({ kind: 'stop-after-tracks', count })).toThrow(RangeError);
 			expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 45_000 });
 		}
-		clock.now += 45_000;
+		clock.now += 44_999;
+		expect(timer.tick()).toBe(false);
+		expect(onFire).not.toHaveBeenCalled();
+
+		clock.now += 1;
 		expect(timer.tick()).toBe(true);
 		expect(onFire).toHaveBeenCalledTimes(1);
 	});

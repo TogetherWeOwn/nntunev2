@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { saveId, saveIds } from '../catalogue/artist-view.svelte.js';
+import { parseArtist } from '../catalogue/client.js';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { clearToasts, readToasts } from '../shell/toasts.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
@@ -224,6 +226,24 @@ describe('saved items', () => {
 		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-b`)).toBeNull();
 	});
 
+	it.each([['someone else signs in', 'generation-b', []], ['nobody else signs in', 'generation-a', ['1']]])('gives a change made before the tab knows its account only to the listener who made it when %s first', async (_, then, kept) => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		local.setItem(AUTH_GENERATION_KEY, 'generation-a');
+		const answer = Promise.withResolvers<string>();
+		vi.mocked(ensureLibraryScope).mockClear().mockReturnValueOnce(answer.promise);
+		saved.upsert(album('1'));
+		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledOnce());
+
+		local.setItem(AUTH_GENERATION_KEY, then);
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-next');
+		answer.resolve(then);
+		await settle();
+		saved.sync();
+		expect(saved.items.map((item) => item.id)).toEqual(kept);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-next`)?.includes('"1"') ?? false).toBe(kept.length > 0);
+	});
+
 	it('is purged at the auth boundary and on a local auth transition', async () => {
 		saved.upsert(album('1'));
 		local.setItem(LIBRARY_SAVED_KEY, '[]');
@@ -294,6 +314,49 @@ function prove(context: string) {
 }
 
 describe('saved items on the account', () => {
+	it('keeps an existing album save on the original card and toggles the deluxe independently', async () => {
+		const { albums } = parseArtist({
+			artist: { mbid: uuid(4), name: 'Aurora' },
+			albums: [
+				{ mbid: uuid(1), release_mbid: uuid(2), title: 'Glass', original: true },
+				{ mbid: uuid(1), release_mbid: uuid(3), title: 'Glass (Deluxe)' }
+			]
+		});
+		const original = saveId(albums[0]!);
+		const deluxe = saveId(albums[1]!);
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'editions');
+		const server = accountServer([wire(1, 'Glass', 1)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
+		expect(saved.has('album', original)).toBe(true);
+		expect(saved.has('album', deluxe)).toBe(false);
+		expect(saved.toggle(album(deluxe))).toBe(true);
+		expect(saved.toggle(album(original))).toBe(false);
+		expect(saved.list('album').map(item => item.id)).toEqual([uuid(3)]);
+		await vi.waitFor(() => expect(server.calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([
+			`PUT /v1/me/library/album/${uuid(3)}`, `DELETE /v1/me/library/album/${uuid(1)}`
+		]));
+	});
+
+	it('keeps an existing pressing save on a lone original and unsaves both ids when double-saved', async () => {
+		const { albums } = parseArtist({
+			artist: { mbid: uuid(4), name: 'Aurora' },
+			albums: [{ mbid: uuid(1), release_mbid: uuid(2), title: 'Glass', original: true }]
+		});
+		const lone = albums[0]!;
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'lone-original');
+		const server = accountServer([wire(2, 'Glass', 1)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(true));
+		expect(saveId(lone)).toBe(uuid(2));
+		expect(saveIds(lone)).toEqual({ id: uuid(2), alias: uuid(1) });
+		expect(saved.toggle({ ...album(uuid(2)), ...saveIds(lone) })).toBe(false);
+		expect(saved.list('album')).toEqual([]);
+		await vi.waitFor(() => expect(server.calls.filter(call => call.method !== 'GET').map(call => `${call.method} ${call.path}`)).toEqual([
+			`DELETE /v1/me/library/album/${uuid(2)}`
+		]));
+	});
+
 	it('shows the account copy and sends up only what this device alone held, once', async () => {
 		prove('import');
 		local.setItem(`${LIBRARY_SAVED_KEY}.import`, JSON.stringify([
@@ -481,6 +544,24 @@ describe('saved items on the account', () => {
 		await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
 		await settle();
 		expect(open.has('album', uuid(1))).toBe(whose === 'the same account');
+	});
+	it('sends a save made while it is in doubt whose the device copy is, once the same account turns out to be signed in', async () => {
+		prove('account-a');
+		const server = accountServer([wire(1, 'Account copy', 10)], undefined, MINE);
+		saved.reload();
+		await saved.settled();
+		expect(saved.has('album', uuid(1))).toBe(true);
+
+		// A sign-in that came to nothing: another generation, the same account.
+		local.setItem(AUTH_GENERATION_KEY, 'g2');
+		vi.mocked(ensureLibraryScope).mockImplementation(async () => (local.setItem(LIBRARY_OWNER_KEY, `g2 ${MINE}`), 'g2'));
+		saved.upsert(album(uuid(2)));
+		const sent = () => server.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path.split('/').at(-1)}`);
+		await vi.waitFor(() => expect(sent()).toEqual([`PUT ${uuid(2)}`]));
+		await settle();
+		expect(saved.list('album').map(({ id }) => id).sort()).toEqual([uuid(1), uuid(2)]);
+		expect(sent()).toHaveLength(1);
+		vi.mocked(ensureLibraryScope).mockImplementation(async () => undefined);
 	});
 	it('asks for a device scope again on the next sync after a failed attempt', async () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);

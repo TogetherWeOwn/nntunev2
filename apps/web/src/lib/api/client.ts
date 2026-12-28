@@ -305,6 +305,12 @@ const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
+const ADMIN_PLAN_STREAMS = '/v1/admin/plan-streams';
+export type PlanStreams = { plan_id: string; max_concurrent_streams: number };
+export const PLAN_STREAMS_MAX = 63;
+export const isPlanStreams = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= PLAN_STREAMS_MAX;
+const invalidPlanStreams = (status: number) => new ApiError(status, 'request_failed', 'Invalid plan streams response');
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
 export type ApiPlaybackOverview = {
 	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
@@ -639,7 +645,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -689,13 +695,13 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal, read: (response: Response) => Promise<ArrayBuffer>): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
-			return { kind: 'piece', bytes: await data.arrayBuffer() };
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read });
+			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
 				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
@@ -710,7 +716,7 @@ export class ApiClient {
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers, keepalive } : {
-			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive
 		});
 	}
 
@@ -734,7 +740,7 @@ export class ApiClient {
 	}
 
 	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
+		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { read: (response) => response.blob() });
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
@@ -1093,6 +1099,29 @@ export class ApiClient {
 		return { switch: on, holders, approved_total, holders_total, would_lose_total };
 	}
 
+	async readPlanStreams(signal: AbortSignal): Promise<PlanStreams[]> {
+		const { data, status } = await this.requestWithStatus<{ plans?: PlanStreams[] } | null>(
+			ADMIN_PLAN_STREAMS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const plans = data?.plans;
+		if (status !== 200 || !Array.isArray(plans) || plans.length > 50 ||
+			!plans.every((row) => isTrackRequestPlanId(row?.plan_id) && isPlanStreams(row.max_concurrent_streams)) ||
+			new Set(plans.map(({ plan_id }) => plan_id)).size !== plans.length)
+			throw invalidPlanStreams(status);
+		return plans.map(({ plan_id, max_concurrent_streams }) => ({ plan_id, max_concurrent_streams }));
+	}
+
+	/** `expected` is the limit the owner was looking at. The API answers 409 once it is another one. */
+	async writePlanStreams(plan: string, value: number, expected: number, signal: AbortSignal): Promise<number> {
+		if (!isTrackRequestPlanId(plan) || !isPlanStreams(value) || !isPlanStreams(expected)) throw new TypeError('Invalid plan streams change');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_PLAN_STREAMS}/${plan}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ max_concurrent_streams: value, expected }) }
+		);
+		if (status !== 200 || data?.plan_id !== plan || data.max_concurrent_streams !== value) throw invalidPlanStreams(status);
+		return value;
+	}
+
 	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_RIPPING, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1237,7 +1266,7 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, read }: { expected?: string; statusOnly?: (status: number) => boolean; read?: (response: Response) => Promise<T> } = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1333,7 +1362,8 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
+				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
@@ -1348,7 +1378,7 @@ export class ApiClient {
 				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
-				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
+				const data = (await Promise.race([aborted, read ? read(response) : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {

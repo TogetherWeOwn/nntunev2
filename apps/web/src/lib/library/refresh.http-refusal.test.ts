@@ -206,7 +206,7 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		tab.setItem('nntune.library.session-binding.v1', '["tab","login"]');
 		vi.stubGlobal('window', { localStorage: local, sessionStorage: tab });
 		vi.stubGlobal('navigator', {});
-		const refresher = createLibraryRefresher({ sessionStorage: () => null, invalidateLibraryCache, timeoutMs: 60_000 });
+		const refresher = createLibraryRefresher({ sessionStorage: () => null, invalidateLibraryCache: (status) => void invalidateLibraryCache(status), timeoutMs: 60_000 });
 		refreshers.push(refresher);
 		await expectSettled(refresher.refresh(refusal(status).fetchFn));
 		expect(Object.keys(kept).map((key) => local.getItem(key))).toEqual(how === 'keeps' ? Object.values(kept) : [Object.values(kept)[0], null]);
