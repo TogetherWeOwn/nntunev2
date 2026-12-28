@@ -401,7 +401,7 @@ afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
 first, drop or rename it only in a later release. That job compares a
 change with the `main` before it. A deploy ships every merge since the
-live release, so `.github/scripts/live-release.sh` finds that release and every later commit whose deploy started, and
+live release, so `.github/scripts/live-release.sh` finds that release and every later commit whose deploy may have changed production, and
 the deploy runs the same check against each before anything migrates. When
 it stops the deploy, revert the migration that drops or renames, deploy,
 and merge it again.
