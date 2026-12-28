@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail a PR whose new migration cannot be rolled back, because main deploys production on merge."""
+"""Fail a PR whose new migration cannot be rolled back: the live version keeps reading the old schema."""
 
 import argparse
 import re
