@@ -52,7 +52,7 @@ fn verify_budget_elapsed(started_ms: u64, now_ms: u64) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Settlement {
+pub(crate) enum Settlement {
     Ack,
     Continue,
     RetryAfter(u32),
@@ -1512,13 +1512,13 @@ async fn run_transcode_step(
     .await
 }
 
-fn plan_settlement(
+pub(crate) fn plan_settlement(
     msg: &QueueMsg,
     cp: &mut JobCheckpoint,
     step: Result<(), JobError>,
-    step_ran: bool,
+    needs_save: bool,
 ) -> (bool, Settlement) {
-    let persist = step_ran || !matches!(cp.state, JobState::Done | JobState::Failed);
+    let persist = needs_save || !crate::jobs::is_terminal(cp.state);
     match decide_checkpoint(msg, cp, step) {
         Ok(Disposition::Ack) => (persist, Settlement::Ack),
         Ok(Disposition::Continue) => (true, Settlement::Continue),
@@ -1564,6 +1564,14 @@ async fn persist(
     }
 }
 
+pub(crate) fn after_commit(settlement: Settlement, commit: Commit) -> Settlement {
+    match commit {
+        Commit::Saved => settlement,
+        // The winner may only have published Queued. Re-read before settling.
+        Commit::Superseded => Settlement::RetryAfter(UNPERSISTED_RETRY_SECS),
+    }
+}
+
 async fn process_message(env: &Env, msg: &QueueMsg) -> Settlement {
     let (revision, mut cp) = match crate::checkpoint::read(env, &msg.job_id).await {
         Ok((revision, Some(cp))) => {
@@ -1584,15 +1592,14 @@ async fn process_message(env: &Env, msg: &QueueMsg) -> Settlement {
         }
     };
 
-    let step_ran = !matches!(cp.state, JobState::Done | JobState::Failed);
-    let step = if step_ran {
-        run_step(env, msg, &mut cp, &revision).await
-    } else {
+    let step = if crate::jobs::is_terminal(cp.state) {
         Ok(())
+    } else {
+        run_step(env, msg, &mut cp, &revision).await
     };
-    let (must_persist, settlement) = plan_settlement(msg, &mut cp, step, step_ran);
+    let (must_persist, mut settlement) = plan_settlement(msg, &mut cp, step, revision.needs_save());
     if must_persist {
-        match persist(
+        settlement = match persist(
             env,
             &revision,
             &cp,
@@ -1600,15 +1607,9 @@ async fn process_message(env: &Env, msg: &QueueMsg) -> Settlement {
         )
         .await
         {
-            Some(Commit::Saved) => {}
-            // Admission may have created Queued while the first delivery ran.
-            // Re-read on retry so losing that race cannot strand the job.
-            Some(Commit::Superseded) if matches!(settlement, Settlement::Continue) => {
-                return Settlement::RetryAfter(UNPERSISTED_RETRY_SECS);
-            }
-            Some(Commit::Superseded) => return Settlement::Ack,
+            Some(commit) => after_commit(settlement, commit),
             None => return Settlement::RetryAfter(UNPERSISTED_RETRY_SECS),
-        }
+        };
     }
     match settlement {
         Settlement::Continue => {

@@ -4,7 +4,7 @@ use crate::fixtures::SMALL_NZB;
 use crate::metering::{meter_event, MeterOutcome};
 use tokio_postgres::Client;
 
-async fn write(db: &mut Client, rev: &Revision, msg: &QueueMsg) -> Option<WriteReceipt> {
+pub(super) async fn write(db: &mut Client, rev: &Revision, msg: &QueueMsg) -> Option<WriteReceipt> {
     let tx = db.transaction().await.unwrap();
     let rows = tx
         .execute(

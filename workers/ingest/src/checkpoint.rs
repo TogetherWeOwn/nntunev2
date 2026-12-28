@@ -161,6 +161,20 @@ impl WriteEvent {
 }
 
 impl Revision {
+    pub(crate) fn needs_save(&self) -> bool {
+        !self.state.is_some_and(crate::jobs::is_terminal)
+    }
+
+    fn check_save(&self, checkpoint: &JobCheckpoint) -> Result<()> {
+        if self.job_id != checkpoint.job_id
+            || self.state == Some(JobState::Done)
+            || (self.state == Some(JobState::Failed) && checkpoint.state != JobState::Queued)
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn commit_write(
         &self,
         tx: tokio_postgres::Transaction<'_>,
@@ -262,6 +276,13 @@ async fn read_snapshot(
         key = format!("{key}:{epoch}");
     }
     let mut loaded = load(&key).await?;
+    // The ledger can prove the library write before either KV key has Done.
+    // Keep the published state on the revision so a replay still owes that save.
+    let revision = Revision {
+        job_id: job_id.to_owned(),
+        epoch,
+        state: loaded.as_ref().map(|cp| cp.state),
+    };
     if let Some(cp) = &mut loaded {
         validate_checkpoint(cp, job_id)?;
         restore(cp, written);
@@ -269,11 +290,6 @@ async fn read_snapshot(
         // A newly published key may not be visible in this region yet.
         return Err(unavailable());
     }
-    let revision = Revision {
-        job_id: job_id.to_owned(),
-        epoch,
-        state: loaded.as_ref().map(|cp| cp.state),
-    };
     Ok((revision, loaded))
 }
 
@@ -310,12 +326,7 @@ pub(crate) async fn put(
     let key = checkpoint_key(&checkpoint.job_id)
         .ok_or_else(|| worker::Error::RustError("invalid job id".into()))?;
     validate_checkpoint(checkpoint, &checkpoint.job_id)?;
-    if revision.job_id != checkpoint.job_id
-        || revision.state == Some(JobState::Done)
-        || (revision.state == Some(JobState::Failed) && checkpoint.state != JobState::Queued)
-    {
-        return Err(unavailable());
-    }
+    revision.check_save(checkpoint)?;
     bounded(async {
         let mut client = connect(env).await?;
         save(
