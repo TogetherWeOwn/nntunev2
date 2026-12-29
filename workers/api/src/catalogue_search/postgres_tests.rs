@@ -1609,7 +1609,161 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
             "long comp [{q}]"
         );
     }
-    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_longcomp; ROLLBACK TO SAVEPOINT sp_printed_rank")
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_longcomp")
+        .await
+        .unwrap();
+
+    // Artist matches and long-word similarity must not override title-only within-recording ranking.
+    tx.batch_execute(
+        "SAVEPOINT sp_artist_tie;
+         UPDATE public.mb_artist SET name = 'Night Shift' WHERE mbid = md5('pr-a')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed(
+            "night shift vs radio",
+            q,
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+    set_prints(Some("#Nightmare"), "Night").await;
+    for q in ["#Night", "Night"] {
+        check_printed("night shift vs exact", q, "Night", &n2, Some((1, 1))).await;
+    }
+    for (case, canon, alt, q, want, rel, pos) in [
+        (
+            "night shift null vs night",
+            None,
+            "Night",
+            "#Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+        (
+            "night shift null vs night",
+            None,
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "night shift null vs radio",
+            None,
+            "Night (Radio Edit)",
+            "Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+        (
+            "night shift acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "#Night",
+            "#Night (Acoustic)",
+            &n1,
+            None,
+        ),
+        (
+            "night shift acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+    ] {
+        set_prints(canon, alt).await;
+        check_printed(case, q, want, rel, pos).await;
+    }
+
+    // Display alias under Night Shift still returns the radio edit on both paths.
+    tx.batch_execute("SAVEPOINT sp_ns_alias").await.unwrap();
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!*' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '#Night');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed(
+            "night shift alias vs radio",
+            q,
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_ns_alias")
+        .await
+        .unwrap();
+
+    // Restoring Print Artist keeps the radio edit in both paths.
+    tx.batch_execute(
+        "UPDATE public.mb_artist SET name = 'Print Artist' WHERE mbid = md5('pr-a')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed(
+            "print artist vs radio",
+            q,
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+
+    // Long prefix words (similarity > 0.80) still lose to word-exact editions for either artist.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '#Extraordinary' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for artist in ["Print Artist", "Extraordinary Band"] {
+        tx.execute(
+            "UPDATE public.mb_artist SET name = $1 WHERE mbid = md5('pr-a')::uuid",
+            &[&artist],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        set_prints(Some("#Extraordinarys"), "Extraordinary (Radio Edit)").await;
+        for q in ["#Extraordinary", "Extraordinary"] {
+            check_printed(artist, q, "Extraordinary (Radio Edit)", &n2, Some((1, 1))).await;
+        }
+        set_prints(Some("#Extraordinary 1"), "Extraordinary (Radio Edit)").await;
+        check_printed(artist, "#Extraordinary", "#Extraordinary 1", &n1, None).await;
+        check_printed(
+            artist,
+            "Extraordinary",
+            "Extraordinary (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_artist_tie; ROLLBACK TO SAVEPOINT sp_printed_rank")
         .await
         .unwrap();
 }

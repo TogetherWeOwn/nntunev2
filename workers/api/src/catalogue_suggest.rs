@@ -192,12 +192,12 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
   ORDER BY e.mbid, \
-    (CASE WHEN cardinality($8) = 0 AND lower(e.title) = $1 THEN 1.0 \
-          ELSE greatest(similarity(e.title, $1), 0.8 * word_similarity($1, e.title)) END) DESC, \
+    (CASE WHEN cardinality($8) = 0 THEN lower(e.title) = $1 ELSE similarity(e.title, $1) = 1 END) DESC, \
+    word_similarity($1, e.title) DESC, \
     (lower(e.title) = $1) DESC, similarity(e.title, $1) DESC, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) /* editions:end *//* titles:end */) u \
  ORDER BY u.mbid, \
-   (CASE WHEN cardinality($8) = 0 AND lower(u.title) = $1 THEN 1.0 \
-         ELSE greatest(similarity(u.title, $1), 0.8 * word_similarity($1, u.title)) END) DESC, \
+   (CASE WHEN cardinality($8) = 0 THEN lower(u.title) = $1 ELSE similarity(u.title, $1) = 1 END) DESC, \
+   word_similarity($1, u.title) DESC, \
    (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
    (lower(u.title) = $1) DESC, u.score DESC, u.edition NULLS FIRST, u.title, u.release_mbid) t \
  LEFT JOIN LATERAL (SELECT * FROM mb_track p WHERE p.release_mbid = t.release_mbid \

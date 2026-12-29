@@ -258,7 +258,7 @@ kept AS MATERIALIZED (
 scored AS (
     -- `bar`'s cut again, over every candidate: a row goes when even a similarity of 1 would score it under a
     -- full page of others. A common word ("man man") brings 20,000 candidates, and most go here.
-    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition,
+    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition, k.starting, k.whole,
            greatest(similarity(k.title, $1), similarity(k.search_text, $1),
                     0.8 * word_similarity($1, k.search_text))
            + k.starting + k.whole + k.weight AS score
@@ -280,10 +280,11 @@ FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, b.score
             FROM scored c
             LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = c.mbid
             ORDER BY c.mbid,
-                     c.score DESC,
+                     (CASE WHEN $1 = '' THEN c.starting + c.whole
+                           ELSE word_similarity($1, c.title) + c.starting + c.whole END) DESC,
                      (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened WHERE marked)
                            ELSE lower(c.title) LIKE $3 || '%' AND ($14::text IS NULL OR c.title ~* ('^' || $14)) END) DESC,
-                     c.edition NULLS FIRST, c.release_mbid) b
+                     similarity(c.title, $1) DESC, c.score DESC, c.edition NULLS FIRST, c.release_mbid) b
       ORDER BY b.score DESC, b.title ASC, b.mbid ASC LIMIT $2) h
 JOIN public.mb_search_track t ON t.mbid = h.mbid
 LEFT JOIN public.mb_release rel ON rel.mbid = h.release_mbid
