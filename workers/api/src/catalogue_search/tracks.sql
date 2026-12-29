@@ -225,9 +225,26 @@ SELECT h.mbid::text AS mbid, coalesce(/* titles:begin */to_jsonb(printed) ->> 't
 FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, b.score
       FROM (SELECT DISTINCT ON (c.mbid) c.mbid, coalesce(c.edition, d.title, c.title) AS title,
                    c.artist_name, c.release_mbid, c.edition, c.score
-            FROM scored c
+            FROM (SELECT s.*, bool_or(s.edition IS NOT NULL) OVER (PARTITION BY s.mbid) AS has_edition
+                  FROM scored s) c
             LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = c.mbid
-            ORDER BY c.mbid, c.score DESC,
+            ORDER BY c.mbid,
+                     /* titles:begin *//* editions:begin */
+                     (CASE WHEN c.edition IS NOT NULL OR NOT c.has_edition THEN true
+                           ELSE coalesce((SELECT p.title IS NULL
+                                              OR (lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14)))
+                                              OR EXISTS (SELECT FROM marks m
+                                                         WHERE starts_with(lower(p.title), m.low)
+                                                           AND lower(p.title) LIKE m.pattern || '%'
+                                                           AND (m.exact IS NULL OR p.title ~* m.exact))
+                                              OR ($11::text IS NOT NULL AND p.title ILIKE $11 AND ($14::text IS NULL OR p.title ~* $14))
+                                              OR (position(' ' in $1) > 0 AND $1 <% p.title)
+                                          FROM public.mb_track p
+                                          WHERE p.release_mbid = c.release_mbid AND p.recording_mbid = c.mbid
+                                          ORDER BY p.medium_no, p.track_no LIMIT 1), true)
+                      END) DESC,
+                     /* editions:end *//* titles:end */
+                     c.score DESC,
                      (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened)
                            ELSE lower(c.title) LIKE $3 || '%' AND ($14::text IS NULL OR c.title ~* ('^' || $14)) END) DESC,
                      c.edition NULLS FIRST, c.release_mbid) b

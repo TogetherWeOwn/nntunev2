@@ -117,6 +117,7 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
    t.artist_name, NULL, \
    t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
  SELECT DISTINCT ON (u.mbid) u.* FROM ( \
+ SELECT v.*, bool_or(v.edition IS NOT NULL) OVER (PARTITION BY v.mbid) AS has_edition FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, \
     true AS direct \
@@ -158,8 +159,16 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
   ORDER BY e.mbid, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
-  ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) u \
- ORDER BY u.mbid, u.score DESC, (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
+  ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) v) u \
+ ORDER BY u.mbid, \
+   /* titles:begin *//* editions:begin */ (CASE WHEN u.edition IS NOT NULL OR NOT u.has_edition THEN true \
+     ELSE coalesce((SELECT p.title IS NULL \
+         OR (lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4))) \
+         OR EXISTS (SELECT FROM o WHERE starts_with(lower(p.title), o.low) \
+           AND lower(p.title) LIKE o.pattern AND (o.exact IS NULL OR p.title ~* o.exact)) \
+       FROM mb_track p WHERE p.release_mbid = u.release_mbid AND p.recording_mbid = u.mbid \
+       ORDER BY p.medium_no, p.track_no LIMIT 1), true) END) DESC, /* editions:end *//* titles:end */ \
+   u.score DESC, (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
    u.edition NULLS FIRST, u.title, u.release_mbid) t \
  LEFT JOIN LATERAL (SELECT * FROM mb_track p WHERE p.release_mbid = t.release_mbid \
    AND p.recording_mbid = t.mbid ORDER BY coalesce(to_jsonb(p) ->> 'title' = t.edition, false) DESC, \

@@ -754,10 +754,60 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
     assert_eq!(sug[0].title, "Zzsignal");
     assert_eq!(sug[0].art_url, art(&rel2));
 
-    // When the canonical release prints `#Zzsignal`, unmarked still picks the edition and marked picks canonical.
+    let found = search(&tx, "#Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("#Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel2));
+
+    // Unequal scores (`Radio Edit` / `Live`) still win while canonical prints `Different Name`.
+    for edition in ["Zzsignal (Radio Edit)", "Zzsignal Live"] {
+        tx.execute(
+            "UPDATE public.mb_track SET title = $1 WHERE release_mbid = $2::text::uuid",
+            &[&edition, &rel2],
+        )
+        .await
+        .unwrap();
+        for typed in ["Zzsignal", "#Zzsignal"] {
+            let found = search(&tx, typed).await.tracks;
+            assert_eq!(found.len(), 1, "{edition} / {typed}");
+            assert_eq!(found[0].title, edition);
+            assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+            assert_eq!(found[0].position, Some((1, 1)));
+            let sug = suggested(typed).await;
+            assert_eq!(sug.len(), 1, "{edition} / {typed}");
+            assert_eq!(sug[0].title, edition);
+            assert_eq!(sug[0].art_url, art(&rel2));
+        }
+    }
+
+    // When the canonical release prints `#Zzsignal`, it beats the lower-scoring edition.
     tx.execute(
-        "UPDATE public.mb_track SET title = NULL WHERE release_mbid = $1::text::uuid",
-        &[&rel1],
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN NULL
+                                                              WHEN $2::text::uuid THEN 'Zzsignal (Radio Edit)' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&rel1, &rel2],
+    )
+    .await
+    .unwrap();
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "#Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel1.as_str()));
+    assert_eq!(found[0].position, None);
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "#Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel1));
+
+    // Equal-score tie with canonical printing `#Zzsignal`: unmarked picks edition, marked picks canonical.
+    tx.execute(
+        "UPDATE public.mb_track SET title = 'Zzsignal' WHERE release_mbid = $1::text::uuid",
+        &[&rel2],
     )
     .await
     .unwrap();
@@ -780,6 +830,60 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
     assert_eq!(sug.len(), 1);
     assert_eq!(sug[0].title, "#Zzsignal");
     assert_eq!(sug[0].art_url, art(&rel1));
+
+    // Display-alias recording `!!*` (`#Zzals`) with unrelated canonical title still picks the edition.
+    tx.batch_execute(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('als-a')::uuid, 'Als Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('als-g')::uuid, 'Als Group', md5('als-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('als-r' || n)::uuid, md5('als-a')::uuid, 'Als Group', 2020, md5('als-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('als-t')::uuid, md5('als-r1')::uuid, '!!*');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('als-r' || n)::uuid, md5('als-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('als-t')::uuid, '#Zzals');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let a1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = md5('als-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let a2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('als-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&a1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN 'Different Name'
+                                                              WHEN $2::text::uuid THEN 'Zzals (Radio Edit)' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&a1, &a2],
+    )
+    .await
+    .unwrap();
+    let found = search(&tx, "Zzals").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzals (Radio Edit)");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(a2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("Zzals").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzals (Radio Edit)");
+    assert_eq!(sug[0].art_url, art(&a2));
 }
 
 #[tokio::test]
