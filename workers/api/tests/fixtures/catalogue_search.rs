@@ -26,6 +26,7 @@ fn search_marks_what_each_caller_can_play() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OWNED), hit(SERVICE_ONLY)],
@@ -180,6 +181,7 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
             track_id: None,
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         },
         snippet: "a line of the song".into(),
     };
@@ -235,6 +237,7 @@ fn explicit_flag_is_added_after_the_catalogue_and_omitted_when_unknown() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(KNOWN), hit(UNANSWERED)],
@@ -292,6 +295,7 @@ fn a_row_found_by_an_editions_title_plays_only_that_editions_copy() {
             track_id: None,
             explicit: None,
             position: Some((2, 1)),
+            other_prints: Vec::new(),
         }],
         ..Default::default()
     });

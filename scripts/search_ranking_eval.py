@@ -47,12 +47,12 @@ CASES = [
 TYPES = {
     "artists": "text[], text, text, text, text, text, text, text[]",
     "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text, text, text[]",
-    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text[]",
+    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text[], bool",
 }
 FILTERS = {
     "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'o'",
     "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, :'o'",
-    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, :'o'",
+    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, :'o', false",
 }
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 

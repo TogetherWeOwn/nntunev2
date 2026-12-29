@@ -4,6 +4,7 @@ use tokio_postgres::{types::Type, Error, Row};
 use crate::{
     catalogue::release_art_path,
     catalogue_credit::{Credit, Credited, CreditedArtist},
+    catalogue_search::{playable_copy, OtherPrint, TrackHit},
     handlers::StoreError,
     postgres::PgQuery,
 };
@@ -16,24 +17,21 @@ const ALBUMS_SHOWN: usize = 3;
 const PLAYABLE_WIDEN: usize = 3;
 pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 
-// The prefix index also finds single-release albums omitted by the search view, `mb_search_edition` (once the
-// mirror confirms edition titles) one edition per otherwise missing recording, preferring its own release, and
-// `o` the titles that open with a mark in $8, as `marks` in catalogue_search/albums.sql. Each mark is read in a
-// subquery with its own limit: joined directly, the planner sorts every song first.
+// Artist and album prefixes, including single-release albums omitted by the search
+// view. Tracks use catalogue_search's edition selection in the same snapshot.
 const PREFIX_SQL: &str = "\
 WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
- FROM unnest($8::text[]) mark) \
-(SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
-   NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid, NULL::smallint AS medium_no, NULL::smallint AS track_no \
+ FROM unnest($7::text[]) mark) \
+(SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note \
  FROM (SELECT mbid, name, releases FROM mb_search_artist \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
   UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, releases FROM mb_search_artist \
     WHERE lower(name) ~>=~ o.low AND lower(name) ~<~ (o.low || chr(1114111)) \
       AND lower(name) LIKE o.pattern AND (o.exact IS NULL OR name ~* o.exact) \
     ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) a) s \
- ORDER BY (CASE WHEN cardinality($8) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
-UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL, NULL, NULL \
+ ORDER BY (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
+UNION ALL (SELECT 1, mbid::text, name, artist_name, type \
  FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
   UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
@@ -112,159 +110,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL, NULL
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
- WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($8) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
-UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
-   t.artist_name, NULL, \
-   t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text, \
-   CASE WHEN t.edition IS NOT NULL THEN printed.medium_no END, \
-   CASE WHEN t.edition IS NOT NULL THEN printed.track_no END FROM ( \
- SELECT DISTINCT ON (u.mbid) u.* FROM ( \
- (SELECT s.mbid, coalesce(/* titles:begin */s.printed, /* titles:end */d.title, s.title) AS title, \
-    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
-    (CASE WHEN cardinality($8) = 0 AND lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) = $1 THEN 1.0 \
-          ELSE similarity(coalesce(/* titles:begin */s.printed, /* titles:end */s.title), $1) END) \
-      + 0.3 * ln(1 + s.pop) AS score, coalesce(/* titles:begin *//* editions:begin */s.printed, /* editions:end *//* titles:end */NULL::text) AS edition, true AS direct, \
-    CASE WHEN cardinality($8) = 0 OR $4::text IS NULL \
-      THEN lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) = $1 \
-      ELSE coalesce(/* titles:begin */s.printed, /* titles:end */s.title) ~* ('^' || $4 || '$') END AS whole, \
-    CASE WHEN $4::text IS NULL THEN substr(lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)), length($1) + 1) !~ '^[[:alnum:]]' \
-      ELSE coalesce(/* titles:begin */s.printed, /* titles:end */s.title) ~* ('^' || $4 || '([^[:alnum:]]|$)') END AS word_start \
-  FROM (SELECT st.mbid, st.title, st.artist_name, st.release_mbid, st.release_group_mbid, st.artist_mbid, st.pop/* titles:begin */, \
-          CASE WHEN cardinality($8) = 0 THEN (SELECT to_jsonb(p) ->> 'title' FROM mb_track p \
-            WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid \
-            ORDER BY p.medium_no, p.track_no LIMIT 1) END AS printed /* titles:end */ \
-        FROM mb_search_track st \
-        WHERE $3 >= 5 AND lower(st.title) LIKE $2 AND ($4::text IS NULL OR st.title ~* ('^' || $4))) s \
-  LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
-  WHERE true /* titles:begin */ AND (cardinality($8) > 0 OR s.printed IS NULL OR lower(s.printed) LIKE $2) /* titles:end */ \
-  ORDER BY score DESC, title, s.mbid LIMIT $7) \
- UNION ALL \
- (SELECT s.mbid, coalesce(/* titles:begin */s.pt, /* titles:end */d.title, s.title) AS title, \
-    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, s.score, coalesce(/* titles:begin *//* editions:begin */s.pt, /* editions:end *//* titles:end */NULL::text), s.direct, s.whole, s.word_start \
-  FROM o CROSS JOIN LATERAL (SELECT st.mbid, /* titles:begin */pt.t AS pt, /* titles:end */st.title, \
-      st.artist_name, st.release_mbid, st.release_group_mbid, st.artist_mbid, \
-      similarity(coalesce(/* titles:begin */pt.t, /* titles:end */st.title), $1) + 0.3 * ln(1 + st.pop) AS score, \
-      coalesce(/* titles:begin */pt.t IS NOT NULL AND NOT pt.marked, /* titles:end */false) AS direct, \
-      coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked \
-          THEN EXISTS (SELECT FROM o o2 WHERE starts_with(lower(pt.t), o2.low) \
-            AND lower(pt.t) LIKE o2.pattern AND (o2.exact IS NULL OR pt.t ~* o2.exact) \
-            AND CASE WHEN o2.exact IS NULL THEN substr(lower(pt.t), length(o2.low) + 1) !~ '[[:alnum:]]' \
-              ELSE pt.t ~* (o2.exact || '[^[:alnum:]]*$') END) \
-          WHEN pt.t IS NOT NULL \
-          THEN CASE WHEN $4::text IS NULL THEN lower(pt.t) = $1 ELSE pt.t ~* ('^' || $4 || '$') END END, /* titles:end */ \
-        CASE WHEN o.exact IS NULL THEN substr(lower(st.title), length(o.low) + 1) !~ '[[:alnum:]]' \
-          ELSE st.title ~* (o.exact || '[^[:alnum:]]*$') END) AS whole, \
-      coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked \
-          THEN EXISTS (SELECT FROM o o2 WHERE starts_with(lower(pt.t), o2.low) \
-            AND lower(pt.t) LIKE o2.pattern AND (o2.exact IS NULL OR pt.t ~* o2.exact) \
-            AND CASE WHEN o2.exact IS NULL THEN substr(lower(pt.t), length(o2.low) + 1) !~ '^[[:alnum:]]' \
-              ELSE pt.t ~* (o2.exact || '([^[:alnum:]]|$)') END) \
-          WHEN pt.t IS NOT NULL \
-          THEN CASE WHEN $4::text IS NULL THEN substr(lower(pt.t), length($1) + 1) !~ '^[[:alnum:]]' \
-            ELSE pt.t ~* ('^' || $4 || '([^[:alnum:]]|$)') END END, /* titles:end */ \
-        CASE WHEN o.exact IS NULL THEN substr(lower(st.title), length(o.low) + 1) !~ '^[[:alnum:]]' \
-          ELSE st.title ~* (o.exact || '([^[:alnum:]]|$)') END) AS word_start \
-    FROM mb_search_track st \
-    /* titles:begin */ LEFT JOIN LATERAL (SELECT x.t, \
-        EXISTS (SELECT FROM o o2 WHERE starts_with(lower(x.t), o2.low) \
-          AND lower(x.t) LIKE o2.pattern AND (o2.exact IS NULL OR x.t ~* o2.exact)) AS marked \
-      FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p \
-        WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid \
-        ORDER BY p.medium_no, p.track_no LIMIT 1) x) pt ON true /* titles:end */ \
-    WHERE $3 >= 5 AND lower(st.title) ~>=~ o.low AND lower(st.title) ~<~ (o.low || chr(1114111)) \
-      AND lower(st.title) LIKE o.pattern AND (o.exact IS NULL OR st.title ~* o.exact) \
-      /* titles:begin */ AND (pt.t IS NULL OR pt.marked \
-        OR (lower(pt.t) LIKE $2 AND ($4::text IS NULL OR pt.t ~* ('^' || $4)))) /* titles:end */ \
-    ORDER BY score DESC, coalesce(/* titles:begin */pt.t, /* titles:end */st.title), st.mbid LIMIT $7) s \
-  LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
-  ORDER BY s.score DESC, title, s.mbid LIMIT $7) \
- UNION ALL \
- (SELECT s.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */d.title) AS title, \
-    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
-    (CASE WHEN cardinality($8) = 0 AND lower(coalesce(/* titles:begin */pt.t, /* titles:end */d.title)) = $1 THEN 1.0 \
-          ELSE similarity(coalesce(/* titles:begin */pt.t, /* titles:end */d.title), $1) END) \
-      + 0.3 * ln(1 + s.pop) AS score, coalesce(/* titles:begin *//* editions:begin */pt.t, /* editions:end *//* titles:end */NULL::text), \
-    coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL THEN NOT pt.marked END, /* titles:end */ \
-      lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))), \
-    coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked \
-        THEN EXISTS (SELECT FROM o o2 WHERE starts_with(lower(pt.t), o2.low) \
-          AND lower(pt.t) LIKE o2.pattern AND (o2.exact IS NULL OR pt.t ~* o2.exact) \
-          AND CASE WHEN o2.exact IS NULL THEN substr(lower(pt.t), length(o2.low) + 1) !~ '[[:alnum:]]' \
-            ELSE pt.t ~* (o2.exact || '[^[:alnum:]]*$') END) \
-        WHEN pt.t IS NOT NULL \
-        THEN CASE WHEN $4::text IS NULL THEN lower(pt.t) = $1 ELSE pt.t ~* ('^' || $4 || '$') END END, /* titles:end */ \
-      CASE WHEN cardinality($8) = 0 OR (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
-        THEN CASE WHEN cardinality($8) = 0 OR $4::text IS NULL THEN lower(d.title) = $1 \
-          ELSE d.title ~* ('^' || $4 || '$') END \
-        ELSE EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
-          AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact) \
-          AND CASE WHEN o.exact IS NULL THEN substr(lower(d.title), length(o.low) + 1) !~ '[[:alnum:]]' \
-            ELSE d.title ~* (o.exact || '[^[:alnum:]]*$') END) END) AS whole, \
-    coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked \
-        THEN EXISTS (SELECT FROM o o2 WHERE starts_with(lower(pt.t), o2.low) \
-          AND lower(pt.t) LIKE o2.pattern AND (o2.exact IS NULL OR pt.t ~* o2.exact) \
-          AND CASE WHEN o2.exact IS NULL THEN substr(lower(pt.t), length(o2.low) + 1) !~ '^[[:alnum:]]' \
-            ELSE pt.t ~* (o2.exact || '([^[:alnum:]]|$)') END) \
-        WHEN pt.t IS NOT NULL \
-        THEN CASE WHEN $4::text IS NULL THEN substr(lower(pt.t), length($1) + 1) !~ '^[[:alnum:]]' \
-          ELSE pt.t ~* ('^' || $4 || '([^[:alnum:]]|$)') END END, /* titles:end */ \
-      CASE WHEN cardinality($8) = 0 OR (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
-        THEN CASE WHEN $4::text IS NULL THEN substr(lower(d.title), length($1) + 1) !~ '^[[:alnum:]]' \
-          ELSE d.title ~* ('^' || $4 || '([^[:alnum:]]|$)') END \
-        ELSE EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
-          AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact) \
-          AND CASE WHEN o.exact IS NULL THEN substr(lower(d.title), length(o.low) + 1) !~ '^[[:alnum:]]' \
-            ELSE d.title ~* (o.exact || '([^[:alnum:]]|$)') END) END) AS word_start \
-  FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
-  /* titles:begin */ LEFT JOIN LATERAL (SELECT x.t, \
-      EXISTS (SELECT FROM o o2 WHERE starts_with(lower(x.t), o2.low) \
-        AND lower(x.t) LIKE o2.pattern AND (o2.exact IS NULL OR x.t ~* o2.exact)) AS marked \
-    FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p \
-      WHERE (cardinality($8) = 0 OR NOT (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)))) \
-        AND p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid \
-      ORDER BY p.medium_no, p.track_no LIMIT 1) x) pt ON true /* titles:end */ \
-  WHERE $3 >= 5 \
-    AND ((lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
-        /* titles:begin */ AND (cardinality($8) > 0 OR pt.t IS NULL OR lower(pt.t) LIKE $2) /* titles:end */) \
-      OR (EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
-        AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact)) \
-        /* titles:begin */ AND (pt.t IS NULL OR pt.marked \
-          OR (lower(pt.t) LIKE $2 AND ($4::text IS NULL OR pt.t ~* ('^' || $4)))) /* titles:end */)) \
-    AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
-    AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(s.title), o.low) \
-      AND lower(s.title) LIKE o.pattern AND (o.exact IS NULL OR s.title ~* o.exact)) \
-  ORDER BY score DESC, title, s.mbid LIMIT $7) \
- /* titles:begin *//* editions:begin */ UNION ALL \
- (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
-    r.release_group_mbid, e.artist_mbid, (CASE WHEN cardinality($8) = 0 AND lower(e.title) = $1 THEN 1.0 ELSE similarity(e.title, $1) END) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition, \
-    true, \
-    CASE WHEN cardinality($8) = 0 OR $4::text IS NULL THEN lower(e.title) = $1 \
-      ELSE e.title ~* ('^' || $4 || '$') END AS whole, \
-    CASE WHEN $4::text IS NULL THEN substr(lower(e.title), length($1) + 1) !~ '^[[:alnum:]]' \
-      ELSE e.title ~* ('^' || $4 || '([^[:alnum:]]|$)') END AS word_start \
-  FROM (SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.release_mbid AS canonical \
-        FROM mb_search_edition p JOIN mb_search_track s ON s.mbid = p.recording_mbid \
-        LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
-        WHERE $3 >= 5 AND lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4)) \
-          AND (cardinality($8) = 0 OR (NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
-            AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false))) \
-        ORDER BY lower(p.title) LIMIT 300) e \
-  JOIN mb_release r ON r.mbid = e.release_mbid \
-  ORDER BY e.mbid, \
-    (CASE WHEN cardinality($8) = 0 OR $4::text IS NULL THEN lower(e.title) = $1 \
-      ELSE e.title ~* ('^' || $4 || '$') END) DESC, \
-    (CASE WHEN $4::text IS NULL THEN substr(lower(e.title), length($1) + 1) !~ '^[[:alnum:]]' \
-      ELSE e.title ~* ('^' || $4 || '([^[:alnum:]]|$)') END) DESC, \
-    word_similarity($1, e.title) DESC, \
-    (lower(e.title) = $1) DESC, similarity(e.title, $1) DESC, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) /* editions:end *//* titles:end */) u \
- ORDER BY u.mbid, u.whole DESC, u.word_start DESC, \
-   word_similarity($1, u.title) DESC, \
-   (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
-   (lower(u.title) = $1) DESC, u.score DESC, u.edition NULLS FIRST, u.title, u.release_mbid) t \
- LEFT JOIN LATERAL (SELECT * FROM mb_track p WHERE p.release_mbid = t.release_mbid \
-   AND p.recording_mbid = t.mbid ORDER BY coalesce(to_jsonb(p) ->> 'title' = t.edition, false) DESC, \
-   p.medium_no, p.track_no LIMIT 1) printed ON true \
- ORDER BY t.score DESC, t.title, t.mbid LIMIT $7)";
+ WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6)";
 
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
@@ -358,6 +204,8 @@ pub struct Suggestion {
     /// Disc and track on `release_mbid` of a row found by that edition's own title.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub position: Option<(i16, i16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) other_prints: Vec<OtherPrint>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub available: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -370,11 +218,32 @@ pub struct Suggestion {
 
 impl Suggestion {
     pub fn is_playable(&self, playable: &crate::catalogue::Playable) -> bool {
-        // A row found by an edition's title plays that edition's copy at that position or nothing.
-        if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
-            return playable.exact(&self.mbid, release, Some(at)).is_some();
+        playable_copy(
+            playable,
+            &self.mbid,
+            self.release_mbid.as_deref(),
+            self.position,
+            &self.other_prints,
+        )
+        .is_some()
+    }
+
+    fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
+        let others = std::mem::take(&mut self.other_prints);
+        let selected = playable_copy(
+            playable,
+            &self.mbid,
+            self.release_mbid.as_deref(),
+            self.position,
+            &others,
+        );
+        self.available = Some(selected.is_some());
+        if let Some((_, Some(print))) = selected {
+            self.release_mbid = Some(print.release_mbid.clone());
+            self.art_url = release_art_path(&print.release_mbid);
+            self.album_mbid.clone_from(&print.group_mbid);
+            self.position = Some(print.position);
         }
-        playable.contains(&self.mbid)
     }
 }
 
@@ -407,6 +276,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
             album_mbid: None,
             release_mbid: None,
             position: None,
+            other_prints: Vec::new(),
             available: None,
             artists: Vec::new(),
             artist_credit: None,
@@ -423,6 +293,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 album_mbid: None,
                 release_mbid: None,
                 position: None,
+                other_prints: Vec::new(),
                 available: None,
                 artists: Vec::new(),
                 artist_credit: None,
@@ -430,30 +301,29 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 mbid,
             }
         }
-        _ => {
-            let release: Option<String> = row.try_get("release_mbid")?;
-            let artist_mbid: Option<String> = row.try_get("artist_mbid")?;
-            let at = |name| row.try_get::<_, Option<i16>>(name).ok().flatten();
-            let Credit {
-                artists,
-                artist_credit,
-            } = Credit::single(artist_mbid.as_deref(), artist.as_deref());
-            Suggestion {
-                kind: Kind::Track,
-                title: row.try_get("title")?,
-                subtitle: with_artist("Song"),
-                art_url: release.as_deref().and_then(release_art_path),
-                album_mbid: row.try_get("group_mbid")?,
-                release_mbid: release,
-                position: at("medium_no").zip(at("track_no")),
-                available: Some(false),
-                artists,
-                artist_credit,
-                explicit: None,
-                mbid,
-            }
-        }
+        _ => unreachable!("artist and album query returns only those two kinds"),
     })
+}
+
+fn track_suggestion((hit, album_mbid): (TrackHit, Option<String>)) -> Suggestion {
+    Suggestion {
+        kind: Kind::Track,
+        mbid: hit.mbid,
+        title: hit.title,
+        subtitle: match hit.artist.as_deref().filter(|a| !a.is_empty()) {
+            Some(artist) => format!("Song · {artist}"),
+            None => "Song".into(),
+        },
+        art_url: hit.art_url,
+        album_mbid,
+        release_mbid: hit.release_mbid,
+        position: hit.position,
+        other_prints: hit.other_prints,
+        available: Some(false),
+        artists: hit.artists,
+        artist_credit: hit.artist_credit,
+        explicit: None,
+    }
 }
 
 fn count(items: &[Suggestion], kind: Kind) -> usize {
@@ -472,17 +342,13 @@ pub(crate) async fn suggest_mirror(
     let [artists, albums, tracks] = query.rows();
     let exact = crate::catalogue_search::exact_pattern(q);
     let marks = crate::catalogue_search::only_marks(q);
-    let typed_mark = !marks && !query.marks.is_empty();
     let openings = match marks {
         true => Vec::new(),
         false => crate::catalogue_search::openings(&query.marks),
     };
-    static PREFIX: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
-    let editions = crate::catalogue_search::Editions::read(db).await?;
-    let statement = editions.statement(&PREFIX, PREFIX_SQL);
-    let rows = db
-        .query_typed(
-            statement,
+    let prefixes = async {
+        db.query_typed(
+            PREFIX_SQL,
             &[
                 (q, Type::TEXT),
                 (&pattern, Type::TEXT),
@@ -490,18 +356,27 @@ pub(crate) async fn suggest_mirror(
                 (&exact, Type::TEXT),
                 (&artists, Type::INT8),
                 (&albums, Type::INT8),
-                (&tracks, Type::INT8),
                 (&openings, Type::TEXT_ARRAY),
-                (&typed_mark, Type::BOOL),
             ],
         )
         .await
-        .map_err(|_| StoreError)?;
+        .map_err(|_| StoreError)
+    };
+    let songs = async {
+        if literal < 5 {
+            return Ok(Vec::new());
+        }
+        let text = format!("{}{}", query.marks, q);
+        let limit = usize::try_from(tracks).map_err(|_| StoreError)?;
+        crate::catalogue_search::suggested_tracks(db, text, limit).await
+    };
+    let (rows, songs) = futures_util::future::try_join(prefixes, songs).await?;
     let mut found: Vec<Suggestion> = rows
         .iter()
         .map(suggestion)
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
+    found.extend(songs.into_iter().map(track_suggestion));
     if !marks
         && q.contains(' ')
         && q.chars().count() >= 4
@@ -535,9 +410,9 @@ pub fn trim(found: &mut Vec<Suggestion>) {
 pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -> Vec<Suggestion> {
     let part = |kind| found.iter().filter(move |s| s.kind == kind).cloned();
     let (playable, rest): (Vec<_>, Vec<_>) = part(Kind::Track)
-        .map(|s| Suggestion {
-            available: Some(s.is_playable(available)),
-            ..s
+        .map(|mut s| {
+            s.set_playable(available);
+            s
         })
         .partition(|s| s.available == Some(true));
     part(Kind::Artist)
@@ -572,6 +447,7 @@ mod tests {
             album_mbid: None,
             release_mbid: None,
             position: None,
+            other_prints: Vec::new(),
             available: None,
             artists: Vec::new(),
             artist_credit: None,
@@ -606,6 +482,7 @@ mod tests {
             album_mbid: Some("grp-1".into()),
             release_mbid: release.map(str::to_owned),
             position: pos,
+            other_prints: Vec::new(),
             available: Some(false),
             artists: Vec::new(),
             artist_credit: None,
@@ -643,7 +520,35 @@ mod tests {
             compose(vec![cached.clone()], &wrong_pos)[0].available,
             Some(false)
         );
-        assert_eq!(compose(vec![cached], &exact)[0].available, Some(true));
+        assert_eq!(
+            compose(vec![cached.clone()], &exact)[0].available,
+            Some(true)
+        );
+
+        // A second edition prints the same title, but at a different position.
+        // The shared cache must serve either listener without carrying over the choice.
+        let mut repeated = cached;
+        repeated.other_prints.push(OtherPrint {
+            release_mbid: "r2".into(),
+            position: (2, 1),
+            release: Some("Other release".into()),
+            year: Some(2001),
+            group_mbid: Some("grp-2".into()),
+        });
+        let json = serde_json::to_string(&repeated).unwrap();
+        let repeated: Suggestion = serde_json::from_str(&json).unwrap();
+        assert!(!repeated.is_playable(&wrong_rel));
+        assert!(!repeated.is_playable(&wrong_pos));
+        let alternate = with_copy("r2", (2, 1), "alternate");
+        assert!(repeated.is_playable(&alternate));
+        let shown = compose(vec![repeated.clone()], &alternate);
+        assert_eq!(shown[0].release_mbid.as_deref(), Some("r2"));
+        assert_eq!(shown[0].position, Some((2, 1)));
+        assert_eq!(shown[0].album_mbid.as_deref(), Some("grp-2"));
+        assert!(shown[0].other_prints.is_empty());
+        let shown = compose(vec![repeated], &exact);
+        assert_eq!(shown[0].release_mbid.as_deref(), Some("r1"));
+        assert_eq!(shown[0].position, Some((1, 1)));
 
         let plain = make(Some("r1"), None);
         assert!(plain.is_playable(&wrong_rel));

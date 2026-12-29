@@ -413,7 +413,7 @@ mod search_playable {
         for n in 901..=905u32 {
             sig.release(n, 90, Some(90), 2020);
         }
-        sig.recording(90, "#Zzsignal", 901);
+        sig.recording(90, "#Zzsignal", 905);
         for n in 901..=905u32 {
             sig.on(n, 90, 1);
         }
@@ -592,6 +592,48 @@ mod search_playable {
         assert_eq!(g[0]["available"], false);
 
         drop_copy(92).await;
+
+        // The ranked print is 901, the canonical one 905. Either can be the
+        // listener's only copy, even though both print exactly the same title.
+        assert_eq!(r1, uid(RELEASE, 905));
+        assert_eq!(r2, uid(RELEASE, 901));
+        for (recording, title) in [("#Zzsignal", "Zzsignal"), ("!!! Studio", "!!!")] {
+            db.execute(
+                "UPDATE mb_recording SET title = $1 WHERE mbid = $2::text::uuid",
+                &[&recording, &rec90],
+            )
+            .await
+            .unwrap();
+            set_prints(Some(title), title).await;
+            db.batch_execute("SELECT public.mb_refresh_search()").await.unwrap();
+            for (release, number, copy) in [(&r2, 901, 91), (&r1, 905, 92)] {
+                add_copy(copy, release, 1, 1).await;
+                for filter in ["", "&playable=1"] {
+                    let query = format!("?q={title}{filter}");
+                    let songs = sig_tracks(&get(&member, &format!("/v1/search{query}")).await);
+                    let items = sig_suggest(&get(&member, &format!("/v1/search/suggest{query}")).await);
+                    for rows in [&songs, &items] {
+                        assert_eq!(rows.len(), 1, "{query} with only {number}");
+                        let hit = &rows[0];
+                        assert_eq!(hit["title"], title);
+                        assert_eq!(hit["release_mbid"], release.as_str());
+                        assert_eq!(hit["art_url"], art_of(release));
+                        assert_eq!(hit["position"], serde_json::json!([1, 1]));
+                        assert_eq!(hit["available"], true);
+                        assert!(hit.get("other_prints").is_none());
+                    }
+                    assert_eq!(songs[0]["release"], format!("Release {number}"));
+                    assert_eq!(songs[0]["track_id"], uid(TRACK, copy));
+                    assert_eq!(items[0]["album_mbid"], group(90));
+                }
+                drop_copy(copy).await;
+            }
+            add_copy(92, &r1, 2, 1).await;
+            let query = format!("?q={title}&playable=1");
+            assert!(sig_tracks(&get(&member, &format!("/v1/search{query}")).await).is_empty());
+            assert!(sig_suggest(&get(&member, &format!("/v1/search/suggest{query}")).await).is_empty());
+            drop_copy(92).await;
+        }
         db.batch_execute(&format!(
             "SET session_replication_role = replica;
              DELETE FROM public.mb_cc0_refresh_state;

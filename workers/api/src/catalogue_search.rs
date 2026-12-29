@@ -7,7 +7,7 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::{release_art_path, TrackTitles},
+    catalogue::{release_art_path, Audio, Playable, TrackTitles},
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
     postgres::PgQuery,
@@ -190,6 +190,8 @@ pub struct TrackHit {
     /// Disc and track on `release_mbid` of a row found by that edition's own title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(i16, i16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) other_prints: Vec<OtherPrint>,
 }
 
 impl Credited for TrackHit {
@@ -202,17 +204,58 @@ impl Credited for TrackHit {
     }
 }
 
+/// Other copies with the very same printed title. Cached with the mirror row,
+/// consumed when the caller's audio is known and never sent in the response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OtherPrint {
+    pub release_mbid: String,
+    pub position: (i16, i16),
+    pub release: Option<String>,
+    pub year: Option<i16>,
+    pub group_mbid: Option<String>,
+}
+
+/// Prefer the ranked print, then its identical alternatives in release and position
+/// order. A recording-level hit without a position retains its usual fallback.
+pub(crate) fn playable_copy<'a, 'p>(
+    playable: &'a Playable,
+    mbid: &str,
+    release: Option<&str>,
+    position: Option<(i16, i16)>,
+    others: &'p [OtherPrint],
+) -> Option<(&'a Audio, Option<&'p OtherPrint>)> {
+    let (Some(release), Some(at)) = (release, position) else {
+        return playable.audio(mbid, release).map(|copy| (copy, None));
+    };
+    if let Some(copy) = playable.exact(mbid, release, Some(at)) {
+        return Some((copy, None));
+    }
+    others.iter().find_map(|print| {
+        playable
+            .exact(mbid, &print.release_mbid, Some(print.position))
+            .map(|copy| (copy, Some(print)))
+    })
+}
+
 impl TrackHit {
-    pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
-        // A row found by an edition's title plays that edition's copy at that position or nothing.
-        if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
-            let copy = playable.exact(&self.mbid, release, Some(at));
-            self.available = copy.is_some();
-            self.track_id = copy.and_then(|a| a.track_id.clone());
-            return;
+    pub fn set_playable(&mut self, playable: &Playable) {
+        let others = std::mem::take(&mut self.other_prints);
+        let selected = playable_copy(
+            playable,
+            &self.mbid,
+            self.release_mbid.as_deref(),
+            self.position,
+            &others,
+        );
+        self.available = selected.is_some();
+        self.track_id = selected.and_then(|(copy, _)| copy.track_id.clone());
+        if let Some((_, Some(print))) = selected {
+            self.release_mbid = Some(print.release_mbid.clone());
+            self.art_url = release_art_path(&print.release_mbid);
+            self.release.clone_from(&print.release);
+            self.year = print.year;
+            self.position = Some(print.position);
         }
-        self.available = playable.contains(&self.mbid);
-        self.track_id = playable.track_id(&self.mbid, self.release_mbid.as_deref());
     }
 }
 
@@ -357,6 +400,7 @@ enum Kind {
     Artists,
     Albums,
     Tracks,
+    SuggestedTracks,
 }
 
 impl Kind {
@@ -367,7 +411,7 @@ impl Kind {
             Self::Artists => ARTISTS_SQL,
             Self::Albums if pairs == Pairs::Read => ALBUMS_SQL,
             Self::Albums => ALBUMS.get_or_init(|| crate::catalogue::cut(ALBUMS_SQL, "pairs")),
-            Self::Tracks => editions.statement(&TRACKS, TRACKS_SQL),
+            Self::Tracks | Self::SuggestedTracks => editions.statement(&TRACKS, TRACKS_SQL),
         }
     }
 }
@@ -459,13 +503,13 @@ fn contains(value: &str) -> String {
     format!("%{}%", like_pattern(value))
 }
 
-async fn run<T>(
+async fn run<T, E: Into<Failure>>(
     db: &impl PgQuery,
     wanted: bool,
     (kind, editions, pairs): (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
-    hit: fn(&Row) -> Result<T, Error>,
+    hit: fn(&Row) -> Result<T, E>,
 ) -> Result<Vec<T>, Failure> {
     if !wanted {
         return Ok(Vec::new());
@@ -508,6 +552,7 @@ async fn run<T>(
         (&pattern, Type::TEXT),
         (&only, Type::TEXT_ARRAY),
     ];
+    let prefix = matches!(kind, Kind::SuggestedTracks);
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
         Kind::Artists => vec![
             (&artist, Type::TEXT),
@@ -534,7 +579,7 @@ async fn run<T>(
             (&label_exact, Type::TEXT),
             (&openings, Type::TEXT_ARRAY),
         ],
-        Kind::Tracks => vec![
+        Kind::Tracks | Kind::SuggestedTracks => vec![
             (&artist, Type::TEXT),
             (&album, Type::TEXT),
             (&track, Type::TEXT),
@@ -551,13 +596,16 @@ async fn run<T>(
             (&genre_exact, Type::TEXT),
             (&label_exact, Type::TEXT),
             (&openings, Type::TEXT_ARRAY),
+            (&prefix, Type::BOOL),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
     let rows = db
         .query_typed(kind.statement(editions, pairs), &params)
         .await?;
-    Ok(rows.iter().map(hit).collect::<Result<_, _>>()?)
+    rows.iter()
+        .map(|row| hit(row).map_err(Into::into))
+        .collect()
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {
@@ -608,7 +656,44 @@ pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
         track_id: None,
         explicit: None,
         position: at("medium_no").zip(at("track_no")),
+        other_prints: Vec::new(),
     })
+}
+
+fn matched_track(row: &Row) -> Result<TrackHit, Failure> {
+    let mut hit = track(row)?;
+    if let Some(json) = row.try_get::<_, Option<String>>("other_prints")? {
+        hit.other_prints = serde_json::from_str(&json).map_err(|_| Failure::Other)?;
+    }
+    Ok(hit)
+}
+
+pub(crate) async fn suggested_tracks(
+    db: &impl PgQuery,
+    text: String,
+    limit: usize,
+) -> Result<Vec<(TrackHit, Option<String>)>, StoreError> {
+    let editions = Editions::read(db).await?;
+    let query = SearchQuery {
+        q: text.clone(),
+        text,
+        limit,
+        filters: Filters::default(),
+        artists: false,
+        albums: false,
+        tracks: true,
+        playable: false,
+    };
+    run(
+        db,
+        true,
+        (Kind::SuggestedTracks, editions, Pairs::Cut),
+        &query,
+        None,
+        |row| Ok::<_, Failure>((matched_track(row)?, row.try_get("group_mbid")?)),
+    )
+    .await
+    .map_err(|_| StoreError)
 }
 
 pub(crate) async fn recordings(
@@ -726,7 +811,7 @@ async fn search_once(
             (Kind::Tracks, editions, pairs),
             query,
             tracks_only,
-            track,
+            matched_track,
         ),
     )
     .await?;
@@ -756,7 +841,7 @@ async fn search_once(
                 (Kind::Tracks, editions, pairs),
                 query,
                 tracks_only,
-                track,
+                matched_track,
             ),
         )
         .await?;
