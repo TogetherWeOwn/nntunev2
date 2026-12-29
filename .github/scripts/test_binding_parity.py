@@ -13,8 +13,6 @@ from binding_parity import (
     ParityError,
     check,
     extract_bindings,
-    extract_commented_bindings,
-    load_manifest,
     main,
     parse_config,
     parse_ops_inventory,
