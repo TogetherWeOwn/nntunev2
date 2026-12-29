@@ -5284,9 +5284,7 @@ for (const how of ['is refused', 'loses its reply', 'cannot start there'] as con
 	});
 }
 
-for (const move of ['Play here', 'a move from here that fails', 'a move from here that works'] as const) for (const latency of [0, 300]) for (const then of ['', 'Pause', 'another row'] as const) {
-	// Without a newer press, a pick that waited for another device is still dropped by the edit.
-	if (!then && move !== 'Play here') continue;
+for (const move of ['Play here', 'a move from here that fails', 'a move from here that works'] as const) for (const latency of [0, 300]) for (const then of ['', 'Pause', 'another row', 'another row and Pause'] as const) {
 	test(`the queue is edited while a song picked in it during ${move} opens${then && `, then ${then}`}: the last press decides (${latency} ms each way)`, async () => {
 		const rig = await moveOut(move === 'Play here' ? 'phone' : 'here', move.endsWith('fails')), { server, computer, delay, until, watch, wait, on, seen } = rig;
 		const { player } = computer, tracks = () => player.queue.snapshot.tracks;
@@ -5303,11 +5301,45 @@ for (const move of ['Play here', 'a move from here that fails', 'a move from her
 		await until(() => approvals(computer) > before);
 		expect(player.moveQueuedTrack(6, 3)).toBe(true);
 		await wait(200);
-		if (then === 'Pause') computer.media.pauseCurrent();
-		else if (then) player.playQueued(7);
+		const silent = then.endsWith('Pause');
+		if (then.startsWith('another row')) player.playQueued(7);
+		if (silent) computer.media.pauseCurrent();
 		await wait(60_000);
-		expect([on(), seen.both, computer.connect.moving]).toEqual([then === 'Pause' ? [] : ['computer'], 0, false]);
-		if (then !== 'Pause') expect(currentTrack(player.queue.snapshot)?.id).toBe(then ? other : song);
+		expect([on(), seen.both, computer.connect.moving]).toEqual([silent ? [] : ['computer'], 0, false]);
+		if (!silent) expect(currentTrack(player.queue.snapshot)?.id).toBe(then ? other : song);
+	});
+}
+
+for (const fails of [true, false]) for (const when of ['waits for its turn', 'opens'] as const) for (const shared of [true, false]) for (const [name, edit, at, song] of [
+	['it moves', (player) => player.moveQueuedTrack(5, 12), 12, 6],
+	['its other copy moves before it', (player) => player.moveQueuedTrack(9, 2), 6, 6],
+	['a newer row is picked and moves down', (player) => { player.playQueued(7); return player.moveQueuedTrack(9, 2); }, 8, 8],
+	['it is taken out', (player) => player.removeQueuedTrack(5), undefined, 7]
+] as [string, (player: ReturnType<typeof devices>['computer']['player']) => boolean, number | undefined, number][]) {
+	test(`a repeated song is picked during a move from here that ${fails ? 'fails' : 'works'}, and while it ${when}, ${name} (one object: ${shared})`, async () => {
+		const rig = await moveOut('here', fails), { server, computer, delay, until, watch, wait, on, seen } = rig, { player, queue } = computer;
+		const tracks = [...queue.snapshot.tracks];
+		tracks[9] = shared ? tracks[5]! : { ...tracks[5]! };
+		player.replaceQueue({ ...queue.snapshot, tracks });
+		server.latencyMs = 300;
+		// The answer to the first start comes long after the edit.
+		delay.grantMs = 3_000;
+		watch();
+		rig.move();
+		await wait(100);
+		const before = approvals(computer);
+		player.playQueued(5);
+		computer.connect.changed();
+		if (when === 'opens') await until(() => approvals(computer) > before);
+		else await wait(100);
+		const asked = computer.requests().length;
+		expect(approvals(computer) > before).toBe(when === 'opens');
+		expect(edit(player)).toBe(true);
+		computer.connect.changed();
+		await wait(60_000);
+		expect([currentTrack(queue.snapshot)?.id, seen.both, computer.connect.moving]).toEqual([edition(song), 0, false]);
+		if (at === undefined) expect(computer.requests().slice(asked).map(({ track_id }) => track_id)).not.toContain(edition(6));
+		else expect([on(), queue.snapshot.currentIndex]).toEqual([['computer'], at]);
 	});
 }
 
