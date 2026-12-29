@@ -364,13 +364,17 @@ for (const button of buttons) {
 test('Chromium leave guard: staying on reload during edit wait preserves edits and finishes signing out', async ({ context, site }) => {
 	const page = await edit(context, site, 'the account menu', 2, 1500);
 	const asked: string[] = [];
-	page.on('dialog', async (dialog) => {
-		asked.push(dialog.type());
-		await dialog.dismiss();
-	});
 	await BUTTONS['the account menu'].press(page);
 	await sleep(200);
+	const question = page.waitForEvent('dialog', { timeout: 5_000 });
 	await page.evaluate(() => void setTimeout(() => location.reload()));
+	const dialog = await question;
+	asked.push(dialog.type());
+	await dialog.dismiss();
+	page.on('dialog', (extra) => {
+		asked.push(extra.type());
+		void extra.accept();
+	});
 	await page.waitForURL('**/login', { timeout: 10_000 });
 	expect(asked).toEqual(['beforeunload']);
 	expect([site.songs(), site.outs]).toEqual([3, ['A logout']]);
