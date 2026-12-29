@@ -166,6 +166,46 @@ class Playback(unittest.TestCase):
         self.assertEqual(str(caught.exception), 'Owner smoke failed at POST /v1/auth/magic/start, 1101 (HTTP 500)')
 
     @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_owner_update_outcome_controls_restoration(self, send):
+        def reply(probe):
+            nonlocal limit
+            if probe.method == 'PUT':
+                change = json.loads(probe.data)
+                writes.append((change['max_concurrent_streams'], change['expected']))
+                if len(writes) == 1 and outcome == 'rejected':
+                    limit = 2  # A different owner won the race.
+                if change['expected'] != limit:
+                    raise HTTPError(probe.full_url, 409, 'private conflict', {}, BytesIO(b'private reply'))
+                limit = change['max_concurrent_streams']
+                if len(writes) == 1:
+                    if outcome == 'gateway':
+                        raise HTTPError(probe.full_url, 502, 'private gateway', {}, BytesIO(b'private reply'))
+                    if outcome == 'concurrent':
+                        limit = 5
+                    raise TimeoutError('private timeout')
+            body = json.dumps({'magic_token': 't', 'plans': [{'plan_id': 'plus', 'max_concurrent_streams': limit}]})
+            response = addinfourl(BytesIO(body.encode()), {'Set-Cookie': 'session=s; Path=/'}, probe.full_url, 200)
+            response.msg = 'OK'
+            return response
+
+        send.side_effect = reply
+        for outcome, final in [('lost', 3), ('gateway', 3), ('rejected', 2), ('concurrent', 5)]:
+            with self.subTest(outcome=outcome):
+                limit, writes = 3, []
+                with self.assertRaises(site.StageError) as caught:
+                    site.playback_smoke('https://example.invalid', 'private key')
+                self.assertEqual(limit, final)
+                self.assertEqual(writes, [(2, 3)] if outcome == 'rejected' else [(2, 3), (3, 2)])
+                message = str(caught.exception)
+                self.assertNotIn('private', message)
+                if outcome in ('lost', 'concurrent'):
+                    self.assertIn('Owner smoke failed [TimeoutError]', message)
+                if outcome in ('concurrent', 'rejected'):
+                    self.assertIn('HTTP 409', message)
+                if outcome == 'gateway':
+                    self.assertIn('HTTP 502', message)
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
         restore_conflict = False
         listener_gateway_error = False
