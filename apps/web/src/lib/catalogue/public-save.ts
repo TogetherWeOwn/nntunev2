@@ -31,8 +31,12 @@ export async function togglePublicSave({
 	}
 	if (!fresh || !nextOwner.isCurrent()) return false;
 	const { confirmSignIn } = await import('../library/scope.js');
-	if (!await confirmSignIn() || !nextOwner.isCurrent()) return false;
+	const binding = await confirmSignIn();
+	if (!binding || !nextOwner.isCurrent()) return false;
 	saved.sync();
+	// Finish importing this listener’s local library before adding a new item to it.
+	await saved.settled();
+	if (!nextOwner.isCurrent() || saved.signIn !== binding) return false;
 	if (!saved.has(fresh.kind, fresh.id)) saved.upsert(fresh);
 	return true;
 }

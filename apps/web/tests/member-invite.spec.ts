@@ -185,14 +185,16 @@ for (const boundary of ['library signal', 'auth fence']) test(`${boundary} clear
 	await page.goto('/account/invites');
 	const create = page.getByRole('button', { name: 'Create invite' });
 	const field = page.getByRole('textbox', { name: 'Signup link' });
-	let signOuts = 0;
+	// A new auth fence can discard earlier toasts. Each attempt must produce its own error.
+	const failure = page.getByText('Could not sign out. Please try again.').and(page.locator(':not([data-seen])'));
 	async function authTransition() {
 		if (boundary === 'library signal') return page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
 			key: 'nntune.library.auth-transition.v1', newValue: 'synthetic-session-change', storageArea: localStorage
 		})));
 		await page.getByRole('button', { name: 'Account menu' }).click();
 		await page.getByRole('menuitem', { name: 'Sign out' }).click();
-		await expect(page.getByText('Could not sign out. Please try again.')).toHaveCount(++signOuts);
+		await expect(failure).toBeVisible();
+		await failure.evaluate((message) => message.setAttribute('data-seen', ''));
 	}
 	const paid = page.getByText('Paid progress:', { exact: false });
 	await expect(paid).toBeVisible();

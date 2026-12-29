@@ -132,6 +132,9 @@
 				<h1>Couldn’t load your Daylist</h1>
 				<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
 				<button type="button" class="pill" onclick={pageData.retry}>Try again</button>
+			{:else if view.kind === 'unsupported'}
+				<h1>This browser can’t show your Daylist</h1>
+				<p class="note" role="status">Your Daylist needs a browser with Web Locks support. Update this browser or open NNTune in another one.</p>
 			{:else}
 				<h1>Sign in to see your Daylist</h1>
 				<p class="note"><a href="/login">Sign in</a></p>
