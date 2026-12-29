@@ -268,4 +268,58 @@ describe('resumePendingSignOut', () => {
 		expect(second.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 		expect(second.replace).not.toHaveBeenCalled();
 	});
+
+	const BINDING_A = `${'A'.repeat(42)}A`;
+	const BINDING_B = `${'B'.repeat(42)}A`;
+
+	it('recovers a binding-tagged marker across a rotated generation when session_binding matches, and clears without logout on switch or fails closed on 500', async () => {
+		const marker: PendingSignOut = { id: 'mb-1', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', binding: BINDING_A };
+		const match = setupBrowser('/library', 'gen-rotated', marker);
+		match.fetchMock
+			.mockResolvedValueOnce(Response.json({ session_binding: BINDING_A }, { status: 200 }))
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		const mod1 = await import('./resume-sign-out.js');
+		expect(await mod1.resumePendingSignOut()).toBe(true);
+		expect(match.fetchMock.mock.calls.map(([url]) => url)).toEqual([
+			'https://api.example.test/v1/me/likes/session',
+			'https://api.example.test/v1/session/logout'
+		]);
+		expect(match.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(match.replace).toHaveBeenCalledExactlyOnceWith('/login');
+
+		vi.resetModules();
+		const switched = setupBrowser('/library', 'gen-rotated-b', marker);
+		switched.fetchMock.mockResolvedValueOnce(Response.json({ session_binding: BINDING_B }, { status: 200 }));
+		const mod2 = await import('./resume-sign-out.js');
+		expect(await mod2.resumePendingSignOut()).toBe(false);
+		expect(switched.fetchMock).toHaveBeenCalledOnce();
+		expect(switched.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(switched.replace).not.toHaveBeenCalled();
+
+		vi.resetModules();
+		const swSwitched = setupBrowser('/library', 'gen-rotated-sw', { ...marker, id: 'mb-sw', leftAt: Date.now() });
+		vi.stubGlobal('navigator', {
+			serviceWorker: {
+				controller: {
+					postMessage: vi.fn((_data: unknown, ports?: MessagePort[]) => {
+						ports?.[0]?.postMessage({ ok: false, handled: true, switched: true });
+					})
+				}
+			}
+		});
+		const mod3 = await import('./resume-sign-out.js');
+		expect(await mod3.resumePendingSignOut()).toBe(false);
+		expect(swSwitched.fetchMock).not.toHaveBeenCalled();
+		expect(swSwitched.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(swSwitched.replace).not.toHaveBeenCalled();
+
+		vi.resetModules();
+		const err500 = setupBrowser('/library', 'gen-rotated-500', { ...marker, id: 'mb-500' });
+		err500.fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+		const mod4 = await import('./resume-sign-out.js');
+		expect(await mod4.resumePendingSignOut()).toBe(false);
+		expect(err500.fetchMock).toHaveBeenCalledOnce();
+		expect(err500.entries.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+		expect(err500.replace).not.toHaveBeenCalled();
+	});
 });

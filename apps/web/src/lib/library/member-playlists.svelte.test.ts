@@ -1344,11 +1344,12 @@ it('continues, re-arms SW with a fresh watchId, and completes sign-out when gene
 	const secondArm = swMessages.filter((msg) => msg.type === 'arm')[1]!;
 	expect(secondArm.id).not.toBe(firstArm.id);
 	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === firstArm.id)).toBe(true);
+	expect(send).not.toHaveBeenCalled();
+	resolveEdit();
 	expect(await out).toBe(true);
-	expect(JSON.parse(markerDuringSignOut!)).toMatchObject({ id: secondArm.id, from: 'first+' });
+	expect(JSON.parse(markerDuringSignOut!)).toMatchObject({ id: secondArm.id, from: 'first+', binding: BINDING_A });
 	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 	expect(send).toHaveBeenCalledOnce();
-	resolveEdit();
 });
 
 it('aborts without calling signOut or throwing when generation rotates and session_binding becomes BINDING_B', async () => {
@@ -1496,6 +1497,156 @@ it('uses LIBRARY_OWNER_KEY synchronously on afterEdits() entry without probing /
 	expect(await out).toBe(true);
 	expect(sessionCalls).toBe(1);
 	expect(send).toHaveBeenCalledOnce();
+});
+
+it.each([0, 100])('preserves both queued track removals across a generation rotation when session_binding stays BINDING_A (probe delay %d ms)', async (probeDelay) => {
+	prove(BINDING_A, 'first');
+	sessions = () => new Promise<Response>((resolve) => {
+		setTimeout(() => resolve(Response.json({ session_binding: BINDING_A, same_member: true, ended: false })), probeDelay);
+	}) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const events: string[] = [];
+	const signals: AbortSignal[] = [];
+	const headersSeen: Array<string | null> = [];
+	const pendingEdits: Array<() => void> = [];
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) {
+			events.push('logout');
+			return Promise.resolve(new Response(null, { status: 204 }));
+		}
+		const n = events.filter((e) => e.startsWith('start-')).length + 1;
+		events.push(`start-${n}`);
+		if (init.signal) signals.push(init.signal);
+		headersSeen.push(new Headers(init.headers).get('x-nntune-session-binding'));
+		return new Promise<Response>((resolve) => {
+			pendingEdits.push(() => {
+				events.push(`done-${n}`);
+				resolve(new Response(null, { status: 204 }));
+			});
+		});
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(pendingEdits).toHaveLength(1));
+	const out = afterEdits('/v1/session/logout', async (sendFn) => {
+		await sendFn('https://api.example.test/v1/session/logout', { method: 'POST' });
+		return true;
+	}, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await turn();
+	expect(signals[0]?.aborted).toBe(false);
+	pendingEdits[0]!();
+	await vi.waitFor(() => expect(pendingEdits).toHaveLength(2));
+	expect(headersSeen[1]).toBe(BINDING_A);
+	expect(events).not.toContain('logout');
+	pendingEdits[1]!();
+	expect(await out).toBe(true);
+	expect(events).toEqual(['start-1', 'done-1', 'start-2', 'done-2', 'logout']);
+});
+
+it('aborts the held track removal wire and never sends the second removal or logout when session_binding switches to BINDING_B', async () => {
+	prove(BINDING_A, 'first');
+	sessions = () => Response.json({ session_binding: BINDING_B, same_member: false, ended: false });
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const signals: AbortSignal[] = [];
+	let sends = 0;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		sends++;
+		if (init.signal) signals.push(init.signal);
+		return new Promise<Response>(() => {});
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(sends).toBe(1));
+	const logoutSpy = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', logoutSpy, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(signals[0]?.aborted).toBe(true);
+	expect(sends).toBe(1);
+	expect(logoutSpy).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+});
+
+it('hands off via SW leave with verifyBinding and binding without overwriting AUTH_GENERATION_KEY when pagehide fires during likes/session verification', async () => {
+	prove(BINDING_A, 'first');
+	let resolveProbe!: (res: Response) => void;
+	sessions = () => new Promise<Response>((resolve) => (resolveProbe = resolve)) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	const arm = swMessages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	const rotatedGen = window.localStorage.getItem(AUTH_GENERATION_KEY);
+	await vi.waitFor(() => expect(resolveProbe).toBeTypeOf('function'));
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages).toContainEqual({
+		type: 'leave',
+		id: arm.id,
+		base: 'https://api.example.test',
+		path: '/v1/session/logout',
+		fromGen: 'first',
+		nextGen: rotatedGen,
+		binding: BINDING_A,
+		verifyBinding: true
+	});
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(rotatedGen);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		from: 'first',
+		gen: rotatedGen,
+		binding: BINDING_A,
+		leftAt: expect.any(Number)
+	});
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(true);
+	resolveProbe(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+	resolveEdit();
+});
+
+it('cancels the SW watch and sends no leave on pagehide during generation rotation when no session_binding is known', async () => {
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Promise<Response>(() => {}) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	const arm = swMessages.find((msg) => msg.type === 'arm')!;
+	switchAccount(false);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.some((msg) => msg.type === 'leave')).toBe(false);
+	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(await out).toBe(false);
+	resolveEdit();
 });
 
 it('times out a stalled session re-verification probe without holding AUTH_LOCK and rejects with Sign-out interrupted', async () => {

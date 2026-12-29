@@ -28,34 +28,36 @@ export const PENDING_PREFIX = 'nntune.auth.pending.v1.';
 export const PENDING_SIGN_OUT_KEY = 'nntune.auth.pending-signout.v1';
 export const LIVE_SIGN_OUT_LOCK_PREFIX = 'nntune.signout.live.';
 export type PendingSignOutPath = '/v1/session/logout' | '/v1/session/revoke-all';
-export type PendingSignOutState = 'signed-in' | 'signed-out' | 'unknown';
+export type PendingSignOutState = 'signed-in' | 'signed-out' | 'switched' | 'unknown';
 export interface PendingSignOut {
 	readonly id: string;
 	readonly path: PendingSignOutPath;
 	readonly from: string;
 	readonly gen: string;
 	readonly leftAt?: number;
+	readonly binding?: string;
 }
 const PENDING_SIGN_OUT_MS = 20_000;
 const PENDING_SIGN_OUT_PATHS = new Set<string>(['/v1/session/logout', '/v1/session/revoke-all']);
 function parsePendingSignOut(raw: string | null): PendingSignOut | null {
 	if (!raw) return null;
 	try {
-		const value = JSON.parse(raw) as Record<string, unknown>;
+		const { id, path, from, gen, leftAt, binding } = JSON.parse(raw) as Record<string, unknown>;
 		if (
-			typeof value?.id !== 'string' || !value.id ||
-			typeof value.path !== 'string' || !PENDING_SIGN_OUT_PATHS.has(value.path) ||
-			typeof value.from !== 'string' || !value.from ||
-			typeof value.gen !== 'string' || !value.gen
+			typeof id !== 'string' || !id ||
+			typeof path !== 'string' || !PENDING_SIGN_OUT_PATHS.has(path) ||
+			typeof from !== 'string' || !from ||
+			typeof gen !== 'string' || !gen ||
+			(leftAt !== undefined && (typeof leftAt !== 'number' || !Number.isFinite(leftAt))) ||
+			(binding !== undefined && !validSessionBinding(binding))
 		) return null;
-		const leftAt = value.leftAt;
-		if (leftAt !== undefined && (typeof leftAt !== 'number' || !Number.isFinite(leftAt))) return null;
 		return {
-			id: value.id,
-			path: value.path as PendingSignOutPath,
-			from: value.from,
-			gen: value.gen,
-			...(leftAt !== undefined && { leftAt })
+			id,
+			path: path as PendingSignOutPath,
+			from,
+			gen,
+			...(leftAt !== undefined && { leftAt }),
+			...(binding && { binding })
 		};
 	} catch { return null; }
 }
@@ -112,13 +114,13 @@ if (typeof window !== 'undefined') {
 	});
 }
 
-async function notifySignOutWorkerAuthMutation(): Promise<void> {
+async function notifySignOutWorkerAuthMutation(msg: Record<string, unknown> = { type: 'auth-mutation' }): Promise<void> {
 	const sw = globalThis.navigator?.serviceWorker;
 	if (!sw) return;
 	const notify = (worker: ServiceWorker | null | undefined) => new Promise<void>((resolve) => {
 		if (!worker) { resolve(); return; }
 		if (typeof MessageChannel === 'undefined') {
-			try { worker.postMessage({ type: 'auth-mutation' }); } catch {}
+			try { worker.postMessage(msg); } catch {}
 			resolve();
 			return;
 		}
@@ -134,7 +136,7 @@ async function notifySignOutWorkerAuthMutation(): Promise<void> {
 		const timer = setTimeout(finish, SIGN_OUT_SW_ACK_MS);
 		channel.port1.onmessage = finish;
 		try {
-			worker.postMessage({ type: 'auth-mutation' }, [channel.port2]);
+			worker.postMessage(msg, [channel.port2]);
 		} catch {
 			finish();
 		}
@@ -390,12 +392,14 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 				if (revocation) throw stale;
 				clear = await markBeforeDispatch(signal, true);
 				assertIntent();
-			} else if (!revocation) {
+			} else if (!revocation && !readPendingSignOut()?.binding) {
 				clearPendingSignOut();
 			}
 			signal.throwIfAborted();
 			dispatched = true;
-			return await dispatch();
+			const result = await dispatch();
+			if (!revocation && (!(result instanceof Response) || result.ok)) clearPendingSignOut();
+			return result;
 		} finally {
 			if (!dispatched || invalidateGeneration()) clearLater(clear);
 		}
@@ -432,6 +436,7 @@ export async function runPendingSignOut(
 ): Promise<'signed-out' | 'stale' | 'live' | 'unknown'> {
 	const locks = globalThis.navigator?.locks;
 	const matches = () => {
+		if (marker.binding) return true;
 		const current = generation();
 		return current === marker.from || current === marker.gen;
 	};
@@ -445,7 +450,7 @@ export async function runPendingSignOut(
 			return 'live';
 		}
 		const state = await verify();
-		if (!matches()) {
+		if (!matches() || state === 'switched') {
 			clearPendingSignOut(marker.id);
 			return 'stale';
 		}
@@ -455,7 +460,7 @@ export async function runPendingSignOut(
 		}
 		if (state !== 'signed-in') return 'unknown';
 		if (globalThis.navigator?.serviceWorker) {
-			await notifySignOutWorkerAuthMutation();
+			await notifySignOutWorkerAuthMutation({ type: 'cancel', id: marker.id });
 			if (!matches()) {
 				clearPendingSignOut(marker.id);
 				return 'stale';

@@ -31,6 +31,8 @@ class Site {
 	swSlow = 0;
 	/** Non-zero HTTP status returned by /v1/auth/magic/finish without setting a cookie. */
 	magicFailStatus = 0;
+	/** How long /v1/me/likes/session waits before answering. */
+	likesSessionSlow = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -166,7 +168,14 @@ class Site {
 		const song = tracks.find(({ mbid }) => pathname === `/v1/tracks/${mbid}`);
 		if (song) return json(song);
 		if (pathname === '/api/library') return json([], 200, session);
-		if (pathname === '/v1/me/likes/session') return json({ session_binding: session['x-nntune-session-binding'], same_member: true, items: [] });
+		if (pathname === '/v1/me/likes/session') {
+			if (this.likesSessionSlow > 0) await new Promise<void>((done) => {
+				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.likesSessionSlow);
+				timer.unref?.();
+				this.timers.add(timer);
+			});
+			return json({ session_binding: session['x-nntune-session-binding'], same_member: true, items: [] });
+		}
 		if (pathname === '/v1/me/settings') return json({ show_unavailable: true });
 		if (pathname === '/v1/me/subscription') return json({ state: 'no_subscription', planId: null, status: null, currentPeriodEnd: null, graceUntil: null, cancelAtPeriodEnd: false });
 		return json({ code: 'not_found', message: 'x', retryable: false }, 404);
@@ -653,9 +662,113 @@ for (const button of buttons) {
 		expect((await magicResponse).status()).toBe(401);
 		await page.waitForURL('**/login', { timeout: 10_000 });
 		expect(site.outs).toEqual([sent]);
+		expect(site.songs()).toBe(3);
 		await Promise.all([page.waitForEvent('close'), page.close()]);
 		const reopen = await context.newPage();
 		await expectSignedOutPage(reopen, site.origin);
+	});
+
+	for (const delayBeforePress of [false, true]) {
+		test(`Chromium ${button}: rejected magic-link (401) with 1450 ms likes/session delay (beforePress=${delayBeforePress}) saves both removals and signs out`, async ({ context, site }) => {
+			site.magicFailStatus = 401;
+			const other = await context.newPage();
+			await other.goto(`${site.origin}/auth/magic?token=b`);
+			await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+			const page = await edit(context, site, button, 2, 1600);
+			page.on('dialog', (dialog) => void dialog.accept());
+			if (delayBeforePress) site.likesSessionSlow = 1450;
+			await press(page);
+			await sleep(400);
+			site.likesSessionSlow = 1450;
+			const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+			await other.getByRole('button', { name: /sign in with this link/i }).click();
+			expect((await magicResponse).status()).toBe(401);
+			await page.waitForURL('**/login', { timeout: 10_000 });
+			expect(site.outs).toEqual([sent]);
+			expect(site.songs()).toBe(3);
+		});
+	}
+
+	test(`Chromium ${button}: closing tab 450 ms after rejected 401 while likes/session takes 1450 ms still signs out`, async ({ context, site }) => {
+		site.magicFailStatus = 401;
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 2, 1600);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(400);
+		site.likesSessionSlow = 1450;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(401);
+		await sleep(450);
+		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+		const reopen = await context.newPage();
+		await expectSignedOutPage(reopen, site.origin);
+	});
+
+	test(`Chromium ${button}: closing tab 450 ms after genuine 200 switch while likes/session takes 1450 ms keeps Member B signed in`, async ({ context, site }) => {
+		site.magicFailStatus = 0;
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 2, 1600);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(400);
+		site.likesSessionSlow = 1450;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(200);
+		await sleep(450);
+		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		await sleep(2500);
+		const bStatus = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+		expect(site.outs).toEqual([]);
+		expect(site.signedIn.has('B')).toBe(true);
+		expect(bStatus).toBe(200);
+	});
+
+	test(`persistent Chromium ${button}: whole-browser quit during 401 and 1450 ms likes/session finishes sign-out on reopen`, async ({ site }) => {
+		test.setTimeout(90_000);
+		site.magicFailStatus = 401;
+		const dir = mkdtempSync(join(tmpdir(), 'nntune-ch-401-quit-'));
+		let context: BrowserContext | undefined;
+		try {
+			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+			const other = await context.newPage();
+			await other.goto(`${site.origin}/auth/magic?token=b`);
+			await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+			const page = await edit(context, site, button, 2, 1600);
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await sleep(400);
+			site.likesSessionSlow = 1450;
+			site.dropLogout = true;
+			const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+			await other.getByRole('button', { name: /sign in with this link/i }).click();
+			expect((await magicResponse).status()).toBe(401);
+			await sleep(450);
+			const closed = new Promise<void>((resolve) => context!.once('close', () => resolve()));
+			const cdp = await context.newCDPSession(page);
+			await cdp.send('Browser.close').catch(() => {});
+			await Promise.race([closed, sleep(2000)]);
+			await context.close().catch(() => {});
+			site.dropLogout = false;
+			site.likesSessionSlow = 0;
+			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+			const reopened = await context.newPage();
+			await reopened.goto(`${site.origin}/library`);
+			await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+			await expect(reopened).toHaveURL(/\/login/, { timeout: 10_000 });
+			const status = await reopened.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+			expect(status).toBe(401);
+		} finally {
+			await context?.close().catch(() => {});
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	for (const serviceWorkers of ['allow', 'block'] as const) {

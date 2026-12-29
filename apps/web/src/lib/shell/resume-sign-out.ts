@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
 	clearPendingSignOut, generation, KEEPS_UNSENT, LIVE_SIGN_OUT_LOCK_PREFIX, PAGE, readPendingSignOut,
-	runPendingSignOut, subscribeAuthFenceInvalidation, type PendingSignOutState
+	runPendingSignOut, subscribeAuthFenceInvalidation, validSessionBinding, type PendingSignOutState
 } from '../auth-fence.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
@@ -66,7 +66,7 @@ async function isSignOutTabAlive(id: string): Promise<boolean> {
 	}
 }
 
-async function querySignOutWorkerStatus(id: string, signal: AbortSignal): Promise<{ ok: boolean; handled?: boolean } | null> {
+async function querySignOutWorkerStatus(id: string, signal: AbortSignal): Promise<{ ok: boolean; handled?: boolean; switched?: boolean } | null> {
 	const sw = globalThis.navigator?.serviceWorker;
 	if (!sw || typeof MessageChannel === 'undefined' || signal.aborted) return null;
 	let worker: ServiceWorker | null | undefined = sw.controller;
@@ -85,10 +85,10 @@ async function querySignOutWorkerStatus(id: string, signal: AbortSignal): Promis
 		}
 	}
 	if (!worker || signal.aborted) return null;
-	return await new Promise<{ ok: boolean; handled?: boolean } | null>((resolve) => {
+	return await new Promise<{ ok: boolean; handled?: boolean; switched?: boolean } | null>((resolve) => {
 		let done = false;
 		const channel = new MessageChannel();
-		const finish = (value: { ok: boolean; handled?: boolean } | null) => {
+		const finish = (value: { ok: boolean; handled?: boolean; switched?: boolean } | null) => {
 			if (done) return;
 			done = true;
 			clearTimeout(timer);
@@ -103,7 +103,8 @@ async function querySignOutWorkerStatus(id: string, signal: AbortSignal): Promis
 			if (data && typeof data === 'object' && 'ok' in data) {
 				finish({
 					ok: Boolean(data.ok),
-					...('handled' in data && data.handled ? { handled: true } : {})
+					...('handled' in data && data.handled ? { handled: true } : {}),
+					...('switched' in data && data.switched ? { switched: true } : {})
 				});
 			} else {
 				finish(null);
@@ -123,6 +124,7 @@ export function resumePendingSignOut(): Promise<boolean> {
 	const marker = readPendingSignOut();
 	if (!marker) return Promise.resolve(false);
 	const matches = () => {
+		if (marker.binding) return true;
 		const current = generation();
 		return current === marker.from || current === marker.gen;
 	};
@@ -135,9 +137,18 @@ export function resumePendingSignOut(): Promise<boolean> {
 		const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
 		const guard = new AbortController();
 		let aborted = false;
+		let invalidated = false;
 		subscribeAuthFenceInvalidation(() => {
-			aborted = true;
-			guard.abort();
+			if (!marker.binding) {
+				aborted = true;
+				guard.abort();
+				return;
+			}
+			invalidated = true;
+			if (readPendingSignOut()?.id !== marker.id) {
+				aborted = true;
+				guard.abort();
+			}
 		}, guard.signal);
 		const verify = async (): Promise<PendingSignOutState> => {
 			try {
@@ -148,8 +159,12 @@ export function resumePendingSignOut(): Promise<boolean> {
 					redirect: 'error',
 					headers: { ...PAGE, accept: 'application/json' }
 				}, guard.signal);
-				if (response.status === 401) return 'signed-out';
-				return response.ok ? 'signed-in' : 'unknown';
+				if (response.status === 401 || response.status === 403) return 'signed-out';
+				if (!response.ok) return 'unknown';
+				if (!marker.binding) return 'signed-in';
+				const body = await response.json().catch(() => null) as { session_binding?: unknown } | null;
+				if (!validSessionBinding(body?.session_binding)) return 'unknown';
+				return body.session_binding === marker.binding ? 'signed-in' : 'switched';
 			} catch {
 				return 'unknown';
 			}
@@ -169,7 +184,19 @@ export function resumePendingSignOut(): Promise<boolean> {
 					if (!matches()) clearPendingSignOut(marker.id);
 					return false;
 				}
+				if (swStatus?.switched) {
+					clearPendingSignOut(marker.id);
+					return false;
+				}
 				if (swStatus?.ok) {
+					if (invalidated && marker.binding) {
+						const check = await verify();
+						if (check === 'switched') {
+							clearPendingSignOut(marker.id);
+							return false;
+						}
+						if (check !== 'signed-out') return false;
+					}
 					clearPendingSignOut(marker.id);
 					await finishLocally();
 					return true;
@@ -179,6 +206,10 @@ export function resumePendingSignOut(): Promise<boolean> {
 						const state = await verify();
 						if (aborted || !matches()) {
 							if (!matches()) clearPendingSignOut(marker.id);
+							return false;
+						}
+						if (state === 'switched') {
+							clearPendingSignOut(marker.id);
 							return false;
 						}
 						if (state === 'signed-out') {

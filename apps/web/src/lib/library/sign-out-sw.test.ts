@@ -483,4 +483,120 @@ describe('sign-out-sw.js', () => {
 		await sw.drain();
 		expect(sw.fetchMock).not.toHaveBeenCalled();
 	});
+
+	const BINDING_A = `${'A'.repeat(42)}A`;
+	const BINDING_B = `${'B'.repeat(42)}A`;
+
+	it('keeps a binding-tagged armed watch across auth-mutation, verifies under exclusive AUTH_LOCK, and acts on match/401/403/switch/500', async () => {
+		for (const scenario of ['match', '401', '403', 'switch', '500', 'invalid'] as const) {
+			const calls: string[] = [];
+			const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+				calls.push(`${init?.method ?? 'GET'} ${url}`);
+				if (url.endsWith('/v1/me/likes/session')) {
+					if (scenario === '401') return new Response(null, { status: 401 });
+					if (scenario === '403') return new Response(null, { status: 403 });
+					if (scenario === '500') return new Response(null, { status: 500 });
+					if (scenario === 'invalid') return Response.json({ session_binding: 'bad' });
+					return Response.json({ session_binding: scenario === 'switch' ? BINDING_B : BINDING_A });
+				}
+				return new Response(null, { status: 204 });
+			});
+			const sw = createSwHarness({ fetch: fetchMock });
+			const watch = sw.holdLock(`nntune.signout.watch.${scenario}`);
+			const arm = sw.sendMessage({
+				type: 'arm',
+				id: scenario,
+				lock: `nntune.signout.watch.${scenario}`,
+				base: 'https://api.nntune.test',
+				path: '/v1/session/logout',
+				fromGen: 'gen-a',
+				nextGen: 'gen-b',
+				binding: BINDING_A
+			});
+			await vi.waitFor(() => expect(arm.reply()).toEqual({ armed: true, hasOther: false }));
+			sw.sendMessage({ type: 'auth-mutation' });
+			watch.release();
+			await sw.drain();
+			const status = sw.sendMessage({ type: 'status', id: scenario }).reply();
+			if (scenario === 'match') {
+				expect(calls).toEqual([
+					'GET https://api.nntune.test/v1/me/likes/session',
+					'POST https://api.nntune.test/v1/session/logout'
+				]);
+				expect(status).toEqual({ ok: true });
+			} else if (scenario === '401' || scenario === '403') {
+				expect(calls).toEqual(['GET https://api.nntune.test/v1/me/likes/session']);
+				expect(status).toEqual({ ok: true });
+			} else if (scenario === 'switch') {
+				expect(calls).toEqual(['GET https://api.nntune.test/v1/me/likes/session']);
+				expect(status).toEqual({ ok: false, handled: true, switched: true });
+			} else {
+				expect(calls).toEqual(['GET https://api.nntune.test/v1/me/likes/session']);
+				expect(status).toEqual({ ok: false, handled: true });
+			}
+		}
+	});
+
+	it('waits for exclusive AUTH_LOCK and verifies binding on leave (armed, cold, and upgraded via bind)', async () => {
+		let currentBinding = BINDING_A;
+		const calls: string[] = [];
+		const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+			calls.push(`${init?.method ?? 'GET'} ${url}`);
+			if (url.endsWith('/v1/me/likes/session')) return Response.json({ session_binding: currentBinding });
+			return new Response(null, { status: 204 });
+		});
+		const sw = createSwHarness({ fetch: fetchMock });
+
+		// Upgrade an already-armed entry via bind, hold AUTH_LOCK exclusively, then leave with verifyBinding.
+		const watch = sw.holdLock('nntune.signout.watch.bind-test');
+		const arm = sw.sendMessage({
+			type: 'arm',
+			id: 'bind-test',
+			lock: 'nntune.signout.watch.bind-test',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-b'
+		});
+		await vi.waitFor(() => expect(arm.reply()).toEqual({ armed: true, hasOther: false }));
+		expect(sw.sendMessage({ type: 'bind', id: 'bind-test', base: 'https://api.nntune.test', binding: BINDING_A }).reply()).toEqual({ ok: true });
+		sw.sendMessage({ type: 'auth-mutation' });
+		const auth = sw.holdLock(AUTH_LOCK, 'exclusive');
+		const leave = sw.sendMessage({
+			type: 'leave',
+			id: 'bind-test',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/logout',
+			fromGen: 'gen-a',
+			nextGen: 'gen-c',
+			binding: BINDING_A,
+			verifyBinding: true
+		});
+		setTimeout(() => auth.release(), 80);
+		await sw.drain();
+		watch.release();
+		expect(leave.reply()).toEqual({ ok: true });
+		expect(calls).toEqual([
+			'GET https://api.nntune.test/v1/me/likes/session',
+			'POST https://api.nntune.test/v1/session/logout'
+		]);
+
+		// Cold restart leave with verifyBinding and switched session refuses logout.
+		calls.length = 0;
+		currentBinding = BINDING_B;
+		const coldLeave = sw.sendMessage({
+			type: 'leave',
+			id: 'cold-bound',
+			base: 'https://api.nntune.test',
+			path: '/v1/session/revoke-all',
+			fromGen: 'gen-a',
+			nextGen: 'gen-c',
+			binding: BINDING_A,
+			verifyBinding: true
+		});
+		await sw.drain();
+		expect(coldLeave.reply()).toEqual({ ok: false });
+		expect(sw.sendMessage({ type: 'status', id: 'cold-bound' }).reply()).toEqual({ ok: false, handled: true, switched: true });
+		expect(calls).toEqual(['GET https://api.nntune.test/v1/me/likes/session']);
+	});
 });
