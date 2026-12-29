@@ -1650,7 +1650,10 @@ it('cancels the SW watch and sends no leave on pagehide during generation rotati
 	window.dispatchEvent(new Event('pagehide'));
 	expect(swMessages.some((msg) => msg.type === 'leave')).toBe(false);
 	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
-	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	const saved = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY) ?? 'null') as { id: string; from: string; gen: string } | null;
+	expect(saved).toMatchObject({ id: arm.id, from: 'first' });
+	expect(saved!.from).not.toBe(window.localStorage.getItem(AUTH_GENERATION_KEY));
+	expect(saved!.gen).not.toBe(window.localStorage.getItem(AUTH_GENERATION_KEY));
 	expect(await out).toBe(false);
 	resolveEdit();
 });
@@ -1819,6 +1822,63 @@ it('rejects with Sign-out interrupted and displays Could not sign out toast when
 	expect(window.location.href).toBe('/library');
 	expect((await toasts()).map(({ message }) => message)).toContain('Could not sign out. Please try again.');
 	answer(0);
+});
+
+it.each([
+	{ status: 401, expectLogout: true, expectToast: false },
+	{ status: 200, expectLogout: false, expectToast: false },
+	{ status: 500, expectLogout: false, expectToast: true }
+] as const)('open tab without originalBinding handles runAuthMutation HTTP $status accurately', async ({ status, expectLogout, expectToast }) => {
+	let exclusiveHeld = false;
+	const waiters: Array<() => void> = [];
+	const releaseExclusive = () => {
+		exclusiveHeld = false;
+		const ready = waiters.splice(0);
+		for (const wake of ready) wake();
+	};
+	vi.stubGlobal('navigator', {
+		...globalThis.navigator,
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+				if (name !== AUTH_LOCK) return cb({ name, mode: opts?.mode ?? 'exclusive' });
+				const mode = opts?.mode ?? 'exclusive';
+				if (opts?.ifAvailable) return cb(exclusiveHeld ? null : { name, mode });
+				while (exclusiveHeld) await new Promise<void>((resolve) => waiters.push(resolve));
+				if (mode === 'exclusive') exclusiveHeld = true;
+				try {
+					return await cb({ name, mode });
+				} finally {
+					if (mode === 'exclusive') releaseExclusive();
+				}
+			}
+		}
+	});
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Promise<Response>(() => {}) as unknown as Response;
+	const { out, writes, answer } = await signOutAfterEdits();
+	await turn();
+	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true));
+	const { runAuthMutation } = await import('../auth-fence.js');
+	await runAuthMutation(new AbortController().signal, async () => new Response(null, { status }));
+	if (expectLogout) {
+		await vi.waitFor(() => expect(writes()).toContain(REMOVED[0]));
+		answer(0);
+		await vi.waitFor(() => expect(writes()).toContain(REMOVED[1]));
+		answer(1);
+		await out;
+		expect(writes()).toEqual([...REMOVED, LOGOUT]);
+		expect(window.location.href).toBe('/login');
+	} else {
+		await out;
+		expect(writes()).not.toContain(LOGOUT);
+		expect(window.location.href).toBe('/library');
+		answer(0);
+	}
+	const messages = (await toasts()).map(({ message }) => message);
+	if (expectToast) expect(messages).toContain('Could not sign out. Please try again.');
+	else expect(messages).not.toContain('Could not sign out. Please try again.');
 });
 
 it('preserves concurrent mixed add() edits to two playlists across a rejected 401 rotation when one finishes earlier', async () => {

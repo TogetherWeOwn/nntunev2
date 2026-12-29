@@ -60,15 +60,12 @@ describe('resumePendingSignOut', () => {
 		async (path) => {
 			const marker: PendingSignOut = { id: 'm1', path, from: 'gen-a', gen: 'gen-b' };
 			const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-a', marker);
-			fetchMock
-				.mockResolvedValueOnce(Response.json({ session_binding: 'x' }, { status: 200 }))
-				.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+			fetchMock.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
 			const { resumePendingSignOut } = await import('./resume-sign-out.js');
 			expect(await resumePendingSignOut()).toBe(true);
-			expect(fetchMock).toHaveBeenCalledTimes(2);
-			expect(fetchMock.mock.calls[0]![0]).toBe('https://api.example.test/v1/me/likes/session');
-			expect(fetchMock.mock.calls[1]![0]).toBe(`https://api.example.test${path}`);
-			expect(fetchMock.mock.calls[1]![1]).toMatchObject({
+			expect(fetchMock).toHaveBeenCalledOnce();
+			expect(fetchMock.mock.calls[0]![0]).toBe(`https://api.example.test${path}`);
+			expect(fetchMock.mock.calls[0]![1]).toMatchObject({
 				method: 'POST',
 				credentials: 'include',
 				headers: {
@@ -76,7 +73,7 @@ describe('resumePendingSignOut', () => {
 					'x-nntune-session-binding': 'keeps-unsent'
 				}
 			});
-			expect(fetchMock.mock.calls[1]![1]?.keepalive).toBeUndefined();
+			expect(fetchMock.mock.calls[0]![1]?.keepalive).toBeUndefined();
 			expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 			expect(entries.get(AUTH_GENERATION_KEY)).not.toBe('gen-a');
 			expect(invalidateLibraryCache).toHaveBeenCalledOnce();
@@ -89,24 +86,34 @@ describe('resumePendingSignOut', () => {
 	it('finishes pending sign-out on public / without redirecting', async () => {
 		const marker: PendingSignOut = { id: 'm2', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
 		const { entries, fetchMock, replace } = setupBrowser('/', 'gen-a', marker);
-		fetchMock
-			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
-			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		fetchMock.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
 		const { resumePendingSignOut } = await import('./resume-sign-out.js');
 		expect(await resumePendingSignOut()).toBe(true);
 		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 		expect(replace).not.toHaveBeenCalled();
 	});
 
-	it('clears the marker and skips POST when the server already answers 401', async () => {
-		const marker: PendingSignOut = { id: 'm3', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
-		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-a', marker);
-		fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
-		const { resumePendingSignOut } = await import('./resume-sign-out.js');
-		expect(await resumePendingSignOut()).toBe(true);
-		expect(fetchMock).toHaveBeenCalledOnce();
-		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
-		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	it('clears the marker and skips POST when a bound probe answers 401, and finishes on POST 401 when unbound without leftAt', async () => {
+		const boundMarker: PendingSignOut = { id: 'm3', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', binding: BINDING_A };
+		const bound = setupBrowser('/library', 'gen-a', boundMarker);
+		bound.fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const mod1 = await import('./resume-sign-out.js');
+		expect(await mod1.resumePendingSignOut()).toBe(true);
+		expect(bound.fetchMock).toHaveBeenCalledOnce();
+		expect(bound.fetchMock.mock.calls[0]![0]).toBe('https://api.example.test/v1/me/likes/session');
+		expect(bound.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(bound.replace).toHaveBeenCalledExactlyOnceWith('/login');
+
+		vi.resetModules();
+		const unboundMarker: PendingSignOut = { id: 'm3b', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+		const unbound = setupBrowser('/library', 'gen-a', unboundMarker);
+		unbound.fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+		const mod2 = await import('./resume-sign-out.js');
+		expect(await mod2.resumePendingSignOut()).toBe(true);
+		expect(unbound.fetchMock).toHaveBeenCalledOnce();
+		expect(unbound.fetchMock.mock.calls[0]![0]).toBe('https://api.example.test/v1/session/logout');
+		expect(unbound.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(unbound.replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});
 
 	it('skips POST when a recent leftAt sign-out finishes during the settle window', async () => {
@@ -232,13 +239,10 @@ describe('resumePendingSignOut', () => {
 			})
 		};
 		vi.stubGlobal('navigator', { serviceWorker: { controller } });
-		fetchMock
-			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }))
-			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		fetchMock.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
 		const { resumePendingSignOut } = await import('./resume-sign-out.js');
 		expect(await resumePendingSignOut()).toBe(true);
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-			'https://api.example.test/v1/me/likes/session',
 			'https://api.example.test/v1/session/logout'
 		]);
 		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
@@ -321,5 +325,81 @@ describe('resumePendingSignOut', () => {
 		expect(err500.fetchMock).toHaveBeenCalledOnce();
 		expect(err500.entries.has(PENDING_SIGN_OUT_KEY)).toBe(true);
 		expect(err500.replace).not.toHaveBeenCalled();
+	});
+
+	it('signs out an unbound no-leftAt marker directly even when likes/session would return 503', async () => {
+		const marker: PendingSignOut = { id: 'mu-direct', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-a', marker);
+		fetchMock.mockImplementation(async (url: string) =>
+			String(url).endsWith('/v1/me/likes/session')
+				? new Response(null, { status: 503 })
+				: Response.json({ ok: true }, { status: 200 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		expect(await resumePendingSignOut()).toBe(true);
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://api.example.test/v1/session/logout']);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
+
+	it('waits for AUTH_LOCK before rejecting an unbound marker during an in-flight 401, and skips on 200 or 500', async () => {
+		for (const outcome of ['401', '200', '500'] as const) {
+			vi.resetModules();
+			const marker: PendingSignOut = { id: `mu-lock-${outcome}`, path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' };
+			const env = setupBrowser('/library', 'gen-rotated-mid', marker);
+			let releaseLock!: () => void;
+			let lockHeld = true;
+			const lockWait = new Promise<void>((resolve) => (releaseLock = resolve));
+			vi.stubGlobal('navigator', {
+				locks: {
+					request: vi.fn(async (name: string, optsOrCb: LockOptions | ((lock: Lock | null) => unknown), maybeCb?: (lock: Lock | null) => unknown) => {
+						const opts = typeof optsOrCb === 'function' ? undefined : optsOrCb;
+						const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!;
+						if (name === 'nntune.auth.cookie-transition.v1' && !opts?.ifAvailable && lockHeld) {
+							await lockWait;
+						}
+						return cb({ name, mode: opts?.mode ?? 'exclusive' } as Lock);
+					})
+				}
+			});
+			env.fetchMock.mockResolvedValue(Response.json({ ok: true }, { status: 200 }));
+			const { resumePendingSignOut } = await import('./resume-sign-out.js');
+			const work = resumePendingSignOut();
+			await Promise.resolve();
+			expect(env.entries.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+			if (outcome === '401') {
+				env.entries.set(AUTH_GENERATION_KEY, 'gen-after-401');
+				env.entries.set(PENDING_SIGN_OUT_KEY, JSON.stringify({ ...marker, from: 'gen-after-401', gen: 'gen-after-401' }));
+			} else if (outcome === '200') {
+				env.entries.delete(PENDING_SIGN_OUT_KEY);
+			} else {
+				env.entries.set(AUTH_GENERATION_KEY, 'gen-after-500');
+			}
+			lockHeld = false;
+			releaseLock();
+			const done = await work;
+			expect(done).toBe(outcome === '401');
+			expect(env.fetchMock).toHaveBeenCalledTimes(outcome === '401' ? 1 : 0);
+			expect(env.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+			if (outcome === '401') expect(env.replace).toHaveBeenCalledExactlyOnceWith('/login');
+			else expect(env.replace).not.toHaveBeenCalled();
+		}
+	});
+
+	it('recovers an unbound leftAt marker after a 401 rotation interrupts the settle poll', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000);
+		const marker: PendingSignOut = { id: 'mu-settle-401', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', leftAt: 9_900 };
+		const { entries, fetchMock, replace, switchGen } = setupBrowser('/library', 'gen-b', marker);
+		fetchMock.mockImplementation(async (url: string) =>
+			Response.json({ ok: true }, { status: url.endsWith('/logout') ? 200 : 200 }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		const work = resumePendingSignOut();
+		await vi.advanceTimersByTimeAsync(200);
+		entries.set(PENDING_SIGN_OUT_KEY, JSON.stringify({ ...marker, from: 'gen-after-401', gen: 'gen-after-401' }));
+		switchGen('gen-after-401', true);
+		expect(await work).toBe(true);
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/v1/session/logout'))).toHaveLength(1);
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});
 });

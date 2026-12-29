@@ -3,6 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, StaleSessionError } from '#lib/api/client.js';
+	import { PENDING_SIGN_OUT_KEY } from '#lib/auth-fence.js';
 	import { invalidateLibraryCache, ownerInDoubt } from '#lib/library/cache.js';
 	import {
 		clearSignedInEmail,
@@ -74,6 +75,16 @@
 			}
 			signedInEmail = readSignedInEmail();
 			status = 'error';
+			try {
+				if (window.localStorage.getItem(PENDING_SIGN_OUT_KEY)) {
+					void import('#lib/shell/resume-sign-out.js')
+						.then(({ resumePendingSignOut }) => resumePendingSignOut())
+						.then((done) => {
+							if (done && mounted) signedInEmail = null;
+						})
+						.catch(() => {});
+				}
+			} catch {}
 		}
 	}
 

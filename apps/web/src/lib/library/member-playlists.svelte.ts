@@ -5,7 +5,7 @@ import {
 } from '../api/playlist-client.js';
 import {
 	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
-	observeAccountSession, PAGE, PENDING_PREFIX, SESSION_BINDING_HEADER, signingIn, signInSettled,
+	observeAccountSession, PAGE, PENDING_PREFIX, readPendingSignOut, SESSION_BINDING_HEADER, signingIn, signInSettled,
 	subscribeAuthFenceInvalidation, validSessionBinding, writePendingSignOut, type AccountSession
 } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
@@ -272,7 +272,7 @@ function makeWireFetch(
 		const wire = new AbortController();
 		let held = false;
 		const onAbort = () => {
-			if (signOutHold && signOutHold.holding && signOutHold.epoch === at && signOutHold.binding() && ownerSignal.aborted) {
+			if (signOutHold && signOutHold.holding && signOutHold.epoch === at && ownerSignal.aborted) {
 				held = true;
 				signOutHold.wires.push(wire);
 				return;
@@ -357,7 +357,7 @@ function createMemberPlaylists() {
 	}));
 
 	function forget() {
-		if (signOutHold && signOutHold.holding && signOutHold.epoch === epoch && signOutHold.binding()) {
+		if (signOutHold && signOutHold.holding && signOutHold.epoch === epoch) {
 			signOutHold.interrupted.push(...activeWrites);
 		}
 		activeWrites = [];
@@ -1401,6 +1401,7 @@ export async function afterEdits(
 	const held = heldAccountSession();
 	const deadline = Date.now() + SIGN_OUT_MS;
 	let sent = false, sendRejected = false, left = false, stale = false, finishing = false;
+	let wroteMarker = false, keepMarker = false;
 	let verifiedSameSession = false, interruptedUnverified = false;
 	let verification: Promise<boolean> | undefined;
 	let onLeave: (() => void) | undefined;
@@ -1428,6 +1429,7 @@ export async function afterEdits(
 	const writeInitialMarker = () => {
 		if (answered && currentSignIn && known && !stale && !disarmed && !left && !sent && generation() === currentSignIn && !authPending()) {
 			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: next, ...bindingField() });
+			wroteMarker = true;
 		}
 	};
 	if (answered && currentSignIn && !originalBinding) {
@@ -1461,10 +1463,11 @@ export async function afterEdits(
 		if (!known && checkSigningIn) await checkSigningIn;
 		if (!known || watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) return;
 		writePendingSignOut({ id: armId, path, from: armFrom, gen: armNext, ...bindingField() });
+		wroteMarker = true;
 		if (!sw) {
 			const worker = await registerSignOutWorker(SIGN_OUT_MS);
 			if (watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) {
-				if (watchId === armId && (stale || signOutSwUnavailable || (!originalBinding && generation() !== armFrom))) wakeWait?.();
+				if (watchId === armId && (stale || signOutSwUnavailable)) wakeWait?.();
 				return;
 			}
 			if (!worker) {
@@ -1520,12 +1523,64 @@ export async function afterEdits(
 		if (answered && !originalBinding && currentSignIn) {
 			originalBinding = cachedSessionBinding(currentSignIn);
 		}
-		if (!answered || !originalBinding || left || sent) {
-			return Promise.resolve(failVerification(Boolean(answered && !originalBinding && !left && !sent)));
+		if (!answered || left || sent) {
+			return Promise.resolve(failVerification(false));
 		}
 		const run = (async (): Promise<boolean> => {
 			const locks = globalThis.navigator?.locks;
 			const verifyDeadline = Math.max(deadline, Date.now() + VERIFY_TOTAL_MS);
+			const recoverSameSession = (candidateGen: string): true => {
+				const oldWatchId = watchId;
+				const oldReleaseWatch = releaseWatch;
+				const oldReleaseLive = releaseLive;
+				const oldSw = sw;
+				const hadOldArm = armPosted;
+				currentSignIn = candidateGen;
+				if (originalBinding) sessionBinding = { gen: candidateGen, binding: originalBinding };
+				else void captureSessionBinding(candidateGen);
+				known = true;
+				verifiedSameSession = true;
+				stale = false;
+				next = crypto.randomUUID();
+				watchId = crypto.randomUUID();
+				watchLock = `nntune.signout.watch.${watchId}`;
+				liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
+				disarmed = false;
+				armPosted = false;
+				releaseWatch = undefined;
+				releaseLive = undefined;
+				writeInitialMarker();
+				if (oldSw && hadOldArm) {
+					try { oldSw.postMessage({ type: 'cancel', id: oldWatchId }); } catch {}
+				}
+				oldReleaseWatch?.();
+				const newWatchId = watchId;
+				const newLiveLock = liveLock;
+				if (locks) {
+					void locks.request(newLiveLock, () => new Promise<void>((resolve) => {
+						if (watchId !== newWatchId || stale || disarmed || left || sent || generation() !== currentSignIn || authPending()) {
+							oldReleaseLive?.();
+							resolve();
+							return;
+						}
+						releaseLive = resolve;
+						oldReleaseLive?.();
+						writeInitialMarker();
+						void armWatch();
+					})).catch(() => {
+						oldReleaseLive?.();
+						if (watchId === newWatchId && !stale && !disarmed && !left && !sent && generation() === currentSignIn) {
+							writeInitialMarker();
+							void armWatch();
+						}
+					});
+				} else {
+					oldReleaseLive?.();
+					writeInitialMarker();
+					void armWatch();
+				}
+				return true;
+			};
 			while (!left && !sent && !guard.signal.aborted) {
 				const waitRemaining = verifyDeadline - Date.now();
 				if (waitRemaining <= 0) break;
@@ -1562,6 +1617,22 @@ export async function afterEdits(
 					if (Date.now() >= verifyDeadline) break;
 					continue;
 				}
+				if (!originalBinding && currentSignIn) {
+					originalBinding = cachedSessionBinding(currentSignIn);
+				}
+				if (!originalBinding) {
+					const latestMarker = readPendingSignOut();
+					if (
+						latestMarker &&
+						latestMarker.id === watchId &&
+						!latestMarker.binding &&
+						latestMarker.from === candidateGen &&
+						latestMarker.gen === candidateGen
+					) {
+						return recoverSameSession(candidateGen);
+					}
+					return failVerification(!wroteMarker || latestMarker?.id === watchId);
+				}
 				const outcome = await probeSessionBinding(base, probeTimeout, guard.signal);
 				if (left || sent || guard.signal.aborted) return false;
 				if (outcome.status === 0) return failVerification(true);
@@ -1570,55 +1641,7 @@ export async function afterEdits(
 					continue;
 				}
 				if (outcome.status === 200 && outcome.binding === originalBinding) {
-					const oldWatchId = watchId;
-					const oldReleaseWatch = releaseWatch;
-					const oldReleaseLive = releaseLive;
-					const oldSw = sw;
-					const hadOldArm = armPosted;
-					currentSignIn = candidateGen;
-					sessionBinding = { gen: candidateGen, binding: originalBinding };
-					known = true;
-					verifiedSameSession = true;
-					stale = false;
-					next = crypto.randomUUID();
-					watchId = crypto.randomUUID();
-					watchLock = `nntune.signout.watch.${watchId}`;
-					liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
-					disarmed = false;
-					armPosted = false;
-					releaseWatch = undefined;
-					releaseLive = undefined;
-					writeInitialMarker();
-					if (oldSw && hadOldArm) {
-						try { oldSw.postMessage({ type: 'cancel', id: oldWatchId }); } catch {}
-					}
-					oldReleaseWatch?.();
-					const newWatchId = watchId;
-					const newLiveLock = liveLock;
-					if (locks) {
-						void locks.request(newLiveLock, () => new Promise<void>((resolve) => {
-							if (watchId !== newWatchId || stale || disarmed || left || sent || generation() !== currentSignIn || authPending()) {
-								oldReleaseLive?.();
-								resolve();
-								return;
-							}
-							releaseLive = resolve;
-							oldReleaseLive?.();
-							writeInitialMarker();
-							void armWatch();
-						})).catch(() => {
-							oldReleaseLive?.();
-							if (watchId === newWatchId && !stale && !disarmed && !left && !sent && generation() === currentSignIn) {
-								writeInitialMarker();
-								void armWatch();
-							}
-						});
-					} else {
-						oldReleaseLive?.();
-						writeInitialMarker();
-						void armWatch();
-					}
-					return true;
+					return recoverSameSession(candidateGen);
 				}
 				const unverified =
 					outcome.status !== 401 &&
@@ -1696,7 +1719,9 @@ export async function afterEdits(
 		if (!canTell || !known || stale || !currentSignIn) return;
 		const needsVerify = generation() !== currentSignIn || authPending();
 		if (needsVerify && !originalBinding) {
-			clearPendingSignOut(watchId);
+			guardPage(false);
+			if (authPending()) clearPendingSignOut(watchId);
+			else keepMarker = true;
 			postCancel();
 			abortSignOutHold(myHold);
 			stale = true;
@@ -1869,7 +1894,7 @@ export async function afterEdits(
 		guard.abort();
 		if (answered) window.removeEventListener?.('pagehide', leave, true);
 		let holdLive = false;
-		if (!left) {
+		if (!left && !keepMarker) {
 			postCancel();
 			const rotated = sendRejected && !stale && !authPending() ? generation() : null;
 			if (answered && canTell && currentSignIn && rotated) {

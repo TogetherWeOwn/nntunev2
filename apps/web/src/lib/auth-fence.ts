@@ -380,6 +380,8 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 		if (stale && (epoch !== localEpoch || (original !== undefined && original !== generation()))) throw stale;
 	};
 	const send = async (locked: boolean, clear?: ClearMarker) => {
+		const before = locked && !revocation ? generation() : null;
+		let rejected = false;
 		try {
 			signal.throwIfAborted();
 			assertIntent();
@@ -392,16 +394,23 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 				if (revocation) throw stale;
 				clear = await markBeforeDispatch(signal, true);
 				assertIntent();
-			} else if (!revocation && !readPendingSignOut()?.binding) {
-				clearPendingSignOut();
 			}
 			signal.throwIfAborted();
 			dispatched = true;
 			const result = await dispatch();
-			if (!revocation && (!(result instanceof Response) || result.ok)) clearPendingSignOut();
+			if (!revocation) {
+				if (!(result instanceof Response) || result.ok) clearPendingSignOut();
+				else rejected = result.status >= 400 && result.status < 500;
+			}
 			return result;
 		} finally {
 			if (!dispatched || invalidateGeneration()) clearLater(clear);
+			if (rejected && before) {
+				const after = generation(), marker = readPendingSignOut();
+				if (after && marker && !marker.binding && (marker.from === before || marker.gen === before)) {
+					writePendingSignOut({ ...marker, from: after, gen: after });
+				}
+			}
 		}
 	};
 	try {
@@ -442,8 +451,10 @@ export async function runPendingSignOut(
 	};
 	const run = async (): Promise<'signed-out' | 'stale' | 'live' | 'unknown'> => {
 		const latest = readPendingSignOut();
-		if (!latest || latest.id !== marker.id || !matches()) {
-			if (!matches()) clearPendingSignOut(marker.id);
+		if (!latest || latest.id !== marker.id) return 'stale';
+		marker = latest;
+		if (!matches()) {
+			clearPendingSignOut(marker.id);
 			return 'stale';
 		}
 		if (locks && !await locks.request(`${LIVE_SIGN_OUT_LOCK_PREFIX}${marker.id}`, { mode: 'shared', ifAvailable: true }, (lock) => !!lock)) {

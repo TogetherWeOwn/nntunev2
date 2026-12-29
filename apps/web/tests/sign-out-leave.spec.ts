@@ -259,11 +259,11 @@ const LEAVES: Record<string, (page: Page, site: Site) => Promise<unknown>> = {
 	'opens another site': (page, site) => page.goto(site.elsewhere)
 };
 
-async function expectSignedOutPage(page: Page, origin: string) {
+async function expectSignedOutPage(page: Page, origin: string, timeout = 10_000) {
 	await page.goto(`${origin}/playlist/road`);
-	await expect(page.getByText(/Sign in to see this playlist\.|^Sign in$/).first()).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByText(/Sign in to see this playlist\.|^Sign in$/).first()).toBeVisible({ timeout });
 	await expect(rows(page)).toHaveCount(0);
-	const status = await page.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+	const status = (await page.context().request.get(`${origin}/v1/me/playlists`)).status();
 	expect(status).toBe(401);
 }
 
@@ -859,8 +859,7 @@ for (const button of buttons) {
 				await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
 			}
 			const reopen = await context.newPage();
-			await reopen.goto(`${site.origin}/library`, { waitUntil: 'commit' });
-			expect(await reopen.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status)).toBe(401);
+			await expectSignedOutPage(reopen, site.origin, 20_000);
 		});
 	}
 
@@ -972,8 +971,7 @@ for (const closeTab of [false, true] as const) {
 			await expect(page).toHaveURL(/\/login/, { timeout: 25_000 });
 		}
 		const reopen = await context.newPage();
-		await reopen.goto(`${site.origin}/library`, { waitUntil: 'commit' });
-		expect(await reopen.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status)).toBe(401);
+		await expectSignedOutPage(reopen, site.origin, 20_000);
 	});
 }
 
@@ -1011,7 +1009,7 @@ test('Chromium slow API (2100 ms) the account menu: genuine 200 switch keeps Mem
 });
 
 for (const button of ['the account menu', 'Sign out on Account security'] as const) {
-	test(`Chromium missing session binding (likes/session 503) ${button}: rejected 401 link warns instead of failing silently`, async ({ context, site }) => {
+	test(`Chromium missing session binding (likes/session 503) ${button}: rejected 401 link still signs out`, async ({ context, site }) => {
 		site.likesSessionFailStatus = 503;
 		site.magicFailStatus = 401;
 		const other = await context.newPage();
@@ -1023,11 +1021,166 @@ for (const button of ['the account menu', 'Sign out on Account security'] as con
 		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
 		await other.getByRole('button', { name: /sign in with this link/i }).click();
 		expect((await magicResponse).status()).toBe(401);
+		await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([BUTTONS[button].sent]);
+		await expect(page).toHaveURL(/\/login/, { timeout: 10_000 });
+		expect((await context.request.get(`${site.origin}/v1/me/playlists`)).status()).toBe(401);
+	});
+
+	test(`Chromium missing session binding (likes/session 503) ${button}: ambiguous 500 link warns instead of failing silently`, async ({ context, site }) => {
+		site.likesSessionFailStatus = 503;
+		site.magicFailStatus = 500;
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 1, 1600);
+		await BUTTONS[button].press(page);
+		await sleep(200);
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(500);
 		await expect(page.getByText('Could not sign out. Please try again.')).toBeVisible({ timeout: 10_000 });
 		expect(site.outs).toEqual([]);
 		expect(new URL(page.url()).pathname).not.toBe('/login');
 	});
 }
+
+async function openUnboundSlowSignOut(context: BrowserContext, site: Site, button: Button) {
+	site.allApiSlow = 400;
+	site.swSlow = 3500;
+	site.likesSessionSlow = 4500;
+	site.magicUser = 'A';
+	site.magicFailStatus = 0;
+	const page = await context.newPage();
+	await page.goto(`${site.origin}/auth/magic?token=a`);
+	await page.getByRole('button', { name: /sign in with this link/i }).click();
+	await page.waitForURL('**/library', { timeout: 20_000 });
+	await page.goto(`${site.origin}/playlist/road`);
+	await expect(rows(page)).toHaveCount(5, { timeout: 20_000 });
+	const other = await context.newPage();
+	await other.goto(`${site.origin}/auth/magic?token=b`);
+	await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+	await page.bringToFront();
+	site.slow = 1600;
+	await rows(page).first().getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(rows(page)).toHaveCount(4);
+	if (button !== 'the account menu') {
+		await follow(page, '/account/security');
+		await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+	}
+	return { page, other };
+}
+
+for (const button of buttons) {
+	test(`Chromium slow SW + likes/session ${button}: closing after 250 ms and submitting 401 still signs out`, async ({ browser, site }) => {
+		test.setTimeout(90_000);
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+		try {
+			const { page, other } = await openUnboundSlowSignOut(context, site, button);
+			page.on('dialog', (dialog) => void dialog.accept());
+			await BUTTONS[button].press(page);
+			await sleep(250);
+			await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+			site.magicFailStatus = 401;
+			const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+			await other.getByRole('button', { name: /sign in with this link/i }).click();
+			expect((await magicResponse).status()).toBe(401);
+			await sleep(6000);
+			expect(site.outs).toEqual([BUTTONS[button].sent]);
+			const reopen = await context.newPage();
+			await expectSignedOutPage(reopen, site.origin, 20_000);
+		} finally {
+			await context.close();
+		}
+	});
+}
+
+test('Chromium slow SW + likes/session the account menu: closing during in-flight 401 still signs out', async ({ browser, site }) => {
+	test.setTimeout(90_000);
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const { page, other } = await openUnboundSlowSignOut(context, site, 'the account menu');
+		page.on('dialog', (dialog) => void dialog.accept());
+		await BUTTONS['the account menu'].press(page);
+		await sleep(250);
+		site.magicFailStatus = 401;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		await sleep(100);
+		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		expect((await magicResponse).status()).toBe(401);
+		await sleep(6000);
+		expect(site.outs).toEqual(['A logout']);
+		const reopen = await context.newPage();
+		await expectSignedOutPage(reopen, site.origin, 20_000);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Chromium slow SW + likes/session the account menu: open tab recovers across 401 and keeps the edit', async ({ browser, site }) => {
+	test.setTimeout(90_000);
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const { page, other } = await openUnboundSlowSignOut(context, site, 'the account menu');
+		await BUTTONS['the account menu'].press(page);
+		await sleep(250);
+		site.magicFailStatus = 401;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(401);
+		await expect.poll(() => site.outs, { timeout: 20_000 }).toEqual(['A logout']);
+		await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
+		expect(site.songs()).toBe(4);
+		expect((await context.request.get(`${site.origin}/v1/me/playlists`)).status()).toBe(401);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Chromium slow SW + likes/session the account menu: closing after 250 ms and submitting 200 switch keeps Member B signed in', async ({ browser, site }) => {
+	test.setTimeout(90_000);
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const { page, other } = await openUnboundSlowSignOut(context, site, 'the account menu');
+		page.on('dialog', (dialog) => void dialog.accept());
+		await BUTTONS['the account menu'].press(page);
+		await sleep(250);
+		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		site.magicUser = 'B';
+		site.magicFailStatus = 0;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(200);
+		await sleep(6000);
+		expect(site.outs).toEqual([]);
+		expect(site.signedIn.has('B')).toBe(true);
+		expect((await context.request.get(`${site.origin}/v1/me/playlists`)).status()).toBe(200);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Chromium slow SW + likes/session the account menu: closing after 250 ms and submitting 500 link fails closed', async ({ browser, site }) => {
+	test.setTimeout(90_000);
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const { page, other } = await openUnboundSlowSignOut(context, site, 'the account menu');
+		page.on('dialog', (dialog) => void dialog.accept());
+		await BUTTONS['the account menu'].press(page);
+		await sleep(250);
+		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		site.magicFailStatus = 500;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(500);
+		await sleep(6000);
+		expect(site.outs).toEqual([]);
+		expect((await context.request.get(`${site.origin}/v1/me/playlists`)).status()).toBe(200);
+	} finally {
+		await context.close();
+	}
+});
 
 test('Chromium slow SW (3500 ms): closing the tab 250 ms after Sign out still logs out on reopen', async ({ browser, site }) => {
 	site.swSlow = 3500;
