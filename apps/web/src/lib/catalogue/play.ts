@@ -3,7 +3,7 @@ import { captureAuthFence, currentListener, type AccountSession, type Listener }
 import { latest } from '../latest.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { appendTracks, insertTracks, insertTracksNext, markTrackIdentity, remainingListRows, type QueueState, type Suggestion, type Track } from '../player/queue.js';
+import { appendTracks, currentTrack, insertTracks, insertTracksNext, markTrackIdentity, type QueueState, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { type CatalogueTrack } from './client.js';
@@ -18,7 +18,7 @@ type Player = ReturnType<typeof getAppPlayer>;
 export const pressedBy = currentListener;
 
 /** A listener who has gone is told nothing. */
-function refuse(asker?: AccountSession, quiet = false): false {
+export function refuse(asker?: AccountSession, quiet = false): false {
 	if (asker?.isCurrent() && !quiet) pushToast('We couldn’t do that. Try again.');
 	return false;
 }
@@ -36,7 +36,7 @@ export async function stays(presser: Pick<Listener, 'isCurrent' | 'interrupted'>
 }
 
 /** False if the listener who pressed has gone by the time the session is ready or, for an `asker`, if the browser cannot tell. */
-async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
+export async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
 	const presser = asker ?? pressedBy(), needed = player.needsBrowserSession;
 	// During a sign-in there is no session yet, and afterwards it is someone else's.
 	if (!asker && !await stays(presser, quiet)) return false;
@@ -61,6 +61,20 @@ export const claimPlay = latest();
 
 /** A hidden list that is slow or down holds up Play for this long at most. */
 const HIDDEN_WAIT_MS = 2_000;
+
+export async function resumeTrack(player: Player, asker?: AccountSession): Promise<void> {
+	const isLatest = claimPlay();
+	if (player.needsBrowserSession) {
+		const revision = player.queue.revision, intent = player.media.playIntent;
+		if (!await bindBrowserSession(player, asker)) return;
+		if (!isLatest() || !player.queue.isCurrent(revision) || intent !== player.media.playIntent) return;
+		if (player.needsBrowserSession) {
+			pushToast('We couldn’t verify your playback session. Try Play again.');
+			return;
+		}
+	}
+	return player.media.playCurrent();
+}
 
 /** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
 export async function playAll(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession): Promise<void> {
@@ -93,6 +107,18 @@ async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly
 	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker);
 }
 
+/** Match the first, second, etc. copy of each song. Play next consumes existing
+ * copies in order, even when two rows share a Track or learn new metadata. */
+function matchCopies(rows: readonly Track[], inList: readonly Track[]) {
+	const places = new Map<PlayId, number[]>();
+	for (let i = inList.length - 1; i >= 0; i--) {
+		const id = inList[i]!.id, copies = places.get(id) ?? [];
+		copies.push(i);
+		places.set(id, copies);
+	}
+	return rows.map(({ id }) => places.get(id)?.pop());
+}
+
 /** Plays `playable` from position `start`; a song listed twice keeps both places. */
 export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, asker?: AccountSession): Promise<void> {
 	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
@@ -103,14 +129,16 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const chosen = new Set(playable.map((track) => track.id));
 	const from = queue.snapshot;
+	const original = matchCopies(playable, from.tracks).map((at) =>
+		at === undefined ? undefined : queue.entry({ ...from, currentIndex: at }));
 	const into = (now: QueueState): QueueState | undefined => {
 		// What the member has taken out of the queue since the press stays out.
-		const rows = remainingListRows(from, playable, now);
-		if (!rows[start]) return;
-		const stays = (_track: Track, index: number) => rows[index];
+		const left = new Set(now.tracks.map((_, currentIndex) => queue.entry({ ...now, currentIndex })));
+		const stays = (_track: Track, index: number) => !original[index] || left.has(original[index]);
+		if (!stays(playable[start]!, start)) return;
 		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
-		const { tracks } = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
-		return { tracks, currentIndex: tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
+		const next = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
+		return { ...next, currentIndex: next.tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
 	};
 	const base = into(from), evidence = queue.sourceForQueuedPlay(startId);
 	// A list that is in the queue already keeps the order that it has there by the time it starts.
@@ -140,17 +168,17 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
-	const before = player.queue.snapshot;
+	const before = player.queue.snapshot, playing = currentTrack(before)?.id;
 	const next = insertTracksNext(before, available.map(queuedTrack));
-	if (next === before) return void player.announceQueue('Already next in the queue.', true);
 	const reordered = next.tracks.length !== before.tracks.length || next.tracks.some((track, index) => track.id !== before.tracks[index]?.id);
-	if (reordered ? player.replaceQueue(next) : commitEnriched(player, next)) {
-		player.announceQueue(
-			!reordered ? 'Already next in the queue.'
-				: available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`,
-			true
-		);
-	}
+	// The song that plays stays where it is, but every copy of it can learn its artist from this row.
+	if (reordered) {
+		const positions = matchCopies(before.tracks, next.tracks);
+		if (!player.replaceQueue(next, (at) => positions[at])) return;
+	} else if (next !== before && !commitEnriched(player, next)) return;
+	const moved = available.filter((track) => playId(track) !== playing);
+	if (!reordered || !moved.length) return void player.announceQueue('Already next in the queue.', true);
+	player.announceQueue(moved.length === 1 ? `${moved[0]!.title} will play next.` : `${moved.length} songs will play next.`, true);
 }
 
 export function creditFields(track: CatalogueTrack) {

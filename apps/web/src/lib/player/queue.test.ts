@@ -1,9 +1,9 @@
+import { createQueueController } from './queueController.js';
 import { describe, expect, it } from 'vitest';
 import {
 	addTrack,
 	appendTracks,
 	insertTracksNext,
-	remainingListRows,
 	clearQueue,
 	createQueue,
 	currentTrack,
@@ -14,7 +14,6 @@ import {
 	previousTrack,
 	removeTrack,
 	restoreQueue,
-	selectSame,
 	selectTrack,
 	serializeQueue,
 	type Track
@@ -29,25 +28,19 @@ describe('demo fixture', () => {
 });
 
 describe('queue navigation', () => {
-	it('tracks the picked occurrence when two rows share a track object', () => {
-		const track = DEMO_TRACKS[0]!;
-		const picked = selectTrack(createQueue([track, track, DEMO_TRACKS[1]!]), 1);
-		expect(selectSame(picked, removeTrack(picked, 1))).toBeUndefined();
-		expect(selectSame(picked, removeTrack(picked, 0))?.currentIndex).toBe(0);
-		const moved = moveTrack(picked, 1, 0);
-		expect(selectSame(picked, moved)?.currentIndex).toBe(0);
-		expect(selectSame(picked, removeTrack(moved, 0))).toBeUndefined();
-	});
-
 	it('keeps the surviving copy through enrichment and insertion without restoring the removed copy', () => {
 		const track = DEMO_TRACKS[0]!;
-		const picked = selectTrack(createQueue([track, track]), 1);
-		const one = removeTrack(picked, 0);
 		for (const edit of [appendTracks, insertTracksNext]) {
+			const picked = selectTrack(createQueue([track, track]), 1);
+			const queue = createQueueController(picked);
+			const kept = queue.entry(), removed = queue.entry(selectTrack(picked, 0));
+			const one = removeTrack(picked, 0);
+			queue.publish(one, queue.begin(one, 'remove'), undefined, (at) => at === 0 ? undefined : at - 1);
 			const next = edit(one, [{ ...track, artistMbid: 'artist' }, DEMO_TRACKS[1]!]);
+			queue.publish(next, queue.begin(next, 'replace'));
 			expect(next.tracks[0]?.artistMbid).toBe('artist');
-			expect(selectSame(picked, next)?.currentIndex).toBe(0);
-			expect(remainingListRows(picked, picked.tracks, next)).toEqual([false, true]);
+			expect(queue.withEntry(kept)?.currentIndex).toBe(0);
+			expect(queue.withEntry(removed)).toBeUndefined();
 		}
 	});
 

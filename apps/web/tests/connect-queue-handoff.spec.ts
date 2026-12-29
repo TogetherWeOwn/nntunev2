@@ -4,7 +4,7 @@ import { expect, test as base, type Browser, type BrowserContext, type Locator, 
 import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { deviceStore } from './helpers/device-store.js';
-import { openQueue } from './helpers/library-page.js';
+import { openQueue, pageAction } from './helpers/library-page.js';
 import { fixtureCookie, serveRangedAudio } from './helpers/private-music-fixture.js';
 
 // Two of a member's devices, a desktop and a phone-sized Chromium, share one in-memory device store. Audio is
@@ -402,3 +402,121 @@ test('remote Pause then Play resumes the phone at its place with the same queue'
 		expect(await phone.queue()).toEqual(ids.slice(1));
 	} finally { await close(); }
 });
+
+/** One page beside a phone outside this browser, which plays `order` and is `seconds` into its first song. */
+async function besidePhone(browser: Browser, origin: string, order: string[], seconds: number) {
+	const store = deviceStore();
+	const here = await device(browser, origin, store, false);
+	let paused = false;
+	const beat = setInterval(() => {
+		const { commands } = store.sync({ device_id: 'phone', label: 'Safari on iPhone', kind: 'phone', accepted: 0, queue: { rev: 'q5-phone', ids: order },
+			state: { track_id: order[0]!, position_ms: seconds * 1000, paused, volume: 70 } });
+		paused ||= commands.some((command) => (command as { kind?: string }).kind === 'pause');
+	}, 400);
+	const press = async (name: string) => {
+		const button = here.page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+		await button.focus();
+		await here.page.keyboard.press('Enter');
+	};
+	// The panel gives a row's buttons no width until the row has the focus.
+	const pressRow = async (name: string) => {
+		await here.page.getByTestId('queue-item').getByRole('button', { name, exact: true }).focus();
+		await here.page.keyboard.press('Enter');
+	};
+	return {
+		...here, press, pressRow,
+		rows: () => here.page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id'))),
+		granted: () => here.grants.map(({ track_id }) => track_id),
+		playNext: async () => {
+			await here.page.getByTestId('track-more').click();
+			await here.page.getByRole('menuitem', { name: 'Play next', exact: true }).click();
+		},
+		playHere: async () => {
+			await expect(here.page.getByRole('region', { name: 'Listening on another device' })).toBeVisible({ timeout: 20_000 });
+			await press('Play here');
+			await expect.poll(here.sounding, { timeout: 20_000 }).toBe(true);
+			expect(await here.position()).toBeGreaterThanOrEqual(seconds - 1);
+		},
+		close: async () => { clearInterval(beat); await here.context.close(); }
+	};
+}
+
+const pick = (...places: number[]) => places.map((at) => ids[at]!);
+
+test('songs that still load after a move stay through Play next, a skip, a removal and a reorder', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const here = await besidePhone(browser, origin, pick(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), 20);
+	const slow = Promise.withResolvers<void>();
+	try {
+		await here.context.route(`${origin}/v1/tracks/${ids[4]}*`, async (route) => { await slow.promise; await route.fallback(); });
+		await here.page.goto(`${origin}/track/${ids[6]}`);
+		await here.playHere();
+		await showQueue(here.page);
+		await expect.poll(here.rows).toEqual(pick(0, 1, 2, 3));
+		await here.playNext();
+		await expect.poll(here.rows).toEqual(pick(0, 6, 1, 2, 3));
+		await here.press('Next track');
+		await expect.poll(here.granted).toEqual(pick(0, 6));
+		await expect.poll(here.sounding).toBe(true);
+		// The panel lists the playing song and what follows it.
+		await here.pressRow(`Remove ${TRACKS[1]!.title} from queue`);
+		await expect.poll(here.rows).toEqual(pick(6, 2, 3));
+		await here.pressRow(`Move ${TRACKS[3]!.title} up`);
+		await expect.poll(here.rows).toEqual(pick(6, 3, 2));
+		slow.resolve();
+		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(6, 3, 2, 4, 5, 7, 8, 9));
+		await expect.poll(here.sounding).toBe(true);
+		expect(here.granted()).toEqual(pick(0, 6));
+	} finally {
+		slow.resolve();
+		await here.close();
+	}
+});
+
+test('Play next moves one copy of a song that is queued twice, and the later copy keeps its place', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const here = await besidePhone(browser, origin, pick(0, 1, 5, 2, 5, 3), 20);
+	try {
+		await here.page.goto(`${origin}/track/${ids[5]}`);
+		await here.playHere();
+		await showQueue(here.page);
+		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(0, 1, 5, 2, 5, 3));
+		await here.playNext();
+		await expect.poll(here.rows).toEqual(pick(0, 5, 1, 2, 5, 3));
+		await here.press('Next track');
+		await expect.poll(here.granted).toEqual(pick(0, 5));
+		await expect.poll(here.sounding).toBe(true);
+	} finally {
+		await here.close();
+	}
+});
+
+// The page has the songs in its own Library, which does not say who the artists are. The first song plays to its real end.
+for (const down of [false, true]) {
+	test(`after a move, ${down ? 'a Library song plays on although its artist cannot be looked up' : 'a Library song of a hidden artist is skipped'}`, async ({ browser, origin }) => {
+		test.setTimeout(120_000);
+		const artist = (id: string) => id.replace(/^0{8}/, '50000000');
+		const here = await besidePhone(browser, origin, pick(0, 1, 2), 112);
+		let asked = 0;
+		try {
+			await here.context.route('**/v1/me/hidden', (route) => route.fulfill({ json: { tracks: [], artists: down ? [] : [{ id: artist(ids[1]!), name: 'Hidden Band' }] } }));
+			await here.context.route(`${origin}/v1/tracks/*`, (route) => {
+				const id = new URL(route.request().url()).pathname.split('/').pop()!;
+				asked++;
+				return down ? route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Unavailable', retryable: true } })
+					: route.fulfill({ json: { mbid: id, title: 'Another edition', artist: 'Some Band', artist_mbid: artist(id), available: true, duration_ms: SECONDS * 1000 } });
+			});
+			await here.page.reload();
+			await expect(here.page.getByTestId(library.item)).toHaveCount(TRACKS.length);
+			await pageAction(here.page, 'Add all to queue');
+			await expect.poll(here.queue).toEqual(ids);
+			await here.playHere();
+			await expect.poll(here.queue).toEqual(pick(0, 1, 2));
+			await expect.poll(here.granted, { timeout: 30_000 }).toEqual(pick(0, down ? 1 : 2));
+			await expect.poll(here.sounding).toBe(true);
+			expect(asked).toBeGreaterThan(0);
+		} finally {
+			await here.close();
+		}
+	});
+}

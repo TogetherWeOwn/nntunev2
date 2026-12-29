@@ -75,10 +75,11 @@ read prints `unavailable: <reason>`, and counts as a breach when its threshold i
 
 ## Production
 
-There is no staging deploy. Every merge to `main` runs
+There is no staging deploy, and a merge to `main` changes nothing in
+production. A maintainer starts
 [`deploy-production.yml`](../../.github/workflows/deploy-production.yml)
-and deploys production directly — migrations, MusicBrainz, Stream, the API
-and the web Worker, with no gate and no board approval. A PR labeled
+for the head of `main`. It deploys migrations, MusicBrainz, Stream, the API
+and the web Worker. A PR labeled
 `preview:site` gets a disposable workers.dev site instead, rebuilt on every
 push while the label is on; that is where a change runs before merge. See
 [Production deploys](../ops.md#production-deploys) for the full job and

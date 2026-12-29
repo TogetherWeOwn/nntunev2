@@ -8700,6 +8700,8 @@ where
     let Some(input) = parse_body::<BrowserStart>(req) else {
         return invalid_request();
     };
+    use crate::protected_player::{LEGACY_PROTOCOL, PROTOCOL};
+    let protocol = input.protocol.unwrap_or(LEGACY_PROTOCOL);
     if let Some(key) = input.client_pub.as_deref() {
         if !ctx
             .cfg
@@ -8709,9 +8711,13 @@ where
         {
             return not_found();
         }
-        if !crate::protected_player::is_public_key_hex(key) {
+        if !(PROTOCOL - 1..=PROTOCOL).contains(&protocol)
+            || !crate::protected_player::is_public_key_hex(key)
+        {
             return invalid_request();
         }
+    } else if input.protocol.is_some() {
+        return invalid_request();
     }
     if let Some(device) = &input.device {
         if device.plays() && input.play_id.is_none() {
@@ -8788,6 +8794,7 @@ where
                 epoch: receipt.lease.epoch,
                 track_id: &receipt.lease.track_id,
                 client_pub,
+                protocol,
                 expires_at: receipt.grant.exp_unix,
             })
             .await
@@ -8809,7 +8816,7 @@ where
     }
     if let Some(server_pub) = server_pub {
         reply["serverPub"] = server_pub.into();
-        reply["protocol"] = crate::protected_player::PROTOCOL.into();
+        reply["protocol"] = protocol.into();
     }
     let mut response = json_response(200, reply);
     response
@@ -25666,11 +25673,18 @@ pub(crate) mod tests {
         );
         let second = mint_secret(&serde_json::from_str(&minted.body).unwrap());
         let call = |key: &str, n: u64, now: u64, play: &serde_json::Value| {
-            let id = &play["play_id"];
-            let (path, body) = match n % 5 {
+            // Calls 4 to 7 of every 8 repeat the four live calls for an unknown track or play.
+            let unknown = serde_json::json!("noPlay");
+            let id = if n % 8 < 4 {
+                &play["play_id"]
+            } else {
+                &unknown
+            };
+            let track = if n % 8 == 4 { "nope" } else { "track-9" };
+            let (path, body) = match n % 4 {
                 0 => (
                     "/v1/plays".into(),
-                    serde_json::json!({"track_id": "track-9", "session_id": "p"}),
+                    serde_json::json!({"track_id": track, "session_id": "p"}),
                 ),
                 1 => (
                     "/v1/plays".into(),
@@ -25682,18 +25696,14 @@ pub(crate) mod tests {
                         "session_id": "p", "play_id": id, "lease_epoch": play["lease_epoch"],
                     }),
                 ),
-                3 => (
+                _ => (
                     end_path(id.as_str().unwrap()),
                     serde_json::json!({"session_id": "p", "lease_epoch": play["lease_epoch"]}),
-                ),
-                _ => (
-                    "/v1/plays".into(),
-                    serde_json::json!({"track_id": "nope", "session_id": "p"}),
                 ),
             };
             let mut ctx = h.ctx();
             ctx.now = now;
-            ctx.source_ip = format!("198.51.100.{}", n / 5 % 4 + 1);
+            ctx.source_ip = format!("198.51.100.{}", n / 4 % 4 + 1);
             let req = Request {
                 method: "POST".into(),
                 path,
@@ -25708,22 +25718,29 @@ pub(crate) mod tests {
         let mut play = serde_json::Value::Null;
         for n in 0..300 {
             let resp = call(&secret, n, NOW, &play);
-            let expected = if n % 5 == 4 { 404 } else { 200 };
-            assert_eq!(resp.status, expected, "call {n}: {}", resp.body);
-            if n % 5 == 0 {
-                play = serde_json::from_str(&resp.body).unwrap();
+            let status = match n % 8 {
+                4 => 404,
+                5 => 409,
+                _ => 200,
+            };
+            assert_eq!(resp.status, status, "call {n}: {}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            match n % 8 {
+                0 => play = body,
+                6 | 7 => assert_eq!(body["lease"], "superseded", "call {n}"),
+                _ => {}
             }
         }
         let resp = call(&second, 0, NOW + 59, &play);
         assert_eq!(resp.status, 200, "{}", resp.body);
         let play = serde_json::from_str(&resp.body).unwrap();
         let held = h.store.playback_leases.borrow().clone();
-        for n in 0..5 {
+        for n in 0..8 {
             let refused = call(&secret, n, NOW + 59, &play);
             assert_eq!(
                 refused.status,
                 crate::rate_limit::RATE_LIMIT_STATUS,
-                "route {n}"
+                "call {n}"
             );
             assert_eq!(refused.retry_after, Some(60));
         }

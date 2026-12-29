@@ -129,7 +129,7 @@ def api_config(env, *, verified_hyperdrive_ids):
     variables = {
         "RP_ID": DOMAIN,
         "RP_ORIGIN": f"https://{DOMAIN}",
-        "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}"),
+        **release(env),
         "SESSION_TTL_SECS": "86400",
         "VAULT_KEK_VERSION": "1",
         "HYPERDRIVE_CACHING_DISABLED": "1",
@@ -174,6 +174,7 @@ def api_config(env, *, verified_hyperdrive_ids):
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
+        services.append({"binding": "READY_CHECK", "service": API, "props": {"ready_check": True}})
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
         # The source key allows 8 jobs, and the source queues its own upstream transfers.
         variables["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"] = "4"
@@ -207,13 +208,19 @@ def api_config(env, *, verified_hyperdrive_ids):
     }
 
 
+def release(env):
+    """The commit, for people as BUILD_SHA and for the check of the next deploy as RELEASE_SHA."""
+    sha = checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}")
+    return {"BUILD_SHA": sha, "RELEASE_SHA": sha}
+
+
 def stream_config(env):
     pipelined = optional_arm(env, "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE")
     config = tomllib.loads((Path(__file__).resolve().parents[1] / "workers/stream/wrangler.toml").read_text())
     for key in ("env", "build", "routes"):
         config.pop(key, None)
     config.update(workers_dev=False, preview_urls=False, compatibility_flags=["enable_request_signal"])
-    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}"),
+    variables = {"ENVIRONMENT": "production", **release(env),
                  **private_playback(env)}
     variables.pop("PRIVATE_PLAYBACK_ENVIRONMENT", None)
     variables.pop("PRIVATE_PLAYBACK_LIBRARY", None)
@@ -233,7 +240,7 @@ def mb_config(env, *, verified_hyperdrive_ids):
         inventory = tomllib.load(source)
     worker = next(entry for entry in inventory["worker"] if entry["name"] == "mb")
     bindings = {binding["binding"]: binding for binding in worker["binding"]}
-    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}")}
+    variables = {"ENVIRONMENT": "production", **release(env)}
     config = {
         "name": MB,
         "main": "build/worker/shim.mjs",
