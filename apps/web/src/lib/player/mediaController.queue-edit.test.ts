@@ -185,6 +185,8 @@ for (const [name, edit, at] of [
 		fixture.player.replaceQueue({ tracks: [two, one, three, copy], currentIndex: 1 });
 		const grant = fixture.delayGrant();
 		const playing = fixture.media.playCurrent();
+		// A device move waits for what this press started, also when it starts again.
+		expect(fixture.media.press).toMatchObject({ plays: true, done: playing });
 		await grant.started;
 		expect(edit(fixture)).toBe(true);
 		const { currentIndex } = fixture.queue.snapshot;

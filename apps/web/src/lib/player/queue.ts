@@ -290,27 +290,44 @@ export function insertTracks(
 
 /** Each song in `incoming` moves one copy that is queued or still loads to the front, or adds one. The other copies keep their places. */
 export function insertTracksNext(state: QueueState, incoming: readonly Track[]): QueueState {
+	return planTracksNext(state, incoming).queue;
+}
+
+/** A moved copy can cross another copy of the same song. Record each old row's destination while placing it. */
+export function planTracksNext(state: QueueState, incoming: readonly Track[]): { queue: QueueState; positions: number[] } {
 	const currentId = currentTrack(state)?.id;
 	const asked = incoming.filter((track) => track.id), known = knownIdentities([...state.tracks, ...asked]);
 	const next = asked.filter((track) => track.id !== currentId).map((track) => mergeTrackIdentity(track, known.get(track.id)!));
 	const places = new Map<PlayId, number[]>(asked.map(({ id }) => [id, []]));
 	next.forEach(({ id }, place) => places.get(id)!.push(place));
 	const before: Track[] = [], after: Track[] = [];
+	const positions: number[] = [];
+	const movedFrom: number[] = [];
 	state.tracks.forEach((track, index) => {
 		const open = places.get(track.id);
 		const place = index === state.currentIndex ? undefined : open?.shift(), copy = open ? mergeTrackIdentity(track, known.get(track.id)!) : track;
-		if (place !== undefined) next[place] = copy;
-		else (index > state.currentIndex ? after : before).push(copy);
+		if (place !== undefined) {
+			next[place] = copy;
+			movedFrom[place] = index;
+		} else if (index <= state.currentIndex) {
+			positions[index] = before.length;
+			before.push(copy);
+		} else {
+			positions[index] = before.length + next.length + after.length;
+			after.push(copy);
+		}
 	});
+	movedFrom.forEach((index, place) => { positions[index] = before.length + place; });
 	const loading = state.loading?.flatMap((entry) => {
 		const open = places.get(entry.id);
 		return !open ? [entry] : open.shift() === undefined ? [{ ...entry, identity: known.get(entry.id) }] : [];
 	});
 	const tracks = [...before, ...next, ...after];
 	if (!state.loading?.some(({ id }) => places.has(id)) && tracks.length === state.tracks.length && tracks.every((track, index) => track === state.tracks[index])) {
-		return state;
+		return { queue: state, positions };
 	}
-	return { ...state, tracks, currentIndex: Math.max(0, before.length - 1), loading: loading?.length ? loading : undefined };
+	const queue = { ...state, tracks, currentIndex: Math.max(0, before.length - 1), loading: loading?.length ? loading : undefined };
+	return { queue, positions };
 }
 
 export function clearQueue(state: QueueState): QueueState {

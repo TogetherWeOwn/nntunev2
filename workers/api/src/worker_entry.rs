@@ -300,6 +300,7 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .map(|value| value.to_string())
         .filter(|key| !key.is_empty());
     config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
+    config.request_follow_ups = crate::music_source_runtime::source_config_from_env(env).is_ok();
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     config.service_account_requests = crate::track_requests::service_limit(
         env_string(env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS").as_deref(),
@@ -9731,6 +9732,24 @@ impl Store for PgStore {
                 crate::request_fulfilment::owner_progress(&client, owner)
                     .await
                     .map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn follow_up_stages(
+        &self,
+        kind: crate::request_fulfilment::TargetKind,
+        mbids: &[&str],
+    ) -> Result<HashMap<String, Option<String>>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let jobs = crate::request_fulfilment::follow_up_jobs(&client, kind, mbids)
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.1)).collect())
             },
             TOTAL_TIMEOUT_MS,
         )

@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { AUTH_GENERATION_KEY, AUTH_LOCK } from '../../src/lib/auth-fence.js';
 import { daylist, emptyDaylist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from '../fixtures/playlist-mocks.js';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
@@ -33,6 +34,7 @@ const failure = (status: number) => ({ status, headers: { 'x-request-id': '01234
 async function open(page: Page, origin: string, reply?: object | number, api = new PlaylistApi()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
+	await hideNoSongs(page);
 	if (typeof reply === 'number') await page.route('**/v1/me/daylist**', (route) => route.fulfill(failure(reply)));
 	else if (reply) await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: reply }));
 	await page.goto(origin);

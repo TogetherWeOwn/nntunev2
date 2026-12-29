@@ -304,8 +304,8 @@ export function createPlayerController(
 		return true;
 	}
 
-	function replaceQueue(next: QueueState): boolean {
-		return commitQueue(next, 'replace');
+	function replaceQueue(next: QueueState, moved?: MovedTo): boolean {
+		return commitQueue(next, 'replace', undefined, undefined, moved);
 	}
 
 	function enrichQueue(next: QueueState): boolean {
