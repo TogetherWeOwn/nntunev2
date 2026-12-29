@@ -153,6 +153,10 @@ function createListenerHost() {
 		const pressed = currentListener();
 		const [interrupted, marks] = await Promise.all([pressed.interrupted ?? signingIn(), signInMarks()]).catch(() => [true, undefined] as const);
 		const dropped = () => {
+			// A page that reloaded during the sign-in found nobody. Now it can load for whoever is signed in.
+			const held = peek();
+			if (held) held.ensureCurrent();
+			else notifySwitch('stale', null);
 			pushToast('We couldn’t do that. Try again.');
 			return null;
 		};

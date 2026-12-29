@@ -135,6 +135,26 @@ it('a press while the lock is held is refused even before storage changes', asyn
 	expect(await press).toBeFalsy();
 });
 
+it('a dropped press reloads the page only once the sign-in is over', async () => {
+	const { listener } = await import('./index.svelte.js');
+	await listener.acquire();
+	const { promise: finish, resolve } = Promise.withResolvers<void>();
+	const signingIn = navigator.locks.request(AUTH_LOCK, () => {
+		window.localStorage.setItem(AUTH_GENERATION_KEY, 'B');
+		return finish;
+	});
+	const told: string[] = [];
+	listener.onSwitch((reason) => told.push(reason));
+	const pending = listener.forPress();
+	await new Promise((done) => setTimeout(done, 0));
+	expect(told).toEqual([]);
+	resolve();
+	await signingIn;
+	expect(await pending).toBeNull();
+	expect(told).toEqual(['stale']);
+	expect((await listener.acquire())?.session.generation).toBe('B');
+});
+
 it('shared session reads do not cost a listener their press', async () => {
 	const { listener } = await import('./index.svelte.js');
 	const owner = await listener.acquire();

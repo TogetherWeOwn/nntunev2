@@ -50,6 +50,21 @@
 		);
 		return () => abort.abort();
 	});
+
+	function toggleSave() {
+		const release = id, ids = saveIds(album);
+		void togglePublicSave({
+			owner: ownerOfItem(album),
+			wasSaved: saved.has('album', savedId),
+			target: { kind: 'album', ...ids, title: album.title, subtitle: album.artist ?? '', artPath: cover },
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				const { album: fresh } = await readAlbum(nextOwner, release, nextOwner.signal, playableOnly);
+				return { kind: 'album', ...ids, title: fresh.title, subtitle: fresh.artist ?? '', artPath: fresh.art_url };
+			}
+		});
+	}
 </script>
 
 <article>
@@ -65,11 +80,7 @@
 					onplay={() => void playCollection(player, tracks, active)}
 					onpause={() => player.media.pauseCurrent()}
 					saved={saved.has('album', savedId)} saveLabel={`Save ${album.title}`}
-					onsave={() => void togglePublicSave({
-						owner: ownerOfItem(album), wasSaved: saved.has('album', savedId),
-						target: { kind: 'album', ...saveIds(album), title: album.title, subtitle: album.artist ?? '', artPath: cover },
-						revalidate: async () => null
-					})}
+					onsave={toggleSave}
 					menu={[
 						...(playable.length ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, playable) }] : []),
 						shareMenuAction({ kind: 'album', id, title: album.title })

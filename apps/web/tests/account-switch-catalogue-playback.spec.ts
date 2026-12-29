@@ -1556,3 +1556,19 @@ test('search results stay when another tab of the same listener is refused the l
 	await expect(song).toBeVisible();
 	await expect(main(page)).not.toContainText('Searching for');
 });
+
+test('Save in a discography left open across a missed switch saves once for the new listener on the first press', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const { stored, answer } = await keepAlbums(context, origin);
+	answer();
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/artist/${artist('A')}/discography`);
+	const save = main(page).getByRole('button', { name: 'Save Synthetic album', exact: true });
+	await expect(save).toHaveAttribute('aria-pressed', 'false');
+	await switchToB(context, origin);
+	await save.click();
+	await expect.poll(() => stored).toEqual([`B saves ${album}`]);
+	await expect(save).toHaveAttribute('aria-pressed', 'true');
+	expect(stored).toEqual([`B saves ${album}`]);
+});
