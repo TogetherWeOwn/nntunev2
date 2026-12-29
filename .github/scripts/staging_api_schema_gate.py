@@ -24,7 +24,8 @@ DEFAULT_HINT = "configuration, target or schema not verified"
 
 class CategorizedFailure(Exception):
     def __init__(self, category):
-        assert category in CATEGORIES
+        if category not in CATEGORIES:
+            raise ValueError(f"unknown category: {category!r}")
         super().__init__(category)
         self.category = category
 
@@ -167,7 +168,7 @@ def connection_env(env, payload=...):
     if sslmode != "verify-full":
         raise GateError("staging schema check requires verified TLS")
     if payload is ...:
-        url.port
+        _ = url.port
         return None
     if not isinstance(payload, dict):
         raise GateError("invalid staging binding response")

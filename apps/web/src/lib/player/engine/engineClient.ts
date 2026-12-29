@@ -122,6 +122,7 @@ export class EngineClient implements PlayerEngine {
 	readonly protocol: number;
 	readonly transport: 'module' | 'bytes';
 	private active: Playback | null = null;
+	private displaced: Playback | null = null;
 	private sessions = 0;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -206,39 +207,51 @@ export class EngineClient implements PlayerEngine {
 		if (args.protocol !== undefined && args.protocol !== this.protocol) throw new EngineError('unsupported', `protocol ${args.protocol}`);
 		const serverPub = unhex(args.serverPub);
 		if (!serverPub || serverPub.length !== 65 || !Number.isFinite(args.durationMs) || args.durationMs <= 0) throw new EngineError('auth', 'bad play parameters');
+		this.displaced ??= this.active;
+		this.displaced?.dispatchEvent(new CustomEvent('renewing', { detail: args.playId }));
 		this.active?.close();
 		this.active = null;
 		const session = ++this.sessions;
-		const reply = await this.link.call({
-			type: 'open',
-			session,
-			playId: encoder.encode(args.playId),
-			trackId: encoder.encode(args.trackId),
-			serverPub,
-			durationMs: args.durationMs
-		});
-		if (session !== this.sessions) throw new EngineError('superseded');
-		const code = faultCode(reply.code ?? 0);
-		if (code) throw new EngineError(code);
-		const playback = new Playback({
-			playId: args.playId,
-			session,
-			durationMs: args.durationMs,
-			fetchPiece: args.fetchPiece,
-			link: this.link,
-			context: this.context,
-			setVolume: (v) => this.volume.gain.setTargetAtTime(v, this.context.currentTime, 0.01),
-			idle: (resting) => this.idle(playback, resting)
-		});
-		this.active = playback;
-		this.idle(playback, false);
 		try {
+			const reply = await this.link.call({
+				type: 'open',
+				session,
+				playId: encoder.encode(args.playId),
+				trackId: encoder.encode(args.trackId),
+				serverPub,
+				durationMs: args.durationMs
+			});
+			if (session !== this.sessions) throw new EngineError('superseded');
+			const code = faultCode(reply.code ?? 0);
+			if (code) throw new EngineError(code);
+			const playback = new Playback({
+				playId: args.playId,
+				session,
+				durationMs: args.durationMs,
+				fetchPiece: args.fetchPiece,
+				link: this.link,
+				context: this.context,
+				setVolume: (v) => this.volume.gain.setTargetAtTime(v, this.context.currentTime, 0.01),
+				idle: (resting) => this.idle(playback, resting)
+			});
+			this.active = playback;
+			this.idle(playback, false);
 			await playback.start();
+			if (session !== this.sessions) throw new EngineError('superseded');
+			this.displaced = null;
+			return playback;
 		} catch (error) {
-			playback.close();
+			if (session === this.sessions) this.closePlayback();
 			throw error;
 		}
-		return playback;
+	}
+
+	private closePlayback(): void {
+		this.active?.close();
+		this.active = null;
+		const displaced = this.displaced;
+		this.displaced = null;
+		displaced?.dispatchEvent(new Event('renewalfailed'));
 	}
 
 	private idle(from: Playback, resting: boolean): void {
@@ -255,8 +268,8 @@ export class EngineClient implements PlayerEngine {
 	}
 
 	dispose(): void {
-		this.active?.close();
-		this.active = null;
+		this.sessions++;
+		this.closePlayback();
 		clearTimeout(this.idleTimer);
 		this.node.disconnect();
 		this.volume.disconnect();

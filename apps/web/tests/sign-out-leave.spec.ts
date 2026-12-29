@@ -361,6 +361,36 @@ for (const button of buttons) {
 	});
 }
 
+test('Chromium leave guard: staying on reload during edit wait preserves edits and finishes signing out', async ({ context, site }) => {
+	const page = await edit(context, site, 'the account menu', 2, 1500);
+	const asked: string[] = [];
+	page.on('dialog', async (dialog) => {
+		asked.push(dialog.type());
+		await dialog.dismiss();
+	});
+	await BUTTONS['the account menu'].press(page);
+	await sleep(200);
+	await page.evaluate(() => void setTimeout(() => location.reload()));
+	await page.waitForURL('**/login', { timeout: 10_000 });
+	expect(asked).toEqual(['beforeunload']);
+	expect([site.songs(), site.outs]).toEqual([3, ['A logout']]);
+});
+
+for (const button of buttons) {
+	test(`Chromium leave guard: ${button} after the 5-second cap raises no beforeunload dialog`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 1, 20_000);
+		const asked: string[] = [];
+		page.on('dialog', async (dialog) => {
+			asked.push(dialog.type());
+			await dialog.accept();
+		});
+		await BUTTONS[button].press(page);
+		await page.waitForURL('**/login', { timeout: 10_000 });
+		expect(asked.filter((kind) => kind === 'beforeunload')).toEqual([]);
+		expect(site.outs).toEqual([BUTTONS[button].sent]);
+	});
+}
+
 test('Sign out everywhere asks before the wait, and Cancel sends nothing', async ({ context, site }) => {
 	const page = await edit(context, site, 'Sign out everywhere', 1, 4000);
 	const question = page.waitForEvent('dialog');
@@ -370,6 +400,7 @@ test('Sign out everywhere asks before the wait, and Cancel sends nothing', async
 	await dialog.dismiss();
 	await press;
 	await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+	page.on('dialog', (next) => void next.accept());
 	await LEAVES['closes the tab']!(page, site);
 	await sleep(2500);
 	expect(site.outs).toEqual([]);
@@ -922,6 +953,7 @@ for (const closeTab of [false, true] as const) {
 		await rows(page).first().getByTestId('track-more').click();
 		await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
 		await expect(rows(page)).toHaveCount(4);
+		page.on('dialog', (dialog) => void dialog.accept());
 		await BUTTONS['the account menu'].press(page);
 		site.magicFailStatus = 401;
 		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
@@ -998,6 +1030,7 @@ test('Chromium slow SW (3500 ms): closing the tab 250 ms after Sign out still lo
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
 	try {
 		const page = await edit(context, site, 'the account menu', 2, 1500);
+		page.on('dialog', (dialog) => void dialog.accept());
 		await BUTTONS['the account menu'].press(page);
 		await sleep(250);
 		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
@@ -1328,6 +1361,7 @@ test.describe('WebKit', () => {
 		try {
 			const page = await edit(context, runSite, 'the account menu', 1, 20_000);
 			runSite.elsewhereSlow = 500;
+			page.on('dialog', (dialog) => void dialog.accept());
 			await BUTTONS['the account menu'].press(page);
 			await sleep(300);
 			expect(runSite.outs, 'the sign-out still waits').toEqual([]);
