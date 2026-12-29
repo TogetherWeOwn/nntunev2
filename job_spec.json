@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-nntune-3701-album-card-links-a1-87298fc7b67e",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-nntune-3701-album-card-links-r1",
+  "repo": "TogetherWeOwn/nntunev2",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "f2c6543a75191e3572a8549980c4280f52fdedce",
+  "setup": "full",
+  "start_by": 1798533437,
+  "task": "job-nntune-3701-album-card-links-r1",
+  "timeout_seconds": 3600
+}
