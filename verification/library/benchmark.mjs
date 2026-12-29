@@ -228,7 +228,7 @@ export function verifyExistingBuild({ headSha, webDir = WEB_DIR, webDirtyFingerp
 	return builtSha;
 }
 
-function spawnKernelLockHolder(lockPath) {
+function spawnKernelLockHolder(lockPath, busyMessage) {
 	const tryFlock = () =>
 		spawn('flock', ['-n', lockPath, 'sh', '-c', 'printf "LOCKED\\n"; exec cat'], {
 			stdio: ['pipe', 'pipe', 'pipe']
@@ -282,7 +282,7 @@ function spawnKernelLockHolder(lockPath) {
 				const detail = stderr.trim();
 				rejectLock(
 					new Error(
-						`Another library benchmark is already running for this checkout (${lockPath})${
+						`${busyMessage} (${lockPath})${
 							detail ? `: ${detail}` : code !== null ? ` (exit ${code})` : ` (signal ${signal})`
 						}`
 					)
@@ -293,15 +293,19 @@ function spawnKernelLockHolder(lockPath) {
 	});
 }
 
-export async function acquireCheckoutLock(repoRoot = REPO_ROOT, lockDir = tmpdir()) {
+async function acquirePathLock(namespace, targetPath, busyMessage, { lockDir = tmpdir(), ensureTargetDir = false } = {}) {
 	mkdirSync(lockDir, { recursive: true });
-	let canonicalRoot = resolve(repoRoot);
+	const resolvedTarget = resolve(targetPath);
+	if (ensureTargetDir) {
+		mkdirSync(resolvedTarget, { recursive: true });
+	}
+	let canonicalTarget = resolvedTarget;
 	try {
-		canonicalRoot = realpathSync(canonicalRoot);
+		canonicalTarget = realpathSync(resolvedTarget);
 	} catch {}
-	const checkoutId = createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 16);
-	const lockPath = join(lockDir, `nntune-library-benchmark-checkout-${checkoutId}.lock`);
-	const child = await spawnKernelLockHolder(lockPath);
+	const targetId = createHash('sha256').update(canonicalTarget).digest('hex').slice(0, 16);
+	const lockPath = join(lockDir, `nntune-library-benchmark-${namespace}-${targetId}.lock`);
+	const child = await spawnKernelLockHolder(lockPath, busyMessage);
 	let released = false;
 	return {
 		lockPath,
@@ -334,6 +338,24 @@ export async function acquireCheckoutLock(repoRoot = REPO_ROOT, lockDir = tmpdir
 			}
 		}
 	};
+}
+
+export async function acquireCheckoutLock(repoRoot = REPO_ROOT, lockDir = tmpdir()) {
+	return acquirePathLock(
+		'checkout',
+		repoRoot,
+		'Another library benchmark is already running for this checkout',
+		{ lockDir }
+	);
+}
+
+export async function acquireEvidenceDirLock(evidenceDir, lockDir = tmpdir()) {
+	return acquirePathLock(
+		'evidence',
+		evidenceDir,
+		`Evidence directory ${resolve(evidenceDir)} is already locked by another benchmark`,
+		{ lockDir, ensureTargetDir: true }
+	);
 }
 
 export function parseArgs(argv) {
@@ -528,9 +550,13 @@ async function main() {
 	const schedule = buildRunSchedule(args.runs);
 	let previewProcess = null;
 	let checkoutLock = null;
+	let evidenceLock = null;
 
 	try {
 		checkoutLock = await acquireCheckoutLock(REPO_ROOT);
+		if (args.evidenceDir) {
+			evidenceLock = await acquireEvidenceDirLock(args.evidenceDir);
+		}
 		await assertPortFree(baseURL);
 		const webDirtyFingerprint = readWebDirtyFingerprint(REPO_ROOT);
 		const expectedBuildSha = expectedBuildShaFor(headSha, webDirtyFingerprint);
@@ -599,6 +625,7 @@ async function main() {
 		setup.error = error instanceof Error ? error.message : String(error);
 	} finally {
 		await stopOwnedProcess(previewProcess);
+		await evidenceLock?.release();
 		await checkoutLock?.release();
 	}
 

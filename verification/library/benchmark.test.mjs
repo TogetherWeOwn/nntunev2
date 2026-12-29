@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
 	acquireCheckoutLock,
+	acquireEvidenceDirLock,
 	buildPlaywrightInvocation,
 	buildRunSchedule,
 	evaluateComparison,
@@ -215,6 +216,47 @@ test('acquireCheckoutLock enforces one benchmark per checkout and recovers autom
 		}
 		assert.ok(afterKill, 'lock should release immediately after holder is SIGKILLed');
 		await afterKill.release();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('acquireEvidenceDirLock blocks concurrent sibling checkouts sharing an evidence directory, including via symlinks, while allowing separate directories', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'nntune-evidence-lock-test-'));
+	const checkoutA = join(dir, 'checkout-a');
+	const checkoutB = join(dir, 'checkout-b');
+	const sharedEvidence = join(dir, 'trial-evidence');
+	const symlinkEvidence = join(dir, 'trial-evidence-link');
+	const separateEvidence = join(dir, 'trial-evidence-other');
+	const lockDir = join(dir, 'locks');
+	mkdirSync(checkoutA, { recursive: true });
+	mkdirSync(checkoutB, { recursive: true });
+	mkdirSync(sharedEvidence, { recursive: true });
+	symlinkSync(sharedEvidence, symlinkEvidence);
+	try {
+		const lockCheckoutA = await acquireCheckoutLock(checkoutA, lockDir);
+		const lockCheckoutB = await acquireCheckoutLock(checkoutB, lockDir);
+		const lockEvidenceA = await acquireEvidenceDirLock(sharedEvidence, lockDir);
+		try {
+			await assert.rejects(
+				() => acquireEvidenceDirLock(sharedEvidence, lockDir),
+				/Evidence directory .* is already locked by another benchmark/
+			);
+			await assert.rejects(
+				() => acquireEvidenceDirLock(symlinkEvidence, lockDir),
+				/Evidence directory .* is already locked by another benchmark/
+			);
+			const lockSeparate = await acquireEvidenceDirLock(separateEvidence, lockDir);
+			await lockSeparate.release();
+		} finally {
+			await lockEvidenceA.release();
+			await lockCheckoutB.release();
+			await lockCheckoutA.release();
+		}
+
+		// Once released, a second checkout can acquire the same evidence directory.
+		const afterRelease = await acquireEvidenceDirLock(sharedEvidence, lockDir);
+		await afterRelease.release();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
