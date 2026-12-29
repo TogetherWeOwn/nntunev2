@@ -88,7 +88,12 @@ const newBrowser = () => {
 		removeEventListener: vi.fn()
 	};
 	vi.stubGlobal('navigator', {
-		locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) },
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				return cb({ name, mode: typeof optsOrCb === 'function' ? 'exclusive' : ((optsOrCb as LockOptions | undefined)?.mode ?? 'exclusive') });
+			}
+		},
 		serviceWorker: {
 			controller: defaultWorker,
 			register: vi.fn(async () => ({ active: defaultWorker, waiting: null, installing: null })),
@@ -1392,7 +1397,7 @@ it('passes a live isCurrent callback after re-verification that turns false if g
 		return false;
 	});
 	const out = afterEdits('/v1/session/revoke-all', send, 'first');
-	await turn();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
 	switchAccount(true);
 	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
 	resolveEdit();
