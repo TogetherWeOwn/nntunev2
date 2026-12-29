@@ -6,6 +6,8 @@ import { clearToasts, pushToast, showRequestReference } from './toasts.js';
 export async function signOut(): Promise<void> {
 	const token = signingOut.begin('local');
 	if (!token) return;
+	let pressedGen: string | null = null;
+	try { pressedGen = window.localStorage.getItem('nntune.auth.generation.v1'); } catch {}
 	let cache!: typeof import('#lib/library/cache.js');
 	let clearSignedInEmail!: typeof import('#lib/signed-in-email.js').clearSignedInEmail;
 	try {
@@ -16,12 +18,17 @@ export async function signOut(): Promise<void> {
 				import('#lib/library/member-playlists.svelte.js').catch(() => null),
 				import('#lib/signed-in-email.js')
 			]);
+			if (pressedGen) {
+				let currentGen: string | null = null;
+				try { currentGen = window.localStorage.getItem('nntune.auth.generation.v1'); } catch {}
+				if (currentGen !== pressedGen) return;
+			}
 			cache = loaded;
 			clearSignedInEmail = email.clearSignedInEmail;
 			const logout = (fetchFn?: typeof fetch) =>
 				new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, fetchFn }).logout().then(() => true);
 			try {
-				if (!await (playlists ? playlists.afterEdits('/v1/session/logout', logout) : logout())) {
+				if (!await (playlists ? playlists.afterEdits('/v1/session/logout', logout, pressedGen) : logout())) {
 					return;
 				}
 			} catch (error) {

@@ -1131,17 +1131,172 @@ it('keeps PENDING_SIGN_OUT_KEY without sending an unlocked keepalive fetch when 
 	await Promise.resolve();
 	expect(swState.liveLockReleased).toBe(true);
 	expect(swState.watchLockReleased).toBe(true);
-	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+	const savedMarker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+	expect(savedMarker).toMatchObject({
 		id: arm.id,
 		path: '/v1/session/logout',
 		from: 'first',
-		gen: arm.nextGen,
-		leftAt: expect.any(Number)
+		gen: arm.nextGen
 	});
+	expect(savedMarker.leftAt).toBeUndefined();
 	window.dispatchEvent(new Event('pageshow'));
 	await out;
 	expect(reload).toHaveBeenCalledOnce();
 	answer(0);
+});
+
+const setupSlowSw = async () => {
+	const messages: Array<{ type: string; id?: string; nextGen?: string }> = [];
+	const swState = { heldLiveLock: false, liveLockReleased: false, heldWatchLock: false, watchLockReleased: false };
+	let resolveReg!: (reg: object) => void;
+	let rejectReg!: (error: Error) => void;
+	const regPromise = new Promise<object>((resolve, reject) => {
+		resolveReg = resolve;
+		rejectReg = reject;
+	});
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; nextGen?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
+			else if (data.type === 'status' || data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				if (name.startsWith('nntune.signout.live.')) {
+					swState.heldLiveLock = true;
+					try { return await cb({ name, mode: 'exclusive' }); } finally {
+						swState.heldLiveLock = false;
+						swState.liveLockReleased = true;
+					}
+				}
+				if (name.startsWith('nntune.signout.watch.')) {
+					swState.heldWatchLock = true;
+					try { return await cb({ name, mode: 'exclusive' }); } finally {
+						swState.heldWatchLock = false;
+						swState.watchLockReleased = true;
+					}
+				}
+				return cb({ name, mode: 'shared' });
+			}
+		},
+		serviceWorker: {
+			controller: null,
+			register: vi.fn(() => regPromise),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	return {
+		afterEdits,
+		messages,
+		swState,
+		worker,
+		resolveReg: () => resolveReg({ active: worker, waiting: null, installing: null }),
+		rejectReg: () => rejectReg(new Error('blocked')),
+		resolveEdit: () => resolveEdit(new Response(null, { status: 204 }))
+	};
+};
+
+it('writes PENDING_SIGN_OUT_KEY without leftAt, rotates generation, releases liveLock, and sends no keepalive fetch on pagehide while SW registration is pending', async () => {
+	const { afterEdits, swState, resolveEdit } = await setupSlowSw();
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	const onWait = vi.fn();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first', onWait);
+	expect(onWait).toHaveBeenCalledOnce();
+	await turn();
+	expect(swState.heldLiveLock).toBe(true);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(send).not.toHaveBeenCalled();
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	await Promise.resolve();
+	expect(swState.liveLockReleased).toBe(true);
+	const marker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+	expect(marker).toMatchObject({ path: '/v1/session/logout', from: 'first' });
+	expect(marker.leftAt).toBeUndefined();
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(marker.gen);
+	expect(marker.gen).not.toBe('first');
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(false);
+	expect(reload).toHaveBeenCalledOnce();
+	resolveEdit();
+});
+
+it('cancels pending sign-out immediately without calling signOut when another account signs in while SW registration is pending', async () => {
+	const { afterEdits, swState, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(swState.liveLockReleased).toBe(true);
+	resolveEdit();
+});
+
+it('waits for pending edits and signs out once when staying open while SW registration is pending', async () => {
+	const { afterEdits, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	expect(send).not.toHaveBeenCalled();
+	resolveEdit();
+	expect(await out).toBe(true);
+	expect(send).toHaveBeenCalledOnce();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+});
+
+it('arms and hands off via SW leave when a slow-installing SW activates mid-wait', async () => {
+	const { afterEdits, messages, resolveReg, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	resolveReg();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'leave' && msg.id === arm.id)).toBe(true);
+	expect(send).not.toHaveBeenCalled();
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({ id: arm.id, leftAt: expect.any(Number) });
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(true);
+	resolveEdit();
+});
+
+it.each([false, true])('wakes inTurn immediately when SW registration rejects mid-wait (switched=%s)', async (switched) => {
+	const { afterEdits, rejectReg, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	if (switched) switchAccount(false);
+	rejectReg();
+	if (switched) {
+		expect(await out).toBe(false);
+		expect(send).not.toHaveBeenCalled();
+	} else {
+		expect(await out).toBe(true);
+		expect(send).toHaveBeenCalledOnce();
+	}
+	resolveEdit();
 });
 
 it.each(['absent', 'rejected'] as const)('does not wait for edits or send an unlocked keepalive fetch when service workers are blocked or unavailable (%s)', async (mode) => {

@@ -4,7 +4,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { PageProps } from './$types';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { captureAuthFence } from '#lib/auth-fence.js';
+	import { captureAuthFence, generation } from '#lib/auth-fence.js';
 	import { notifyLocalAuthTransition } from '#lib/auth-transition.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
@@ -58,6 +58,7 @@
 		if (!alive) return;
 		const token = signingOut.begin('local');
 		if (!token) return;
+		const pressedGen = generation();
 		activeToken = token;
 		waitingForEdits = false;
 		try {
@@ -66,9 +67,10 @@
 			try {
 				const loaded = await playlists();
 				if (!alive) return;
+				if (pressedGen && generation() !== pressedGen) return;
 				const run = (send?: typeof fetch) => client(send).logout().then(() => true);
 				const ok = await (loaded
-					? loaded.afterEdits('/v1/session/logout', run, undefined, () => {
+					? loaded.afterEdits('/v1/session/logout', run, pressedGen, () => {
 						waitingForEdits = true;
 					})
 					: run());
@@ -112,7 +114,15 @@
 						waitingForEdits = true;
 					})
 					: run());
-				if (!revoked) return;
+				if (!revoked) {
+					if (!owner.isCurrent()) {
+						reportError(
+							'Your session changed before other devices were signed out. Sign in again and repeat Sign out everywhere.',
+							true
+						);
+					}
+					return;
+				}
 			} catch (error) {
 				if (error instanceof ApiError && error.status === 401) {
 					crossAuthBoundary();

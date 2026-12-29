@@ -27,6 +27,8 @@ class Site {
 	dropLogout = false;
 	/** How long /elsewhere waits before sending response headers. */
 	elsewhereSlow = 0;
+	/** How long /sign-out-sw.js waits before answering. */
+	swSlow = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -98,6 +100,11 @@ class Site {
 			});
 			return void res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Elsewhere</title>');
 		}
+		if (pathname === '/sign-out-sw.js' && this.swSlow > 0) await new Promise<void>((done) => {
+			const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.swSlow);
+			timer.unref?.();
+			this.timers.add(timer);
+		});
 		if (!pathname.startsWith('/v1/') && pathname !== '/api/library') {
 			return void http.request({
 				host: this.upstreamHost,
@@ -363,6 +370,22 @@ test('Sign out everywhere: reports failure toast after navigating to another pag
 	expect(site.signedIn.has('A')).toBe(true);
 });
 
+test('Sign out everywhere: warns that other devices may still be signed in if another tab signs out during the edit wait', async ({ context, site }) => {
+	const page = await edit(context, site, 'Sign out everywhere', 2, 1500);
+	const other = await context.newPage();
+	await other.goto(`${site.origin}/library`);
+	page.on('dialog', (dialog) => void dialog.accept());
+	await BUTTONS['Sign out everywhere'].press(page);
+	await sleep(150);
+	await BUTTONS['the account menu'].press(other);
+	await other.waitForURL('**/login', { timeout: 10_000 });
+	await expect(page.getByRole('alert')).toContainText(
+		'Your session changed before other devices were signed out. Sign in again and repeat Sign out everywhere.',
+		{ timeout: 10_000 }
+	);
+	expect(site.outs).toEqual(['A logout']);
+});
+
 for (const button of ['Sign out on Account security', 'Sign out everywhere'] as const) {
 	for (const outcome of ['success', 'failure'] as const) {
 		test(`${button}: after a completed playlist edit, leaving Account security during ${outcome} stays quiet and releases locks`, async ({ context, site }) => {
@@ -598,6 +621,20 @@ for (const button of buttons) {
 		}
 	});
 
+	test(`Chromium slow SW (3500 ms) ${button}: all of three edits are stored when each answer takes 400 ms`, async ({ browser, site }) => {
+		site.swSlow = 3500;
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+		try {
+			const page = await edit(context, site, button, 3, 400);
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await page.waitForURL('**/login');
+			expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+		} finally {
+			await context.close();
+		}
+	});
+
 	for (const serviceWorkers of ['allow', 'block'] as const) {
 		test(`Chromium serviceWorkers=${serviceWorkers} ${button}: delayed sign-out after tab close never clears a second member sign-in`, async ({ browser, site }) => {
 			const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers });
@@ -669,6 +706,47 @@ for (const button of buttons) {
 		expect([[], [sent]]).toContainEqual(site.outs);
 	});
 }
+
+test('Chromium slow SW (3500 ms): closing the tab 250 ms after Sign out still logs out on reopen', async ({ browser, site }) => {
+	site.swSlow = 3500;
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const page = await edit(context, site, 'the account menu', 2, 1500);
+		await BUTTONS['the account menu'].press(page);
+		await sleep(250);
+		await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		const reopen = await context.newPage();
+		await reopen.goto(`${site.origin}/library`);
+		await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual(['A logout']);
+		await expect(reopen).toHaveURL(/\/login/, { timeout: 10_000 });
+		const status = await reopen.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+		expect(status).toBe(401);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Chromium slow SW (3500 ms): a second member signing in 80 ms after Sign out stays signed in', async ({ browser, site }) => {
+	site.swSlow = 3500;
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, 'the account menu', 2, 1500);
+		await BUTTONS['the account menu'].press(page);
+		await sleep(80);
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		await other.waitForURL('**/library', { timeout: 15_000 });
+		await sleep(1600);
+		const status = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+		expect(site.outs).toEqual([]);
+		expect(site.signedIn.has('B')).toBe(true);
+		expect(status).toBe(200);
+	} finally {
+		await context.close();
+	}
+});
 
 test.describe('Firefox', () => {
 	const CLOSE_RUNS = 10;

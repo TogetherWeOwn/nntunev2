@@ -23,7 +23,6 @@ const SIGN_OUT_MS = 5000;
 const SEND_ABORT_GRACE_MS = 2000;
 const SIGN_OUT_SW = '/sign-out-sw.js';
 const SW_READY_MS = 2000;
-const SW_COLD_START_MS = 500;
 const SW_ACK_MS = 1000;
 const PAGESHOW_MS = 5000;
 
@@ -57,37 +56,51 @@ function registerSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWorker |
 		signOutSwUnavailable = true;
 		return Promise.resolve(null);
 	}
-	const ready = (signOutSwReady ??= sw.register(SIGN_OUT_SW, { scope: '/' }).then(async (reg) => {
-		const existing = activeWorkerFrom(reg);
-		if (existing) {
-			signOutSw = existing;
-			signOutSwUnavailable = false;
-			return existing;
+	if (!signOutSwReady) {
+		let regPromise: Promise<ServiceWorkerRegistration>;
+		try {
+			regPromise = sw.register(SIGN_OUT_SW, { scope: '/' });
+		} catch {
+			signOutSwUnavailable = true;
+			return Promise.resolve(null);
 		}
-		const pending = reg.waiting ?? reg.installing;
-		if (!pending || pending.state === 'redundant') return null;
-		return await new Promise<ServiceWorker | null>((resolve) => {
-			const onStateChange = () => {
-				const readyWorker = activeWorkerFrom(reg);
-				if (readyWorker) {
-					pending.removeEventListener?.('statechange', onStateChange);
-					signOutSw = readyWorker;
-					signOutSwUnavailable = false;
-					resolve(readyWorker);
-				} else if (pending.state === 'redundant') {
-					pending.removeEventListener?.('statechange', onStateChange);
-					resolve(null);
-				}
-			};
-			pending.addEventListener?.('statechange', onStateChange);
+		const ready = regPromise.then(async (reg) => {
+			if (!reg) {
+				signOutSwUnavailable = true;
+				return null;
+			}
+			const existing = activeWorkerFrom(reg);
+			if (existing) {
+				signOutSw = existing;
+				signOutSwUnavailable = false;
+				return existing;
+			}
+			const pending = reg.waiting ?? reg.installing;
+			if (!pending || pending.state === 'redundant') return null;
+			return await new Promise<ServiceWorker | null>((resolve) => {
+				const onStateChange = () => {
+					const readyWorker = activeWorkerFrom(reg);
+					if (readyWorker) {
+						pending.removeEventListener?.('statechange', onStateChange);
+						signOutSw = readyWorker;
+						signOutSwUnavailable = false;
+						resolve(readyWorker);
+					} else if (pending.state === 'redundant') {
+						pending.removeEventListener?.('statechange', onStateChange);
+						resolve(null);
+					}
+				};
+				pending.addEventListener?.('statechange', onStateChange);
+			});
+		}).catch(() => {
+			signOutSwUnavailable = true;
+			return null;
+		}).finally(() => {
+			if (signOutSwReady === ready) signOutSwReady = undefined;
 		});
-	}).catch(() => {
-		signOutSwUnavailable = true;
-		return null;
-	}).then((worker) => {
-		if (!worker && signOutSwReady === ready) signOutSwReady = undefined;
-		return worker;
-	}));
+		signOutSwReady = ready;
+	}
+	const ready = signOutSwReady;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	return Promise.race([
 		ready,
@@ -1095,17 +1108,12 @@ export async function afterEdits(
 	signIn = generation(),
 	onWait?: () => void
 ): Promise<boolean> {
-	let pending = memberPlaylists.answered();
-	const writesOk = Boolean(pending) && storageWrites() && Boolean(globalThis.navigator?.locks);
-	let worker = writesOk ? currentSignOutWorker() : null;
-	if (writesOk && !worker && !signOutSwUnavailable) {
-		worker = await registerSignOutWorker(SW_COLD_START_MS);
-		pending = memberPlaylists.answered();
-	}
-	const canTell = Boolean(pending) && writesOk && Boolean(worker);
+	if (signIn && generation() !== signIn) return false;
+	const pending = memberPlaylists.answered();
+	const swBlocked = !globalThis.navigator?.serviceWorker?.register || signOutSwUnavailable;
+	const canTell = Boolean(pending) && storageWrites() && Boolean(globalThis.navigator?.locks) && !swBlocked;
 	const answered = canTell ? pending : undefined;
 	if (answered && activeSignOut) return false;
-	if (canTell && signIn && generation() !== signIn) return false;
 	const ownsActive = Boolean(answered);
 	if (ownsActive) {
 		activeSignOut = true;
@@ -1116,6 +1124,8 @@ export async function afterEdits(
 	const held = heldAccountSession();
 	let sent = false, sendRejected = false, left = false, stale = false, finishing = false;
 	let onLeave: (() => void) | undefined;
+	let wakeWait: (() => void) | undefined;
+	const earlyWake = new Promise<void>((resolve) => (wakeWait = resolve));
 	let known = Boolean(held?.isCurrent() && signIn && held.generation === signIn), back!: (signedOut: boolean) => void;
 	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
 	const checkSigningIn = answered ? signingIn().then((during) => (known = !during)) : undefined;
@@ -1125,7 +1135,7 @@ export async function afterEdits(
 	const watchLock = `nntune.signout.watch.${watchId}`;
 	const liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
 	const guard = new AbortController();
-	const sw: ServiceWorker | null = answered ? worker : null;
+	let sw: ServiceWorker | null = answered ? currentSignOutWorker() : null;
 	let armPosted = false, disarmed = false;
 	let releaseWatch: (() => void) | undefined;
 	let releaseLive: (() => void) | undefined;
@@ -1139,14 +1149,16 @@ export async function afterEdits(
 			writePendingSignOut({ id: watchId, path, from: signIn, gen: next });
 		}
 	};
-	const postCancel = () => {
+	const postCancel = (): boolean => {
 		disarmed = true;
+		let cancelFailed = false;
 		if (sw && armPosted) {
-			try { sw.postMessage({ type: 'cancel', id: watchId }); } catch {}
+			try { sw.postMessage({ type: 'cancel', id: watchId }); } catch { cancelFailed = true; }
 		}
 		const release = releaseWatch;
 		releaseWatch = undefined;
 		release?.();
+		return cancelFailed;
 	};
 	if (answered) {
 		subscribeAuthFenceInvalidation(() => {
@@ -1155,6 +1167,7 @@ export async function afterEdits(
 				clearPendingSignOut(watchId);
 				postCancel();
 				releaseLiveLock();
+				wakeWait?.();
 			}
 		}, guard.signal);
 	}
@@ -1163,6 +1176,18 @@ export async function afterEdits(
 		if (!known && checkSigningIn) await checkSigningIn;
 		if (!known || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
 		writePendingSignOut({ id: watchId, path, from: signIn, gen: next });
+		if (!sw) {
+			const worker = await registerSignOutWorker(SIGN_OUT_MS);
+			if (stale || disarmed || left || sent || generation() !== signIn || authPending()) {
+				if (stale || generation() !== signIn) wakeWait?.();
+				return;
+			}
+			if (!worker) {
+				if (signOutSwUnavailable) wakeWait?.();
+				return;
+			}
+			sw = worker;
+		}
 		if (!sw || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
 		const locks = globalThis.navigator?.locks;
 		if (!locks || typeof MessageChannel === 'undefined') return;
@@ -1255,6 +1280,7 @@ export async function afterEdits(
 			return;
 		}
 		sent = left = true;
+		wakeWait?.();
 		onLeave?.();
 		const leaveId = finishing ? crypto.randomUUID() : watchId;
 		if (finishing) clearPendingSignOut(watchId);
@@ -1274,9 +1300,9 @@ export async function afterEdits(
 				posted = true;
 			} catch {}
 		}
-		writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, leftAt: Date.now() });
-		releaseLiveLock();
 		if (posted && activeWorker) {
+			writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, leftAt: Date.now() });
+			releaseLiveLock();
 			const release = releaseWatch;
 			releaseWatch = undefined;
 			release?.();
@@ -1305,7 +1331,9 @@ export async function afterEdits(
 			});
 			return;
 		}
-		postCancel();
+		const mayFireInSw = postCancel();
+		writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, ...(mayFireInSw ? { leftAt: Date.now() } : {}) });
+		releaseLiveLock();
 		waitOnPageshow(expected, (done) => done(false));
 	};
 	const send: typeof fetch = (url, init) => {
@@ -1325,13 +1353,17 @@ export async function afterEdits(
 		});
 	};
 	const inTurn = async () => {
-		if (!answered || !forPresser) return signOut(send);
+		if (!answered || !forPresser) {
+			if (signIn && generation() !== signIn) return false;
+			return signOut(send);
+		}
 		const deadline = Date.now() + SIGN_OUT_MS;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS)))]);
+		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS))), earlyWake]);
 		clearTimeout(timer);
+		if (left || stale || (signIn && generation() !== signIn)) return false;
 		const remaining = deadline - Date.now();
-		if (!left && !stale && remaining > 0 && (!signIn || generation() === signIn) && memberPlaylists.writeFailures() > failuresBefore) {
+		if (!left && !stale && !signOutSwUnavailable && remaining > 0 && (!signIn || generation() === signIn) && memberPlaylists.writeFailures() > failuresBefore) {
 			await new Promise<void>((resolve) => {
 				const wake = () => {
 					clearTimeout(settleTimer);
@@ -1341,10 +1373,13 @@ export async function afterEdits(
 				const settleTimer = setTimeout(wake, remaining);
 				onLeave = wake;
 				guard.signal.addEventListener('abort', wake, { once: true });
+				void earlyWake.then(wake);
 			});
 		}
+		if (left || stale || (signIn && generation() !== signIn)) return false;
 		const sending: Promise<boolean>[] = [];
 		if (!left) await forPresser(() => {
+			if (left || stale || (signIn && generation() !== signIn)) return;
 			finishing = true;
 			sending.push(signOut(send));
 		});

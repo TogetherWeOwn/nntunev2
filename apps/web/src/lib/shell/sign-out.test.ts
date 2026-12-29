@@ -58,3 +58,27 @@ it('ignores a local sign-out call while Sign out everywhere already owns the sha
 	expect(signingOut.now).toBe(false);
 	expect(signingOut.scope).toBeNull();
 });
+
+it('captures AUTH_GENERATION_KEY before dynamic imports so an account switch during import aborts without calling logout', async () => {
+	const local = memoryStorage();
+	local.setItem('nntune.auth.generation.v1', 'first');
+	const session = memoryStorage();
+	const location = { href: '/library' };
+	vi.stubGlobal('window', { sessionStorage: session, localStorage: local, location });
+	vi.stubGlobal('sessionStorage', session);
+	const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+	vi.stubGlobal('fetch', fetchMock);
+	vi.resetModules();
+	vi.doMock('#lib/library/member-playlists.svelte.js', () => {
+		local.setItem('nntune.auth.generation.v1', 'second');
+		return { afterEdits: vi.fn(async () => true) };
+	});
+	try {
+		const { signOut: freshSignOut } = await import('./sign-out.js');
+		await freshSignOut();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(location.href).toBe('/library');
+	} finally {
+		vi.doUnmock('#lib/library/member-playlists.svelte.js');
+	}
+});
