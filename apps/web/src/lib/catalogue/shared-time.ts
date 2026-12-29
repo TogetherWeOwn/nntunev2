@@ -1,11 +1,12 @@
 import { tick } from 'svelte';
 import type { AccountSession } from '../auth-fence.js';
 import { browserStorage, libraryScopeBinding, loadSnapshot, scopeLibraryStorage } from '../library/cache.js';
+import { claimPlay } from '../latest.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { addTrack, appendTracks, createQueue, currentTrack, selectTrack } from '../player/queue.js';
 import { parseTimestampParam } from '../player/shareTimestamp.js';
 import type { CatalogueTrack } from './client.js';
-import { bindBrowserSession, claimPlay, playSong, queuedTrack, refuse } from './play.js';
+import { bindBrowserSession, playSong, queuedTrack, refuse } from './play.js';
 import { libraryItemTrack } from './track-rows.js';
 
 const REOPEN_KEY = 'nntune.shared-time.selected.v1';
@@ -57,8 +58,10 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 	const stays = wasEmpty ? mayReopen(song.id) : currentTrack(queue.snapshot)?.id === song.id;
 	// Decided now, because the listener can leave and play something else before the session is known.
 	const opens = player.claimShareEntry?.(!stays) !== false || (wasEmpty && stays && isLastPlay());
-	let pending = true, isLatest = opens ? (isLastPlay = claimPlay()) : claimPlay.watch();
-	/** The turn of a press on Play that still waits. A newer play or radio ends it. */
+	if (opens) claimPlay();
+	let pending = true, isLatest = claimPlay.watch();
+	if (opens) isLastPlay = isLatest;
+	/** The turn of a press on Play that still waits. A newer play, radio or pause ends it. After a pause the link still opens, paused. */
 	let waiting: (() => boolean) | undefined;
 	if (opens) remember(player, song.id);
 	else if (!stays) note();
@@ -89,7 +92,8 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 	}
 
 	async function open(press?: 'play' | 'radio' | 'queue'): Promise<boolean> {
-		const turn = press === 'play' || press === 'radio' ? (isLatest = isLastPlay = claimPlay()) : () => true;
+		const takes = press === 'play' || press === 'radio', turn = takes ? claimPlay() : () => true;
+		if (takes) isLatest = isLastPlay = claimPlay.watch();
 		if (press === 'play') waiting = turn;
 		try {
 			if (!await bindBrowserSession(player, session, !press)) return false;
