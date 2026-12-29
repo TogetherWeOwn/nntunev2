@@ -2400,7 +2400,7 @@ it('does not ask while it sends old playlists, which the browser keeps until the
 	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-1']]));
 });
 
-it('clears the beforeunload leave guard on pagehide handoff and when sign-out finishes at the 5-second cap', async () => {
+it('clears the beforeunload leave guard on pagehide handoff', async () => {
 	const { out, answer } = await signOutAfterEdits();
 	expect(asksToStay()).toBe(true);
 	window.dispatchEvent(new Event('pagehide'));
@@ -2408,8 +2408,9 @@ it('clears the beforeunload leave guard on pagehide handoff and when sign-out fi
 	window.dispatchEvent(new Event('pageshow'));
 	await out;
 	answer(0);
+});
 
-	newBrowser();
+it('clears the beforeunload leave guard when sign-out finishes at the 5-second cap', async () => {
 	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
 	try {
 		const capped = await signOutAfterEdits();

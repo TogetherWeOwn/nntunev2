@@ -1464,7 +1464,7 @@ export async function afterEdits(
 		if (!sw) {
 			const worker = await registerSignOutWorker(SIGN_OUT_MS);
 			if (watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) {
-				if (watchId === armId && (stale || (!originalBinding && generation() !== armFrom))) wakeWait?.();
+				if (watchId === armId && (stale || signOutSwUnavailable || (!originalBinding && generation() !== armFrom))) wakeWait?.();
 				return;
 			}
 			if (!worker) {
