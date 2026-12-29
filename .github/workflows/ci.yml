@@ -1333,6 +1333,8 @@ jobs:
           node --check .github/scripts/test_site_app.mjs
           node --check e2e/scripts/preview-signed-in-shots.mjs
           node --test e2e/scripts/preview-signed-in-shots.test.mjs
+      - name: Unit-test the library likes verification (offline)
+        run: node --test verification/library/model.test.ts verification/library/benchmark.test.mjs
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config
