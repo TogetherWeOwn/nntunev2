@@ -6,6 +6,7 @@ import { readSignedInEmail, stashSignedInEmail } from '#lib/signed-in-email.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: '' }));
 
 import { signOut } from './sign-out.js';
+import { signingOut } from './signing-out.svelte.js';
 
 function memoryStorage() {
 	const map = new Map<string, string>();
@@ -36,4 +37,24 @@ it('leaves nothing of the member in the tab before going to /login', async () =>
 	expect(readSignedInEmail()).toBeNull();
 	expect(notified).toHaveBeenCalledOnce();
 	expect(location.href).toBe('/login');
+});
+
+it('ignores a local sign-out call while Sign out everywhere already owns the shared sign-out lock', async () => {
+	const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+	vi.stubGlobal('fetch', fetchMock);
+	const token = signingOut.begin('everywhere');
+	expect(token).not.toBeNull();
+	expect(signingOut.now).toBe(true);
+	expect(signingOut.scope).toBe('everywhere');
+	expect(signingOut.begin('local')).toBeNull();
+
+	await signOut();
+
+	expect(fetchMock).not.toHaveBeenCalled();
+	expect(signingOut.scope).toBe('everywhere');
+	signingOut.end(Symbol('other'));
+	expect(signingOut.scope).toBe('everywhere');
+	signingOut.end(token!);
+	expect(signingOut.now).toBe(false);
+	expect(signingOut.scope).toBeNull();
 });
