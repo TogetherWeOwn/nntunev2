@@ -1424,20 +1424,19 @@ const trackAuthLock = () => {
 		}
 	};
 	vi.stubGlobal('navigator', { ...globalThis.navigator, locks });
-	return { locks, isHeld: () => activeAuthLocks > 0, activeCount: () => activeAuthLocks };
+	return { locks, isHeld: () => activeAuthLocks > 0 };
 };
 
 it('does not probe /v1/me/likes/session on load() and does not hold AUTH_LOCK across a stalled session binding probe on afterEdits() entry', async () => {
-	const { locks, isHeld, activeCount } = trackAuthLock();
+	const { locks, isHeld } = trackAuthLock();
 	let sessionCalls = 0;
-	let locksDuringFetch: number | undefined;
 	let exclusiveAvailable: boolean | undefined;
 	let resolveEdit: ((reply: Response) => void) | undefined;
 	let resolveSession!: (response: Response) => void;
+	let out: Promise<boolean> | undefined;
 	const pendingSession = new Promise<Response>((resolve) => (resolveSession = resolve));
 	sessions = () => {
 		sessionCalls++;
-		locksDuringFetch = activeCount();
 		return pendingSession as unknown as Response;
 	};
 	try {
@@ -1452,18 +1451,18 @@ it('does not probe /v1/me/likes/session on load() and does not hold AUTH_LOCK ac
 		});
 		void store.removeTrack('a', MBID(1));
 		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
-		const locksBeforeAfterEdits = activeCount();
-		const out = afterEdits('/v1/session/logout', async () => true, 'first');
+		out = afterEdits('/v1/session/logout', async () => true, 'first');
 		await vi.waitFor(() => expect(sessionCalls).toBe(1));
-		expect(locksDuringFetch).toBe(locksBeforeAfterEdits);
+		await turn();
+		expect(isHeld()).toBe(false);
+		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
+		expect(exclusiveAvailable).toBe(true);
 		resolveEdit?.(new Response(null, { status: 204 }));
 		expect(await out).toBe(true);
-		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
-		expect(isHeld()).toBe(false);
-		expect(exclusiveAvailable).toBe(true);
 	} finally {
 		resolveEdit?.(new Response(null, { status: 204 }));
 		resolveSession(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+		await out?.catch(() => {});
 	}
 });
 
