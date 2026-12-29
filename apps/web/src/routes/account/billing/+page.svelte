@@ -10,7 +10,6 @@
 		markUsageWarningsShown,
 		pendingUsageWarnings
 	} from '#lib/billing/usageWarnings.js';
-	import { mayLeave } from '#lib/leave-guard.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -108,7 +107,7 @@
 		actionError = null;
 		busy = action;
 		try {
-			const { startCheckout, openPortal } = await import('#lib/billing/billingClient.js');
+			const { startCheckout, openPortal, mayLeave } = await import('#lib/billing/billingClient.js');
 			const sent = await owner.run(() => current() ? {
 				result: (action === 'checkout' && upgrade ? startCheckout(upgrade, fetch, owner) : openPortal(fetch, owner))
 					.then((url) => ({ url }), (cause: unknown) => ({ cause }))

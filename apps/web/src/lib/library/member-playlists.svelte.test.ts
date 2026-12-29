@@ -193,7 +193,7 @@ it('asks before the page is left only while an edit has no answer', async () => 
 });
 
 it('asks itself before a redirect, and a yes is for that redirect only', async () => {
-	const { mayLeave } = await import('../leave-guard.js');
+	const { mayLeave } = await import('../billing/billingClient.js');
 	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits(), confirm = vi.fn();
 	Object.assign(window, { confirm });
 	expect(await mayLeave()).toBe(true);
@@ -215,8 +215,17 @@ it('asks itself before a redirect, and a yes is for that redirect only', async (
 	expect(await mayLeave()).toBe(true);
 	expect(confirm).toHaveBeenCalledTimes(2);
 	void store.removeTrack('a', MBID(3));
+	const { heldAccountSession } = await import('../auth-fence.js');
+	// A yes that came to nothing does not silence the browser's own question.
+	const check = vi.spyOn(heldAccountSession()!, 'run').mockResolvedValueOnce(undefined);
+	confirm.mockReturnValueOnce(true);
+	expect(await mayLeave()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	check.mockRestore();
 	confirm.mockImplementationOnce(() => { switchAccount(false); return true; });
 	expect(await mayLeave()).toBe(false);
+	// This tab has not heard of the other sign-in, but the edits are of an account that has gone.
+	expect(asksToStay()).toBe(false);
 });
 
 it('does not ask for the edits of an account that has gone', async () => {

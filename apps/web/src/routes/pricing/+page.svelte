@@ -12,10 +12,10 @@
 	import {
 		BillingApiError,
 		fetchPlans,
+		mayLeave,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
-	import { mayLeave } from '#lib/leave-guard.js';
 
 	let plans = $state<Plan[]>(listSelectablePlans());
 	let mounted = $state(false);
