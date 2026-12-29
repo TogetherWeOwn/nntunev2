@@ -117,53 +117,70 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
    t.artist_name, NULL, \
    t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
  SELECT DISTINCT ON (u.mbid) u.* FROM ( \
- (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
-    s.artist_mbid, (CASE WHEN cardinality($8) = 0 AND lower(s.title) = $1 THEN 1.0 ELSE similarity(s.title, $1) END) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, \
-    true AS direct \
-  FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
-  WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
-    /* titles:begin */ AND (cardinality($8) > 0 OR coalesce((SELECT t IS NULL OR lower(t) LIKE $2 FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */ \
-  ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
+ (SELECT s.mbid, coalesce(/* titles:begin */s.printed, /* titles:end */d.title, s.title) AS title, \
+    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
+    (CASE WHEN cardinality($8) = 0 AND lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) = $1 THEN 1.0 \
+          ELSE similarity(coalesce(/* titles:begin */s.printed, /* titles:end */s.title), $1) END) \
+      + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, true AS direct \
+  FROM (SELECT st.mbid, st.title, st.artist_name, st.release_mbid, st.release_group_mbid, st.artist_mbid, st.pop/* titles:begin */, \
+          CASE WHEN cardinality($8) = 0 THEN (SELECT to_jsonb(p) ->> 'title' FROM mb_track p \
+            WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid \
+            ORDER BY p.medium_no, p.track_no LIMIT 1) END AS printed /* titles:end */ \
+        FROM mb_search_track st \
+        WHERE $3 >= 5 AND lower(st.title) LIKE $2 AND ($4::text IS NULL OR st.title ~* ('^' || $4))) s \
+  LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+  WHERE true /* titles:begin */ AND (cardinality($8) > 0 OR s.printed IS NULL OR lower(s.printed) LIKE $2) /* titles:end */ \
+  ORDER BY score DESC, title, s.mbid LIMIT $7) \
  UNION ALL \
- (SELECT s.mbid, coalesce(d.title, s.title), s.artist_name, s.release_mbid, s.release_group_mbid, \
-    s.artist_mbid, s.score, NULL, false \
-  FROM o CROSS JOIN LATERAL (SELECT st.*, similarity(st.title, $1) + 0.3 * ln(1 + st.pop) AS score \
+ (SELECT s.mbid, coalesce(/* titles:begin */s.pt, /* titles:end */d.title, s.title) AS title, \
+    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, s.score, NULL, s.direct \
+  FROM o CROSS JOIN LATERAL (SELECT st.mbid, /* titles:begin */pt.t AS pt, /* titles:end */st.title, \
+      st.artist_name, st.release_mbid, st.release_group_mbid, st.artist_mbid, \
+      similarity(coalesce(/* titles:begin */pt.t, /* titles:end */st.title), $1) + 0.3 * ln(1 + st.pop) AS score, \
+      coalesce(/* titles:begin */pt.t IS NOT NULL AND NOT pt.marked, /* titles:end */false) AS direct \
     FROM mb_search_track st \
-    /* titles:begin */ LEFT JOIN LATERAL (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p \
-      WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid \
-      ORDER BY p.medium_no, p.track_no LIMIT 1) pt ON true /* titles:end */ \
+    /* titles:begin */ LEFT JOIN LATERAL (SELECT x.t, \
+        EXISTS (SELECT FROM o o2 WHERE starts_with(lower(x.t), o2.low) \
+          AND lower(x.t) LIKE o2.pattern AND (o2.exact IS NULL OR x.t ~* o2.exact)) AS marked \
+      FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p \
+        WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid \
+        ORDER BY p.medium_no, p.track_no LIMIT 1) x) pt ON true /* titles:end */ \
     WHERE $3 >= 5 AND lower(st.title) ~>=~ o.low AND lower(st.title) ~<~ (o.low || chr(1114111)) \
       AND lower(st.title) LIKE o.pattern AND (o.exact IS NULL OR st.title ~* o.exact) \
-      /* titles:begin */ AND (pt.t IS NULL \
-        OR (lower(pt.t) LIKE $2 AND ($4::text IS NULL OR pt.t ~* ('^' || $4))) \
-        OR EXISTS (SELECT FROM o o2 WHERE starts_with(lower(pt.t), o2.low) \
-          AND lower(pt.t) LIKE o2.pattern AND (o2.exact IS NULL OR pt.t ~* o2.exact))) /* titles:end */ \
-    ORDER BY score DESC, st.title, st.mbid LIMIT $7) s \
+      /* titles:begin */ AND (pt.t IS NULL OR pt.marked \
+        OR (lower(pt.t) LIKE $2 AND ($4::text IS NULL OR pt.t ~* ('^' || $4)))) /* titles:end */ \
+    ORDER BY score DESC, coalesce(/* titles:begin */pt.t, /* titles:end */st.title), st.mbid LIMIT $7) s \
   LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
-  ORDER BY s.score DESC, s.title, s.mbid LIMIT $7) \
+  ORDER BY s.score DESC, title, s.mbid LIMIT $7) \
  UNION ALL \
- (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
-    (CASE WHEN cardinality($8) = 0 AND lower(d.title) = $1 THEN 1.0 ELSE similarity(d.title, $1) END) + 0.3 * ln(1 + s.pop) AS score, NULL, \
-    (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
+ (SELECT s.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */d.title) AS title, \
+    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
+    (CASE WHEN cardinality($8) = 0 AND lower(coalesce(/* titles:begin */pt.t, /* titles:end */d.title)) = $1 THEN 1.0 \
+          ELSE similarity(coalesce(/* titles:begin */pt.t, /* titles:end */d.title), $1) END) \
+      + 0.3 * ln(1 + s.pop) AS score, NULL, \
+    coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL THEN NOT pt.marked END, /* titles:end */ \
+      lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
+  /* titles:begin */ LEFT JOIN LATERAL (SELECT x.t, \
+      EXISTS (SELECT FROM o o2 WHERE starts_with(lower(x.t), o2.low) \
+        AND lower(x.t) LIKE o2.pattern AND (o2.exact IS NULL OR x.t ~* o2.exact)) AS marked \
+    FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p \
+      WHERE (cardinality($8) = 0 OR NOT (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)))) \
+        AND p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid \
+      ORDER BY p.medium_no, p.track_no LIMIT 1) x) pt ON true /* titles:end */ \
   WHERE $3 >= 5 \
     AND ((lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
-        /* titles:begin */ AND (cardinality($8) > 0 OR coalesce((SELECT t IS NULL OR lower(t) LIKE $2 FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */) \
+        /* titles:begin */ AND (cardinality($8) > 0 OR pt.t IS NULL OR lower(pt.t) LIKE $2) /* titles:end */) \
       OR (EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
         AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact)) \
-        /* titles:begin */ AND coalesce((SELECT t IS NULL \
-          OR (lower(t) LIKE $2 AND ($4::text IS NULL OR t ~* ('^' || $4))) \
-          OR EXISTS (SELECT FROM o o2 WHERE starts_with(lower(t), o2.low) \
-            AND lower(t) LIKE o2.pattern AND (o2.exact IS NULL OR t ~* o2.exact)) \
-          FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p \
-            WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid \
-            ORDER BY p.medium_no, p.track_no LIMIT 1) x), true) /* titles:end */)) \
+        /* titles:begin */ AND (pt.t IS NULL OR pt.marked \
+          OR (lower(pt.t) LIKE $2 AND ($4::text IS NULL OR pt.t ~* ('^' || $4)))) /* titles:end */)) \
     AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
     AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(s.title), o.low) \
       AND lower(s.title) LIKE o.pattern AND (o.exact IS NULL OR s.title ~* o.exact)) \
-  ORDER BY score DESC, d.title, s.mbid LIMIT $7) \
+  ORDER BY score DESC, title, s.mbid LIMIT $7) \
  /* titles:begin *//* editions:begin */ UNION ALL \
- (SELECT * FROM (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
+ (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
     r.release_group_mbid, e.artist_mbid, (CASE WHEN cardinality($8) = 0 AND lower(e.title) = $1 THEN 1.0 ELSE similarity(e.title, $1) END) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition, \
     true \
   FROM (SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.release_mbid AS canonical \
@@ -174,11 +191,15 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
             AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false))) \
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
-  ORDER BY e.mbid, (cardinality($8) = 0 AND lower(e.title) = $1) DESC, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
-  ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) u \
+  ORDER BY e.mbid, \
+    (CASE WHEN cardinality($8) = 0 AND lower(e.title) = $1 THEN 1.0 \
+          ELSE greatest(similarity(e.title, $1), 0.8 * word_similarity($1, e.title)) END) DESC, \
+    (lower(e.title) = $1) DESC, similarity(e.title, $1) DESC, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) /* editions:end *//* titles:end */) u \
  ORDER BY u.mbid, \
-   u.score DESC, (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
-   u.edition NULLS FIRST, u.title, u.release_mbid) t \
+   (CASE WHEN cardinality($8) = 0 AND lower(u.title) = $1 THEN 1.0 \
+         ELSE greatest(similarity(u.title, $1), 0.8 * word_similarity($1, u.title)) END) DESC, \
+   (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
+   (lower(u.title) = $1) DESC, u.score DESC, u.edition NULLS FIRST, u.title, u.release_mbid) t \
  LEFT JOIN LATERAL (SELECT * FROM mb_track p WHERE p.release_mbid = t.release_mbid \
    AND p.recording_mbid = t.mbid ORDER BY coalesce(to_jsonb(p) ->> 'title' = t.edition, false) DESC, \
    p.medium_no, p.track_no LIMIT 1) printed ON true \

@@ -48,52 +48,74 @@ labelled AS MATERIALIZED (
 opened AS MATERIALIZED (
     -- Titles that open with a mark the query lacks, or that the query lost ("#SELFIE", "“Heroes”"): the 300 most
     -- released behind each mark, those with the query's words and no others first, plus display aliases. They
-    -- score as if the mark were not there. No tag is checked, as there are no marks when one is set.
+    -- score by the title the canonical release prints when confirmed, as if its opening mark were absent.
     SELECT s.* FROM marks m
     CROSS JOIN LATERAL (
-        SELECT st.mbid, st.title, st.artist_name, st.release_mbid, st.release_group_mbid, st.pop,
-               st.title || ' ' || coalesce(st.artist_name, '') AS search_text, similarity(st.title, $1) = 1 AS whole
+        SELECT st.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */st.title) AS title,
+               st.artist_name, st.release_mbid, st.release_group_mbid, st.pop,
+               coalesce(/* titles:begin */pt.t, /* titles:end */st.title) || ' ' || coalesce(st.artist_name, '') AS search_text,
+               coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND NOT pt.marked
+                   THEN lower(pt.t) LIKE $3 AND ($14::text IS NULL OR pt.t ~* ('^' || $14 || '$')) END, /* titles:end */
+                 similarity(coalesce(/* titles:begin */pt.t, /* titles:end */st.title), $1) = 1) AS whole,
+               coalesce(/* titles:begin */pt.t IS NULL OR pt.marked
+                   OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true) AS starting,
+               coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true) AS marked
         FROM public.mb_search_track st
         /* titles:begin */ LEFT JOIN LATERAL (
-            SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
-            WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid
-            ORDER BY p.medium_no, p.track_no LIMIT 1) pt ON true /* titles:end */
+            SELECT x.t,
+                   EXISTS (SELECT FROM marks mk
+                           WHERE starts_with(lower(x.t), mk.low)
+                             AND lower(x.t) LIKE mk.pattern || '%'
+                             AND (mk.exact IS NULL OR x.t ~* mk.exact)) AS marked
+            FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
+                  WHERE p.release_mbid = st.release_mbid AND p.recording_mbid = st.mbid
+                  ORDER BY p.medium_no, p.track_no LIMIT 1) x) pt ON true /* titles:end */
         WHERE lower(st.title) ~>=~ m.low AND lower(st.title) ~<~ (m.low || chr(1114111))
           AND lower(st.title) LIKE m.pattern || '%' AND (m.exact IS NULL OR st.title ~* m.exact)
           AND ($4::text[] IS NULL OR st.mbid = ANY($4::text[]::uuid[]))
-          /* titles:begin */ AND (pt.t IS NULL
+          /* titles:begin */ AND (pt.t IS NULL OR pt.marked
             OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14)))
-            OR EXISTS (SELECT FROM marks mk
-                       WHERE starts_with(lower(pt.t), mk.low)
-                         AND lower(pt.t) LIKE mk.pattern || '%'
-                         AND (mk.exact IS NULL OR pt.t ~* mk.exact))
             OR (position(' ' in $1) > 0 AND $1 <% pt.t)) /* titles:end */
         ORDER BY whole DESC, st.pop DESC, st.mbid LIMIT 300) s
     UNION
-    SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
-           d.title || ' ' || coalesce(s.artist_name, ''), similarity(d.title, $1) = 1
+    SELECT s.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */d.title), s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
+           coalesce(/* titles:begin */pt.t, /* titles:end */d.title) || ' ' || coalesce(s.artist_name, ''),
+           coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND NOT pt.marked
+               THEN lower(pt.t) LIKE $3 AND ($14::text IS NULL OR pt.t ~* ('^' || $14 || '$')) END, /* titles:end */
+             similarity(coalesce(/* titles:begin */pt.t, /* titles:end */d.title), $1) = 1),
+           coalesce(/* titles:begin */pt.t IS NULL OR pt.marked
+               OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true),
+           coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true)
     FROM public.mb_recording_display_title d
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     /* titles:begin */ LEFT JOIN LATERAL (
-        SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
-        WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
-        ORDER BY p.medium_no, p.track_no LIMIT 1) pt ON true /* titles:end */
+        SELECT x.t,
+               EXISTS (SELECT FROM marks mk
+                       WHERE starts_with(lower(x.t), mk.low)
+                         AND lower(x.t) LIKE mk.pattern || '%'
+                         AND (mk.exact IS NULL OR x.t ~* mk.exact)) AS marked
+        FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
+              WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
+              ORDER BY p.medium_no, p.track_no LIMIT 1) x) pt ON true /* titles:end */
     WHERE EXISTS (SELECT FROM marks m
                   WHERE starts_with(lower(d.title), m.low)
                     AND lower(d.title) LIKE m.pattern || '%'
                     AND (m.exact IS NULL OR d.title ~* m.exact))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      /* titles:begin */ AND (pt.t IS NULL
+      /* titles:begin */ AND (pt.t IS NULL OR pt.marked
         OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14)))
-        OR EXISTS (SELECT FROM marks mk
-                   WHERE starts_with(lower(pt.t), mk.low)
-                     AND lower(pt.t) LIKE mk.pattern || '%'
-                     AND (mk.exact IS NULL OR pt.t ~* mk.exact))
         OR (position(' ' in $1) > 0 AND $1 <% pt.t)) /* titles:end */),
 starts AS MATERIALIZED (
-    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text
+    SELECT s.mbid, coalesce(/* titles:begin */s.printed, /* titles:end */s.title) AS title,
+           s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
+           coalesce(/* titles:begin */s.printed, /* titles:end */s.title) || ' ' || coalesce(s.artist_name, '') AS search_text
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
-                 title || ' ' || coalesce(artist_name, '') AS search_text, search_text AS indexed
+                 search_text AS indexed/* titles:begin */,
+                 CASE WHEN $1 = '' AND $3 <> '' THEN (
+                     SELECT to_jsonb(p) ->> 'title' FROM public.mb_track p
+                     WHERE p.release_mbid = mb_search_track.release_mbid
+                       AND p.recording_mbid = mb_search_track.mbid
+                     ORDER BY p.medium_no, p.track_no LIMIT 1) END AS printed /* titles:end */
           FROM public.mb_search_track) s
     WHERE lower(s.title) LIKE $3 || '%'
       AND ($14::text IS NULL OR s.title ~* ('^' || $14))
@@ -118,12 +140,8 @@ starts AS MATERIALIZED (
                                         WHERE lower(g.name) LIKE $12
                                           AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
-      /* titles:begin */ AND ($1 <> '' OR $3 = '' OR coalesce((
-          SELECT t IS NULL OR lower(t) LIKE $3 || '%'
-          FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
-                WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
-                ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */
-    ORDER BY lower(s.title) LIKE $3 DESC, s.pop DESC, s.mbid ASC LIMIT 300),
+      /* titles:begin */ AND ($1 <> '' OR $3 = '' OR s.printed IS NULL OR lower(s.printed) LIKE $3 || '%') /* titles:end */
+    ORDER BY lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) LIKE $3 DESC, s.pop DESC, s.mbid ASC LIMIT 300),
 bar AS MATERIALIZED (
     -- A score is a similarity, at most 1, plus up to 0.85 for how the title starts, plus the release count's
     -- part. `least` is at most the lowest score in a full page of prefix rows, so a row with fewer releases than
@@ -151,22 +169,24 @@ cand AS (
       AND (((SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% s.search_text)
            OR (s.search_text ILIKE $11 AND ($14::text IS NULL OR s.search_text ~* $14)))
     UNION
-    SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
-           d.title || ' ' || coalesce(s.artist_name, ''), NULL
-    FROM public.mb_recording_display_title d
-    JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
-    WHERE lower(d.title) LIKE $3 || '%'
-      AND ($14::text IS NULL OR d.title ~* ('^' || $14))
-      /* titles:begin */ AND ($1 <> '' OR $3 = '' OR coalesce((
-          SELECT t IS NULL OR lower(t) LIKE $3 || '%'
-          FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
-                WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
-                ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */
-      AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
+    SELECT a.mbid, coalesce(/* titles:begin */a.printed, /* titles:end */a.title),
+           a.artist_name, a.release_mbid, a.release_group_mbid, a.pop,
+           coalesce(/* titles:begin */a.printed, /* titles:end */a.title) || ' ' || coalesce(a.artist_name, ''), NULL
+    FROM (SELECT s.mbid, d.title, s.artist_mbid, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop/* titles:begin */,
+                 CASE WHEN $1 = '' AND $3 <> '' THEN (
+                     SELECT to_jsonb(p) ->> 'title' FROM public.mb_track p
+                     WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
+                     ORDER BY p.medium_no, p.track_no LIMIT 1) END AS printed /* titles:end */
+          FROM public.mb_recording_display_title d
+          JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
+          WHERE lower(d.title) LIKE $3 || '%'
+            AND ($14::text IS NULL OR d.title ~* ('^' || $14))) a
+    WHERE ($12::text IS NULL OR a.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $12
                                           AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
-      AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
+      AND ($13::text IS NULL OR a.release_group_mbid IN (SELECT mbid FROM labelled))
+      /* titles:begin */ AND ($1 <> '' OR $3 = '' OR a.printed IS NULL OR lower(a.printed) LIKE $3 || '%') /* titles:end */
     UNION
     SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
            d.title || ' ' || coalesce(s.artist_name, ''), NULL
@@ -215,7 +235,7 @@ cand AS (
 kept AS MATERIALIZED (
     SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.edition, s.search_text,
            CASE WHEN (lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14)))
-                     OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened) THEN 0.35 ELSE 0 END AS starting,
+                     OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE starting) THEN 0.35 ELSE 0 END AS starting,
            CASE WHEN (lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')))
                      OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE whole) THEN 0.5 ELSE 0 END AS whole,
            0.3 * ln(1 + s.pop) AS weight
@@ -261,7 +281,7 @@ FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, b.score
             LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = c.mbid
             ORDER BY c.mbid,
                      c.score DESC,
-                     (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened)
+                     (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened WHERE marked)
                            ELSE lower(c.title) LIKE $3 || '%' AND ($14::text IS NULL OR c.title ~* ('^' || $14)) END) DESC,
                      c.edition NULLS FIRST, c.release_mbid) b
       ORDER BY b.score DESC, b.title ASC, b.mbid ASC LIMIT $2) h

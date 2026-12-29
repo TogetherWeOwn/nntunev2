@@ -1258,6 +1258,360 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
     tx.batch_execute("ROLLBACK TO SAVEPOINT sp_marks")
         .await
         .unwrap();
+
+    // Printed-title ranking: canonical prints are scored as displayed, not by the hidden recording title.
+    tx.batch_execute(
+        "SAVEPOINT sp_printed_rank;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('pr-a')::uuid, 'Print Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('pr-g')::uuid, 'Print Group', md5('pr-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('pr-r' || n)::uuid, md5('pr-a')::uuid, 'Print Group', 2020, md5('pr-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('pr-t')::uuid, md5('pr-r1')::uuid, '#Night');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('pr-r' || n)::uuid, md5('pr-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let n1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = md5('pr-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let n2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('pr-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&n1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let check_printed =
+        async |case: &str, q: &str, want: &str, release: &str, pos: Option<(i16, i16)>| {
+            let found = search(&tx, q).await.tracks;
+            assert_eq!(found.len(), 1, "{case} [{q}] search len");
+            assert_eq!(found[0].title, want, "{case} [{q}] search title");
+            assert_eq!(
+                found[0].release_mbid.as_deref(),
+                Some(release),
+                "{case} [{q}] search rel"
+            );
+            assert_eq!(found[0].position, pos, "{case} [{q}] search pos");
+            let sug = suggested(q).await;
+            assert_eq!(sug.len(), 1, "{case} [{q}] sug len");
+            assert_eq!(sug[0].title, want, "{case} [{q}] sug title");
+            assert_eq!(sug[0].art_url, art(release), "{case} [{q}] sug art");
+        };
+    let set_prints = async |canon: Option<&str>, alt: &str| {
+        tx.execute(
+            "UPDATE public.mb_track SET title = CASE release_mbid
+               WHEN $1::text::uuid THEN $3::text
+               WHEN $2::text::uuid THEN $4::text
+               ELSE 'Other Name' END
+             WHERE recording_mbid = md5('pr-t')::uuid",
+            &[&n1, &n2, &canon, &alt],
+        )
+        .await
+        .unwrap();
+    };
+
+    // Core #Night / #Nightmare cases, radio edit, and canonical print controls.
+    for (case, canon, alt, q, want, rel, pos) in [
+        (
+            "nightmare vs night",
+            Some("#Nightmare"),
+            "Night",
+            "#Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "nightmare vs night",
+            Some("#Nightmare"),
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "nightmare vs radio",
+            Some("#Nightmare"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "nightmare vs radio",
+            Some("#Nightmare"),
+            "Night (Radio Edit)",
+            "#Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "diff vs radio",
+            Some("Different Name"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "unmarked nightmare vs night",
+            Some("Nightmare"),
+            "Night",
+            "#Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "unmarked nightmare vs night",
+            Some("Nightmare"),
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "unmarked nightmare vs radio",
+            Some("Nightmare"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bang vs exact",
+            Some("Night!"),
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bang vs exact",
+            Some("Night!"),
+            "Night",
+            "#Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "#Night",
+            "#Night (Acoustic)",
+            &n1,
+            None,
+        ),
+        (
+            "acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs night",
+            None,
+            "Night",
+            "#Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+        (
+            "null vs night",
+            None,
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs radio",
+            None,
+            "Night (Radio Edit)",
+            "Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+    ] {
+        set_prints(canon, alt).await;
+        check_printed(case, q, want, rel, pos).await;
+    }
+
+    // Multi-position on canonical: 1-1 prints #Nightmare while 2-1 prints Night.
+    tx.batch_execute("SAVEPOINT sp_multipos").await.unwrap();
+    set_prints(Some("#Nightmare"), "Other Name").await;
+    tx.execute(
+        "INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           VALUES ($1::text::uuid, md5('pr-t')::uuid, 2, 1, 'Night')",
+        &[&n1],
+    )
+    .await
+    .unwrap();
+    for q in ["#Night", "Night"] {
+        check_printed("multipos canon 2-1", q, "Night", &n1, Some((2, 1))).await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_multipos")
+        .await
+        .unwrap();
+
+    // Display alias (!!* aliased to #Night) follows the same printed-title rule.
+    tx.batch_execute("SAVEPOINT sp_pr_alias").await.unwrap();
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!*' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '#Night');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night").await;
+    for q in ["#Night", "Night"] {
+        check_printed("alias vs night", q, "Night", &n2, Some((1, 1))).await;
+    }
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed("alias vs radio", q, "Night (Radio Edit)", &n2, Some((1, 1))).await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_alias")
+        .await
+        .unwrap();
+
+    // Marks-only literal path: canonical !!! Studio yields to exact !!! for recording and display alias.
+    tx.batch_execute("SAVEPOINT sp_pr_marks").await.unwrap();
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!!' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("!!! Studio"), "!!!").await;
+    check_printed("marks rec studio vs exact", "!!!", "!!!", &n2, Some((1, 1))).await;
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '???' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '!!!');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    check_printed(
+        "marks alias studio vs exact",
+        "!!!",
+        "!!!",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_marks")
+        .await
+        .unwrap();
+
+    // Competing editions: 7 keep radio edit 8th; 8 push it out without letting #Nightmare appear.
+    tx.batch_execute("SAVEPOINT sp_pr_comp").await.unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Night {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Night", "#Night"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Night 1",
+                "Night 2",
+                "Night 3",
+                "Night 4",
+                "Night 5",
+                "Night 6",
+                "Night 7",
+                "Night (Radio Edit)"
+            ],
+            "night 7 comp [{q}]"
+        );
+        assert_eq!(sug[7].art_url, art(&n2), "night 7 comp [{q}] art");
+    }
+    seed_editions(&tx, "Night 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Night", "#Night"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Night 1", "Night 2", "Night 3", "Night 4", "Night 5", "Night 6", "Night 7",
+                "Night 8"
+            ],
+            "night 8 comp [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_comp")
+        .await
+        .unwrap();
+
+    // Eight longer competing editions do not drop Extended Radio Version before per-recording dedup.
+    tx.batch_execute("SAVEPOINT sp_pr_longcomp").await.unwrap();
+    set_prints(Some("#Nightmare"), "Night (Extended Radio Version)").await;
+    for n in 1..=8 {
+        seed_editions(&tx, &format!("Night (Radio Edit {n})"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Night", "#Night"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Night (Radio Edit 1)",
+                "Night (Radio Edit 2)",
+                "Night (Radio Edit 3)",
+                "Night (Radio Edit 4)",
+                "Night (Radio Edit 5)",
+                "Night (Radio Edit 6)",
+                "Night (Radio Edit 7)",
+                "Night (Radio Edit 8)",
+            ],
+            "long comp [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_longcomp; ROLLBACK TO SAVEPOINT sp_printed_rank")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
