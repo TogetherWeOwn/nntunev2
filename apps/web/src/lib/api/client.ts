@@ -6,9 +6,9 @@ import {
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { ApiError, parseErrorBody } from './errors.js';
+import { ApiError, parseErrorBody, responseReference } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
-import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import { showRequestReference } from '#lib/shell/toasts.js';
 import type { SolveChallenge } from '../turnstile.js';
 
 export { ApiError } from './errors.js';
