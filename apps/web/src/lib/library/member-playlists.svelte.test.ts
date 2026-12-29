@@ -1217,7 +1217,7 @@ const setupSlowSw = async () => {
 it('writes PENDING_SIGN_OUT_KEY without leftAt, rotates generation, releases liveLock, and sends no keepalive fetch on pagehide while SW registration is pending', async () => {
 	const { afterEdits, swState, resolveEdit } = await setupSlowSw();
 	const reload = vi.fn();
-	Object.assign(window.location, { reload });
+	Object.assign(window, { location: { href: '/library', reload } });
 	const onWait = vi.fn();
 	const send = vi.fn(async () => true);
 	const out = afterEdits('/v1/session/logout', send, 'first', onWait);
