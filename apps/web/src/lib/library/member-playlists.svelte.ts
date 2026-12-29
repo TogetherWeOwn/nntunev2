@@ -12,7 +12,7 @@ import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { openedBy } from '../interactions/opened-by.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
-import { hasUnsent } from './cache.js';
+import { hasUnsent, storageOwner } from './cache.js';
 import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
@@ -167,9 +167,17 @@ async function probeSessionBinding(
 	}
 }
 
+function cachedSessionBinding(gen: string | null): string | null {
+	if (!gen) return null;
+	if (sessionBinding?.gen === gen) return sessionBinding.binding;
+	const [ownerGen, ownerBinding] = storageOwner();
+	return ownerGen === gen && validSessionBinding(ownerBinding) ? ownerBinding : null;
+}
+
 function captureSessionBinding(expectedGen = generation()): Promise<string | null> {
 	if (!expectedGen || typeof window === 'undefined') return Promise.resolve(null);
-	if (sessionBinding?.gen === expectedGen) return Promise.resolve(sessionBinding.binding);
+	const cached = cachedSessionBinding(expectedGen);
+	if (cached) return Promise.resolve(cached);
 	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
 	const run = async (): Promise<string | null> => {
 		try {
@@ -630,7 +638,6 @@ function createMemberPlaylists() {
 				if (at !== epoch) return;
 				status = 'ready';
 				void registerSignOutWorker();
-				void captureSessionBinding();
 				watch();
 				void importLegacy();
 			} catch {
@@ -1218,7 +1225,7 @@ export async function afterEdits(
 	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
 	const checkSigningIn = answered ? signingIn().then((during) => (known = !during)) : undefined;
 	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
-	let originalBinding = answered && currentSignIn && sessionBinding?.gen === currentSignIn ? sessionBinding.binding : null;
+	let originalBinding = answered && currentSignIn ? cachedSessionBinding(currentSignIn) : null;
 	if (answered && currentSignIn && !originalBinding) {
 		const initialGen = currentSignIn;
 		void captureSessionBinding(initialGen).then((binding) => {
@@ -1311,6 +1318,9 @@ export async function afterEdits(
 		if (verification) return verification;
 		clearPendingSignOut(watchId);
 		postCancel();
+		if (answered && !originalBinding && currentSignIn) {
+			originalBinding = cachedSessionBinding(currentSignIn);
+		}
 		if (!answered || !originalBinding || left || sent) {
 			stale = true;
 			releaseLiveLock();
