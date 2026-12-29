@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { cpus, loadavg } from 'node:os';
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { cpus, loadavg, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -11,12 +11,43 @@ const REPO_ROOT = resolve(LIBRARY_DIR, '../..');
 const WEB_DIR = join(REPO_ROOT, 'apps/web');
 const DEFAULT_PORT = 4173;
 const EXTRA_MEDIAN_BUDGET_MS = 5 * 60 * 1000;
+export const PILOT_MIN_EXPECTED_TESTS = 5;
 
 export function median(values) {
 	if (values.length === 0) return null;
 	const sorted = [...values].sort((left, right) => left - right);
 	const middle = Math.floor(sorted.length / 2);
 	return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+export function buildRunSchedule(runs) {
+	const schedule = [];
+	let sequenceIndex = 0;
+	for (let pairIndex = 1; pairIndex <= runs; pairIndex++) {
+		const pairOrder = pairIndex % 2 === 1 ? 'baseline-first' : 'pilot-d-first';
+		const order = pairOrder === 'baseline-first' ? ['baseline', 'pilot-d'] : ['pilot-d', 'baseline'];
+		for (const side of order) {
+			sequenceIndex += 1;
+			schedule.push({ pairIndex, pairOrder, sequenceIndex, side });
+		}
+	}
+	return schedule;
+}
+
+export function buildPlaywrightInvocation(side, baseURL, evidenceFile) {
+	const configPath =
+		side === 'baseline'
+			? join(LIBRARY_DIR, 'baseline.playwright.config.ts')
+			: join(LIBRARY_DIR, 'playwright.config.ts');
+	const args =
+		side === 'baseline'
+			? ['--dir', WEB_DIR, 'exec', 'playwright', 'test', '--config', configPath, 'library-account-likes.spec.ts', '--reporter=json']
+			: ['--dir', WEB_DIR, 'exec', 'playwright', 'test', '--config', configPath, '--reporter=json'];
+	const env = childEnv({
+		NNTUNE_VERIFY_BASE_URL: baseURL,
+		...(side === 'pilot-d' && evidenceFile ? { NNTUNE_VERIFY_EVIDENCE_OUT: evidenceFile } : {})
+	});
+	return { args, env };
 }
 
 export function parsePlaywrightJson(stdout) {
@@ -58,8 +89,20 @@ export function parsePlaywrightJson(stdout) {
 	}
 }
 
+export function isPlaywrightRunOk(side, exitCode, stats, evidenceSummary) {
+	const minimumExpected = side === 'pilot-d' ? PILOT_MIN_EXPECTED_TESTS : 1;
+	const parsedOk =
+		stats !== null &&
+		stats.unexpected === 0 &&
+		stats.flaky === 0 &&
+		stats.retries === 0 &&
+		stats.skipped === 0 &&
+		stats.expected >= minimumExpected;
+	return exitCode === 0 && parsedOk && (evidenceSummary === null || evidenceSummary.liveOk === true);
+}
+
 export function summarizeSide(runs) {
-	const passedRuns = runs.filter((run) => run.ok);
+	const passedRuns = runs.filter((run) => run.ok && run.retries === 0 && (run.flaky ?? 0) === 0);
 	const durations = passedRuns.map((run) => run.wallMs);
 	const minMs = durations.length ? Math.min(...durations) : null;
 	const maxMs = durations.length ? Math.max(...durations) : null;
@@ -68,6 +111,7 @@ export function summarizeSide(runs) {
 		passed: passedRuns.length,
 		failed: runs.length - passedRuns.length,
 		retries: runs.reduce((total, run) => total + run.retries, 0),
+		flaky: runs.reduce((total, run) => total + (run.flaky ?? 0), 0),
 		testsExecutedTotal: runs.reduce((total, run) => total + run.expected, 0),
 		medianMs: median(durations),
 		minMs,
@@ -76,21 +120,109 @@ export function summarizeSide(runs) {
 	};
 }
 
-export function evaluateComparison(setup, baselineRuns, pilotRuns, budgetMs = EXTRA_MEDIAN_BUDGET_MS) {
+export function evaluateComparison(setup, baselineRuns, pilotRuns, options = {}) {
+	const {
+		expectedRuns = Math.max(baselineRuns.length, pilotRuns.length, 1),
+		runError = null,
+		budgetMs = EXTRA_MEDIAN_BUDGET_MS
+	} = typeof options === 'number' ? { budgetMs: options } : options;
 	const baseline = summarizeSide(baselineRuns);
 	const pilotD = summarizeSide(pilotRuns);
 	if (!setup.ok) {
-		return { verdict: 'setup-failed', baseline, pilotD, extraMedianMs: null, budgetMs };
+		return { verdict: 'setup-failed', reason: setup.error ?? 'setup failed', baseline, pilotD, extraMedianMs: null, budgetMs };
 	}
-	if (baseline.failed > 0 || pilotD.failed > 0) {
-		return { verdict: 'failed', baseline, pilotD, extraMedianMs: null, budgetMs };
+	if (runError !== null) {
+		return { verdict: 'failed', reason: runError, baseline, pilotD, extraMedianMs: null, budgetMs };
+	}
+	if (baselineRuns.length !== expectedRuns || pilotRuns.length !== expectedRuns) {
+		return {
+			verdict: 'failed',
+			reason: `incomplete comparison (expected ${expectedRuns} runs per side, got baseline=${baselineRuns.length}, pilotD=${pilotRuns.length})`,
+			baseline,
+			pilotD,
+			extraMedianMs: null,
+			budgetMs
+		};
+	}
+	if (
+		baseline.failed > 0 ||
+		pilotD.failed > 0 ||
+		baseline.retries > 0 ||
+		pilotD.retries > 0 ||
+		baseline.flaky > 0 ||
+		pilotD.flaky > 0
+	) {
+		return { verdict: 'failed', reason: 'one or more runs failed or retried', baseline, pilotD, extraMedianMs: null, budgetMs };
 	}
 	if (baseline.medianMs === null || pilotD.medianMs === null) {
-		return { verdict: 'inconclusive', baseline, pilotD, extraMedianMs: null, budgetMs };
+		return { verdict: 'inconclusive', reason: 'missing median timing', baseline, pilotD, extraMedianMs: null, budgetMs };
 	}
 	const extraMedianMs = pilotD.medianMs - baseline.medianMs;
 	const verdict = extraMedianMs <= budgetMs ? 'pass' : 'budget-exceeded';
-	return { verdict, baseline, pilotD, extraMedianMs, budgetMs };
+	return {
+		verdict,
+		reason: verdict === 'pass' ? null : `extra median ${extraMedianMs} ms exceeded budget ${budgetMs} ms`,
+		baseline,
+		pilotD,
+		extraMedianMs,
+		budgetMs
+	};
+}
+
+function defaultIsPidAlive(pid) {
+	if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === 'EPERM';
+	}
+}
+
+export function acquirePortLock(port, lockDir = tmpdir(), isPidAlive = defaultIsPidAlive) {
+	mkdirSync(lockDir, { recursive: true });
+	const lockPath = join(lockDir, `nntune-library-benchmark-port-${port}.lock`);
+	const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+	const payload = JSON.stringify({ pid: process.pid, port, token, createdAt: new Date().toISOString() });
+
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const fd = openSync(lockPath, 'wx');
+			try {
+				writeSync(fd, `${payload}\n`, 0, 'utf8');
+			} finally {
+				closeSync(fd);
+			}
+			let released = false;
+			return {
+				lockPath,
+				release() {
+					if (released) return;
+					released = true;
+					try {
+						const current = JSON.parse(readFileSync(lockPath, 'utf8'));
+						if (current?.token === token) rmSync(lockPath, { force: true });
+					} catch {}
+				}
+			};
+		} catch (error) {
+			if (error?.code !== 'EEXIST') throw error;
+			let holderPid = null;
+			try {
+				const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
+				holderPid = typeof existing?.pid === 'number' ? existing.pid : null;
+			} catch {}
+			if (holderPid !== null && isPidAlive(holderPid)) {
+				throw new Error(`Port ${port} is already locked by benchmark pid ${holderPid} (${lockPath})`);
+			}
+			if (attempt === 0 && holderPid !== null) {
+				rmSync(lockPath, { force: true });
+				continue;
+			}
+			throw new Error(`Port ${port} is already locked (${lockPath})`);
+		}
+	}
+	throw new Error(`Could not acquire benchmark port lock for ${port}`);
 }
 
 function parseArgs(argv) {
@@ -130,10 +262,13 @@ function childEnv(extra = {}) {
 	return env;
 }
 
-async function waitForServer(url, timeoutMs = 30_000) {
+async function waitForServer(url, previewProcess, timeoutMs = 30_000) {
 	const deadline = Date.now() + timeoutMs;
 	let lastError = 'no response';
 	while (Date.now() < deadline) {
+		if (previewProcess.exitCode !== null || previewProcess.signalCode !== null) {
+			throw new Error(`Owned preview server exited early (code=${previewProcess.exitCode}, signal=${previewProcess.signalCode})`);
+		}
 		try {
 			const response = await fetch(`${url}/login`, { redirect: 'manual' });
 			if (response.status >= 200 && response.status < 500) return;
@@ -146,6 +281,30 @@ async function waitForServer(url, timeoutMs = 30_000) {
 	throw new Error(`Preview server at ${url} did not become ready: ${lastError}`);
 }
 
+async function stopOwnedProcess(child) {
+	if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+	const exited = new Promise((resolveExit) => {
+		child.once('exit', () => resolveExit());
+		child.once('close', () => resolveExit());
+	});
+	const send = (signal) => {
+		try {
+			process.kill(-child.pid, signal);
+		} catch {
+			try {
+				child.kill(signal);
+			} catch {}
+		}
+	};
+	send('SIGTERM');
+	const timer = setTimeout(() => send('SIGKILL'), 3_000);
+	try {
+		await Promise.race([exited, new Promise((resolveTimeout) => setTimeout(resolveTimeout, 5_000))]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 async function assertPortFree(url) {
 	try {
 		await fetch(`${url}/login`, { redirect: 'manual' });
@@ -155,28 +314,13 @@ async function assertPortFree(url) {
 	}
 }
 
-function runPlaywrightSide(side, pairIndex, baseURL, evidenceDir) {
+function runPlaywrightSide(step, baseURL, evidenceDir) {
+	const { side, pairIndex, pairOrder, sequenceIndex } = step;
 	const started = performance.now();
 	const evidenceFile =
 		side === 'pilot-d' && evidenceDir ? join(evidenceDir, `pilot-d-run-${pairIndex}.json`) : undefined;
 	if (evidenceFile) rmSync(evidenceFile, { force: true });
-	const args =
-		side === 'baseline'
-			? ['--dir', WEB_DIR, 'exec', 'playwright', 'test', 'tests/library-account-likes.spec.ts', '--reporter=json']
-			: [
-				'--dir',
-				WEB_DIR,
-				'exec',
-				'playwright',
-				'test',
-				'--config',
-				join(LIBRARY_DIR, 'playwright.config.ts'),
-				'--reporter=json'
-			];
-	const env = childEnv({
-		...(side === 'pilot-d' ? { NNTUNE_VERIFY_BASE_URL: baseURL } : {}),
-		...(evidenceFile ? { NNTUNE_VERIFY_EVIDENCE_OUT: evidenceFile } : {})
-	});
+	const { args, env } = buildPlaywrightInvocation(side, baseURL, evidenceFile);
 	const result = spawnSync('pnpm', args, {
 		cwd: REPO_ROOT,
 		env,
@@ -185,12 +329,6 @@ function runPlaywrightSide(side, pairIndex, baseURL, evidenceDir) {
 	});
 	const wallMs = Math.round(performance.now() - started);
 	const stats = parsePlaywrightJson(result.stdout ?? '');
-	const minimumExpected = side === 'pilot-d' ? 4 : 1;
-	const parsedOk =
-		stats !== null &&
-		stats.unexpected === 0 &&
-		stats.skipped === 0 &&
-		stats.expected >= minimumExpected;
 	let evidenceSummary = null;
 	if (evidenceFile) {
 		try {
@@ -205,12 +343,15 @@ function runPlaywrightSide(side, pairIndex, baseURL, evidenceDir) {
 			evidenceSummary = { readError: true };
 		}
 	}
-	const ok = result.status === 0 && parsedOk && (evidenceSummary === null || evidenceSummary.liveOk === true);
+	const exitCode = result.status ?? 1;
+	const ok = isPlaywrightRunOk(side, exitCode, stats, evidenceSummary);
 	return {
 		side,
 		pairIndex,
+		pairOrder,
+		sequenceIndex,
 		ok,
-		exitCode: result.status ?? 1,
+		exitCode,
 		wallMs,
 		expected: stats?.expected ?? 0,
 		unexpected: stats?.unexpected ?? 0,
@@ -228,11 +369,15 @@ async function main() {
 	const args = parseArgs(process.argv.slice(2));
 	const baseURL = `http://localhost:${args.port}`;
 	const setup = { ok: false, buildMs: 0, serverStartMs: 0, error: null };
+	let runError = null;
 	const baselineRuns = [];
 	const pilotRuns = [];
+	const schedule = buildRunSchedule(args.runs);
 	let previewProcess = null;
+	let portLock = null;
 
 	try {
+		portLock = acquirePortLock(args.port);
 		await assertPortFree(baseURL);
 		if (!args.skipBuild) {
 			const buildStart = performance.now();
@@ -264,7 +409,7 @@ async function main() {
 			previewStderr = (previewStderr + String(chunk)).slice(-1000);
 		});
 		try {
-			await waitForServer(baseURL);
+			await waitForServer(baseURL, previewProcess);
 		} catch (error) {
 			const detail = previewStderr.trim();
 			throw new Error(`${error instanceof Error ? error.message : String(error)}${detail ? ` (${detail})` : ''}`);
@@ -272,25 +417,26 @@ async function main() {
 		setup.serverStartMs = Math.round(performance.now() - serverStart);
 		setup.ok = true;
 
-		for (let pair = 1; pair <= args.runs; pair++) {
-			baselineRuns.push(runPlaywrightSide('baseline', pair, baseURL, args.evidenceDir));
-			pilotRuns.push(runPlaywrightSide('pilot-d', pair, baseURL, args.evidenceDir));
+		try {
+			for (const step of schedule) {
+				const run = runPlaywrightSide(step, baseURL, args.evidenceDir);
+				if (step.side === 'baseline') baselineRuns.push(run);
+				else pilotRuns.push(run);
+			}
+		} catch (error) {
+			runError = error instanceof Error ? error.message : String(error);
 		}
 	} catch (error) {
 		setup.error = error instanceof Error ? error.message : String(error);
 	} finally {
-		if (previewProcess?.pid) {
-			try {
-				process.kill(-previewProcess.pid, 'SIGTERM');
-			} catch {
-				try {
-					previewProcess.kill('SIGTERM');
-				} catch {}
-			}
-		}
+		await stopOwnedProcess(previewProcess);
+		portLock?.release();
 	}
 
-	const summary = evaluateComparison(setup, baselineRuns, pilotRuns);
+	const summary = evaluateComparison(setup, baselineRuns, pilotRuns, {
+		expectedRuns: args.runs,
+		runError
+	});
 	const report = {
 		timestamp: new Date().toISOString(),
 		head: gitHead(),
@@ -298,8 +444,15 @@ async function main() {
 		cpus: cpus().length,
 		loadavg: loadavg(),
 		runsPerSide: args.runs,
+		schedule: schedule.map(({ pairIndex, pairOrder, sequenceIndex, side }) => ({
+			pairIndex,
+			pairOrder,
+			sequenceIndex,
+			side
+		})),
 		baseURL,
 		setup,
+		runError,
 		summary,
 		baselineRuns,
 		pilotRuns
