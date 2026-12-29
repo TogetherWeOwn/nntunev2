@@ -29,6 +29,8 @@ class Site {
 	elsewhereSlow = 0;
 	/** How long /sign-out-sw.js waits before answering. */
 	swSlow = 0;
+	/** Non-zero HTTP status returned by /v1/auth/magic/finish without setting a cookie. */
+	magicFailStatus = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -121,7 +123,9 @@ class Site {
 				res.destroy();
 			}).end(body);
 		}
-		if (pathname === '/v1/auth/magic/finish') return json({ ok: true, email: 'b@example.test' }, 200, { 'set-cookie': 'sid=B; Path=/; HttpOnly' });
+		if (pathname === '/v1/auth/magic/finish') return this.magicFailStatus > 0
+			? json({ error: 'check your email and try again' }, this.magicFailStatus)
+			: json({ ok: true, email: 'b@example.test' }, 200, { 'set-cookie': 'sid=B; Path=/; HttpOnly' });
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
@@ -633,6 +637,25 @@ for (const button of buttons) {
 		} finally {
 			await context.close();
 		}
+	});
+
+	test(`Chromium ${button}: rejected magic-link sign-in (401) in another tab during edit wait still finishes signing out`, async ({ context, site }) => {
+		site.magicFailStatus = 401;
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 2, 1600);
+		page.on('dialog', (dialog) => void dialog.accept());
+		await press(page);
+		await sleep(400);
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(401);
+		await page.waitForURL('**/login', { timeout: 10_000 });
+		expect(site.outs).toEqual([sent]);
+		await Promise.all([page.waitForEvent('close'), page.close()]);
+		const reopen = await context.newPage();
+		await expectSignedOutPage(reopen, site.origin);
 	});
 
 	for (const serviceWorkers of ['allow', 'block'] as const) {

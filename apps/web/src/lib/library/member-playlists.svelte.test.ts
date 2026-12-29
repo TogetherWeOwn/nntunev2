@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY, PENDING_PREFIX, PENDING_SIGN_OUT_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, PENDING_PREFIX, PENDING_SIGN_OUT_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists, PlaylistDetails } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
@@ -1297,6 +1297,196 @@ it.each([false, true])('wakes inTurn immediately when SW registration rejects mi
 		expect(send).toHaveBeenCalledOnce();
 	}
 	resolveEdit();
+});
+
+const BINDING_A = `${'A'.repeat(42)}A`;
+const BINDING_B = `${'B'.repeat(42)}A`;
+
+const setupVerifiedBindingSignOut = async () => {
+	sessions = () => Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	return {
+		afterEdits,
+		resolveEdit: () => resolveEdit(new Response(null, { status: 204 }))
+	};
+};
+
+it('continues, re-arms SW with a fresh watchId, and completes sign-out when generation rotates but session_binding stays BINDING_A', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async (_send: typeof fetch, isCurrent?: () => boolean) => {
+		expect(isCurrent?.()).toBe(true);
+		return true;
+	});
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	const firstArm = swMessages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+	const secondArm = swMessages.filter((msg) => msg.type === 'arm')[1]!;
+	expect(secondArm.id).not.toBe(firstArm.id);
+	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === firstArm.id)).toBe(true);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({ id: secondArm.id, from: 'first+' });
+	resolveEdit();
+	expect(await out).toBe(true);
+	expect(send).toHaveBeenCalledOnce();
+});
+
+it('aborts without calling signOut or throwing when generation rotates and session_binding becomes BINDING_B', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	sessions = () => Response.json({ session_binding: BINDING_B, same_member: false, ended: false });
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	resolveEdit();
+});
+
+it('aborts without calling signOut or throwing when generation rotates and session probe returns 401', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	sessions = () => new Response(null, { status: 401 });
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	resolveEdit();
+});
+
+it('fails closed and rejects with Sign-out interrupted when session probe returns 500 after generation rotation', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	sessions = () => new Response(null, { status: 500 });
+	switchAccount(true);
+	await expect(out).rejects.toThrow('Sign-out interrupted');
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	resolveEdit();
+});
+
+it('passes a live isCurrent callback after re-verification that turns false if generation rotates again before revoke confirmation', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	let checkCurrent: (() => boolean) | undefined;
+	const send = vi.fn(async (_send: typeof fetch, isCurrent?: () => boolean) => {
+		checkCurrent = isCurrent;
+		expect(isCurrent?.()).toBe(true);
+		switchAccount(false);
+		expect(isCurrent?.()).toBe(false);
+		return false;
+	});
+	const out = afterEdits('/v1/session/revoke-all', send, 'first');
+	await turn();
+	switchAccount(true);
+	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+	resolveEdit();
+	expect(await out).toBe(false);
+	expect(checkCurrent).toBeTypeOf('function');
+	expect(send).toHaveBeenCalledOnce();
+});
+
+const trackAuthLock = () => {
+	let activeAuthLocks = 0;
+	const locks = {
+		request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+			const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+			const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+			if (name !== AUTH_LOCK) return cb({ name, mode: opts?.mode ?? 'exclusive' });
+			if (opts?.ifAvailable && opts.mode === 'exclusive' && activeAuthLocks > 0) return cb(null);
+			activeAuthLocks++;
+			try { return await cb({ name, mode: opts?.mode ?? 'shared' }); } finally { activeAuthLocks--; }
+		}
+	};
+	vi.stubGlobal('navigator', { ...globalThis.navigator, locks });
+	return { locks, isHeld: () => activeAuthLocks > 0 };
+};
+
+it('does not hold AUTH_LOCK across a stalled session binding probe on load()', async () => {
+	const { locks, isHeld } = trackAuthLock();
+	let sessionCalls = 0;
+	let authLockHeldDuringFetch: boolean | undefined;
+	let exclusiveAvailable: boolean | undefined;
+	let resolveSession!: (response: Response) => void;
+	const pendingSession = new Promise<Response>((resolve) => (resolveSession = resolve));
+	sessions = () => {
+		sessionCalls++;
+		authLockHeldDuringFetch = isHeld();
+		return pendingSession as unknown as Response;
+	};
+	try {
+		await loaded([row('a', 'Mix')]);
+		await vi.waitFor(() => expect(sessionCalls).toBe(1));
+		exclusiveAvailable = await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => Boolean(lock));
+		expect(authLockHeldDuringFetch).toBe(false);
+		expect(exclusiveAvailable).toBe(true);
+	} finally {
+		resolveSession(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+	}
+});
+
+it('times out a stalled session re-verification probe without holding AUTH_LOCK and rejects with Sign-out interrupted', async () => {
+	const { locks, isHeld } = trackAuthLock();
+	let stallSession = false;
+	let stalledCalls = 0;
+	let authLockHeldDuringFetch: boolean | undefined;
+	let exclusiveAvailable: boolean | undefined;
+	let resolveSession!: (response: Response) => void;
+	const pendingSession = new Promise<Response>((resolve) => (resolveSession = resolve));
+	sessions = () => {
+		if (!stallSession) return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+		stalledCalls++;
+		authLockHeldDuringFetch = isHeld();
+		return pendingSession as unknown as Response;
+	};
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const store = await loaded([row('a', 'Mix')]);
+		await turn();
+		const { afterEdits } = await import('./member-playlists.svelte.js');
+		let resolveEdit!: (reply: Response) => void;
+		fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+			if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+			if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+			return new Promise<Response>((resolve) => (resolveEdit = resolve));
+		});
+		void store.removeTrack('a', MBID(1));
+		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+		const send = vi.fn(async () => true);
+		const out = afterEdits('/v1/session/logout', send, 'first');
+		const rejection = out.then(() => null, (cause: unknown) => cause);
+		await turn();
+		stallSession = true;
+		switchAccount(true);
+		await vi.waitFor(() => expect(stalledCalls).toBe(1));
+		exclusiveAvailable = await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => Boolean(lock));
+		expect(authLockHeldDuringFetch).toBe(false);
+		expect(exclusiveAvailable).toBe(true);
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(await rejection).toBeInstanceOf(Error);
+		expect((await rejection as Error).message).toBe('Sign-out interrupted');
+		expect(send).not.toHaveBeenCalled();
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		resolveEdit(new Response(null, { status: 204 }));
+	} finally {
+		resolveSession(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+		vi.useRealTimers();
+	}
 });
 
 it.each(['absent', 'rejected'] as const)('does not wait for edits or send an unlocked keepalive fetch when service workers are blocked or unavailable (%s)', async (mode) => {

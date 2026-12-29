@@ -108,7 +108,8 @@
 				actionError = null;
 				revokeIncomplete = false;
 				// The yes counts only for who was signed in when the question came, and also after the member has gone to another page of the app.
-				const run = (send?: typeof fetch) => client(send).revokeAllSessions(() => owner.isCurrent()).then((done) => !!done);
+				const run = (send?: typeof fetch, isCurrent?: () => boolean) =>
+					client(send).revokeAllSessions(() => (isCurrent ? isCurrent() : owner.isCurrent())).then((done) => !!done);
 				const revoked = await (loaded
 					? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation, () => {
 						waitingForEdits = true;
