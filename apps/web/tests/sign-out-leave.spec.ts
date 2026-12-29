@@ -420,7 +420,7 @@ for (const button of ['Sign out on Account security', 'Sign out everywhere'] as 
 			await gate.started;
 
 			await follow(page, '/library');
-			expect(await page.evaluate(() => localStorage.getItem('nntune.signout.pending.v1'))).toBeNull();
+			expect(await page.evaluate(() => localStorage.getItem('nntune.auth.pending-signout.v1'))).toBeNull();
 			await page.getByRole('button', { name: 'Account menu' }).click();
 			const menuSignOut = page.getByRole('menuitem', { name: 'Sign out' });
 			await expect(menuSignOut).toBeVisible();

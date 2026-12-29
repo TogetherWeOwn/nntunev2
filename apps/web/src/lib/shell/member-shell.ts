@@ -1,12 +1,17 @@
 import { install } from './install.svelte.js';
-import { resumePendingSignOut } from './resume-sign-out.js';
 import { preferences } from '../settings/preferences.svelte.js';
 
 export { default as AccountMenuItems } from './AccountMenuItems.svelte';
 
 preferences.load();
 install.listen();
-if (typeof window !== 'undefined') void resumePendingSignOut();
+if (typeof window !== 'undefined') {
+	try {
+		if (window.localStorage.getItem('nntune.auth.pending-signout.v1')) {
+			void import('./resume-sign-out.js').then(({ resumePendingSignOut }) => resumePendingSignOut()).catch(() => {});
+		}
+	} catch {}
+}
 
 // Back and forward enablement for the top bar. Browsers without the Navigation API cannot tell,
 // so both stay enabled there.
