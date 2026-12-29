@@ -23,6 +23,8 @@ class Site {
 	logoutProcessSlow = 0;
 	/** Non-zero HTTP status returned by sign-out endpoints without ending the session. */
 	logoutFailStatus = 0;
+	/** Drop sign-out sockets before recording them (simulates shutdown cutting off an in-flight worker request). */
+	dropLogout = false;
 	/** How long /elsewhere waits before sending response headers. */
 	elsewhereSlow = 0;
 	origin = '';
@@ -116,6 +118,7 @@ class Site {
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
+			if (this.dropLogout) return void res.destroy();
 			const gate = this.logoutGate;
 			if (gate) {
 				gate.markStarted();
@@ -553,12 +556,12 @@ for (const button of buttons) {
 		});
 	}
 
-	test(`persistent Chromium ${button}: storage recovery works when pagehide is suppressed and service workers are blocked`, async ({ site }) => {
+	test(`persistent Chromium ${button}: storage recovery works when pagehide is suppressed and shutdown cuts off the worker`, async ({ site }) => {
 		test.setTimeout(90_000);
 		const dir = mkdtempSync(join(tmpdir(), 'nntune-ch-recover-'));
 		let context: BrowserContext | undefined;
 		try {
-			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
 			await context.addInitScript(() => {
 				const orig = EventTarget.prototype.addEventListener;
 				EventTarget.prototype.addEventListener = function (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
@@ -572,12 +575,14 @@ for (const button of buttons) {
 			await press(page);
 			await sleep(300);
 			expect(site.outs, 'the sign-out still waits').toEqual([]);
+			site.dropLogout = true;
 			const closed = new Promise<void>((resolve) => context!.once('close', () => resolve()));
 			const cdp = await context.newCDPSession(page);
 			await cdp.send('Browser.close').catch(() => {});
 			await Promise.race([closed, sleep(2000)]);
 			await context.close().catch(() => {});
-			expect(site.outs, 'pagehide and service worker were both suppressed').toEqual([]);
+			expect(site.outs, 'pagehide was suppressed and shutdown cut off the worker').toEqual([]);
+			site.dropLogout = false;
 			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
 			const reopened = await context.newPage();
 			await reopened.goto(`${site.origin}/library`);
@@ -592,6 +597,35 @@ for (const button of buttons) {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	for (const serviceWorkers of ['allow', 'block'] as const) {
+		test(`Chromium serviceWorkers=${serviceWorkers} ${button}: delayed sign-out after tab close never clears a second member sign-in`, async ({ browser, site }) => {
+			const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers });
+			try {
+				const other = await context.newPage();
+				await other.goto(`${site.origin}/auth/magic?token=b`);
+				await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+				const page = await edit(context, site, button, 2, 1500);
+				site.logoutSlow = 1800;
+				page.on('dialog', (dialog) => void dialog.accept());
+				await press(page);
+				await sleep(400);
+				await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+				await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
+				await other.getByRole('button', { name: /sign in with this link/i }).click();
+				await other.waitForURL('**/library', { timeout: 15_000 });
+				const before = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+				await sleep(2300);
+				const after = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+				console.log(`Chromium sw=${serviceWorkers} ${button}: outs=${JSON.stringify(site.outs)} before=${before} after=${after}`);
+				expect([before, after]).toEqual([200, 200]);
+				expect(site.signedIn.has('B')).toBe(true);
+				expect(site.outs).toEqual([sent]);
+			} finally {
+				await context.close();
+			}
+		});
+	}
 
 	test(`Chromium ${button}: slow logout after tab close never clears replacement sign-in`, async ({ context, site }) => {
 		const other = await context.newPage();

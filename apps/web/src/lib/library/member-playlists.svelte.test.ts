@@ -35,6 +35,7 @@ let sessions: (init: RequestInit) => Response;
 let kept: Map<string, string>;
 let scope: Map<string, string>;
 let onPendingMarker: ((op: 'write' | 'clear') => void) | undefined;
+let swMessages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }> = [];
 /** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
 const prove = (signIn = 'sign-in', generation = 'first') => {
 	scope.set(LIBRARY_AUTH_CONTEXT_KEY, 'tab').set(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['tab', signIn]));
@@ -74,7 +75,27 @@ const newBrowser = () => {
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
 	vi.stubGlobal('caches', { keys: async () => [] });
-	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
+	swMessages = [];
+	const defaultWorker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }, ports?: MessagePort[]) => {
+			swMessages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
+			else if (data.type === 'status' || data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) },
+		serviceWorker: {
+			controller: defaultWorker,
+			register: vi.fn(async () => ({ active: defaultWorker, waiting: null, installing: null })),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
 	switchAccount = (heard = true) => {
 		generation += '+';
 		if (heard) tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
@@ -901,16 +922,18 @@ it('signs out at once and only once when the member leaves the page during the w
 	const { out, answer, writes } = await signOutAfterEdits();
 	await turn();
 	window.dispatchEvent(new Event('pagehide'));
-	// Nothing runs after this event in a page that is closed, so the request has to be out already.
-	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
-	expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ keepalive: true, credentials: 'include' });
+	// Nothing runs after this event in a page that is closed, so hand off immediately via SW leave (no unlocked keepalive fetch).
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).toEqual([REMOVED[0]]);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
 	// Back brings the page back as it was.
 	window.dispatchEvent(new Event('pagehide'));
 	window.dispatchEvent(new Event('pageshow'));
 	answer(0);
 	await out;
 	await turn();
-	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).not.toContain(LOGOUT);
 	expect(window.location.href).toBe('/login');
 });
 
@@ -921,6 +944,7 @@ it.each([true, false])('sends no sign-out for someone who signed in before the p
 	window.dispatchEvent(new Event('pagehide'));
 	answer(0);
 	await out;
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(0);
 	expect(writes()).not.toContain(LOGOUT);
 });
 
@@ -930,16 +954,19 @@ it('reloads instead of redirecting to login when someone else signed in before p
 	Object.assign(window.location, { reload });
 	await turn();
 	window.dispatchEvent(new Event('pagehide'));
-	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).toEqual([REMOVED[0]]);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
 	switchAccount(false);
 	window.dispatchEvent(new Event('pageshow'));
 	await turn();
 	expect(reload).toHaveBeenCalledOnce();
 	expect(window.location.href).toBe('/library');
-	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
 	answer(0);
 	await out;
-	expect(writes().filter((call) => call === LOGOUT)).toHaveLength(1);
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).not.toContain(LOGOUT);
 	expect(window.location.href).toBe('/library');
 });
 
@@ -948,11 +975,13 @@ it('sends no sign-out on pagehide while an auth transition marker is pending', a
 	await turn();
 	kept.set(`${PENDING_PREFIX}pending-1`, '');
 	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(0);
 	expect(writes()).not.toContain(LOGOUT);
 	kept.delete(`${PENDING_PREFIX}pending-1`);
 	switchAccount(false);
 	answer(0);
 	await out;
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(0);
 	expect(writes()).not.toContain(LOGOUT);
 });
 
@@ -1089,18 +1118,15 @@ it('routes armed single-tab pagehide through the service worker leave message an
 	answer(0);
 });
 
-it('falls back to keepalive fetch when SW leave postMessage throws and keeps the marker until reply', async () => {
+it('keeps PENDING_SIGN_OUT_KEY without sending an unlocked keepalive fetch when SW leave postMessage throws', async () => {
 	const { out, answer, writes, messages, swState } = await signOutWithSw(true, false, true);
 	const arm = messages.find((msg) => msg.type === 'arm')!;
-	const plain = fetchMock.getMockImplementation()!;
-	let finishLogout = () => {};
-	fetchMock.mockImplementation((url: string, init: RequestInit) =>
-		url.endsWith('/logout')
-			? new Promise<Response>((resolve) => (finishLogout = () => resolve(new Response(null, { status: 204 }))))
-			: plain(url, init));
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
 	window.dispatchEvent(new Event('pagehide'));
-	expect(writes()).toEqual([REMOVED[0], LOGOUT]);
-	expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ keepalive: true, credentials: 'include' });
+	expect(writes()).toEqual([REMOVED[0]]);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
 	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
 	await Promise.resolve();
 	expect(swState.liveLockReleased).toBe(true);
@@ -1112,10 +1138,79 @@ it('falls back to keepalive fetch when SW leave postMessage throws and keeps the
 		gen: arm.nextGen,
 		leftAt: expect.any(Number)
 	});
-	finishLogout();
-	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false));
 	window.dispatchEvent(new Event('pageshow'));
 	await out;
+	expect(reload).toHaveBeenCalledOnce();
+	answer(0);
+});
+
+it.each(['absent', 'rejected'] as const)('does not wait for edits or send an unlocked keepalive fetch when service workers are blocked or unavailable (%s)', async (mode) => {
+	vi.stubGlobal('navigator', {
+		locks: { request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => ((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' }) },
+		...(mode === 'rejected' ? {
+			serviceWorker: {
+				controller: null,
+				register: vi.fn(async () => { throw new Error('blocked'); }),
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn()
+			}
+		} : {})
+	});
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const onWait = vi.fn();
+	const send = vi.fn(async (_send?: typeof fetch) => true);
+	expect(await afterEdits('/v1/session/logout', send, undefined, onWait)).toBe(true);
+	expect(onWait).not.toHaveBeenCalled();
+	expect(send).toHaveBeenCalledOnce();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	const beforePagehide = fetchMock.mock.calls.length;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(fetchMock.mock.calls).toHaveLength(beforePagehide);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	resolveEdit(new Response(null, { status: 204 }));
+});
+
+it('hands off via SW leave even if pagehide fires before the arm ack returns', async () => {
+	const messages: Array<{ type: string; id?: string }> = [];
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'status') ports?.[0]?.postMessage({ ok: true });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+			// Intentionally never reply to 'arm' to verify leave does not depend on arm ack.
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: { request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => ((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' }) },
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => ({ active: worker, waiting: null, installing: null })),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'leave')).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(window.location.href).toBe('/login');
 	answer(0);
 });
 

@@ -4,8 +4,8 @@ import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
-	AUTH_GENERATION_KEY, clearPendingSignOut, generation, heldAccountSession, KEEPS_UNSENT, LIVE_SIGN_OUT_LOCK_PREFIX,
-	observeAccountSession, PAGE, PENDING_PREFIX, signingIn, subscribeAuthFenceInvalidation, writePendingSignOut
+	AUTH_GENERATION_KEY, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
+	observeAccountSession, PENDING_PREFIX, signingIn, subscribeAuthFenceInvalidation, writePendingSignOut
 } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
@@ -23,57 +23,76 @@ const SIGN_OUT_MS = 5000;
 const SEND_ABORT_GRACE_MS = 2000;
 const SIGN_OUT_SW = '/sign-out-sw.js';
 const SW_READY_MS = 2000;
+const SW_COLD_START_MS = 500;
 const SW_ACK_MS = 1000;
 const PAGESHOW_MS = 5000;
 
-let signOutSwRegistration: Promise<ServiceWorkerRegistration | null> | undefined;
+let signOutSw: ServiceWorker | null = null;
+let signOutSwUnavailable = false;
+let signOutSwReady: Promise<ServiceWorker | null> | undefined;
 
-function registerSignOutWorker(): Promise<ServiceWorkerRegistration | null> {
-	const sw = typeof window !== 'undefined' ? globalThis.navigator?.serviceWorker : undefined;
-	if (!sw?.register) return Promise.resolve(null);
-	return (signOutSwRegistration ??= sw.register(SIGN_OUT_SW, { scope: '/' }).catch(() => {
-		signOutSwRegistration = undefined;
-		return null;
-	}));
+function activeWorkerFrom(reg: ServiceWorkerRegistration): ServiceWorker | null {
+	if (reg.active && reg.active.state !== 'redundant') return reg.active;
+	const waiting = reg.waiting ?? reg.installing;
+	return waiting && (waiting.state === 'activated' || waiting.state === 'activating') ? waiting : null;
 }
 
-async function activeSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWorker | null> {
+function currentSignOutWorker(): ServiceWorker | null {
 	const sw = typeof window !== 'undefined' ? globalThis.navigator?.serviceWorker : undefined;
-	if (!sw) return null;
-	if (sw.controller?.scriptURL?.endsWith(SIGN_OUT_SW) &&
+	if (sw?.controller?.scriptURL?.endsWith(SIGN_OUT_SW) &&
 		(sw.controller.state === 'activated' || sw.controller.state === 'activating')) {
+		signOutSw = sw.controller;
+		signOutSwUnavailable = false;
 		return sw.controller;
 	}
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let cleanup = () => {};
-	try {
-		return await Promise.race([
-			(async () => {
-				const reg = await registerSignOutWorker();
-				if (!reg) return null;
-				if (reg.active) return reg.active;
-				const waiting = reg.waiting ?? reg.installing;
-				if (!waiting) return null;
-				if (waiting.state === 'activated' || waiting.state === 'activating') return waiting;
-				if (waiting.state === 'redundant') return null;
-				return await new Promise<ServiceWorker | null>((resolve) => {
-					const onStateChange = () => {
-						if (reg.active) resolve(reg.active);
-						else if (waiting.state === 'activated' || waiting.state === 'activating') resolve(waiting);
-						else if (waiting.state === 'redundant') resolve(null);
-					};
-					cleanup = () => waiting.removeEventListener?.('statechange', onStateChange);
-					waiting.addEventListener?.('statechange', onStateChange);
-				});
-			})(),
-			new Promise<null>((resolve) => (timer = setTimeout(resolve, timeoutMs, null)))
-		]);
-	} catch {
-		return null;
-	} finally {
-		clearTimeout(timer);
-		cleanup();
+	if (signOutSw && signOutSw.state !== 'redundant') return signOutSw;
+	return null;
+}
+
+function registerSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWorker | null> {
+	const live = currentSignOutWorker();
+	if (live) return Promise.resolve(live);
+	const sw = typeof window !== 'undefined' ? globalThis.navigator?.serviceWorker : undefined;
+	if (!sw?.register) {
+		signOutSwUnavailable = true;
+		return Promise.resolve(null);
 	}
+	const ready = (signOutSwReady ??= sw.register(SIGN_OUT_SW, { scope: '/' }).then(async (reg) => {
+		const existing = activeWorkerFrom(reg);
+		if (existing) {
+			signOutSw = existing;
+			signOutSwUnavailable = false;
+			return existing;
+		}
+		const pending = reg.waiting ?? reg.installing;
+		if (!pending || pending.state === 'redundant') return null;
+		return await new Promise<ServiceWorker | null>((resolve) => {
+			const onStateChange = () => {
+				const readyWorker = activeWorkerFrom(reg);
+				if (readyWorker) {
+					pending.removeEventListener?.('statechange', onStateChange);
+					signOutSw = readyWorker;
+					signOutSwUnavailable = false;
+					resolve(readyWorker);
+				} else if (pending.state === 'redundant') {
+					pending.removeEventListener?.('statechange', onStateChange);
+					resolve(null);
+				}
+			};
+			pending.addEventListener?.('statechange', onStateChange);
+		});
+	}).catch(() => {
+		signOutSwUnavailable = true;
+		return null;
+	}).then((worker) => {
+		if (!worker && signOutSwReady === ready) signOutSwReady = undefined;
+		return worker;
+	}));
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		ready,
+		new Promise<null>((resolve) => (timer = setTimeout(resolve, timeoutMs, null)))
+	]).finally(() => clearTimeout(timer));
 }
 
 /** What Edit details can change. `cover: null` takes the photo away. */
@@ -505,6 +524,7 @@ function createMemberPlaylists() {
 
 	async function load(): Promise<void> {
 		account.prepare();
+		void registerSignOutWorker();
 		if (status === 'ready') return;
 		const at = epoch;
 		await (loading ??= (async () => {
@@ -1075,8 +1095,14 @@ export async function afterEdits(
 	signIn = generation(),
 	onWait?: () => void
 ): Promise<boolean> {
-	const pending = memberPlaylists.answered();
-	const canTell = !!pending && storageWrites();
+	let pending = memberPlaylists.answered();
+	const writesOk = Boolean(pending) && storageWrites() && Boolean(globalThis.navigator?.locks);
+	let worker = writesOk ? currentSignOutWorker() : null;
+	if (writesOk && !worker && !signOutSwUnavailable) {
+		worker = await registerSignOutWorker(SW_COLD_START_MS);
+		pending = memberPlaylists.answered();
+	}
+	const canTell = Boolean(pending) && writesOk && Boolean(worker);
 	const answered = canTell ? pending : undefined;
 	if (answered && activeSignOut) return false;
 	if (canTell && signIn && generation() !== signIn) return false;
@@ -1099,8 +1125,8 @@ export async function afterEdits(
 	const watchLock = `nntune.signout.watch.${watchId}`;
 	const liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
 	const guard = new AbortController();
-	let sw: ServiceWorker | null = null;
-	let swArmed = false, armPosted = false, disarmed = false;
+	const sw: ServiceWorker | null = answered ? worker : null;
+	let armPosted = false, disarmed = false;
 	let releaseWatch: (() => void) | undefined;
 	let releaseLive: (() => void) | undefined;
 	const releaseLiveLock = () => {
@@ -1115,7 +1141,6 @@ export async function afterEdits(
 	};
 	const postCancel = () => {
 		disarmed = true;
-		swArmed = false;
 		if (sw && armPosted) {
 			try { sw.postMessage({ type: 'cancel', id: watchId }); } catch {}
 		}
@@ -1138,11 +1163,9 @@ export async function afterEdits(
 		if (!known && checkSigningIn) await checkSigningIn;
 		if (!known || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
 		writePendingSignOut({ id: watchId, path, from: signIn, gen: next });
-		const worker = await activeSignOutWorker();
-		if (!worker || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
+		if (!sw || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
 		const locks = globalThis.navigator?.locks;
 		if (!locks || typeof MessageChannel === 'undefined') return;
-		sw = worker;
 		try {
 			await locks.request(watchLock, () => new Promise<void>((resolve) => {
 				if (stale || disarmed || left || sent || generation() !== signIn || authPending()) {
@@ -1154,16 +1177,13 @@ export async function afterEdits(
 				const timer = setTimeout(() => {
 					try { channel.port1.close(); } catch {}
 				}, SW_ACK_MS);
-				channel.port1.onmessage = ({ data }) => {
+				channel.port1.onmessage = () => {
 					clearTimeout(timer);
 					try { channel.port1.close(); } catch {}
-					if (data && typeof data === 'object' && 'armed' in data && data.armed && !disarmed && !left && !sent && !stale) {
-						swArmed = true;
-					}
 				};
 				armPosted = true;
 				try {
-					worker.postMessage({ type: 'arm', id: watchId, lock: watchLock, base, path, fromGen: signIn, nextGen: next }, [channel.port2]);
+					sw.postMessage({ type: 'arm', id: watchId, lock: watchLock, base, path, fromGen: signIn, nextGen: next }, [channel.port2]);
 				} catch {
 					clearTimeout(timer);
 					try { channel.port1.close(); } catch {}
@@ -1245,58 +1265,48 @@ export async function afterEdits(
 				expected = next;
 			} catch {}
 		};
-		if (swArmed && sw) {
-			const worker = sw;
-			writeNextGen();
-			let posted = false;
+		const activeWorker = sw && sw.state !== 'redundant' ? sw : currentSignOutWorker();
+		writeNextGen();
+		let posted = false;
+		if (activeWorker) {
 			try {
-				worker.postMessage({ type: 'leave', id: leaveId, base, path, fromGen: signIn, nextGen: expected });
+				activeWorker.postMessage({ type: 'leave', id: leaveId, base, path, fromGen: signIn, nextGen: expected });
 				posted = true;
 			} catch {}
-			if (posted) {
-				writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, leftAt: Date.now() });
-				releaseLiveLock();
-				const release = releaseWatch;
-				releaseWatch = undefined;
-				release?.();
-				waitOnPageshow(expected, (done) => {
-					if (typeof MessageChannel === 'undefined') {
-						done(false);
-						return;
-					}
-					let closed = false;
-					const channel = new MessageChannel();
-					const finish = (ok: boolean) => {
-						if (closed) return;
-						closed = true;
-						clearTimeout(timer);
-						try { channel.port1.close(); } catch {}
-						if (ok) clearPendingSignOut(leaveId);
-						done(ok);
-					};
-					const timer = setTimeout(() => finish(false), PAGESHOW_MS);
-					channel.port1.onmessage = ({ data }) => finish(Boolean(data && typeof data === 'object' && 'ok' in data && data.ok));
-					try {
-						worker.postMessage({ type: 'status', id: leaveId }, [channel.port2]);
-					} catch {
-						finish(false);
-					}
-				});
-				return;
-			}
 		}
-		const reply = fetch(`${base}${path}`, {
-			method: 'POST', keepalive: true, credentials: 'include', cache: 'no-store', redirect: 'error', body: '{}',
-			headers: { ...PAGE, ...KEEPS_UNSENT, accept: 'application/json', 'content-type': 'application/json' }
-		}).then((response) => {
-			if (response.ok || response.status === 401) clearPendingSignOut(leaveId);
-			return response.ok;
-		}, () => false);
-		postCancel();
-		writeNextGen();
 		writePendingSignOut({ id: leaveId, path, from: signIn, gen: expected, leftAt: Date.now() });
 		releaseLiveLock();
-		waitOnPageshow(expected, (done) => void reply.then(done));
+		if (posted && activeWorker) {
+			const release = releaseWatch;
+			releaseWatch = undefined;
+			release?.();
+			waitOnPageshow(expected, (done) => {
+				if (typeof MessageChannel === 'undefined') {
+					done(false);
+					return;
+				}
+				let closed = false;
+				const channel = new MessageChannel();
+				const finish = (ok: boolean) => {
+					if (closed) return;
+					closed = true;
+					clearTimeout(timer);
+					try { channel.port1.close(); } catch {}
+					if (ok) clearPendingSignOut(leaveId);
+					done(ok);
+				};
+				const timer = setTimeout(() => finish(false), PAGESHOW_MS);
+				channel.port1.onmessage = ({ data }) => finish(Boolean(data && typeof data === 'object' && 'ok' in data && data.ok));
+				try {
+					activeWorker.postMessage({ type: 'status', id: leaveId }, [channel.port2]);
+				} catch {
+					finish(false);
+				}
+			});
+			return;
+		}
+		postCancel();
+		waitOnPageshow(expected, (done) => done(false));
 	};
 	const send: typeof fetch = (url, init) => {
 		if (sent) return Promise.reject(new Error('This sign-out was sent already'));
