@@ -238,10 +238,8 @@ const signInAsA = (context: BrowserContext, site: Site) => context.addCookies([{
 }]);
 
 /**
- * Starts Chromium again on the profile of a browser that quit while A's sign-out waited.
- * Chromium writes cookies to disk late, so a quit sometimes loses the test's cookie although the server never ended the session.
- * Without it the browser is signed out before the app does anything, and recovery has nothing to prove.
- * The cookie comes back only when it is missing and the server got no sign-out, so A is as signed in as before the quit.
+ * Chromium writes cookies to disk late, so a quit sometimes loses A's cookie although the server never ended the session.
+ * It comes back only when no sign-out reached the server: recovery then still has a signed-in member to sign out.
  */
 async function reopenAfterQuit(dir: string, site: Site) {
 	const context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
