@@ -3,11 +3,13 @@ import { displayArtist, displayTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
+import type { PlayId } from '../catalogue/ids.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import type { UnsyncedDevice } from './devicesApi.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
+import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
@@ -35,9 +37,9 @@ export function createPlayerController(
 	let privateListening = $state.raw<PrivateListeningState>();
 	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
-	let grantExpiry: BrowserPlaybackSource['expired'];
+	let reclaim: MediaSelection['reclaim'];
+	let offlineResume: (() => boolean) | undefined;
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
-		grantExpiry = grant?.expired;
 		activeGrant = grant;
 	}
 	function streamFor(track: Track | null): string {
@@ -73,6 +75,13 @@ export function createPlayerController(
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
+	/** After a purge, only songs that the verified session brings may enter the queue. False if `owner` is not that session. */
+	function admitSongs(owner: AccountSession | undefined, ids: readonly PlayId[]): boolean {
+		if (!awaitingLibrary) return true;
+		if (!owner?.isCurrent() || browserSession?.owner !== owner) return false;
+		for (const id of ids) admitted.add(id);
+		return true;
+	}
 	function loadBrowserSession(entry: PlaybackBinding): Promise<PlaybackSession | undefined> {
 		return entry.loading ??= import('./browserPlaybackSession.js').then(({ createBrowserPlaybackSession }) => {
 			if (browserSession !== entry || !entry.owner.isCurrent()) return;
@@ -96,6 +105,7 @@ export function createPlayerController(
 	let destroyed = false;
 	let accountGeneration = 0;
 	let awaitingLibrary = false;
+	const admitted = new Set<PlayId>();
 	let browseCopyGeneration = 0;
 	let browseCopyFeedback = $state.raw<Readonly<{ status: string; fallbackUrl: string | null }>>({ status: '', fallbackUrl: null });
 	const browseCopy = {
@@ -110,11 +120,13 @@ export function createPlayerController(
 			if (!destroyed && !queue.purging && generation === browseCopyGeneration) browseCopyFeedback = { status, fallbackUrl };
 		}
 	};
+	let besides = false;
 	const media = createMediaController(queue, {
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
-		grantExpired: (id) => activeGrant?.trackId === id && grantExpiry?.() === true,
-		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded } = {}) => {
+		reclaim: (reason, play, next) => reclaim?.(reason, play, next),
+		canResumeOffline: () => !activeGrant?.protectedPlay && (offlineResume?.() ?? true),
+		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing, onOffline } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
 			const before = activeGrant;
@@ -122,10 +134,7 @@ export function createPlayerController(
 			if (retry && !playId) return false;
 			const session = entry.active ?? await loadBrowserSession(entry);
 			if (!session || browserSession !== entry || !current()) return false;
-			return session.open(id, current, (source) => {
-				if (retry) grantExpiry = source.expired;
-				publish(source);
-			}, playId,
+			return session.open(id, current, publish, playId,
 				retireSuperseded && before && (() => {
 					const track = currentTrack(queue.snapshot);
 					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
@@ -136,9 +145,34 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}), autoAdvance);
+				}), autoAdvance, onMissing, besides, !before?.protectedPlay ? onOffline : undefined);
 		} : undefined
 	}, matchesNative, skip);
+	/** A start for which the API has said that there is room beside the devices that play. It is refused once there is none. */
+	async function startBeside(start: () => Promise<void> | undefined): Promise<void> {
+		besides = true;
+		try { await start(); } finally { besides = false; }
+	}
+	/** What the API would answer to a new start of this track here, or with `resume` to the play that is selected, if there is one. */
+	async function mayPlay(trackId: string | undefined, resume = false): Promise<'yes' | 'room' | 'missing' | 'no'> {
+		ensurePlaybackSession();
+		const entry = browserSession, playId = resume ? activeGrant?.playId : undefined;
+		const session = entry && (entry.active ?? await loadBrowserSession(entry));
+		return session && trackId && browserSession === entry ? session.check(trackId, playId) : 'no';
+	}
+	/** The same for a new start while device sync gives no answer. It also asks the member's other devices to pause. */
+	async function stopOthers(trackId: string | undefined, visit: number): ReturnType<PlaybackSession['stopOthers']> {
+		ensurePlaybackSession();
+		const entry = browserSession, session = entry && (entry.active ?? await loadBrowserSession(entry));
+		return session && trackId && browserSession === entry ? session.stopOthers(trackId, visit) : { free: 'no' };
+	}
+	/** Tells the start route what this device does while device sync gives no answer. */
+	async function report(visit: number, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+		const session = browserSession?.active, track = currentTrack(queue.snapshot);
+		return session && track ? session.report(track.id, visit, device) : 'unknown';
+	}
+	/** Whether the play that this page opened last, for this song or already for the next one, is still the member's newest. */
+	const holdsPlay = async () => browserSession?.active?.holds() ?? 'no';
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
@@ -146,9 +180,8 @@ export function createPlayerController(
 		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
 	});
 
-	function playQueued(id: string): void {
+	function playQueued(index: number): void {
 		const snapshot = queue.snapshot;
-		const index = snapshot.tracks.findIndex((track) => track.id === id);
 		const track = snapshot.tracks[index];
 		if (!track) return;
 		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
@@ -182,6 +215,7 @@ export function createPlayerController(
 		retireBrowserPlayback();
 		// Svelte can deliver nested queue notifications after the purge returns.
 		awaitingLibrary = true;
+		admitted.clear();
 		queue.purgeAtAuthBoundary(() => {
 			browseCopy.invalidate();
 			if (queueAnnouncement.text) queueAnnouncement = { ...queueAnnouncement, text: '' };
@@ -201,7 +235,8 @@ export function createPlayerController(
 
 	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource): boolean {
 		if ((library && !library.isCurrent()) || grant?.isCurrent() === false || destroyed || queue.purging ||
-			(!library && awaitingLibrary && next.tracks.length > 0)) return false;
+			(kind === 'enrich' && !isIdentityEnrichment(queue.snapshot, next)) ||
+			(!library && awaitingLibrary && !next.tracks.every(({ id }) => admitted.has(id)))) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
 		const isCurrent = () => (!library || library.isCurrent()) && grant?.isCurrent() !== false &&
@@ -261,14 +296,20 @@ export function createPlayerController(
 		const ownsSnapshot = () => !queue.purging && isCurrent() && !destroyed && generation === accountGeneration;
 		if (!ownsSnapshot()) return false;
 		const { next, sources } = queue.prepareLibrary(items);
+		const { tracks } = queue.snapshot;
+		const hasLibrarySongs = items.some((item) => !tracks.some((track) => track === item));
 		beforeCommit?.(next !== queue.snapshot);
 		if (!commitQueue(next, 'replace', { sources, isCurrent: ownsSnapshot })) return false;
-		if (sources.size) awaitingLibrary = false;
+		if (hasLibrarySongs) awaitingLibrary = false;
 		return true;
 	}
 
 	function replaceQueue(next: QueueState): boolean {
 		return commitQueue(next, 'replace');
+	}
+
+	function enrichQueue(next: QueueState): boolean {
+		return commitQueue(next, 'enrich');
 	}
 
 	function moveQueuedTrack(from: number, to: number): boolean {
@@ -305,13 +346,24 @@ export function createPlayerController(
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
-		streamFor, bindBrowserPlayback, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		streamFor, bindBrowserPlayback, admitSongs, get needsAdmission() { return awaitingLibrary; }, get sessionOwner() { return browserSession?.owner; }, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
-		setPrivateListening,
+		/** Connect brings the member's playback here when Play finds it elsewhere; returns the undo. */
+		reclaimWith(handler: NonNullable<MediaSelection['reclaim']>, canOffline?: () => boolean): () => void {
+			reclaim = handler;
+			offlineResume = canOffline;
+			return () => {
+				if (reclaim === handler) {
+					reclaim = undefined;
+					offlineResume = undefined;
+				}
+			};
+		},
+		setPrivateListening, startBeside, mayPlay, stopOthers, report, holdsPlay,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),
-		reconcileLibrary, replaceQueue, purgeAtAuthBoundary, destroy
+		reconcileLibrary, replaceQueue, enrichQueue, purgeAtAuthBoundary, destroy
 	};
 }

@@ -172,9 +172,9 @@ const PRESSING: &str = "r.release_group_mbid = e.release_group_mbid AND r.year =
              ORDER BY x.medium_no, x.track_no) FROM mb_track x WHERE x.release_mbid = r.mbid) = e.tracks";
 
 // The mirror vouches for its barcodes only while replay keeps them
-// (filled_sequence = sequence, 0106): not after a load from an older dump, while
-// a refill waits for its reconcile, or once older replay code has moved on. Read
-// through to_jsonb, a mirror without the column vouches for nothing.
+// (filled_sequence = sequence): not after a load from an older dump, while a refill waits
+// for its reconcile, or once older replay code has moved on. No migration adds the column
+// yet. Read through to_jsonb, a mirror without it vouches for nothing.
 const VOUCHED: &str = "EXISTS (SELECT FROM mb_cc0_refresh_state s \
        WHERE (to_jsonb(s) ->> 'filled_sequence')::int8 = s.sequence)";
 
@@ -370,7 +370,7 @@ impl<C: PgQuery> PgMirror<C> {
         files_at.sort_unstable();
         // Positions only nominate the files: each must still be the exact
         // audio approved at its position before it publishes.
-        let whole = files_at == expected;
+        let whole = expected.len() <= 200 && files_at == expected;
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
             positions: expected,

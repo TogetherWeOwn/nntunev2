@@ -40,6 +40,7 @@
 			const owner = await account.capture();
 			if (!owner) throw new Error('No account session');
 			const { blob, filename } = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }).exportMyData(signal);
+			if (signal.aborted) return;
 			const url = URL.createObjectURL(blob);
 			const link = Object.assign(document.createElement('a'), { href: url, download: filename });
 			document.body.append(link);

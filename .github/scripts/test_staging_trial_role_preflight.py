@@ -87,7 +87,6 @@ class TrialBindingIdentityTests(unittest.TestCase):
                              dict.fromkeys(BINDING_ROLES, "pending"))
 
     def test_disposable_binding_identity_query(self):
-        require_disposable_runner()
         with scratch_database(ADMIN, preflight.DATABASE) as db:
             database_oid = int(run_psql(db, "SELECT oid FROM pg_database WHERE datname = current_database();"))
             pins = {binding: (role, int(run_psql(db, f"SELECT '{role}'::regrole::oid;")))

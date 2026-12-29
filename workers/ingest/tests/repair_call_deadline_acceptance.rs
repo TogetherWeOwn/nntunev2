@@ -12,7 +12,7 @@ use nntune_ingest::repair::{classify_repair_reply, settle_repair_call, RepairCal
 const CAP_BYTES: usize = 64 << 10;
 
 fn drive<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let waker = futures_util::task::noop_waker();
     let mut cx = Context::from_waker(&waker);
     for _ in 0..100_000 {

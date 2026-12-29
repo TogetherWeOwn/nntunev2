@@ -225,10 +225,16 @@ impl Gate {
     /// transaction ended by the writer's rule ([`ENDED_SQL`]), or it never
     /// bound one. Any other claim stays counted and the writer waits.
     pub(crate) async fn settle(&mut self, app: &mut Client, claim: &Claim) {
+        self.settle_claims(app, Some(&claim.0)).await;
+    }
+
+    /// Without a current claim, OPEN_SQL selects only this publisher's
+    /// claims older than a minute. Age never proves a transaction ended.
+    pub(crate) async fn settle_claims(&mut self, app: &mut Client, current: Option<&str>) {
         let Ok(read) = self.coordinator.read_committed().await else {
             return;
         };
-        let params: [Param; 2] = [(&self.publisher, Type::TEXT), (&claim.0, Type::TEXT)];
+        let params: [Param; 2] = [(&self.publisher, Type::TEXT), (&current, Type::TEXT)];
         let open = read.query_typed(OPEN_SQL, &params);
         let Ok(rows) = open.await else {
             return;

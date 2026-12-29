@@ -6,7 +6,10 @@ pub use inventory::{
     append_inventory, stage_completed_candidate, stage_validated_winner, InventoryAppendError,
 };
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "exercised by reconciliation_tests before live reconciliation wiring"
+)]
 mod reconciliation;
 #[cfg(test)]
 mod reconciliation_tests;

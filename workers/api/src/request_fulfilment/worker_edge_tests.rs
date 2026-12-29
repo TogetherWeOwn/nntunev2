@@ -1,6 +1,6 @@
 use nntune_music_source::{
-    FetchKind, HeardTrack, MatchOutcome, MbListedTrack, MbTracklist, MusicSourceError, SourceId,
-    Upc,
+    FetchJob, FetchKind, HeardTrack, JobFile, JobId, JobState, MatchOutcome, MbListedTrack,
+    MbTracklist, MusicSourceError, SourceId, Upc,
 };
 
 use super::fixtures::{
@@ -446,6 +446,115 @@ fn a_file_already_held_at_its_position_completes_nothing_unless_approved_audio_h
         assert_eq!(d.ingest.released.borrow().len(), released);
         assert_eq!(d.store.notices().len(), released / 2);
     }
+}
+
+#[test]
+fn an_unmatched_album_names_the_song_by_its_isrc_and_never_by_position() {
+    let coded = |id: &str, code: Option<u32>| JobFile {
+        isrc: code.map(isrc),
+        ..file(id, 1)
+    };
+    for (song, files) in [
+        (Some(1), vec![coded("f1", None), file("f2", 2)]),
+        (None, vec![coded("f1", None), file("f2", 2)]),
+        (None, vec![coded("f1", Some(1)), file("f2", 2)]),
+        (Some(1), vec![coded("f1", Some(1)), coded("f2", Some(9))]),
+    ] {
+        let mut d = album_deps();
+        d.mirror.reject_albums = true;
+        let found = d.source.results.get_mut("GBAAA0000001").unwrap();
+        found[0].isrc = song.map(isrc);
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        assert_eq!(started_kinds(&d)[0].0, FetchKind::Album);
+        complete(&d, "r1", files);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        // Whole-release matching rejects unmatched albums before pulling any file.
+        assert_eq!(d.store.job("r1").unwrap().state, not_heard());
+        assert!(d.ingest.submitted.borrow().is_empty() && d.store.notices().is_empty());
+    }
+}
+
+#[test]
+fn a_matched_album_still_names_the_song_without_an_isrc_and_a_single_track_rematches() {
+    let mut d = album_deps();
+    let uncoded = JobFile {
+        isrc: None,
+        ..file("f1", 1)
+    };
+    verified(&mut d, REL, std::slice::from_ref(&uncoded));
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    assert_eq!(started_kinds(&d)[0].0, FetchKind::Album);
+    complete(&d, "r1", vec![uncoded]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let sent = d.ingest.submitted.borrow();
+    assert_eq!(sent[0].file.recording_mbid.as_deref(), Some(REC));
+
+    let d = deps(confirmed_match());
+    let chosen = Chosen {
+        release_mbid: Some(REL.into()),
+        recording_mbid: Some(REC.into()),
+        candidate: Candidate {
+            source_id: "t1".into(),
+            album_source_id: Some("alb-1".into()),
+            isrc: Some(isrc(1).as_str().into()),
+            upc: None,
+            artist: "Artist".into(),
+            title: "Song".into(),
+            album: None,
+            duration_ms: None,
+            disc_number: Some(1),
+            track_number: Some(1),
+        },
+        by_barcode: false,
+    };
+    let legacy = FulfilmentJob {
+        request_id: "r2".into(),
+        target: recording(),
+        origin: Origin::Human,
+        priority: 0,
+        state: State::Fetching {
+            scope: FetchScope::Track,
+            chosen,
+            source_job_id: Some("sj-track-r2".into()),
+            slot_reserved: true,
+        },
+        attempts: 0,
+        due_at: 0,
+        created_at: 0,
+        updated_at: 0,
+        version: 0,
+        last_error: None,
+        releasing: None,
+        settle: None,
+        requeues: 0,
+    };
+    assert_eq!(block_on(d.store.insert(&legacy)), Ok(true));
+    d.source.jobs.borrow_mut().insert(
+        "sj-track-r2".into(),
+        FetchJob {
+            job_id: JobId::parse("sj-track-r2").unwrap(),
+            kind: FetchKind::Track,
+            source_id: SourceId::parse("t1").unwrap(),
+            state: JobState::Completed {
+                files: vec![JobFile {
+                    isrc: None,
+                    ..file("f1", 1)
+                }],
+            },
+        },
+    );
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r2").unwrap();
+    assert_eq!(job.state.as_str(), "fetching", "{job:?}");
+    assert_eq!(
+        started_kinds(&d),
+        vec![(FetchKind::Album, "alb-1".to_string())]
+    );
+    assert!(d.ingest.submitted.borrow().is_empty());
 }
 
 #[test]

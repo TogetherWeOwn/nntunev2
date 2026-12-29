@@ -23,7 +23,7 @@
 		view = { kind: 'loading' };
 		const abort = new AbortController();
 		readArtistSection(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, section, abort.signal).then(
-			(loaded) => (view = { kind: 'ready', section: loaded }),
+			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', section: loaded }; },
 			(cause) => {
 				if (abort.signal.aborted) return;
 				view = cause instanceof ApiError && cause.status === 404 ? { kind: 'missing' }

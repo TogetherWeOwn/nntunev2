@@ -12,3 +12,6 @@ serde_json = "1"
 # through Web Crypto on wasm targets (native builds unaffected). Same pattern
 # as workers/api.
 getrandom = { version = "0.2", features = ["js"] }
+
+[lints]
+workspace = true

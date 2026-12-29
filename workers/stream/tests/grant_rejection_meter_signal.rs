@@ -31,7 +31,9 @@ fn play_input<'a>(token: &'a str, track_id: &'a str) -> PlayInput<'a> {
         token,
         track_id,
         range: None,
-        server_addr: "127.0.0.1:119".parse::<SocketAddr>().unwrap(),
+        server_addr: "127.0.0.1:119"
+            .parse::<SocketAddr>()
+            .expect("valid loopback addr"),
         segments: &[],
         segment_ranges: None,
         cipher_key: 0,

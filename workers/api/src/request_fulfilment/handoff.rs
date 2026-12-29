@@ -26,13 +26,19 @@ pub struct SinkFile<'a> {
     pub release_mbid: Option<&'a str>,
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait Download {
     type Body: Stream<Item = Result<Vec<u8>, ()>>;
     async fn open(&self, request: HttpRequest) -> Result<Self::Body, HandoffError>;
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait Regrant {
     async fn regrant(
         &self,
@@ -41,7 +47,10 @@ pub trait Regrant {
     ) -> Result<SignedLink, HandoffError>;
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait IngestSink {
     /// Stores a decoded file, staged when it is a new import, until its
     /// release. `open` downloads it again, held to the heard bytes, when its

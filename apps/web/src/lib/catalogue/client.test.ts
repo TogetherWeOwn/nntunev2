@@ -1,3 +1,4 @@
+import { cardId } from './artist-view.svelte.js';
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -53,6 +54,23 @@ describe('catalogue parsing', () => {
 		expect(detail.albums.map((row) => [row.release_mbid, row.art_url, row.track_count, row.reissue, row.original])).toEqual([
 			[C, `/v1/art/release/${C}/500`, 16, true, undefined], [A, `/v1/art/release-group/${B}/500`, undefined, undefined, true], [null, `/v1/art/release-group/${B}/500`, undefined, undefined, undefined]
 		]);
+	});
+
+	it('opens split album cards by release and a lone original by group', () => {
+		const artist = { mbid: A, name: 'Aurora' };
+		const original = { mbid: B, release_mbid: A, title: 'Glass', original: true };
+		const deluxe = { mbid: B, release_mbid: C, title: 'Glass (Deluxe)' };
+		const links = (albums: unknown[]) => parseArtist({ artist, albums }).albums.map(cardId);
+		expect(links([deluxe, original])).toEqual([C, A]);
+		expect(links([original, deluxe])).toEqual([A, C]);
+		expect(links([original])).toEqual([B]);
+		expect(links([deluxe])).toEqual([C]);
+	});
+
+	it('keeps an old playable card that follows many newer ones', () => {
+		const newer = Array.from({ length: 1500 }, () => ({ mbid: B, release_mbid: C, title: 'Newer', year: 2020 }));
+		const { albums } = parseArtist({ artist: { mbid: A, name: 'Aurora' }, albums: [...newer, { mbid: A, title: 'Demo', year: 1990, original: true }] });
+		expect(albums.at(-1)?.title).toBe('Demo');
 	});
 
 	it('treats a non-object body as empty and requires the artist and album head rows', () => {
@@ -123,6 +141,19 @@ describe('catalogue client', () => {
 		expect(get).toHaveBeenLastCalledWith(`/v1/release-groups/${A}`, undefined, signal);
 	});
 
+	it('keeps the opened edition when a playable-only read returns empty alternatives', async () => {
+		const group = '44444444-4444-4444-8444-444444444444';
+		const edition = (release_mbid: string, playable_count: number) => ({ release_mbid, title: 'T', track_count: 2, playable_count });
+		const versions = [edition(A, 1), edition(B, 0), edition(C, 0)];
+		const get = vi.fn().mockResolvedValue({ album: { mbid: group, title: 'T', release_mbid: B }, tracks: [], versions });
+		const signal = new AbortController().signal;
+		const hidden = await readAlbum({ get }, B, signal, true);
+		expect(hidden.versions.map((v) => v.release_mbid)).toEqual([A, B]);
+		expect((await readAlbum({ get }, B, signal)).versions.map((v) => v.release_mbid)).toEqual([A, B, C]);
+		get.mockResolvedValue({ album: { mbid: group, title: 'T', release_mbid: A }, tracks: [], versions: [edition(A, 0), edition(B, 0)] });
+		expect((await readAlbum({ get }, group, signal, true)).versions.map((v) => v.release_mbid)).toEqual([A]);
+	});
+
 	it('searches lyrics with the tags left out and keeps only rows that carry a line', async () => {
 		const signal = new AbortController().signal;
 		const get = vi.fn().mockResolvedValue({ items: [
@@ -134,6 +165,10 @@ describe('catalogue client', () => {
 		expect(lyricsSearchable('artist:radiohead creep')).toBe(false);
 		expect(lyricsSearchable('Hello, is it  me')).toBe(true);
 		expect(lyricsSearchable('foo:bar baz')).toBe(true);
+		// A vowel sign is part of its word, and an emoji is no word: the API refuses both of the first two.
+		expect(lyricsSearchable('दिल है')).toBe(false);
+		expect(lyricsSearchable('love ❤️ you')).toBe(false);
+		expect(lyricsSearchable('दिल है हिंदुस्तानी')).toBe(true);
 	});
 
 	it('refuses a malformed MBID before any request', async () => {

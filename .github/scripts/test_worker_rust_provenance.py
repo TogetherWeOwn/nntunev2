@@ -270,6 +270,34 @@ class RustPin(unittest.TestCase):
                     wt.cargo_config_refusals(env, tmp / "repo")
             wt.cargo_config_refusals({"HOME": ""}, tmp / "repo")
 
+    def test_only_the_committed_repo_config_is_allowed(self):
+        committed = (wt.ROOT / ".cargo/config.toml").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            env = {"HOME": str(Path(tmp) / "home")}
+            config = root / ".cargo/config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(committed)
+            wt.cargo_config_refusals(env, root)
+            for changed in (committed + 'rustflags = ["-C", "x"]\n', committed + '[env]\nRUSTFLAGS = "x"\n',
+                            committed.replace("{workspace-path-hash}", "shared"), "not toml"):
+                config.write_text(changed)
+                with self.subTest(changed=changed), self.assertRaises(ValueError):
+                    wt.cargo_config_refusals(env, root)
+            config.unlink()
+            external = Path(tmp) / "external.toml"
+            external.write_text(committed)
+            config.symlink_to(external)
+            with self.assertRaises(ValueError):
+                wt.cargo_config_refusals(env, root)
+            config.unlink()
+            for other in (root / ".cargo/config", root / "workers/api/.cargo/config.toml"):
+                other.parent.mkdir(parents=True, exist_ok=True)
+                other.write_text(committed)
+                with self.subTest(other=other), self.assertRaises(ValueError):
+                    wt.cargo_config_refusals(env, root)
+                other.unlink()
+
     def test_supplied_home_config_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"HOME": str(Path(tmp) / "ambient")}):
             home = Path(tmp) / "child"
@@ -357,9 +385,10 @@ class RustPin(unittest.TestCase):
                                               "--target-dir", str(Path(tmp) / "ledger-target")])
                 child = calls[0][1]["env"]
                 self.assertEqual(child["RUSTC"], str(rustc))
+                self.assertEqual(child["CARGO_BUILD_BUILD_DIR"], str(Path(tmp) / "ledger-target"))
                 self.assertEqual(child["PATH"], "/usr/bin:/bin")
                 self.assertNotIn("UNRELATED_BUILD_INPUT", child)
-                self.assertEqual(verify.call_args.args[0], {k: v for k, v in child.items() if k != "RUSTC"})
+                self.assertEqual(verify.call_args.args[0], {k: v for k, v in child.items() if k not in ("RUSTC", "CARGO_BUILD_BUILD_DIR")})
                 with self.assertRaisesRegex(ValueError, "must not already exist"):
                     wt.build_ledger(env, run=run)
                 self.assertEqual(verify.call_count, 1)

@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import type { PlayId } from '../catalogue/ids.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import type { SnapshotStorage } from '../library/cache.js';
 import { createLibraryQueuePersistence } from './libraryQueuePersistence.js';
@@ -11,7 +12,7 @@ export interface QueuedPlaySource {
 	isCurrent: () => boolean;
 }
 
-export type QueueCommitKind = 'replace' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
+export type QueueCommitKind = 'replace' | 'enrich' | 'move' | 'remove' | 'clear' | 'select' | 'trim';
 
 export function createQueueController(initial: QueueState) {
 	let snapshot = initial;
@@ -48,7 +49,7 @@ export function createQueueController(initial: QueueState) {
 			const queueChanged = kind !== 'replace' || next !== snapshot;
 			if (!queueChanged && !withLibrary) return operation;
 			const receipt = ++operation;
-			if (queueChanged) revision.revoke();
+			if (queueChanged && kind !== 'enrich') revision.revoke();
 			return receipt;
 		},
 		prepareLibrary(items: readonly { id: string; streamUrl?: unknown }[]) {
@@ -58,25 +59,26 @@ export function createQueueController(initial: QueueState) {
 				urls.add(resolveStreamUrl(item));
 				sources.set(item.id, urls);
 			}
-			const currentId = currentTrack(snapshot)?.id;
-			const tracks = snapshot.tracks.filter((track) => sources.has(track.id));
-			if (tracks.length === snapshot.tracks.length) {
+			const kept = snapshot.tracks.flatMap((track, index) => (sources.has(track.id) ? [{ track, index }] : []));
+			if (kept.length === snapshot.tracks.length) {
 				return { next: snapshot, sources };
 			}
-			const selected = tracks.findIndex((track) => track.id === currentId);
-			return { next: { tracks, currentIndex: tracks.length ? Math.max(0, selected) : -1 }, sources };
+			const selected = kept.findIndex(({ index }) => index === snapshot.currentIndex);
+			return { next: { tracks: kept.map(({ track }) => track), currentIndex: kept.length ? Math.max(0, selected) : -1 }, sources };
 		},
-		adoptCatalogueTracks(ids: readonly string[]): void {
+		adoptCatalogueTracks(ids: readonly PlayId[]): void {
 			if (!alive || purging) return;
-			librarySources = new Map([...librarySources, ...ids.filter((id) => !librarySources.has(id)).map((id) => [id, new Set([''])] as const)]);
+			const added = ids.filter((id) => !librarySources.has(id));
+			if (!added.length) return;
+			librarySources = new Map([...librarySources, ...added.map((id) => [id, new Set([''])] as const)]);
 		},
-		hasLibraryTrack(id: string): boolean {
+		hasLibraryTrack(id: PlayId): boolean {
 			return alive && librarySources.has(id);
 		},
 		hasLibrarySource(id: string, streamUrl: string): boolean {
 			return alive && librarySources.get(id)?.has(streamUrl) === true;
 		},
-		sourceForQueuedPlay(id: string, preferred?: string): QueuedPlaySource | null {
+		sourceForQueuedPlay(id: PlayId, preferred?: string): QueuedPlaySource | null {
 			const evidence = librarySources;
 			const urls = evidence.get(id);
 			if (!alive || !urls) return null;

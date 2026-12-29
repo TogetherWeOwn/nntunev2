@@ -1,8 +1,16 @@
-use nntune_music_source::{Isrc, JobFile, MatchBasis, MatchOutcome, ReviewReason};
+use nntune_music_source::{
+    FetchJob, FetchKind, FileId, Isrc, JobFile, JobId, JobState, MatchBasis, MatchOutcome,
+    ReviewReason, SourceId,
+};
+use tokio_postgres::Client;
 
 use super::fixtures::track;
+use super::memory::{FakeIngest, MemorySource, MemoryStore};
 use super::placement::{Claim, Code};
-use super::{Mirror, PgMirror, Target, TargetHints, TargetKind};
+use super::{
+    run_tick, FulfilmentDeps, FulfilmentSettings, FulfilmentStore, Mirror, PgMirror, State, Target,
+    TargetHints, TargetKind, POLL_SECS,
+};
 
 const ARTIST: &str = "a1a1a1a1-0000-4000-8000-000000000001";
 const RELEASE: &str = "a1a1a1a1-0000-4000-8000-000000000002";
@@ -130,6 +138,15 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         album.positions,
         vec![(1, 1), (1, 2)],
         "extra files are not tracks"
+    );
+    let duplicate = JobFile {
+        file_id: FileId::parse("duplicate").unwrap(),
+        ..second.clone()
+    };
+    assert_eq!(
+        matches(&[first.clone(), second.clone(), duplicate]).await,
+        None,
+        "a repeated file leaves the edition unresolved"
     );
     second.track_number = first.track_number;
     assert_eq!(matches(&[first, second]).await, None);
@@ -547,7 +564,7 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         "ba0b0b0b-0000-4000-8000-000000000063",
         "ba0b0b0b-0000-4000-8000-000000000064",
     ];
-    // The mirror vouches for its barcodes as 0106's replay leaves it once filled.
+    // The mirror vouches for its barcodes as a replay that fills them would leave it. No migration adds the column yet.
     let vouch = "ALTER TABLE mb_cc0_refresh_state ADD COLUMN IF NOT EXISTS filled_sequence BIGINT;
          INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, \
            snapshot_sha256, filled_sequence) VALUES (true, 2, 31, now(), repeat('0', 64), 2)
@@ -819,4 +836,285 @@ async fn a_claimed_code_names_something_else_only_when_the_mirror_lists_it_elsew
     want.sort_unstable();
     assert_eq!(misnamed, want);
     assert_eq!(mirror.misnamed(&fits).await.unwrap(), []);
+}
+
+/// The worker on the real mirror, with the source and ingest faked. Each test seeds its
+/// own `n`: a coded album, one without codes, and a stranger's recording.
+struct Desk {
+    n: u8,
+    settings: FulfilmentSettings,
+    source: MemorySource,
+    store: MemoryStore,
+    mirror: PgMirror<Client>,
+    ingest: FakeIngest,
+}
+
+impl FulfilmentDeps for Desk {
+    type Source = MemorySource;
+    type Store = MemoryStore;
+    type Mirror = PgMirror<Client>;
+    type Ingest = FakeIngest;
+    fn settings(&self) -> &FulfilmentSettings {
+        &self.settings
+    }
+    fn source(&self) -> &MemorySource {
+        &self.source
+    }
+    fn store(&self) -> &MemoryStore {
+        &self.store
+    }
+    fn mirror(&self) -> &Self::Mirror {
+        &self.mirror
+    }
+    fn ingest(&self) -> &FakeIngest {
+        &self.ingest
+    }
+    async fn delay(&self, _: u64) {
+        std::future::pending().await
+    }
+}
+
+const CODED: u8 = 1;
+const BARE: u8 = 2;
+const STRANGER: u8 = 3;
+/// Codes 11 and 12 are the coded album's tracks, 31 is the stranger's, and the mirror
+/// does not list 99.
+const UNLISTED: Option<u8> = Some(99);
+
+impl Desk {
+    async fn open(n: u8) -> Self {
+        let client = super::postgres_tests::connect().await;
+        let id = |no: u8| Self::id(n, no);
+        let mut sql = format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{}', 'Belongs Fixture {n}');",
+            id(0)
+        );
+        for (album, tracks) in [(CODED, 2), (BARE, 2), (STRANGER, 1)] {
+            sql += &format!(
+                "INSERT INTO mb_release (mbid, artist_mbid, title) VALUES ('{}', '{}', 'Album {album}');",
+                id(album),
+                id(0)
+            );
+            for no in 1..=tracks {
+                let song = album * 10 + no;
+                sql += &format!(
+                    "INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) \
+                       VALUES ('{rec}', '{rel}', 'Song {song}', 200000);
+                     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) \
+                       VALUES ('{rel}', '{rec}', 1, {no});",
+                    rec = id(song),
+                    rel = id(album)
+                );
+                if album != BARE {
+                    sql += &format!(
+                        "INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{}', '{}');",
+                        id(song),
+                        Self::code(n, song)
+                    );
+                }
+            }
+        }
+        client.batch_execute(&sql).await.unwrap();
+        Self {
+            n,
+            settings: FulfilmentSettings {
+                enabled: true,
+                start_imports: true,
+                ..FulfilmentSettings::default()
+            },
+            source: MemorySource::default(),
+            store: MemoryStore::default(),
+            mirror: PgMirror::new(client),
+            ingest: FakeIngest::default(),
+        }
+    }
+
+    fn id(n: u8, no: u8) -> String {
+        format!("2612000{n}-0000-4000-8000-{no:012}")
+    }
+
+    fn code(n: u8, no: u8) -> String {
+        format!("QZBL{n}26{no:05}")
+    }
+
+    /// The tracks taken in, and why the job failed if it did, once an album fetched for
+    /// `target` on `album` arrives as `files`, each a (track, code). The source gave the
+    /// song `song_code`.
+    async fn receive(
+        &mut self,
+        target: (TargetKind, u8),
+        album: u8,
+        song_code: Option<u8>,
+        files: &[(u32, Option<u8>)],
+        approve: bool,
+    ) -> (Vec<u32>, Option<String>) {
+        (self.source, self.store, self.ingest) = Default::default();
+        let code = |c: Option<u8>| c.map(|c| Self::code(self.n, c));
+        if approve {
+            let release = Self::id(self.n, album);
+            let refs = files
+                .iter()
+                .enumerate()
+                .map(|(i, &(track, _))| {
+                    let file_id = format!("f{i}");
+                    let audio = super::fixtures::audio_of(&file_id);
+                    self.ingest.decoded.insert(file_id, audio);
+                    super::placement::Reference {
+                        at: (1, track),
+                        recording: Self::id(self.n, album * 10 + track as u8),
+                        audio,
+                    }
+                })
+                .collect();
+            self.ingest.approved.insert(release, refs);
+        }
+        for (i, &(_, isrc)) in files.iter().enumerate() {
+            if let Some(isrc) = code(isrc) {
+                self.ingest
+                    .tags
+                    .insert(format!("f{i}"), vec![("ISRC".into(), isrc)]);
+            }
+        }
+        let file = |(i, &(track, isrc)): (usize, &(u32, Option<u8>))| JobFile {
+            file_id: FileId::parse(&format!("f{i}")).unwrap(),
+            isrc: code(isrc).map(|c| Isrc::parse(&c).unwrap()),
+            track_number: Some(track),
+            ..super::worker_tests::file("f", 1)
+        };
+        let done = FetchJob {
+            job_id: JobId::parse("sj-1").unwrap(),
+            kind: FetchKind::Album,
+            source_id: SourceId::parse("alb-1").unwrap(),
+            state: JobState::Completed {
+                files: files.iter().enumerate().map(file).collect(),
+            },
+        };
+        self.source.jobs.borrow_mut().insert("sj-1".into(), done);
+        let job = serde_json::json!({
+            "request_id": "r1", "target": {"kind": target.0, "mbid": Self::id(self.n, target.1)},
+            "attempts": 0, "due_at": 0, "created_at": 0, "updated_at": 0, "version": 0,
+            "state": {
+                "state": "fetching", "scope": "album", "slot_reserved": true, "source_job_id": "sj-1",
+                "chosen": {
+                    "release_mbid": Self::id(self.n, album),
+                    "recording_mbid": Self::id(self.n, album * 10 + 1),
+                    "candidate": {
+                        "source_id": "t1", "album_source_id": "alb-1", "isrc": code(song_code),
+                        "artist": "Belongs Fixture", "title": "Song", "disc_number": 1, "track_number": 1,
+                    },
+                },
+            },
+        });
+        let job = serde_json::from_value(job).unwrap();
+        assert_eq!(self.store.insert(&job).await, Ok(true));
+        for tick in 0..6 {
+            run_tick(self, tick * POLL_SECS).await.unwrap();
+        }
+        let sent = self.ingest.submitted.borrow();
+        let taken = sent.iter().filter_map(|f| f.file.track_number).collect();
+        match self.store.job("r1").unwrap().state {
+            State::Playable => (taken, None),
+            State::Failed { reason } => (taken, Some(reason)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+const ALBUM: TargetKind = TargetKind::Release;
+const SONG: TargetKind = TargetKind::Recording;
+
+fn refused(reason: &str) -> (Vec<u32>, Option<String>) {
+    (Vec::new(), Some(reason.into()))
+}
+
+#[tokio::test]
+async fn files_of_the_confirmed_release_are_taken_in_with_or_without_codes() {
+    let mut desk = Desk::open(1).await;
+    let whole = (vec![1, 2], None);
+    let coded = [(1, Some(11)), (2, Some(12))];
+    let bare = [(1, None), (2, None)];
+    let unlisted = [(1, UNLISTED), (2, None)];
+    for (target, album, song_code, files) in [
+        ((ALBUM, CODED), CODED, Some(11), &coded),
+        ((SONG, 11), CODED, Some(11), &coded),
+        ((ALBUM, BARE), BARE, None, &bare),
+        ((SONG, 21), BARE, None, &bare),
+        ((ALBUM, BARE), BARE, UNLISTED, &unlisted),
+        ((SONG, 21), BARE, None, &unlisted),
+    ] {
+        let got = desk.receive(target, album, song_code, files, true).await;
+        assert_eq!(got, whole, "{target:?} {files:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_code_of_a_recording_elsewhere_refuses_the_whole_delivery() {
+    let mut desk = Desk::open(2).await;
+    for files in [
+        [(1, Some(31)), (2, None)],
+        [(1, None), (2, Some(31))],
+        [(1, UNLISTED), (2, Some(31))],
+    ] {
+        let got = desk
+            .receive((ALBUM, BARE), BARE, UNLISTED, &files, true)
+            .await;
+        assert_eq!(got, refused("album_tracklist_mismatch"), "{files:?}");
+        let got = desk.receive((SONG, 21), BARE, UNLISTED, &files, true).await;
+        let expected = if files[0].1 == Some(31) {
+            "target_file_missing"
+        } else {
+            "album_tracklist_mismatch"
+        };
+        assert_eq!(got, refused(expected), "{files:?}");
+    }
+}
+
+#[tokio::test]
+async fn two_files_at_one_position_are_never_taken_in() {
+    let mut desk = Desk::open(3).await;
+    for second in [Some(11), UNLISTED, None] {
+        let files = [(1, Some(11)), (1, second), (2, Some(12))];
+        let got = desk
+            .receive((ALBUM, CODED), CODED, Some(11), &files, false)
+            .await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
+        let got = desk
+            .receive((SONG, 11), CODED, Some(11), &files, false)
+            .await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
+    }
+    // This branch is stricter than #3434: duplicate positions fail song requests too.
+    let files = [(1, Some(11)), (2, Some(12)), (2, Some(12))];
+    let got = desk
+        .receive((SONG, 11), CODED, Some(11), &files, false)
+        .await;
+    assert_eq!(got, refused("not_on_source"));
+}
+
+#[tokio::test]
+async fn a_duplicate_or_partial_album_refuses_a_barcode_matched_song() {
+    // Stricter than #3616 on main: whole-edition verification refuses duplicate
+    // positions and partial deliveries even for song requests.
+    let mut desk = Desk::open(6).await;
+    let first = (1, Some(11));
+    let second = (2, Some(12));
+    let extra = (3, UNLISTED);
+    for files in [
+        &[first, second, second][..],
+        &[first, second, extra, extra],
+        &[first],
+    ] {
+        let got = desk.receive((SONG, 11), CODED, None, files, true).await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unmatched_album_without_codes_never_stands_in_for_the_song() {
+    let mut desk = Desk::open(4).await;
+    let files = [(1, None), (2, None)];
+    let got = desk
+        .receive((SONG, 11), CODED, Some(11), &files, false)
+        .await;
+    assert_eq!(got, refused("not_on_source"));
 }

@@ -21,7 +21,7 @@ pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 // `o` the titles that open with a mark in $8, as `marks` in catalogue_search/albums.sql. Each mark is read in a
 // subquery with its own limit: joined directly, the planner sorts every song first.
 const PREFIX_SQL: &str = "\
-WITH o AS MATERIALIZED (SELECT mark || split_part(rtrim($2, '%'), '_', 1) AS low, \
+WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
  FROM unnest($8::text[]) mark) \
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
@@ -129,7 +129,10 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
     };
     let (marks, q) = match typed {
         "" => (String::new(), q.to_lowercase()),
-        _ => (q[..q.len() - typed.len()].to_owned(), typed.to_lowercase()),
+        _ => (
+            q[..q.len() - typed.len()].to_owned(),
+            crate::catalogue_search::searched(typed),
+        ),
     };
     Some(SuggestQuery { q, marks, playable })
 }
@@ -429,6 +432,9 @@ mod tests {
         };
         assert_eq!(openings("q=%23selfie"), ["#", "＃"]);
         assert!(openings("q=selfie").contains(&"“".to_owned()));
+        let dotted = parse_suggest_query("q=%23%C4%B0zmir").unwrap();
+        assert_eq!((dotted.marks.as_str(), dotted.q.as_str()), ("#", "İzmir"));
+        assert_eq!(dotted.like_pattern(), "i%zmir%");
         for bad in ["q=ab&limit=3", "q=ab&q=cd", "q=a%00b", ""] {
             assert_eq!(q(bad), None, "{bad}");
         }

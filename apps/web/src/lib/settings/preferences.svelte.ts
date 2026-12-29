@@ -1,3 +1,4 @@
+import type { CatalogueTrack, ListedTrack } from '../catalogue/client.js';
 import { isLocale, translate, type Locale, type MessageKey } from '../i18n/messages.js';
 
 const KEY = 'nntune:preferences:v1';
@@ -30,6 +31,8 @@ function createPreferences() {
 		get explicit() {
 			return current.explicit;
 		},
+		/** Whether Allow explicit content lets a list show, play or queue this song. */
+		allows: (track: ListedTrack): track is CatalogueTrack => current.explicit || !track.explicit,
 		get showNowPlaying() {
 			return current.showNowPlaying;
 		},

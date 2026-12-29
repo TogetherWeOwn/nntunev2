@@ -290,7 +290,8 @@ async fn step<D: FulfilmentDeps>(
                             }
                             _ => None,
                         };
-                        let mut files = identify_files(&job.target, &chosen, files);
+                        let mut files =
+                            identify_files(&job.target, &chosen, files, album.is_some());
                         // Every expected disc and track must arrive as its own recording
                         // before any new track of the release is published.
                         match album {
@@ -729,20 +730,22 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
             }))
 }
 
-fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
+/// `confirmed` says the delivery is an album the mirror matched. In any other album a
+/// position is no evidence, so only the ISRC the song was matched by can name its file.
+fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>, confirmed: bool) -> Vec<FileProgress> {
     let c = &ch.candidate;
+    let slot = |f: &JobFile| f.disc_number.zip(f.track_number);
+    let wanted = c.disc_number.zip(c.track_number);
+    let shared = fs.iter().filter(|f| slot(f) == wanted).count() > 1;
     let mut out: Vec<FileProgress> = fs
         .into_iter()
         .map(|f| {
             let isrc = f.isrc.as_ref().map(|v| v.as_str().to_owned());
             let same_isrc = match (&isrc, &c.isrc) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => true,
+                _ => confirmed,
             };
-            let same_slot = f.disc_number.is_some()
-                && f.disc_number == c.disc_number
-                && f.track_number.is_some()
-                && f.track_number == c.track_number;
+            let same_slot = wanted.is_some() && slot(&f) == wanted && !shared;
             let is_target = t.kind == TargetKind::Recording && same_isrc && same_slot;
             let recording_mbid = ch.recording_mbid.clone().filter(|_| is_target);
             FileProgress {

@@ -160,7 +160,8 @@ def main() -> int:
     args = sys.argv[1:]
     extras = args[:1] == ["--extras"]
     if len(args) != 1 + extras:
-        print("Usage: lbzip2 -dc mbdump.tar.bz2 | stream_extract.py [--extras] <out-dir>", file=sys.stderr)
+        print("Usage: lbzip2 -n 1 -dc mbdump.tar.bz2 | stream_extract.py [--extras] <out-dir>\n"
+              "lbzip2 holds about 25 MB per worker and starts one per core without -n.", file=sys.stderr)
         return 2
     try:
         with ExitStack() as rollback:

@@ -23,9 +23,9 @@
 -- $20 holds the marks a title may open with before the text, empty when a tag narrows the search; a text of
 -- marks alone comes as an empty $1 and its escaped marks in $3.
 WITH marks AS MATERIALIZED (
-    -- Where the titles start that open with a mark and then the query: `low`, up to the query's first `_`, is
+    -- Where the titles start that open with a mark and then the query: `low`, up to the query's first wildcard, is
     -- read from the prefix index, and `pattern` and `exact` check the rest.
-    SELECT mark || split_part($3, '_', 1) AS low, repeat('_', length(mark)) || $3 AS pattern,
+    SELECT mark || split_part(replace($3, '%', '_'), '_', 1) AS low, repeat('_', length(mark)) || $3 AS pattern,
            '^' || repeat('.', length(mark)) || $14 AS exact
     FROM unnest($20::text[]) mark),
 albums AS MATERIALIZED (

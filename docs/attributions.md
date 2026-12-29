@@ -141,4 +141,3 @@ lock layouts fail closed for the runtime pins rather than silently passing.
 Before activating a planned data source, review its actual consumed dataset,
 rights and obligations and change its evidence/status in the integration PR.
 Do not activate a source simply because its API or software is available.
-Full suites, type checks and builds run on Actions, never as host verification.

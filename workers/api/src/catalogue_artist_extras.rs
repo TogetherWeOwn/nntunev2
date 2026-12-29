@@ -155,7 +155,7 @@ impl PickCandidates {
             artists: Vec::new(),
             artist_credit: None,
             release_mbid: Some(recording.release_mbid.clone()),
-            release: Some(release.clone()),
+            release: release.clone(),
             year: recording.year,
             duration_ms: *duration_ms,
             art_url: release_art_path(&recording.release_mbid),
