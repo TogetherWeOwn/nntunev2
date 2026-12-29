@@ -3,6 +3,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, truncateSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { timingSafeEqual } from 'node:crypto';
+import gateway from '../../.github/scripts/test_site_gateway.mjs';
 
 import { KEY_HEADER, deriveKey, keyedOrigins, mint, previewOrigin, redactor, scopeKey, verifyArtifact } from './preview-signed-in-shots.mjs';
 
@@ -13,6 +15,7 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 
 test('derives the gateway key the deploy script derives', () => {
   assert.equal(deriveKey(SEED, '8', SHA), 'c81da40622b868e465d7f78b4f7652475a873afb3a1');
+  assert.equal(deriveKey(SEED, '8', 'b'.repeat(40), true), '4efacfef15d98840332687e5391f57c7c03191d6314');
   assert.throws(() => deriveKey('short', '8', SHA), /invalid seed/);
   assert.throws(() => deriveKey(SEED, '8', 'main'), /invalid seed/);
 });
@@ -101,5 +104,34 @@ test('an oversized or unreadable artifact is refused, never skipped', () => {
     assert.deepEqual(verifyArtifact(path.join(dir, 'missing'), []), ['unreadable artifact directory']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the preview gateway separates automated plan writes from owner edits', async (t) => {
+  // Workers supplies timingSafeEqual on subtle. Node supplies it on node:crypto.
+  Object.defineProperty(crypto.subtle, 'timingSafeEqual', { value: timingSafeEqual, configurable: true });
+  t.after(() => { delete crypto.subtle.timingSafeEqual; });
+  const site = deriveKey(SEED, '8', SHA);
+  const proof = deriveKey(SEED, '8', SHA, true);
+  const sent = [];
+  const env = {
+    TEST_SITE_KEY: site, TEST_PROOF_KEY: proof,
+    APP: { fetch(request) {
+      assert.equal(request.headers.has(KEY_HEADER), false);
+      sent.push(new URL(request.url).pathname);
+      return Response.json({ plans: ['plus', 'pro', 'max'].map(plan_id => ({ plan_id })) });
+    } }
+  };
+  const call = (key, plan) => gateway.fetch(new Request('https://preview.invalid/v1/admin/plan-streams' +
+    (plan ? '/' + plan : ''), { method: plan ? 'PUT' : 'GET', headers: { [KEY_HEADER]: key } }), env);
+  assert.equal((await call('0'.repeat(43))).status, 404);
+  assert.equal((await call(site, 'pro')).status, 404);
+  assert.equal((await call(proof, 'plus')).status, 404);
+  assert.equal((await call(proof, 'max')).status, 404);
+  assert.deepEqual(sent, []);
+  for (const [key, ids] of [[site, ['plus', 'max']], [proof, ['pro']]]) {
+    const { plans } = await (await call(key)).json();
+    assert.deepEqual(plans.map(row => row.plan_id), ids);
+    for (const id of ids) assert.equal((await call(key, id)).status, 200);
   }
 });

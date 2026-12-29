@@ -22,7 +22,7 @@ SMOKE, WALK, SMOKE_BOT = 'preview-smoke', 'preview-walk', 'preview-smoke-bot'
 BOTS = (BOT, SMOKE_BOT)
 INVITES = {LISTENER: 990001, BOT: 990002, SMOKE: 990003, WALK: 990004, SMOKE_BOT: 990005}
 ACCOUNTS = (OWNER, *INVITES)
-PLAN = 'plus'
+CHECK_PLAN = 'pro'
 BUCKET = 'preview-tones'
 UNTIL = 4102444800  # 2100-01-01
 
@@ -114,10 +114,15 @@ def playback_sql(runtime):
         if user in BOTS:
             out.append(insert('service_accounts', user_id=f"'{user}'", created_at=1))
         else:
+            plan = CHECK_PLAN if user in (SMOKE, WALK) else 'plus'
             out.append(insert('subscriptions', user_id=f"'{user}'", stripe_subscription_id=f"'{user}'",
                               stripe_customer_id=f"'{user}'", stripe_subscription_item_id=f"'{user}'",
-                              stripe_price_id="'preview'", plan_id=f"'{PLAN}'", status="'active'",
+                              stripe_price_id="'preview'", plan_id=f"'{plan}'", status="'active'",
                               paid_through_at=f'to_timestamp({UNTIL})'))
+    # Reused sites already have these subscriptions on Plus. Never move a tester's subscription.
+    out.append(f"""UPDATE public.subscriptions SET plan_id = '{CHECK_PLAN}'
+        WHERE user_id IN ('{SMOKE}', '{WALK}') AND stripe_subscription_id = user_id
+          AND stripe_price_id = 'preview' AND plan_id = 'plus';""")
     out.append(insert('storage_environments', id=f"'{ENVIRONMENT}'"))
     out.append(insert('storage_library_namespaces', id=f"'{LIBRARY}'", environment_id=f"'{ENVIRONMENT}'"))
     release = edition_ids(GROUP)[0]

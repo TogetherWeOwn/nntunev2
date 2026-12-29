@@ -341,6 +341,7 @@ def deploy(key, sha, subdomain, artifact):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
         raise ValueError('test-site key seed is missing or malformed')
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
+    proof_key = hmac.new(seed.encode(), f'proof:{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
     # A Cloudflare failure after the database exists strands it, so prove access first.
@@ -401,9 +402,9 @@ def deploy(key, sha, subdomain, artifact):
     with Stage('Web Worker upload'):
         publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
                  'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
+                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key, 'TEST_PROOF_KEY': proof_key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
-    playback_smoke('https://' + config['vars']['RP_ID'], key)
+    playback_smoke('https://' + config['vars']['RP_ID'], proof_key)
 
 
 def publish(config, secrets_):
@@ -550,10 +551,10 @@ def playback_smoke(url, key):
     with Stage('Owner smoke') as stage:
         owner = sign_in(stage, playback.OWNER)
         plans = json.loads(call(stage, 'GET', '/v1/admin/plan-streams', Cookie=owner)[1])['plans']
-        [before] = [plan['max_concurrent_streams'] for plan in plans if plan['plan_id'] == playback.PLAN]
+        [before] = [plan['max_concurrent_streams'] for plan in plans if plan['plan_id'] == playback.CHECK_PLAN]
 
     def allow(stage, streams, expected):
-        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
+        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.CHECK_PLAN}',
              {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
 
     update = Stage('Owner smoke')
@@ -564,7 +565,7 @@ def playback_smoke(url, key):
         print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
         with Stage('Listener smoke') as stage:
             cookie = sign_in(stage, playback.SMOKE)
-            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
+            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.CHECK_PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
                  status=404, Cookie=cookie)
             binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
             listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}

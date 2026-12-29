@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import tempfile
 from io import BytesIO
 from pathlib import Path
@@ -152,11 +153,75 @@ class Playback(unittest.TestCase):
         for _, entry in site.playback.songs():
             self.assertIn(entry['sha256'], sql)
 
+    def test_only_the_two_check_subscriptions_move_to_pro_on_reuse(self):
+        sql = site.seed_sql('ts-nntunev2-pr8-runtime')
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute("ATTACH ':memory:' AS public")
+        db.execute("CREATE TABLE public.subscriptions (user_id, stripe_subscription_id, stripe_price_id, plan_id)")
+        for user in ('preview-listener', 'preview-owner', 'preview-walk', 'preview-smoke'):
+            db.execute("INSERT INTO public.subscriptions VALUES (?, ?, 'preview', 'plus')", (user, user))
+            row = next(line for line in sql.splitlines() if line.startswith('INSERT INTO public.subscriptions ')
+                       and f"VALUES ('{user}'," in line)
+            plan = 'pro' if user in ('preview-walk', 'preview-smoke') else 'plus'
+            self.assertIn(f"'preview', '{plan}', 'active'", row)
+        upgrade = 'UPDATE public.subscriptions ' + sql.split('UPDATE public.subscriptions ')[1].split(';')[0]
+        self.assertEqual(db.execute(upgrade).rowcount, 2)
+        self.assertEqual(db.execute(upgrade).rowcount, 0)
+        self.assertEqual(dict(db.execute('SELECT user_id, plan_id FROM public.subscriptions')), {
+            'preview-listener': 'plus', 'preview-owner': 'plus', 'preview-walk': 'pro', 'preview-smoke': 'pro'})
+
     def test_a_refused_request_is_named_without_ids_or_provider_text(self):
         play = 'private_browser_eHG7ViLLDRE4MW-pXAs-qg'
         for data, code in ((b'{"code":"internal_error","message":"secret"}', 'internal_error'), (b'error code: 1101', '1101'),
                            (b'<html>secret</html>', 'no error code'), (b'{"code":"Not A Code"}', 'no error code')):
             self.assertEqual(site.refusal('GET', f'/v1/plays/{play}/end', data), f' at GET /v1/plays/.../end, {code}')
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_owner_plus_edits_survive_an_interrupted_smoke(self, send):
+        def reply(probe):
+            if probe.method == 'PUT':
+                plan = probe.full_url.rsplit('/', 1)[1]
+                body = json.loads(probe.data)
+                writes.append((plan, body['expected'], body['max_concurrent_streams']))
+                if len(writes) == 1 and outcome in ('masked', 'timeout'):
+                    limits['plus'] = 2  # Owner saves after the GET.
+                if len(writes) == 1 and outcome == 'rejected':
+                    limits[plan] = 5
+                stale = limits[plan] != body['expected']
+                if not stale:
+                    limits[plan] = body['max_concurrent_streams']
+                if len(writes) == 1:
+                    if outcome == 'aba':
+                        limits['plus'] = 2
+                        limits['plus'] = 5
+                        limits['plus'] = 2
+                    if outcome == 'interrupt':
+                        raise KeyboardInterrupt
+                    if outcome == 'timeout':
+                        raise TimeoutError
+                    # A gateway can hide either a 409 or a committed 200.
+                    raise HTTPError(probe.full_url, 502, 'gateway', {}, BytesIO())
+                if stale:
+                    raise HTTPError(probe.full_url, 409, 'conflict', {}, BytesIO())
+            data = {'magic_token': 't', 'plans': [
+                {'plan_id': plan, 'max_concurrent_streams': value} for plan, value in limits.items()]}
+            response = addinfourl(BytesIO(json.dumps(data).encode()), {'Set-Cookie': 'session=s'}, probe.full_url, 200)
+            response.msg = 'OK'
+            return response
+
+        send.side_effect = reply
+        for outcome in ('masked', 'timeout', 'aba', 'interrupt', 'rejected'):
+            with self.subTest(outcome=outcome):
+                limits, writes = {'plus': 4, 'pro': 4}, []
+                with self.assertRaises(KeyboardInterrupt if outcome == 'interrupt' else site.StageError) as caught:
+                    site.playback_smoke('https://example.invalid', 'private key')
+                if outcome == 'rejected':
+                    self.assertIn('HTTP 502', str(caught.exception))
+                    self.assertIn('HTTP 409', str(caught.exception))
+                self.assertEqual(limits['plus'], 4 if outcome in ('interrupt', 'rejected') else 2)
+                self.assertEqual(limits['pro'], 5 if outcome == 'rejected' else 4)
+                self.assertEqual(writes, [('pro', 4, 2), ('pro', 2, 4)])
 
     @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_a_failed_request_of_the_playback_smoke_says_which_one(self, send):
@@ -183,7 +248,7 @@ class Playback(unittest.TestCase):
                     if outcome == 'concurrent':
                         limit = 5
                     raise TimeoutError('private timeout')
-            body = json.dumps({'magic_token': 't', 'plans': [{'plan_id': 'plus', 'max_concurrent_streams': limit}]})
+            body = json.dumps({'magic_token': 't', 'plans': [{'plan_id': 'pro', 'max_concurrent_streams': limit}]})
             response = addinfourl(BytesIO(body.encode()), {'Set-Cookie': 'session=s; Path=/'}, probe.full_url, 200)
             response.msg = 'OK'
             return response
@@ -216,7 +281,7 @@ class Playback(unittest.TestCase):
                 raise HTTPError(probe.full_url, 409, 'private reason', {}, BytesIO(b'private reply'))
             if probe.has_header('Cookie') and probe.get_method() != 'GET':
                 self.assertEqual(probe.get_header('X-nntune-page'), '1')
-            if path.endswith('/plus') and b'9' in probe.data:
+            if path.endswith('/pro') and b'9' in probe.data:
                 raise HTTPError(probe.full_url, 404, 'test', {}, None)
             if listener_gateway_error and path == '/v1/plays':
                 raise HTTPError(probe.full_url, 502, 'private reason', {}, BytesIO(b'private reply'))
@@ -224,7 +289,7 @@ class Playback(unittest.TestCase):
                 status, body = 206, b'not the tone'
             else:
                 status, body = 200, json.dumps({'magic_token': 't', 'session_binding': 'b', 'playId': 'p', 'plans': [
-                    {'plan_id': 'plus', 'max_concurrent_streams': 1}]}).encode()
+                    {'plan_id': 'pro', 'max_concurrent_streams': 1}]}).encode()
             response = addinfourl(BytesIO(body), {'Set-Cookie': 'session=s; Path=/'}, probe.full_url, status)
             response.msg = 'OK'
             return response
@@ -243,7 +308,7 @@ class Playback(unittest.TestCase):
         ):
             with self.subTest(failure=failure), patch('builtins.print'), self.assertRaises(site.StageError) as caught:
                 site.playback_smoke('https://example.invalid', 'private key')
-            self.assertEqual(str(caught.exception), failure + '. Owner smoke failed at PUT /v1/admin/plan-streams/plus, no error code (HTTP 409)')
+            self.assertEqual(str(caught.exception), failure + '. Owner smoke failed at PUT /v1/admin/plan-streams/pro, no error code (HTTP 409)')
         self.assertTrue(all(call.args[0].get_header('X-nntune-test-site-key') for call in send.call_args_list))
 
 
@@ -309,7 +374,7 @@ class PreviewRerun(unittest.TestCase):
         self.psql.return_value = json.dumps(self.app + self.mirror)
         self.publish = self.enterContext(patch.object(site, 'publish'))
         self.smoke = self.enterContext(patch.object(site, 'smoke'))
-        self.enterContext(patch.object(site, 'playback_smoke'))
+        self.playback = self.enterContext(patch.object(site, 'playback_smoke'))
         self.cloud = self.enterContext(patch.object(site, 'NNTuneCloudflare')).return_value
         self.cloud.a = 'acct'
         self.drive = {'id': 'a' * 32, 'name': 'ts-nntunev2-pr8-hyperdrive', 'caching': {'disabled': True},
@@ -365,7 +430,9 @@ class PreviewRerun(unittest.TestCase):
         app, web = self.publish.call_args_list
         self.assertEqual({binding['id'] for binding in app.args[0]['hyperdrive']}, {self.drive['id']})
         self.assertFalse({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'} & app.args[1].keys())
-        self.assertIn('TEST_SITE_KEY', web.args[1])
+        self.assertEqual(web.args[1]['TEST_PROOF_KEY'], '4efacfef15d98840332687e5391f57c7c03191d6314')
+        self.assertNotEqual(web.args[1]['TEST_SITE_KEY'], web.args[1]['TEST_PROOF_KEY'])
+        self.assertEqual(self.playback.call_args.args[1], web.args[1]['TEST_PROOF_KEY'])
         self.smoke.assert_called_once()
 
     def settings_answer(self, status):
