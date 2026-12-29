@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+from typing import TypedDict
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
@@ -231,7 +232,17 @@ class BlankCredential(unittest.TestCase):
         self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)
 
 
+class Migration(TypedDict):
+    file: str
+    sha256: str
+    target: str
+
+
 class PreviewRerun(unittest.TestCase):
+    app: list[list[str]]
+    mirror: list[list[str]]
+    entries: list[Migration]
+
     def setUp(self):
         self.artifact = self.enterContext(tempfile.TemporaryDirectory())
         (Path(self.artifact) / 'bundle').mkdir()
@@ -249,7 +260,8 @@ class PreviewRerun(unittest.TestCase):
         self.db.locked.return_value = json.dumps(self.catalog)
         self.psql = self.enterContext(patch.object(site, 'psql'))
         self.app = [[name, digest] for name, digest, _ in load_expected()]
-        self.mirror = [[e['file'], e['sha256']] for e in site.load_entries(Path('.')) if e['target'] == 'mirror']
+        self.load_migrations()
+        self.mirror = [[e['file'], e['sha256']] for e in self.entries if e['target'] == 'mirror']
         self.psql.return_value = json.dumps(self.app + self.mirror)
         self.publish = self.enterContext(patch.object(site, 'publish'))
         self.smoke = self.enterContext(patch.object(site, 'smoke'))
@@ -393,6 +405,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(apply.kwargs['single_transaction'])
         self.assertEqual(apply.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
         sql = apply.args[1]
+        if not isinstance(sql, str):
+            self.fail("expected the preview migration SQL")
         self.assertNotIn('CREATE DATABASE', sql)
         self.assertIn('CREATE TABLE IF NOT EXISTS mb_artist', sql)
         self.assertIn("relkind = 'v' AND relname = 'mb_search_edition'", sql)
@@ -433,7 +447,7 @@ class PreviewRerun(unittest.TestCase):
                 self.smoke.assert_not_called()
 
     def test_unrecognized_mirror_bootstrap_stops_before_writes(self):
-        entries = site.load_entries(Path('.'))
+        entries = self.entries
         last = next(e for e in entries if e['file'] == '0121_mb_search_edition.sql')
         self.psql.return_value = json.dumps(self.app)
         with patch.dict(last, sha256='0' * 64), patch.object(site, 'load_entries', return_value=entries):
@@ -471,8 +485,12 @@ class PreviewRerun(unittest.TestCase):
             site.prepare_preview_database('ts-nntunev2-pr8', True, seed_reused=seed)
         seed.assert_not_called()
 
-    def test_only_additive_changes_can_extend_a_complete_preview(self):
+    def load_migrations(self) -> None:
         entries = site.load_entries(Path('.'))
+        self.entries = entries
+
+    def test_only_additive_changes_can_extend_a_complete_preview(self):
+        entries = self.entries
         extra = {'file': '9999_example.sql', 'target': 'app', 'sha256': 'c' * 64}
         before = self.app + self.mirror
         after = before + [[extra['file'], extra['sha256']]]
