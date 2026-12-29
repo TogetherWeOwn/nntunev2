@@ -1,3 +1,4 @@
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { notifyLocalAuthTransition } from '#lib/auth-transition.js';
 import { signingOut } from './signing-out.svelte.js';
 import { clearToasts, pushToast, showRequestReference } from './toasts.js';
@@ -9,17 +10,16 @@ export async function signOut(): Promise<void> {
 	let clearSignedInEmail!: typeof import('#lib/signed-in-email.js').clearSignedInEmail;
 	try {
 		try {
-			const [{ ApiClient, ApiError }, loaded, playlists, email, env] = await Promise.all([
+			const [{ ApiClient, ApiError }, loaded, playlists, email] = await Promise.all([
 				import('#lib/api/client.js'),
 				import('#lib/library/cache.js'),
 				import('#lib/library/member-playlists.svelte.js').catch(() => null),
-				import('#lib/signed-in-email.js'),
-				import('$app/env/public')
+				import('#lib/signed-in-email.js')
 			]);
 			cache = loaded;
 			clearSignedInEmail = email.clearSignedInEmail;
 			const logout = (fetchFn?: typeof fetch) =>
-				new ApiClient({ baseUrl: env.PUBLIC_API_BASE_URL, fetchFn }).logout().then(() => true);
+				new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, fetchFn }).logout().then(() => true);
 			try {
 				if (!await (playlists ? playlists.afterEdits('/v1/session/logout', logout) : logout())) {
 					return;
