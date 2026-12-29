@@ -229,14 +229,35 @@ const BUTTONS = {
 type Button = keyof typeof BUTTONS;
 const buttons = Object.keys(BUTTONS) as Button[];
 
+/** Gives the browser the made-up session of member A. */
+const signInAsA = (context: BrowserContext, site: Site) => context.addCookies([{
+	name: 'sid',
+	value: 'A',
+	url: site.origin,
+	expires: Math.floor(Date.now() / 1000) + 3600
+}]);
+
+/**
+ * Starts Chromium again on the profile of a browser that quit while A's sign-out waited.
+ * Chromium writes cookies to disk late, so a quit sometimes loses the test's cookie although the server never ended the session.
+ * Without it the browser is signed out before the app does anything, and recovery has nothing to prove.
+ * The cookie comes back only when it is missing and the server got no sign-out, so A is as signed in as before the quit.
+ */
+async function reopenAfterQuit(dir: string, site: Site) {
+	const context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+	try {
+		const kept = (await context.cookies(site.origin)).some(({ name }) => name === 'sid');
+		if (!kept && site.outs.length === 0 && site.signedIn.has('A')) await signInAsA(context, site);
+		return context;
+	} catch (error) {
+		await context.close().catch(() => {});
+		throw error;
+	}
+}
+
 /** A removes `songs` songs one right after another and stands before `button`. */
 async function edit(context: BrowserContext, site: Site, button: Button, songs: number, slow: number) {
-	await context.addCookies([{
-		name: 'sid',
-		value: 'A',
-		url: site.origin,
-		expires: Math.floor(Date.now() / 1000) + 3600
-	}]);
+	await signInAsA(context, site);
 	const page = await context.newPage();
 	await page.goto(`${site.origin}/playlist/road`);
 	await expect(rows(page)).toHaveCount(5);
@@ -622,7 +643,7 @@ for (const button of buttons) {
 					expect([[], [sent]]).toContainEqual(site.outs);
 					deliveredBeforeQuit = site.outs.length > 0;
 				}
-				context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+				context = await reopenAfterQuit(dir, site);
 				const reopened = await context.newPage();
 				await reopened.goto(`${site.origin}/library`);
 				await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
@@ -667,7 +688,7 @@ for (const button of buttons) {
 			await context.close().catch(() => {});
 			expect(site.outs, 'pagehide was suppressed and shutdown cut off the worker').toEqual([]);
 			site.dropLogout = false;
-			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+			context = await reopenAfterQuit(dir, site);
 			const reopened = await context.newPage();
 			await reopened.goto(`${site.origin}/library`);
 			await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
@@ -806,7 +827,7 @@ for (const button of buttons) {
 			await context.close().catch(() => {});
 			site.dropLogout = false;
 			site.likesSessionSlow = 0;
-			context = await chromium.launchPersistentContext(dir, { viewport: { width: 1440, height: 900 } });
+			context = await reopenAfterQuit(dir, site);
 			const reopened = await context.newPage();
 			await reopened.goto(`${site.origin}/library`);
 			await expect.poll(() => site.outs, { timeout: 10_000 }).toEqual([sent]);
