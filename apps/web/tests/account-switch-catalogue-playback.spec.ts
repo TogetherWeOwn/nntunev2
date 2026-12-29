@@ -1512,3 +1512,32 @@ test('after the cookie alone changed, a Hide that is refused also ends what anot
 	expect(await other.evaluate(() => [...document.querySelectorAll('audio')].some((audio) => !audio.paused))).toBe(false);
 	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
 });
+
+test('Home Save during another tab’s sign-in sends nothing and the next press saves once', async ({ context, page, origin }) => {
+	const { hold } = await serve(context, origin, 'populated');
+	const { stored } = await keepAlbums(context, origin);
+	await context.route('**/v1/releases', (route) => route.fulfill({ json: [
+		{ ...albumCard, mbid: id('A', 8, 2), release_type: 'Album', release_group_mbid: album }
+	] }));
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(origin + '/home');
+	const save = page.getByRole('region', { name: 'Albums in your library' }).getByRole('button', { name: 'Save Synthetic album' });
+	await expect(save).toHaveAttribute('aria-pressed', 'false');
+	const release = hold(FINISH, 'B'), other = await readyToSignIn(context, origin, 'B'), asked = other.asked();
+	await page.bringToFront();
+	await other.go();
+	await asked;
+	try {
+		await save.click();
+		expect(stored).toEqual([]);
+	} finally { release(); }
+	await other.done();
+	const retry = page.getByText('We couldn’t do that. Try again.');
+	await expect.poll(async () => stored.length > 0 || await retry.isVisible()).toBe(true);
+	expect(stored).toEqual([]);
+	await expect(retry).toBeVisible();
+	await save.click();
+	await expect.poll(() => stored).toEqual([`B saves ${album}`]);
+	await expect(save).toHaveAttribute('aria-pressed', 'true');
+});

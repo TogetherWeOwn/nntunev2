@@ -102,7 +102,8 @@
 		}
 	}
 
-	async function readSummary(issuedFence?: Fence) {
+	async function readSummary(source: Fence | 'load' | 'refresh') {
+		const issuedFence = typeof source === 'string' ? undefined : source;
 		if (!issuedFence && activeOwner && !activeOwner.isCurrent()) clear();
 		clearHistory();
 		reading?.abort();
@@ -112,7 +113,7 @@
 		if (issuedFence) void readHistory(issuedFence);
 		try {
 			if (!issuedFence) activeOwner = undefined;
-			const fence = issuedFence ?? await listener.acquire(attempt.signal);
+			const fence = issuedFence ?? await (source === 'refresh' ? listener.forPress(attempt.signal) : listener.acquire(attempt.signal));
 			if (fence && !attempt.signal.aborted) activeOwner = fence;
 			const sent = fence && await fence.session.run(() => attempt.signal.aborted ? undefined : {
 				result: fence.api.readMemberInvites(attempt.signal).then(
@@ -165,7 +166,7 @@
 		const offSwitch = listener.onSwitch((reason, retired) => {
 			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
 		});
-		void readSummary();
+		void readSummary('load');
 		return () => { offSwitch(); clear(); };
 	});
 
@@ -253,7 +254,7 @@
 
 <svelte:window
 	onpagehide={() => flushSync(clear)}
-	onpageshow={({ persisted }) => { if (persisted) { clear(); void readSummary(); } }}
+	onpageshow={({ persisted }) => { if (persisted) { clear(); void readSummary('load'); } }}
 	onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }}
 />
 
@@ -293,7 +294,7 @@
 		{#if summary.kind === 'signed-out'}
 			<a href="/login">Sign in</a>
 		{:else if summary.kind !== 'loading' && summary.kind !== 'deleting'}
-			<button class="nt-button nt-button--ghost" type="button" onclick={() => readSummary()}>Refresh summary</button>
+			<button class="nt-button nt-button--ghost" type="button" onclick={() => readSummary('refresh')}>Refresh summary</button>
 		{/if}
 	{/if}
 </section>

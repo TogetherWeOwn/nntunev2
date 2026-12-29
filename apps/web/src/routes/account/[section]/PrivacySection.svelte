@@ -44,6 +44,7 @@
 	}
 
 	async function download() {
+		if (exporting) return;
 		exporting = true;
 		exported = false;
 		exportFailure = null;
@@ -51,8 +52,8 @@
 		const controller = (abort = new AbortController());
 		const { signal } = controller;
 		try {
-			const owner = await listener.acquire(signal);
-			if (signal.aborted) return;
+			const owner = await listener.forPress(signal);
+			if (signal.aborted || owner === null) return;
 			if (!owner) throw new Error('No account session');
 			downloadOwner = owner;
 			const { blob, filename } = await owner.api.exportMyData(signal);

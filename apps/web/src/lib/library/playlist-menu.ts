@@ -55,18 +55,24 @@ async function createOwner(owner?: ListenerOwner | null) {
 	}
 	const previous = untrack(() => listener.current);
 	if (previous && !previous.isCurrent()) previous.ensureCurrent();
-	return listener.acquire();
+	return listener.forPress();
 }
+
+const creating = new WeakSet<ListenerOwner>();
 
 export async function createPlaylistAndOpen(folder?: string, owner?: ListenerOwner | null) {
 	const done = openWhenMade();
 	const scope = await createOwner(folder && !owner ? undefined : owner);
 	if (!scope?.isCurrent()) return;
-	if (owner === null && !folder) {
-		await memberPlaylists.load();
-		if (!scope.isCurrent() || memberPlaylists.status !== 'ready') return;
-	}
-	await memberPlaylists.create({ folder }, done);
+	if (creating.has(scope)) return;
+	creating.add(scope);
+	try {
+		if (owner === null && !folder) {
+			await memberPlaylists.load();
+			if (!scope.isCurrent() || memberPlaylists.status !== 'ready') return;
+		}
+		await memberPlaylists.create({ folder }, done);
+	} finally { creating.delete(scope); }
 }
 
 export async function playlistFromLiked(ids: readonly string[], owner?: ListenerOwner | null) {

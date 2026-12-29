@@ -102,8 +102,8 @@
 		waitingForEdits = false;
 		try {
 			try {
-				const [loaded, owner] = await Promise.all([playlists(), listener.acquire()]);
-				if (!alive) return;
+				const [loaded, owner] = await Promise.all([playlists(), listener.forPress()]);
+				if (!alive || owner === null) return;
 				if (!owner) throw new Error('No account session');
 				if (!alive || !window.confirm('Sign out on every device?')) return;
 				actionError = null;

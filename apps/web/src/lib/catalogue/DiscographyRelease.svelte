@@ -15,6 +15,7 @@
 	import { cardId, saveId, saveIds } from './artist-view.svelte.js';
 	import { readAlbum, type OwnedAlbumDetail, type CatalogueAlbum } from './client.js';
 	import { enqueueNext, enqueueTracks, playCollection, playId, playTracks } from './play.js';
+	import { togglePublicSave } from './public-save.js';
 	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
@@ -64,7 +65,11 @@
 					onplay={() => void playCollection(player, tracks, active)}
 					onpause={() => player.media.pauseCurrent()}
 					saved={saved.has('album', savedId)} saveLabel={`Save ${album.title}`}
-					onsave={() => ownerOfItem(album)?.ensureCurrent() && saved.toggle({ kind: 'album', ...saveIds(album), title: album.title, subtitle: album.artist ?? '', artPath: cover })}
+					onsave={() => void togglePublicSave({
+						owner: ownerOfItem(album), wasSaved: saved.has('album', savedId),
+						target: { kind: 'album', ...saveIds(album), title: album.title, subtitle: album.artist ?? '', artPath: cover },
+						revalidate: async () => null
+					})}
 					menu={[
 						...(playable.length ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, playable) }] : []),
 						shareMenuAction({ kind: 'album', id, title: album.title })

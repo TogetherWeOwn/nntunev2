@@ -141,3 +141,12 @@ test('allows public auth pages and non-listener onMount calls without false posi
 	</script>`;
 	expect(rules(demoPlayer, '/src/routes/demo/player/+page.svelte')).toEqual([]);
 });
+
+test('Save captures its presser in the shared helper, never through page-load acquisition', () => {
+	const page = (call: string) => `<script lang="ts">function save() { void ${call}; }</script>`;
+	expect(rules(page('saved.toggle(target)'))).toEqual(['unbound-save']);
+	expect(rules(page('togglePublicSave({ owner, wasSaved, target, revalidate })'))).toEqual([]);
+	const helper = '/src/lib/catalogue/public-save.ts';
+	expect(rules('async function save() { return listener.acquire(); }', helper)).toEqual(['unbound-save']);
+	expect(rules('async function save() { return listener.forPress(); }', helper)).toEqual([]);
+});

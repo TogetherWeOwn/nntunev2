@@ -61,7 +61,8 @@
 		pending = attempt;
 		const current = () => pending === attempt && !attempt.signal.aborted;
 		try {
-			const fence = owner ?? await listener.acquire(attempt.signal, { readOnly: true });
+			const fence = owner ?? await listener.forPress(attempt.signal, { readOnly: true });
+			if (fence === null) return;
 			if (fence && !attempt.signal.aborted) activeOwner = fence;
 			const sent = fence && await fence.session.run(() => current() ? {
 				result: fence.api

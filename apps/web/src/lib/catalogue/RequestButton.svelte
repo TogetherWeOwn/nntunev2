@@ -39,8 +39,8 @@
 		const controller = (abort = new AbortController());
 		const { signal } = controller;
 		try {
-			const owner = await listener.acquire(signal);
-			if (signal.aborted) return;
+			const owner = await listener.forPress(signal);
+			if (signal.aborted || owner === null) return;
 			if (!owner) return void (failure = { message: unavailable });
 			activeOwner = owner;
 			const binding = await owner.api.readSessionBinding(signal);

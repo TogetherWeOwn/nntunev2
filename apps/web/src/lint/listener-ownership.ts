@@ -210,6 +210,17 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 			}
 		}
 
+		if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
+			const { object, property, computed } = node.callee;
+			const method = computed ? property.value : property.name;
+			if (file.endsWith('.svelte') && object.name === 'saved' && method === 'toggle') {
+				record(node.start, 'unbound-save', 'use togglePublicSave so Save checks who pressed before changing the library');
+			}
+			if (file === '/src/lib/catalogue/public-save.ts' && object.name === 'listener' && method === 'acquire') {
+				record(node.start, 'unbound-save', 'use listener.forPress() for Save so a pending sign-in cannot take the press');
+			}
+		}
+
 		if (!inPlayer && node.type === 'CallExpression') {
 			const callee = node.callee;
 			if (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.name === 'playCurrent') {
