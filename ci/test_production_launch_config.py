@@ -95,6 +95,9 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
+        self.assertEqual(rendered["placement"], {"region": "aws:us-east-1"})
+        self.assertIn({"binding": "READY_CHECK", "service": "nntune-api",
+                       "props": {"ready_check": True}}, rendered["services"])
         self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
         for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
@@ -103,8 +106,10 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
-        self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
-        self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
+        fixture_config = launch.api_config(fixture, verified_hyperdrive_ids=bindings)
+        self.assertEqual(fixture_config["triggers"]["crons"], [])
+        self.assertNotIn("limits", fixture_config)
+        self.assertNotIn("READY_CHECK", [s["binding"] for s in fixture_config["services"]])
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
 

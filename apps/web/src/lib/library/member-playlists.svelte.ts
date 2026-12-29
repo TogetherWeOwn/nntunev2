@@ -15,6 +15,10 @@ import { saved } from './saved.svelte.js';
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 
+/** What Edit details can change. `cover: null` takes the photo away. */
+export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
+type Mark = number | string | null;
+type Draft = { id: string; key: keyof PlaylistDetails; value: string | Blob | null; failed: boolean; from?: readonly Mark[] };
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
 /**
  * How to see that an edit was saved from what the server holds (`null`: no such playlist), and what to say when it cannot tell.
@@ -65,6 +69,13 @@ function createMemberPlaylists() {
 	let access = $state.raw<ReadonlyMap<string, PlaylistAccess>>(new Map());
 	/** Those that the browser had no room for. */
 	let unstored: ReadonlySet<string> = new Set();
+	/**
+	 * What Edit details last sent of each playlist, until the server has it. `failed` once it was not saved.
+	 * `from` has each `mark` that the server can have while no other device has changed the same thing since. None: not tried yet.
+	 */
+	let drafts: Draft[] = [];
+	/** Per playlist: the same for what this page last heard of it. The rows do not tell, because they show an edit before it is saved. */
+	const heardMarks = new Map<string, Record<Draft['key'], readonly Mark[]>>();
 	let recheck: ReturnType<typeof setTimeout> | undefined, recheckAfter = RECHECK_MS;
 	/** Per Daylist slot: takes back the message that its save failed. */
 	const unsaved = new Map<string, () => void>();
@@ -99,6 +110,8 @@ function createMemberPlaylists() {
 		slots.clear();
 		proofs.clear();
 		unsettled = new Set();
+		drafts = [];
+		heardMarks.clear();
 		clearTimeout(recheck);
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
@@ -133,6 +146,51 @@ function createMemberPlaylists() {
 		if (!owner || at !== epoch) throw new NotSent('No account session');
 		recall();
 		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+
+	/** Keeps what is sent until it is saved. A newer save of the same thing takes its place, whichever of them ends first. */
+	async function keepDraft(mine: Draft[], send: (failed: () => void) => Promise<boolean>) {
+		drafts = [...drafts.filter((one) => !mine.some(({ id, key }) => one.id === id && one.key === key)), ...mine];
+		await send(() => mine.forEach((one) => {
+			one.failed = true;
+			// It was never sent. Without a mark, the next save would write it over whatever another device has changed since.
+			one.from ??= heardMarks.get(one.id)?.[one.key] ?? [];
+		}));
+		drafts = drafts.filter((one) => one.failed || !mine.includes(one));
+	}
+
+	/** Another one after a change, but an older API without `cover_version` has `null` each time that there is no photo. Text has no such count, so text that was put back as it was looks unchanged. */
+	const mark = (row: PlaylistSummary, key: Draft['key']) => key === 'cover' ? row.cover_version ?? row.cover_url : row[key];
+
+	/** Keeps what a reply says the server has. */
+	const markRow = (row: PlaylistSummary) =>
+		heardMarks.set(row.id, { name: [mark(row, 'name')], description: [mark(row, 'description')], cover: [mark(row, 'cover')] });
+
+	/** Keeps what the server can have after an edit of this page, so that a later one in the queue does not take it for a change of another device. */
+	function markOwn(at: number, id: string, next: (had: Record<Draft['key'], readonly Mark[]>) => Partial<Record<Draft['key'], readonly Mark[]>>) {
+		const had = heardMarks.get(id);
+		if (had && at === epoch) heardMarks.set(id, { ...had, ...next(had) });
+	}
+
+	/** Whether this must not be sent again: it was saved, or another device has changed the same thing since, or nothing can tell about the photo. */
+	const overtaken = ({ key, value, from }: Draft, held: PlaylistSummary) => (!!from && !from.includes(mark(held, key)))
+		|| (key === 'cover' ? value === null && !held.cover_url : value === held[key]);
+
+	/** Drops what must not be sent again. */
+	const landed = (found: readonly PlaylistSummary[]) => (drafts = drafts.filter((one) => {
+		const row = one.failed && found.find(({ id }) => id === one.id);
+		return !row || !overtaken(one, row);
+	}));
+
+	/** Reads what the server has right before `mine` are sent, and returns which of them must not be. Without that answer nothing is sent, because nothing could tell later whether to send it again. */
+	async function beforeSending(api: PlaylistClient, id: string, mine: readonly Draft[]) {
+		const held = await api.readPlaylist(id), skip = mine.filter((one) => overtaken(one, held));
+		for (const one of mine) if (!skip.includes(one)) {
+			const from = mark(held, one.key);
+			// Without a count, no photo later can also mean that this one was saved and then removed.
+			one.from = one.key === 'cover' && from === null ? [] : [from];
+		}
+		return skip;
 	}
 
 	const agreed = (id: string) => (disputed = new Set([...disputed].filter((other) => other !== id)));
@@ -214,6 +272,7 @@ function createMemberPlaylists() {
 	function put(id: string, playlist: PlaylistSummary | null) {
 		const row = playlists.find((row) => row.id === id);
 		if (playlist) {
+			markRow(playlist);
 			replaceOthers(playlist);
 			settle(playlist.daylist);
 		} else tell(row?.daylist);
@@ -264,7 +323,9 @@ function createMemberPlaylists() {
 		told.set(id, ++replies);
 		agreed(id);
 		put(id, playlist);
-		if (playlist) heard(playlist);
+		if (!playlist) return;
+		landed([playlist]);
+		heard(playlist);
 	}
 
 	/** Songs are kept only of a playlist that was opened. */
@@ -295,6 +356,7 @@ function createMemberPlaylists() {
 
 	/** `slot` is what the save asked for: an older API does not say it in its answer. It is `proof` if nothing else was learned while it was under way. */
 	function take(row: PlaylistSummary, slot: string | undefined, proof = true) {
+		markRow(row);
 		replaceOthers(row);
 		playlists = [row, ...playlists.filter(({ id }) => id !== row.id)];
 		unlisted = new Set([...unlisted].filter((id) => id !== row.id));
@@ -326,7 +388,10 @@ function createMemberPlaylists() {
 		if (there) settle(slot);
 		const kept = inSlot(slot);
 		if (proven(slot, since)) return kept;
-		if (here === undefined && kept?.id !== row.id) playlists = [row, ...playlists];
+		if (here === undefined && kept?.id !== row.id) {
+			markRow(row);
+			playlists = [row, ...playlists];
+		}
 		if (here === undefined || kept) unsettled = new Set(unsettled).add(slot);
 	}
 
@@ -346,6 +411,8 @@ function createMemberPlaylists() {
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (at !== epoch) return;
 		({ playlists, folders } = library);
+		playlists.forEach(markRow);
+		landed(playlists);
 		unlisted = new Set();
 		unsettled = new Set();
 		playlists.forEach(({ daylist }) => turnedUp(daylist));
@@ -478,7 +545,7 @@ function createMemberPlaylists() {
 	/** Shows the edit at once. One with `says` changes who has access, so it shows only that until the server confirms it. */
 	async function change(
 		message: string, show: () => unknown, send: (api: PlaylistClient) => Promise<unknown>, id: string, after?: () => unknown,
-		{ lane, says, check }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check } = {}
+		{ lane, says, check, failed }: { lane?: string; says?: PlaylistSummary['pending']; check?: Check; failed?: () => void } = {}
 	): Promise<boolean> {
 		const last = waiting.filter((ask) => ask.id === id && (ask.says === 'Deleting…') === (says === 'Deleting…')).at(-1);
 		if (gone(id, message) || (says && last?.says === says)) return false;
@@ -526,6 +593,7 @@ function createMemberPlaylists() {
 			return true;
 		} catch (cause) {
 			if (current(at)) settle();
+			failed?.();
 			await recover(at, cause, notice, id);
 			return false;
 		}
@@ -638,15 +706,53 @@ function createMemberPlaylists() {
 			}
 		},
 
-		update(id: string, patch: PlaylistPatch) {
+		/** What Edit details sent and the server did not save. */
+		unsavedDetails: (id: string): PlaylistDetails => Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
+		/** Drops only what the dialog opened with: another save can have failed behind it. */
+		discardDetails: (id: string, restored: PlaylistDetails) => void (drafts = drafts.filter((one) =>
+			one.id !== id || !one.failed || !(one.key in restored) || one.value !== restored[one.key as keyof PlaylistDetails])),
+
+		/** `restored` is what the dialog opened with from an earlier save. */
+		saveDetails(id: string, details: PlaylistDetails, restored: PlaylistDetails = {}) {
+			const mine = (Object.keys(details) as Draft['key'][]).flatMap((key): Draft[] => {
+				const value = details[key], last = drafts.find((one) => one.id === id && one.key === key && one.failed && one.value === value);
+				// What is no longer kept was saved or changed elsewhere while the dialog was open.
+				return value === undefined || (value === restored[key] && !last) ? [] : [{ id, key, value, failed: false, from: last?.from }];
+			});
+			// Both take their turn now, so a cover chosen later cannot be overtaken by this one.
+			const texts = mine.filter(({ key }) => key !== 'cover'), cover = mine.find(({ key }) => key === 'cover');
+			if (texts.length) void keepDraft(texts, (failed) => this.update(id, Object.fromEntries(texts.map(({ key, value }) => [key, value])), failed, texts));
+			if (cover) void keepDraft([cover], (failed) => this.setCover(id, cover.value as Blob | null, failed, cover));
+		},
+
+		/** `failed` runs as soon as the edit is known not to be saved, before the library is read again. With `drafts`, only those go out that must not be left out. */
+		update(id: string, patch: PlaylistPatch, failed?: () => void, drafts?: readonly Draft[]) {
 			const name = patch.name === undefined ? undefined : cleanName(patch.name);
 			if (name === '') return Promise.resolve(false);
-			const next = { ...patch, ...(name !== undefined && { name }) };
+			let next = { ...patch, ...(name !== undefined && { name }) }, skipped = false;
 			const message = 'We couldn’t save that change.', show = () => patchRow(id, { ...next, updated_at: now() });
 			let signIn: string | undefined;
-			const send = (api: PlaylistClient) => api.patchPlaylist(id, next, signIn), { is_public } = patch, unsure = 'We couldn’t check whether that change was saved.';
-			if (is_public === undefined) return change(message, show, send, id, undefined, { check: {
-				saved: (found) => !!found && Object.entries(next).every(([key, value]) => found[key as keyof PlaylistPatch] === value), unsure
+			const asked = epoch, own = (saved: boolean) => markOwn(asked, id, (had) => Object.fromEntries((['name', 'description'] as const)
+				.flatMap((key) => next[key] === undefined ? [] : [[key, saved ? [next[key]] : [...had[key], next[key]]]])));
+			const send = async (api: PlaylistClient) => {
+				if (!Object.keys(next).length) return;
+				try {
+					await api.patchPlaylist(id, next, signIn);
+					own(true);
+				} catch (cause) {
+					// It can have been saved all the same.
+					if (!refused(cause)) own(false);
+					throw cause;
+				}
+			};
+			const { is_public } = patch, unsure = 'We couldn’t check whether that change was saved.';
+			if (is_public === undefined) return change(message, show, send, id, () => skipped ? refresh() : undefined, { failed, check: {
+				saved: (found) => !!found && Object.entries(next).every(([key, value]) => found[key as keyof PlaylistPatch] === value), unsure,
+				sending: drafts && (async (api) => {
+					const skip = await beforeSending(api, id, drafts);
+					skipped = skip.length > 0;
+					next = Object.fromEntries(Object.entries(next).filter(([key]) => !skip.some((one) => one.key === key)));
+				})
 			} });
 			const at = epoch, ask = crypto.randomUUID(), known = (): PlaylistAccess => {
 				// Another tab can have stored a change since this one last looked.
@@ -708,6 +814,7 @@ function createMemberPlaylists() {
 				lanes.set(`copy ${id}`, lanes.get(id)!);
 				const row = await made;
 				if (!current(at)) return;
+				markRow(row);
 				playlists = [row, ...playlists];
 				done?.(row);
 				return row;
@@ -803,13 +910,27 @@ function createMemberPlaylists() {
 			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, known && (from ?? known)), () => order), id);
 		},
 
-		setCover(id: string, cover: Blob | null) {
-			return change('We couldn’t save the cover.', () => {}, (api) => api.writePlaylistCover(id, cover), id, () => {
-				if (!cover) patchRow(id, { cover_url: null });
+		/** With a `draft`, a photo that was sent before and has landed is not sent again: it can have been removed on another device since. */
+		setCover(id: string, cover: Blob | null, failed?: () => void, draft?: Draft) {
+			const at = epoch;
+			let done = false;
+			return change('We couldn’t save the cover.', () => {}, async (api) => {
+				if (done) return;
+				await api.writePlaylistCover(id, cover);
+				// The count goes up by one. If it went up by more, another device has changed the photo too. Without an answer, one more can be of either device.
+				markOwn(at, id, (had) => ({ cover: (draft?.from ?? had.cover).flatMap((from) => typeof from === 'number' ? [from + 1] : cover ? [] : [null]) }));
+			}, id, () => {
+				if (!cover && !done) patchRow(id, { cover_url: null });
 				return refresh();
 			}, {
-				// Another device can set a cover too, so a new address does not show that this one was saved. No cover at all does show a removal.
-				check: { saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.' }
+				failed,
+				check: {
+					// Another device can set a cover too, so a new address does not show that this one was saved. No cover at all does show a removal.
+					saved: (found) => !cover && !!found && !found.cover_url, unsure: 'We couldn’t check whether the cover was saved.',
+					sending: draft && (async (api) => {
+						done = (await beforeSending(api, id, [draft])).length > 0;
+					})
+				}
 			});
 		},
 

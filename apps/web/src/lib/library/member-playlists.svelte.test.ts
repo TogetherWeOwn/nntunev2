@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
-import type { memberPlaylists } from './member-playlists.svelte.js';
+import type { memberPlaylists, PlaylistDetails } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const went = vi.hoisted(() => [] as string[]);
@@ -104,6 +104,361 @@ it('shows a change at once and reads the list again when the server refuses it',
 	expect(bodyOf(1)).toEqual({ name: 'New name' });
 	expect(store.get('a')?.name).toBe('Old name');
 	expect((await toasts())[0]).toMatchObject({ message: 'We couldn’t save that change.', requestId: '0123456789abcdef' });
+});
+
+/** Answers the edits in turn, then every read with `held`. */
+const editing = async (held: () => object, ...edits: (() => Response | Promise<Response>)[]) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => init.method !== 'GET' ? edits.shift()!()
+		: Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [held()] } : { ...held(), track_mbids: [] }));
+	return store;
+};
+const cutOff = () => Promise.reject(new TypeError('Failed to fetch')), took = () => Response.json(row('a', 'Mix', { description: 'Newer' }));
+const patches = () => calls().filter((call) => call.startsWith('PATCH')).length;
+
+it('has what Edit details could not save as soon as that is known, also while the page still shows it as saved', async () => {
+	const store = await loaded([row('a', 'Mix')]), photo = new Blob(['photo']);
+	fetchMock.mockImplementation((url: string) => url.endsWith('/v1/me/playlists') ? new Promise(() => {}) : cutOff());
+	store.saveDetails('a', { description: 'Hills', cover: photo });
+	expect(store.unsavedDetails('a')).toEqual({});
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo }));
+	expect(store.get('a')?.description).toBe('Hills');
+	expect(store.unsavedDetails('b')).toEqual({});
+	// A dialog that opened before the save failed never showed any of it, so its Cancel leaves it.
+	store.discardDetails('a', {});
+	expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo });
+	store.discardDetails('a', { description: 'Hills', cover: null });
+	expect(store.unsavedDetails('a')).toEqual({ cover: photo });
+	store.discardDetails('a', store.unsavedDetails('a'));
+	expect(store.unsavedDetails('a')).toEqual({});
+});
+
+it('keeps only the newest text of Edit details, and nothing once that is saved', async () => {
+	// The reads never have the newer text, so only the answer to its own save can end it.
+	const store = await editing(() => row('a', 'Mix'), cutOff, took, cutOff);
+	store.saveDetails('a', { name: 'Run', description: 'Older' });
+	store.saveDetails('a', { description: 'Newer' });
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Run' }));
+	await vi.waitFor(() => expect(patches()).toBe(2));
+	await turn();
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+	expect(await toasts()).toHaveLength(1);
+	store.saveDetails('a', { name: 'Long run' });
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Long run' }));
+});
+
+it('forgets text of Edit details that was saved although its answer was lost', async () => {
+	let arrived = false;
+	const store = await editing(() => row('a', 'Mix', { description: arrived ? 'Hills' : '' }), () => {
+		arrived = true;
+		return cutOff();
+	});
+	store.saveDetails('a', { name: 'Run', description: 'Hills' });
+	await vi.waitFor(() => expect(store.get('a')?.name).toBe('Mix'));
+	expect(patches()).toBe(1);
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+});
+
+/** A server with one playlist. An older one does not say how often the photo changed (`counts`). `lose` says which requests are cut: before they arrive, or `after` the server has done them. */
+const photoServer = async (held: Blob | null = null, counts = true) => {
+	const at = { photo: held, version: held ? 1 : 0, sent: [] as (Blob | null)[], lose: (_method: string, _nth: number): 'before' | 'after' | undefined => undefined };
+	const put = (photo: Blob | null) => { at.photo = photo; at.version++; };
+	const shown = () => row('a', 'Mix', { cover_url: at.photo && `/v1/playlist-covers/a/${at.version}`, ...(counts && { cover_version: at.version }) });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [shown()] }));
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	await store.load();
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const write = init.method !== 'GET';
+		const lost = at.lose(init.method!, write ? at.sent.length + 1 : 0);
+		if (write) at.sent.push(init.method === 'PUT' ? init.body as Blob : null);
+		if (lost === 'before') throw new TypeError('Failed to fetch');
+		if (write) put(at.sent.at(-1)!);
+		if (lost) throw new TypeError('Failed to fetch');
+		return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+	});
+	const settled = async () => { for (let n = 0; n < 20; n++) await turn(); };
+	return { at, put, store, settled };
+};
+/** Each has its own size, because that is all `toEqual` compares of a Blob. */
+const photos = [new Blob(['one']), new Blob(['second'])] as const;
+
+it('does not offer a photo again when only its answer was lost, and does not say that it was saved', async () => {
+	const { at, store, settled } = await photoServer();
+	at.lose = (method) => method === 'PUT' ? 'after' : undefined;
+	store.saveDetails('a', { cover: photos[0] });
+	await settled();
+	expect(at.sent).toEqual([photos[0]]);
+	expect(store.unsavedDetails('a')).toEqual({});
+	expect(store.get('a')?.cover_url).toBe('/v1/playlist-covers/a/1');
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t check whether the cover was saved.']);
+});
+
+const old = new Blob(['old one']);
+it.each<[string, Blob | null, Blob | null, Blob | null]>([
+	['the first photo', null, photos[0], null], ['another photo', old, photos[0], null], ['the removal of a photo', old, null, photos[1]]
+])('never sends %s again over a later change of another device, whether it reads that before the dialog opens, while it is open or only at Save', async (_, first, mine, theirs) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save']) {
+		newBrowser();
+		const { at, put, store, settled } = await photoServer(first, counts);
+		let down = false;
+		at.lose = (method) => {
+			if (method === 'GET') return down ? 'before' : undefined;
+			down = true;
+			return 'after';
+		};
+		store.saveDetails('a', { cover: mine });
+		await settled();
+		expect(store.unsavedDetails('a')).toEqual({ cover: mine });
+		put(theirs);
+		at.lose = () => undefined;
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		expect(restored).toEqual(read === 'before' ? {} : { cover: mine });
+		if (read === 'open') await store.read('a');
+		store.saveDetails('a', { ...restored }, restored);
+		await settled();
+		expect([counts, read, at.sent, at.photo]).toEqual([counts, read, [mine], theirs]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it('keeps a photo that never arrived, also when the one before it did without an answer or another device changed it earlier', async () => {
+	for (const earlier of ['own', 'elsewhere', 'none']) {
+		newBrowser();
+		const { at, put, store, settled } = await photoServer();
+		at.lose = (method, nth) => method !== 'PUT' ? undefined : nth === 1 && earlier === 'own' ? 'after' : 'before';
+		if (earlier === 'own') store.saveDetails('a', { cover: photos[0] });
+		if (earlier === 'elsewhere') put(photos[0]);
+		store.saveDetails('a', { cover: photos[1] });
+		await settled();
+		expect([earlier, store.unsavedDetails('a')]).toEqual([earlier, { cover: photos[1] }]);
+		at.lose = () => undefined;
+		const restored = store.unsavedDetails('a');
+		store.saveDetails('a', { ...restored }, restored);
+		await settled();
+		expect([earlier, at.photo]).toEqual([earlier, photos[1]]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it('sends no photo while it cannot read which one the server has, and keeps it', async () => {
+	const { at, store, settled } = await photoServer();
+	at.lose = () => 'before';
+	store.saveDetails('a', { cover: photos[0] });
+	await settled();
+	expect(at.sent).toEqual([]);
+	expect(store.unsavedDetails('a')).toEqual({ cover: photos[0] });
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t save the cover.']);
+});
+
+/**
+ * Every short history: whether my save arrived, its answer lost either way, then up to two changes on another device, then another field saved here. The newest change stays.
+ * One limit: nothing tells that text was changed and then put back exactly as it was before mine. Then mine is still offered, and goes out with Save.
+ */
+const steps = (from: string, values: readonly string[], length: number): string[][] => length === 0 ? [[]]
+	: [[], ...values.filter((value) => value !== from).flatMap((value) => steps(value, values, length - 1).map((rest) => [value, ...rest]))];
+const histories = (['cover', 'name', 'description'] as const).flatMap((key) => [true, false].flatMap((arrived) =>
+	steps(arrived ? 'mine' : 'first', ['first', 'other'], 2).map((later) => ({ key, arrived, later }))));
+it.each(histories)('keeps the newest $key when mine arrived ($arrived) without an answer and another device then made it $later', async ({ key, arrived, later }) => {
+	for (const read of ['before', 'open', 'save']) {
+		newBrowser();
+		const blobs = new Map(['other', 'mine'].map((one) => [one, new Blob([one])]));
+		const server = { cover: 'first', name: 'first', description: 'first', cover_version: 0 };
+		const set = (what: 'cover' | 'name' | 'description', value: string) => { server[what] = value; if (what === 'cover') server.cover_version++; };
+		const shown = () => ({ ...row('a', server.name), description: server.description, cover_version: server.cover_version,
+			cover_url: server.cover === 'first' ? null : `/v1/playlist-covers/a/${server.cover_version}` });
+		let net: 'up' | 'losing' | 'down' = 'up';
+		fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+			if (init.method === 'GET') {
+				if (net === 'down') throw new TypeError('Failed to fetch');
+				return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+			}
+			if (net === 'up' || arrived) {
+				if (init.method === 'PATCH') for (const [what, value] of Object.entries(JSON.parse(init.body as string))) set(what as 'name', value as string);
+				else set('cover', init.method === 'DELETE' ? 'first' : [...blobs].find(([, blob]) => blob === init.body)![0]);
+			}
+			if (net !== 'up') { net = 'down'; throw new TypeError('Failed to fetch'); }
+			return Response.json(shown());
+		});
+		const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+		const settled = async () => { for (let n = 0; n < 25; n++) await turn(); };
+		await store.load();
+		net = 'losing';
+		store.saveDetails('a', { [key]: key === 'cover' ? blobs.get('mine') : 'mine' });
+		await settled();
+		expect(server[key]).toBe(arrived ? 'mine' : 'first');
+		for (const value of later) set(key, value);
+		net = 'up';
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		if (read === 'open') await store.read('a');
+		const other = key === 'description' ? 'name' : 'description';
+		store.saveDetails('a', { ...restored, [other]: 'edited' }, restored);
+		await settled();
+		const putBack = key !== 'cover' && later.at(-1) === 'first';
+		expect([read, server[key], server[other]]).toEqual([read, putBack ? 'mine' : later.at(-1) ?? 'mine', 'edited']);
+		if (!putBack) expect([store.get('a')?.[other], key === 'cover' || store.get('a')?.[key] === server[key]]).toEqual(['edited', true]);
+	}
+});
+
+type Held = { name: string; description: string; photo: Blob | null };
+/** A server with one playlist that two devices change. `lose` says which requests of this one are cut, by method and what was written before: before they arrive, or `after` the server has done them. */
+const twoDevices = async (first: Partial<Held> = {}, counts = true) => {
+	const held: Held = { name: 'Mix', description: 'First', photo: null, ...first };
+	let version = held.photo ? 1 : 0;
+	const at = { held, sent: [] as Partial<Held>[], lose: (_method: string, _sent: number): 'before' | 'after' | 'refused' | undefined => undefined };
+	const elsewhere = (change: Partial<Held>) => { Object.assign(held, change); if ('photo' in change) version++; };
+	const shown = () => row('a', held.name, { description: held.description, cover_url: held.photo && `/v1/playlist-covers/a/${version}`, ...(counts && { cover_version: version }) });
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const lost = at.lose(init.method!, at.sent.length);
+		if (lost === 'before') throw new TypeError('Failed to fetch');
+		if (init.method !== 'GET') {
+			const change = init.method === 'PATCH' ? JSON.parse(init.body as string) as Partial<Held> : { photo: init.method === 'PUT' ? init.body as Blob : null };
+			at.sent.push(change);
+			if (lost === 'refused') return Response.json({ code: 'validation_failed', message: 'no' }, { status: 422 });
+			elsewhere(change);
+		}
+		if (lost) throw new TypeError('Failed to fetch');
+		return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+	});
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const settled = async () => { for (let n = 0; n < 30; n++) await turn(); };
+	await store.load();
+	/** Opens the dialog, changes only `change`, and saves, with the playlist read again at the `read` moment. */
+	const reopen = async (change: PlaylistDetails, read: 'before' | 'open' | 'save' = 'save') => {
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		if (read === 'open') await store.read('a');
+		store.saveDetails('a', { ...restored, ...change }, restored);
+		await settled();
+	};
+	return { at, elsewhere, store, settled, reopen };
+};
+const offline = () => 'before' as const, online = () => undefined;
+
+const unsent: [string, Partial<Held>, PlaylistDetails, Partial<Held>][] = [
+	['a description', {}, { description: 'Mine' }, { description: 'Theirs' }], ['a name', {}, { name: 'Mine' }, { name: 'Theirs' }],
+	['the removal of a photo', { photo: old }, { cover: null }, { photo: photos[1] }], ['another photo', { photo: old }, { cover: photos[0] }, { photo: photos[1] }],
+	['the first photo', {}, { cover: photos[0] }, { photo: photos[1] }], ['another photo, over a removal', { photo: old }, { cover: photos[0] }, { photo: null }]
+];
+/** What is saved with it later. */
+const rest = (mine: PlaylistDetails) => 'name' in mine ? { description: 'Edited' } : { name: 'Edited' };
+it.each(unsent)('never sends %s over a later change of another device when nothing could be read before it was to be sent', async (_, first, mine, theirs) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save'] as const) for (const tries of [1, 2]) {
+		newBrowser();
+		const { at, elsewhere, store, settled, reopen } = await twoDevices(first, counts), edited = rest(mine);
+		at.lose = offline;
+		store.saveDetails('a', mine);
+		await settled();
+		if (tries === 2) await reopen({});
+		expect([at.sent, store.unsavedDetails('a')]).toEqual([[], mine]);
+		elsewhere(theirs);
+		at.lose = online;
+		await reopen(edited, read);
+		expect([counts, read, tries, at.sent, at.held]).toEqual([counts, read, tries, [edited], { name: 'Mix', description: 'First', photo: null, ...first, ...theirs, ...edited }]);
+		expect(store.unsavedDetails('a')).toEqual({});
+		expect(store.get('a')).toMatchObject({ name: at.held.name, description: at.held.description });
+	}
+});
+
+it.each(unsent)('sends %s with the next save when no other device changed it, whether the read or the write was lost', async (_, first, mine) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save'] as const) for (const lost of ['GET', 'PATCH PUT DELETE']) {
+		// Without a count, a first photo that was sent and is not there can also have been removed since.
+		if (!counts && lost !== 'GET' && !first.photo && 'cover' in mine) continue;
+		newBrowser();
+		const { at, elsewhere, store, settled, reopen } = await twoDevices(first, counts), edited = rest(mine);
+		at.lose = lost === 'GET' ? offline : (method) => lost.includes(method) ? 'before' : undefined;
+		store.saveDetails('a', mine);
+		await settled();
+		expect([at.sent, store.unsavedDetails('a')]).toEqual([[], mine]);
+		// Another field that changed elsewhere is no reason to drop this one.
+		elsewhere('name' in mine ? { photo: photos[1] } : { name: 'Theirs' });
+		at.lose = online;
+		await reopen(edited, read);
+		const { cover, ...texts } = mine;
+		expect([counts, read, lost, at.held]).toEqual([counts, read, lost, { name: 'Mix', description: 'First', photo: 'name' in mine ? photos[1] : first.photo ?? null, ...edited, ...texts, ...(cover !== undefined && { photo: cover }) }]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it.each<[string, PlaylistDetails, PlaylistDetails, Partial<Held>, 'after' | undefined]>([
+	['text', { description: 'Older' }, { description: 'Newer' }, { description: 'Theirs' }, undefined],
+	['text whose answer was lost', { description: 'Older' }, { description: 'Newer' }, { description: 'Theirs' }, 'after'],
+	['photo', { cover: photos[0] }, { cover: old }, { photo: photos[1] }, undefined],
+	['photo, then removed', { cover: photos[0] }, { cover: null }, { photo: photos[1] }, undefined]
+])('does not take its own earlier %s for a change of another device', async (_, older, newer, theirs, answer) => {
+	for (const change of [undefined, theirs]) {
+		newBrowser();
+		const { at, elsewhere, store, settled, reopen } = await twoDevices();
+		// The connection goes once the older one has arrived, so the newer one waits in the queue and cannot read.
+		at.lose = (method, sent) => sent ? 'before' : method === 'GET' ? undefined : answer;
+		store.saveDetails('a', older);
+		store.saveDetails('a', newer);
+		await settled();
+		expect([at.sent.length, store.unsavedDetails('a')]).toEqual([1, newer]);
+		if (change) elsewhere(change);
+		at.lose = online;
+		await reopen({ name: 'Edited' });
+		const { cover, ...texts } = newer;
+		expect(at.held).toEqual({ description: 'First', photo: null, ...texts, ...(cover !== undefined && { photo: cover }), ...change, name: 'Edited' });
+	}
+});
+
+it('does not take what an earlier save of another field read, or a photo that was refused, for its own', async () => {
+	const { at, elsewhere, store, settled, reopen } = await twoDevices({ photo: old });
+	elsewhere({ description: 'Theirs' });
+	at.lose = (_, sent) => sent ? 'before' : undefined;
+	store.saveDetails('a', { name: 'Run' });
+	store.saveDetails('a', { description: 'Mine' });
+	await settled();
+	expect([at.sent, store.unsavedDetails('a')]).toEqual([[{ name: 'Run' }], { description: 'Mine' }]);
+	at.lose = online;
+	await reopen({ name: 'Edited' });
+	expect(at.held).toEqual({ name: 'Edited', description: 'Theirs', photo: old });
+
+	const before = at.sent.length;
+	at.lose = (method, sent) => sent > before ? 'before' : method === 'PUT' ? 'refused' : undefined;
+	store.saveDetails('a', { cover: photos[0] });
+	store.saveDetails('a', { cover: null });
+	await settled();
+	expect(store.unsavedDetails('a')).toEqual({ cover: null });
+	elsewhere({ photo: photos[1] });
+	at.lose = online;
+	await reopen({ name: 'Run' });
+	expect(at.held).toEqual({ name: 'Run', description: 'Theirs', photo: photos[1] });
+});
+
+it('forgets what could not be sent on Cancel and for the next account', async () => {
+	for (const end of ['cancel', 'account']) {
+		newBrowser();
+		const { at, store, settled, reopen } = await twoDevices({ photo: old });
+		at.lose = offline;
+		store.saveDetails('a', { description: 'Mine', cover: null });
+		await settled();
+		expect(store.unsavedDetails('a')).toEqual({ description: 'Mine', cover: null });
+		if (end === 'cancel') store.discardDetails('a', store.unsavedDetails('a'));
+		else switchAccount();
+		at.lose = online;
+		await store.load();
+		expect(store.unsavedDetails('a')).toEqual({});
+		await reopen({ name: 'Edited' });
+		expect([end, at.sent, at.held]).toEqual([end, [{ name: 'Edited' }], { name: 'Edited', description: 'First', photo: old }]);
+	}
+});
+
+it.each([['failed', true], ['is still on its way', false]])('keeps no text of Edit details for the next account when the save %s', async (_, ended) => {
+	let end = () => {};
+	const store = await editing(() => row('a', 'Mix'), () => new Promise((_, reject) => (end = () => reject(new TypeError('Failed to fetch')))));
+	store.saveDetails('a', { description: 'Mine' });
+	await vi.waitFor(() => expect(patches()).toBe(1));
+	if (ended) {
+		end();
+		await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Mine' }));
+	}
+	switchAccount();
+	end();
+	await turn();
+	expect(store.unsavedDetails('a')).toEqual({});
 });
 
 it('adds a song once and says when it is already there', async () => {
