@@ -823,7 +823,12 @@ where
                 album: Some(&tags.album),
             };
             let body = stored_flac(open().await?, &imported.import.storage, stored);
-            let upload = uploader.upload(writer, &job, &request, body).await;
+            // On timeout this tick's authorization is spent. The next tick
+            // stages first, so even a lost upload reply cannot duplicate it.
+            let upload = match uploader.upload(writer, &job, &request, body).await {
+                Err(e) if e.code == "fulfilment_upload_timed_out" => return Err(e),
+                result => result,
+            };
             // Another import may have stored the same audio meanwhile.
             match (stage(writer).await?, upload) {
                 (Some(object), _) => (object, true),

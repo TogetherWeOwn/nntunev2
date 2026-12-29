@@ -421,6 +421,57 @@ fn a_held_delivery_is_judged_again_each_week_until_the_source_corrects_it() {
 }
 
 #[test]
+fn a_transient_proof_read_preserves_the_job_and_releases_once_on_retry() {
+    for lookup in ["serving", "approved", "stored"] {
+        let mut d = dawn_and_dusk(vec![((1, 1), samples(1)), ((1, 2), samples(2))]);
+        let error = super::pull::retry("lookup_timeout");
+        if lookup == "serving" {
+            d.ingest.held.insert("f1".into(), "mf-1".into());
+            d.ingest.audio_error.set(Some(error.clone()));
+        } else {
+            d.ingest.pending.push("f1".into());
+        }
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        if lookup != "serving" {
+            block_on(run_tick(&d, POLL_SECS)).unwrap();
+            assert_eq!(d.store.job("r1").unwrap().state.as_str(), "ingesting");
+            d.ingest.pending.clear();
+            if lookup == "approved" {
+                d.ingest.approval_error.set(Some(error));
+            } else {
+                d.ingest.audio_error.set(Some(error));
+            }
+            block_on(run_tick(&d, 2 * POLL_SECS)).unwrap();
+        }
+        let job = d.store.job("r1").unwrap();
+        assert_eq!(
+            job.last_error.as_deref(),
+            Some("lookup_timeout"),
+            "{lookup}"
+        );
+        assert_eq!(
+            job.state.as_str(),
+            if lookup == "serving" {
+                "pulling"
+            } else {
+                "ingesting"
+            }
+        );
+        assert!(job.due_at < RECHECK_SECS);
+        assert!(d.ingest.released.borrow().is_empty());
+        for tick in 0..3 {
+            block_on(run_tick(&d, job.due_at + tick * POLL_SECS)).unwrap();
+        }
+        assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+        assert_eq!(d.ingest.released.borrow().len(), 2);
+        assert_eq!(d.store.notices().len(), 1);
+    }
+}
+
+#[test]
 fn a_file_already_held_at_its_position_completes_nothing_unless_approved_audio_holds_it() {
     let (dawn, dusk) = (samples(1), samples(2));
     let waits = State::Failed {

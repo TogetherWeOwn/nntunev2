@@ -413,6 +413,8 @@ pub struct FakeIngest {
     pub broken: Vec<String>,
     pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
+    pub audio_error: std::cell::Cell<Option<HandoffError>>,
+    pub approval_error: std::cell::Cell<Option<HandoffError>>,
     pub reserved: RefCell<Vec<String>>,
     pub checked: RefCell<Vec<String>>,
     pub invalid: Vec<String>,
@@ -495,10 +497,16 @@ impl IngestHandoff for FakeIngest {
         &self,
         release_mbid: &str,
     ) -> Result<Vec<super::placement::Reference>, HandoffError> {
+        if let Some(error) = self.approval_error.take() {
+            return Err(error);
+        }
         Ok(self.approved.get(release_mbid).cloned().unwrap_or_default())
     }
 
     async fn audio(&self, ticket_id: &str) -> Result<Option<super::import::Decoded>, HandoffError> {
+        if let Some(error) = self.audio_error.take() {
+            return Err(error);
+        }
         let submitted = self.submitted.borrow();
         let published = (submitted.iter()).find(|f| ticket(f) == ticket_id);
         let held = self.held.iter().find(|(_, t)| *t == ticket_id);

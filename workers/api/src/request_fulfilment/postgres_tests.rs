@@ -2657,3 +2657,52 @@ async fn a_wait_for_the_import_rights_spends_no_pull_deadline() {
     let done = "DELETE FROM fulfilment_jobs WHERE request_id LIKE 'pause-%'";
     connect().await.execute(done, &[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn expired_publication_can_retry_staging_and_promotion_but_a_wrong_position_cannot() {
+    use super::import_failure::{failure, Failure};
+    let mut pg = connect().await;
+    let tx = pg
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+        .start()
+        .await
+        .unwrap();
+    tx.batch_execute(include_str!("../../tests/fixtures/flac_import_fixture.sql"))
+        .await
+        .unwrap();
+    tx.batch_execute(
+        "SELECT pg_temp.seed_scopes();
+        SELECT pg_temp.record(1, 'flac-owner', pg_temp.u(11), pg_temp.u(201), 1, 1);
+        SELECT pg_temp.track(pg_temp.u(201), 1, 1);
+        SELECT pg_temp.track(pg_temp.u(201), 1, 2);",
+    )
+    .await
+    .unwrap();
+    for (track, until, expected) in [
+        ("NULL", "clock_timestamp()", Failure::Unconfirmed),
+        (
+            "pg_temp.track(pg_temp.u(201), 1, 1)",
+            "clock_timestamp()",
+            Failure::Unconfirmed,
+        ),
+        (
+            "pg_temp.track(pg_temp.u(201), 1, 2)",
+            "'infinity'",
+            Failure::Refused,
+        ),
+    ] {
+        tx.batch_execute("SAVEPOINT attempt").await.unwrap();
+        let query = format!(
+            "SELECT public.flac_import_publish('flac-owner', pg_temp.u(101), {track}, {until})"
+        );
+        let error = tx.batch_execute(&query).await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION)
+        );
+        assert_eq!(failure(error), expected);
+        tx.batch_execute("ROLLBACK TO attempt").await.unwrap();
+    }
+    tx.rollback().await.unwrap();
+}

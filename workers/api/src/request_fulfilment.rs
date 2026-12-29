@@ -13,6 +13,11 @@ mod handoff;
 #[cfg(test)]
 mod handoff_tests;
 pub mod import;
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+mod import_failure;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) mod import_store;
 #[cfg(test)]
