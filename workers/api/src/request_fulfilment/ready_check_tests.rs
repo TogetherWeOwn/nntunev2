@@ -92,7 +92,7 @@ fn releases(mbids: &[&str]) -> Vec<Request> {
 fn a_release_that_cannot_be_read_is_logged_and_the_others_are_still_checked() {
     let (fake, mut totals) = (Fake::default(), Totals::default());
     let requests = releases(&["first", "broken", "last"]);
-    let ran = check(&fake, &requests, 5, &mut totals).now_or_never();
+    let ran = check(&fake, &requests, 0, 5, &mut totals).now_or_never();
     assert!(ran.is_some());
     assert_eq!(fake.queued(), ["first-track", "last-track"]);
     assert_eq!((totals.checked, totals.skipped, totals.queued), (2, 1, 2));
@@ -106,10 +106,24 @@ fn a_release_that_cannot_be_read_is_logged_and_the_others_are_still_checked() {
 fn a_run_that_is_cut_off_keeps_the_follow_ups_it_queued() {
     let (fake, mut totals) = (Fake::default(), Totals::default());
     let requests = releases(&["first", "second", "stalled", "last"]);
-    let cut_off = check(&fake, &requests, 5, &mut totals).now_or_never();
+    let cut_off = check(&fake, &requests, 0, 5, &mut totals).now_or_never();
     assert!(cut_off.is_none());
     assert_eq!(fake.queued(), ["first-track", "second-track"]);
     assert_eq!((totals.checked, totals.queued), (2, 2));
+}
+
+#[test]
+fn successive_cutoffs_still_reach_every_release() {
+    let fake = Fake::default();
+    let requests = releases(&["first", "stalled", "third", "last"]);
+    for hour in 0..4 {
+        let mut totals = Totals::default();
+        let cut_off = check(&fake, &requests, hour, 1, &mut totals).now_or_never();
+        assert!(cut_off.is_none());
+    }
+    let mut queued = fake.queued();
+    queued.sort();
+    assert_eq!(queued, ["first-track", "last-track", "third-track"]);
 }
 
 #[test]
@@ -134,7 +148,7 @@ fn only_a_missing_or_retryable_follow_up_is_queued_while_there_is_room() {
             },
             Totals::default(),
         );
-        let ran = check(&fake, &requests, room, &mut totals).now_or_never();
+        let ran = check(&fake, &requests, 0, room, &mut totals).now_or_never();
         assert!(ran.is_some());
         assert_eq!(fake.queued(), queued);
         assert_eq!(totals.checked, requests.len());
@@ -203,7 +217,7 @@ fn a_song_is_missing_even_when_another_with_its_title_plays() {
     fake.playable.add(REC.into(), copy_on(REL));
     fake.playable.add("second".into(), copy_on(REL));
     let mut totals = Totals::default();
-    block_on(check(&fake, &releases(&[REL]), 5, &mut totals));
+    block_on(check(&fake, &releases(&[REL]), 0, 5, &mut totals));
     assert_eq!(fake.queued(), ["mono"]);
     assert_eq!((totals.matched, totals.short, totals.queued), (2, 1, 1));
 }
@@ -213,11 +227,11 @@ fn ready_release_with_only_sibling_audio_fetches_the_requested_edition() {
     let fake = sibling_only();
     let mut totals = Totals::default();
     let requests = releases(&[REL, "later"]);
-    block_on(check(&fake, &requests[..1], 0, &mut totals));
+    block_on(check(&fake, &requests[..1], 0, 0, &mut totals));
     assert!(fake.queued().is_empty());
     assert_eq!(totals.errors, 1);
     let mut totals = Totals::default();
-    block_on(check(&fake, &requests, 1, &mut totals));
+    block_on(check(&fake, &requests, 0, 1, &mut totals));
     assert_eq!(fake.queued(), [REL]);
     assert_eq!((totals.matched, totals.queued, totals.errors), (0, 1, 1));
     assert_eq!(
@@ -251,7 +265,7 @@ fn a_missing_edition_reports_its_own_job_reason_on_later_checks() {
         let mut fake = sibling_only();
         fake.reasons.insert(REL.into(), Some(reason.into()));
         let mut totals = Totals::default();
-        block_on(check(&fake, &releases(&[REL]), 2, &mut totals));
+        block_on(check(&fake, &releases(&[REL]), 0, 2, &mut totals));
         assert_eq!((totals.errors, totals.queued), (0, 0));
         let event = &fake.event("api.ready_check.explained")[0];
         for field in ["track_01", "track_02"] {

@@ -11724,6 +11724,24 @@ pub(crate) fn route_path(
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+const READY_CHECK_PATH: &str = "/internal/ready-check";
+
+// Only the default fetch handler gets the API's database-region placement.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn dispatch_ready_check(env: &Env) -> WorkerResult<()> {
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_redirect(worker::RequestRedirect::Manual);
+    let response = private_browser_custody::service_fetcher(env, "READY_CHECK")?
+        .fetch(format!("https://nntune-api{READY_CHECK_PATH}"), Some(init))
+        .await?;
+    if response.status() != 204 {
+        return Err(worker::Error::RustError("ready check refused".into()));
+    }
+    Ok(())
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 fn fulfilment_store(env: &Env) -> Result<PgStore, StoreError> {
     if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
         return Err(StoreError);
@@ -12073,6 +12091,18 @@ pub async fn dispatch(
     if path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
         let result = boxed(catalogue_art::public(&env, &path, req.method())).await;
         return finish_early(result, "/v1/art/{image}");
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if path == READY_CHECK_PATH {
+        // Only the cron's service binding sets this property. HTTP callers cannot set it.
+        let from_cron = context
+            .props::<serde_json::Value>()
+            .is_ok_and(|p| p["ready_check"] == true);
+        if req.method() != Method::Post || !from_cron {
+            return Response::error("Not found", 404);
+        }
+        boxed(crate::request_fulfilment::ready_check::run(&env, &trace_id)).await;
+        return Ok(Response::empty()?.with_status(204));
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if path == crate::request_fulfilment::runtime::CALLBACK_PATH {

@@ -95,6 +95,33 @@ describe('app shortcuts', () => {
 		}
 	);
 
+	it.each(['k', ' '])('plays a restored song when "%s" is pressed again after the queue was edited', async (key) => {
+		const { player, media, delayGrant, requests } = realPlayer();
+		const delayed = delayGrant();
+		press(key, player as AppPlayer, fixture().help);
+		await delayed.started;
+		expect(player.moveQueuedTrack(1, 0)).toBe(true);
+		expect(press(key, player as AppPlayer, fixture().help).preventDefault).toHaveBeenCalled();
+		delayed.reply(undefined);
+		await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
+		expect(requests().map(({ track_id }) => track_id)).toEqual(['first', 'first']);
+	});
+
+	it.each(['k', ' '])('leaves a picked song that starts again after a queue edit alone when "%s" is pressed', async (key) => {
+		const { player, media, delayGrant, requests } = realPlayer();
+		const edit = () => expect(player.moveQueuedTrack(1, 0)).toBe(true);
+		const delayed = delayGrant();
+		player.playQueued(0);
+		await delayed.started;
+		edit();
+		expect(press(key, player as AppPlayer, fixture().help).preventDefault).toHaveBeenCalled();
+		expect(requests()).toHaveLength(1);
+		edit();
+		delayed.reply(undefined);
+		await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
+		expect(requests().map(({ track_id }) => track_id)).toEqual(['first', 'first']);
+	});
+
 	it('waits for a retry that is already running, without the page scrolling', () => {
 		const { media, player, help } = fixture('retrying');
 		expect(press(' ', player, help).preventDefault).toHaveBeenCalled();

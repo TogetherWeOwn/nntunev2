@@ -294,18 +294,23 @@ still coming. The stored status stays unchanged.
 
 `playable` says whether the member can play any song of the album, on this
 edition or another. The web app then keeps the link. It is also `true` when the
-list can't tell, for example because the edition has no track list. The check goes by the owner's copies, so a song that only this
-member can't play is `incomplete`. What's new lists only albums that play in full.
+list can't tell, for example because the edition has no track list. The check
+goes by the owner's copies, so a song that only this member can't play is
+`incomplete`. What's new lists only albums that play in full.
 
-The cron checks every ready request on its first run of each hour
-(`request_fulfilment/ready_check.rs`). It still checks fulfilled requests and
-playable jobs while the album is held back. If another edition holds the only
-copies of songs missing from the page, one `follow-up.release.<mbid>` job
-fetches the requested release. The worker rejects a different edition with
-`album_tracklist_mismatch`. A track missing from the library gets a
-`follow-up.recording.<mbid>` job. Neither follow-up adds a supporter or
-charges a request. Both yield the source slot to requested work and share
-the hourly job budget with member jobs. New follow-ups, retries and
+On the hour, the cron calls the API through the `READY_CHECK` service binding
+so the check runs beside the databases. Only that binding sets the
+`ready_check` context property. The check uses the hour to rotate the release
+list so repeated timeouts do not always skip the same releases
+(`request_fulfilment/ready_check.rs`).
+
+It still checks fulfilled requests and playable jobs while the album is held
+back. If another edition holds the only copies of songs missing from the page,
+one `follow-up.release.<mbid>` job fetches the requested release. The worker
+rejects a different edition with `album_tracklist_mismatch`. A track missing
+from the library gets a `follow-up.recording.<mbid>` job. Neither follow-up adds
+a supporter or charges a request. Both yield the source slot to requested work
+and share the hourly job budget with member jobs. New follow-ups, retries and
 weekly rechecks together take at most half of it, rounded down, in any hour. At
 a budget of 1 they take the slot only while no request that can be admitted is
 waiting. While paid members are off, only the owner's own requests count as
@@ -318,8 +323,9 @@ after twice as long each time, at most seven times. Any other failure stays
 `failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
 check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet") is matched again after a week. For a follow-up the ready check does this,
-oldest first, with what is left of the half; the rest stay due for a later hour.
+yet") is matched again after a week. The ready check gives due weekly retries
+15 seconds, oldest first, before the 120-second scan. The scan uses the
+remaining follow-up slots.
 `needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
@@ -330,7 +336,7 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
 | `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
+| `api.ready_check.failed` (error) | `stage` says where the check failed. Compare `checked` and `skipped` with `ready`, which is null until the list loads |
 
 ## Data
 
