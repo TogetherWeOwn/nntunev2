@@ -26,7 +26,9 @@ const SIGN_OUT_SW = '/sign-out-sw.js';
 const SW_READY_MS = 2000;
 const SW_ACK_MS = 1000;
 const PAGESHOW_MS = 5000;
-const SESSION_PROBE_MS = 2000;
+const SESSION_PROBE_MS = 10_000;
+const CAPTURE_BINDING_MS = 30_000;
+const VERIFY_TOTAL_MS = 20_000;
 
 let signOutSw: ServiceWorker | null = null;
 let signOutSwUnavailable = false;
@@ -111,7 +113,7 @@ function registerSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWorker |
 }
 
 let sessionBinding: { gen: string; binding: string } | null = null;
-let sessionBindingRead: Promise<string | null> | undefined;
+let sessionBindingRead: { gen: string; promise: Promise<string | null> } | undefined;
 
 async function authLockFree(): Promise<boolean> {
 	const locks = globalThis.navigator?.locks;
@@ -178,11 +180,12 @@ function captureSessionBinding(expectedGen = generation()): Promise<string | nul
 	if (!expectedGen || typeof window === 'undefined') return Promise.resolve(null);
 	const cached = cachedSessionBinding(expectedGen);
 	if (cached) return Promise.resolve(cached);
+	if (sessionBindingRead?.gen === expectedGen) return sessionBindingRead.promise;
 	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
 	const run = async (): Promise<string | null> => {
 		try {
 			if (generation() !== expectedGen || authPending() || !(await authLockFree())) return null;
-			const { status, binding } = await probeSessionBinding(base);
+			const { status, binding } = await probeSessionBinding(base, CAPTURE_BINDING_MS);
 			if (status === 200 && binding && generation() === expectedGen && !authPending() && (await authLockFree())) {
 				sessionBinding = { gen: expectedGen, binding };
 				return binding;
@@ -192,10 +195,11 @@ function captureSessionBinding(expectedGen = generation()): Promise<string | nul
 			return null;
 		}
 	};
-	const pending = (sessionBindingRead ??= run().finally(() => {
-		if (sessionBindingRead === pending) sessionBindingRead = undefined;
-	}));
-	return pending;
+	const promise = run().finally(() => {
+		if (sessionBindingRead?.promise === promise) sessionBindingRead = undefined;
+	});
+	sessionBindingRead = { gen: expectedGen, promise };
+	return promise;
 }
 
 /** What Edit details can change. `cover: null` takes the photo away. */
@@ -239,7 +243,7 @@ type SignOutHold = {
 	interrupted: PendingWriteEntry[];
 	wires: AbortController[];
 	holding: boolean;
-	resumingEpoch: number | null;
+	resumingEpochs: Map<number, number>;
 };
 let signOutHold: SignOutHold | null = null;
 let getPlaylistEpoch = () => 0;
@@ -251,6 +255,7 @@ function abortSignOutHold(hold: SignOutHold | null) {
 	for (const wire of hold.wires) wire.abort(new DOMException('Account session ended', 'AbortError'));
 	hold.wires.length = 0;
 	hold.interrupted.length = 0;
+	hold.resumingEpochs.clear();
 }
 
 function makeWireFetch(
@@ -354,6 +359,7 @@ function createMemberPlaylists() {
 		activeWrites = [];
 		epoch++;
 		sessionBinding = null;
+		sessionBindingRead = undefined;
 		playlists = [];
 		folders = [];
 		status = 'idle';
@@ -772,6 +778,8 @@ function createMemberPlaylists() {
 	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
 		void registerSignOutWorker();
+		const gen = generation();
+		if (gen && storageOwner()[0] !== gen) void captureSessionBinding(gen);
 		const at = epoch, entry: PendingWriteEntry = { at, id, lane, send, started: false };
 		activeWrites.push(entry);
 		const api = client(at, entry), others = edits, earlier = id && lanes.get(id);
@@ -937,6 +945,7 @@ function createMemberPlaylists() {
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
+			void captureSessionBinding();
 			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');
 			learn(id, playlist);
@@ -1147,7 +1156,7 @@ function createMemberPlaylists() {
 				// Another device can have removed the song since this page read the playlist, so ask in the same write lane as later edits.
 				const run = write(async (api) => {
 					const since = replies, found = await api.readPlaylist(id);
-					if (!current(at) && signOutHold?.resumingEpoch !== at) return;
+					if (!current(at) && !signOutHold?.resumingEpochs.get(at)) return;
 					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
 					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
 					sent = true;
@@ -1325,8 +1334,7 @@ async function drainInterruptedWrites(
 				session: { owner: freshOwner },
 				fetchFn: makeWireFetch(resumedAt, freshOwner.signal, item, binding ?? undefined)
 			});
-			const prevEpoch = hold.resumingEpoch;
-			hold.resumingEpoch = item.at;
+			hold.resumingEpochs.set(item.at, (hold.resumingEpochs.get(item.at) ?? 0) + 1);
 			try {
 				await item.send(freshApi);
 			} catch {
@@ -1334,7 +1342,9 @@ async function drainInterruptedWrites(
 					hold.interrupted.push(item);
 				}
 			} finally {
-				hold.resumingEpoch = prevEpoch;
+				const count = (hold.resumingEpochs.get(item.at) ?? 1) - 1;
+				if (count > 0) hold.resumingEpochs.set(item.at, count);
+				else hold.resumingEpochs.delete(item.at);
 			}
 		})();
 		if (item.id) laneTail.set(item.id, prev ? Promise.all([prev, work]).then(() => {}) : work);
@@ -1364,7 +1374,7 @@ export async function afterEdits(
 	const ownsActive = Boolean(answered);
 	let originalBinding = answered && currentSignIn ? cachedSessionBinding(currentSignIn) : null;
 	const myHold: SignOutHold | null = ownsActive
-		? { epoch: getPlaylistEpoch(), binding: () => originalBinding, interrupted: [], wires: [], holding: true, resumingEpoch: null }
+		? { epoch: getPlaylistEpoch(), binding: () => originalBinding, interrupted: [], wires: [], holding: true, resumingEpochs: new Map() }
 		: null;
 	if (ownsActive) {
 		activeSignOut = true;
@@ -1496,12 +1506,13 @@ export async function afterEdits(
 			originalBinding = cachedSessionBinding(currentSignIn);
 		}
 		if (!answered || !originalBinding || left || sent) {
-			return Promise.resolve(failVerification(false));
+			return Promise.resolve(failVerification(Boolean(answered && !originalBinding && !left && !sent)));
 		}
 		const run = (async (): Promise<boolean> => {
 			const locks = globalThis.navigator?.locks;
+			const verifyDeadline = Math.max(deadline, Date.now() + VERIFY_TOTAL_MS);
 			while (!left && !sent && !guard.signal.aborted) {
-				const waitRemaining = deadline - Date.now();
+				const waitRemaining = verifyDeadline - Date.now();
 				if (waitRemaining <= 0) break;
 				const waitController = new AbortController();
 				let waitTimedOut = false;
@@ -1525,22 +1536,22 @@ export async function afterEdits(
 				if (left || sent || guard.signal.aborted) return false;
 				const candidateGen = generation();
 				if (!candidateGen || authPending()) {
-					const retryDelay = Math.min(25, deadline - Date.now());
+					const retryDelay = Math.min(25, verifyDeadline - Date.now());
 					if (retryDelay <= 0) break;
 					await new Promise((resolve) => setTimeout(resolve, retryDelay));
 					continue;
 				}
-				const probeTimeout = Math.min(SESSION_PROBE_MS, deadline - Date.now());
+				const probeTimeout = Math.min(SESSION_PROBE_MS, verifyDeadline - Date.now());
 				if (probeTimeout <= 0) break;
 				if (generation() !== candidateGen || authPending() || !(await authLockFree())) {
-					if (Date.now() >= deadline) break;
+					if (Date.now() >= verifyDeadline) break;
 					continue;
 				}
 				const outcome = await probeSessionBinding(base, probeTimeout, guard.signal);
 				if (left || sent || guard.signal.aborted) return false;
 				if (outcome.status === 0) return failVerification(true);
 				if (generation() !== candidateGen || authPending() || !(await authLockFree())) {
-					if (Date.now() >= deadline) break;
+					if (Date.now() >= verifyDeadline) break;
 					continue;
 				}
 				if (outcome.status === 200 && outcome.binding === originalBinding) {

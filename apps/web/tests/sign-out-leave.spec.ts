@@ -31,8 +31,14 @@ class Site {
 	swSlow = 0;
 	/** Non-zero HTTP status returned by /v1/auth/magic/finish without setting a cookie. */
 	magicFailStatus = 0;
+	/** User id signed in by /v1/auth/magic/finish when magicFailStatus is 0. */
+	magicUser = 'B';
 	/** How long /v1/me/likes/session waits before answering. */
 	likesSessionSlow = 0;
+	/** Non-zero HTTP status returned by /v1/me/likes/session. */
+	likesSessionFailStatus = 0;
+	/** Uniform delay applied to every /v1/* and /api/library response. */
+	allApiSlow = 0;
 	origin = '';
 	elsewhere = '';
 	private upstreamHost = '127.0.0.1';
@@ -90,6 +96,13 @@ class Site {
 		this.server.close();
 	}
 	songs = () => this.api.playlists.get('road')!.track_mbids.length;
+	private delay(ms: number) {
+		return new Promise<void>((done) => {
+			const timer = setTimeout(() => { this.timers.delete(timer); done(); }, ms);
+			timer.unref?.();
+			this.timers.add(timer);
+		});
+	}
 
 	private async answer(req: http.IncomingMessage, res: http.ServerResponse) {
 		const { pathname } = new URL(req.url!, this.origin), method = req.method!, parts: Buffer[] = [];
@@ -125,9 +138,10 @@ class Site {
 				res.destroy();
 			}).end(body);
 		}
+		if (this.allApiSlow > 0) await this.delay(this.allApiSlow);
 		if (pathname === '/v1/auth/magic/finish') return this.magicFailStatus > 0
 			? json({ error: 'check your email and try again' }, this.magicFailStatus)
-			: json({ ok: true, email: 'b@example.test' }, 200, { 'set-cookie': 'sid=B; Path=/; HttpOnly' });
+			: json({ ok: true, email: `${this.magicUser.toLowerCase()}@example.test` }, 200, { 'set-cookie': `sid=${this.magicUser}; Path=/; HttpOnly` });
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
@@ -169,11 +183,10 @@ class Site {
 		if (song) return json(song);
 		if (pathname === '/api/library') return json([], 200, session);
 		if (pathname === '/v1/me/likes/session') {
-			if (this.likesSessionSlow > 0) await new Promise<void>((done) => {
-				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.likesSessionSlow);
-				timer.unref?.();
-				this.timers.add(timer);
-			});
+			if (this.likesSessionSlow > 0) await this.delay(this.likesSessionSlow);
+			if (this.likesSessionFailStatus > 0) {
+				return json({ code: 'internal', message: 'unavailable', retryable: true }, this.likesSessionFailStatus);
+			}
 			return json({ session_binding: session['x-nntune-session-binding'], same_member: true, items: [] });
 		}
 		if (pathname === '/v1/me/settings') return json({ show_unavailable: true });
@@ -565,7 +578,7 @@ for (const button of buttons) {
 				} else {
 					await page.close({ runBeforeUnload: true }).catch(() => {});
 				}
-				await Promise.race([closed, sleep(2000)]);
+				await Promise.race([closed, sleep(10_000)]);
 				await context.close().catch(() => {});
 				let deliveredBeforeQuit = false;
 				if (how === 'only-tab close') {
@@ -615,7 +628,7 @@ for (const button of buttons) {
 			const closed = new Promise<void>((resolve) => context!.once('close', () => resolve()));
 			const cdp = await context.newCDPSession(page);
 			await cdp.send('Browser.close').catch(() => {});
-			await Promise.race([closed, sleep(2000)]);
+			await Promise.race([closed, sleep(10_000)]);
 			await context.close().catch(() => {});
 			expect(site.outs, 'pagehide was suppressed and shutdown cut off the worker').toEqual([]);
 			site.dropLogout = false;
@@ -754,7 +767,7 @@ for (const button of buttons) {
 			const closed = new Promise<void>((resolve) => context!.once('close', () => resolve()));
 			const cdp = await context.newCDPSession(page);
 			await cdp.send('Browser.close').catch(() => {});
-			await Promise.race([closed, sleep(2000)]);
+			await Promise.race([closed, sleep(10_000)]);
 			await context.close().catch(() => {});
 			site.dropLogout = false;
 			site.likesSessionSlow = 0;
@@ -770,6 +783,51 @@ for (const button of buttons) {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	for (const closeTab of [false, true] as const) {
+		test(`Chromium slow API (2100 ms) ${button}: rejected 401 link (closeTab=${closeTab}) still signs out`, async ({ context, site }) => {
+			test.setTimeout(60_000);
+			site.allApiSlow = 2100;
+			site.magicUser = 'A';
+			site.magicFailStatus = 0;
+			const page = await context.newPage();
+			await page.goto(`${site.origin}/auth/magic?token=a`);
+			await page.getByRole('button', { name: /sign in with this link/i }).click();
+			await page.waitForURL('**/library', { timeout: 20_000 });
+			await sleep(300);
+			await page.goto(`${site.origin}/playlist/road`);
+			await expect(rows(page)).toHaveCount(5, { timeout: 20_000 });
+			await sleep(3000);
+			const other = await context.newPage();
+			await other.goto(`${site.origin}/auth/magic?token=b`);
+			await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+			await page.bringToFront();
+			await rows(page).first().getByTestId('track-more').click();
+			await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+			await expect(rows(page)).toHaveCount(4);
+			if (button !== 'the account menu') {
+				await follow(page, '/account/security');
+				await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+			}
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			site.magicFailStatus = 401;
+			const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+			await other.getByRole('button', { name: /sign in with this link/i }).click();
+			if (closeTab) {
+				await sleep(200);
+				await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+			}
+			expect((await magicResponse).status()).toBe(401);
+			await expect.poll(() => site.outs, { timeout: 20_000 }).toEqual([sent]);
+			if (!closeTab) {
+				await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
+			}
+			const reopen = await context.newPage();
+			await reopen.goto(`${site.origin}/library`, { waitUntil: 'commit' });
+			expect(await reopen.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status)).toBe(401);
+		});
+	}
 
 	for (const serviceWorkers of ['allow', 'block'] as const) {
 		test(`Chromium serviceWorkers=${serviceWorkers} ${button}: delayed sign-out after tab close never clears a second member sign-in`, async ({ browser, site }) => {
@@ -840,6 +898,98 @@ for (const button of buttons) {
 		expect(site.signedIn.has('B')).toBe(true);
 		expect(status).toBe(200);
 		expect([[], [sent]]).toContainEqual(site.outs);
+	});
+}
+
+for (const closeTab of [false, true] as const) {
+	test(`Chromium slow API (2500 ms) the account menu: rejected 401 link (closeTab=${closeTab}) still signs out`, async ({ context, site }) => {
+		test.setTimeout(60_000);
+		site.allApiSlow = 2500;
+		site.magicUser = 'A';
+		site.magicFailStatus = 0;
+		const page = await context.newPage();
+		await page.goto(`${site.origin}/auth/magic?token=a`);
+		await page.getByRole('button', { name: /sign in with this link/i }).click();
+		await page.waitForURL('**/library', { timeout: 20_000 });
+		await sleep(300);
+		await page.goto(`${site.origin}/playlist/road`);
+		await expect(rows(page)).toHaveCount(5, { timeout: 20_000 });
+		await sleep(3000);
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		await page.bringToFront();
+		await rows(page).first().getByTestId('track-more').click();
+		await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+		await expect(rows(page)).toHaveCount(4);
+		await BUTTONS['the account menu'].press(page);
+		site.magicFailStatus = 401;
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		if (closeTab) {
+			await sleep(200);
+			await Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]);
+		}
+		expect((await magicResponse).status()).toBe(401);
+		await expect.poll(() => site.outs, { timeout: 25_000 }).toEqual(['A logout']);
+		if (!closeTab) {
+			await expect(page).toHaveURL(/\/login/, { timeout: 25_000 });
+		}
+		const reopen = await context.newPage();
+		await reopen.goto(`${site.origin}/library`, { waitUntil: 'commit' });
+		expect(await reopen.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status)).toBe(401);
+	});
+}
+
+test('Chromium slow API (2100 ms) the account menu: genuine 200 switch keeps Member B signed in', async ({ context, site }) => {
+	test.setTimeout(60_000);
+	site.allApiSlow = 2100;
+	site.magicUser = 'A';
+	site.magicFailStatus = 0;
+	const page = await context.newPage();
+	await page.goto(`${site.origin}/auth/magic?token=a`);
+	await page.getByRole('button', { name: /sign in with this link/i }).click();
+	await page.waitForURL('**/library', { timeout: 20_000 });
+	await sleep(300);
+	await page.goto(`${site.origin}/playlist/road`);
+	await expect(rows(page)).toHaveCount(5, { timeout: 20_000 });
+	await sleep(3000);
+	const other = await context.newPage();
+	await other.goto(`${site.origin}/auth/magic?token=b`);
+	await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+	await page.bringToFront();
+	await rows(page).first().getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(rows(page)).toHaveCount(4);
+	await BUTTONS['the account menu'].press(page);
+	site.magicUser = 'B';
+	site.magicFailStatus = 0;
+	const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+	await other.getByRole('button', { name: /sign in with this link/i }).click();
+	expect((await magicResponse).status()).toBe(200);
+	await sleep(3500);
+	const bStatus = await other.evaluate(async () => (await fetch('/v1/me/playlists', { credentials: 'include' })).status);
+	expect(site.outs).toEqual([]);
+	expect(site.signedIn.has('B')).toBe(true);
+	expect(bStatus).toBe(200);
+});
+
+for (const button of ['the account menu', 'Sign out on Account security'] as const) {
+	test(`Chromium missing session binding (likes/session 503) ${button}: rejected 401 link warns instead of failing silently`, async ({ context, site }) => {
+		site.likesSessionFailStatus = 503;
+		site.magicFailStatus = 401;
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const page = await edit(context, site, button, 1, 1600);
+		await BUTTONS[button].press(page);
+		await sleep(200);
+		const magicResponse = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'));
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await magicResponse).status()).toBe(401);
+		await expect(page.getByText('Could not sign out. Please try again.')).toBeVisible({ timeout: 10_000 });
+		expect(site.outs).toEqual([]);
+		expect(new URL(page.url()).pathname).not.toBe('/login');
 	});
 }
 

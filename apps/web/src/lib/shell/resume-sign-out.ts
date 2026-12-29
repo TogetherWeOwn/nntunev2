@@ -10,7 +10,7 @@ const FETCH_TIMEOUT_MS = 15_000;
 const LEAVE_SETTLE_MS = 5_000;
 const LEAVE_POLL_MS = 500;
 const SW_REG_MS = 300;
-const SW_STATUS_MS = 18_000;
+const SW_STATUS_MS = 30_000;
 // Matches public-routes.ts PUBLIC_BASES without forcing it to be exported from the root layout chunk.
 const PUBLIC_PATH = /^\/(?:$|login(?:\/|$)|signup(?:\/|$)|pricing(?:\/|$)|demo(?:\/|$)|auth(?:\/|$)|s(?:\/|$))/;
 

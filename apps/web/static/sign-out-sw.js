@@ -9,8 +9,8 @@ const VALID_BINDING = /^[\w-]{42}[AEIMQUYcgkosw048]$/;
 const WATCH_MS = 30_000;
 const SETTLE_MS = 50;
 const LOCK_MS = 1_500;
-const BOUND_LOCK_MS = 10_000;
-const VERIFY_MS = 5_000;
+const BOUND_LOCK_MS = 15_000;
+const VERIFY_MS = 10_000;
 const FETCH_MS = 15_000;
 const RESULT_MS = 60_000;
 
