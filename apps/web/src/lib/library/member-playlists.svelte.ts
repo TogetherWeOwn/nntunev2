@@ -6,6 +6,7 @@ import {
 import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
+import { guardPage } from '../leave-guard.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
 import { hasUnsent } from './cache.js';
 import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
@@ -55,6 +56,9 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
+	/** The edits of this member without an answer. Those that still wait to be sent exist only in this page, so the browser asks before it leaves. */
+	let unanswered = 0;
+	const setUnanswered = (count: number) => guardPage((unanswered = count) > 0);
 	/** How many replies this tab has taken in, and which of them was the last list and the last about each playlist. */
 	let replies = 0, listed = 0;
 	const told = new Map<string, number>();
@@ -100,6 +104,7 @@ function createMemberPlaylists() {
 		folders = [];
 		status = 'idle';
 		loading = refreshing = edits = undefined;
+		setUnanswered(0);
 		lanes.clear();
 		told.clear();
 		disputed = new Set();
@@ -492,7 +497,7 @@ function createMemberPlaylists() {
 			// The proof can be from before the cookie of someone else came. It can also come later, so each upload names whose it is and the server refuses it.
 			if (!parts.length || await confirmSignIn() !== signIn || !current(at)) return;
 			for (const part of parts) {
-				await write((api) => api.importPlaylists(part, signIn));
+				await queue((api) => api.importPlaylists(part, signIn));
 				if (!current(at)) return;
 				const ids = part.map(({ local_id }) => local_id);
 				await forget(signIn, ids, opened);
@@ -504,6 +509,16 @@ function createMemberPlaylists() {
 
 	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
+		const at = epoch, answered = () => { if (at === epoch) setUnanswered(unanswered - 1); };
+		// Before `queue`, which can find out that this account has gone and then starts the count again.
+		setUnanswered(unanswered + 1);
+		const run = queue(send, id, lane);
+		void run.then(answered, answered);
+		return run;
+	}
+
+	/** Like `write`, for what the browser keeps until the server has it. Leaving the page does not lose that. */
+	function queue<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
 		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
 		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
 		const done = run.then(() => {}, () => {});

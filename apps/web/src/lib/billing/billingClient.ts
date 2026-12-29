@@ -313,3 +313,10 @@ export async function openPortal(fetchFn: typeof fetch = fetch, owner?: AccountS
 	}, owner);
 	return redirectUrlOrThrow(data, status, 'Open billing portal', ': Invalid portal URL', 'https://billing.stripe.com');
 }
+
+/** Call right before a redirect to payment, which locks the page. False: a playlist edit is unsent and the member stays, or someone else signed in while they were asked. */
+export async function mayLeave(): Promise<boolean> {
+	const detail: WindowEventMap['nntune:leave']['detail'] = {};
+	window.dispatchEvent(new CustomEvent('nntune:leave', { detail }));
+	return await detail.may ?? true;
+}

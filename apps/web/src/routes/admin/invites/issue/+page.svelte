@@ -49,7 +49,8 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	beforeNavigate(() => clear());
+	// The browser can still ask whether to leave the site, and a link cannot be shown again. `pagehide` clears the page once it is really left.
+	beforeNavigate(({ willUnload }) => { if (!willUnload) clear(); });
 
 	async function run<T>(send: (client: ApiClient, signal: AbortSignal) => Promise<T>, apply: (value: T, fence: Fence) => void,
 		fail: (cause: unknown) => void) {

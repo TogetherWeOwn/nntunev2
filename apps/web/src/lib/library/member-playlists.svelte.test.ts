@@ -831,6 +831,102 @@ it('says which order a new one changes, so that the server can keep the order of
 	expect(edits().slice(6)).toEqual([orderFrom(one, two, three), 'PUT /v1/me/playlists/a/tracks/order']);
 });
 
+/** Whether the browser would ask before it leaves the page now. */
+const asksToStay = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+/** Edits get their answers only from the test. `answer` is for the oldest one of that method without any. */
+const holdEdits = () => {
+	const waiting: { method: string; reply: (reply: Response) => void }[] = [];
+	fetchMock.mockImplementation((_, { method }) => method === 'GET' ? Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] })) : new Promise((reply) => waiting.push({ method, reply })));
+	const answer = (method: string, reply = new Response(null, { status: 204 })) => waiting.splice(waiting.findIndex((edit) => edit.method === method), 1)[0]!.reply(reply);
+	return { waiting: () => waiting.map(({ method }) => method).sort(), answer };
+};
+
+it('asks before the page is left only while an edit has no answer', async () => {
+	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits();
+	expect(asksToStay()).toBe(false);
+	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2)), store.create()];
+	expect(asksToStay()).toBe(true);
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE', 'POST']));
+	answer('DELETE');
+	answer('POST', Response.json(row('b', 'New'), { status: 201 }));
+	expect(await edits[0]).toBe(true);
+	expect(await edits[2]).toMatchObject({ id: 'b', name: 'New' });
+	// The second song waits for the first one, so only this page has it.
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	expect(asksToStay()).toBe(true);
+	answer('DELETE', Response.json({ code: 'internal', message: 'no' }, { status: 500 }));
+	expect(await edits[1]).toBe(false);
+	expect(asksToStay()).toBe(false);
+});
+
+it('asks itself before a redirect, and a yes is for that redirect only', async () => {
+	const { mayLeave } = await import('../billing/billingClient.js');
+	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits(), confirm = vi.fn();
+	Object.assign(window, { confirm });
+	expect(await mayLeave()).toBe(true);
+	expect(confirm).not.toHaveBeenCalled();
+	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2))];
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+	expect(await mayLeave()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	expect(await mayLeave()).toBe(true);
+	// An answer between the yes and the redirect does not bring the question back.
+	answer('DELETE');
+	expect(await edits[0]).toBe(true);
+	expect(asksToStay()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	answer('DELETE');
+	expect(await edits[1]).toBe(true);
+	expect(await mayLeave()).toBe(true);
+	expect(confirm).toHaveBeenCalledTimes(2);
+	void store.removeTrack('a', MBID(3));
+	const { heldAccountSession } = await import('../auth-fence.js');
+	// A yes that came to nothing does not silence the browser's own question.
+	const check = vi.spyOn(heldAccountSession()!, 'run').mockResolvedValueOnce(undefined);
+	confirm.mockReturnValueOnce(true);
+	expect(await mayLeave()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	check.mockRestore();
+	confirm.mockImplementationOnce(() => { switchAccount(false); return true; });
+	expect(await mayLeave()).toBe(false);
+	// This tab has not heard of the other sign-in, but the edits are of an account that has gone.
+	expect(asksToStay()).toBe(false);
+});
+
+it('does not ask for the edits of an account that has gone', async () => {
+	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits();
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	switchAccount();
+	expect(asksToStay()).toBe(false);
+	await store.load();
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE', 'DELETE']));
+	answer('DELETE');
+	await turn();
+	expect(asksToStay()).toBe(true);
+	answer('DELETE');
+	await vi.waitFor(() => expect(asksToStay()).toBe(false));
+	// This edit is what tells the store that its account has gone.
+	switchAccount(false);
+	await store.removeTrack('a', MBID(3));
+	expect(asksToStay()).toBe(false);
+	expect(waiting()).toEqual([]);
+});
+
+it('does not ask while it sends old playlists, which the browser keeps until the account has them', async () => {
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	const { waiting, answer } = holdEdits();
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	await vi.waitFor(() => expect(waiting()).toEqual(['POST']));
+	expect(asksToStay()).toBe(false);
+	answer('POST');
+	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-1']]));
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};
