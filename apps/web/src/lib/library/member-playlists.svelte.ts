@@ -3,18 +3,207 @@ import { ApiError } from '../api/client.js';
 import {
 	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
-import { generation, heldAccountSession, observeAccountSession } from '../auth-fence.js';
+import {
+	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
+	observeAccountSession, PAGE, PENDING_PREFIX, readPendingSignOut, SESSION_BINDING_HEADER, signingIn, signInSettled,
+	subscribeAuthFenceInvalidation, validSessionBinding, writePendingSignOut, type AccountSession
+} from '../auth-fence.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
+import { openedBy } from '../interactions/opened-by.js';
 import { guardPage } from '../leave-guard.js';
 import { clearToasts, dismissToast, onToasts, pushToast, showRequestReference } from '../shell/toasts.js';
-import { hasUnsent } from './cache.js';
+import { hasUnsent, storageOwner } from './cache.js';
 import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type PlaylistAccess, type SentAccess } from './playlist-access.js';
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
+/** How long edits can hold up a sign-out. */
+const SIGN_OUT_MS = 5000;
+const SEND_ABORT_GRACE_MS = 2000;
+const SIGN_OUT_SW = '/sign-out-sw.js';
+const SW_READY_MS = 2000;
+const SW_ACK_MS = 1000;
+const PAGESHOW_MS = 5000;
+const SESSION_PROBE_MS = 10_000;
+const CAPTURE_BINDING_MS = 30_000;
+const VERIFY_TOTAL_MS = 20_000;
+
+let signOutSw: ServiceWorker | null = null;
+let signOutSwUnavailable = false;
+let signOutSwReady: Promise<ServiceWorker | null> | undefined;
+
+function activeWorkerFrom(reg: ServiceWorkerRegistration): ServiceWorker | null {
+	if (reg.active && reg.active.state !== 'redundant') return reg.active;
+	const waiting = reg.waiting ?? reg.installing;
+	return waiting && (waiting.state === 'activated' || waiting.state === 'activating') ? waiting : null;
+}
+
+function currentSignOutWorker(): ServiceWorker | null {
+	const sw = typeof window !== 'undefined' ? globalThis.navigator?.serviceWorker : undefined;
+	if (sw?.controller?.scriptURL?.endsWith(SIGN_OUT_SW) &&
+		(sw.controller.state === 'activated' || sw.controller.state === 'activating')) {
+		signOutSw = sw.controller;
+		signOutSwUnavailable = false;
+		return sw.controller;
+	}
+	if (signOutSw && signOutSw.state !== 'redundant') return signOutSw;
+	return null;
+}
+
+function registerSignOutWorker(timeoutMs = SW_READY_MS): Promise<ServiceWorker | null> {
+	const live = currentSignOutWorker();
+	if (live) return Promise.resolve(live);
+	const sw = typeof window !== 'undefined' ? globalThis.navigator?.serviceWorker : undefined;
+	if (!sw?.register) {
+		signOutSwUnavailable = true;
+		return Promise.resolve(null);
+	}
+	if (!signOutSwReady) {
+		let regPromise: Promise<ServiceWorkerRegistration>;
+		try {
+			regPromise = sw.register(SIGN_OUT_SW, { scope: '/' });
+		} catch {
+			signOutSwUnavailable = true;
+			return Promise.resolve(null);
+		}
+		const ready = regPromise.then(async (reg) => {
+			if (!reg) {
+				signOutSwUnavailable = true;
+				return null;
+			}
+			const existing = activeWorkerFrom(reg);
+			if (existing) {
+				signOutSw = existing;
+				signOutSwUnavailable = false;
+				return existing;
+			}
+			const pending = reg.waiting ?? reg.installing;
+			if (!pending || pending.state === 'redundant') return null;
+			return await new Promise<ServiceWorker | null>((resolve) => {
+				const onStateChange = () => {
+					const readyWorker = activeWorkerFrom(reg);
+					if (readyWorker) {
+						pending.removeEventListener?.('statechange', onStateChange);
+						signOutSw = readyWorker;
+						signOutSwUnavailable = false;
+						resolve(readyWorker);
+					} else if (pending.state === 'redundant') {
+						pending.removeEventListener?.('statechange', onStateChange);
+						resolve(null);
+					}
+				};
+				pending.addEventListener?.('statechange', onStateChange);
+			});
+		}).catch(() => {
+			signOutSwUnavailable = true;
+			return null;
+		}).finally(() => {
+			if (signOutSwReady === ready) signOutSwReady = undefined;
+		});
+		signOutSwReady = ready;
+	}
+	const ready = signOutSwReady;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		ready,
+		new Promise<null>((resolve) => (timer = setTimeout(resolve, timeoutMs, null)))
+	]).finally(() => clearTimeout(timer));
+}
+
+let sessionBinding: { gen: string; binding: string } | null = null;
+let sessionBindingRead: { gen: string; promise: Promise<string | null> } | undefined;
+
+async function authLockFree(): Promise<boolean> {
+	const locks = globalThis.navigator?.locks;
+	if (!locks) return true;
+	try {
+		return Boolean(await locks.request(AUTH_LOCK, { mode: 'shared', ifAvailable: true }, (lock) => Boolean(lock)));
+	} catch {
+		return false;
+	}
+}
+
+async function probeSessionBinding(
+	base: string,
+	timeoutMs = SESSION_PROBE_MS,
+	parentSignal?: AbortSignal
+): Promise<{ status: number; binding: string | null; timedOut?: boolean }> {
+	if (timeoutMs <= 0 || parentSignal?.aborted) return { status: 0, binding: null, timedOut: timeoutMs <= 0 };
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timedOut = false;
+	const onAbort = () => controller.abort();
+	parentSignal?.addEventListener('abort', onAbort, { once: true });
+	const aborted = new Promise<{ status: 0; binding: null; timedOut: boolean }>((resolve) => {
+		const stop = () => {
+			timedOut = true;
+			controller.abort();
+			resolve({ status: 0, binding: null, timedOut: true });
+		};
+		timer = setTimeout(stop, timeoutMs);
+		controller.signal.addEventListener('abort', () => resolve({ status: 0, binding: null, timedOut }), { once: true });
+	});
+	const work = (async (): Promise<{ status: number; binding: string | null; timedOut?: boolean }> => {
+		try {
+			const response = await fetch(`${base}/v1/me/likes/session`, {
+				method: 'GET',
+				credentials: 'include',
+				cache: 'no-store',
+				redirect: 'error',
+				headers: { ...PAGE, accept: 'application/json' },
+				signal: controller.signal
+			});
+			if (response.status === 401 || response.status === 403 || !response.ok) return { status: response.status, binding: null };
+			const body = await response.json().catch(() => null) as { session_binding?: unknown } | null;
+			const binding = validSessionBinding(body?.session_binding) ? body.session_binding : null;
+			return { status: response.status, binding };
+		} catch {
+			return { status: 0, binding: null, timedOut };
+		}
+	})();
+	try {
+		return await Promise.race([work, aborted]);
+	} finally {
+		clearTimeout(timer);
+		parentSignal?.removeEventListener('abort', onAbort);
+	}
+}
+
+function cachedSessionBinding(gen: string | null): string | null {
+	if (!gen) return null;
+	if (sessionBinding?.gen === gen) return sessionBinding.binding;
+	const [ownerGen, ownerBinding] = storageOwner();
+	return ownerGen === gen && validSessionBinding(ownerBinding) ? ownerBinding : null;
+}
+
+function captureSessionBinding(expectedGen = generation()): Promise<string | null> {
+	if (!expectedGen || typeof window === 'undefined') return Promise.resolve(null);
+	const cached = cachedSessionBinding(expectedGen);
+	if (cached) return Promise.resolve(cached);
+	if (sessionBindingRead?.gen === expectedGen) return sessionBindingRead.promise;
+	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
+	const run = async (): Promise<string | null> => {
+		try {
+			if (generation() !== expectedGen || authPending() || !(await authLockFree())) return null;
+			const { status, binding } = await probeSessionBinding(base, CAPTURE_BINDING_MS);
+			if (status === 200 && binding && generation() === expectedGen && !authPending() && (await authLockFree())) {
+				sessionBinding = { gen: expectedGen, binding };
+				return binding;
+			}
+			return null;
+		} catch {
+			return null;
+		}
+	};
+	const promise = run().finally(() => {
+		if (sessionBindingRead?.promise === promise) sessionBindingRead = undefined;
+	});
+	sessionBindingRead = { gen: expectedGen, promise };
+	return promise;
+}
 
 /** What Edit details can change. `cover: null` takes the photo away. */
 export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
@@ -42,6 +231,74 @@ const refused = (cause: unknown) => cause instanceof ApiError && cause.status >=
 /** Nobody is signed in, so the edit was not sent. */
 class NotSent extends Error {}
 
+type PendingWriteEntry = {
+	at: number;
+	id?: string;
+	lane?: string;
+	send: (api: PlaylistClient) => Promise<unknown>;
+	started: boolean;
+	wire?: AbortController;
+	wirePromise?: Promise<Response>;
+};
+type SignOutHold = {
+	epoch: number;
+	readonly binding: () => string | null;
+	interrupted: PendingWriteEntry[];
+	wires: AbortController[];
+	holding: boolean;
+	resumingEpochs: Map<number, number>;
+};
+let signOutHold: SignOutHold | null = null;
+let getPlaylistEpoch = () => 0;
+let capturePlaylistAccount: () => Promise<AccountSession | undefined> = async () => undefined;
+
+function abortSignOutHold(hold: SignOutHold | null) {
+	if (!hold) return;
+	hold.holding = false;
+	for (const wire of hold.wires) wire.abort(new DOMException('Account session ended', 'AbortError'));
+	hold.wires.length = 0;
+	hold.interrupted.length = 0;
+	hold.resumingEpochs.clear();
+}
+
+function makeWireFetch(
+	at: number,
+	ownerSignal: AbortSignal,
+	entry: PendingWriteEntry,
+	forceBinding?: string
+): typeof fetch {
+	return (input, init) => {
+		const method = (init?.method ?? 'GET').toUpperCase();
+		if (method === 'GET' || method === 'HEAD') return fetch(input, init);
+		const callerSignal = init?.signal;
+		const wire = new AbortController();
+		let held = false;
+		const onAbort = () => {
+			if (signOutHold && signOutHold.holding && signOutHold.epoch === at && ownerSignal.aborted) {
+				held = true;
+				signOutHold.wires.push(wire);
+				return;
+			}
+			wire.abort(callerSignal?.reason);
+		};
+		callerSignal?.addEventListener('abort', onAbort, { once: true });
+		let headers = init?.headers;
+		if (forceBinding) {
+			const nextHeaders = new Headers(headers);
+			if (!nextHeaders.has(SESSION_BINDING_HEADER)) nextHeaders.set(SESSION_BINDING_HEADER, forceBinding);
+			headers = nextHeaders;
+		}
+		entry.started = true;
+		entry.wire = wire;
+		const wirePromise = fetch(input, { ...init, headers, signal: wire.signal });
+		entry.wirePromise = wirePromise;
+		void wirePromise.catch(() => {});
+		return wirePromise.finally(() => {
+			if (!held) callerSignal?.removeEventListener('abort', onAbort);
+		});
+	};
+}
+
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
@@ -56,6 +313,9 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
+	let pendingWrites = 0;
+	let activeWrites: PendingWriteEntry[] = [];
+	let writeFailureEpoch = 0;
 	/** The edits of this member without an answer. Those that still wait to be sent exist only in this page, so the browser asks before it leaves. */
 	let unanswered = 0;
 	const setUnanswered = (count: number) => guardPage((unanswered = count) > 0);
@@ -99,11 +359,18 @@ function createMemberPlaylists() {
 	}));
 
 	function forget() {
+		if (signOutHold && signOutHold.holding && signOutHold.epoch === epoch) {
+			signOutHold.interrupted.push(...activeWrites);
+		}
+		activeWrites = [];
 		epoch++;
+		sessionBinding = null;
+		sessionBindingRead = undefined;
 		playlists = [];
 		folders = [];
 		status = 'idle';
 		loading = refreshing = edits = undefined;
+		pendingWrites = 0;
 		setUnanswered(0);
 		lanes.clear();
 		told.clear();
@@ -125,6 +392,8 @@ function createMemberPlaylists() {
 		clearToasts();
 	}
 	const account = observeAccountSession(forget);
+	getPlaylistEpoch = () => epoch;
+	capturePlaylistAccount = () => account.capture();
 
 	// Another tab stores a change of visibility before it is sent and once it is answered. It is an edit like any other: a read under way can predate it.
 	if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key }) => {
@@ -141,7 +410,7 @@ function createMemberPlaylists() {
 	}
 
 	/** An edit gives the epoch it was asked for in, and goes out only for the sign-in of that moment. */
-	async function client(at?: number) {
+	async function client(at?: number, entry?: PendingWriteEntry) {
 		account.prepare();
 		const asked = at === undefined ? undefined : heldAccountSession()?.generation ?? generation();
 		at ??= epoch;
@@ -150,7 +419,11 @@ function createMemberPlaylists() {
 		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
 		if (!owner || at !== epoch) throw new NotSent('No account session');
 		recall();
-		return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+		return new PlaylistClient({
+			baseUrl: PUBLIC_API_BASE_URL,
+			session: { owner },
+			...(entry && { fetchFn: makeWireFetch(at, owner.signal, entry) })
+		});
 	}
 
 	/** Keeps what is sent until it is saved. A newer save of the same thing takes its place, whichever of them ends first. */
@@ -446,6 +719,7 @@ function createMemberPlaylists() {
 
 	async function load(): Promise<void> {
 		account.prepare();
+		void registerSignOutWorker();
 		if (status === 'ready') return;
 		const at = epoch;
 		await (loading ??= (async () => {
@@ -454,6 +728,7 @@ function createMemberPlaylists() {
 				await readLibrary(at);
 				if (at !== epoch) return;
 				status = 'ready';
+				void registerSignOutWorker();
 				watch();
 				void importLegacy();
 			} catch {
@@ -519,9 +794,32 @@ function createMemberPlaylists() {
 
 	/** Like `write`, for what the browser keeps until the server has it. Leaving the page does not lose that. */
 	function queue<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
-		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
-		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
-		const done = run.then(() => {}, () => {});
+		void registerSignOutWorker();
+		const gen = generation();
+		if (gen && storageOwner()[0] !== gen) void captureSessionBinding(gen);
+		const at = epoch, entry: PendingWriteEntry = { at, id, lane, send, started: false };
+		activeWrites.push(entry);
+		pendingWrites += 1;
+		const api = client(at, entry), others = edits, earlier = id && lanes.get(id);
+		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => {
+			if (at !== epoch) throw new NotSent('No account session');
+			return send(await api);
+		});
+		const done = run.then(
+			() => {
+				if (at === epoch) {
+					if (pendingWrites > 0) pendingWrites -= 1;
+					activeWrites = activeWrites.filter((item) => item !== entry);
+				}
+			},
+			(cause) => {
+				if (at === epoch) {
+					if (pendingWrites > 0) pendingWrites -= 1;
+					activeWrites = activeWrites.filter((item) => item !== entry);
+					if (isTransportFailure(cause)) writeFailureEpoch += 1;
+				}
+			}
+		);
 		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
 		if (lane && lane !== id) lanes.set(lane, done);
 		edits = done.then(() => others);
@@ -576,7 +874,7 @@ function createMemberPlaylists() {
 				answered(true);
 			} catch (cause) {
 				if (refused(cause)) answered(false);
-				if (!check || refused(cause)) throw cause;
+				if (!check || refused(cause) || !current(at)) throw cause;
 				const reference = cause instanceof ApiError ? cause.requestId : undefined;
 				hideReference(reference);
 				const since = replies, found = await api.readPlaylist(id).catch((failed) => (missing(failed) ? null : undefined));
@@ -656,15 +954,20 @@ function createMemberPlaylists() {
 		freeName,
 		load,
 		client,
+		/** Settles once every outstanding edit has an answer, also one made meanwhile. Undefined if no edit is in flight. */
+		answered: () => pendingWrites > 0 && edits ? (async () => { for (let last; last !== edits;) await (last = edits); })() : undefined,
+		writeFailures: () => writeFailureEpoch,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
+			void captureSessionBinding();
 			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');
 			learn(id, playlist);
 			if (playlist) {
+				void captureSessionBinding();
 				learnSongs(id, playlist.track_mbids);
 				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
@@ -870,7 +1173,7 @@ function createMemberPlaylists() {
 				// Another device can have removed the song since this page read the playlist, so ask in the same write lane as later edits.
 				const run = write(async (api) => {
 					const since = replies, found = await api.readPlaylist(id);
-					if (!current(at)) return;
+					if (!current(at) && !signOutHold?.resumingEpochs.get(at)) return;
 					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
 					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
 					sent = true;
@@ -980,3 +1283,669 @@ function createMemberPlaylists() {
 }
 
 export const memberPlaylists = createMemberPlaylists();
+
+/** Whether this browser's storage takes writes. If not, it cannot say at once that someone else has signed in. */
+function storageWrites() {
+	try {
+		window.localStorage.setItem('nntune.probe', '');
+		window.localStorage.removeItem('nntune.probe');
+		return true;
+	} catch { return false; }
+}
+
+/** Whether storage marks an in-flight sign-in transition. */
+function authPending() {
+	try {
+		return Object.keys(window.localStorage).some((key) => key.startsWith(PENDING_PREFIX));
+	} catch { return true; }
+}
+
+/** Whether an error came from a dropped or aborted network request rather than an HTTP response or auth boundary error. */
+const isTransportFailure = (cause: unknown) =>
+	cause instanceof TypeError ||
+	(typeof DOMException !== 'undefined' && cause instanceof DOMException && cause.name === 'AbortError');
+
+let activeSignOut = false;
+
+async function drainInterruptedWrites(
+	hold: SignOutHold,
+	getExpectedGen: () => string | null,
+	isStopped: () => boolean
+): Promise<void> {
+	const batch = hold.interrupted.splice(0);
+	if (!batch.length) return;
+	const genBeforeCapture = generation();
+	let freshOwner = await capturePlaylistAccount();
+	if (!freshOwner && hold.holding && !isStopped()) {
+		await signInSettled().catch(() => {});
+		if (hold.holding && !isStopped()) freshOwner = await capturePlaylistAccount();
+	}
+	if (isStopped()) {
+		abortSignOutHold(hold);
+		return;
+	}
+	const expectedGen = getExpectedGen();
+	if (!freshOwner) {
+		if (hold.holding && (generation() !== expectedGen || generation() !== genBeforeCapture)) {
+			hold.interrupted.unshift(...batch);
+		}
+		return;
+	}
+	if (expectedGen && freshOwner.generation !== expectedGen) {
+		if (hold.holding) hold.interrupted.unshift(...batch);
+		return;
+	}
+	hold.epoch = getPlaylistEpoch();
+	const resumedAt = hold.epoch;
+	const binding = hold.binding();
+	const laneTail = new Map<string, Promise<void>>();
+	const requeue: PendingWriteEntry[] = [];
+	const all: Promise<void>[] = [];
+	for (const item of batch) {
+		const prev = item.lane ? laneTail.get(item.lane) : item.id ? laneTail.get(item.id) : undefined;
+		const work = (async () => {
+			if (prev) await prev.catch(() => {});
+			if (item.started && item.wirePromise) {
+				await item.wirePromise.catch(() => {});
+				return;
+			}
+			if (isStopped()) return;
+			if (!freshOwner.isCurrent()) {
+				if (hold.holding) requeue.push(item);
+				return;
+			}
+			const freshApi = new PlaylistClient({
+				baseUrl: PUBLIC_API_BASE_URL,
+				session: { owner: freshOwner },
+				fetchFn: makeWireFetch(resumedAt, freshOwner.signal, item, binding ?? undefined)
+			});
+			hold.resumingEpochs.set(item.at, (hold.resumingEpochs.get(item.at) ?? 0) + 1);
+			try {
+				await item.send(freshApi);
+			} catch {
+				if (hold.holding && !isStopped() && !freshOwner.isCurrent()) {
+					requeue.push(item);
+				}
+			} finally {
+				const count = (hold.resumingEpochs.get(item.at) ?? 1) - 1;
+				if (count > 0) hold.resumingEpochs.set(item.at, count);
+				else hold.resumingEpochs.delete(item.at);
+			}
+		})();
+		if (item.id) laneTail.set(item.id, prev ? Promise.all([prev, work]).then(() => {}) : work);
+		if (item.lane && item.lane !== item.id) laneTail.set(item.lane, work);
+		all.push(work);
+	}
+	await Promise.all(all);
+	if (requeue.length && hold.holding && !isStopped()) {
+		hold.interrupted.unshift(...requeue);
+	}
+}
+
+/**
+ * Sends the sign-out of one press, with the `fetch` that `signOut` is given. The server refuses edits afterwards, so it first waits for their answers.
+ * A member who leaves the page before that is signed out as they leave. It goes out once, or never (false) if `signIn` is over: that would end someone else's session.
+ */
+export async function afterEdits(
+	path: '/v1/session/logout' | '/v1/session/revoke-all',
+	signOut: (send: typeof fetch, isCurrent?: () => boolean) => Promise<boolean>,
+	signIn = generation(),
+	onWait?: () => void
+): Promise<boolean> {
+	let currentSignIn = signIn;
+	if (currentSignIn && generation() !== currentSignIn) return false;
+	const pending = memberPlaylists.answered();
+	const swBlocked = !globalThis.navigator?.serviceWorker?.register || signOutSwUnavailable;
+	const canTell = Boolean(pending) && storageWrites() && Boolean(globalThis.navigator?.locks) && !swBlocked;
+	const answered = canTell ? pending : undefined;
+	if (answered && activeSignOut) return false;
+	const ownsActive = Boolean(answered);
+	let originalBinding = answered && currentSignIn ? cachedSessionBinding(currentSignIn) : null;
+	const myHold: SignOutHold | null = ownsActive
+		? { epoch: getPlaylistEpoch(), binding: () => originalBinding, interrupted: [], wires: [], holding: true, resumingEpochs: new Map() }
+		: null;
+	if (ownsActive) {
+		activeSignOut = true;
+		signOutHold = myHold;
+		onWait?.();
+	}
+	const forPresser = answered && openedBy();
+	const failuresBefore = answered ? memberPlaylists.writeFailures() : 0;
+	const held = heldAccountSession();
+	const deadline = Date.now() + SIGN_OUT_MS;
+	let sent = false, sendRejected = false, left = false, stale = false, finishing = false;
+	let wroteMarker = false, keepMarker = false;
+	let verifiedSameSession = false, interruptedUnverified = false;
+	let verification: Promise<boolean> | undefined;
+	let onLeave: (() => void) | undefined;
+	let wakeWait: (() => void) | undefined;
+	const earlyWake = new Promise<void>((resolve) => (wakeWait = resolve));
+	let known = Boolean(held?.isCurrent() && currentSignIn && held.generation === currentSignIn), back!: (signedOut: boolean) => void;
+	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
+	const checkSigningIn = answered ? signingIn().then((during) => (known = !during)) : undefined;
+	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
+	const bindingField = () => (originalBinding ? { binding: originalBinding } : {});
+	let next = crypto.randomUUID();
+	let watchId = crypto.randomUUID();
+	let watchLock = `nntune.signout.watch.${watchId}`;
+	let liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
+	const guard = new AbortController();
+	let sw: ServiceWorker | null = answered ? currentSignOutWorker() : null;
+	let armPosted = false, disarmed = false;
+	let releaseWatch: (() => void) | undefined;
+	let releaseLive: (() => void) | undefined;
+	const releaseLiveLock = () => {
+		const release = releaseLive;
+		releaseLive = undefined;
+		release?.();
+	};
+	const writeInitialMarker = () => {
+		if (answered && currentSignIn && known && !stale && !disarmed && !left && !sent && generation() === currentSignIn && !authPending()) {
+			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: next, ...bindingField() });
+			wroteMarker = true;
+		}
+	};
+	if (answered && currentSignIn && !originalBinding) {
+		const initialGen = currentSignIn;
+		void captureSessionBinding(initialGen).then((binding) => {
+			if (binding && !originalBinding && !stale && !left && !sent && generation() === initialGen) {
+				originalBinding = binding;
+				if (known && !disarmed && !authPending()) {
+					writeInitialMarker();
+					if (sw && armPosted) {
+						try { sw.postMessage({ type: 'bind', id: watchId, base, binding }); } catch {}
+					}
+				}
+			}
+		});
+	}
+	const postCancel = (): boolean => {
+		disarmed = true;
+		let cancelFailed = false;
+		if (sw && armPosted) {
+			try { sw.postMessage({ type: 'cancel', id: watchId }); } catch { cancelFailed = true; }
+		}
+		const release = releaseWatch;
+		releaseWatch = undefined;
+		release?.();
+		return cancelFailed;
+	};
+	const armWatch = async () => {
+		const armId = watchId, armLock = watchLock, armFrom = currentSignIn, armNext = next;
+		if (!answered || !armFrom || stale || disarmed || left || sent || authPending()) return;
+		if (!known && checkSigningIn) await checkSigningIn;
+		if (!known || watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) return;
+		writePendingSignOut({ id: armId, path, from: armFrom, gen: armNext, ...bindingField() });
+		wroteMarker = true;
+		if (!sw) {
+			const worker = await registerSignOutWorker(SIGN_OUT_MS);
+			if (watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) {
+				if (watchId === armId && (stale || signOutSwUnavailable)) wakeWait?.();
+				return;
+			}
+			if (!worker) {
+				if (signOutSwUnavailable) wakeWait?.();
+				return;
+			}
+			sw = worker;
+		}
+		if (!sw || watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) return;
+		const target = sw;
+		const locks = globalThis.navigator?.locks;
+		if (!locks || typeof MessageChannel === 'undefined') return;
+		try {
+			await locks.request(armLock, () => new Promise<void>((resolve) => {
+				if (watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) {
+					resolve();
+					return;
+				}
+				releaseWatch = resolve;
+				const channel = new MessageChannel();
+				const timer = setTimeout(() => {
+					try { channel.port1.close(); } catch {}
+				}, SW_ACK_MS);
+				channel.port1.onmessage = () => {
+					clearTimeout(timer);
+					try { channel.port1.close(); } catch {}
+				};
+				armPosted = true;
+				try {
+					target.postMessage({ type: 'arm', id: armId, lock: armLock, base, path, fromGen: armFrom, nextGen: armNext, ...bindingField() }, [channel.port2]);
+				} catch {
+					clearTimeout(timer);
+					try { channel.port1.close(); } catch {}
+					armPosted = false;
+					releaseWatch = undefined;
+					resolve();
+				}
+			}));
+		} catch {}
+	};
+	const failVerification = (unverified: boolean): false => {
+		clearPendingSignOut(watchId);
+		postCancel();
+		abortSignOutHold(myHold);
+		stale = true;
+		if (unverified) interruptedUnverified = true;
+		releaseLiveLock();
+		wakeWait?.();
+		return false;
+	};
+	const verifySessionStillMine = (): Promise<boolean> => {
+		if (verification) return verification;
+		if (answered && !originalBinding && currentSignIn) {
+			originalBinding = cachedSessionBinding(currentSignIn);
+		}
+		if (!answered || left || sent) {
+			return Promise.resolve(failVerification(false));
+		}
+		const run = (async (): Promise<boolean> => {
+			const locks = globalThis.navigator?.locks;
+			const verifyDeadline = Math.max(deadline, Date.now() + VERIFY_TOTAL_MS);
+			const recoverSameSession = (candidateGen: string): true => {
+				const oldWatchId = watchId;
+				const oldReleaseWatch = releaseWatch;
+				const oldReleaseLive = releaseLive;
+				const oldSw = sw;
+				const hadOldArm = armPosted;
+				currentSignIn = candidateGen;
+				if (originalBinding) sessionBinding = { gen: candidateGen, binding: originalBinding };
+				else void captureSessionBinding(candidateGen);
+				known = true;
+				verifiedSameSession = true;
+				stale = false;
+				next = crypto.randomUUID();
+				watchId = crypto.randomUUID();
+				watchLock = `nntune.signout.watch.${watchId}`;
+				liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
+				disarmed = false;
+				armPosted = false;
+				releaseWatch = undefined;
+				releaseLive = undefined;
+				writeInitialMarker();
+				if (oldSw && hadOldArm) {
+					try { oldSw.postMessage({ type: 'cancel', id: oldWatchId }); } catch {}
+				}
+				oldReleaseWatch?.();
+				const newWatchId = watchId;
+				const newLiveLock = liveLock;
+				if (locks) {
+					void locks.request(newLiveLock, () => new Promise<void>((resolve) => {
+						if (watchId !== newWatchId || stale || disarmed || left || sent || generation() !== currentSignIn || authPending()) {
+							oldReleaseLive?.();
+							resolve();
+							return;
+						}
+						releaseLive = resolve;
+						oldReleaseLive?.();
+						writeInitialMarker();
+						void armWatch();
+					})).catch(() => {
+						oldReleaseLive?.();
+						if (watchId === newWatchId && !stale && !disarmed && !left && !sent && generation() === currentSignIn) {
+							writeInitialMarker();
+							void armWatch();
+						}
+					});
+				} else {
+					oldReleaseLive?.();
+					writeInitialMarker();
+					void armWatch();
+				}
+				return true;
+			};
+			while (!left && !sent && !guard.signal.aborted) {
+				const waitRemaining = verifyDeadline - Date.now();
+				if (waitRemaining <= 0) break;
+				const waitController = new AbortController();
+				let waitTimedOut = false;
+				const onGuardAbort = () => waitController.abort();
+				guard.signal.addEventListener('abort', onGuardAbort, { once: true });
+				let waitTimer: ReturnType<typeof setTimeout> | undefined;
+				const waitTimeout = new Promise<void>((resolve) => {
+					waitTimer = setTimeout(() => {
+						waitTimedOut = true;
+						waitController.abort();
+						resolve();
+					}, waitRemaining);
+				});
+				try {
+					await Promise.race([signInSettled(waitController.signal).catch(() => {}), waitTimeout]);
+				} finally {
+					clearTimeout(waitTimer);
+					guard.signal.removeEventListener('abort', onGuardAbort);
+				}
+				if (waitTimedOut && !guard.signal.aborted) break;
+				if (left || sent || guard.signal.aborted) return false;
+				const candidateGen = generation();
+				if (!candidateGen || authPending()) {
+					const retryDelay = Math.min(25, verifyDeadline - Date.now());
+					if (retryDelay <= 0) break;
+					await new Promise((resolve) => setTimeout(resolve, retryDelay));
+					continue;
+				}
+				const probeTimeout = Math.min(SESSION_PROBE_MS, verifyDeadline - Date.now());
+				if (probeTimeout <= 0) break;
+				if (generation() !== candidateGen || authPending() || !(await authLockFree())) {
+					if (Date.now() >= verifyDeadline) break;
+					continue;
+				}
+				if (!originalBinding && currentSignIn) {
+					originalBinding = cachedSessionBinding(currentSignIn);
+				}
+				if (!originalBinding) {
+					const latestMarker = readPendingSignOut();
+					if (
+						latestMarker &&
+						latestMarker.id === watchId &&
+						!latestMarker.binding &&
+						latestMarker.from === candidateGen &&
+						latestMarker.gen === candidateGen
+					) {
+						return recoverSameSession(candidateGen);
+					}
+					return failVerification(!wroteMarker || latestMarker?.id === watchId);
+				}
+				const outcome = await probeSessionBinding(base, probeTimeout, guard.signal);
+				if (left || sent || guard.signal.aborted) return false;
+				if (outcome.status === 0) {
+					if (!outcome.timedOut && !left && !sent && !guard.signal.aborted) {
+						await new Promise<void>((resolve) => {
+							const wake = () => {
+								clearTimeout(graceTimer);
+								window.removeEventListener('pagehide', wake, true);
+								guard.signal.removeEventListener('abort', wake);
+								resolve();
+							};
+							const graceTimer = setTimeout(wake, SEND_ABORT_GRACE_MS);
+							window.addEventListener('pagehide', wake, true);
+							guard.signal.addEventListener('abort', wake, { once: true });
+						});
+					}
+					if (left || sent || guard.signal.aborted) return false;
+					return failVerification(true);
+				}
+				if (generation() !== candidateGen || authPending() || !(await authLockFree())) {
+					if (Date.now() >= verifyDeadline) break;
+					continue;
+				}
+				if (outcome.status === 200 && outcome.binding === originalBinding) {
+					return recoverSameSession(candidateGen);
+				}
+				const unverified =
+					outcome.status !== 401 &&
+					outcome.status !== 403 &&
+					!(outcome.status === 200 && outcome.binding && outcome.binding !== originalBinding);
+				return failVerification(unverified);
+			}
+			if (left || sent || guard.signal.aborted) return false;
+			return failVerification(true);
+		})().finally(() => {
+			if (verification === run) verification = undefined;
+		});
+		verification = run;
+		return run;
+	};
+	if (answered) {
+		subscribeAuthFenceInvalidation(() => {
+			if (!finishing) void verifySessionStillMine();
+		}, guard.signal);
+	}
+	if (answered && currentSignIn) {
+		const locks = globalThis.navigator?.locks;
+		if (locks) {
+			const initialWatchId = watchId;
+			void locks.request(liveLock, () => new Promise<void>((resolve) => {
+				if (watchId !== initialWatchId || stale || disarmed || left || sent || generation() !== currentSignIn || authPending()) {
+					resolve();
+					return;
+				}
+				releaseLive = resolve;
+				writeInitialMarker();
+				void armWatch();
+			})).catch(() => {
+				if (watchId === initialWatchId && !stale && !disarmed && !left && !sent && generation() === currentSignIn) {
+					writeInitialMarker();
+					void armWatch();
+				}
+			});
+		} else {
+			writeInitialMarker();
+			void armWatch();
+		}
+	}
+	const waitOnPageshow = (expected: string, ask: (done: (ok: boolean) => void) => void) => {
+		// Back can bring the page back as it was. If it cannot tell what became of the request, or someone else signed in, a new load can.
+		window.addEventListener('pageshow', () => {
+			if (generation() !== expected) {
+				window.location.reload();
+				back(false);
+				return;
+			}
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			void Promise.race([
+				new Promise<boolean>((resolve) => {
+					timer = setTimeout(resolve, PAGESHOW_MS, false);
+					ask(resolve);
+				}),
+				new Promise<false>((resolve) => (timer ??= setTimeout(resolve, PAGESHOW_MS, false)))
+			]).then((signedOut) => {
+				clearTimeout(timer);
+				if (signedOut && generation() === expected) back(true);
+				else {
+					window.location.reload();
+					back(false);
+				}
+			});
+		}, { once: true });
+	};
+	/** Nothing here may wait: the page does not run on after it. */
+	const leave = () => {
+		if (sent) {
+			releaseLiveLock();
+			return;
+		}
+		if (!canTell || !known || stale || !currentSignIn) return;
+		const needsVerify = generation() !== currentSignIn || authPending();
+		if (needsVerify && !originalBinding) {
+			guardPage(false);
+			if (authPending()) clearPendingSignOut(watchId);
+			else keepMarker = true;
+			postCancel();
+			abortSignOutHold(myHold);
+			stale = true;
+			releaseLiveLock();
+			wakeWait?.();
+			return;
+		}
+		sent = left = true;
+		guardPage(false);
+		wakeWait?.();
+		onLeave?.();
+		const leaveId = finishing ? crypto.randomUUID() : watchId;
+		if (finishing) clearPendingSignOut(watchId);
+		let expected = needsVerify ? (generation() || currentSignIn) : currentSignIn;
+		const writeNextGen = () => {
+			try {
+				window.localStorage.setItem(AUTH_GENERATION_KEY, next);
+				expected = next;
+			} catch {}
+		};
+		const activeWorker = sw && sw.state !== 'redundant' ? sw : currentSignOutWorker();
+		if (!needsVerify) writeNextGen();
+		let posted = false;
+		if (activeWorker) {
+			try {
+				activeWorker.postMessage({
+					type: 'leave',
+					id: leaveId,
+					base,
+					path,
+					fromGen: currentSignIn,
+					nextGen: expected,
+					...bindingField(),
+					...(needsVerify && { verifyBinding: true })
+				});
+				posted = true;
+			} catch {}
+		}
+		if (posted && activeWorker) {
+			writePendingSignOut({ id: leaveId, path, from: currentSignIn, gen: expected, leftAt: Date.now(), ...bindingField() });
+			releaseLiveLock();
+			const release = releaseWatch;
+			releaseWatch = undefined;
+			release?.();
+			waitOnPageshow(expected, (done) => {
+				if (typeof MessageChannel === 'undefined') {
+					done(false);
+					return;
+				}
+				let closed = false;
+				const channel = new MessageChannel();
+				const finish = (ok: boolean) => {
+					if (closed) return;
+					closed = true;
+					clearTimeout(timer);
+					try { channel.port1.close(); } catch {}
+					if (ok) clearPendingSignOut(leaveId);
+					done(ok);
+				};
+				const timer = setTimeout(() => finish(false), PAGESHOW_MS);
+				channel.port1.onmessage = ({ data }) => finish(Boolean(data && typeof data === 'object' && 'ok' in data && data.ok));
+				try {
+					activeWorker.postMessage({ type: 'status', id: leaveId }, [channel.port2]);
+				} catch {
+					finish(false);
+				}
+			});
+			return;
+		}
+		const mayFireInSw = postCancel();
+		writePendingSignOut({ id: leaveId, path, from: currentSignIn, gen: expected, ...(mayFireInSw ? { leftAt: Date.now() } : {}), ...bindingField() });
+		releaseLiveLock();
+		waitOnPageshow(expected, (done) => done(false));
+	};
+	const send: typeof fetch = (url, init) => {
+		if (sent) return Promise.reject(new Error('This sign-out was sent already'));
+		sent = true;
+		postCancel();
+		const genNow = generation();
+		if (answered && canTell && currentSignIn && genNow) {
+			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: genNow, leftAt: Date.now(), ...bindingField() });
+		}
+		return fetch(url, init).then((response) => {
+			if (answered && (response.ok || response.status === 401)) clearPendingSignOut(watchId);
+			return response;
+		}, (error) => {
+			if (answered && isTransportFailure(error)) sendRejected = true;
+			throw error;
+		});
+	};
+	const inTurn = async () => {
+		if (!answered || !forPresser) {
+			if (currentSignIn && generation() !== currentSignIn) return false;
+			return signOut(send);
+		}
+		const ensureStillMine = async (): Promise<boolean> => {
+			if (verification) await verification;
+			if (left || stale) {
+				if (interruptedUnverified) throw new Error('Sign-out interrupted');
+				return false;
+			}
+			if (currentSignIn && generation() !== currentSignIn) {
+				const stillMine = await verifySessionStillMine();
+				if (!stillMine || left || stale) {
+					if (interruptedUnverified) throw new Error('Sign-out interrupted');
+					return false;
+				}
+			}
+			return true;
+		};
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS))), earlyWake]);
+		clearTimeout(timer);
+		if (!await ensureStillMine()) return false;
+		while (!left && !stale && !signOutSwUnavailable && myHold && myHold.interrupted.length > 0) {
+			const rem = deadline - Date.now();
+			if (rem <= 0) break;
+			let drainTimer: ReturnType<typeof setTimeout> | undefined;
+			await Promise.race([
+				drainInterruptedWrites(myHold, () => currentSignIn, () => left || stale || guard.signal.aborted),
+				new Promise<void>((resolve) => (drainTimer = setTimeout(resolve, rem))),
+				earlyWake
+			]);
+			clearTimeout(drainTimer);
+			if (!await ensureStillMine()) return false;
+		}
+		const remaining = deadline - Date.now();
+		if (!left && !stale && !signOutSwUnavailable && remaining > 0 && (!currentSignIn || generation() === currentSignIn) && memberPlaylists.writeFailures() > failuresBefore) {
+			await new Promise<void>((resolve) => {
+				const wake = () => {
+					clearTimeout(settleTimer);
+					onLeave = undefined;
+					resolve();
+				};
+				const settleTimer = setTimeout(wake, remaining);
+				onLeave = wake;
+				guard.signal.addEventListener('abort', wake, { once: true });
+				void earlyWake.then(wake);
+			});
+		}
+		if (!await ensureStillMine()) return false;
+		if (verifiedSameSession) {
+			const isVerifiedCurrent = () =>
+				verifiedSameSession && !left && !stale && (!currentSignIn || generation() === currentSignIn);
+			if (!isVerifiedCurrent()) return false;
+			finishing = true;
+			return await signOut(send, isVerifiedCurrent);
+		}
+		const sending: Promise<boolean>[] = [];
+		if (!left) await forPresser(() => {
+			if (left || stale || (currentSignIn && generation() !== currentSignIn)) return;
+			finishing = true;
+			sending.push(signOut(send));
+		});
+		return sending[0] ?? false;
+	};
+	if (answered) window.addEventListener?.('pagehide', leave, true);
+	try {
+		return await Promise.race([cameBack, inTurn().then((done) => left ? cameBack : done, (cause) => {
+			if (left) return cameBack;
+			throw cause;
+		})]);
+	} finally {
+		if (myHold) {
+			if (stale || !left) abortSignOutHold(myHold);
+			else myHold.holding = false;
+			if (signOutHold === myHold) signOutHold = null;
+		}
+		if (ownsActive) activeSignOut = false;
+		guard.abort();
+		if (answered) window.removeEventListener?.('pagehide', leave, true);
+		let holdLive = false;
+		if (!left && !keepMarker) {
+			postCancel();
+			const rotated = sendRejected && !stale && !authPending() ? generation() : null;
+			if (answered && canTell && currentSignIn && rotated) {
+				holdLive = true;
+				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), ...bindingField() });
+				const cleanup = () => {
+					clearTimeout(graceTimer);
+					window.removeEventListener?.('pagehide', onAbortLeave, true);
+					clearPendingSignOut(watchId);
+					releaseLiveLock();
+				};
+				const onAbortLeave = () => {
+					clearTimeout(graceTimer);
+					window.removeEventListener?.('pagehide', onAbortLeave, true);
+					releaseLiveLock();
+				};
+				const graceTimer = setTimeout(cleanup, SEND_ABORT_GRACE_MS);
+				window.addEventListener?.('pagehide', onAbortLeave, true);
+			} else {
+				clearPendingSignOut(watchId);
+			}
+		}
+		if (!holdLive) releaseLiveLock();
+	}
+}
