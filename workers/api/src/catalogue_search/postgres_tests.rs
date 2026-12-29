@@ -2121,6 +2121,27 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
             "suggest high-pop marked prefix [{q}]"
         );
     }
+    // Popularity alone would drop Nightfall. Alphabetical order would drop
+    // the higher-scoring print behind 301 editions of other recordings.
+    seed_group(&tx, "Symphony", 6).await;
+    tx.batch_execute(
+        "INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('symphony-' || n)::uuid, md5('Symphonyrelease1')::uuid,
+                  'Zznight at the Symphony ' || n FROM generate_series(1, 301) n;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           SELECT md5('Symphonyrelease1')::uuid, md5('symphony-' || n)::uuid, disc, n + 1,
+                  CASE WHEN disc = 2 THEN 'Zzprint' END
+           FROM generate_series(1, 301) n, generate_series(1, 2) disc;
+         UPDATE public.mb_recording SET title = 'Zznightfall' WHERE mbid = md5('sp-tl-1')::uuid;
+         UPDATE public.mb_track SET title = 'Zzprint Story' WHERE release_mbid = md5('sp-rh-1')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for (q, winner) in [("Zznight", "Zznightfall"), ("Zzprint", "Zzprint Story")] {
+        let sug = suggested(q).await;
+        assert_eq!(sug.first().map(|s| s.title.as_str()), Some(winner), "{q}");
+    }
     tx.batch_execute(
         "ROLLBACK TO SAVEPOINT sp_suggest_pop;
          ROLLBACK TO SAVEPOINT sp_trigram_dup;

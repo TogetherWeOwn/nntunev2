@@ -297,6 +297,33 @@ mod search_playable {
             .collect()
     }
 
+    // Only the song on the 50-release group plays. Each silent namesake
+    // belongs to its own five-release group. Add the last three matches one at a time.
+    async fn seed_suggestion_boundary(db: &Client) {
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        c.artist(95, "Ranking Artist");
+        for n in 0..=301 {
+            let group = 5000 + n;
+            let first = group * 100;
+            c.group(group, &format!("Ranking Group {n}"), 95);
+            let releases = if n == 0 { 50 } else { 5 };
+            for r in first..first + releases {
+                c.release(r, 95, Some(group), 2020);
+            }
+            let title = match n {
+                0 => "Zzwhole Story",
+                1..=298 => "Zzwhole",
+                _ => "Other Name",
+            };
+            c.recording(group, title, first);
+            c.on(first, group, 1);
+        }
+        c.published(95, 5000, 500000);
+        c.0.push(format!("UPDATE tracks SET track_no = 1 WHERE id = '{}'", uid(TRACK, 95)));
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+    }
+
     #[tokio::test]
     async fn playable_search_and_typeahead_use_real_sql_for_an_eligible_member() {
         let db = connect_search().await.unwrap();
@@ -649,6 +676,31 @@ mod search_playable {
         ))
         .await
         .unwrap();
+
+        // Check the actual suggestion windows on both sides of full search's 300-row cut.
+        seed_suggestion_boundary(&db).await;
+        let winner = uid(RECORDING, 5000);
+        for n in 299..=301 {
+            db.execute(
+                "UPDATE mb_recording SET title = 'Zzwhole' WHERE mbid = $1::text::uuid",
+                &[&uid(RECORDING, 5000 + n)],
+            ).await.unwrap();
+            if n == 301 {
+                db.execute(
+                    "UPDATE mb_recording SET title = '#' || title
+                     WHERE mbid BETWEEN $1::text::uuid AND $2::text::uuid",
+                    &[&winner, &uid(RECORDING, 5301)],
+                ).await.unwrap();
+            }
+            db.batch_execute("SELECT public.mb_refresh_search()").await.unwrap();
+            let query = if n == 301 { "%23Zzwhole" } else { "Zzwhole" };
+            let path = format!("/v1/search/suggest?q={query}");
+            let all = typed(&get(&member, &path).await, "track");
+            assert_eq!(all.first(), Some(&winner), "{n} competitors");
+            let filtered = get(&member, &format!("{path}&playable=1")).await;
+            assert_eq!(typed(&filtered, "track"), std::slice::from_ref(&winner), "{n} competitors");
+            assert_eq!(filtered["items"][0]["available"], true);
+        }
 
         for (path, took) in &log.0 {
             eprintln!("{:>6.1} ms  {path}", took.as_secs_f64() * 1000.0);

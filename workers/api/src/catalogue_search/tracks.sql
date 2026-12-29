@@ -14,7 +14,7 @@
 -- Any other row shows the title its release prints at the recording's first position there (read
 -- through `to_jsonb`, so the column may be absent). Everything between the `titles` markers, that arm
 -- included, is left out while the mirror does not vouch for its titles (`catalogue_search::Editions`).
--- Candidates are the 300 most released titles that start with the query, read from the covering
+-- Full search takes the 300 most released titles that start with the query, read from the covering
 -- prefix index (migration 0078) without visiting the heap, so a short prefix costs the same as a
 -- long one. Only when those do not fill the page,
 -- several words add what `<%` finds inside "title artist" (an artist's tracks: "taylor swift");
@@ -22,8 +22,9 @@
 -- the 300 cut and once over everything.
 -- $20 holds the marks a title may open with before the text, empty when a tag narrows the search; a text of
 -- marks alone comes as an empty $1 and its escaped marks in $3.
--- $21 selects prefix-only suggestions. They rank recordings by title similarity and
--- popularity, but choose the title and its release exactly as full search does.
+-- $21 selects prefix-only suggestions. Neither whole-title priority, popularity alone
+-- nor alphabetical order bounds the suggestion score. Use LIMIT NULL on all three
+-- prefix reads and cut the page only after choosing one title per recording.
 WITH marks AS MATERIALIZED (
     -- Where the titles start that open with a mark and then the query: `low`, up to the query's first wildcard, is
     -- read from the prefix index, and `pattern` and `exact` check the rest.
@@ -48,9 +49,9 @@ labelled AS MATERIALIZED (
           ORDER BY rl.release_mbid LIMIT 2000) held
     JOIN public.mb_release r ON r.mbid = held.release_mbid),
 opened AS MATERIALIZED (
-    -- Titles that open with a mark the query lacks, or that the query lost ("#SELFIE", "“Heroes”"): the 300 most
-    -- released behind each mark, those with the query's words and no others first, plus display aliases. They
-    -- score by the title the canonical release prints when confirmed, as if its opening mark were absent.
+    -- Titles behind a mark the query lacks or lost (#SELFIE, “Heroes”), plus display aliases.
+    -- Full search keeps up to 300 per mark with whole titles first. Both paths score the
+    -- confirmed canonical print as if its opening mark were absent.
     SELECT s.* FROM marks m
     CROSS JOIN LATERAL (
         SELECT st.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */st.title) AS title,
@@ -103,7 +104,8 @@ opened AS MATERIALIZED (
           /* titles:begin */ AND (pt.t IS NULL OR pt.marked
             OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14)))
             OR (NOT $21 AND position(' ' in $1) > 0 AND $1 <% pt.t)) /* titles:end */
-        ORDER BY whole DESC, st.pop DESC, st.mbid LIMIT 300) s
+        ORDER BY whole DESC, st.pop DESC, st.mbid
+        LIMIT CASE WHEN NOT $21 THEN 300 END) s
     UNION
     SELECT s.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */d.title), s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
            coalesce(/* titles:begin */pt.t, /* titles:end */d.title) || ' ' || coalesce(s.artist_name, ''),
@@ -204,7 +206,9 @@ starts AS MATERIALIZED (
                                           AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
       /* titles:begin */ AND ($1 <> '' OR $3 = '' OR s.printed IS NULL OR lower(s.printed) LIKE $3 || '%') /* titles:end */
-    ORDER BY lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) LIKE $3 DESC, s.pop DESC, s.mbid ASC LIMIT 300),
+    ORDER BY CASE WHEN NOT $21 THEN lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) LIKE $3 END DESC,
+             CASE WHEN NOT $21 THEN s.pop END DESC, CASE WHEN NOT $21 THEN s.mbid END
+    LIMIT CASE WHEN NOT $21 THEN 300 END),
 bar AS MATERIALIZED (
     -- A score is a similarity, at most 1, plus up to 0.85 for how the title starts, plus the release count's
     -- part. `least` is at most the lowest score in a full page of prefix rows, so a row with fewer releases than
@@ -267,8 +271,8 @@ cand AS (
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
     /* titles:begin *//* editions:begin */
     UNION
-    -- Only a recording search already holds: an edition never makes a small album findable. Each
-    -- way in keeps its first 300 such rows: its start from the prefix index, by title; its words in
+    -- Only a recording search already holds: an edition never makes a small album findable. Full
+    -- search keeps the first 300 rows per arm: its start from the prefix index, by title; its words in
     -- the order `<%` reads them, as "live" or "remastered" names a great many editions.
     SELECT e.mbid, e.title, e.artist_name, e.release_mbid, r.release_group_mbid, e.pop,
            e.title || ' ' || coalesce(e.artist_name, ''), e.title
@@ -276,7 +280,8 @@ cand AS (
            FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
            WHERE lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14))
              AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-           ORDER BY lower(p.title) LIMIT 300)
+           ORDER BY CASE WHEN NOT $21 THEN lower(p.title) END
+           LIMIT CASE WHEN NOT $21 THEN 300 END)
           UNION
           (SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop
            FROM public.mb_search_edition w JOIN public.mb_search_track s ON s.mbid = w.recording_mbid
