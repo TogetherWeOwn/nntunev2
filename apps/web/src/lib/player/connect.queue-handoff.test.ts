@@ -4092,6 +4092,38 @@ test.each([true, false])('Play next keeps the second copy waiting to start (shar
 	expect(computer.queue.snapshot.currentIndex).toBe(second);
 });
 
+test.each([
+	{ pick: 1, remove: false, expected: 4 },
+	{ pick: 3, remove: false, expected: 2 },
+	{ pick: 1, remove: true, expected: 3 },
+	{ pick: 3, remove: true, expected: 2 }
+])('Play next moves one copy past another before the current song (pick $pick, remove moved copy: $remove)', async ({ pick, remove, expected }) => {
+	const { computer, phone, server, wait } = await twoStreams();
+	server.streams = 1;
+	await wait(8_000);
+	const state = computer.queue.snapshot, tracks = [...state.tracks];
+	tracks[3] = entry(2);
+	computer.player.replaceQueue({ ...state, tracks });
+	server.offline.add(phone.id);
+	computer.player.playQueued(pick);
+	await wait(3_000);
+	const started = approvals(computer);
+	await enqueueNext(computer.player as never, [catalogued(2)]);
+	computer.connect.changed();
+	expect(computer.queue.snapshot.tracks[4]).toBe(tracks[1]);
+	expect(computer.queue.snapshot.tracks[2]).toBe(tracks[3]);
+	if (remove) {
+		expect(computer.player.removeQueuedTrack(4)).toBe(true);
+		computer.connect.changed();
+	}
+	server.offline.delete(phone.id);
+	await wait(20_000);
+	const canceled = remove && pick === 1;
+	expect([computer.playing(), phone.playing(), at(computer), approvals(computer) - started])
+		.toEqual([true, canceled, edition(canceled ? 5 : 2), canceled ? 0 : 1]);
+	expect(computer.queue.snapshot.currentIndex).toBe(expected);
+});
+
 test.each(['queue', 'list'])('removing a waiting pick from the %s does not start another copy after a plan reduction', async (source) => {
 	const { computer, phone, server, wait } = await twoStreams();
 	server.streams = 1;

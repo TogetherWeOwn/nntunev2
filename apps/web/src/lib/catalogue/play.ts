@@ -3,7 +3,7 @@ import { captureAuthFence, currentListener, type AccountSession, type Listener }
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { claimPlay, type Claim } from '../latest.js';
-import { appendTracks, currentTrack, insertTracks, insertTracksNext, markTrackIdentity, type QueueState, type Suggestion, type Track } from '../player/queue.js';
+import { appendTracks, currentTrack, insertTracks, markTrackIdentity, planTracksNext, type QueueState, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { type CatalogueTrack } from './client.js';
@@ -122,8 +122,7 @@ async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly
 	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker, isLatest);
 }
 
-/** Match the first, second, etc. copy of each song. Play next consumes existing
- * copies in order, even when two rows share a Track or learn new metadata. */
+/** Pair each source-list occurrence with the corresponding queue row at the press. */
 function matchCopies(rows: readonly Track[], inList: readonly Track[]) {
 	const places = new Map<PlayId, number[]>();
 	for (let i = inList.length - 1; i >= 0; i--) {
@@ -184,11 +183,10 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
 	const before = player.queue.snapshot, playing = currentTrack(before)?.id;
-	const next = insertTracksNext(before, available.map(queuedTrack));
+	const { queue: next, positions } = planTracksNext(before, available.map(queuedTrack));
 	const reordered = next.tracks.length !== before.tracks.length || next.tracks.some((track, index) => track.id !== before.tracks[index]?.id);
 	// The song that plays stays where it is, but every copy of it can learn its artist from this row.
 	if (reordered) {
-		const positions = matchCopies(before.tracks, next.tracks);
 		if (!player.replaceQueue(next, (at) => positions[at])) return;
 	} else if (next !== before && !commitEnriched(player, next)) return;
 	const moved = available.filter((track) => playId(track) !== playing);
