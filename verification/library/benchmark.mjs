@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -11,7 +12,9 @@ const REPO_ROOT = resolve(LIBRARY_DIR, '../..');
 const WEB_DIR = join(REPO_ROOT, 'apps/web');
 const DEFAULT_PORT = 4173;
 const EXTRA_MEDIAN_BUDGET_MS = 5 * 60 * 1000;
-export const PILOT_MIN_EXPECTED_TESTS = 7;
+const SHA40 = /^[0-9a-f]{40}$/;
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
+export const PILOT_MIN_EXPECTED_TESTS = 8;
 
 export function median(values) {
 	if (values.length === 0) return null;
@@ -98,7 +101,10 @@ export function isPlaywrightRunOk(side, exitCode, stats, evidenceSummary) {
 		stats.retries === 0 &&
 		stats.skipped === 0 &&
 		stats.expected >= minimumExpected;
-	return exitCode === 0 && parsedOk && (evidenceSummary === null || evidenceSummary.liveOk === true);
+	const evidenceOk =
+		evidenceSummary === null ||
+		(evidenceSummary.liveOk === true && evidenceSummary.crossTabOk !== false);
+	return exitCode === 0 && parsedOk && evidenceOk;
 }
 
 export function summarizeSide(runs) {
@@ -169,60 +175,165 @@ export function evaluateComparison(setup, baselineRuns, pilotRuns, options = {})
 	};
 }
 
-function defaultIsPidAlive(pid) {
-	if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return error?.code === 'EPERM';
-	}
+export function stripAnsi(text) {
+	return text.replace(ANSI_ESCAPE, '');
 }
 
-export function acquirePortLock(port, lockDir = tmpdir(), isPidAlive = defaultIsPidAlive) {
-	mkdirSync(lockDir, { recursive: true });
-	const lockPath = join(lockDir, `nntune-library-benchmark-port-${port}.lock`);
-	const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-	const payload = JSON.stringify({ pid: process.pid, port, token, createdAt: new Date().toISOString() });
-
-	for (let attempt = 0; attempt < 2; attempt++) {
-		try {
-			const fd = openSync(lockPath, 'wx');
-			try {
-				writeSync(fd, `${payload}\n`, 0, 'utf8');
-			} finally {
-				closeSync(fd);
-			}
-			let released = false;
-			return {
-				lockPath,
-				release() {
-					if (released) return;
-					released = true;
-					try {
-						const current = JSON.parse(readFileSync(lockPath, 'utf8'));
-						if (current?.token === token) rmSync(lockPath, { force: true });
-					} catch {}
-				}
-			};
-		} catch (error) {
-			if (error?.code !== 'EEXIST') throw error;
-			let holderPid = null;
-			try {
-				const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
-				holderPid = typeof existing?.pid === 'number' ? existing.pid : null;
-			} catch {}
-			if (holderPid !== null && isPidAlive(holderPid)) {
-				throw new Error(`Port ${port} is already locked by benchmark pid ${holderPid} (${lockPath})`);
-			}
-			if (attempt === 0 && holderPid !== null) {
-				rmSync(lockPath, { force: true });
-				continue;
-			}
-			throw new Error(`Port ${port} is already locked (${lockPath})`);
-		}
+export function expectedBuildShaFor(headSha, webDirtyFingerprint = '') {
+	if (!SHA40.test(headSha)) {
+		throw new Error(`Expected a 40-character git HEAD SHA, got: ${headSha}`);
 	}
-	throw new Error(`Could not acquire benchmark port lock for ${port}`);
+	if (!webDirtyFingerprint) return headSha;
+	return createHash('sha256').update(`dirty:${headSha}:${webDirtyFingerprint}`).digest('hex').slice(0, 40);
+}
+
+export function readWebDirtyFingerprint(repoRoot = REPO_ROOT) {
+	const status = spawnSync('git', ['status', '--porcelain', '--untracked-files=all', '--', 'apps/web'], {
+		cwd: repoRoot,
+		encoding: 'utf8'
+	});
+	if (status.status !== 0) {
+		throw new Error(`Could not inspect apps/web git status: ${(status.stderr ?? '').trim()}`);
+	}
+	const lines = (status.stdout ?? '').trim();
+	if (!lines) return '';
+	const diff = spawnSync('git', ['diff', 'HEAD', '--', 'apps/web'], {
+		cwd: repoRoot,
+		encoding: 'utf8',
+		maxBuffer: 20 * 1024 * 1024
+	});
+	return `${lines}\n${diff.stdout ?? ''}`;
+}
+
+export function verifyExistingBuild({ headSha, webDir = WEB_DIR, webDirtyFingerprint = '' }) {
+	if (!SHA40.test(headSha)) {
+		throw new Error(`Cannot verify existing build without a 40-character git HEAD SHA (got ${headSha})`);
+	}
+	if (webDirtyFingerprint) {
+		throw new Error('Cannot use --skip-build with uncommitted changes under apps/web; rerun without --skip-build');
+	}
+	const manifestPath = join(webDir, '.svelte-kit/cloudflare-tmp/document-shells.json');
+	let manifest;
+	try {
+		manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+	} catch {
+		throw new Error(`Missing or unreadable apps/web build manifest (${manifestPath}); rerun without --skip-build`);
+	}
+	const builtSha = typeof manifest?.sha === 'string' ? manifest.sha : 'missing';
+	if (builtSha !== headSha) {
+		throw new Error(
+			`Existing apps/web build revision (${builtSha}) does not match HEAD (${headSha}); rerun without --skip-build`
+		);
+	}
+	return builtSha;
+}
+
+function spawnKernelLockHolder(lockPath) {
+	const tryFlock = () =>
+		spawn('flock', ['-n', lockPath, 'sh', '-c', 'printf "LOCKED\\n"; exec cat'], {
+			stdio: ['pipe', 'pipe', 'pipe']
+		});
+	const tryPython = () =>
+		spawn(
+			'python3',
+			[
+				'-c',
+				'import fcntl, sys\nf = open(sys.argv[1], "a+")\nfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nprint("LOCKED", flush=True)\nsys.stdin.read()\n',
+				lockPath
+			],
+			{ stdio: ['pipe', 'pipe', 'pipe'] }
+		);
+
+	return new Promise((resolveLock, rejectLock) => {
+		const attach = (child, allowFallback) => {
+			let stdout = '';
+			let stderr = '';
+			let settled = false;
+			child.stdin?.on('error', () => {});
+			const fail = (error) => {
+				if (settled) return;
+				settled = true;
+				try {
+					child.stdin?.end();
+					child.kill('SIGTERM');
+				} catch {}
+				rejectLock(error);
+			};
+			child.on('error', (error) => {
+				if (allowFallback && error?.code === 'ENOENT') {
+					attach(tryPython(), false);
+					return;
+				}
+				fail(error);
+			});
+			child.stdout.on('data', (chunk) => {
+				stdout += String(chunk);
+				if (!settled && stdout.includes('LOCKED\n')) {
+					settled = true;
+					resolveLock(child);
+				}
+			});
+			child.stderr.on('data', (chunk) => {
+				stderr = (stderr + String(chunk)).slice(-400);
+			});
+			child.once('exit', (code, signal) => {
+				if (settled) return;
+				settled = true;
+				const detail = stderr.trim();
+				rejectLock(
+					new Error(
+						`Another library benchmark is already running for this checkout (${lockPath})${
+							detail ? `: ${detail}` : code !== null ? ` (exit ${code})` : ` (signal ${signal})`
+						}`
+					)
+				);
+			});
+		};
+		attach(tryFlock(), true);
+	});
+}
+
+export async function acquireCheckoutLock(repoRoot = REPO_ROOT, lockDir = tmpdir()) {
+	mkdirSync(lockDir, { recursive: true });
+	let canonicalRoot = resolve(repoRoot);
+	try {
+		canonicalRoot = realpathSync(canonicalRoot);
+	} catch {}
+	const checkoutId = createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 16);
+	const lockPath = join(lockDir, `nntune-library-benchmark-checkout-${checkoutId}.lock`);
+	const child = await spawnKernelLockHolder(lockPath);
+	let released = false;
+	return {
+		lockPath,
+		async release() {
+			if (released) return;
+			released = true;
+			if (child.exitCode !== null || child.signalCode !== null) return;
+			const exited = new Promise((resolveExit) => {
+				child.once('exit', () => resolveExit());
+				child.once('close', () => resolveExit());
+			});
+			try {
+				child.stdin?.end();
+			} catch {}
+			const sigtermTimer = setTimeout(() => {
+				try {
+					child.kill('SIGTERM');
+				} catch {}
+			}, 500);
+			const sigkillTimer = setTimeout(() => {
+				try {
+					child.kill('SIGKILL');
+				} catch {}
+			}, 2_000);
+			try {
+				await Promise.race([exited, new Promise((resolveTimeout) => setTimeout(resolveTimeout, 3_000))]);
+			} finally {
+				clearTimeout(sigtermTimer);
+				clearTimeout(sigkillTimer);
+			}
+		}
+	};
 }
 
 export function parseArgs(argv) {
@@ -262,21 +373,61 @@ function childEnv(extra = {}) {
 	return env;
 }
 
-async function waitForServer(url, previewProcess, timeoutMs = 30_000) {
+export async function waitForServer(
+	url,
+	previewProcess,
+	{
+		expectedBuildSha,
+		getStdout,
+		timeoutMs = 30_000,
+		pollMs = 250,
+		fetchImpl = fetch,
+		makeProbeId = () => randomBytes(8).toString('hex')
+	}
+) {
 	const deadline = Date.now() + timeoutMs;
 	let lastError = 'no response';
 	while (Date.now() < deadline) {
 		if (previewProcess.exitCode !== null || previewProcess.signalCode !== null) {
 			throw new Error(`Owned preview server exited early (code=${previewProcess.exitCode}, signal=${previewProcess.signalCode})`);
 		}
+		const probeId = makeProbeId();
 		try {
-			const response = await fetch(`${url}/login`, { redirect: 'manual' });
-			if (response.status >= 200 && response.status < 500) return;
-			lastError = `HTTP ${response.status}`;
+			const loginResponse = await fetchImpl(`${url}/login`, {
+				redirect: 'manual',
+				headers: { 'cf-ray': `${probeId}-nnt` }
+			});
+			const returnedId = loginResponse.headers?.get?.('x-request-id');
+			if (loginResponse.status !== 200) {
+				lastError = `/login returned HTTP ${loginResponse.status}`;
+			} else if (returnedId !== probeId) {
+				lastError = `/login x-request-id (${returnedId ?? 'missing'}) did not match probe ${probeId}`;
+			} else {
+				const buildResponse = await fetchImpl(`${url}/api/build`, { redirect: 'manual' });
+				const buildBody = buildResponse.status === 200 ? await buildResponse.json().catch(() => null) : null;
+				const servedSha = typeof buildBody?.sha === 'string' ? buildBody.sha : 'missing';
+				if (buildResponse.status !== 200 || servedSha !== expectedBuildSha) {
+					lastError = `/api/build returned status=${buildResponse.status} sha=${servedSha} (expected ${expectedBuildSha})`;
+				} else {
+					const flushDeadline = Math.min(deadline, Date.now() + Math.max(pollMs, 50));
+					while (Date.now() <= flushDeadline) {
+						if (previewProcess.exitCode !== null || previewProcess.signalCode !== null) {
+							throw new Error(`Owned preview server exited early (code=${previewProcess.exitCode}, signal=${previewProcess.signalCode})`);
+						}
+						const out = stripAnsi(getStdout());
+						if (out.includes(probeId) && out.includes(expectedBuildSha)) {
+							return;
+						}
+						await new Promise((resolveDelay) => setTimeout(resolveDelay, Math.min(25, pollMs)));
+					}
+					lastError = `responding server did not emit owned preview request log for probe ${probeId}`;
+				}
+			}
 		} catch (error) {
+			if (error instanceof Error && error.message.includes('Owned preview server exited early')) throw error;
 			lastError = error instanceof Error ? error.message : String(error);
 		}
-		await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+		await new Promise((resolveDelay) => setTimeout(resolveDelay, pollMs));
 	}
 	throw new Error(`Preview server at ${url} did not become ready: ${lastError}`);
 }
@@ -335,6 +486,7 @@ function runPlaywrightSide(step, baseURL, evidenceDir) {
 			const data = JSON.parse(readFileSync(evidenceFile, 'utf8'));
 			evidenceSummary = {
 				liveOk: Boolean(data?.live?.ok),
+				crossTabOk: Boolean(data?.crossTab?.ok),
 				crossTabInvalidated: Boolean(data?.crossTab?.invalidatedOpenTab),
 				negativeFaults: (data?.negativeReplays ?? []).map((item) => item.fault),
 				...(pairIndex === 1 ? { sample: data } : {})
@@ -368,22 +520,27 @@ function runPlaywrightSide(step, baseURL, evidenceDir) {
 async function main() {
 	const args = parseArgs(process.argv.slice(2));
 	const baseURL = `http://localhost:${args.port}`;
+	const headSha = gitHead();
 	const setup = { ok: false, buildMs: 0, serverStartMs: 0, error: null };
 	let runError = null;
 	const baselineRuns = [];
 	const pilotRuns = [];
 	const schedule = buildRunSchedule(args.runs);
 	let previewProcess = null;
-	let portLock = null;
+	let checkoutLock = null;
 
 	try {
-		portLock = acquirePortLock(args.port);
+		checkoutLock = await acquireCheckoutLock(REPO_ROOT);
 		await assertPortFree(baseURL);
-		if (!args.skipBuild) {
+		const webDirtyFingerprint = readWebDirtyFingerprint(REPO_ROOT);
+		const expectedBuildSha = expectedBuildShaFor(headSha, webDirtyFingerprint);
+		if (args.skipBuild) {
+			verifyExistingBuild({ headSha, webDir: WEB_DIR, webDirtyFingerprint });
+		} else {
 			const buildStart = performance.now();
 			const build = spawnSync('pnpm', ['--dir', WEB_DIR, 'build', '--mode', 'browser-fixtures'], {
 				cwd: REPO_ROOT,
-				env: childEnv(),
+				env: childEnv({ BUILD_SHA: expectedBuildSha }),
 				encoding: 'utf8',
 				maxBuffer: 20 * 1024 * 1024
 			});
@@ -394,6 +551,7 @@ async function main() {
 		}
 
 		const serverStart = performance.now();
+		let previewStdout = '';
 		let previewStderr = '';
 		previewProcess = spawn(
 			'pnpm',
@@ -405,11 +563,17 @@ async function main() {
 				detached: true
 			}
 		);
+		previewProcess.stdout?.on('data', (chunk) => {
+			previewStdout = (previewStdout + String(chunk)).slice(-16_000);
+		});
 		previewProcess.stderr?.on('data', (chunk) => {
-			previewStderr = (previewStderr + String(chunk)).slice(-1000);
+			previewStderr = (previewStderr + String(chunk)).slice(-4_000);
 		});
 		try {
-			await waitForServer(baseURL, previewProcess);
+			await waitForServer(baseURL, previewProcess, {
+				expectedBuildSha,
+				getStdout: () => previewStdout
+			});
 		} catch (error) {
 			const detail = previewStderr.trim();
 			throw new Error(`${error instanceof Error ? error.message : String(error)}${detail ? ` (${detail})` : ''}`);
@@ -419,6 +583,11 @@ async function main() {
 
 		try {
 			for (const step of schedule) {
+				if (previewProcess.exitCode !== null || previewProcess.signalCode !== null) {
+					throw new Error(
+						`Owned preview server exited before pair ${step.pairIndex} ${step.side} (code=${previewProcess.exitCode}, signal=${previewProcess.signalCode})`
+					);
+				}
 				const run = runPlaywrightSide(step, baseURL, args.evidenceDir);
 				if (step.side === 'baseline') baselineRuns.push(run);
 				else pilotRuns.push(run);
@@ -430,7 +599,7 @@ async function main() {
 		setup.error = error instanceof Error ? error.message : String(error);
 	} finally {
 		await stopOwnedProcess(previewProcess);
-		portLock?.release();
+		await checkoutLock?.release();
 	}
 
 	const summary = evaluateComparison(setup, baselineRuns, pilotRuns, {
@@ -439,7 +608,7 @@ async function main() {
 	});
 	const report = {
 		timestamp: new Date().toISOString(),
-		head: gitHead(),
+		head: headSha,
 		nodeVersion: process.version,
 		cpus: cpus().length,
 		loadavg: loadavg(),

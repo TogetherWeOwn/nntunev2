@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
+	evaluateCrossTabSwitch,
 	evaluateJourney,
 	REQUIRED_STEPS,
 	validateJourneyMap,
+	type CrossTabObservation,
 	type JourneyMap,
 	type JourneyObservation,
 	type SurfaceObservation
@@ -306,4 +308,172 @@ test('synthetic API router records unrecognized GET calls, unknown-target like w
 	assert.ok(codes.includes('unexpected-write'));
 	assert.ok(codes.includes('unexpected-network'));
 	assert.equal(SESSION_BINDING_HEADER, 'x-nntune-session-binding');
+});
+
+test('synthetic API router enforces session binding on GET /v1/me/taste/session', () => {
+	const map = loadMap();
+	const origin = 'http://localhost:4173';
+	const router = createSyntheticLibraryRouter(origin, map, { kind: 'none' });
+	const cookieA = `${SYNTHETIC_SESSION_COOKIE}=${map.accounts.a.id}`;
+
+	const matched = router.handle({
+		url: `${origin}/v1/me/taste/session`,
+		method: 'GET',
+		resourceType: 'fetch',
+		cookieHeader: cookieA,
+		bindingHeader: map.accounts.a.sessionBinding,
+		jsonBody: null
+	});
+	assert.equal(matched.action, 'fulfill');
+	assert.equal(matched.status, 200);
+	assert.deepEqual(router.unexpectedRequests, []);
+
+	for (const badBinding of [null, map.accounts.b.sessionBinding]) {
+		const res = router.handle({
+			url: `${origin}/v1/me/taste/session`,
+			method: 'GET',
+			resourceType: 'fetch',
+			cookieHeader: cookieA,
+			bindingHeader: badBinding,
+			jsonBody: null
+		});
+		assert.equal(res.action, 'fulfill');
+		assert.equal(res.status, 412);
+	}
+	assert.deepEqual(router.unexpectedRequests, [
+		'GET /v1/me/taste/session [session_binding_mismatch]',
+		'GET /v1/me/taste/session [session_binding_mismatch]'
+	]);
+});
+
+test('synthetic API router records unrecognized pre-sign-in API requests and strips external URL credentials and queries', () => {
+	const map = loadMap();
+	const origin = 'http://localhost:4173';
+	const router = createSyntheticLibraryRouter(origin, map, { kind: 'none' });
+
+	const knownShellProbe = router.handle({
+		url: `${origin}/v1/me/likes`,
+		method: 'GET',
+		resourceType: 'fetch',
+		cookieHeader: null,
+		bindingHeader: null,
+		jsonBody: null
+	});
+	assert.equal(knownShellProbe.action, 'fulfill');
+	assert.equal(knownShellProbe.status, 401);
+	assert.deepEqual(router.unexpectedRequests, []);
+
+	const unknownPreLoginGet = router.handle({
+		url: `${origin}/v1/me/unknown-before-login?secret=1`,
+		method: 'GET',
+		resourceType: 'fetch',
+		cookieHeader: null,
+		bindingHeader: null,
+		jsonBody: null
+	});
+	assert.equal(unknownPreLoginGet.action, 'fulfill');
+	assert.equal(unknownPreLoginGet.status, 401);
+
+	const preLoginWrite = router.handle({
+		url: `${origin}/v1/me/likes/track/${map.tracks.primary.likeTargetId}`,
+		method: 'PUT',
+		resourceType: 'fetch',
+		cookieHeader: null,
+		bindingHeader: null,
+		jsonBody: null
+	});
+	assert.equal(preLoginWrite.action, 'fulfill');
+	assert.equal(preLoginWrite.status, 401);
+
+	const externalMedia = router.handle({
+		url: 'https://user:pass@cdn.example.test/audio/song.m4a?token=bearer-secret#frag',
+		method: 'GET',
+		resourceType: 'media',
+		cookieHeader: null,
+		bindingHeader: null,
+		jsonBody: null
+	});
+	assert.equal(externalMedia.action, 'abort');
+
+	const opaqueData = router.handle({
+		url: 'data:text/plain;base64,c2VjcmV0',
+		method: 'GET',
+		resourceType: 'fetch',
+		cookieHeader: null,
+		bindingHeader: null,
+		jsonBody: null
+	});
+	assert.equal(opaqueData.action, 'abort');
+
+	assert.deepEqual(router.unexpectedRequests, [
+		'GET /v1/me/unknown-before-login',
+		`PUT /v1/me/likes/track/${map.tracks.primary.likeTargetId}`,
+		'GET https://cdn.example.test/audio/song.m4a',
+		'GET data:'
+	]);
+	for (const entry of router.unexpectedRequests) {
+		assert.doesNotMatch(entry, /user|pass|bearer-secret|frag|c2VjcmV0|secret=1/);
+	}
+});
+
+test('evaluateCrossTabSwitch catches lost Member A like on return and Member B DELETE writes', () => {
+	const map = loadMap();
+	const cleanCrossTab: CrossTabObservation = {
+		invalidatedOpenTab: true,
+		asB: { ...EMPTY_SURFACE },
+		returnedA: { ...LIKED_SURFACE },
+		afterCleanupA: { ...EMPTY_SURFACE },
+		writes: [
+			{ accountId: map.accounts.a.id, method: 'PUT', targetId: map.tracks.primary.likeTargetId, bindingMatched: true },
+			{ accountId: map.accounts.a.id, method: 'DELETE', targetId: map.tracks.primary.likeTargetId, bindingMatched: true }
+		],
+		unexpectedRequests: []
+	};
+	assert.deepEqual(evaluateCrossTabSwitch(map, cleanCrossTab), { ok: true, failures: [] });
+
+	const lostOnReturn = evaluateCrossTabSwitch(map, {
+		...cleanCrossTab,
+		returnedA: { ...EMPTY_SURFACE }
+	});
+	assert.equal(lostOnReturn.ok, false);
+	assert.ok(lostOnReturn.failures.some((failure) => failure.code === 'lost-like-after-return'));
+
+	const memberBDelete = evaluateCrossTabSwitch(map, {
+		...cleanCrossTab,
+		writes: [
+			cleanCrossTab.writes[0]!,
+			{ accountId: map.accounts.b.id, method: 'DELETE', targetId: map.tracks.primary.likeTargetId, bindingMatched: true },
+			cleanCrossTab.writes[1]!
+		]
+	});
+	assert.equal(memberBDelete.ok, false);
+	assert.deepEqual(
+		memberBDelete.failures.map((failure) => failure.code),
+		['unexpected-write']
+	);
+
+	const dropRouter = createSyntheticLibraryRouter('http://localhost:4173', map, {
+		kind: 'drop-like-on-other-sign-in',
+		triggerAccountId: map.accounts.b.id,
+		victimAccountId: map.accounts.a.id,
+		trackId: map.tracks.primary.likeTargetId
+	});
+	dropRouter.handle({
+		url: `http://localhost:4173/v1/me/likes/track/${map.tracks.primary.likeTargetId}`,
+		method: 'PUT',
+		resourceType: 'fetch',
+		cookieHeader: `${SYNTHETIC_SESSION_COOKIE}=member-a`,
+		bindingHeader: map.accounts.a.sessionBinding,
+		jsonBody: null
+	});
+	assert.deepEqual(dropRouter.likedIdsFor('member-a'), [map.tracks.primary.likeTargetId]);
+	dropRouter.handle({
+		url: 'http://localhost:4173/v1/auth/magic/finish',
+		method: 'POST',
+		resourceType: 'fetch',
+		cookieHeader: null,
+		bindingHeader: null,
+		jsonBody: { token: map.accounts.b.magicToken }
+	});
+	assert.deepEqual(dropRouter.likedIdsFor('member-a'), []);
 });

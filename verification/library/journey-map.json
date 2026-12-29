@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"journey": "nntune-library-likes",
 	"goal": "Prove NNTune library likes persist for the correct member across reload and account switches.",
-	"lastVerifiedVersion": "178cca9abd8943a1e542c994afc28fbb29f9df53",
+	"lastVerifiedVersion": "8abe7a3cfbaea7437b2635e297206e97cc9fb7aa",
 	"evidenceBoundary": {
 		"claimScope": "synthetic-ui-and-client-isolation",
 		"sessionCookie": "nntune_synthetic_session (HttpOnly, SameSite=Lax over http://localhost; browsers reject __Host-nntune-session Secure cookies on non-HTTPS origins per e2e/helpers/accounts.ts)",

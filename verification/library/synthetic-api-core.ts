@@ -95,11 +95,31 @@ export function createSyntheticLibraryRouter(
 		duration_ms: track.durationMs
 	}));
 	const knownTargets = new Set(tracks.map((track) => track.like_target_id));
+	const allowedGetPaths = new Set([
+		libraryApiPath,
+		'/v1/me/likes/session',
+		'/v1/me/likes',
+		'/v1/me/taste/session',
+		'/v1/me/playlists',
+		'/v1/me/playlist-folders',
+		'/v1/me/library',
+		'/v1/me/hidden',
+		'/v1/me/subscription',
+		'/v1/me/taste-exclusions',
+		'/v1/releases',
+		...OPTIONAL_SHELL_GET_404
+	]);
 	const writes: WriteEvent[] = [];
 	const unexpectedRequests: string[] = [];
 
-	const recordUnexpected = (method: string, url: URL) => {
-		unexpectedRequests.push(`${method} ${url.origin === origin ? url.pathname : url.href}`);
+	const recordUnexpected = (method: string, url: URL, reason?: string) => {
+		const target =
+			url.origin === origin
+				? url.pathname
+				: url.origin !== 'null'
+					? `${url.origin}${url.pathname}`
+					: url.protocol;
+		unexpectedRequests.push(reason ? `${method} ${target} [${reason}]` : `${method} ${target}`);
 	};
 
 	const handle = (request: SyntheticRequest): SyntheticAction => {
@@ -125,6 +145,9 @@ export function createSyntheticLibraryRouter(
 			const token = typeof body?.token === 'string' ? body.token : '';
 			const account = byToken.get(token);
 			if (!account) return { action: 'fulfill', status: 401, json: { code: 'invalid_token' } };
+			if (fault.kind === 'drop-like-on-other-sign-in' && account.id === fault.triggerAccountId) {
+				store.get(fault.victimAccountId)?.delete(fault.trackId);
+			}
 			return {
 				action: 'fulfill',
 				status: 200,
@@ -149,6 +172,12 @@ export function createSyntheticLibraryRouter(
 		const accountId = readAccountCookie(request.cookieHeader);
 		const account = accountId ? accounts.get(accountId) : undefined;
 		if (!account) {
+			const knownUnauthProbe =
+				(method === 'GET' && allowedGetPaths.has(pathname)) ||
+				(method === 'POST' && pathname === '/v1/me/devices/sync');
+			if (!knownUnauthProbe) {
+				recordUnexpected(method, url);
+			}
 			return { action: 'fulfill', status: 401, json: { code: 'unauthorized' } };
 		}
 
@@ -177,6 +206,10 @@ export function createSyntheticLibraryRouter(
 				return { action: 'fulfill', status: 200, json: { session_binding: account.sessionBinding, items } };
 			}
 			if (pathname === '/v1/me/taste/session') {
+				if (request.bindingHeader !== account.sessionBinding) {
+					recordUnexpected(method, url, 'session_binding_mismatch');
+					return { action: 'fulfill', status: 412, json: { code: 'session_binding_mismatch' } };
+				}
 				const items = visibleLikesFor(account.id, store, fault).map((targetId) => ({
 					kind: 'track',
 					target_id: targetId,

@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
-	acquirePortLock,
+	acquireCheckoutLock,
 	buildPlaywrightInvocation,
 	buildRunSchedule,
 	evaluateComparison,
+	expectedBuildShaFor,
 	isPlaywrightRunOk,
 	median,
 	parseArgs,
 	parsePlaywrightJson,
 	PILOT_MIN_EXPECTED_TESTS,
-	summarizeSide
+	summarizeSide,
+	verifyExistingBuild,
+	waitForServer
 } from './benchmark.mjs';
 import { buildBaselinePlaywrightConfig, buildPilotPlaywrightConfig } from './playwright-configs.mjs';
 
@@ -73,6 +77,8 @@ test('parsePlaywrightJson extracts pass, fail, skip, flaky, retry, and error det
 test('isPlaywrightRunOk rejects flaky or retried runs and accepts clean runs', () => {
 	const clean = { expected: PILOT_MIN_EXPECTED_TESTS, unexpected: 0, flaky: 0, skipped: 0, retries: 0 };
 	assert.equal(isPlaywrightRunOk('pilot-d', 0, clean, { liveOk: true }), true);
+	assert.equal(isPlaywrightRunOk('pilot-d', 0, clean, { liveOk: true, crossTabOk: true }), true);
+	assert.equal(isPlaywrightRunOk('pilot-d', 0, clean, { liveOk: true, crossTabOk: false }), false);
 	assert.equal(isPlaywrightRunOk('pilot-d', 0, { ...clean, flaky: 1 }, { liveOk: true }), false);
 	assert.equal(isPlaywrightRunOk('pilot-d', 0, { ...clean, retries: 1 }, { liveOk: true }), false);
 	assert.equal(isPlaywrightRunOk('pilot-d', 0, { ...clean, expected: PILOT_MIN_EXPECTED_TESTS - 1 }, { liveOk: true }), false);
@@ -150,23 +156,169 @@ test('playwright configs disable stale server reuse and route both benchmark sid
 	assert.ok(pilotCall.args.some((arg) => arg.endsWith('playwright.config.ts')));
 });
 
-test('acquirePortLock blocks concurrent benchmarks on the same port and recovers stale dead-PID locks', () => {
-	const dir = mkdtempSync(join(tmpdir(), 'nntune-port-lock-test-'));
+test('acquireCheckoutLock enforces one benchmark per checkout and recovers automatically on crash or malformed files', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'nntune-checkout-lock-test-'));
+	const checkout = join(dir, 'repo');
+	const lockDir = join(dir, 'locks');
+	mkdirSync(checkout, { recursive: true });
 	try {
-		const first = acquirePortLock(4321, dir, () => true);
-		assert.throws(() => acquirePortLock(4321, dir, () => true), /already locked by benchmark pid/);
-		first.release();
+		const first = await acquireCheckoutLock(checkout, lockDir);
+		await assert.rejects(
+			() => acquireCheckoutLock(checkout, lockDir),
+			/Another library benchmark is already running for this checkout/
+		);
+		await first.release();
 
-		const second = acquirePortLock(4321, dir, () => true);
-		second.release();
+		// Empty or malformed bytes left in the lock file never block a new run.
+		writeFileSync(first.lockPath, '{broken json', 'utf8');
+		const recoveredMalformed = await acquireCheckoutLock(checkout, lockDir);
+		await recoveredMalformed.release();
 
-		const stalePath = join(dir, 'nntune-library-benchmark-port-4321.lock');
-		writeFileSync(stalePath, JSON.stringify({ pid: 999_999, port: 4321, token: 'stale' }), 'utf8');
-		const recovered = acquirePortLock(4321, dir, () => false);
-		recovered.release();
+		// A hard crash (SIGKILL) releases the OS kernel flock immediately without PID guessing.
+		const benchmarkModuleUrl = new URL('./benchmark.mjs', import.meta.url).href;
+		const holder = spawn(
+			process.execPath,
+			[
+				'--input-type=module',
+				'-e',
+				`import { acquireCheckoutLock } from ${JSON.stringify(benchmarkModuleUrl)};
+				await acquireCheckoutLock(${JSON.stringify(checkout)}, ${JSON.stringify(lockDir)});
+				process.stdout.write('HELD\\n');
+				setInterval(() => {}, 60_000);`
+			],
+			{ stdio: ['ignore', 'pipe', 'pipe'] }
+		);
+		await new Promise((resolveReady, rejectReady) => {
+			let out = '';
+			holder.stdout.on('data', (chunk) => {
+				out += String(chunk);
+				if (out.includes('HELD\n')) resolveReady();
+			});
+			holder.once('exit', (code) => rejectReady(new Error(`holder exited early (${code})`)));
+		});
+
+		await assert.rejects(
+			() => acquireCheckoutLock(checkout, lockDir),
+			/Another library benchmark is already running for this checkout/
+		);
+		holder.kill('SIGKILL');
+		await new Promise((resolveExit) => holder.once('exit', () => resolveExit()));
+
+		let afterKill = null;
+		for (let attempt = 0; attempt < 20; attempt++) {
+			try {
+				afterKill = await acquireCheckoutLock(checkout, lockDir);
+				break;
+			} catch {
+				await new Promise((delay) => setTimeout(delay, 25));
+			}
+		}
+		assert.ok(afterKill, 'lock should release immediately after holder is SIGKILLed');
+		await afterKill.release();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test('verifyExistingBuild rejects missing, stale, unknown, and dirty-tree artifacts for --skip-build', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'nntune-build-verify-test-'));
+	const headSha = 'a'.repeat(40);
+	const staleSha = 'b'.repeat(40);
+	try {
+		assert.throws(() => verifyExistingBuild({ headSha, webDir: dir }), /Missing or unreadable/);
+
+		const manifestDir = join(dir, '.svelte-kit/cloudflare-tmp');
+		mkdirSync(manifestDir, { recursive: true });
+		const manifestPath = join(manifestDir, 'document-shells.json');
+
+		writeFileSync(manifestPath, JSON.stringify({ sha: 'unknown', shells: {} }), 'utf8');
+		assert.throws(() => verifyExistingBuild({ headSha, webDir: dir }), /does not match HEAD/);
+
+		writeFileSync(manifestPath, JSON.stringify({ sha: staleSha, shells: {} }), 'utf8');
+		assert.throws(() => verifyExistingBuild({ headSha, webDir: dir }), /does not match HEAD/);
+
+		writeFileSync(manifestPath, JSON.stringify({ sha: headSha, shells: {} }), 'utf8');
+		assert.throws(
+			() => verifyExistingBuild({ headSha, webDir: dir, webDirtyFingerprint: ' M apps/web/src/app.css' }),
+			/uncommitted changes/
+		);
+		assert.equal(verifyExistingBuild({ headSha, webDir: dir, webDirtyFingerprint: '' }), headSha);
+
+		const dirtySha = expectedBuildShaFor(headSha, ' M apps/web/src/routes/library/liked/+page.svelte');
+		assert.match(dirtySha, /^[0-9a-f]{40}$/);
+		assert.notEqual(dirtySha, headSha);
+		writeFileSync(manifestPath, JSON.stringify({ sha: dirtySha, shells: {} }), 'utf8');
+		assert.throws(() => verifyExistingBuild({ headSha, webDir: dir, webDirtyFingerprint: '' }), /does not match HEAD/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('waitForServer rejects rogue servers, mismatched build SHAs, and non-200 /login responses', async () => {
+	const expectedBuildSha = 'c'.repeat(40);
+	const probeId = '0123456789abcdef';
+	const alive = () => ({ exitCode: null, signalCode: null });
+
+	// Rogue server responds 200 to /login and /api/build, but owned preview stdout never logged the probe.
+	await assert.rejects(
+		() =>
+			waitForServer('http://localhost:4173', alive(), {
+				expectedBuildSha,
+				getStdout: () => '',
+				timeoutMs: 120,
+				pollMs: 20,
+				makeProbeId: () => probeId,
+				fetchImpl: async (url) =>
+					String(url).endsWith('/login')
+						? new Response('ok', { status: 200, headers: { 'x-request-id': probeId } })
+						: Response.json({ sha: expectedBuildSha }, { status: 200 })
+			}),
+		/owned preview request log/
+	);
+
+	// Owned preview prints the probe, but /api/build reports a stale SHA.
+	await assert.rejects(
+		() =>
+			waitForServer('http://localhost:4173', alive(), {
+				expectedBuildSha,
+				getStdout: () => `request_id: '${probeId}', build_sha: '${expectedBuildSha}'`,
+				timeoutMs: 120,
+				pollMs: 20,
+				makeProbeId: () => probeId,
+				fetchImpl: async (url) =>
+					String(url).endsWith('/login')
+						? new Response('ok', { status: 200, headers: { 'x-request-id': probeId } })
+						: Response.json({ sha: 'd'.repeat(40) }, { status: 200 })
+			}),
+		/sha=dddd/
+	);
+
+	// Non-200 /login is rejected even if below 500.
+	await assert.rejects(
+		() =>
+			waitForServer('http://localhost:4173', alive(), {
+				expectedBuildSha,
+				getStdout: () => `request_id: '${probeId}', build_sha: '${expectedBuildSha}'`,
+				timeoutMs: 120,
+				pollMs: 20,
+				makeProbeId: () => probeId,
+				fetchImpl: async () => new Response('not found', { status: 404, headers: { 'x-request-id': probeId } })
+			}),
+		/\/login returned HTTP 404/
+	);
+
+	// Owned preview emitting the matching probe ID and expected build SHA passes.
+	await waitForServer('http://localhost:4173', alive(), {
+		expectedBuildSha,
+		getStdout: () => `fields: { request_id: '${probeId}', build_sha: '${expectedBuildSha}' }`,
+		timeoutMs: 200,
+		pollMs: 20,
+		makeProbeId: () => probeId,
+		fetchImpl: async (url) =>
+			String(url).endsWith('/login')
+				? new Response('ok', { status: 200, headers: { 'x-request-id': probeId } })
+				: Response.json({ sha: expectedBuildSha }, { status: 200 })
+	});
 });
 
 test('relative evidence paths stay anchored to the caller when pnpm changes directories', () => {

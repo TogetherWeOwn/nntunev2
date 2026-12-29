@@ -82,9 +82,24 @@ export interface JourneyObservation {
 	readonly unexpectedRequests: readonly string[];
 }
 
+export interface CrossTabObservation {
+	readonly invalidatedOpenTab: boolean;
+	readonly asB: SurfaceObservation;
+	readonly returnedA: SurfaceObservation;
+	readonly afterCleanupA: SurfaceObservation;
+	readonly writes: readonly WriteEvent[];
+	readonly unexpectedRequests: readonly string[];
+}
+
 export type FaultMode =
 	| { readonly kind: 'none' }
 	| { readonly kind: 'drop-like-on-reload'; readonly accountId: AccountId; readonly trackId: string }
+	| {
+		readonly kind: 'drop-like-on-other-sign-in';
+		readonly triggerAccountId: AccountId;
+		readonly victimAccountId: AccountId;
+		readonly trackId: string;
+	}
 	| {
 		readonly kind: 'leak-like-to-account';
 		readonly sourceAccountId: AccountId;
@@ -299,6 +314,25 @@ function isLikedPageOnlyPrimary(observation: SurfaceObservation): boolean {
 	);
 }
 
+function writesMatchExpected(map: JourneyMap, writes: readonly WriteEvent[]): boolean {
+	const expectedWrites: readonly WriteEvent[] = [
+		{ accountId: map.accounts.a.id, method: 'PUT', targetId: map.tracks.primary.likeTargetId, bindingMatched: true },
+		{ accountId: map.accounts.a.id, method: 'DELETE', targetId: map.tracks.primary.likeTargetId, bindingMatched: true }
+	];
+	return (
+		writes.length === expectedWrites.length &&
+		writes.every((write, index) => {
+			const expected = expectedWrites[index]!;
+			return (
+				write.accountId === expected.accountId &&
+				write.method === expected.method &&
+				write.targetId === expected.targetId &&
+				write.bindingMatched === expected.bindingMatched
+			);
+		})
+	);
+}
+
 export function evaluateJourney(map: JourneyMap, observation: JourneyObservation): VerificationResult {
 	const failures: VerificationFailure[] = [];
 	const push = (code: VerificationFailureCode, message: string) => {
@@ -366,22 +400,63 @@ export function evaluateJourney(map: JourneyMap, observation: JourneyObservation
 		push('control-track-mutated', `Control track ${map.tracks.control.title} became liked unexpectedly.`);
 	}
 
-	const expectedWrites: readonly WriteEvent[] = [
-		{ accountId: map.accounts.a.id, method: 'PUT', targetId: map.tracks.primary.likeTargetId, bindingMatched: true },
-		{ accountId: map.accounts.a.id, method: 'DELETE', targetId: map.tracks.primary.likeTargetId, bindingMatched: true }
-	];
-	const writesMatch =
-		observation.writes.length === expectedWrites.length &&
-		observation.writes.every((write, index) => {
-			const expected = expectedWrites[index]!;
-			return (
-				write.accountId === expected.accountId &&
-				write.method === expected.method &&
-				write.targetId === expected.targetId &&
-				write.bindingMatched === expected.bindingMatched
-			);
-		});
-	if (!writesMatch) {
+	if (!writesMatchExpected(map, observation.writes)) {
+		push('unexpected-write', `Expected [PUT, DELETE] by ${map.accounts.a.id} with matched session binding.`);
+	}
+
+	if (observation.unexpectedRequests.length > 0) {
+		push('unexpected-network', `Observed unexpected requests: ${observation.unexpectedRequests.join(', ')}`);
+	}
+
+	return failures.length === 0 ? { ok: true, failures: [] } : { ok: false, failures };
+}
+
+export function evaluateCrossTabSwitch(map: JourneyMap, observation: CrossTabObservation): VerificationResult {
+	const failures: VerificationFailure[] = [];
+	const push = (code: VerificationFailureCode, message: string) => {
+		failures.push({ code, message });
+	};
+
+	if (!observation.invalidatedOpenTab) {
+		push('wrong-account-like-shown', 'Member A open Liked Songs tab was not invalidated after Member B signed in.');
+	}
+
+	if (observation.asB.tracksHeartPressed || !isLikedPageEmpty(observation.asB)) {
+		push(
+			'wrong-account-like-shown',
+			`Member B did not see an empty Liked Songs state in the second tab (tracksHeart=${observation.asB.tracksHeartPressed}, likedPageShows=${observation.asB.likedPageShowsTrack}, rows=${observation.asB.likedPageRowCount}, emptyVisible=${observation.asB.likedPageEmptyVisible}).`
+		);
+	}
+
+	if (!observation.returnedA.tracksHeartPressed || !observation.returnedA.likedPageShowsTrack) {
+		push(
+			'lost-like-after-return',
+			`Member A lost the like after switching to Member B in another tab and returning (tracksHeart=${observation.returnedA.tracksHeartPressed}, likedPage=${observation.returnedA.likedPageShowsTrack}).`
+		);
+	} else if (!isLikedPageOnlyPrimary(observation.returnedA)) {
+		push(
+			'unexpected-liked-rows',
+			`Member A Liked Songs after cross-tab return did not show only the primary track (rows=${observation.returnedA.likedPageRowCount}, emptyVisible=${observation.returnedA.likedPageEmptyVisible}).`
+		);
+	}
+
+	if (observation.afterCleanupA.tracksHeartPressed || !isLikedPageEmpty(observation.afterCleanupA)) {
+		push(
+			'cleanup-not-restored',
+			`Cross-tab cleanup did not restore an empty Liked Songs state (tracksHeart=${observation.afterCleanupA.tracksHeartPressed}, likedPageShows=${observation.afterCleanupA.likedPageShowsTrack}, rows=${observation.afterCleanupA.likedPageRowCount}, emptyVisible=${observation.afterCleanupA.likedPageEmptyVisible}).`
+		);
+	}
+
+	const controlMutated = [
+		observation.asB.controlHeartPressed,
+		observation.returnedA.controlHeartPressed,
+		observation.afterCleanupA.controlHeartPressed
+	].some(Boolean);
+	if (controlMutated) {
+		push('control-track-mutated', `Control track ${map.tracks.control.title} became liked unexpectedly during cross-tab switch.`);
+	}
+
+	if (!writesMatchExpected(map, observation.writes)) {
 		push('unexpected-write', `Expected [PUT, DELETE] by ${map.accounts.a.id} with matched session binding.`);
 	}
 

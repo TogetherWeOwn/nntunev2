@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { expect, test } from './playwright.ts';
-import { evaluateJourney, validateJourneyMap, type JourneyMap, type JourneyObservation } from './model.ts';
+import {
+	evaluateCrossTabSwitch,
+	evaluateJourney,
+	validateJourneyMap,
+	type CrossTabObservation,
+	type JourneyMap,
+	type JourneyObservation
+} from './model.ts';
 import { inspectLikedPage, runCrossTabSwitchCheck, runLibraryLikesJourney } from './journey.ts';
 import { SESSION_BINDING_HEADER } from './synthetic-api-core.ts';
 
@@ -15,12 +22,14 @@ interface EvidenceRecord {
 	evidenceBoundary: JourneyMap['evidenceBoundary'];
 	live?: { ok: boolean; observation: JourneyObservation };
 	crossTab?: {
+		ok: boolean;
 		invalidatedOpenTab: boolean;
 		memberBSeesLikeOnTracks: boolean;
 		memberBSeesLikeOnLikedPage: boolean;
 		memberBLikedRowCount: number;
 		memberBLikedEmptyVisible: boolean;
 		memberBControlHeartPressed: boolean;
+		observation: CrossTabObservation;
 	};
 	negativeReplays: Array<{ fault: string; detectedCodes: string[] }>;
 }
@@ -64,24 +73,22 @@ test('switching to Member B in another tab immediately invalidates Member A’s 
 	baseURL
 }) => {
 	const origin = new URL(baseURL!).origin;
-	const result = await runCrossTabSwitchCheck(page, context, origin, map);
+	const observation = await runCrossTabSwitchCheck(page, context, origin, map);
+	const verdict = evaluateCrossTabSwitch(map, observation);
 	recordEvidence((current) => {
 		current.crossTab = {
-			invalidatedOpenTab: result.invalidatedOpenTab,
-			memberBSeesLikeOnTracks: result.memberBSeesLikeOnTracks,
-			memberBSeesLikeOnLikedPage: result.memberBSeesLikeOnLikedPage,
-			memberBLikedRowCount: result.memberBLikedRowCount,
-			memberBLikedEmptyVisible: result.memberBLikedEmptyVisible,
-			memberBControlHeartPressed: result.memberBControlHeartPressed
+			ok: verdict.ok,
+			invalidatedOpenTab: observation.invalidatedOpenTab,
+			memberBSeesLikeOnTracks: observation.asB.tracksHeartPressed,
+			memberBSeesLikeOnLikedPage: observation.asB.likedPageShowsTrack,
+			memberBLikedRowCount: observation.asB.likedPageRowCount,
+			memberBLikedEmptyVisible: observation.asB.likedPageEmptyVisible,
+			memberBControlHeartPressed: observation.asB.controlHeartPressed,
+			observation
 		};
 	});
-	expect(result.invalidatedOpenTab).toBe(true);
-	expect(result.memberBSeesLikeOnTracks).toBe(false);
-	expect(result.memberBSeesLikeOnLikedPage).toBe(false);
-	expect(result.memberBLikedRowCount).toBe(0);
-	expect(result.memberBLikedEmptyVisible).toBe(true);
-	expect(result.memberBControlHeartPressed).toBe(false);
-	expect(result.unexpectedRequests).toEqual([]);
+	expect(verdict.failures).toEqual([]);
+	expect(verdict.ok).toBe(true);
 });
 
 test('browser negative replay catches a lost like after reload on the real candidate UI', async ({
@@ -162,7 +169,7 @@ test('browser negative replay catches a control-only row on Member B’s Liked S
 	expect(observation.asB.likedPageEmptyVisible).toBe(false);
 });
 
-test('browser negative replay catches unrecognized API reads and unknown-target like writes', async ({
+test('browser negative replay catches unrecognized API reads, unbound taste reads, pre-login probes, and unknown-target like writes', async ({
 	page,
 	context,
 	baseURL
@@ -170,9 +177,15 @@ test('browser negative replay catches unrecognized API reads and unknown-target 
 	const origin = new URL(baseURL!).origin;
 	const observation = await runLibraryLikesJourney(page, context, origin, map, {
 		fault: { kind: 'none' },
+		beforeSignInHook: async (activePage) => {
+			await activePage.evaluate(async () => {
+				await fetch('/v1/me/prelogin-probe', { credentials: 'include' });
+			});
+		},
 		afterLikeHook: async (activePage) => {
 			await activePage.evaluate(
 				async ({ headerName, binding }) => {
+					await fetch('/v1/me/taste/session', { credentials: 'include' });
 					await fetch('/v1/me/unrecognized-probe', { credentials: 'include' });
 					await fetch('/v1/me/likes/track/unknown-outside-fixture', {
 						method: 'PUT',
@@ -195,8 +208,74 @@ test('browser negative replay catches unrecognized API reads and unknown-target 
 	expect(verdict.ok).toBe(false);
 	expect(detectedCodes).toContain('unexpected-network');
 	expect(detectedCodes).toContain('unexpected-write');
+	expect(observation.unexpectedRequests).toContain('GET /v1/me/prelogin-probe');
+	expect(observation.unexpectedRequests).toContain('GET /v1/me/taste/session [session_binding_mismatch]');
 	expect(observation.unexpectedRequests).toContain('GET /v1/me/unrecognized-probe');
 	expect(observation.unexpectedRequests).toContain('PUT /v1/me/likes/track/unknown-outside-fixture');
+});
+
+test('browser negative replay catches cross-tab Member B DELETE writes and Member A like loss', async ({
+	page,
+	context,
+	browser,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const writeObs = await runCrossTabSwitchCheck(page, context, origin, map, {
+		onMemberBPage: async (memberBPage) => {
+			const status = await memberBPage.evaluate(
+				async ({ targetId, headerName, binding }) => {
+					const response = await fetch(`/v1/me/likes/track/${targetId}`, {
+						method: 'DELETE',
+						credentials: 'include',
+						headers: { [headerName]: binding }
+					});
+					return response.status;
+				},
+				{
+					targetId: map.tracks.primary.likeTargetId,
+					headerName: SESSION_BINDING_HEADER,
+					binding: map.accounts.b.sessionBinding
+				}
+			);
+			expect(status).toBe(200);
+		}
+	});
+	const writeVerdict = evaluateCrossTabSwitch(map, writeObs);
+	const writeCodes = writeVerdict.failures.map((failure) => failure.code);
+	expect(writeVerdict.ok).toBe(false);
+	expect(writeCodes).toEqual(['unexpected-write']);
+	expect(writeObs.unexpectedRequests).toEqual([]);
+
+	const lostContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+	try {
+		const lostPage = await lostContext.newPage();
+		const lostObs = await runCrossTabSwitchCheck(lostPage, lostContext, origin, map, {
+			fault: {
+				kind: 'drop-like-on-other-sign-in',
+				triggerAccountId: map.accounts.b.id,
+				victimAccountId: map.accounts.a.id,
+				trackId: map.tracks.primary.likeTargetId
+			}
+		});
+		const lostVerdict = evaluateCrossTabSwitch(map, lostObs);
+		const lostCodes = lostVerdict.failures.map((failure) => failure.code);
+		recordEvidence((current) => {
+			current.negativeReplays = [
+				...current.negativeReplays.filter(
+					(item) => item.fault !== 'cross-tab-member-b-delete' && item.fault !== 'cross-tab-drop-member-a-like'
+				),
+				{ fault: 'cross-tab-member-b-delete', detectedCodes: writeCodes },
+				{ fault: 'cross-tab-drop-member-a-like', detectedCodes: lostCodes }
+			];
+		});
+		expect(lostVerdict.ok).toBe(false);
+		expect(lostCodes).toContain('lost-like-after-return');
+		expect(lostObs.returnedA.tracksHeartPressed).toBe(false);
+		expect(lostObs.returnedA.likedPageShowsTrack).toBe(false);
+	} finally {
+		await lostContext.close();
+	}
 });
 
 test('only the exact visible title in the liked track row counts in either tab', async ({ page, context }) => {
