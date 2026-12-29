@@ -9,6 +9,9 @@ import json
 import secrets
 import uuid
 from pathlib import Path
+from typing import TypedDict
+
+from json_boundary import decode_json, expect_object, require_int, require_list, require_str
 
 from site_catalogue import NAMESPACE, duration_ms, edition_ids, mbid, title
 
@@ -39,13 +42,25 @@ def email(user):
     return f'{user}@example.test'
 
 
-def songs():
+class Tone(TypedDict):
+    file: str
+    sha256: str
+    bytes: int
+
+
+def songs() -> list[tuple[str, Tone]]:
     """(recording key, fixture manifest entry) of each tone, in album order."""
-    entries = json.loads(MANIFEST.read_text())['tracks']
-    return [(Path(entry['file']).stem, entry) for entry in entries]
+    entries = require_list(expect_object(decode_json(MANIFEST.read_bytes())), 'tracks')
+    tones: list[tuple[str, Tone]] = []
+    for value in entries:
+        entry = expect_object(value)
+        name = require_str(entry, 'file')
+        tones.append((Path(name).stem, Tone(file=name, sha256=require_str(entry, 'sha256'),
+                                           bytes=require_int(entry, 'bytes'))))
+    return tones
 
 
-def track_id(recording):
+def track_id(recording: str) -> str:
     return mbid('track', recording)
 
 
