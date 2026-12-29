@@ -2624,3 +2624,36 @@ async fn the_member_list_can_look_up_an_edition_by_release_without_losing_its_si
         (Some(first.into()), true)
     );
 }
+
+#[tokio::test]
+async fn a_wait_for_the_import_rights_spends_no_pull_deadline() {
+    let store = PgFulfilmentStore::new(connect().await);
+    let mut pulling = job(
+        "pause-pulling",
+        "recording",
+        "a0a00000-0000-4000-8000-000000000ee1",
+        Origin::Human,
+    );
+    let mut state = serde_json::to_value(fetching(Some("source-job"))).unwrap();
+    state["state"] = "pulling".into();
+    state["files"] = json!([]);
+    pulling.state = serde_json::from_value(state).unwrap();
+    let mut started = pulling.clone();
+    started.request_id = "pause-fetching".into();
+    started.target.mbid = "a0a00000-0000-4000-8000-000000000ee2".into();
+    started.state = fetching(Some("other-job"));
+    for job in [&pulling, &started] {
+        assert!(store.insert(job).await.unwrap());
+    }
+
+    assert_eq!(store.pause_pulls().await, Ok(1));
+    assert_eq!(store.pause_pulls().await, Ok(0), "marked once");
+    let marked = store.get("pause-pulling").await.unwrap().unwrap();
+    // The worker restarts the deadline of a job that carries this mark.
+    pulling.last_error = Some(super::transitions::IMPORTS_PAUSED.into());
+    pulling.version = 1;
+    assert_eq!(marked, pulling);
+    assert_eq!(store.get("pause-fetching").await.unwrap(), Some(started));
+    let done = "DELETE FROM fulfilment_jobs WHERE request_id LIKE 'pause-%'";
+    connect().await.execute(done, &[]).await.unwrap();
+}

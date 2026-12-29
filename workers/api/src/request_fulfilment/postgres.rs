@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
-use super::transitions::RECHECKED;
+use super::transitions::{IMPORTS_PAUSED, RECHECKED};
 use super::{
     FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, TargetKind, FOLLOW_UP,
     LIVE_PRIORITY,
@@ -168,6 +168,22 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
     async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         let client = self.client.lock().await;
         Ok(jobs(&*client, sql, &[(&key, Type::TEXT)]).await?.pop())
+    }
+
+    /// Marks each job at its files as paused, so its pull deadline starts again once a tick can
+    /// work on it.
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(super) async fn pause_pulls(&self) -> Res<u64> {
+        let sql = "UPDATE fulfilment_jobs SET job = job \
+                     || jsonb_build_object('last_error', $1::text, 'version', version + 1) \
+                   WHERE state = 'pulling' AND job->>'last_error' IS DISTINCT FROM $1";
+        let client = self.client.lock().await;
+        db(client
+            .execute_typed(sql, &[(&IMPORTS_PAUSED, Type::TEXT)])
+            .await)
     }
 
     /// Jobs still releasing tracks they published, and jobs waiting at their

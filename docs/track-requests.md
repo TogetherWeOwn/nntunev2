@@ -332,7 +332,8 @@ The cron records references on its API login. The fulfilment writer never reads
 the import tables: it delivers through the shared catalogue's
 `request_fulfilment_references` and `request_fulfilment_decoded` views and the
 four import entry points. Until both logins hold what they need, each cron logs
-`fulfilment_imports_not_ready` and leaves every request as it was, so code that
+`fulfilment_imports_not_ready` and starts nothing. It marks a request that is at
+its files as paused, so the wait spends none of its pull deadline: code that
 ships before its grants delays fulfilment and fails no request. This includes
 a reference view that predates the recording ID. Before reverting to a writer
 that ignores recording IDs, pause imports, drain work and withdraw the import
