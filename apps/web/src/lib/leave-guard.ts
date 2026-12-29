@@ -20,7 +20,7 @@ async function askFirst(): Promise<boolean> {
 	const yes = window.confirm('Some playlist changes are still being saved. Leave now and they may be lost. Leave anyway?');
 	return (agreed = yes && await owner?.run(() => true) === true);
 }
-const answer = ({ detail }: WindowEventMap['nntune:leave']) => { detail.may = askFirst(); };
+const answer = (event: Event) => { (event as WindowEventMap['nntune:leave']).detail.may = askFirst(); };
 
 /** While only this page has some edits, the browser asks before it is left. */
 export function guardPage(on: boolean) {
