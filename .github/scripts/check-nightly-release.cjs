@@ -78,7 +78,7 @@ async function findLatestNightly({ github, context, isSettled = () => false }) {
   return latest;
 }
 
-async function shouldReleaseNightly({ github, context, core, now = Date.now() }) {
+async function shouldReleaseNightly({ github, context, core, sha = context.sha, now = Date.now() }) {
   const isInGap = (release) => now - Date.parse(release.publishedAt) < MINIMUM_RELEASE_GAP_MS;
   const lastNightly = await findLatestNightly({ github, context, isSettled: isInGap });
 
@@ -95,7 +95,7 @@ async function shouldReleaseNightly({ github, context, core, now = Date.now() })
 
   const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
     ...context.repo,
-    basehead: `${tag}...${context.sha}`,
+    basehead: `${tag}...${sha}`,
     per_page: 1,
   });
   if (comparison.status !== "ahead") {
@@ -124,6 +124,16 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
   return { tag, sha: commit.sha, version };
 }
 
+// A merge that changes only tests is not deployed, so the tip of main may not be the commit production serves.
+async function resolveLiveCommit({ core, fetchBuild = fetch }) {
+  const response = await fetchBuild("https://nntune.com/api/build", { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`Production build answered ${response.status}.`);
+  const { sha } = await response.json();
+  if (!/^[0-9a-f]{40}$/.test(sha ?? "")) throw new Error("Production build reports no commit to tag.");
+  core.info(`Production serves ${sha}.`);
+  return sha;
+}
+
 module.exports = {
   MINIMUM_RELEASE_GAP_HOURS,
   TAG_PREFIX,
@@ -132,4 +142,5 @@ module.exports = {
   isNightlyTag,
   shouldReleaseNightly,
   resolveLatestNightlyCommit,
+  resolveLiveCommit,
 };

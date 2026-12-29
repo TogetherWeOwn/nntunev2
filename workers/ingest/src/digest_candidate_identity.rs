@@ -33,7 +33,10 @@ pub fn candidate_hashes<'a>(
         .ok_or(CandidateError::Identity)
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used by candidate reconciliation tests and deferred worker integration"
+)]
 pub struct CandidateRecord {
     pub identities: [[u8; 16]; 5],
     pub plaintext_len: i64,
@@ -51,7 +54,10 @@ pub struct CandidateRecord {
     pub reservation_generation: i64,
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used by candidate reconciliation tests and deferred worker integration"
+)]
 pub fn candidate_record_matches(
     intent: &CandidateIntent,
     manifest: &OriginManifest,
@@ -86,7 +92,10 @@ pub fn candidate_record_matches(
         && candidate_pages_match(length, hashes, pages)
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used by candidate reconciliation tests and deferred worker integration"
+)]
 pub struct CandidatePage {
     pub index: i32,
     pub chunk_count: i32,
@@ -95,7 +104,10 @@ pub struct CandidatePage {
     pub hash: Vec<u8>,
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "used by candidate reconciliation tests and deferred worker integration"
+)]
 pub fn candidate_pages_match(
     plaintext_len: u64,
     expected: &[[u8; 32]],

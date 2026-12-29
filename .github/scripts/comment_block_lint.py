@@ -27,26 +27,37 @@ COMMENT = {
     ".toml": r"#",
 }
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-FILE = re.compile(r"^\+\+\+ b/(.+)$")
 
 
 def git(*args):
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    result = subprocess.run(["git", *args], check=True, capture_output=True)
+    return result.stdout.decode("utf-8", "replace")
 
 
-def added_lines(base, head):
-    added = {}
-    current = None
-    for line in git("diff", "-U0", "--no-color", "--diff-filter=AM", base, head).splitlines():
-        match = FILE.match(line)
-        if match:
-            current = match.group(1)
+def changed_files(base, head):
+    """Yield (path, old blob or None, new blob) for each regular file whose content changed."""
+    fields = iter(
+        git("diff-tree", "-r", "-z", "--raw", "-M", "-l1000", "--diff-filter=d", base, head).split("\0")
+    )
+    for record in fields:
+        if not record:
             continue
-        match = HUNK.match(line)
-        if match and current:
-            start = int(match.group(1))
-            count = int(match.group(2)) if match.group(2) is not None else 1
-            added.setdefault(current, set()).update(range(start, start + count))
+        old_mode, new_mode, old, new, status = record.lstrip(":").split(" ")
+        path = next(fields)
+        if status.startswith("R"):
+            path = next(fields)
+        if new_mode.startswith("100") and old != new:
+            yield path, old if old_mode.startswith("100") else None, new
+
+
+def added_lines(old, new):
+    diff = git(
+        "diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", old, new
+    )
+    added = set()
+    for match in filter(None, map(HUNK.match, diff.split("\n"))):
+        start, count = int(match[1]), int(match[2] or 1)
+        added.update(range(start, start + count))
     return added
 
 
@@ -68,15 +79,15 @@ def main():
     parser.add_argument("--head", default="HEAD")
     args = parser.parse_args()
     try:
-        added = added_lines(args.base, args.head)
         found = 0
-        for path, new_lines in sorted(added.items()):
+        for path, old, new in sorted(changed_files(args.base, args.head), key=lambda change: change[0]):
             pattern = COMMENT.get("." + path.rsplit(".", 1)[-1])
             if pattern is None or path.startswith("migrations/") or "/fixtures/" in path or "/vendor/" in path:
                 continue
-            lines = git("show", f"{args.head}:{path}").splitlines()
-            for first, last in long_blocks(lines, pattern):
-                if new_lines.intersection(range(first, last + 1)):
+            blocks = list(long_blocks(git("cat-file", "blob", new).split("\n"), pattern))
+            added = added_lines(old, new) if blocks and old else None
+            for first, last in blocks:
+                if added is None or added.intersection(range(first, last + 1)):
                     found += 1
                     print(
                         f"::error file={path},line={first}::comment block of {last - first + 1} lines; "
@@ -84,7 +95,8 @@ def main():
                         f"or cut it to the constraint the code cannot show."
                     )
     except subprocess.CalledProcessError as exc:
-        print(f"::error::comment-blocks: git failed: {exc.stderr.strip()}")
+        reason = exc.stderr.decode("utf-8", "replace").strip()
+        print(f"::error::comment-blocks: git failed: {reason}")
         return 2
     print(f"comment-blocks: {found} long blocks touched by {args.base[:12]}..{args.head}")
     return 1 if found else 0

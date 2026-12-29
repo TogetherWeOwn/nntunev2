@@ -1,10 +1,10 @@
-use std::{collections::HashMap, sync::OnceLock};
+use std::collections::HashMap;
 
 use futures_util::future::try_join3;
 use tokio_postgres::{types::Type, Error, Row};
 
 use crate::{
-    catalogue::{display_title, display_title_join, with_artist_join, TrackDbRow},
+    catalogue::{display_title, display_title_join, recording_artist_join, TrackDbRow},
     postgres::PgQuery,
     radio::{Candidate, Features, Kind, Pool, ResolvedSeed, Seed},
 };
@@ -24,13 +24,10 @@ const ALBUMS_SQL: &str = "SELECT s.mbid, g.mbid::text AS release_group_mbid, g.n
      LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid";
 
 fn songs_sql() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
-        &SQL,
-        concat!(
-            "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, ",
-            display_title!(),
-            " AS title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
+    concat!(
+        "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, ",
+        display_title!(),
+        " AS title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
      ra.mbid::text AS artist_mbid, a.name AS artist_name, r.year, \
      r.release_group_mbid::text AS release_group_mbid, a.type AS artist_type, \
      a.country::text AS country \
@@ -41,9 +38,9 @@ fn songs_sql() -> &'static str {
          r.year ASC NULLS LAST, r.mbid ASC, t.medium_no ASC, t.track_no ASC) t \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      JOIN mb_release r ON r.mbid = t.release_mbid",
-            display_title_join!()
-        ),
-        "ORDER BY t.recording_mbid ASC",
+        display_title_join!(),
+        recording_artist_join!(),
+        "ORDER BY t.recording_mbid ASC"
     )
 }
 

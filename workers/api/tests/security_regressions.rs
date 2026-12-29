@@ -22,7 +22,12 @@ impl vault::DnsResolver for FixedDns {
 }
 
 fn dns(addresses: &[&str]) -> FixedDns {
-    FixedDns(addresses.iter().map(|ip| ip.parse().unwrap()).collect())
+    FixedDns(
+        addresses
+            .iter()
+            .map(|ip| ip.parse().expect("test fixture"))
+            .collect(),
+    )
 }
 
 fn provider() -> vault::ProviderConfig {
@@ -199,8 +204,8 @@ fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
         "expires_at": expires_at,
         "rotation_counter": 0
     });
-    let encoded = base64url(&serde_json::to_vec(&payload).unwrap());
-    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).unwrap();
+    let encoded = base64url(&serde_json::to_vec(&payload).expect("test fixture"));
+    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).expect("test fixture");
     mac.update(encoded.as_bytes());
     format!("{encoded}.{}", base64url(&mac.finalize().into_bytes()))
 }
@@ -261,7 +266,7 @@ fn session_repeated_rotations_cannot_extend_one_day_lifetime() {
 
 fn active_session() -> (String, session::SessionRecord) {
     let token = session::issue_session(SECRET, "user-acceptance", NOW, 3600).expect("issue");
-    let claims = session::verify_session(SECRET, &token, NOW).unwrap();
+    let claims = session::verify_session(SECRET, &token, NOW).expect("test fixture");
     let row = session::SessionRecord {
         id: claims.session_id,
         user_id: "user-acceptance".into(),

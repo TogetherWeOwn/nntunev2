@@ -220,6 +220,7 @@ pub(crate) async fn deliver(
         env,
         origin: cfg.origin.clone(),
         trace_id: trace.into(),
+        context: None,
     };
     let ctx = handlers::Ctx {
         cfg: &cfg,

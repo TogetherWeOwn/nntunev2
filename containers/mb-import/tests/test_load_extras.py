@@ -120,7 +120,7 @@ class PostgresTest(unittest.TestCase):
                               capture_output=True, timeout=30, env={**self.env, **extra}).stdout.strip()
 
     def setUp(self):
-        port = os.environ.get("MB_EXTRAS_TEST_PORT", "5432")
+        port = os.environ.get("PGPORT", "5432")
         self.assertTrue(port.isdigit() and 1024 <= int(port) <= 65535)
         self.env = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1", "PGPORT": port,
                     "PGUSER": "postgres", "PGDATABASE": "postgres", "PGPASSWORD": "synthetic-fixture-only"}

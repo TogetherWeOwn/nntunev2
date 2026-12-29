@@ -7,12 +7,12 @@
 	import { onMount, tick } from 'svelte';
 	import {
 		applySoundPreference,
-		loadSoundPreference,
-		saveSoundPreference,
+		soundPreference,
 		type SoundPreference
 	} from '#lib/player/soundPreference.js';
 	import { page } from '$app/state';
 	import { deriveTrackTime } from '#lib/format.js';
+	import { latest } from '#lib/latest.js';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LevelingToggle from '#lib/player/LevelingToggle.svelte';
 	import ShuffleUpcoming from '#lib/player/ShuffleUpcoming.svelte';
@@ -101,6 +101,7 @@
 	);
 	let restored = $state(false);
 	let audioEl: HTMLAudioElement | undefined = $state();
+	const savedSound = soundPreference();
 	let sound = $state.raw<SoundPreference & { restricted?: boolean }>({ volume: 1, muted: false });
 	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
 
@@ -834,11 +835,7 @@
 		if (!element) return;
 		const actual = applySoundPreference(element, preference);
 		actual.restricted ||= sound.restricted ?? false;
-		if (persist) {
-			if (sound.volume !== actual.volume || sound.muted !== actual.muted) {
-				saveSoundPreference(safeStorage(), actual);
-			}
-		}
+		if (persist) savedSound.update(sound, actual);
 		sound = actual;
 	}
 
@@ -1155,17 +1152,21 @@
 		gotoStatus = '';
 	});
 
+	const claimStorm = latest();
 	async function seekStorm(): Promise<{ completed: number; aborted: number; lastBytes: number }> {
+		const isLatest = claimStorm();
 		const controller = new SeekController(AUDIO_URL);
 		const attempts = Array.from({ length: 10 }, (_, i) =>
 			controller.seek(i * 1000, i * 1000 + 99)
 		);
 		await Promise.allSettled(attempts);
 		const after = await controller.seek(0, 99);
-		seekReady = true;
-		completedSeeks = controller.completed;
-		abortedSeeks = controller.aborted;
-		lastBytes = after.bytes.length;
+		if (isLatest()) {
+			seekReady = true;
+			completedSeeks = controller.completed;
+			abortedSeeks = controller.aborted;
+			lastBytes = after.bytes.length;
+		}
 		return {
 			completed: controller.completed,
 			aborted: controller.aborted,
@@ -1179,7 +1180,7 @@
 	});
 
 	onMount(() => {
-		sound = loadSoundPreference(safeStorage());
+		sound = savedSound.load();
 		updateSound(sound, audioEl, false);
 		(window as unknown as { __seekStorm?: typeof seekStorm }).__seekStorm = seekStorm;
 		levelingEnabled = loadLevelingEnabled(safeStorage());

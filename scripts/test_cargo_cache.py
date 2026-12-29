@@ -782,6 +782,14 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue((self.target / 'debug' / 'fixture').exists())
         self.assertEqual((self.workspace / 'evidence.md').read_text(), 'preserve me')
 
+    def test_isolated_build_dir_is_build_output(self):
+        profile = self.target / 'build-dir' / 'ab' / 'cdef0123456789' / 'debug'
+        (profile / 'deps').mkdir(parents=True)
+        (profile / 'deps' / 'libfixture.rlib').write_bytes(b'x' * 64)
+        self.assertTrue(self.audit()['candidates'][0]['eligible'])
+        (profile / 'notes.md').write_text('keep')
+        self.assertIn('preserved file in target: notes.md', self.reason())
+
     def test_unclassified_or_foreign_target_is_ineligible(self):
         (self.target / 'debug' / 'incident-20260930.json').write_bytes(b'x' * 64)
         (self.target / 'debug' / 'snapshot.tar.gz').write_bytes(b'x' * 64)

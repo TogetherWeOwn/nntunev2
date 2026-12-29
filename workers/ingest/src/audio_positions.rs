@@ -121,10 +121,12 @@ pub fn prepare_all_local_occurrences(
         }
         for &i in indexes {
             if winners[i] == i {
-                positions[i] = if fallback {
-                    (1, entries[i].audio_ordinal as i32)
-                } else {
-                    (discs[i].unwrap(), entries[i].hints.track_no.unwrap())
+                positions[i] = match (!fallback)
+                    .then(|| discs[i].zip(entries[i].hints.track_no))
+                    .flatten()
+                {
+                    Some(pair) => pair,
+                    None => (1, entries[i].audio_ordinal as i32),
                 };
             }
         }

@@ -64,7 +64,7 @@ async fn history_uses_the_grant_privacy_decision() {
     use ListenEvent::{Complete, Skip, Start};
     use WriteOutcome::{Conflict, Written};
 
-    let mut client = connect().await;
+    let client = connect().await;
     let owner = format!("listen-privacy-{:x}", rand::random::<u64>());
     seed_owner(&client, &owner).await;
     let owner = owner.as_str();

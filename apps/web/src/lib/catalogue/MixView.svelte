@@ -18,7 +18,7 @@
 	import MixCover from './MixCover.svelte';
 	import { mixPlaylistName, mixTint } from './mixes.js';
 	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
-	import { playId, playTracks, shuffled, creditFields } from './play.js';
+	import { playAll, playId, playTracks, shuffled, creditFields } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 
 	let { id }: { id: string } = $props();
@@ -47,8 +47,7 @@
 		if (!mix) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		const made = await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) });
-		if (made) pushToast(`Saved ${name} to Your Library`);
+		await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) }, () => pushToast(`Saved ${name} to Your Library`));
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>
@@ -66,13 +65,13 @@
 		</CollectionHeader>
 		<ActionRow
 			playLabel={`Play ${mix.title}`}
-			onplay={() => playTracks(player, mix.tracks, 0)}
-			onshuffle={() => playTracks(player, shuffled(mix.tracks), 0)}
+			onplay={() => mixes.act((session) => playAll(player, mix.tracks, undefined, session))}
+			onshuffle={() => mixes.act((session) => playAll(player, shuffled(mix.tracks), undefined, session))}
 			saved={isSaved} onsave={toggleSaved}
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
-			onplay={(picked) => playTracks(player, mix.tracks, mix.tracks.findIndex((track) => track.mbid === picked.key))} />
+			onplay={(picked) => mixes.act((session) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), picked.id, session))} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>

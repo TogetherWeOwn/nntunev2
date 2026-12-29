@@ -1,0 +1,475 @@
+{
+	"uninterrupted": {
+		"short, 25 s": {
+			"reads": {
+				"getsMedia": 3,
+				"getsPage": 3,
+				"bytes": 3302760,
+				"chunkReads": 51,
+				"chunkRepeats": 2,
+				"pageReads": 3,
+				"pageRepeats": 2,
+				"repeatBytes": 134424,
+				"repeats": 4
+			},
+			"plays": [
+				{
+					"pieces": 3,
+					"asked": 3,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "1b68d5f21407e7b01393e588d698d1666e3454f58326d427ec3cc459efe7649a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "3b858728f4b376652edbc706dc954e009a71fe69998ef5d9d12c506d8f031134"
+				}
+			]
+		},
+		"quiet, 240 s": {
+			"reads": {
+				"getsMedia": 25,
+				"getsPage": 25,
+				"bytes": 9292752,
+				"chunkReads": 141,
+				"chunkRepeats": 24,
+				"pageReads": 25,
+				"pageRepeats": 24,
+				"repeatBytes": 1642298,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "2f14ea31fa82bb67a5d674a829711b3bfc3eca80d700fc198fb878b8b2c03c3c",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "759abc92e5594ee2bfdb4723587569752fd0b6f7ec196d04c45cbe1be2891e42"
+				}
+			]
+		},
+		"usual, 240 s": {
+			"reads": {
+				"getsMedia": 25,
+				"getsPage": 26,
+				"bytes": 27918044,
+				"chunkReads": 424,
+				"chunkRepeats": 24,
+				"pageReads": 26,
+				"pageRepeats": 24,
+				"repeatBytes": 1712010,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"CD, 240 s": {
+			"reads": {
+				"getsMedia": 25,
+				"getsPage": 27,
+				"bytes": 44122376,
+				"chunkReads": 671,
+				"chunkRepeats": 24,
+				"pageReads": 27,
+				"pageRepeats": 24,
+				"repeatBytes": 1720954,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "3f76be96f80232a6f3d92d73f6783e9eb06af9ab72b08b88088e31ceead9b110",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "1adbfffd075b96819346a81667554088cb8c2d9f09e230a671e3e1f3aac9ff00"
+				}
+			]
+		},
+		"24-bit 96 kHz, 120 s": {
+			"reads": {
+				"getsMedia": 12,
+				"getsPage": 16,
+				"bytes": 70020640,
+				"chunkReads": 1067,
+				"chunkRepeats": 11,
+				"pageReads": 16,
+				"pageRepeats": 11,
+				"repeatBytes": 812196,
+				"repeats": 22
+			},
+			"plays": [
+				{
+					"pieces": 12,
+					"asked": 13,
+					"refused": {
+						"404": 1
+					},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "689a22c1a709e9a7e034693ba88692f844ebe6cc4831b280d7b97d5d7343b71c",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "55d762585b8ac446ef54611a0f36b29519e5d9eba7309fae71a6c12bcc7ac292"
+				}
+			]
+		},
+		"usual, 600 s": {
+			"reads": {
+				"getsMedia": 61,
+				"getsPage": 65,
+				"bytes": 72594760,
+				"chunkReads": 1100,
+				"chunkRepeats": 60,
+				"pageReads": 65,
+				"pageRepeats": 60,
+				"repeatBytes": 4404686,
+				"repeats": 120
+			},
+			"plays": [
+				{
+					"pieces": 61,
+					"asked": 61,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "0d7f046dc8b98ac35cae217b36acb252d23b0ec60c95980600c897f63664233c",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "c19670e38f1fa0e9a6bc6173edf32f6dcdff2ad91ca3b15586abff18ccd06857"
+				}
+			]
+		},
+		"usual, early page read on": {
+			"reads": {
+				"getsMedia": 25,
+				"getsPage": 26,
+				"bytes": 27918044,
+				"chunkReads": 424,
+				"chunkRepeats": 24,
+				"pageReads": 26,
+				"pageRepeats": 24,
+				"repeatBytes": 1712010,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"two listeners at once": {
+			"reads": {
+				"getsMedia": 50,
+				"getsPage": 51,
+				"bytes": 37210796,
+				"chunkReads": 565,
+				"chunkRepeats": 48,
+				"pageReads": 51,
+				"pageRepeats": 48,
+				"repeatBytes": 3354308,
+				"repeats": 96
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				},
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "2f14ea31fa82bb67a5d674a829711b3bfc3eca80d700fc198fb878b8b2c03c3c",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "759abc92e5594ee2bfdb4723587569752fd0b6f7ec196d04c45cbe1be2891e42"
+				}
+			]
+		},
+		"64 listeners taking turns": {
+			"reads": {
+				"getsMedia": 192,
+				"getsPage": 192,
+				"bytes": 211376640,
+				"chunkReads": 3264,
+				"chunkRepeats": 128,
+				"pageReads": 192,
+				"pageRepeats": 128,
+				"repeatBytes": 8603136,
+				"repeats": 256
+			},
+			"plays": [
+				{
+					"pieces": 192,
+					"asked": 192,
+					"sameBytes": true
+				}
+			]
+		}
+	},
+	"retry": {
+		"storage down twice": {
+			"reads": {
+				"getsMedia": 27,
+				"getsPage": 26,
+				"bytes": 27918044,
+				"chunkReads": 424,
+				"chunkRepeats": 24,
+				"pageReads": 26,
+				"pageRepeats": 24,
+				"repeatBytes": 1712010,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 27,
+					"refused": {
+						"502": 2
+					},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"transfer cut halfway": {
+			"reads": {
+				"getsMedia": 26,
+				"getsPage": 27,
+				"bytes": 28483520,
+				"chunkReads": 433,
+				"chunkRepeats": 33,
+				"pageReads": 27,
+				"pageRepeats": 25,
+				"repeatBytes": 2277486,
+				"repeats": 58
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 26,
+					"refused": {
+						"502": 1
+					},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"damaged first chunk": {
+			"reads": {
+				"getsMedia": 26,
+				"getsPage": 27,
+				"bytes": 29106264,
+				"chunkReads": 442,
+				"chunkRepeats": 42,
+				"pageReads": 27,
+				"pageRepeats": 25,
+				"repeatBytes": 2900230,
+				"repeats": 67
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 26,
+					"refused": {
+						"502": 1
+					},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"damaged last chunk": {
+			"reads": {
+				"getsMedia": 26,
+				"getsPage": 27,
+				"bytes": 29106264,
+				"chunkReads": 442,
+				"chunkRepeats": 42,
+				"pageReads": 27,
+				"pageRepeats": 25,
+				"repeatBytes": 2900230,
+				"repeats": 67
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 26,
+					"refused": {
+						"502": 1
+					},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"piece lost on its way out": {
+			"reads": {
+				"getsMedia": 26,
+				"getsPage": 27,
+				"bytes": 29040712,
+				"chunkReads": 441,
+				"chunkRepeats": 41,
+				"pageReads": 27,
+				"pageRepeats": 25,
+				"repeatBytes": 2834678,
+				"repeats": 66
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 26,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		}
+	},
+	"limit": {
+		"moved once to another isolate": {
+			"reads": {
+				"getsMedia": 25,
+				"getsPage": 26,
+				"bytes": 27918044,
+				"chunkReads": 424,
+				"chunkRepeats": 24,
+				"pageReads": 26,
+				"pageRepeats": 24,
+				"repeatBytes": 1712010,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"other isolate for every piece": {
+			"reads": {
+				"getsMedia": 25,
+				"getsPage": 26,
+				"bytes": 27918044,
+				"chunkReads": 424,
+				"chunkRepeats": 24,
+				"pageReads": 26,
+				"pageRepeats": 24,
+				"repeatBytes": 1712010,
+				"repeats": 48
+			},
+			"plays": [
+				{
+					"pieces": 25,
+					"asked": 25,
+					"refused": {},
+					"stalls": 0,
+					"state": "ended",
+					"sameBytes": true,
+					"bytesSha": "4442eb4b44ba3080bed0c79cdd9c176e1edb137545e9e1ffba4b26c5d5e7637a",
+					"wrongSamples": 0,
+					"unplayedSamples": 0,
+					"soundSha": "0de51db29cb0f128f61814d9971fadf1a406c2725995613c2eef3c93495f3738"
+				}
+			]
+		},
+		"65 listeners taking turns": {
+			"reads": {
+				"getsMedia": 195,
+				"getsPage": 195,
+				"bytes": 214679400,
+				"chunkReads": 3315,
+				"chunkRepeats": 130,
+				"pageReads": 195,
+				"pageRepeats": 130,
+				"repeatBytes": 8737560,
+				"repeats": 260
+			},
+			"plays": [
+				{
+					"pieces": 195,
+					"asked": 195,
+					"sameBytes": true
+				}
+			]
+		}
+	}
+}

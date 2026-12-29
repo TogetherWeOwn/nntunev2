@@ -1,5 +1,10 @@
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{json, Value};
 
+use super::TRANSIENT;
+use crate::catalogue::Playable;
+use crate::catalogue_detail::Page;
 use crate::logging::{fields_from_json, Level, REDACTED};
 
 const MAX_LISTED: usize = 24;
@@ -49,7 +54,7 @@ pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track
 }
 
 fn song_plays(
-    playable: &crate::catalogue::Playable,
+    playable: &Playable,
     recording: &str,
     release: Option<&str>,
     position: Option<(i16, i16)>,
@@ -116,31 +121,211 @@ impl Short<'_> {
     }
 }
 
+pub(super) struct Request {
+    pub id: String,
+    pub kind: String,
+    pub mbid: String,
+    pub title: String,
+    /// The release a supporter chose for a recording, and their place on it.
+    pub release: Option<String>,
+    pub position: Option<(i16, i16)>,
+}
+
+pub(super) struct Release {
+    pub tracks: Vec<Track>,
+    pub page: Option<Page>,
+}
+
+pub(super) type Reasons = HashMap<String, Option<String>>;
+
+pub(super) trait Deps {
+    async fn release(&self, mbid: &str) -> Result<Release, &'static str>;
+    async fn playable(&self, recordings: &[&str]) -> Result<Playable, &'static str>;
+    async fn reasons(&self, recordings: &[&str]) -> Result<Reasons, &'static str>;
+    async fn queue(&self, recording: &str) -> bool;
+    fn emit(&self, level: Level, event: &str, fields: Value);
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Totals {
+    pub checked: usize,
+    pub tracks: usize,
+    pub matched: usize,
+    pub short: usize,
+    pub errors: usize,
+    pub skipped: usize,
+    pub queued: usize,
+}
+
+pub(super) async fn check(
+    deps: &impl Deps,
+    requests: &[Request],
+    mut room: u32,
+    totals: &mut Totals,
+) {
+    let (releases, recordings): (Vec<_>, Vec<_>) =
+        requests.iter().partition(|r| r.kind == "release");
+    if !recordings.is_empty() {
+        let batch: Vec<_> = recordings.iter().map(|r| (*r, recording(r))).collect();
+        if let Err(stage) = settle(deps, &batch, &mut room, totals).await {
+            skip(deps, &recordings, stage, totals);
+        }
+    }
+    for r in releases {
+        let settled = match deps.release(&r.mbid).await {
+            Ok(release) => settle(deps, &[(r, release)], &mut room, totals).await,
+            Err(stage) => Err(stage),
+        };
+        if let Err(stage) = settled {
+            skip(deps, &[r], stage, totals);
+        }
+    }
+}
+
+fn skip(deps: &impl Deps, requests: &[&Request], stage: &str, totals: &mut Totals) {
+    totals.skipped += requests.len();
+    let mut fields = json!({ "stage": stage, "requests": requests.len() });
+    if let [r] = requests {
+        fields["track_request"] = text("", &r.id).into();
+        fields["target_mbid"] = r.mbid.as_str().into();
+    }
+    deps.emit(Level::Error, "api.ready_check.skipped", fields);
+}
+
+fn recording(r: &Request) -> Release {
+    let track = Track {
+        disc: 1,
+        number: 1,
+        mbid: r.mbid.clone(),
+        title: r.title.clone(),
+    };
+    Release {
+        tracks: vec![track],
+        page: None,
+    }
+}
+
+async fn settle(
+    deps: &impl Deps,
+    batch: &[(&Request, Release)],
+    room: &mut u32,
+    totals: &mut Totals,
+) -> Result<(), &'static str> {
+    let mut recordings: HashSet<&str> = HashSet::new();
+    for (_, release) in batch {
+        recordings.extend(release.tracks.iter().map(|t| t.mbid.as_str()));
+        recordings.extend(release.page.iter().flat_map(|page| page.recordings()));
+    }
+    let recordings: Vec<&str> = recordings.into_iter().collect();
+    let playable = deps.playable(&recordings).await?;
+
+    let mut short = Vec::new();
+    for (r, Release { tracks, page }) in batch {
+        let missing: Vec<&Track> = if r.kind == "release" {
+            let page = page.clone().map_or(Value::Null, |page| {
+                let (untitled, none) = (HashMap::new(), Default::default());
+                page.render(&playable, &untitled, false, &none, &Default::default())
+            });
+            off_page(tracks, &page)
+        } else {
+            let release = r.release.as_deref();
+            let gone = |t: &&Track| !song_plays(&playable, &t.mbid, release, r.position);
+            tracks.iter().filter(gone).collect()
+        };
+        if !missing.is_empty() || tracks.is_empty() {
+            short.push((r, tracks.len(), missing));
+        }
+    }
+
+    let absent: Vec<&str> = short
+        .iter()
+        .flat_map(|(_, _, missing)| missing)
+        .filter(|t| !playable.contains(&t.mbid))
+        .map(|t| t.mbid.as_str())
+        .collect();
+    let mut jobs = match absent.is_empty() {
+        true => Reasons::new(),
+        false => deps.reasons(&absent).await?,
+    };
+    let expected: usize = batch.iter().map(|(_, r)| r.tracks.len()).sum();
+    let missing: usize = short.iter().map(|(_, _, missing)| missing.len()).sum();
+    totals.checked += batch.len();
+    totals.tracks += expected;
+    totals.matched += expected - missing;
+    totals.short += short.len();
+    for (r, total, missing) in short {
+        for track in missing.iter().filter(|_| r.kind == "release") {
+            let queueable = match jobs.get(&track.mbid) {
+                None => true,
+                Some(reason) => reason.as_deref().is_some_and(|r| TRANSIENT.contains(&r)),
+            };
+            if *room == 0 || playable.contains(&track.mbid) || !queueable {
+                continue;
+            }
+            if deps.queue(&track.mbid).await {
+                jobs.insert(track.mbid.clone(), Some("fetch_pending".to_owned()));
+                *room -= 1;
+                totals.queued += 1;
+            }
+        }
+        let missing = missing.into_iter().map(|track| {
+            let gap = if playable.contains(&track.mbid) {
+                Gap::InLibrary
+            } else {
+                match jobs.get(&track.mbid) {
+                    Some(Some(reason)) => Gap::Reason(reason.clone()),
+                    _ => Gap::Unexplained,
+                }
+            };
+            (track, gap)
+        });
+        let (level, event, mut fields) = Short {
+            request: &r.id,
+            kind: &r.kind,
+            mbid: &r.mbid,
+            title: &r.title,
+            total,
+            missing: missing.collect(),
+        }
+        .event();
+        if let Some(release) = &r.release {
+            fields["release_mbid"] = json!(release);
+        }
+        totals.errors += usize::from(level == Level::Error);
+        deps.emit(level, event, fields);
+    }
+    Ok(())
+}
+
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) use run::{on_the_hour, run};
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 mod run {
-    use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
-    use futures_util::future::{select, Either};
-    use futures_util::stream::{self, StreamExt, TryStreamExt};
+    use futures_util::future::{join, select, try_join, Either};
+    use futures_util::lock::Mutex;
     use serde_json::{json, Value};
     use tokio_postgres::types::Type;
     use worker::Env;
 
     use super::super::fair_share::SourceBudget;
-    use super::super::{follow_up, FulfilmentStore, PgFulfilmentStore};
-    use super::{off_page, Gap, Short, Track};
-    use crate::catalogue::{release_tracks_statement, CATALOGUE_RELEASE_TRACKS_MAX};
-    use crate::catalogue_detail::{self, Kind, Page};
-    use crate::logging::{LogRecord, Worker};
-    use crate::postgres::{PgClient, PgQuery};
-    use crate::worker_entry::{connect_fulfilment, owner_playable};
+    use super::super::runtime::fulfilment_store;
+    use super::super::PgFulfilmentStore;
+    use super::{Deps, Reasons, Release, Request, Totals, Track};
+    use crate::catalogue::{
+        release_tracks_statement, track_titles, Playable, CATALOGUE_RELEASE_TRACKS_MAX,
+    };
+    use crate::catalogue_detail::{self, Kind};
+    use crate::ingest_session_stage_policy::worker::secret;
+    use crate::logging::{Level, LogRecord, Worker};
+    use crate::postgres::{PgClient, PgConnect, PgQuery};
+    use crate::worker_entry::{connect_fulfilment, connect_fulfilment_app, owner_playable};
 
     const TIMEOUT_SECS: u64 = 120;
-    const AHEAD: usize = 8;
+    const RECHECK_TIMEOUT_SECS: u64 = 15;
+    const MIRROR_STATEMENT_MS: u64 = 5_000;
 
     // A shared recording may have several ready releases and others still
     // pending. Audit each delivered choice, including partial settlements.
@@ -162,13 +347,11 @@ mod run {
          FROM fulfilment_jobs WHERE target_kind = 'recording' AND lower(target_mbid) = ANY($1) \
          GROUP BY 1";
 
-    const RECENT_JOBS_SQL: &str = "SELECT count(*) FROM fulfilment_jobs WHERE created_at > $1";
-
     pub(crate) fn on_the_hour(scheduled_millis: f64) -> bool {
         (scheduled_millis / 60_000.0).floor() % 60.0 == 0.0
     }
 
-    fn emit(level: crate::logging::Level, event: &str, trace: &str, fields: Value) {
+    fn emit(level: Level, event: &str, trace: &str, fields: Value) {
         let record = crate::logging::fields_from_json(fields).and_then(|fields| {
             let now = worker::Date::now().as_millis();
             LogRecord::new(Worker::Api, level, trace, event, fields, now)
@@ -178,62 +361,146 @@ mod run {
             return;
         };
         match level {
-            crate::logging::Level::Error => worker::console_error!("{line}"),
-            crate::logging::Level::Warn => worker::console_warn!("{line}"),
+            Level::Error => worker::console_error!("{line}"),
+            Level::Warn => worker::console_warn!("{line}"),
             _ => worker::console_log!("{line}"),
         }
     }
 
     pub(crate) async fn run(env: &Env) {
         let trace = crate::logging::resolve_trace_id(None);
-        let limit = worker::Delay::from(Duration::from_secs(TIMEOUT_SECS));
-        let checked = match select(std::pin::pin!(check(env, &trace)), limit).await {
-            Either::Left((checked, _)) => checked,
-            Either::Right(_) => Err("timeout"),
-        };
-        if let Err(stage) = checked {
-            let fields = json!({ "stage": stage });
-            let level = crate::logging::Level::Error;
-            emit(level, "api.ready_check.failed", &trace, fields);
+        let mut totals = Totals::default();
+        let checked = within(TIMEOUT_SECS, check(env, &trace, &mut totals)).await;
+        let rechecked = within(RECHECK_TIMEOUT_SECS, recheck(env)).await;
+        let mut fields = json!({
+            "checked": totals.checked,
+            "tracks": totals.tracks,
+            "matched": totals.matched,
+            "short": totals.short,
+            "errors": totals.errors,
+            "skipped": totals.skipped,
+            "follow_ups_queued": totals.queued,
+        });
+        match rechecked {
+            Ok(queued) => fields["weekly_rechecks_queued"] = queued.into(),
+            Err(stage) => {
+                let fields = json!({ "stage": format!("recheck_{stage}") });
+                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+            }
+        }
+        match checked {
+            Ok(ready) => {
+                fields["ready"] = ready.into();
+                emit(Level::Info, "api.ready_check.done", &trace, fields);
+            }
+            Err(stage) => {
+                fields["stage"] = stage.into();
+                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+            }
         }
     }
 
-    struct Request {
-        id: String,
-        kind: String,
-        mbid: String,
-        title: String,
-        release: Option<String>,
-        position: Option<(i16, i16)>,
+    async fn within<T>(
+        secs: u64,
+        work: impl std::future::Future<Output = Result<T, &'static str>>,
+    ) -> Result<T, &'static str> {
+        let limit = worker::Delay::from(Duration::from_secs(secs));
+        match select(std::pin::pin!(work), limit).await {
+            Either::Left((done, _)) => done,
+            Either::Right(_) => Err("timeout"),
+        }
     }
 
-    type Release = (Vec<Track>, Option<Page>);
+    fn unix_now() -> Result<i64, &'static str> {
+        i64::try_from(worker::Date::now().as_millis() / 1000).map_err(|_| "clock")
+    }
 
-    async fn release(mirror: &PgClient, mbid: &str) -> Result<Release, &'static str> {
-        let limit = i64::from(CATALOGUE_RELEASE_TRACKS_MAX);
-        let titles = crate::catalogue::track_titles(mirror).await;
-        let rows = mirror
-            .query_typed(
-                release_tracks_statement(titles),
-                &[(&mbid, Type::TEXT), (&limit, Type::INT8)],
+    fn budget(env: &Env) -> Option<SourceBudget> {
+        crate::music_source_runtime::source_config_from_env(env).ok()?;
+        let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
+        Some(SourceBudget::from_vars(var))
+    }
+
+    fn store(env: &Env, app: PgClient) -> PgFulfilmentStore<PgClient> {
+        let owner = secret(env, "REQUEST_FULFILMENT_OWNER_ID").unwrap_or_default();
+        fulfilment_store(env, app, &owner)
+    }
+
+    async fn recheck(env: &Env) -> Result<u32, &'static str> {
+        let Some(budget) = budget(env) else {
+            return Ok(0);
+        };
+        let app = connect_fulfilment_app(env).await.map_err(|_| "database")?;
+        let queued = store(env, app)
+            .recheck_follow_ups(budget, unix_now()?)
+            .await;
+        queued.map_err(|_| "jobs")
+    }
+
+    struct Live<'a> {
+        env: &'a Env,
+        trace: &'a str,
+        now: i64,
+        app: PgClient,
+        mirror: Mutex<PgClient>,
+        store: PgFulfilmentStore<PgClient>,
+    }
+
+    impl Deps for Live<'_> {
+        // A transaction per release: Hyperdrive only keeps a statement limit inside one.
+        async fn release(&self, mbid: &str) -> Result<Release, &'static str> {
+            let mut mirror = self.mirror.lock().await;
+            let tx = mirror.read_only_snapshot().await.map_err(|_| "mirror")?;
+            let limit = i64::from(CATALOGUE_RELEASE_TRACKS_MAX);
+            let params = [(&mbid as _, Type::TEXT), (&limit as _, Type::INT8)];
+            let limited = tx.set_local_statement_timeout(MIRROR_STATEMENT_MS);
+            let (limited, titles) = join(limited, track_titles(&tx)).await;
+            limited.map_err(|_| "mirror")?;
+            let (rows, page) = try_join(
+                tx.query_typed(release_tracks_statement(titles), &params),
+                catalogue_detail::read(&tx, Kind::ReleaseGroup, mbid, None),
             )
             .await
             .map_err(|_| "mirror")?;
-        let track = |row: &tokio_postgres::Row| {
-            Ok(Track {
-                disc: row.try_get("medium_no")?,
-                number: row.try_get("track_no")?,
-                mbid: row.try_get("recording_mbid")?,
-                title: row.try_get("title")?,
-            })
-        };
-        let tracks: Result<_, tokio_postgres::Error> = rows.iter().map(track).collect();
-        let page = catalogue_detail::read(mirror, Kind::ReleaseGroup, mbid, None).await;
-        Ok((tracks.map_err(|_| "mirror")?, page.map_err(|_| "mirror")?))
+            let track = |row: &tokio_postgres::Row| {
+                Ok(Track {
+                    disc: row.try_get("medium_no")?,
+                    number: row.try_get("track_no")?,
+                    mbid: row.try_get("recording_mbid")?,
+                    title: row.try_get("title")?,
+                })
+            };
+            let tracks: Result<_, tokio_postgres::Error> = rows.iter().map(track).collect();
+            let tracks = tracks.map_err(|_| "mirror")?;
+            Ok(Release { tracks, page })
+        }
+
+        async fn playable(&self, recordings: &[&str]) -> Result<Playable, &'static str> {
+            let found = owner_playable(self.env, &self.app, recordings).await;
+            found.map_err(|_| "playable")
+        }
+
+        async fn reasons(&self, recordings: &[&str]) -> Result<Reasons, &'static str> {
+            let params = [(&recordings as _, Type::TEXT_ARRAY)];
+            let rows = self.app.query_typed(REASONS_SQL, &params).await;
+            let rows = rows.map_err(|_| "jobs")?;
+            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        }
+
+        async fn queue(&self, recording: &str) -> bool {
+            let queued = self.store.queue_follow_up(recording, self.now).await;
+            queued.unwrap_or(false)
+        }
+
+        fn emit(&self, level: Level, event: &str, fields: Value) {
+            emit(level, event, self.trace, fields);
+        }
     }
 
-    async fn check(env: &Env, trace: &str) -> Result<(), &'static str> {
+    async fn check(env: &Env, trace: &str, totals: &mut Totals) -> Result<usize, &'static str> {
         let (app, mirror) = connect_fulfilment(env).await.map_err(|_| "database")?;
+        let jobs = connect_fulfilment_app(env).await.map_err(|_| "database")?;
+        let store = store(env, jobs);
         let rows = app.query_typed(READY_SQL, &[]).await;
         let requests: Vec<Request> = rows
             .map_err(|_| "requests")?
@@ -247,163 +514,21 @@ mod run {
                 position: row.get::<_, Option<i16>>(5).zip(row.get(6)),
             })
             .collect();
-
-        let wanted: HashSet<&str> = requests
-            .iter()
-            .filter(|r| r.kind == "release")
-            .map(|r| r.mbid.as_str())
-            .collect();
-        let mirror = &mirror;
-        let releases: HashMap<&str, Release> = stream::iter(wanted)
-            .map(|mbid| async move { Ok::<_, &'static str>((mbid, release(mirror, mbid).await?)) })
-            .buffered(AHEAD)
-            .try_collect()
-            .await?;
-        let singles: HashMap<&str, Track> = requests
-            .iter()
-            .filter(|r| r.kind == "recording")
-            .map(|r| {
-                let track = Track {
-                    disc: 1,
-                    number: 1,
-                    mbid: r.mbid.clone(),
-                    title: r.title.clone(),
-                };
-                (r.id.as_str(), track)
-            })
-            .collect();
-
-        let mut recordings: HashSet<&str> = singles.values().map(|t| t.mbid.as_str()).collect();
-        for (tracks, page) in releases.values() {
-            recordings.extend(tracks.iter().map(|t| t.mbid.as_str()));
-            recordings.extend(page.iter().flat_map(|page| page.recordings()));
-        }
-        let recordings: Vec<&str> = recordings.into_iter().collect();
-        let playable = owner_playable(env, &app, &recordings)
-            .await
-            .map_err(|_| "playable")?;
-        let untitled = HashMap::new();
-        let pages: HashMap<&str, (&[Track], Value)> = releases
-            .iter()
-            .map(|(mbid, (tracks, page))| {
-                let page = page.clone();
-                let page = page.map_or(Value::Null, |p| {
-                    p.render(
-                        &playable,
-                        &untitled,
-                        false,
-                        &Default::default(),
-                        &Default::default(),
-                    )
-                });
-                (*mbid, (tracks.as_slice(), page))
-            })
-            .collect();
-
-        let (mut total, mut matched) = (0, 0);
-        let mut short = Vec::new();
-        for r in &requests {
-            let (expected, missing): (usize, Vec<&Track>) = match singles.get(r.id.as_str()) {
-                Some(track) => {
-                    let gone = !super::song_plays(
-                        &playable,
-                        &track.mbid,
-                        r.release.as_deref(),
-                        r.position,
-                    );
-                    (1, gone.then_some(track).into_iter().collect())
-                }
-                None => {
-                    let (tracks, page) = &pages[r.mbid.as_str()];
-                    (tracks.len(), off_page(tracks, page))
-                }
-            };
-            total += expected;
-            matched += expected - missing.len();
-            if !missing.is_empty() || expected == 0 {
-                short.push((r, expected, missing));
-            }
-        }
-
-        let absent: Vec<&str> = short
-            .iter()
-            .flat_map(|(_, _, missing)| missing)
-            .filter(|t| !playable.contains(&t.mbid))
-            .map(|t| t.mbid.as_str())
-            .collect();
-        let rows = app
-            .query_typed(REASONS_SQL, &[(&absent, Type::TEXT_ARRAY)])
-            .await
-            .map_err(|_| "jobs")?;
-        let mut jobs: HashMap<String, Option<String>> =
-            rows.iter().map(|row| (row.get(0), row.get(1))).collect();
-
-        let now = i64::try_from(worker::Date::now().as_millis() / 1000).map_err(|_| "clock")?;
-        let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
-        let hour = now - 3600;
-        let recent: i64 = app
-            .query_typed_one(RECENT_JOBS_SQL, &[(&hour, Type::INT8)])
-            .await
-            .map_err(|_| "jobs")?
-            .get(0);
-        let budget = SourceBudget::from_vars(var).max_jobs_per_hour;
-        let mut room = budget.saturating_sub(u32::try_from(recent).unwrap_or(u32::MAX));
-        if crate::music_source_runtime::source_config_from_env(env).is_err() {
-            room = 0;
-        }
-        let store = PgFulfilmentStore::new(app);
-        let mut queued = 0;
-        for (r, _, missing) in &short {
-            for track in missing.iter().filter(|_| r.kind == "release") {
-                if room == 0 || playable.contains(&track.mbid) || jobs.contains_key(&track.mbid) {
-                    continue;
-                }
-                if let Ok(true) = store.insert(&follow_up(&track.mbid, now)).await {
-                    jobs.insert(track.mbid.clone(), Some("fetch_pending".to_owned()));
-                    (room, queued) = (room - 1, queued + 1);
-                }
-            }
-        }
-
-        let mut errors = 0;
-        for (r, expected, missing) in &short {
-            let missing = missing.iter().map(|track| {
-                let gap = if playable.contains(&track.mbid) {
-                    Gap::InLibrary
-                } else {
-                    match jobs.get(&track.mbid) {
-                        Some(Some(reason)) => Gap::Reason(reason.clone()),
-                        _ => Gap::Unexplained,
-                    }
-                };
-                (*track, gap)
-            });
-            let (level, event, mut fields) = Short {
-                request: &r.id,
-                kind: &r.kind,
-                mbid: &r.mbid,
-                title: &r.title,
-                total: *expected,
-                missing: missing.collect(),
-            }
-            .event();
-            if let Some(release) = &r.release {
-                fields["release_mbid"] = json!(release);
-            }
-            errors += usize::from(level == crate::logging::Level::Error);
-            emit(level, event, trace, fields);
-        }
-        let fields = json!({
-            "ready": requests.len(),
-            "tracks": total,
-            "matched": matched,
-            "short": short.len(),
-            "errors": errors,
-            "follow_ups_queued": queued,
-        });
-        let level = crate::logging::Level::Info;
-        emit(level, "api.ready_check.done", trace, fields);
-        Ok(())
+        let now = unix_now()?;
+        let room = match budget(env) {
+            Some(budget) => store.follow_up_room(budget, now).await,
+            None => Ok(0),
+        };
+        let live = Live {
+            env,
+            trace,
+            now,
+            app,
+            mirror: Mutex::new(mirror),
+            store,
+        };
+        super::check(&live, &requests, room.map_err(|_| "jobs")?, totals).await;
+        Ok(requests.len())
     }
 }
 

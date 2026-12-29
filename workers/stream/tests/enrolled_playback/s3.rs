@@ -324,10 +324,11 @@ async fn sequential_playback_at_eof(cancel: bool) {
     let eof_reads = Cell::new(0);
     let dropped = Cell::new(false);
 
-    let (outcome, play) = EnrolledPlayback::start(None, f.pins(), f.media_input(), now()).unwrap();
+    let (outcome, play) =
+        EnrolledPlayback::start(None, f.pins(), f.media_input(), now()).expect("start playback");
     assert_eq!(outcome, RangeOutcome::Full);
     let mut play = play
-        .unwrap()
+        .expect("playback handle")
         .open_s3(now, async |get| {
             assert!(get.locator == f.media.locator());
             assert_eq!(get.range, 0..65_617);
@@ -346,19 +347,22 @@ async fn sequential_playback_at_eof(cancel: bool) {
             })
         })
         .await
-        .unwrap();
+        .expect("open S3 playback");
 
     let Poll::Ready(first) = futures_util::poll!(std::pin::pin!(play.next(f.page(), now))) else {
         panic!("the first frame must be ready while EOF is pending");
     };
-    let first = first.unwrap().unwrap();
+    let first = first
+        .expect("first frame succeeds")
+        .expect("first frame present");
     assert_eq!(first.as_slice(), &plaintext[..65_536]);
     assert_eq!(eof_reads.get(), 0);
     assert_eq!(play.served_bytes(), 0);
-    play.written(1).unwrap();
+    play.written(1).expect("record first byte written");
     assert_eq!(play.served_bytes(), 1);
     assert_eq!(play.next_page(now()), Err(PlaybackError::Delivery));
-    play.written(first.as_slice().len() - 1).unwrap();
+    play.written(first.as_slice().len() - 1)
+        .expect("record remaining first frame written");
 
     let mut next = Box::pin(play.next(f.page(), now));
     assert!(futures_util::poll!(&mut next).is_pending());
@@ -377,15 +381,22 @@ async fn sequential_playback_at_eof(cancel: bool) {
     let Poll::Ready(part) = futures_util::poll!(&mut next) else {
         panic!("the final frame must be ready once the body confirms EOF");
     };
-    let last = part.unwrap().unwrap();
+    let last = part
+        .expect("final frame succeeds")
+        .expect("final frame present");
     drop(next);
     assert!(dropped.get());
     assert_eq!(last.as_slice(), &plaintext[65_536..]);
     assert_eq!(play.served_bytes(), 65_536);
-    play.written(last.as_slice().len()).unwrap();
+    play.written(last.as_slice().len())
+        .expect("record final frame written");
     assert_eq!(play.served_bytes(), LEN);
-    assert!(play.next_page(now()).unwrap().is_none());
-    assert!(play.next(f.page(), now).await.unwrap().is_none());
-    play.finish().unwrap();
+    assert!(play.next_page(now()).expect("no further page").is_none());
+    assert!(play
+        .next(f.page(), now)
+        .await
+        .expect("final poll succeeds")
+        .is_none());
+    play.finish().expect("finish playback");
     assert_eq!(eof_reads.get(), 1);
 }

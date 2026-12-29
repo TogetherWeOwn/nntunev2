@@ -8,7 +8,10 @@ use crate::{
     audio_manifest::{valid_identity, AcceptedAudioManifest},
 };
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait ClassificationAcceptanceStore {
     async fn load(
         &self,

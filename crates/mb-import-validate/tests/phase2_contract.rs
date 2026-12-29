@@ -40,7 +40,7 @@ fn fixture_dir() -> std::path::PathBuf {
 
 fn fixture(name: &str) -> Vec<u8> {
     assert!(PUBLISHED.contains(&name), "unexpected fixture: {name}");
-    fs::read(fixture_dir().join(name)).unwrap()
+    fs::read(fixture_dir().join(name)).expect("read published fixture")
 }
 
 #[test]

@@ -32,7 +32,10 @@ pub enum Skip {
     Rejected,
 }
 
-#[allow(async_fn_in_trait)] // Isolate-local I/O.
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded isolate-local I/O needs no Send bound"
+)]
 pub trait History {
     async fn check(&self, candidate: &Candidate) -> Result<Option<Skip>, FeedError>;
 }

@@ -137,6 +137,40 @@ class EtlDiskBoundedModeTest(unittest.TestCase):
         self.assertEqual(gzip.decompress(outputs[0]), b"row\n")
 
 
+class EtlMemoryTest(unittest.TestCase):
+    TS = "2025-01-01 00:00:00+00"
+
+    def etl_with_urls(self, linked, unlinked=()):
+        """Run the ETL on the fixture dump plus these URL ids. Return its URLs and peak memory in kB."""
+        dump = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dump"
+        shutil.copytree(ROOT / "tests/fixtures/mbdump", dump)
+        with (dump / "url").open("a") as target:
+            for item in (*linked, *unlinked):
+                target.write(f"{item}\t{item:08x}-0000-4000-8000-000000000000\thttps://added.example/{item}\t0\t{self.TS}\n")
+        with (dump / "l_artist_url").open("a") as target:
+            for item in linked:
+                target.write(f"{item}\t200\t10\t{item}\t0\t{self.TS}\t0\t\t\n")
+        run = ("import re, sys; sys.path.insert(0, sys.argv.pop(1)); import etl; status = etl.main(); "
+               "print(re.search(r'VmHWM:\\s+(\\d+)', open('/proc/self/status').read())[1], file=sys.stderr); sys.exit(status)")
+        result = subprocess.run([sys.executable, "-B", "-c", run, str(ROOT), str(dump)], capture_output=True, text=True,
+                                env={**os.environ, "DUMP_TS": "2026-11-04T00:00:00Z", "MB_ETL_IMPORT_ONLY": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        urls = (line.split("\t")[1] for line in (dump / "curated/mbdump-url.tsv").read_text().splitlines())
+        added = {int(url.rsplit("/", 1)[1]) for url in urls if url.startswith("https://added.example/")}
+        return added, int(result.stderr.split()[-1])
+
+    def test_only_linked_urls_are_kept(self):
+        linked = {1000, 32767, 32768, 65535, 2147483647}
+        added, _ = self.etl_with_urls(linked, {999, 1001, 32766, 32769, 65536, 2147483646})
+        self.assertEqual(added, linked)
+
+    def test_peak_memory_does_not_grow_with_the_number_of_urls(self):
+        _, few = self.etl_with_urls(range(1000, 2000))
+        added, many = self.etl_with_urls(range(1000, 301000))
+        self.assertEqual(len(added), 300000)
+        self.assertLess(many - few, 10000)
+
+
 class OfflineBoundaryTest(unittest.TestCase):
     def setUp(self):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))

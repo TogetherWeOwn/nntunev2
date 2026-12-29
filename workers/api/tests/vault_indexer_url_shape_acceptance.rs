@@ -5,7 +5,7 @@ struct PublicDns;
 
 impl DnsResolver for PublicDns {
     fn resolve(&self, _host: &str) -> Vec<IpAddr> {
-        vec!["93.184.216.34".parse().unwrap()]
+        vec!["93.184.216.34".parse().expect("test fixture")]
     }
 }
 
@@ -74,6 +74,22 @@ fn embedded_userinfo_is_invalid() {
         assert!(
             matches!(indexer(url).validate(&PublicDns), Err(VaultError::Invalid)),
             "embedded userinfo must be Invalid: {url}"
+        );
+    }
+
+    let valid = Ok(("index.example.com", 443));
+    let invalid = Err(&VaultError::Invalid);
+    for (url, expected) in [
+        ("https://index.example.com:443?q=@artist", valid),
+        ("https://@index.example.com:443?q=@artist", invalid),
+        ("https://index.example.com:4430?q=@artist", invalid),
+        ("https://index.example.com:443?q=@artist#", invalid),
+    ] {
+        let result = indexer(url).validate(&PublicDns);
+        assert_eq!(
+            result.as_ref().map(|target| (target.host(), target.port())),
+            expected,
+            "{url}"
         );
     }
 }

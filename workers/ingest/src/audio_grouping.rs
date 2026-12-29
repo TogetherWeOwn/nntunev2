@@ -172,10 +172,10 @@ pub fn prepare_manifest(
                             .unwrap_or_else(|| artist_text(&hints[i], &fallback))
                     })
                     .collect::<BTreeSet<_>>();
-                let artist = if artists.len() == 1 {
-                    artists.into_iter().next().unwrap()
-                } else {
-                    ArtistKey::Various
+                let mut iter = artists.into_iter();
+                let artist = match (iter.next(), iter.next()) {
+                    (Some(only), None) => only,
+                    _ => ArtistKey::Various,
                 };
                 let release_ref = extracted[indexes[0]].audio_ordinal;
                 for i in indexes {

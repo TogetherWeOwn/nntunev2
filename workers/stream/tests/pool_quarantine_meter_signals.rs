@@ -192,7 +192,6 @@ fn drain_to_vec(mut stream: PlayStream) -> (Vec<u8>, PlayStream) {
     (body, stream)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn input<'a>(
     token: &'a str,
     track_id: &'a str,

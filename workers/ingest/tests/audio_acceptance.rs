@@ -34,7 +34,7 @@ fn manifest_for(
     if frozen {
         value["effective_discs"] = json!([1]);
     }
-    AcceptedAudioManifest::parse(&value.to_string()).unwrap()
+    AcceptedAudioManifest::parse(&value.to_string()).expect("test fixture")
 }
 
 fn manifest(title: &str) -> AcceptedAudioManifest {

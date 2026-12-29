@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -65,20 +65,26 @@ fn yenc_part_metadata_must_agree() {
 }
 
 fn with_body_reply(reply: &'static [u8], check: impl FnOnce(&mut NntpClient)) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind synthetic NNTP listener");
+    let addr = listener.local_addr().expect("read synthetic NNTP addr");
     let peer = thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
+        let (socket, _) = listener.accept().expect("accept synthetic NNTP client");
         let mut socket = BufReader::new(socket);
-        socket.get_mut().write_all(b"200 ready\n").unwrap();
+        socket
+            .get_mut()
+            .write_all(b"200 ready\n")
+            .expect("write NNTP ready line");
         let mut request = String::new();
-        socket.read_line(&mut request).unwrap();
+        socket.read_line(&mut request).expect("read NNTP request");
         assert_eq!(request, format!("BODY <{ARTICLE_ID}>\r\n"));
-        socket.get_mut().write_all(reply).unwrap();
+        socket
+            .get_mut()
+            .write_all(reply)
+            .expect("write synthetic BODY reply");
     });
-    let mut client = NntpClient::connect(&addr).unwrap();
+    let mut client = NntpClient::connect(&addr).expect("connect synthetic NNTP client");
     check(&mut client);
-    peer.join().unwrap();
+    peer.join().expect("join synthetic NNTP peer");
 }
 
 #[test]
@@ -140,24 +146,34 @@ fn zero_byte_plays_never_claim_a_ledger_key() {
 #[tokio::test]
 async fn invalid_body_segment_is_refused_before_pool_access() {
     let pool = RefCell::new(Pool::<CoreClient<NativeTlsTransport>>::new(4));
-    let request = BodyRequest {
-        job_id: "job".into(),
-        user_id: "member".into(),
-        idempotency_key: "request".into(),
-        segment_id: "missing-at-sign".into(),
-    };
-    let result = run_body(
-        &pool,
-        || async { panic!("invalid request must never dial") },
-        |_| panic!("invalid request must never touch the pool"),
-        &request,
-    )
-    .await;
-    assert_eq!(
-        result,
-        Err(ProbeError::BadRequest(
-            "segment id must be a valid message-id"
-        ))
-    );
-    assert_eq!(pool.borrow().in_use(), 0);
+    let invalid = ProbeError::BadRequest("segment id must be a valid message-id");
+    for (segment_id, expected) in [
+        ("missing-at-sign", invalid),
+        ("a@b\r\n", invalid),
+        ("a@b", ProbeError::Provider),
+    ] {
+        let request = BodyRequest {
+            job_id: "job".into(),
+            user_id: "member".into(),
+            idempotency_key: "request".into(),
+            segment_id: segment_id.into(),
+        };
+        let ticked = Cell::new(false);
+        let mut dialed = false;
+        let result = run_body(
+            &pool,
+            || {
+                dialed = true;
+                async { Err(std::io::Error::other("simulated dial failure").into()) }
+            },
+            |_| ticked.set(true),
+            &request,
+        )
+        .await;
+        assert_eq!(result, Err(expected), "{segment_id:?}");
+        let reaches_provider = expected == ProbeError::Provider;
+        assert_eq!(ticked.get(), reaches_provider, "{segment_id:?}");
+        assert_eq!(dialed, reaches_provider, "{segment_id:?}");
+        assert_eq!(pool.borrow().in_use(), 0, "{segment_id:?}");
+    }
 }

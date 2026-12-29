@@ -8,7 +8,7 @@ use tokio_postgres::{types::Type, Client, Transaction};
 
 use super::import::Decoded;
 use super::import_store::{decoded_at, Scope};
-use super::published::PUBLISHED;
+use super::published::PUBLISHED_TRACKS;
 use super::settle::plays_listing;
 use super::{Entry, Mirror, Released, Target, TargetKind, VerifiedFile};
 use crate::{
@@ -90,7 +90,7 @@ async fn positions(
     let rows = tx
         .query_typed(
             &format!(
-                "SELECT t.medium_no::integer, t.track_no::integer, t.mbid::text {PUBLISHED}
+                "SELECT t.medium_no::integer, t.track_no::integer, t.mbid::text {PUBLISHED_TRACKS}
             AND j.id = ANY($4::text[]) AND t.release_id = $5::text::uuid AND s.accepted_seq > 0
             AND (SELECT bool_and(i.recording_id IS NOT NULL AND i.recording_id = t.mbid
                     AND (i.decoded_sha256, i.sample_rate, i.bits_per_sample, i.channel_count,
@@ -154,7 +154,7 @@ pub(crate) async fn published(
     let (environment, library) = (uuid_text(environment), uuid_text(library));
     writer
         .query_typed_opt(
-            &format!("SELECT 1 {PUBLISHED} AND j.id = $4"),
+            &format!("SELECT 1 {PUBLISHED_TRACKS} AND j.id = $4"),
             &[
                 (&owner, Type::TEXT),
                 (&environment, Type::TEXT),
@@ -184,7 +184,7 @@ pub(crate) async fn audio(
                         d.channel_mask, d.sample_count
                  FROM public.request_fulfilment_decoded d
                  WHERE d.retired_at IS NULL
-                   AND d.object_id = (SELECT w.object_id {PUBLISHED} AND j.id = $4 LIMIT 1)"
+                   AND d.object_id = (SELECT w.object_id {PUBLISHED_TRACKS} AND j.id = $4 LIMIT 1)"
             ),
             &[
                 (&owner, Type::TEXT),
@@ -208,7 +208,7 @@ pub(crate) async fn serving(
     let row = writer
         .query_typed_opt(
             &format!(
-                "SELECT j.id {PUBLISHED}
+                "SELECT j.id {PUBLISHED_TRACKS}
                    AND (t.release_id, t.medium_no, t.track_no, t.mbid)
                      = ($4::text::uuid, $5, $6, $7::text::uuid)
                  ORDER BY j.id LIMIT 1"
