@@ -134,6 +134,20 @@ that the page acts only for the listener it shows, so do not add it to an older 
 binding in the header; one of another session answers `412`. `GET /v1/me/library` and the
 import also return `session_binding`, so the page can tell whose items it got.
 
+Hide, the account settings and the taste profile require the header on every change:
+`PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and `DELETE
+/v1/me/taste-exclusions`. The binding comes from the `GET` of the same routes. A change without
+it, or with one of another session, answers `412` and stores nothing.
+
+The web app names the binding that it knew when the listener pressed. Each of the three keeps the
+one of its own answer. A Hide that is pressed while a page reads the list for the first time waits
+for that answer. If a read failed or gave no binding, the web app names the one that the library
+data in this browser was last checked for, as long as nobody has signed in or out since. After a
+`412` for another binding, every tab drops what it had for the earlier listener, as it does when
+someone signs in in another tab. If there was none to name, the header is left out: an API from
+before this stores the change, and this one refuses it. Then only the refused one of the three
+loads again, and the next change names what that answer gave.
+
 | Route | Purpose |
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready`, `incomplete` or `not_found`, which never names the music source. A ready album that the caller can't play in full also has `playable`, see [below](#ready-requests-play-in-full) |
