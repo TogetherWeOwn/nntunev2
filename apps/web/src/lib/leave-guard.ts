@@ -8,7 +8,7 @@ declare global {
 let unsent = false, agreed = false;
 
 function ask(event: Event) {
-	// This page can sign its member out as it is left, and come back before it knows. Their edits are over then.
+	// Another tab can have changed the account before this one hears of it. The edits of that member are over then.
 	if (!agreed && heldAccountSession()?.isCurrent() !== false) event.preventDefault();
 	// Yes was for that one redirect. If it is stopped, the browser asks again the next time.
 	agreed = false;
@@ -20,9 +20,9 @@ async function askFirst(): Promise<boolean> {
 	const yes = window.confirm('Some playlist changes are still being saved. Leave now and they may be lost. Leave anyway?');
 	return (agreed = yes && await owner?.run(() => true) === true);
 }
-const answer = ({ detail }: WindowEventMap['nntune:leave']) => { detail.may = askFirst(); };
+const answer = (event: Event) => { (event as WindowEventMap['nntune:leave']).detail.may = askFirst(); };
 
-/** While only this page has some edits, the browser asks before it is left. It listens only then, because some browsers keep no page that listens ready for Back. */
+/** While only this page has some edits, the browser asks before it is left. */
 export function guardPage(on: boolean) {
 	if (on === unsent) return;
 	unsent = on;

@@ -69,6 +69,8 @@
 	let ended = () => {};
 	const settle = () => { ended(); leaving.page = undefined; };
 	beforeNavigate(({ willUnload }) => { if (!willUnload) leaving.page = new Promise((resolve) => (ended = resolve)); });
+	// A click can turn into a full page load, which the member can stop. SvelteKit never ends that one.
+	const stopped = () => { leaving.page = undefined; };
 	afterNavigate(settle);
 	onDestroy(settle);
 	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
@@ -184,6 +186,7 @@
 	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
+<svelte:window onbeforeunload={stopped} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>
