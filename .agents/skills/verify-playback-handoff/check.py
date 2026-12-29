@@ -148,7 +148,7 @@ def tlc(tool, workers, guards, moves, departures=0, late=0, anytime=False, signo
         command = ["java", f"-Djava.io.tmpdir={scratch}", "-XX:+UseParallelGC", "-Xmx2g", "-cp", tool, "tlc2.TLC"]
         try:
             out = subprocess.run([*command, "-workers", str(workers), "PlaybackHandoff"], cwd=scratch,
-                                 capture_output=True, text=True, timeout=SECONDS).stdout
+                                 capture_output=True, text=True, timeout=SECONDS, check=False).stdout
         except subprocess.TimeoutExpired:
             return None, f"no result in {SECONDS} s"
     if "No error has been found" in out:
@@ -166,7 +166,8 @@ def steps(out):
         after = {name: squash(value) for name, value in re.findall(r"/\\ (\w+) = (.*?)(?=\n/\\ |\n\n|\Z)", body, re.S)}
         if before:
             changed = "; ".join(f"{name} = {value}" for name, value in after.items() if before[name] != value)
-            lines.append(f"  {len(lines) + 1}. {re.match(r'<(\w+)', head)[1]}: {changed}")
+            action = re.match(r"<(\w+)", head)[1]
+            lines.append(f"  {len(lines) + 1}. {action}: {changed}")
         before = after
     return "\n".join(lines)
 

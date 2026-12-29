@@ -69,7 +69,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private status: WorkletStatus | null = null;
 	private current: EngineState = 'loading';
-	private wantsPlay = false;
+	private playRequest: symbol | null = null;
 	private rate = 1;
 	private pushed = -1;
 	/** The worklet reports after every push. Until then its last report describes the queue before the piece. */
@@ -115,6 +115,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 		return this.current;
 	}
 
+	get playWanted(): boolean {
+		return this.playRequest !== null;
+	}
+
 	async start(): Promise<void> {
 		this.send({ type: 'rate', rate: this.rate });
 		void this.feed(0);
@@ -132,22 +136,29 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	bufferedUntilMs(): number {
+		const s = this.status;
+		if (!this.seekJob && s?.state === 'buffering' && s.starved && s.queued === 0) return s.positionMs;
 		const queued = this.pushed < 0 ? 0 : this.map.startOf(this.pushed + 1);
-		return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, queued));
+		return Math.min(this.durationMs, Math.max(s?.decodedUntilMs ?? 0, queued));
 	}
 
 	async play(): Promise<void> {
 		this.guard();
-		if (this.current === 'ended') await this.seek(0);
-		this.wantsPlay = true;
+		const request = Symbol();
+		this.playRequest = request;
+		if (this.current === 'ended') {
+			await this.seek(0);
+			if (this.playRequest !== request) return;
+		}
 		this.settle();
 		this.send({ type: 'play', playing: true });
 		await Promise.race([
 			this.context.resume(),
 			new Promise<void>((resolve) => setTimeout(resolve, 500))
 		]);
+		if (this.playRequest !== request) return;
 		if (this.context.state !== 'running') {
-			this.wantsPlay = false;
+			this.playRequest = null;
 			this.send({ type: 'play', playing: false });
 			this.settle();
 			throw new DOMException('The audio context could not start', 'NotAllowedError');
@@ -157,9 +168,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	pause(): void {
-		this.wantsPlay = false;
+		this.playRequest = null;
 		if (this.closed) return;
 		this.send({ type: 'play', playing: false });
+		if (this.budgetWait) this.refresh();
 	}
 
 	seek(ms: number): Promise<void> {
@@ -254,7 +266,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.current === 'playing') {
 			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
 		}
-		if (status.state === 'ended' && !this.endedSent) {
+		// A jump that found no sound yet may still step back to it.
+		const passedOver = this.seekJob !== null && !status.seekReady;
+		if (status.state === 'ended' && !this.endedSent && !passedOver) {
 			this.endedSent = true;
 			this.dispatchEvent(new Event('ended'));
 		} else if (status.state !== 'ended') {
@@ -274,25 +288,25 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private settle(): void {
 		const seeking = this.seekJob !== null;
-		this.idle(this.closed || this.current === 'error' || this.current === 'ended' || (this.current === 'paused' && !this.wantsPlay && !seeking));
+		this.idle(this.closed || this.current === 'error' || this.current === 'ended' || (this.current === 'paused' && !this.playRequest && !seeking));
 	}
 
 	private derive(): EngineState {
 		if (this.closed) return 'idle';
 		if (this.failure) return 'error';
 		const s = this.status;
-		if (this.budgetWait) return 'buffering';
+		if (this.budgetWait) return !s?.hasInfo || this.playRequest ? 'buffering' : 'paused';
 		if (!s?.hasInfo || s.decodedUntilMs <= 0) return 'loading';
-		if (this.seekJob) return this.wantsPlay ? 'buffering' : 'paused';
+		if (this.seekJob) return this.playRequest ? 'buffering' : 'paused';
 		switch (s.state) {
 			case 'ended':
 				return 'ended';
 			case 'buffering':
-				return this.wantsPlay ? 'buffering' : 'paused';
+				return this.playRequest ? 'buffering' : 'paused';
 			case 'playing':
 				return 'playing';
 			default:
-				return this.wantsPlay ? 'buffering' : 'paused';
+				return this.playRequest ? 'buffering' : 'paused';
 		}
 	}
 
@@ -349,9 +363,13 @@ export class Playback extends EventTarget implements EnginePlayback {
 				if (n <= this.lastIndex) return this.fail('unavailable');
 				return this.finishInput();
 			}
+			// A status received during fetch describes the queue before this piece.
+			// The worklet reports again after every push.
+			this.again = false;
 			this.pushed = n;
 			this.sendPiece(n, fetched.bytes, !fetched.sent, true);
 			this.unreported = this.status?.hasInfo === true;
+			this.dispatchEvent(new Event('piece'));
 			if (n >= this.maxIndex) this.finishInput();
 		} catch (error) {
 			if (!signal.aborted) this.crashed(error);
@@ -482,7 +500,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (s.starved && s.queued === 0 && this.pushed >= 0 && (!this.seekJob || s.seekReady)) this.map.learn(this.pushed + 1, s.decodedUntilMs);
 		const job = this.seekJob;
 		if (job) return this.stepSeek(job, s);
-		if (this.inputFinished) return;
+		if (this.inputFinished || !s.hasInfo) return;
 		const next = this.pushed + 1;
 		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 		const ahead = this.bufferedUntilMs() - s.positionMs;
@@ -491,7 +509,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
 		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
-			this.again = true;
 		}
 	}
 
@@ -506,9 +523,18 @@ export class Playback extends EventTarget implements EnginePlayback {
 			await this.restartSeek(job);
 		} else if (s.seekReady) {
 			this.land(job);
-		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
+		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished) {
 			await this.feed(this.pushed + 1);
-			this.again = true;
+		} else if (s.starved && s.queued === 0 && this.inputFinished) {
+			// The last piece can hold only the tail of a frame that starts in the one before it.
+			if (job.piece > 0 && this.pushed === job.piece) {
+				job.piece--;
+				job.dragged = false;
+				return this.restartSeek(job);
+			}
+			// The audio is shorter than the track says, so nothing is left to play here.
+			job.done();
+			this.onStatus(s);
 		}
 	}
 

@@ -150,7 +150,7 @@ loads again, and the next change names what that answer gave.
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready`, `incomplete` or `not_found`, which never names the music source. A ready album that the caller can't play in full also has `playable`, see [below](#ready-requests-play-in-full) |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
 | `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
@@ -293,15 +293,40 @@ succeeds and the track is simply not admitted.
 
 Each edition of an album is its own page and plays only its own copies or
 copies from outside the album, never another edition's. So a release request is
-complete when each of its tracks has a playable match on the page of the edition
-it names (same recording, or same title ignoring case), and a recording request
-when the recording is playable anywhere.
+complete when each song of the edition it names has such a copy, and a recording
+request when the recording is playable anywhere. A song with the same title does
+not stand in for another: an album can have both a stereo and a mono version.
+The request list and the hourly check use this same rule (`AlbumPage::unplayable`).
 
-The cron checks every ready request on its first run of each hour
-(`request_fulfilment/ready_check.rs`). A release track that is not in the
-library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
-to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget with member jobs. New follow-ups, retries and
+For a ready release that the member can't play in full, the list says what is
+still coming. The stored status stays unchanged.
+
+| `progress` | Meaning |
+| --- | --- |
+| `queued`, `fetching` | A job works on a missing song or on the edition, or a failed follow-up will be tried again, or the hourly check has yet to queue one |
+| `incomplete` | Nothing more is planned but the weekly look for what the source lacks. Also when the list can't read the album or its jobs |
+
+`playable` says whether the member can play any song of the album, on this
+edition or another. The web app then links the row to `/album/<requested release>`.
+That page shows the requested edition and lists the others. If the requested one
+has no track list, the page shows the edition that plays most. `playable` is also
+`true` when the list can't tell, for example because the edition has no track list. The check
+goes by the owner's copies, so a song that only this member can't play is
+`incomplete`. What's new lists only albums that play in full.
+
+On the hour, the cron calls the API through the `READY_CHECK` service binding
+so the check runs beside the databases. Only that binding sets the
+`ready_check` context property. The check uses the hour to rotate the release
+list so repeated timeouts do not always skip the same releases
+(`request_fulfilment/ready_check.rs`).
+
+It still checks fulfilled requests and playable jobs while the album is held
+back. If another edition holds the only copies of songs missing from the page,
+one `follow-up.release.<mbid>` job fetches the requested release. The worker
+rejects a different edition with `album_tracklist_mismatch`. A track missing
+from the library gets a `follow-up.recording.<mbid>` job. Neither follow-up adds
+a supporter or charges a request. Both yield the source slot to requested work
+and share the hourly job budget with member jobs. New follow-ups, retries and
 weekly rechecks together take at most half of it, rounded down, in any hour. At
 a budget of 1 they take the slot only while no request that can be admitted is
 waiting. While paid members are off, only the owner's own requests count as
@@ -314,8 +339,9 @@ after twice as long each time, at most seven times. Any other failure stays
 `failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
 check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet") is matched again after a week. For a follow-up the ready check does this,
-oldest first, with what is left of the half; the rest stay due for a later hour.
+yet") is matched again after a week. The ready check gives due weekly retries
+15 seconds, oldest first, before the 120-second scan. The scan uses the
+remaining follow-up slots.
 `needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
@@ -326,7 +352,7 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
 | `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
+| `api.ready_check.failed` (error) | `stage` says where the check failed. Compare `checked` and `skipped` with `ready`, which is null until the list loads |
 
 ## Data
 

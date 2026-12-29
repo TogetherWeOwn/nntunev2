@@ -14,10 +14,12 @@ impl MatchWriteRuntime for ArtworkMatchWrite {
         ))
     }
 
-    async fn meter(&self, _msg: &QueueMsg, stage: &'static str) -> Result<(), ()> {
-        self.calls.borrow_mut().push(format!("meter:{stage}"));
+    async fn meter_match(&self, _msg: &QueueMsg) -> Result<(), ()> {
+        self.calls.borrow_mut().push("meter:match".into());
         Ok(())
     }
+
+    type Receipt = ();
 
     async fn upsert(&self, _write: &crate::queue::LibraryWrite) -> Result<(), JobError> {
         self.calls.borrow_mut().push("upsert".into());
@@ -27,6 +29,11 @@ impl MatchWriteRuntime for ArtworkMatchWrite {
                 "fixture write refusal",
             ));
         }
+        Ok(())
+    }
+
+    async fn meter_write(&self, _msg: &QueueMsg, (): ()) -> Result<(), ()> {
+        self.calls.borrow_mut().push("meter:write".into());
         Ok(())
     }
 

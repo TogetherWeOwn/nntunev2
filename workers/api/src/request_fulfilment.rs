@@ -89,7 +89,7 @@ pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRI
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
-pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress};
+pub(crate) use postgres::{follow_up_jobs, owner_progress, retry_owner_request, OwnerProgress};
 pub use pull::{
     download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
 };
@@ -355,28 +355,30 @@ fn human_priority() -> i16 {
     Origin::Human.priority()
 }
 
+impl TargetKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Release => "release",
+        }
+    }
+}
+
 pub fn auto_popular_request_id(target: &Target) -> String {
-    let kind = match target.kind {
-        TargetKind::Recording => "recording",
-        TargetKind::Release => "release",
-    };
+    let kind = target.kind.as_str();
     format!("auto-popular.{kind}.{}", target.mbid.to_ascii_lowercase())
 }
 
 const FOLLOW_UP: &str = "follow-up.";
 
-#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 const TRANSIENT: [&str; 2] = ["source_unavailable", "source_throttled"];
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
-fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
-    let mbid = recording_mbid.to_ascii_lowercase();
+fn follow_up(kind: TargetKind, mbid: &str, now: i64) -> FulfilmentJob {
+    let mbid = mbid.to_ascii_lowercase();
     FulfilmentJob {
-        request_id: format!("{FOLLOW_UP}recording.{mbid}"),
-        target: Target {
-            kind: TargetKind::Recording,
-            mbid,
-        },
+        request_id: format!("{FOLLOW_UP}{}.{mbid}", kind.as_str()),
+        target: Target { kind, mbid },
         origin: Origin::AutoPopular,
         priority: Origin::AutoPopular.priority(),
         state: State::Queued,
@@ -388,6 +390,10 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         last_error: None,
         requeues: 0,
     }
+}
+
+fn is_edition_repair(job: &FulfilmentJob) -> bool {
+    job.target.kind == TargetKind::Release && is_follow_up(job)
 }
 
 fn is_follow_up(job: &FulfilmentJob) -> bool {

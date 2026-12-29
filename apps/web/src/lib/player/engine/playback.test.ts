@@ -40,7 +40,7 @@ afterEach(() => void vi.useRealTimers());
 /** A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
  * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
  * a test sends by hand, one entry for each request. The first part of a piece holds its first second. */
-async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true) {
+async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true, audioEndMs = starts.at(-1)!) {
 	const requests: number[] = [];
 	const sent: string[] = [];
 	const pieces: WeakRef<ArrayBuffer>[] = [];
@@ -51,6 +51,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	let last = -1;
 	let target = 0;
 	let allowLate = true;
+	let finished = false;
 	const report = () => {
 		const sent = { ...status };
 		setTimeout(() => link.handlers?.onStatus(sent), 1);
@@ -58,14 +59,16 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	const decode = (n: number) => {
 		if (status.lateMs >= 0) return;
 		const start = n === 0 ? 0 : starts[n]! + FRAME_MS;
-		const end = starts[n + 1]!;
+		const end = Math.min(starts[n + 1]!, audioEndMs);
 		status.hasInfo = true;
-		if (n === first && start > target && !allowLate) status.lateMs = start;
+		if (n === first && start >= end) Object.assign(status, { starved: true, queued: 0 });
+		else if (n === first && start > target && !allowLate) status.lateMs = start;
 		else {
 			if (end > target) status.seekReady = true;
 			status.decodedUntilMs = Math.min(end, status.positionMs + RING_MS);
 			if (end < status.positionMs + RING_MS) Object.assign(status, { starved: true, queued: 0 });
 		}
+		if (finished && status.starved && status.queued === 0 && !status.seekReady) status.state = 'ended';
 		report();
 	};
 	const link = {
@@ -75,6 +78,8 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 			if (msg.type !== 'seek') return { code: 0 };
 			sent.push('seek');
 			first = -1;
+			finished = false;
+			status.state = 'paused';
 			target = msg.ms;
 			allowLate = msg.allowLate;
 			Object.assign(status, { starved: true, queued: 0, seekReady: false, seekSeq: msg.seq, lateMs: -1, positionMs: msg.ms, decodedUntilMs: msg.ms });
@@ -83,6 +88,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 			return reply;
 		},
 		post: (msg: Scoped) => {
+			if (msg.type === 'finish') finished = true;
 			if (msg.type === 'piece') {
 				if (answers[msg.n]) sent.push(`${msg.n}:${msg.first ? 'first ' : ''}${[...new Uint8Array(msg.bytes)]}${msg.last ? ' last' : ''}`);
 				if (first < 0) first = msg.n;
@@ -116,6 +122,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 				signal.addEventListener('abort', cancel);
 				setTimeout(() => {
 					signal.removeEventListener('abort', cancel);
+					if (n * 10_000 >= starts.at(-1)!) return resolve({ kind: 'not_found' });
 					const bytes = new ArrayBuffer(8);
 					pieces.push(new WeakRef(bytes));
 					resolve({ kind: 'piece', bytes });
@@ -297,6 +304,32 @@ test('a jump into the frame on a border between two pieces lands', async () => {
 	await jump(49_500);
 	await jump(50_050);
 	expect(requests).toEqual([0, 4, 5]);
+});
+
+test('a jump into the end of a frame that starts in the piece before steps back to it', async () => {
+	const { playback, requests, jump } = await open([0, 10_000, 20_340, 20_400]);
+	const ended = vi.fn();
+	playback.addEventListener('ended', ended);
+	await jump(20_380);
+	expect(requests).toEqual([0, 2, 1]);
+	expect(ended).not.toHaveBeenCalled();
+});
+
+test('in a track of exactly 30 seconds, that jump steps back when no piece is left', async () => {
+	const { requests, jump } = await open([0, 10_000, 29_960, 30_000]);
+	await jump(29_980);
+	expect(requests).toEqual([0, 2, 3, 1, 3]);
+});
+
+test('a jump past the end of audio that is shorter than its track ends the song', async () => {
+	const { playback, requests } = await open([0, 10_000, 20_000, 29_000], 100, {}, true, 25_000);
+	const [landed, ended] = [vi.fn(), vi.fn()];
+	playback.addEventListener('ended', ended);
+	void playback.seek(28_000).then(landed);
+	await vi.advanceTimersByTimeAsync(3_000);
+	expect(landed).toHaveBeenCalledOnce();
+	expect(ended).toHaveBeenCalledOnce();
+	expect(requests).toEqual([0, 2, 1]);
 });
 
 test('a worklet without part support gets just one complete piece after a rollback', async () => {
@@ -490,4 +523,55 @@ test('a jump that lands while its piece still arrives still waits to stay before
 	expect(requests).toEqual([0, 3]);
 	await listen(100);
 	expect(requests).toEqual([0, 3, 4]);
+});
+
+function suspendedPlayback() {
+	const resumed = Promise.withResolvers<void>();
+	const context = { state: 'suspended', currentTime: 0, resume: () => resumed.promise };
+	const commands: boolean[] = [];
+	const link = {
+		post(message: Scoped) {
+			if (message.type === 'play') commands.push(message.playing);
+		}
+	} as WorkletLink;
+	const playback = new Playback({
+		playId: 'first', session: 1, durationMs: 120_000, link, context: context as AudioContext,
+		fetchPiece: vi.fn(), setVolume: vi.fn(), idle: vi.fn()
+	});
+	const report = (playing: boolean) => link.handlers!.onStatus({
+		state: playing ? 'playing' : 'paused', fault: 0, positionMs: 1000, decodedUntilMs: 10_000,
+		hasInfo: true, starved: false, queued: 1, seekReady: false, seekSeq: 0, lateMs: -1, at: 0
+	});
+	report(false);
+	return {
+		playback, commands,
+		resume() {
+			context.state = 'running';
+			resumed.resolve();
+			commands.forEach(report);
+		}
+	};
+}
+
+test('a timed-out Play cannot pause a newer Play after idle suspension', async () => {
+	const { playback, commands, resume } = suspendedPlayback();
+	const first = playback.play().catch(() => {});
+	await vi.advanceTimersByTimeAsync(150);
+	playback.pause();
+	await vi.advanceTimersByTimeAsync(50);
+	const second = playback.play();
+	await vi.advanceTimersByTimeAsync(350);
+	resume();
+
+	expect(commands).toEqual([true, false, true]);
+	await Promise.all([first, second]);
+	expect(playback.state).toBe('playing');
+});
+
+test('the current Play still pauses the worklet if the context fails to resume', async () => {
+	const { playback, commands } = suspendedPlayback();
+	const blocked = expect(playback.play()).rejects.toMatchObject({ name: 'NotAllowedError' });
+	await vi.advanceTimersByTimeAsync(500);
+	await blocked;
+	expect(commands).toEqual([true, false]);
 });

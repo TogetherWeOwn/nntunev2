@@ -351,7 +351,7 @@ export function isTrackRequestQuery(query: string): boolean {
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
-const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
+const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'incomplete', 'not_found'] as const;
 export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
@@ -366,6 +366,8 @@ export type TrackRequest = {
 	supporters: number;
 	fulfilment?: RequestFulfilment;
 	progress?: RequestProgress;
+	/** Whether a song of an album that does not play in full can be played. */
+	playable?: boolean;
 };
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
 export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
@@ -427,9 +429,10 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress } = row;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress, playable } = row;
 	const request: TrackRequest = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 	if (progress && REQUEST_PROGRESS.includes(progress)) request.progress = progress;
+	if (typeof playable === 'boolean') request.playable = playable;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
 		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {
@@ -649,7 +652,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; protocol?: number; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -699,12 +702,15 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal, read: (response: Response) => Promise<ArrayBuffer>): Promise<PlayPiece> {
+	async fetchPlayPiece(
+		trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal,
+		read: (response: Response) => Promise<ArrayBuffer>, isPlaying?: () => boolean
+	): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read });
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read, isPlaying });
 			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
@@ -1270,7 +1276,12 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, read }: { expected?: string; statusOnly?: (status: number) => boolean; read?: (response: Response) => Promise<T> } = {}
+		{ expected, statusOnly, read, isPlaying }: {
+			expected?: string;
+			statusOnly?: (status: number) => boolean;
+			read?: (response: Response) => Promise<T>;
+			isPlaying?: () => boolean;
+		} = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1368,7 +1379,9 @@ export class ApiClient {
 				const parsed = parseErrorBody(body, response.status);
 				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
-				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({
+					status: response.status, headers: response.headers, body, piecePlaying: isPlaying?.()
+				}) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;

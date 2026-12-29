@@ -255,6 +255,8 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test the public edge TTFB probe offline
         run: python3 scripts/test_public_edge_ttfb.py
+      - name: Test which recording corrections are left for review
+        run: python3 scripts/test_metadata_correction.py
       - name: Test the Boat kit offline
         run: python3 scripts/test_boat_kit.py
       - name: Test bounded process-group cleanup
@@ -401,6 +403,8 @@ jobs:
         run: python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref "$MIGRATIONS_BASE_REF"
       - name: Test the check
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_migration_rollback_safe.py
+      - name: Test the check of the mirror migrations
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_mirror_live_check.py
 
   billing-pool-fixture:
     name: billing-pool-fixture
@@ -650,6 +654,8 @@ jobs:
         run: python3 -I containers/genre-mirror/tests/test_rollup.py
       - name: Run inert synthetic genre refresh SQL tests
         run: python3 -I containers/genre-mirror/tests/test_refresh_synthetic.py
+      - name: Run offline genre input boundary tests
+        run: python3 -I containers/genre-mirror/tests/test_offline_boundaries.py
       - name: Run MB release-search bench plan-check tests
         run: python3 -I workers/mb/bench/test_search_bench.py
 
@@ -780,6 +786,13 @@ jobs:
           python3 workers/api/tests/test_check_runtime_privileges.py
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
+      - name: Check the API's mirror SQL on large tables and a compilation album
+        if: matrix.leg == 'schema'
+        run: |
+          python3 workers/api/tests/check_mirror_statements.py
+          python3 workers/api/tests/test_check_mirror_statements.py
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
       - name: Rehearse private trial role isolation on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py
@@ -791,6 +804,9 @@ jobs:
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
+      - name: Rehearse recovery from an interrupted private trial setup
+        if: matrix.leg == 'schema'
+        run: python3 -B workers/api/tests/fixtures/test_private_trial_setup_recovery.py
       - name: Install Rust
         uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -872,7 +888,8 @@ jobs:
         run: |
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_metadata_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::search_playable::
       - name: Exercise the streams of a plan and of a service account on disposable PostgreSQL
         if: matrix.leg == 'retry'
@@ -1002,6 +1019,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --manifest-path workers/mb/Cargo.toml --all-targets
       - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/mb/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
 
@@ -1046,6 +1064,7 @@ jobs:
       - name: Every PostgreSQL test has a CI step that runs it
         run: python3 workers/api/tests/run_postgres_tests.py --check ingest
       - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/ingest/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
@@ -1314,6 +1333,8 @@ jobs:
           node --check .github/scripts/test_site_app.mjs
           node --check e2e/scripts/preview-signed-in-shots.mjs
           node --test e2e/scripts/preview-signed-in-shots.test.mjs
+      - name: Unit-test the library likes verification (offline)
+        run: node --test verification/library/model.test.ts verification/library/benchmark.test.mjs
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config
@@ -1966,7 +1987,8 @@ jobs:
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntunev2_production TEMPLATE nntune_ci' \
             -c "SELECT oid FROM pg_catalog.pg_database WHERE datname = 'nntunev2_production'")
           export PROGRAMMATIC_PRODUCTION_OID
-          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
+          # Unoptimized catalogue handlers nearly fill the default 1 MiB stack. The release build uses far less and keeps that default.
+          RUSTFLAGS="-C link-arg=-zstack-size=2097152" RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --lib --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/upload-caller-js" "$RUNNER_TEMP/upload-caller-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
             timeout -k 5s 45s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs

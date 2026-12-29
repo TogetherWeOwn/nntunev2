@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail a PR whose new migration cannot be rolled back, because main deploys production on merge."""
+"""Fail a PR whose new or changed migration cannot be rolled back: the live version keeps reading the old schema."""
 
 import argparse
 import re
@@ -75,13 +75,17 @@ def git(root, *args):
 def used_at_base(root, base_ref, name):
     result = subprocess.run(
         ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *CODE_PATHS], capture_output=True)
+    if result.returncode > 1:  # 1 is "not found"; anything else is a search that did not run.
+        result.check_returncode()
     return result.returncode == 0
 
 
-def check(root, base_ref):
-    added = git(root, "diff", "--name-only", "--diff-filter=A", f"{base_ref}...HEAD", "--", "migrations/*.sql").split()
+def check(root, base_ref, only=None):
+    changed = git(root, "diff", "--name-only", "--diff-filter=AMR", f"{base_ref}...HEAD", "--", "migrations/*.sql").split()
     problems = []
-    for path in added:
+    for path in changed:
+        if only is not None and path not in only:
+            continue
         for reason, name in violations((Path(root) / path).read_text(encoding="utf-8")):
             if name is not None and not used_at_base(root, base_ref, name):
                 continue
