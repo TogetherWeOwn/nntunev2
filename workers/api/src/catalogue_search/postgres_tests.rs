@@ -451,6 +451,101 @@ async fn a_name_is_found_behind_the_mark_it_opens_with(tx: &Transaction<'_>) {
 }
 
 #[tokio::test]
+async fn a_quoted_single_release_album_and_marked_display_alias_are_found() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    // 100 longer single-release titles sort before the closing quote (` ` < `”`).
+    seed_group(&tx, "“Zzheroes”", 1).await;
+    for n in 1..=100 {
+        seed_group(&tx, &format!("“Zzheroes Live {n}”"), 1).await;
+    }
+    // A five-release symbol-only recording whose display alias opens with a mark.
+    seed(&tx, &[("!!*", 0)]).await;
+    tx.execute(
+        "INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+         SELECT mbid, '#Zzalias' FROM public.mb_recording WHERE title = '!!*'",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let suggested = async |typed: &str, kind: Kind| {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = parse_suggest_query(&raw).unwrap();
+        suggest_mirror(&tx, &query)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == kind)
+            .map(|s| s.title)
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    for typed in ["“Zzheroes”", "\"Zzheroes\""] {
+        let albums: Vec<_> = search(&tx, typed)
+            .await
+            .albums
+            .into_iter()
+            .map(|a| a.title)
+            .collect();
+        if albums != ["“Zzheroes”"] {
+            wrong.push(format!("{typed} albums: {albums:?}"));
+        }
+        let sug = suggested(typed, Kind::Album).await;
+        if sug != ["“Zzheroes”"] {
+            wrong.push(format!("{typed} suggested albums: {sug:?}"));
+        }
+    }
+    for (typed, want) in [
+        ("!!*", &["#Zzalias"][..]),
+        ("#Zzalias", &["#Zzalias"]),
+        ("zzalias", &["#Zzalias"]),
+        ("$zzalias", &[]),
+    ] {
+        let tracks: Vec<_> = search(&tx, typed)
+            .await
+            .tracks
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        if tracks != want {
+            wrong.push(format!("{typed} songs: {tracks:?}"));
+        }
+        let sug = suggested(typed, Kind::Track).await;
+        if sug != want {
+            wrong.push(format!("{typed} suggested songs: {sug:?}"));
+        }
+    }
+    // An edition printing the alias without its mark still lists the song once.
+    before_titles(&tx).await;
+    tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await
+        .unwrap();
+    tx.batch_execute(&format!(
+        "{TITLES};
+         UPDATE public.mb_track t SET title = 'Zzalias' FROM public.mb_release r
+           WHERE r.mbid = t.release_mbid AND r.title = '!!*';
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let songs = search(&tx, "zzalias").await.tracks.len();
+    let sug = suggested("zzalias", Kind::Track).await.len();
+    if (songs, sug) != (1, 1) {
+        wrong.push(format!(
+            "alias with edition: {songs} songs, {sug} suggested"
+        ));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn a_track_row_shows_the_title_its_release_prints() {
     use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
     let mut client = connect().await;

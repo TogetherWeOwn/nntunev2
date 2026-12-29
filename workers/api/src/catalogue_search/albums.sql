@@ -103,6 +103,7 @@ single AS MATERIALIZED (
            CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
                                WHERE lower(left(name, 200)) COLLATE "C" >= m.low
                                  AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
+                                 AND ($13::text IS NULL OR (lower(name) LIKE m.pattern || '%' AND name ~* m.exact))
                                  AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
                                ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 100) x
            ORDER BY length(x.name), x.mbid LIMIT 300)

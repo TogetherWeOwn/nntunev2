@@ -49,8 +49,9 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
         CROSS JOIN LATERAL (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
           WHERE $3 >= 4 AND lower(left(name, 200)) COLLATE \"C\" >= o.low \
             AND lower(left(name, 200)) COLLATE \"C\" < o.low || chr(1114111) \
+            AND ($4::text IS NULL OR (lower(name) LIKE o.pattern AND name ~* o.exact)) \
           ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 100) x \
-        WHERE lower(x.name) LIKE o.pattern AND (o.exact IS NULL OR x.name ~* o.exact)) g \
+        WHERE lower(x.name) LIKE o.pattern) g \
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
@@ -76,8 +77,13 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
-  WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
+  WHERE $3 >= 5 \
+    AND ((lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
+      OR EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
+        AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact))) \
     AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
+    AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(s.title), o.low) \
+      AND lower(s.title) LIKE o.pattern AND (o.exact IS NULL OR s.title ~* o.exact)) \
   ORDER BY score DESC, d.title, s.mbid LIMIT $7) \
  /* titles:begin *//* editions:begin */ UNION ALL \
  (SELECT * FROM (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
@@ -90,6 +96,8 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
           AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false) \
           AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(s.title), o.low) \
             AND lower(s.title) LIKE o.pattern AND (o.exact IS NULL OR s.title ~* o.exact)) \
+          AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
+            AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact)) \
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
   ORDER BY e.mbid, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \

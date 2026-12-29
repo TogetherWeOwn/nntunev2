@@ -47,8 +47,8 @@ labelled AS MATERIALIZED (
     JOIN public.mb_release r ON r.mbid = held.release_mbid),
 opened AS MATERIALIZED (
     -- Titles that open with a mark the query lacks, or that the query lost ("#SELFIE", "“Heroes”"): the 300 most
-    -- released behind each mark, those with the query's words and no others first. They score as if the mark
-    -- were not there. No tag is checked, as there are no marks when one is set.
+    -- released behind each mark, those with the query's words and no others first, plus display aliases. They
+    -- score as if the mark were not there. No tag is checked, as there are no marks when one is set.
     SELECT s.* FROM marks m
     CROSS JOIN LATERAL (
         SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop,
@@ -57,7 +57,17 @@ opened AS MATERIALIZED (
         WHERE lower(title) ~>=~ m.low AND lower(title) ~<~ (m.low || chr(1114111))
           AND lower(title) LIKE m.pattern || '%' AND (m.exact IS NULL OR title ~* m.exact)
           AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
-        ORDER BY whole DESC, pop DESC, mbid LIMIT 300) s),
+        ORDER BY whole DESC, pop DESC, mbid LIMIT 300) s
+    UNION
+    SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
+           d.title || ' ' || coalesce(s.artist_name, ''), similarity(d.title, $1) = 1
+    FROM public.mb_recording_display_title d
+    JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
+    WHERE EXISTS (SELECT FROM marks m
+                  WHERE starts_with(lower(d.title), m.low)
+                    AND lower(d.title) LIKE m.pattern || '%'
+                    AND (m.exact IS NULL OR d.title ~* m.exact))
+      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))),
 starts AS MATERIALIZED (
     SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
