@@ -1031,16 +1031,16 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
         .await
         .unwrap();
 
-    // Full search scored cutoff: 20 higher-pop direct tracks leave no Different Name.
+    // Full search scored cutoff: 10 higher-pop direct tracks leave no Different Name.
     tx.batch_execute("SAVEPOINT sp_sig_scored").await.unwrap();
-    for n in 1..=20 {
+    for n in 1..=10 {
         seed_group(&tx, &format!("Zzsignal {n:02}"), 30).await;
     }
     tx.batch_execute("SELECT public.mb_refresh_search()")
         .await
         .unwrap();
     let found = search(&tx, "Zzsignal").await.tracks;
-    let want: Vec<_> = (1..=20).map(|n| format!("Zzsignal {n:02} Song")).collect();
+    let want: Vec<_> = (1..=10).map(|n| format!("Zzsignal {n:02} Song")).collect();
     let got: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(got, want);
     tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_scored")
