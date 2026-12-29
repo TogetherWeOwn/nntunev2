@@ -51,6 +51,8 @@ def psql(root):
             switch_publication(root, match[1], "artist_cursor")
         elif "SELECT lines_done FROM mb_import_cursor" in sql:
             print(state["cursors"].get(key, ""))
+        elif "SELECT line_no FROM mb_import_dlq" in sql:
+            print("\n".join(str(row[1]) for row in state["dlq"] if row[0] == key))
         elif "SELECT count(*) FROM mb_import_dlq" in sql:
             print(sum(1 for row in state["dlq"] if row[0] == key))
             switch_publication(root, table, "artist_complete")
@@ -77,8 +79,8 @@ def psql(root):
                                           "end": end, "offset": offset,
                                           "valid": copies["stage"], "poison": copies["poison"], "sql": sql})
             print(end)
-        elif "max(updated_at) >" in sql and "FROM mb_recording_artist;" in sql:
-            print("t" if json.loads((root / "config.json").read_text()).get("credits_newer") else "f")
+        elif match := re.search(r"max\(updated_at\) > .* FROM mb_([a-z_]+);", sql):
+            print("t" if json.loads((root / "config.json").read_text()).get("stored_newer") == match[1] else "f")
         elif "SELECT last_packet FROM mb_import_state" in sql:
             print(state["last_packet"])
         elif "UPDATE mb_import_state SET last_packet" in sql:
@@ -92,7 +94,7 @@ def psql(root):
             if not re.search(r"WHERE id\s*=\s*1 AND last_packet\s*<\s*[0-9]+", sql):
                 raise RuntimeError("state seed lost forward-only predicate")
             state["last_packet"] = max(state["last_packet"], sequence)
-        elif "UPDATE public.nntune_placement_gate_v1 SET writer=" not in sql:
+        else:
             raise RuntimeError("unsupported SQL: " + sql)
         state_path.write_text(json.dumps(state))
     return 0

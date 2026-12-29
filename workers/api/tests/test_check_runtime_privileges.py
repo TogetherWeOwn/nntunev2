@@ -93,36 +93,12 @@ class LoginCheck(unittest.TestCase):
             failures, _ = login.check(self.app, self.mirror)
         self.assertEqual(len(failures), sum(len(names.split()) for _, _, names in expected))
 
-    def test_only_the_read_that_asks_first_may_be_refused(self):
-        guarded = 'redirect_sql!("mb_recording", "recording_mbid")'
-        refused = "no privilege for table mb_recording_redirect"
-        before = "const STATE_READABLE_SQL"
-        for case, old, new, problems in (
-            ("another read", before, f'const X: &str = "SELECT old_mbid FROM mb_recording_redirect";\n{before}', 1),
-            ("a copy", before, f"const X: &str = {guarded};\n{before}", 1),
-            ("an edit", guarded, '"SELECT recording_mbid::text FROM mb_recording_redirect WHERE old_mbid = $1"', 2),
-        ):
-            with self.subTest(case), self.edited("catalogue.rs", old, new):
-                failures, _ = login.check(self.app, self.mirror)
-                self.assertEqual(len(failures), problems, failures)
-                self.assertTrue(failures[0].startswith("workers/api/src/catalogue.rs:"), failures[0])
-                self.assertIn(refused, failures[0])
-                self.assertEqual("remove it from ASKED_FIRST" in failures[-1], case == "an edit", failures)
-
-    def test_a_grant_ends_the_exception_for_the_read_that_asks_first(self):
-        login.psql(self.mirror, "-c", f"GRANT SELECT ON mb_recording_redirect TO {login.MIRROR_ROLE}")
-        self.addCleanup(login.psql, self.mirror, "-c",
-                        f"REVOKE SELECT ON mb_recording_redirect FROM {login.MIRROR_ROLE}")
-        failures, _ = login.check(self.app, self.mirror)
-        self.assertEqual(len(failures), 1, failures)
-        self.assertIn("remove it from ASKED_FIRST", failures[0])
-
     def test_the_playback_writes_need_insert(self):
         login.psql(self.app, "-c", f"REVOKE INSERT ON {LEASES} FROM {login.ROLE}")
         self.addCleanup(login.psql, self.app, "-c", f"GRANT INSERT ON {LEASES} TO {login.ROLE}")
         failures, _ = login.check(self.app, self.mirror)
         writes = [line for file, line, sql in login.statements() if file == "playback.rs" and sql.startswith("INSERT")]
-        self.assertEqual(len(writes), 3)
+        self.assertEqual(len(writes), 4)
         self.assertEqual([failure.split(": ")[0] for failure in failures],
                          [f"workers/api/src/playback.rs:{line}" for line in writes])
         for failure in failures:
@@ -178,8 +154,8 @@ class LoginCheck(unittest.TestCase):
         own, others = self.refused(ARTISTS_LIKE)
         self.assertEqual(own[ARTISTS_LIKE], "", "planning now sees this, so the lookups may not be needed")
         self.assertEqual([failure.split("mb_pruned.")[1].split("(")[0] for failure in others],
-                         ["mb_artist_like", "mb_release_like", "mb_artist_search", "mb_release_search",
-                          "mb_recording_search"])
+                         ["mb_artist_like", "mb_release_like", "mb_artist_search", "mb_release_first",
+                          "mb_release_search", "mb_recording_search"])
         for failure in others:
             self.assertIn("permission denied for table mb_title_trigrams", failure)
 

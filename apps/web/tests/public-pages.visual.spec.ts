@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import { servePublicPlans } from './fixtures/public-plans.js';
 
 const pages = [
 	{ name: 'landing', path: '/', heading: 'NNTune' },
@@ -25,7 +24,9 @@ for (const { size, colorScheme, viewport } of variants) {
 			test(`public visual snapshot — ${name}`, async ({ page }) => {
 				await page.addInitScript(() => matchMedia('(prefers-color-scheme: light)').matches && localStorage.setItem('nntune:appearance:v1', 'system'));
 				if (name === 'pricing') {
-					await servePublicPlans(page);
+					await page.route('**/v1/plans', (route) =>
+						route.fulfill({ status: 401, json: { code: 'unauthorized' } })
+					);
 				} else if (name === 'not-found') {
 					await page.setExtraHTTPHeaders({ 'cf-ray': '0123456789abcdef-SJC' });
 				}

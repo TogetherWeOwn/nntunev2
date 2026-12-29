@@ -1,11 +1,10 @@
 import { onDestroy, onMount } from 'svelte';
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
-import { isPrivateListeningRefusal } from '../api/errors.js';
 import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
+import { saved } from '../library/saved.svelte.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-import type { PaywallModel } from '../billing/planLimit.js';
 import { isMbid, readArtist, type ArtistDetail, type CatalogueAlbum } from './client.js';
 
 export type ArtistView =
@@ -13,19 +12,28 @@ export type ArtistView =
 	| { kind: 'missing' }
 	| { kind: 'signed-out' }
 	| { kind: 'ready'; detail: ArtistDetail; session?: AccountSession }
-	| { kind: 'paused'; paywall: PaywallModel }
-	| { kind: 'private' }
 	| { kind: 'error'; reference?: string };
 
 export const releaseFilters = [
 	{ id: 'all', label: 'All', match: (_: CatalogueAlbum) => true },
 	{ id: 'albums', label: 'Albums', match: (album: CatalogueAlbum) => album.type === 'Album' },
-	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' }
+	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' },
+	{ id: 'compilations', label: 'Compilations', match: (album: CatalogueAlbum) => album.type === 'Compilation' }
 ];
 
-export const cardId = (album: CatalogueAlbum) => album.release_mbid ?? album.mbid;
+export const cardId = (album: CatalogueAlbum) => album.original && !album.hasSeparateEdition ? album.mbid : album.release_mbid ?? album.mbid;
 
-export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
+// The original represents the group's library entry even when its link or a prior save names a pressing.
+// One saved as that pressing keeps that entry.
+export const saveId = (album: CatalogueAlbum) => {
+	const pressing = album.release_mbid ?? album.mbid;
+	return album.original && (saved.has('album', album.mbid) || !saved.has('album', pressing)) ? album.mbid : pressing;
+};
+export const saveIds = (album: CatalogueAlbum) => {
+	const id = saveId(album);
+	const alias = album.original ? (id === album.mbid ? album.release_mbid : album.mbid) : null;
+	return { id, ...(alias && alias !== id && { alias }) };
+};
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;
@@ -35,15 +43,6 @@ export function cardLines(albums: readonly CatalogueAlbum[]) {
 		[album.year, album.type].filter(Boolean).join(' · '),
 		...(album.track_count !== undefined && seen.get(key(album))! > 1 ? [`${album.track_count} ${album.track_count === 1 ? 'song' : 'songs'}`] : [])
 	];
-}
-
-export function refusedView(cause: unknown): Exclude<ArtistView, { kind: 'ready' }> {
-	if (!(cause instanceof ApiError)) return { kind: 'error' };
-	if (cause.status === 404) return { kind: 'missing' };
-	if (cause.status === 401) return { kind: 'signed-out' };
-	if (isPrivateListeningRefusal(cause)) return { kind: 'private' };
-	if (cause.paywall?.kind === 'terminal') return { kind: 'paused', paywall: cause.paywall };
-	return { kind: 'error', reference: cause.requestId };
 }
 
 export function artistView(mbid: () => string) {
@@ -75,7 +74,10 @@ export function artistView(mbid: () => string) {
 		read().then(
 			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', ...loaded }; },
 			(cause) => {
-				if (!abort.signal.aborted) view = refusedView(cause);
+				if (abort.signal.aborted) return;
+				const status = cause instanceof ApiError ? cause.status : 0;
+				view = status === 404 ? { kind: 'missing' } : status === 401 ? { kind: 'signed-out' }
+					: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 			}
 		);
 		return () => abort.abort();

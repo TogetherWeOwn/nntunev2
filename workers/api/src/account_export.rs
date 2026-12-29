@@ -1,3 +1,5 @@
+#![cfg_attr(feature = "browser-playback-worker", allow(dead_code))]
+
 use super::*;
 
 pub(crate) const PATH: &str = crate::native_rest::MEMBER_EXPORT_PATH;

@@ -61,6 +61,7 @@ test('keyboard and native sound stay in sync across routes, replacement and relo
 	expect(await old.evaluate((node) => node === document.querySelector('[data-testid="audio-player"]'))).toBe(true);
 
 	await queueSong(page.getByTestId('library-item').filter({ hasText: 'Sound B' }));
+	await expect(page.getByTestId('queue-item')).toHaveCount(2);
 	await audio.evaluate((node: HTMLAudioElement) => {
 		node.volume = 0.37;
 		node.muted = false;
@@ -94,6 +95,7 @@ test('restricted volume falls back to system controls and auth purge fences the 
 	await mute.press('Space');
 	await expect(audio).toHaveJSProperty('muted', true);
 	await queueSong(page.getByTestId('library-item').filter({ hasText: 'Sound B' }));
+	await expect(page.getByTestId('queue-item')).toHaveCount(2);
 	await player.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect(player.getByRole('status').filter({ hasText: /^Playing$/ })).toBeVisible();
 	await audio.evaluate((node: HTMLAudioElement) => { node.currentTime = node.duration - 0.2; });

@@ -62,8 +62,7 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 		expect(model?.ctaHref).toBe('/account/billing');
 		expect(model?.ctaLabel).toBe('Manage billing');
 		expect(model?.headline).toBe('Your subscription has lapsed');
-		expect(model?.detail).toContain('billing still work');
-		expect(model?.detail).toContain('Your library, the catalogue and playback are paused');
+		expect(model?.detail).toContain('unaffected');
 	});
 
 	it('unknown subscription_required reasons fall back to the subscribe surface', () => {

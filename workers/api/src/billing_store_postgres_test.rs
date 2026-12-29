@@ -385,7 +385,6 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
         include_str!("../../../migrations/0026_plan_reseed_no_trial.sql"),
         include_str!("../../../migrations/0029_paid_invoice_history.sql"),
         include_str!("../../../migrations/0059_paid_invoice_covered_periods.sql"),
-        include_str!("../../../migrations/0107_owner_plans.sql"),
     ] {
         setup.batch_execute(migration).await.unwrap();
     }
@@ -542,9 +541,7 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
              GRANT USAGE ON SCHEMA public TO billing_native_caller_fixture;
              GRANT SELECT ON public.subscriptions, public.billing_accounts
                 TO billing_native_caller_fixture;
-             GRANT SELECT (id, price_cents, enabled, hidden) ON public.plans
-                TO billing_native_caller_fixture;
-             GRANT SELECT (user_id, plan_id, ends_at) ON public.plan_assignments
+             GRANT SELECT (id, price_cents) ON public.plans
                 TO billing_native_caller_fixture;",
         )
         .await
@@ -957,7 +954,7 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
     for now in [BOUNDARY, RENEWAL_END - 1] {
         let effective = crate::billing::resolve_effective_plan(Some(live.as_view()), now);
         assert!(effective.entitled);
-        assert_eq!(effective.plan, "plus");
+        assert_eq!(effective.plan, crate::plan_limits::PlanId::Plus);
     }
 }
 
@@ -1444,10 +1441,9 @@ async fn run_gated_collision(
         if loser_pid == winner_pid {
             return Err("contender and winner shared backend pid".to_string());
         }
-        for (user, at, expected) in during_checks {
-            let (user, at) = (*user, *at);
+        for &(user, at, expected) in during_checks {
             let got = entitlement_of(user, at).await;
-            if got != *expected {
+            if got != expected {
                 return Err(format!("entitlement changed before commit for {user}: {got:?}"));
             }
         }
@@ -1472,6 +1468,7 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     template: ReconcileOutcome,
 ) {
     use crate::billing::{EffectivePlan, RENEWAL_SETTLEMENT_ALLOWANCE_SECS};
+    use crate::plan_limits::PlanId;
 
     const WINNER: &str = "native_billing_race_winner";
     const LOSER: &str = "native_billing_race_loser";
@@ -1501,11 +1498,12 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
         (h.period_end_unix, h.amount_cents, h.covered_periods) = (end, amt, vec![(NOW, end)]);
         o
     };
-    let ep = |plan: &str, entitled| EffectivePlan {
-        plan: plan.to_string(),
-        entitled,
-    };
-    let (pro, plus, closed) = (ep("pro", true), ep("plus", true), ep("free", false));
+    let ep = |plan, entitled| EffectivePlan { plan, entitled };
+    let (pro, plus, closed) = (
+        ep(PlanId::Pro, true),
+        ep(PlanId::Plus, true),
+        ep(PlanId::Free, false),
+    );
     let check_base = async || {
         assert_eq!(entitlement_of(USER, NOW + 299).await, pro);
         assert_eq!(entitlement_of(USER, NOW + 300).await, closed);
@@ -1546,28 +1544,25 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     let all = [USER, OTHER_USER, WINNER, LOSER];
     let mut prev = before;
     let g_during = [
-        (USER, NOW + 299, pro.clone()),
-        (WINNER, NOW + 499, closed.clone()),
-        (LOSER, NOW + 499, closed.clone()),
+        (USER, NOW + 299, pro),
+        (WINNER, NOW + 499, closed),
+        (LOSER, NOW + 499, closed),
     ];
-    let s_during = [
-        (LOSER, NOW + 499, closed.clone()),
-        (WINNER, NOW + 499, plus.clone()),
-    ];
+    let s_during = [(LOSER, NOW + 499, closed), (WINNER, NOW + 499, plus)];
     for (w, l, tlock, during, expected) in [
         (
             (WINNER, GLOBAL, "in_native_concurrent_winner"),
             (LOSER, GLOBAL, "in_native_concurrent_loser"),
             true,
             &g_during[..],
-            (plus.clone(), closed.clone()),
+            (plus, closed),
         ),
         (
             (LOSER, SLOT_A, "in_native_slot_race_a"),
             (LOSER, "sub_native_slot_race_b", "in_native_slot_race_b"),
             false,
             &s_during[..],
-            (plus.clone(), plus.clone()),
+            (plus, plus),
         ),
     ] {
         let (w_out, l_out) = (
@@ -1593,7 +1588,7 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     ).await.unwrap();
 
     let probe = NOW + 500 + RENEWAL_SETTLEMENT_ALLOWANCE_SECS + 1;
-    assert_eq!(entitlement_of(LOSER, probe).await, closed.clone());
+    assert_eq!(entitlement_of(LOSER, probe).await, closed);
     let inv2 = "in_native_slot_race_a_2";
     let mut follow_up = mk(SLOT_A, false, inv2, probe + 600);
     (follow_up.read_plan, follow_up.read_anchor) =
@@ -1601,7 +1596,7 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     dispatch(LOSER, &follow_up)
         .await
         .expect("follow-up fold commits cleanly");
-    assert_eq!(entitlement_of(LOSER, probe).await, plus.clone());
+    assert_eq!(entitlement_of(LOSER, probe).await, plus);
     let (subs, hist) = snapshot(observer).await;
     let (s, h) = (subs.as_array().unwrap(), hist.as_array().unwrap());
     assert!(s

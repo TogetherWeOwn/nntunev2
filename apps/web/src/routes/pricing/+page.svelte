@@ -2,7 +2,9 @@
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { observeAccountSession } from '#lib/auth-fence.js';
 	import {
+		listSelectablePlans,
 		planFromDTO,
 		formatPricePerMonth,
 		planButtonName,
@@ -12,19 +14,21 @@
 		BillingApiError,
 		fetchPlans,
 		fetchSubscription,
+		mayLeave,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
-	let plans = $state<Plan[]>([]);
-	let loaded = $state(false);
+	let plans = $state<Plan[]>(listSelectablePlans());
 	let planLocked = $state(false);
+	const account = observeAccountSession(() => { planLocked = false; });
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
 	let alive = true;
 	onDestroy(() => {
 		alive = false;
+		account.dispose();
 	});
 
 	onMount(async () => {
@@ -34,11 +38,14 @@
 			const hydrated = dtos
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
-			plans = hydrated;
-			loaded = true;
-			if (hydrated.length > 0 && !hydrated.some((plan) => plan.selectable)) {
-				const subscription = await fetchSubscription();
-				planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
+			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
+			if (hydrated.length && hydrated.every((plan) => !plan.selectable)) {
+				const owner = await account.capture();
+				if (!owner) return;
+				const subscription = await fetchSubscription(fetch, owner, 'silent');
+				if (alive && owner.isCurrent()) {
+					planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
+				}
 			}
 		} catch {} finally {
 			if (alive) mounted = true;
@@ -52,6 +59,9 @@
 		try {
 			const url = await startCheckout(planId);
 			if (!alive) return;
+			const leaving = await mayLeave();
+			if (!alive) return;
+			if (!leaving) return void (pendingPlan = null);
 			window.location.href = url;
 		} catch (err) {
 			if (!alive) return;
@@ -69,11 +79,14 @@
 	}
 </script>
 
+<!-- Back from Stripe restores this page as it was left, with a checkout still starting. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) pendingPlan = null; }} />
+
 <svelte:head>
 	<title>Plans and pricing — NNTune v2</title>
 	<meta
 		name="description"
-		content="NNTune v2 plans. Every plan includes the full catalogue and lossless audio — plans differ in monthly listening hours. No overage bills, ever."
+		content="NNTune v2 plans: Plus, Pro and Max. Every plan includes the full catalogue and lossless audio — plans differ in monthly listening hours. No overage bills, ever."
 	/>
 </svelte:head>
 
@@ -88,12 +101,6 @@
 
 	{#if checkoutError}
 		<p role="alert">{checkoutError}</p>
-	{/if}
-
-	{#if mounted && plans.length === 0}
-		<p role={loaded ? 'status' : 'alert'}>
-			{loaded ? 'No plans are open right now.' : 'Could not load plans. Try again in a moment.'}
-		</p>
 	{/if}
 
 	{#if planLocked}

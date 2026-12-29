@@ -19,9 +19,9 @@ impl S3CompletionSender {
         {
             return Err(DispatchError::InvalidRequest);
         }
-        if self.provider().content_addressed() {
+        if KofraPin::bucket(&self.bucket) {
             return self
-                .recover_addressed(upload, &composite_checksum(part_checksums))
+                .recover_kofra(upload, &composite_checksum(part_checksums))
                 .await;
         }
         let observed = self

@@ -49,8 +49,6 @@ fn job(request_id: &str, mbid: &str, state: State, now: i64) -> FulfilmentJob {
         updated_at: now,
         version: 0,
         last_error: None,
-        releasing: None,
-        settle: None,
         requeues: 0,
     }
 }
@@ -73,12 +71,9 @@ pub async fn match_live<D: MatchDeps>(
     })
 }
 
-// Play now fetches the whole confirmed release and publishes it through the
-// same complete-release gate as any request. The source runs album jobs
-// only at normal priority.
 fn fetching(chosen: Chosen, source_job_id: Option<String>) -> State {
     State::Fetching {
-        scope: FetchScope::Album,
+        scope: FetchScope::Track,
         chosen,
         slot_reserved: true,
         source_job_id,
@@ -87,11 +82,11 @@ fn fetching(chosen: Chosen, source_job_id: Option<String>) -> State {
 
 fn request(client_ref: &str, chosen: &Chosen, callback: Option<String>) -> Option<FetchRequest> {
     Some(FetchRequest {
-        kind: FetchKind::Album,
-        source_id: SourceId::parse(chosen.candidate.album_source_id.as_deref()?).ok()?,
+        kind: FetchKind::Track,
+        source_id: SourceId::parse(&chosen.candidate.source_id).ok()?,
         client_ref: SourceId::parse(client_ref).ok()?,
         callback_url: callback,
-        live: false,
+        live: true,
     })
 }
 

@@ -1,5 +1,4 @@
 import { expect, test, type Page } from '@playwright/test';
-import { servePublicPlans } from './fixtures/public-plans.js';
 
 async function collectPaywallEvents(page: Page): Promise<void> {
 	await page.addInitScript(() => {
@@ -29,10 +28,6 @@ async function toCheckoutLimit(
 	await page.goto('/pricing');
 	await page.getByRole('button', { name: 'Choose' }).first().click();
 }
-
-test.beforeEach(async ({ page }) => {
-	await servePublicPlans(page);
-});
 
 test('checkout keeps the limit message usable when its dialog chunk fails', async ({ page }) => {
 	let requestedDialog = false;
@@ -92,6 +87,16 @@ test('429 limit shows paywall with Retry-After countdown and upgrade CTA', async
 });
 
 test('402 hours cap shows terminal paywall with a usage link, no upgrade or countdown', async ({ page }) => {
+	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: [
+		{ id: 'plus', priceCents: 800, streamHoursMonth: 100, maxConcurrentStreams: 1, selectable: true }
+	] } }));
+	await page.route('**/v1/me/subscription', (route) => route.fulfill({ json: {
+		state: 'active', planId: 'plus', status: 'active', currentPeriodEnd: null,
+		graceUntil: null, cancelAtPeriodEnd: false, canChangePlan: false
+	} }));
+	await page.route('**/v1/me/usage', (route) => route.fulfill({ json: {
+		period: '2026-10', streamSecondsMonth: 100 * 3600, resetsAt: '2026-11-01T00:00:00Z'
+	} }));
 	await toCheckoutLimit(
 		page,
 		402,
@@ -121,6 +126,15 @@ test('402 hours cap shows terminal paywall with a usage link, no upgrade or coun
 	);
 	expect(events).toHaveLength(1);
 	expect(events[0]).toMatchObject({ kind: 'terminal', status: 402, code: 'plan_limit_exceeded' });
+
+	await page.getByRole('button', { name: 'Choose Plus' }).click();
+	await dialog.getByRole('link', { name: 'Check your usage' }).click();
+	await expect(dialog).toBeHidden();
+	await expect(page).toHaveURL(/\/account\/billing\/?$/);
+	const usage = page.getByRole('region', { name: 'Usage for 2026-10' });
+	await expect(usage).toContainText('Streaming: 100.0 / 100 hrs (100%)');
+	await expect(usage).toContainText('Resets 1 Nov, 00:00 UTC');
+	await expect(page.locator('main')).not.toContainText(/upgrade/i);
 });
 
 test('upgrade CTA closes the paywall before navigating to pricing', async ({ page }) => {

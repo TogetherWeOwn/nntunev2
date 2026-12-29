@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 import datetime as dt
 import hashlib
 import hmac
@@ -9,12 +10,29 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib import error, request
 
+import site_playback as playback
 import staging_api_schema_gate as schema
 from apply_migration import (
     ApplyError, connection_env, database_guard_sql, ddl_sql, entry_identity, insert_sql, sql_statements, transaction_body,
+)
+from json_boundary import (
+    JsonObject,
+    JsonValue,
+    decode_json,
+    expect_list,
+    expect_object,
+    object_keys,
+    optional_value,
+    require_bool,
+    require_field,
+    require_int,
+    require_list,
+    require_object,
+    require_str,
 )
 from migration_rollback_safe import violations
 from nntune_test_site_sweep import (
@@ -23,16 +41,15 @@ from nntune_test_site_sweep import (
 )
 from nntune_test_site_sweep import main as remove_test_site
 from preview_sessions import make_room
-from site_catalogue import artist_mbid, catalogue_sql
+from site_catalogue import artist_mbid, catalogue_sql, mbid
 from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
-# Older schemas need non-additive changes. Require a fresh site instead of replaying them on reuse.
-PREVIEW_BASELINES = {'app': 96, 'mirror': 28}
+PREVIEW_BASELINES = {'app': 83, 'mirror': 21}
 # These mirror migrations replace some of their own intermediate objects.
 # Only install the reviewed set together, into a site with no mirror objects.
-MIRROR_BOOTSTRAP = 'e9fe04908b61ce532928e4cd1b7fd8b3bd613b6241dca698d6edb06f941eb5e9'
+MIRROR_BOOTSTRAP = '8cb608415bec4d40b1c1aed22297a86a8f2a29b14d2e9026d3781b5d9333c09a'
 
 
 def site_settings(key, sha, subdomain):
@@ -52,13 +69,14 @@ def site_settings(key, sha, subdomain):
                  'QA_CODE_SEAM': '1',
                  # The one origin where the web Worker serves member pages; production and staging never set it.
                  'TEST_SITE_ORIGIN': f'https://{host}',
-                 # Members can request missing music; the owner still enables it per plan.
-                 'TRACK_REQUESTS_ENABLED': '1', 'REQUEST_FULFILMENT_PAID_MEMBERS': '1',
                  # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
-                 'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
+                 'TURNSTILE_SITE_KEY': '1x00000000000000000000AA',
+                 # The two test tones play here, for the synthetic accounts in site_playback.py only.
+                 **playback.app_vars()},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
         # Member pages verify the session through the API, as production's binding does.
-        'services': [{'binding': 'SESSION_API', 'service': f'{name}-app', 'entrypoint': 'SiteApi'}],
+        'services': [{'binding': 'SESSION_API', 'service': f'{name}-app', 'entrypoint': 'SiteApi'},
+                     {'binding': 'STREAM', 'service': f'{name}-app', 'entrypoint': 'SiteStream'}],
     }
 
 
@@ -117,7 +135,11 @@ def migration_body(entry):
     return transaction_body(data.decode())
 
 
-def seed_database(site):
+def seed_sql(runtime: str) -> str:
+    return catalogue_sql() + playback.playback_sql(runtime)
+
+
+def seed_database(site: str) -> tuple[dict[str, object], str | None]:
     db = f'{site}-db'
     runtime = f'{site}-runtime'
     with Stage('PlanetScale connect'):
@@ -131,8 +153,10 @@ def seed_database(site):
     if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
         raise ValueError('invalid database branch suffix')
     username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
-    origin = {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
-              'scheme': 'postgres', 'user': username}
+    origin: dict[str, object] = {
+        'host': str(admin['PGHOST']), 'port': int(admin['PGPORT']), 'database': db,
+        'scheme': 'postgres', 'user': username,
+    }
     if created is not None:
         print(f'Preview database reused, originally created at {created.isoformat()}')
         return origin, None
@@ -167,7 +191,7 @@ def seed_database(site):
             psql(application, migration_body(entry), single_transaction=True)
             psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
     with Stage('PlanetScale catalogue'):
-        psql(application, catalogue_sql(), single_transaction=True)
+        psql(application, seed_sql(runtime), single_transaction=True)
         psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     print(f'Preview database created at {created.isoformat()}')
     return origin, password
@@ -181,6 +205,7 @@ class Stage:
     def __init__(self, name):
         self.name = name
         self.status = None
+        self.detail = ''
 
     def __enter__(self):
         return self
@@ -192,13 +217,28 @@ class Stage:
         suffix = f' (HTTP {status})' if type(status) is int and 100 <= status <= 599 else ''
         # Without an HTTP status, name the class instead. It is a label, never provider text, which can hold hosts and values.
         suffix = suffix or f' [{exc.reason if isinstance(exc, ApplyError) and exc.reason else type(exc).__name__}]'
-        raise StageError(f'{self.name} failed{suffix}') from None
+        raise StageError(f'{self.name} failed{self.detail}{suffix}') from None
 
-    def api(self, cloud, method, path, body=None, content_type='application/json'):
-        self.status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
-        if self.status not in (200, 201, 204) or payload.get('success') is False:
+    def api(
+        self,
+        cloud: sweep.CloudflareClient,
+        method: str,
+        path: str,
+        body: object = None,
+        content_type: str = 'application/json',
+    ) -> JsonValue:
+        self.status, payload = cloud.http(
+            method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type
+        )
+        if self.status not in (200, 201, 204):
             raise RuntimeError('Cloudflare request failed')
-        return payload.get('result')
+        label = f'Cloudflare {method} {path} response'
+        obj = expect_object(payload, label=label)
+        if not object_keys(obj):
+            return None
+        if not require_bool(obj, 'success', label=label):
+            raise RuntimeError('Cloudflare request failed')
+        return optional_value(obj, 'result')
 
 
 def pending_migrations(entries, rows):
@@ -265,8 +305,7 @@ def apply_pending(owner, runtime, rows, pending):
             DO $read$ DECLARE tbl name; BEGIN
                 FOR tbl IN SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
                     AND left(relname, 3) = 'mb_' AND left(relname, 10) <> 'mb_import_'
-                    AND (relkind IN ('r', 'm') OR (relkind = 'v' AND relname = 'mb_search_edition'))
-                    AND relowner = current_user::regrole
+                    AND relkind IN ('r', 'm') AND relowner = current_user::regrole
                 LOOP EXECUTE format('GRANT SELECT ON public.%I TO %I', tbl, '{runtime}'); END LOOP;
             END $read$;""")
     psql(owner, '\n'.join(sql), single_transaction=True)
@@ -294,7 +333,15 @@ def prepare_preview_database(site, reuse, *, seed_reused=None):
             psql(owner, transaction_body(seed_reused()), single_transaction=True)
 
 
-def app_worker_missing(cloud, site):
+def _origin_matches(drive_origin: JsonObject, expected: Mapping[str, object]) -> bool:
+    for field, value in expected.items():
+        actual = require_field(drive_origin, field, label='Cloudflare Hyperdrive origin')
+        if type(actual) is not type(value) or actual != value:
+            return False
+    return True
+
+
+def app_worker_missing(cloud: sweep.CloudflareClient, site: str) -> bool:
     # Only Cloudflare's own 404 counts. Any other failure stops the run and leaves the preview alone.
     with Stage('Preview bindings') as stage:
         stage.status, _ = cloud.http('GET', f'{sweep.CF}/accounts/{cloud.a}/workers/scripts/{site}-app/settings', cloud.t)
@@ -303,26 +350,43 @@ def app_worker_missing(cloud, site):
     return stage.status == 404
 
 
-def existing_drive_id(cloud, site):
+def existing_drive_id(cloud: sweep.CloudflareClient, site: str) -> str:
     with Stage('Preview bindings') as stage:
-        settings = stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings')
-        bindings = {binding['name']: binding for binding in settings['bindings']}
+        settings = expect_object(
+            stage.api(cloud, 'GET', f'workers/scripts/{site}-app/settings'),
+            label='Cloudflare preview settings',
+        )
+        raw_bindings = require_list(settings, 'bindings', label='Cloudflare preview settings')
+        bindings: dict[str, JsonObject] = {}
+        for raw_binding in raw_bindings:
+            binding = expect_object(raw_binding, label='Cloudflare preview binding')
+            name = require_str(binding, 'name', label='Cloudflare preview binding', non_empty=True)
+            bindings[name] = binding
         drive = bindings['HYPERDRIVE']
-        id_ = drive['id']
-        if (drive['type'] != 'hyperdrive' or bindings['TEST_AUDIO']['type'] != 'r2_bucket'
-                or bindings['TEST_AUDIO']['bucket_name'] != f'{site}-audio'
-                or bindings['SESSION_SECRET_BASE64']['type'] != 'secret_text'
-                or bindings['VAULT_KEK_BASE64']['type'] != 'secret_text'):
+        audio = bindings['TEST_AUDIO']
+        session_secret = bindings['SESSION_SECRET_BASE64']
+        vault_kek = bindings['VAULT_KEK_BASE64']
+        if (require_str(drive, 'type', label='HYPERDRIVE binding') != 'hyperdrive'
+                or require_str(audio, 'type', label='TEST_AUDIO binding') != 'r2_bucket'
+                or require_str(audio, 'bucket_name', label='TEST_AUDIO binding') != f'{site}-audio'
+                or require_str(session_secret, 'type', label='SESSION_SECRET_BASE64 binding') != 'secret_text'
+                or require_str(vault_kek, 'type', label='VAULT_KEK_BASE64 binding') != 'secret_text'):
             raise RuntimeError('Incomplete preview bindings')
+        id_ = require_str(drive, 'id', label='HYPERDRIVE binding', non_empty=True)
     with Stage('Preview inventory'):
         for path, field, suffix in (('r2/buckets', 'name', 'audio'), ('queues', 'queue_name', 'jobs'),
                                     ('storage/kv/namespaces', 'title', 'state')):
-            if sum(row[field] == f'{site}-{suffix}' for row in cloud.get_all(path)) != 1:
+            matches = 0
+            for raw_row in cloud.get_all(path):
+                row = expect_object(raw_row, label=f'Cloudflare {path} item')
+                if require_str(row, field, label=f'Cloudflare {path} item', non_empty=True) == f'{site}-{suffix}':
+                    matches += 1
+            if matches != 1:
                 raise RuntimeError('Incomplete preview inventory')
     return id_
 
 
-def deploy(key, sha, subdomain, artifact):
+def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
     config = site_settings(key, sha, subdomain)
     site = config['name'].removesuffix('-app')
     work = Path(artifact).resolve()
@@ -335,11 +399,12 @@ def deploy(key, sha, subdomain, artifact):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
         raise ValueError('test-site key seed is missing or malformed')
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
+    proof_key = hmac.new(seed.encode(), f'proof:{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
     # A Cloudflare failure after the database exists strands it, so prove access first.
     with Stage('Cloudflare preflight') as stage:
-        stage.api(cloud, 'GET', 'hyperdrive/configs')
+        expect_list(stage.api(cloud, 'GET', 'hyperdrive/configs'), label='Cloudflare preflight result')
     with Stage('PlanetScale seed'):
         origin, password = seed_database(site)
     if password is None and app_worker_missing(cloud, site):
@@ -356,27 +421,36 @@ def deploy(key, sha, subdomain, artifact):
         id_ = existing_drive_id(cloud, site)
     else:
         with Stage('Hyperdrive create') as stage:
-            id_ = stage.api(cloud, 'POST', 'hyperdrive/configs', {
-                'name': f'{site}-hyperdrive', 'origin': {**origin, 'password': password},
-                'caching': {'disabled': True}, 'origin_connection_limit': 5,
-            })['id']
+            created_drive = expect_object(
+                stage.api(cloud, 'POST', 'hyperdrive/configs', {
+                    'name': f'{site}-hyperdrive', 'origin': {**origin, 'password': password},
+                    'caching': {'disabled': True}, 'origin_connection_limit': 5,
+                }),
+                label='Cloudflare Hyperdrive create result',
+            )
+            id_ = require_str(created_drive, 'id', label='Cloudflare Hyperdrive create result', non_empty=True)
     with Stage('Hyperdrive readback') as stage:
         if not re.fullmatch(r'[a-f0-9]{32}', id_):
             raise RuntimeError('Hyperdrive identity unavailable')
-        drive = stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}')
-        if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
+        drive = expect_object(
+            stage.api(cloud, 'GET', f'hyperdrive/configs/{id_}'),
+            label='Cloudflare Hyperdrive readback result',
+        )
+        caching = require_object(drive, 'caching', label='Cloudflare Hyperdrive readback')
+        drive_origin = require_object(drive, 'origin', label='Cloudflare Hyperdrive readback')
+        if (not require_bool(caching, 'disabled', label='Cloudflare Hyperdrive caching')
+                or require_str(drive_origin, 'database', label='Cloudflare Hyperdrive origin') != f'{site}-db'):
             raise RuntimeError('Hyperdrive isolation readback failed')
-        if reuse and (drive['name'] != f'{site}-hyperdrive'
-                      or any(drive['origin'][field] != value for field, value in origin.items())):
+        if reuse and (require_str(drive, 'name', label='Cloudflare Hyperdrive readback') != f'{site}-hyperdrive'
+                      or not _origin_matches(drive_origin, origin)):
             raise RuntimeError('Hyperdrive origin mismatch')
-    prepare_preview_database(site, reuse, seed_reused=catalogue_sql)
+    prepare_preview_database(site, reuse, seed_reused=lambda: seed_sql(f'{site}-runtime'))
     # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}, {'binding': 'MB_DB', 'id': id_}]
     # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
-    # A minted admin takes this id, so a walk can act as the request owner.
-    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32), 'REQUEST_FULFILMENT_OWNER_ID': 'preview-request-owner'}
-    # Paid-mode play issue refuses to start without a grant secret, so a walk could never reach its access check.
-    api_secrets['PLAY_GRANT_SECRET'] = secrets.token_urlsafe(32)
+    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32)}
+    # A push replaces this too, so what plays stops there and a bot needs a new key.
+    api_secrets['TEST_PLAYBACK'] = json.dumps(playback.playback_settings())
     if not reuse:
         with Stage('R2 bucket create') as stage:
             stage.api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
@@ -396,8 +470,9 @@ def deploy(key, sha, subdomain, artifact):
     with Stage('Web Worker upload'):
         publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
                  'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
+                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key, 'TEST_PROOF_KEY': proof_key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
+    playback_smoke('https://' + config['vars']['RP_ID'], proof_key)
 
 
 def publish(config, secrets_):
@@ -429,13 +504,19 @@ def open_keyed_probe(opener, probe, label):
     return opener.open(probe, timeout=20)
 
 
-def smoke(url, key, sha):
-    class NoRedirect(request.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
+
+def smoke_opener():
     opener = request.build_opener(NoRedirect())
     opener.addheaders = [('User-Agent', 'NNTunePreviewSmoke/1.0')]
+    return opener
+
+
+def smoke(url, key, sha):
+    opener = smoke_opener()
     for path, label in (('/healthz', 'Health smoke'), ('/', 'Web smoke'), ('/__testsite/fixtures', 'Fixture smoke')):
         with Stage(label) as stage:
             probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
@@ -489,6 +570,113 @@ def smoke(url, key, sha):
             print(f'SMOKE PASS {url} {sha}')
             return
         raise ValueError('test-site key gate is missing')
+
+
+def refusal(method, path, data):
+    """Which request failed, without ids, and the code of the API's error or of Cloudflare's. Nothing else of the reply."""
+    code = re.search(rb'"code"\s*:\s*"([a-z_]{1,40})"|error code: ([0-9]{4})', data)
+    named = (code[1] or code[2]).decode() if code else 'no error code'
+    return f" at {method} {re.sub(r'/[^/]{20,}', '/...', path)}, {named}"
+
+
+def playback_smoke(url: str, key: str) -> None:
+    """The owner edits a plan, two tabs of a listener play, and so does a bot in two guilds, each its own song."""
+    opener = smoke_opener()
+
+    def call(stage, method, path, body=None, status=200, **headers):
+        if 'Cookie' in headers and method != 'GET':
+            headers['X_NNTune_Page'] = '1'
+        probe = request.Request(url + path, method=method, data=None if body is None else json.dumps(body).encode(), headers={
+            'X-NNTune-Test-Site-Key': key, 'Content-Type': 'application/json', 'Origin': url,
+            **{name.replace('_', '-'): value for name, value in headers.items()}})
+        try:
+            # A 404 that is expected is no sign of a late gateway.
+            with (opener.open(probe, timeout=20) if status == 404 else open_keyed_probe(opener, probe, stage.name)) as response:
+                stage.status, reply, data = response.status, response.headers, response.read(1024 * 1024)
+        except error.HTTPError as exc:
+            stage.status = exc.code
+            data = exc.read(1024 * 1024)
+            if exc.code != status:
+                stage.detail = refusal(method, path, data)
+                raise
+            stage.status, reply = exc.code, exc.headers
+        if stage.status != status:
+            raise ValueError('unexpected status')
+        return reply, data
+
+    def reads(stage, path, sha256, status, **headers):
+        if hashlib.sha256(call(stage, 'GET', path, status=status, **headers)[1]).hexdigest() != sha256:
+            raise ValueError('the audio differs from the fixture')
+
+    def sign_in(stage: Stage, user: str) -> str:
+        address = {'email': playback.email(user)}
+        call(stage, 'POST', '/v1/auth/magic/start', address)
+        token = json.loads(call(stage, 'POST', '/api/test-codes', address)[1])['magic_token']
+        reply, _ = call(stage, 'POST', '/v1/auth/magic/finish', {'token': token})
+        return reply['Set-Cookie'].partition(';')[0]
+
+    songs = [(playback.track_id(name), mbid('recording', name), entry['sha256']) for name, entry in playback.songs()]
+    with Stage('Owner smoke') as stage:
+        owner = sign_in(stage, playback.OWNER)
+        payload = call(stage, 'GET', '/v1/admin/plan-streams', Cookie=owner)[1]
+        plans = [expect_object(row) for row in require_list(expect_object(decode_json(payload)), 'plans')]
+        [before] = [require_int(plan, 'max_concurrent_streams') for plan in plans
+                    if require_str(plan, 'plan_id') == playback.CHECK_PLAN]
+
+    def allow(stage: Stage, streams: int, expected: int) -> None:
+        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.CHECK_PLAN}',
+             {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
+
+    update = Stage('Owner smoke')
+    smoke_error = None
+    try:
+        with update:
+            allow(update, 2, before)
+        print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
+        with Stage('Listener smoke') as stage:
+            cookie = sign_in(stage, playback.SMOKE)
+            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.CHECK_PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
+                 status=404, Cookie=cookie)
+            session = call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1]
+            binding = require_str(expect_object(decode_json(session)), 'session_binding')
+            media: list[tuple[str, str]] = []
+            for track, _, sha256 in songs:
+                tab = str(uuid.uuid4())
+                start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
+                result = call(stage, 'POST', '/v1/plays', start, Cookie=cookie,
+                              X_NNTune_Session_Binding=binding, X_NNTune_Browser_Playback='1')[1]
+                play = require_str(expect_object(decode_json(result)), 'playId')
+                media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
+            for path, sha256 in media:
+                reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
+            print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
+    except StageError as exc:
+        smoke_error = exc
+        raise
+    finally:
+        # A lost reply or gateway error can follow a commit. A rejected PUT
+        # never owned the change, even if another owner set the limit to two.
+        if update.status is None or not 400 <= update.status < 500:
+            try:
+                with Stage('Owner smoke') as stage:
+                    allow(stage, before, 2)
+            except StageError as restore_error:
+                if smoke_error is not None:
+                    raise StageError(f'{smoke_error}. {restore_error}') from None
+                raise
+    with Stage('Bot smoke') as stage:
+        cookie = sign_in(stage, playback.SMOKE_BOT)
+        made = json.loads(call(stage, 'POST', '/v1/credentials', {
+            'label': 'Preview smoke', 'scopes': ['stream:read'], 'ttl_secs': 600}, status=201, Cookie=cookie)[1])
+        bot = {'Authorization': f"Bearer {made['secret']}"}
+        grants = []
+        for guild, (_, recording, sha256) in enumerate(songs):
+            start = {'track_id': recording, 'session_id': f'guild-{guild}'}
+            grants.append((recording, json.loads(call(stage, 'POST', '/v1/plays', start, **bot)[1])['grant'], sha256))
+        for recording, grant, sha256 in grants:
+            reads(stage, f'/play/{recording}', sha256, 200, Authorization=f'Bearer {grant}')
+        call(stage, 'DELETE', f"/v1/credentials/{made['id']}", Cookie=cookie)
+        print('Bot smoke passed: one key plays different songs in two guilds, byte for byte (HTTP 200)')
 
 
 if __name__ == '__main__':

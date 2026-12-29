@@ -317,15 +317,12 @@ def history_names_for(entries, identity):
     return tuple(sorted(found))
 
 
-def pairs_of(pairs):
-    return " OR ".join(
-        f"(file OPERATOR(pg_catalog.=) {quote_literal(name)} "
-        f"AND sha256 OPERATOR(pg_catalog.=) '{sha}')" for name, sha in pairs) or "false"
+def guard_sql(identity, expected_database, priors=(), history_names=()):
+    def pairs_of(pairs):
+        return " OR ".join(
+            f"(file OPERATOR(pg_catalog.=) {quote_literal(name)} "
+            f"AND sha256 OPERATOR(pg_catalog.=) '{sha}')" for name, sha in pairs)
 
-
-def guard_sql(identity, expected_database, priors=(), history_names=(), *, known):
-    """Transaction B's guard, run under the runner's lock. `known` is every (file, sha256) the manifest lists, of
-    either target: a recorded row outside it was written by another history, so this file is not applied over it."""
     permitted = list(identity) + [pair for prior in priors for pair in prior]
     denied = sorted({name for pairs in (identity, *priors) for name, _sha in pairs}
                     | set(history_names))
@@ -354,10 +351,6 @@ BEGIN
                  AND NOT ({pairs_of(permitted)})) THEN
         RAISE EXCEPTION '{CONFLICTING_HISTORY}';
     END IF;
-    IF EXISTS (SELECT 1 FROM public.schema_migrations
-               WHERE NOT ({pairs_of(known)})) THEN
-        RAISE EXCEPTION '{CONFLICTING_HISTORY}';
-    END IF;
     {duplicate_checks.strip()}
     IF EXISTS (SELECT 1 FROM public.schema_migrations
                WHERE {pairs_of(identity)}) THEN
@@ -372,9 +365,7 @@ $guard$;"""
 
 
 def compose(file_path, manifest_path, applied_by, record_only=False,
-            *, expect_database, precondition=""):
-    """Transaction B for one file. A caller's precondition runs after the guard, under the same lock, before the
-    file's SQL: the staging installer checks there what only it knows (its manifest order and schema pins)."""
+            *, expect_database):
     validate_expected_database(expect_database)
     path = pathlib.Path(file_path)
     filename = path.name
@@ -397,10 +388,7 @@ def compose(file_path, manifest_path, applied_by, record_only=False,
         body = transaction_body(contents.decode("utf-8"))
     except UnicodeError as exc:
         raise ApplyError("migration must be valid UTF-8") from exc
-    known = [pair for entry in entries for pair in entry_identity(entry)]
-    parts = [guard_sql(identity, expect_database, priors, history_names, known=known)]
-    if precondition:
-        parts.append(precondition)
+    parts = [guard_sql(identity, expect_database, priors, history_names)]
     if not record_only:
         parts.append(body.rstrip() + "\n")
     parts.append(insert_sql(filename, sha256, applied_by, on_conflict=False))

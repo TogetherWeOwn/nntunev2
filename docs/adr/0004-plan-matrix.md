@@ -39,20 +39,6 @@ registration is added, and the music-video interface stays off. The private
 entitlement is disabled by default and subject to the existing release gates.
 See [private listening qualification](../ops.md#private-listening-qualification).
 
-### Owner-managed plans (2026-12-14)
-
-The owner creates, prices, limits, hides, enables and disables plans on
-`/admin/track-requests`. A hidden plan is off the pricing page and checkout; only the
-owner can give it to a member, as a term with no checkout (`plan_assignments`),
-which may have no end date. Ending one member's term leaves the plan and every
-other member as they were. A term keeps the price it was given, so a price
-edit applies to new assignments and plan changes only. A paid subscription
-outranks an ended term. Grace periods and renewal on a disabled plan stay
-open (N25, N26); a disabled plan only stops new checkouts and assignments.
-A term never hides the member's own paid subscription: `/account/billing` still
-opens the billing portal so they can fix or end it. A member with only a term
-is not offered the portal.
-
 ### Paid plans
 
 | Plan | USD/mo | Stream hrs/mo | Concurrent streams |
@@ -86,7 +72,7 @@ and confirm prices there. Nothing here authorises live billing.
 | Dimension | Authority and writer | Aggregation / enforcement |
 |---|---|---|
 | Stream hours | Stream worker play windows in `stream_play_ledger` (deterministic `play:` keys; seconds from delivered bytes at the track's mean byte rate) | Fold of play windows for the UTC `period_month`; cached plays count equally; YouTube-sourced playback excluded; duplicate delivery adds zero |
-| Concurrent streams | Per-user lease at grant issuance in the API worker | Enforce at acquisition (1 per user); release on completion/disconnect and expire abandoned leases |
+| Concurrent streams | Per-user lease at grant issuance in the API worker | Enforce at acquisition (the limit in the plan's row, 1 per user on every plan above); release on completion/disconnect and expire abandoned leases |
 
 Monthly usage for enforcement/display = the indexed `SUM(user, period_month)`
 over `stream_play_ledger` — the single authority. There is no daily fold
@@ -106,25 +92,14 @@ coverage → paywall), the hour cap (402 above), and concurrency
 (`429 rate_limited`, `retryable: true` plus `Retry-After`). Every refusal
 carries `x-plan-limit` / `x-plan-reset` headers and an
 `upgrade_url: /pricing` body pointer, names-only with no PII, and never a
-500. Checks are `>=` (at-cap denies); the reserved `free` plan never
-entitles. A plan id with no `plans` row fails closed: it gets the 0-hour
-`free` caps and has no request allowance, so it starts no playback and sends
-no requests. The web app still shows such a plan under its own id, never as
-Free.
+500. Checks are `>=` (at-cap denies); unknown plan ids fail closed to the
+reserved 0-hour `free` row (no playback).
 
 ### Payment gate
 
 There is no trial and no free tier. Browsing the catalogue, search,
-library/playlist management, and account pages work for a member who has
-never had a plan; only **playback** and track requests are paywalled for them.
-Missing payment ends access (2026-12-14 decision N18). Once a paid term runs
-out or an owner-assigned term ends, only sign-in, account and billing pages
-work until that member has a current payment or a new term. Cancelling keeps
-everything open through the paid term. The catalogue, saved library,
-playlists, likes, listening history, mixes and Daylist all close. Nothing
-saved is deleted, and data export, clearing the history and deleting the
-account stay open.
-The first purchase goes through
+library/playlist management, and account pages work without an active
+subscription; only **playback** is paywalled. The first purchase goes through
 Stripe Checkout Sessions (`mode=subscription`); ADR 0005 is the normative
 lifecycle: a real Stripe subscription id precedes entitlement, and paid caps
 require a price resolved through the environment's relational `plan_prices`
@@ -149,11 +124,10 @@ permission to change existing customer commitments.
 - Cap and entitlement decisions read fresh authoritative state via Hyperdrive;
   connection pooling is not permission to serve stale revocations or counters.
   The effective plan is derived, never copied to `users.plan_id` (ADR 0002).
-  The API gate reads the `plans` row; plans are data, so an owner-made plan
-  such as `tester` entitles like any other, only `free` is reserved, and a
-  missing row fails closed to the 0-hour `free` caps.
+  The API gate reads the `plans` row (a missing row fails closed to the
+  reserved 0-hour `free`); the `PlanId` enum caps remain as the parity-test
+  mirror of this table.
 - Frontend billing displays the same values and the payment states.
-- Acceptance must cover the plan table parity (ADR ↔ seed), the
-  at-cap hard stop, the reserved `free` plan, unknown-plan fail-closed, a
-  month boundary, duplicate queue delivery, and every payment case in ADR 0005
-  (see TWO-1632 §10).
+- Acceptance must cover the plan table parity (ADR ↔ seed ↔ enum caps), the
+  at-cap hard stop, unknown-plan fail-closed, a month boundary, duplicate
+  queue delivery, and every payment case in ADR 0005 (see TWO-1632 §10).

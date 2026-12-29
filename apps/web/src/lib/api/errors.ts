@@ -8,8 +8,6 @@ export class ApiError extends Error {
 	retryAfterSeconds?: number;
 	requestId?: string;
 	siteKey?: string;
-	/** The decoded error body, unvalidated, for callers that read a typed reason from it. */
-	body?: unknown;
 
 	constructor(
 		status: number,
@@ -25,12 +23,6 @@ export class ApiError extends Error {
 		this.paywall = paywall;
 		this.retryable = retryable;
 	}
-}
-
-/** The private-listening refusal only. Every other 403 means something else and keeps its own message. */
-export function isPrivateListeningRefusal(cause: unknown): boolean {
-	return cause instanceof ApiError && cause.status === 403 && cause.code === 'forbidden' &&
-		(cause.body as { reason?: unknown } | null | undefined)?.reason === 'private_listening';
 }
 
 export const KNOWN_ERROR_CODES = new Set([
@@ -120,4 +112,19 @@ export function parseErrorBody(body: unknown, status: number): ParsedApiError {
 		return { code: legacy, message, retryable };
 	}
 	return { code: fallback.code, message, retryable: fallback.retryable };
+}
+
+export const REQUEST_ID_HEADER = 'x-request-id';
+
+export function rayReference(value: string | null): string | undefined {
+	return /^([\da-f]{16})-[a-z]{3}$/i.exec(value ?? '')?.[1]?.toLowerCase();
+}
+
+export function responseReference(headers: Headers, body?: unknown): string | undefined {
+	const fromBody = body && typeof body === 'object' && Object.hasOwn(body, 'request_id')
+		? (body as { request_id: unknown }).request_id
+		: undefined;
+	return [headers.get(REQUEST_ID_HEADER), fromBody].find(
+		(value): value is string => typeof value === 'string' && value.length === 16 && /^[\da-f]+$/.test(value)
+	) ?? rayReference(headers.get('cf-ray'));
 }

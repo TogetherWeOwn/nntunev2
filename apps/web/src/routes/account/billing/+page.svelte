@@ -4,7 +4,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import type { AccountSession } from '#lib/auth-fence.js';
 	import { BillingApiError } from '#lib/billing/billingClient.js';
-	import { getPlan, planFromDTO, planOrCustom, type Plan } from '#lib/billing/plans.js';
+	import { getPlan, planFromDTO, type Plan } from '#lib/billing/plans.js';
 	import { evaluateUsage, formatResetInstant } from '#lib/billing/usage.js';
 	import {
 		markUsageWarningsShown,
@@ -14,7 +14,7 @@
 
 	let { data }: { data: PageData } = $props();
 	let retired = $state.raw<AccountSession>();
-	let warningThreshold = $state<number | null>(null);
+	let warning = $state<{ period: string; planId: string; threshold: number } | null>(null);
 	let actionError = $state<string | null>(null);
 	let busy = $state<'checkout' | 'portal' | null>(null);
 	const accountEnded = $derived(!!data.owner && (retired === data.owner || !data.owner.isCurrent()));
@@ -24,7 +24,7 @@
 		if (!owner) return;
 		const clear = () => {
 			retired = owner;
-			warningThreshold = null;
+			warning = null;
 			actionError = null;
 			busy = null;
 		};
@@ -60,24 +60,37 @@
 		hydratedPlan !== null && hydratedPlan.id === data.planId ? hydratedPlan : null
 	);
 
-	const plan = $derived(livePlan ?? planOrCustom(data.planId));
+	const plan = $derived(livePlan ?? getPlan(data.planId) ?? getPlan('free')!);
 	const headingPlan = $derived(
 		!data.planUnknown || data.signedOut
 			? plan
 			: data.subscription?.planId
-				? planOrCustom(data.subscription.planId)
+				? (getPlan(data.subscription.planId) ?? plan)
 				: plan
 	);
 	const status = $derived.by(() => {
 		if (livePlan === null || !data.usage || !data.usageStatus) return data.usageStatus;
 		return evaluateUsage(livePlan, data.usage, data.canUpgrade);
 	});
+	const warningThreshold = $derived(
+		warning !== null &&
+			data.usage?.period === warning.period &&
+			plan.id === warning.planId &&
+			status !== null &&
+			status.streamFraction >= warning.threshold / 100
+			? warning.threshold
+			: null
+	);
 
 	$effect(() => {
 		if (!data.owner?.isCurrent() || !planHydrationDone || !data.usage || !status) return;
 		const pending = pendingUsageWarnings(data.usage.period, status.streamFraction);
 		if (pending.length === 0) return;
-		warningThreshold = pending[pending.length - 1];
+		warning = {
+			period: data.usage.period,
+			planId: plan.id,
+			threshold: pending[pending.length - 1]
+		};
 		markUsageWarningsShown(data.usage.period, pending);
 	});
 
@@ -93,7 +106,7 @@
 		actionError = null;
 		busy = action;
 		try {
-			const { startCheckout, openPortal } = await import('#lib/billing/billingClient.js');
+			const { startCheckout, openPortal, mayLeave } = await import('#lib/billing/billingClient.js');
 			const sent = await owner.run(() => current() ? {
 				result: (action === 'checkout' && upgrade ? startCheckout(upgrade, fetch, owner) : openPortal(fetch, owner))
 					.then((url) => ({ url }), (cause: unknown) => ({ cause }))
@@ -102,6 +115,9 @@
 			if (!current()) return;
 			if (!result) throw new Error('Could not verify your billing session.');
 			if ('cause' in result) throw result.cause;
+			const leaving = await mayLeave();
+			if (!current()) return;
+			if (!leaving) return void (busy = null);
 			window.location.href = result.url;
 		} catch (err) {
 			if (!current()) return;
@@ -114,6 +130,9 @@
 		}
 	}
 </script>
+
+<!-- Back from Stripe restores this page as it was left, so the button, warning and plan are out of date. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) { busy = null; warning = null; void invalidateAll(); } }} />
 
 <svelte:head>
 	<title>Billing — NNTune v2</title>
@@ -143,17 +162,10 @@
 
 <section class="nt-panel" aria-labelledby="plan">
 	<h2 class="nt-workbench-heading" id="plan">Current plan: {headingPlan.name}</h2>
-	{#if data.assigned && data.subscription}
-		{@const periodEnd = data.subscription.currentPeriodEnd}
-		{@const ended = data.subscription.state === 'lapsed'}
-		<p>
-			Set by the owner ·
-			{periodEnd ? `${ended ? 'Ended' : 'Ends'} ${new Date(periodEnd).toLocaleDateString()}` : 'No end date'}
-		</p>
-	{:else if data.subscription?.status}
+	{#if data.subscription?.status}
 		{@const periodEnd = data.subscription.currentPeriodEnd}
 		<p>
-			Status: {data.subscription.state === 'lapsed' && data.subscription.status === 'active' ? 'no current payment' : data.subscription.status}
+			Status: {data.subscription.status}
 			{#if periodEnd}
 				{@const displayDate = new Date(periodEnd).toLocaleDateString()}
 				<!-- HTML datetime requires a positive year and at most millisecond precision. -->
@@ -204,12 +216,6 @@
 			</div>
 		{/if}
 	</section>
-{:else if data.usage && data.planId && !status && !data.planUnknown}
-	<section class="nt-panel" aria-labelledby="usage">
-		<h2 class="nt-workbench-heading" id="usage">Usage for {data.usage.period}</h2>
-		<p>Streaming: {(data.usage.streamSecondsMonth / 3600).toFixed(1)} hrs this month</p>
-		<p>{formatResetInstant(data.usage.resetsAt)}</p>
-	</section>
 {/if}
 
 {#if actionError}
@@ -226,7 +232,7 @@
 		{#if data.subscription?.state === 'no_subscription' || data.canResubscribe}
 			<a class="nt-button" href="/pricing">See plans</a>
 		{/if}
-		{#if data.canManageBilling}
+		{#if data.subscription?.state !== 'no_subscription'}
 			<button class="nt-button nt-button--ghost" disabled={busy !== null} onclick={() => billingAction('portal')}>
 				{busy === 'portal'
 					? 'Opening…'

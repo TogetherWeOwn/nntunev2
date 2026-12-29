@@ -10,9 +10,8 @@ use nntune_core::{
     media_envelope::EnvelopeContext,
     origin_sealer::MAX_NEW_PLAINTEXT,
     s3_kofra::KofraPin,
-    s3_locator::{S3Binding, S3Locator, S3MediaMetadata, S3Provider},
+    s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
     s3_signing::{encode_query_value, S3PresignedPart, S3SigningKey},
-    s3_storage_prefix::StoragePrefix,
 };
 use sha2::{Digest, Sha256};
 use worker::{
@@ -61,8 +60,8 @@ pub use fixture_retirement::{
 #[path = "s3_reconcile.rs"]
 mod reconcile;
 
-#[path = "s3_addressed.rs"]
-mod addressed;
+#[path = "s3_kofra.rs"]
+mod kofra;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HeadConfirmationError {
@@ -84,7 +83,6 @@ pub struct S3CompletionSender {
     endpoint: Url,
     signing: S3SigningKey,
     media_address: Option<String>,
-    storage: StoragePrefix,
 }
 
 pub struct PresignedUploadPart {
@@ -101,10 +99,6 @@ pub struct ProgrammaticPartReceipt<'a> {
 impl S3CompletionSender {
     pub fn matches_storage(&self, configuration: [u8; 16], bucket: &str) -> bool {
         self.configuration == configuration && self.bucket == bucket
-    }
-
-    fn provider(&self) -> S3Provider {
-        S3Provider::of(&self.bucket, &self.storage)
     }
 
     pub fn presign_part(
@@ -150,9 +144,7 @@ impl S3CompletionSender {
         let date = js_sys::Date::new(&JsValue::from_f64(now as f64 * 1000.0));
         let iso = date.to_iso_string().as_string()?;
         let date = format!("{}Z", iso.get(..19)?.replace(['-', ':'], ""));
-        let path = self
-            .storage
-            .path(target.bucket, &self.multipart_key(target.key)?)?;
+        let path = format!("/{}/{}", target.bucket, self.multipart_key(target.key)?);
         let host =
             &self.endpoint[worker::url::Position::BeforeHost..worker::url::Position::AfterPort];
         let query = self.signing.presign_upload_part(
@@ -200,17 +192,7 @@ impl S3CompletionSender {
             endpoint: url,
             signing,
             media_address: None,
-            storage: StoragePrefix::IDENTITY,
         })
-    }
-
-    /// Store under `storage` (see [`StoragePrefix`]); a Kofra bucket keeps the identity.
-    pub fn with_storage(mut self, storage: StoragePrefix) -> Option<Self> {
-        if !storage.is_identity() && KofraPin::bucket(&self.bucket) {
-            return None;
-        }
-        self.storage = storage;
-        Some(self)
     }
 
     pub async fn open_upload<'a>(
@@ -268,7 +250,7 @@ impl S3CompletionSender {
             ("x-amz-checksum-algorithm", "SHA256"),
             (COMPLETION_MARKER, marker),
         ];
-        if !self.provider().content_addressed() {
+        if !KofraPin::bucket(bucket) {
             headers.push(("x-amz-checksum-type", "COMPOSITE"));
         }
         let reply = self
@@ -314,8 +296,8 @@ impl S3CompletionSender {
         upload: &DurableUpload<'_>,
         completion: SessionCompletion<'_>,
     ) -> Result<CompletedVersionedMedia, DispatchError> {
-        if self.provider().content_addressed() {
-            return self.complete_addressed(upload, completion).await;
+        if KofraPin::bucket(&self.bucket) {
+            return self.complete_kofra(upload, completion).await;
         }
         completion
             .dispatch_durable(
@@ -381,7 +363,7 @@ impl S3CompletionSender {
                 &reply.body,
                 provider_target,
                 marker,
-                self.provider().content_addressed(),
+                KofraPin::bucket(&self.bucket),
             )
             .map_err(|error| Unconfirmed(Some(error)))?;
             for observed in page.parts {
@@ -456,7 +438,6 @@ impl S3CompletionSender {
         }
         let binding = locator.binding();
         let (key, query) = binding.read_request(locator.key()).ok_or(InvalidRequest)?;
-        let if_match = binding.if_match().map(|tag| ("if-match", tag));
         let reply = self
             .signed_request(
                 SignedRequest {
@@ -467,7 +448,7 @@ impl S3CompletionSender {
                     query,
                     body: &[],
                     payload_hash: hex::encode(Sha256::digest([])),
-                    operation_headers: if_match.as_slice(),
+                    operation_headers: &[],
                 },
                 usable_until,
             )
@@ -486,7 +467,7 @@ impl S3CompletionSender {
             .headers
             .get("x-amz-version-id")
             .map_err(|_| InvalidResponse)?;
-        let observed_locator = if matches!(binding, S3Binding::Kofra(_) | S3Binding::R2Preview(_)) {
+        let observed_locator = if matches!(binding, S3Binding::Kofra(_)) {
             let etag = reply.headers.get("etag").map_err(|_| InvalidResponse)?;
             binding
                 .matches_headers(etag.as_deref(), version.as_deref())
@@ -525,8 +506,8 @@ impl S3CompletionSender {
         put: SidecarPut<'a>,
         usable_until: SystemTime,
     ) -> Result<CompletedSidecar<'a>, SidecarDispatchError> {
-        if self.provider().content_addressed() {
-            return self.put_addressed_sidecar(put, usable_until).await;
+        if KofraPin::bucket(&self.bucket) {
+            return self.put_kofra_sidecar(put, usable_until).await;
         }
         let (target, body) = put.request();
         let key = target.key.clone();
@@ -619,7 +600,7 @@ impl S3CompletionSender {
             .map_err(|_| refuse())?;
         let returned = returned
             .as_deref()
-            .or_else(|| self.provider().content_addressed().then_some(checksum))
+            .or_else(|| KofraPin::bucket(&self.bucket).then_some(checksum))
             .ok_or_else(refuse)?;
         part.verify_reply(etag, returned)
             .map_err(|error| DispatchError::Unconfirmed(Some(error)))
@@ -659,9 +640,7 @@ impl S3CompletionSender {
         until: SystemTime,
     ) -> Result<SignedReply, ()> {
         let (request, mut deadline) = self.prepare_request(request, until)?;
-        let mut reply = deadline.run(fetch_reply(&request)).await?;
-        reply.body = self.storage.stored_keys(reply.body).ok_or(())?;
-        Ok(reply)
+        deadline.run(fetch_reply(&request)).await
     }
 
     fn prepare_request(
@@ -672,11 +651,11 @@ impl S3CompletionSender {
         if self.configuration != request.configuration
             || self.bucket != request.bucket
             || now() >= until
-            || (request.method == "DELETE" && self.provider().content_addressed())
+            || (request.method == "DELETE" && KofraPin::bucket(&self.bucket))
         {
             return Err(());
         }
-        let path = self.storage.path(&self.bucket, request.key).ok_or(())?;
+        let path = format!("/{}/{}", self.bucket, request.key);
         let host =
             &self.endpoint[worker::url::Position::BeforeHost..worker::url::Position::AfterPort];
         let iso = js_sys::Date::new_0()

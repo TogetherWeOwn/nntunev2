@@ -6,8 +6,7 @@ import subprocess
 from unittest.mock import patch
 
 import billing_history_preflight as preflight
-from billing_history_preflight import DATABASE, SCRIPTS
-from test_ingest_session_migration_postgres import require_disposable_runner
+from billing_history_preflight import DATABASE, SCRIPTS, run
 
 
 ROLE = "invoice_preflight_fixture"
@@ -24,7 +23,6 @@ MIGRATIONS = (
 
 
 def sql(statement, database=DATABASE):
-    require_disposable_runner()
     result = subprocess.run(
         ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"],
         input=statement, env={**ADMIN, "PGDATABASE": database},
@@ -33,11 +31,6 @@ def sql(statement, database=DATABASE):
     if result.returncode:
         raise RuntimeError("disposable billing fixture SQL failed")
     return result.stdout
-
-
-def run(role, expected, connection):
-    require_disposable_runner()
-    return preflight.run(role, expected, connection)
 
 
 def check(status, **counts):
@@ -159,7 +152,6 @@ def exercise():
 
 
 def invoke(environment):
-    require_disposable_runner()
     with (patch.dict(os.environ, environment, clear=True),
           redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
         status = preflight.main()
@@ -194,23 +186,6 @@ def exercise_entrypoint():
                                        collision=0, incomplete=0, fresh=1)
 
 
-def exercise_refusal():
-    for environment in ({}, {"GITHUB_ACTIONS": "true"}, {"RUNNER_ENVIRONMENT": "github-hosted"},
-                        {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
-        for entry, *arguments in ((main,), (exercise,), (exercise_global_invoice_key,),
-                                  (exercise_subscription_lock_privilege,), (exercise_entrypoint,),
-                                  (invoke, {}), (sql, "SELECT 1"), (check, 0), (refused, ROLE, OBSERVER)):
-            with patch.dict(os.environ, environment, clear=True), patch.object(subprocess, "run") as psql:
-                try:
-                    entry(*arguments)
-                except SystemExit:
-                    pass
-                else:
-                    raise AssertionError(f"{entry.__name__} ran off the disposable runner")
-                psql.assert_not_called()
-    print("Off-runner refusal fixture passed")
-
-
 def main():
     assert invoke({}) == (3, "", "disabled\n")
     sql(f"CREATE DATABASE {DATABASE} TEMPLATE template0;", "postgres")
@@ -229,5 +204,4 @@ def main():
 
 
 if __name__ == "__main__":
-    exercise_refusal()
     main()

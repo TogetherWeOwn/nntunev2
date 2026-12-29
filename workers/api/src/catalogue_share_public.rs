@@ -1,19 +1,14 @@
 use super::*;
-use crate::catalogue_share::{read, Kind, Share, Target};
+use crate::catalogue_share::{read, Share, Target};
 
 const TTL_SECS: u32 = 3_600;
 const CACHE_CONTROL: &str = "public, max-age=300, s-maxage=3600";
 
-pub(super) async fn serve(store: &PgStore, path: &str) -> handlers::Response {
-    let Some(target) = Target::parse(path) else {
+pub(super) async fn serve(store: &PgStore, path: &str, has_query: bool) -> handlers::Response {
+    let Some(target) = Target::parse(path).filter(|_| !has_query) else {
         return handlers::not_found();
     };
-    // A refresh can invalidate a position or make an old recording-only link ambiguous.
-    let (key, cache_control) = if target.kind == Kind::Track {
-        (None, "no-store")
-    } else {
-        (store.cache_key(&target.cache_path()).await, CACHE_CONTROL)
-    };
+    let key = catalogue_cache::key(store.env.as_ref(), &target.cache_path());
     // Rebuilt from the value, never replayed: a Cache API hit has immutable headers.
     let share = match catalogue_cache::get::<Share>(key.as_deref()).await {
         Some(hit) => hit,
@@ -34,7 +29,7 @@ pub(super) async fn serve(store: &PgStore, path: &str) -> handlers::Response {
         body,
         set_cookie: None,
         retry_after: None,
-        extra_headers: vec![("cache-control".to_owned(), cache_control.to_owned())],
+        extra_headers: vec![("cache-control".to_owned(), CACHE_CONTROL.to_owned())],
     }
 }
 

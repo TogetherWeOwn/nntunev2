@@ -53,13 +53,15 @@ const PICK_SQL: &str = "SELECT l.track_id FROM public.stream_play_ledger AS l \
      GROUP BY l.track_id HAVING count(DISTINCT l.user_id) >= 2 \
      ORDER BY count(DISTINCT l.user_id) DESC, count(*) DESC, l.track_id ASC LIMIT 1";
 
-const LINK_LABELS: [(&str, &str); 6] = [
+const LINK_LABELS: [(&str, &str); 8] = [
     ("official homepage", "Official site"),
     ("social network", "Social"),
     ("bandcamp", "Bandcamp"),
     ("soundcloud", "SoundCloud"),
     ("wikipedia", "Wikipedia"),
     ("wikidata", "Wikidata"),
+    ("youtube", "YouTube"),
+    ("youtube music", "YouTube Music"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +164,6 @@ impl PickCandidates {
             available: true,
             track_id: Some(track_id),
             explicit: None,
-            position: None,
         })
     }
 }
@@ -191,37 +192,20 @@ impl SectionPage {
     }
 }
 
-// A social or official-site relationship can also point to a video channel.
-pub(crate) fn artist_url(value: &str) -> bool {
-    if value.len() > 2048 || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    let Ok(url) = url::Url::parse(value) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.trim_end_matches('.');
-    matches!(url.scheme(), "http" | "https")
-        && ![
-            "youtube.com",
-            "youtube-nocookie.com",
-            "youtu.be",
-            "youtube.music",
-            "yt.be",
-        ]
-        .iter()
-        .any(|domain| {
-            host == *domain || host.strip_suffix(*domain).is_some_and(|s| s.ends_with('.'))
-        })
+fn web_url(url: &str) -> bool {
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    host.is_some_and(|host| !host.is_empty())
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 fn links(rows: &[(String, String)]) -> Vec<Link> {
     LINK_LABELS
         .iter()
         .filter_map(|&(kind, label)| {
-            let (_, url) = rows.iter().find(|(k, u)| k == kind && artist_url(u))?;
+            let (_, url) = rows.iter().find(|(k, u)| k == kind && web_url(u))?;
             Some(Link {
                 label: label.to_owned(),
                 url: url.clone(),
@@ -409,11 +393,7 @@ mod tests {
         let row = |kind: &str, url: &str| (kind.to_owned(), url.to_owned());
         let rows = vec![
             row("youtube", "https://youtube.com/@a"),
-            row("youtube music", "https://example.test/music"),
-            row("social network", "https://music.YouTube.com./channel"),
-            row("official homepage", "https://youtu.be/watch"),
-            row("bandcamp", "https://www.youtube-nocookie.com/embed/a"),
-            row("social network", "https://notyoutube.com/"),
+            row("youtube", "https://youtube.com/@b"),
             row("wikidata", "http://www.wikidata.org/entity/Q1"),
             row("wikipedia", "https://en.wikipedia.org/wiki/A"),
             row("wikipedia", "https://en.wikipedia.org/wiki/B"),
@@ -434,9 +414,9 @@ mod tests {
             labels,
             [
                 ("Official site", "https://a.example/"),
-                ("Social", "https://notyoutube.com/"),
                 ("Wikipedia", "https://en.wikipedia.org/wiki/A"),
                 ("Wikidata", "http://www.wikidata.org/entity/Q1"),
+                ("YouTube", "https://youtube.com/@a"),
             ]
             .map(|(label, url)| (label.to_owned(), url.to_owned()))
         );
