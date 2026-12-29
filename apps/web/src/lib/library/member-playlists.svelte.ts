@@ -130,21 +130,23 @@ async function probeSessionBinding(
 	base: string,
 	timeoutMs = SESSION_PROBE_MS,
 	parentSignal?: AbortSignal
-): Promise<{ status: number; binding: string | null }> {
-	if (timeoutMs <= 0 || parentSignal?.aborted) return { status: 0, binding: null };
+): Promise<{ status: number; binding: string | null; timedOut?: boolean }> {
+	if (timeoutMs <= 0 || parentSignal?.aborted) return { status: 0, binding: null, timedOut: timeoutMs <= 0 };
 	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timedOut = false;
 	const onAbort = () => controller.abort();
 	parentSignal?.addEventListener('abort', onAbort, { once: true });
-	const aborted = new Promise<{ status: 0; binding: null }>((resolve) => {
+	const aborted = new Promise<{ status: 0; binding: null; timedOut: boolean }>((resolve) => {
 		const stop = () => {
+			timedOut = true;
 			controller.abort();
-			resolve({ status: 0, binding: null });
+			resolve({ status: 0, binding: null, timedOut: true });
 		};
 		timer = setTimeout(stop, timeoutMs);
-		controller.signal.addEventListener('abort', () => resolve({ status: 0, binding: null }), { once: true });
+		controller.signal.addEventListener('abort', () => resolve({ status: 0, binding: null, timedOut }), { once: true });
 	});
-	const work = (async (): Promise<{ status: number; binding: string | null }> => {
+	const work = (async (): Promise<{ status: number; binding: string | null; timedOut?: boolean }> => {
 		try {
 			const response = await fetch(`${base}/v1/me/likes/session`, {
 				method: 'GET',
@@ -159,7 +161,7 @@ async function probeSessionBinding(
 			const binding = validSessionBinding(body?.session_binding) ? body.session_binding : null;
 			return { status: response.status, binding };
 		} catch {
-			return { status: 0, binding: null };
+			return { status: 0, binding: null, timedOut };
 		}
 	})();
 	try {
@@ -1635,7 +1637,23 @@ export async function afterEdits(
 				}
 				const outcome = await probeSessionBinding(base, probeTimeout, guard.signal);
 				if (left || sent || guard.signal.aborted) return false;
-				if (outcome.status === 0) return failVerification(true);
+				if (outcome.status === 0) {
+					if (!outcome.timedOut && !left && !sent && !guard.signal.aborted) {
+						await new Promise<void>((resolve) => {
+							const wake = () => {
+								clearTimeout(graceTimer);
+								window.removeEventListener('pagehide', wake, true);
+								guard.signal.removeEventListener('abort', wake);
+								resolve();
+							};
+							const graceTimer = setTimeout(wake, SEND_ABORT_GRACE_MS);
+							window.addEventListener('pagehide', wake, true);
+							guard.signal.addEventListener('abort', wake, { once: true });
+						});
+					}
+					if (left || sent || guard.signal.aborted) return false;
+					return failVerification(true);
+				}
 				if (generation() !== candidateGen || authPending() || !(await authLockFree())) {
 					if (Date.now() >= verifyDeadline) break;
 					continue;

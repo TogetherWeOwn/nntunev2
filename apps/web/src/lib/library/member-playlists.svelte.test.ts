@@ -1881,6 +1881,53 @@ it.each([
 	else expect(messages).not.toContain('Could not sign out. Please try again.');
 });
 
+it('hands off via SW leave when session re-verification rejects right before pagehide', async () => {
+	prove(BINDING_A, 'first');
+	let rejectProbe!: (error: Error) => void;
+	sessions = () => new Promise<Response>((_, reject) => (rejectProbe = reject)) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(rejectProbe).toBeTypeOf('function'));
+	rejectProbe(new TypeError('Load failed'));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.some((msg) => msg.type === 'leave' && msg.verifyBinding === true && msg.binding === BINDING_A)).toBe(true);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({ binding: BINDING_A, leftAt: expect.any(Number) });
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(true);
+	resolveEdit();
+});
+
+it('fails closed with Sign-out interrupted after the grace period when session re-verification rejects without pagehide', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		prove(BINDING_A, 'first');
+		sessions = () => Promise.reject(new TypeError('Load failed')) as unknown as Response;
+		const { out, writes, answer } = await signOutAfterEdits();
+		await turn();
+		switchAccount(true);
+		await vi.advanceTimersByTimeAsync(2_100);
+		await out;
+		expect(writes()).not.toContain(LOGOUT);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect((await toasts()).map(({ message }) => message)).toContain('Could not sign out. Please try again.');
+		answer(0);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it('preserves concurrent mixed add() edits to two playlists across a rejected 401 rotation when one finishes earlier', async () => {
 	prove(BINDING_A, 'first');
 	sessions = () => Response.json({ session_binding: BINDING_A, same_member: true, ended: false });

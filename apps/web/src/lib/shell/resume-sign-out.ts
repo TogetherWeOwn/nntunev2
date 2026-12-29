@@ -12,10 +12,48 @@ const LEAVE_SETTLE_MS = 5_000;
 const LEAVE_POLL_MS = 500;
 const SW_REG_MS = 300;
 const SW_STATUS_MS = 30_000;
+const RESUME_RETRY_KEY = 'nntune.auth.pending-signout.retry.v1';
+const RETRY_COOLDOWN_MS = 30_000;
 // Matches public-routes.ts PUBLIC_BASES without forcing it to be exported from the root layout chunk.
 const PUBLIC_PATH = /^\/(?:$|login(?:\/|$)|signup(?:\/|$)|pricing(?:\/|$)|demo(?:\/|$)|auth(?:\/|$)|s(?:\/|$))/;
 
 let active: Promise<boolean> | undefined;
+const attemptedInTab = new Set<string>();
+
+function isCoolingDown(id: string): boolean {
+	try {
+		const raw = window.localStorage.getItem(RESUME_RETRY_KEY);
+		if (!raw) return false;
+		const parsed = JSON.parse(raw) as { id?: unknown; until?: unknown };
+		return parsed?.id === id && typeof parsed.until === 'number' && Date.now() < parsed.until;
+	} catch {
+		return false;
+	}
+}
+
+function markRetryCooldown(id: string): void {
+	attemptedInTab.add(id);
+	try {
+		window.localStorage.setItem(RESUME_RETRY_KEY, JSON.stringify({ id, until: Date.now() + RETRY_COOLDOWN_MS }));
+	} catch {}
+}
+
+function clearRetryCooldown(id?: string): void {
+	if (id) attemptedInTab.delete(id);
+	else attemptedInTab.clear();
+	try {
+		const raw = window.localStorage.getItem(RESUME_RETRY_KEY);
+		if (!raw) return;
+		if (!id) {
+			window.localStorage.removeItem(RESUME_RETRY_KEY);
+			return;
+		}
+		const parsed = JSON.parse(raw) as { id?: unknown };
+		if (!parsed || parsed.id === id) window.localStorage.removeItem(RESUME_RETRY_KEY);
+	} catch {
+		try { window.localStorage.removeItem(RESUME_RETRY_KEY); } catch {}
+	}
+}
 
 async function timedFetch(url: string, init: RequestInit, parentSignal: AbortSignal): Promise<Response> {
 	const controller = new AbortController();
@@ -119,11 +157,13 @@ async function querySignOutWorkerStatus(id: string, signal: AbortSignal): Promis
 	});
 }
 
-export function resumePendingSignOut(): Promise<boolean> {
+export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promise<boolean> {
 	if (typeof window === 'undefined') return Promise.resolve(false);
 	if (active) return active;
 	const initial = readPendingSignOut();
 	if (!initial) return Promise.resolve(false);
+	const fromStorage = Boolean(options?.fromStorage);
+	if (fromStorage && (attemptedInTab.has(initial.id) || isCoolingDown(initial.id))) return Promise.resolve(false);
 	const matches = (entry: PendingSignOut) => {
 		if (entry.binding) return true;
 		const current = generation();
@@ -131,11 +171,15 @@ export function resumePendingSignOut(): Promise<boolean> {
 	};
 	const run = (async () => {
 		let marker = initial;
+		const clearBoth = (id: string) => {
+			clearPendingSignOut(id);
+			clearRetryCooldown(id);
+		};
 		const syncMarker = async (): Promise<boolean> => {
 			await signInSettled();
 			const latest = readPendingSignOut();
 			if (!latest || latest.id !== marker.id || !matches(latest)) {
-				if (latest?.id === marker.id && !matches(latest)) clearPendingSignOut(marker.id);
+				if (latest?.id === marker.id && !matches(latest)) clearBoth(marker.id);
 				return false;
 			}
 			marker = latest;
@@ -179,21 +223,31 @@ export function resumePendingSignOut(): Promise<boolean> {
 				return 'unknown';
 			}
 		};
-		const dispatch = () => timedFetch(`${base}${marker.path}`, {
-			method: 'POST',
-			credentials: 'include',
-			cache: 'no-store',
-			redirect: 'error',
-			body: '{}',
-			headers: { ...PAGE, ...KEEPS_UNSENT, accept: 'application/json', 'content-type': 'application/json' }
-		}, guard.signal);
+		const dispatch = async () => {
+			try {
+				const response = await timedFetch(`${base}${marker.path}`, {
+					method: 'POST',
+					credentials: 'include',
+					cache: 'no-store',
+					redirect: 'error',
+					body: '{}',
+					headers: { ...PAGE, ...KEEPS_UNSENT, accept: 'application/json', 'content-type': 'application/json' }
+				}, guard.signal);
+				if (response.ok || response.status === 401) clearRetryCooldown(marker.id);
+				else markRetryCooldown(marker.id);
+				return response;
+			} catch (error) {
+				markRetryCooldown(marker.id);
+				throw error;
+			}
+		};
 		try {
 			settle: if (marker.leftAt !== undefined) {
 				const swStatus = await querySignOutWorkerStatus(marker.id, guard.signal);
 				if (swStatus?.handled) swHandled = true;
 				if (aborted || !matches(marker)) {
 					if (marker.binding) {
-						if (!matches(marker)) clearPendingSignOut(marker.id);
+						if (!matches(marker)) clearBoth(marker.id);
 						return false;
 					}
 					if (!(await syncMarker())) return false;
@@ -201,19 +255,19 @@ export function resumePendingSignOut(): Promise<boolean> {
 					break settle;
 				}
 				if (swStatus?.switched) {
-					clearPendingSignOut(marker.id);
+					clearBoth(marker.id);
 					return false;
 				}
 				if (swStatus?.ok) {
 					if (invalidated && marker.binding) {
 						const check = await verify();
 						if (check === 'switched') {
-							clearPendingSignOut(marker.id);
+							clearBoth(marker.id);
 							return false;
 						}
 						if (check !== 'signed-out') return false;
 					}
-					clearPendingSignOut(marker.id);
+					clearBoth(marker.id);
 					await finishLocally();
 					return true;
 				}
@@ -222,7 +276,7 @@ export function resumePendingSignOut(): Promise<boolean> {
 						const state = await verify();
 						if (aborted || !matches(marker)) {
 							if (marker.binding) {
-								if (!matches(marker)) clearPendingSignOut(marker.id);
+								if (!matches(marker)) clearBoth(marker.id);
 								return false;
 							}
 							if (!(await syncMarker())) return false;
@@ -230,11 +284,11 @@ export function resumePendingSignOut(): Promise<boolean> {
 							break settle;
 						}
 						if (state === 'switched') {
-							clearPendingSignOut(marker.id);
+							clearBoth(marker.id);
 							return false;
 						}
 						if (state === 'signed-out') {
-							clearPendingSignOut(marker.id);
+							clearBoth(marker.id);
 							await finishLocally();
 							return true;
 						}
@@ -244,7 +298,7 @@ export function resumePendingSignOut(): Promise<boolean> {
 						await waitUnlessAborted(Math.min(LEAVE_POLL_MS, remaining), guard.signal);
 						if (aborted || !matches(marker)) {
 							if (marker.binding) {
-								if (!matches(marker)) clearPendingSignOut(marker.id);
+								if (!matches(marker)) clearBoth(marker.id);
 								return false;
 							}
 							if (!(await syncMarker())) return false;
@@ -254,15 +308,20 @@ export function resumePendingSignOut(): Promise<boolean> {
 					}
 				}
 			}
-			const verifyForRun: () => Promise<PendingSignOutState> =
-				!marker.binding && (marker.leftAt === undefined || swHandled)
-					? async () => 'signed-in'
-					: verify;
+			const verifyForRun: () => Promise<PendingSignOutState> = async () => {
+				if (fromStorage && (attemptedInTab.has(marker.id) || isCoolingDown(marker.id))) return 'unknown';
+				if (!marker.binding && (marker.leftAt === undefined || swHandled)) return 'signed-in';
+				const state = await verify();
+				if (state === 'unknown') markRetryCooldown(marker.id);
+				return state;
+			};
 			const outcome = await runPendingSignOut(marker, verifyForRun, dispatch);
 			if (outcome === 'signed-out') {
+				clearRetryCooldown(marker.id);
 				await finishLocally();
 				return true;
 			}
+			if (outcome === 'stale') clearRetryCooldown(marker.id);
 			return false;
 		} finally {
 			guard.abort();

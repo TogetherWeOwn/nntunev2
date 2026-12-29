@@ -402,4 +402,44 @@ describe('resumePendingSignOut', () => {
 		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});
+
+	it('prevents cross-tab storage-event retry ping-pong after a 500 logout failure while allowing a fresh load retry', async () => {
+		const marker: PendingSignOut = { id: 'm-pingpong', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b', binding: BINDING_A, leftAt: Date.now() };
+		const tab2 = setupBrowser('/library', 'gen-b', marker);
+		const controller = {
+			postMessage: vi.fn((_data: unknown, ports?: MessagePort[]) => {
+				ports?.[0]?.postMessage({ ok: false, handled: true });
+			})
+		};
+		vi.stubGlobal('navigator', { serviceWorker: { controller } });
+		tab2.fetchMock
+			.mockResolvedValueOnce(Response.json({ session_binding: BINDING_A }, { status: 200 }))
+			.mockResolvedValueOnce(new Response(null, { status: 500 }));
+		const modTab2 = await import('./resume-sign-out.js');
+		expect(await modTab2.resumePendingSignOut({ fromStorage: true })).toBe(false);
+		expect(tab2.entries.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+		const genAfterTab2 = tab2.entries.get(AUTH_GENERATION_KEY);
+		expect(genAfterTab2).not.toBe('gen-b');
+
+		// Simulate Tab 3 sharing the same localStorage reacting to storage events.
+		vi.resetModules();
+		const tab3Fetch = vi.fn();
+		vi.stubGlobal('fetch', tab3Fetch);
+		const modTab3 = await import('./resume-sign-out.js');
+		expect(await modTab3.resumePendingSignOut({ fromStorage: true })).toBe(false);
+		expect(tab3Fetch).not.toHaveBeenCalled();
+		expect(tab2.entries.get(AUTH_GENERATION_KEY)).toBe(genAfterTab2);
+
+		// A fresh page load retries once the endpoint recovers and clears both keys.
+		vi.resetModules();
+		const loadFetch = vi.fn()
+			.mockResolvedValueOnce(Response.json({ session_binding: BINDING_A }, { status: 200 }))
+			.mockResolvedValueOnce(Response.json({ ok: true }, { status: 200 }));
+		vi.stubGlobal('fetch', loadFetch);
+		const modLoad = await import('./resume-sign-out.js');
+		expect(await modLoad.resumePendingSignOut()).toBe(true);
+		expect(tab2.entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(tab2.entries.has('nntune.auth.pending-signout.retry.v1')).toBe(false);
+		expect(tab2.replace).toHaveBeenCalledExactlyOnceWith('/login');
+	});
 });
