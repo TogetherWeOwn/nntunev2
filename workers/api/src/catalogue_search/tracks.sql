@@ -118,6 +118,11 @@ starts AS MATERIALIZED (
                                         WHERE lower(g.name) LIKE $12
                                           AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
+      /* titles:begin */ AND ($1 <> '' OR $3 = '' OR coalesce((
+          SELECT t IS NULL OR lower(t) LIKE $3 || '%'
+          FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
+                WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
+                ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */
     ORDER BY lower(s.title) LIKE $3 DESC, s.pop DESC, s.mbid ASC LIMIT 300),
 bar AS MATERIALIZED (
     -- A score is a similarity, at most 1, plus up to 0.85 for how the title starts, plus the release count's
@@ -152,6 +157,11 @@ cand AS (
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     WHERE lower(d.title) LIKE $3 || '%'
       AND ($14::text IS NULL OR d.title ~* ('^' || $14))
+      /* titles:begin */ AND ($1 <> '' OR $3 = '' OR coalesce((
+          SELECT t IS NULL OR lower(t) LIKE $3 || '%'
+          FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM public.mb_track p
+                WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
+                ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */
       AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $12

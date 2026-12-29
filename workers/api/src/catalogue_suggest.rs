@@ -32,7 +32,7 @@ WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1)
     WHERE lower(name) ~>=~ o.low AND lower(name) ~<~ (o.low || chr(1114111)) \
       AND lower(name) LIKE o.pattern AND (o.exact IS NULL OR name ~* o.exact) \
     ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) a) s \
- ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
+ ORDER BY (CASE WHEN cardinality($8) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
 UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
  FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
@@ -112,16 +112,17 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
- WHERE $3 >= 4 ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
+ WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($8) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
 UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
    t.artist_name, NULL, \
    t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
  SELECT DISTINCT ON (u.mbid) u.* FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
-    s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, \
+    s.artist_mbid, (CASE WHEN cardinality($8) = 0 AND lower(s.title) = $1 THEN 1.0 ELSE similarity(s.title, $1) END) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, \
     true AS direct \
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
+    /* titles:begin */ AND (cardinality($8) > 0 OR coalesce((SELECT t IS NULL OR lower(t) LIKE $2 FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */ \
   ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, coalesce(d.title, s.title), s.artist_name, s.release_mbid, s.release_group_mbid, \
@@ -142,11 +143,12 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
   ORDER BY s.score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
-    similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL, \
+    (CASE WHEN cardinality($8) = 0 AND lower(d.title) = $1 THEN 1.0 ELSE similarity(d.title, $1) END) + 0.3 * ln(1 + s.pop) AS score, NULL, \
     (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 \
-    AND ((lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
+    AND ((lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
+        /* titles:begin */ AND (cardinality($8) > 0 OR coalesce((SELECT t IS NULL OR lower(t) LIKE $2 FROM (SELECT to_jsonb(p) ->> 'title' AS t FROM mb_track p WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid ORDER BY p.medium_no, p.track_no LIMIT 1) x), true)) /* titles:end */) \
       OR (EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
         AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact)) \
         /* titles:begin */ AND coalesce((SELECT t IS NULL \
@@ -162,17 +164,17 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
   ORDER BY score DESC, d.title, s.mbid LIMIT $7) \
  /* titles:begin *//* editions:begin */ UNION ALL \
  (SELECT * FROM (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
-    r.release_group_mbid, e.artist_mbid, similarity(e.title, $1) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition, \
+    r.release_group_mbid, e.artist_mbid, (CASE WHEN cardinality($8) = 0 AND lower(e.title) = $1 THEN 1.0 ELSE similarity(e.title, $1) END) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition, \
     true \
   FROM (SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.release_mbid AS canonical \
         FROM mb_search_edition p JOIN mb_search_track s ON s.mbid = p.recording_mbid \
         LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
         WHERE $3 >= 5 AND lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4)) \
-          AND NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
-          AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false) \
+          AND (cardinality($8) = 0 OR (NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
+            AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false))) \
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
-  ORDER BY e.mbid, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
+  ORDER BY e.mbid, (cardinality($8) = 0 AND lower(e.title) = $1) DESC, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
   ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) u \
  ORDER BY u.mbid, \
    u.score DESC, (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \

@@ -1080,6 +1080,184 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
     tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_noed")
         .await
         .unwrap();
+
+    // Marks-only literal path: canonical printed titles are checked and editions stay eligible.
+    tx.batch_execute(
+        "SAVEPOINT sp_marks;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('mrk-a')::uuid, 'Marks Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('mrk-g')::uuid, 'Marks Group', md5('mrk-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('mrk-r' || n)::uuid, md5('mrk-a')::uuid, 'Marks Group', 2020, md5('mrk-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('mrk-t')::uuid, md5('mrk-r1')::uuid, '!!! Studio');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('mrk-r' || n)::uuid, md5('mrk-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let m1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = md5('mrk-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let m2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('mrk-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&m1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE WHEN release_mbid = $1::text::uuid THEN '!!!'
+                                                ELSE 'Different Name' END
+           WHERE recording_mbid = md5('mrk-t')::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    let check_marks = async |case: &str, want: &str, release: &str, pos: Option<(i16, i16)>| {
+        let found = search(&tx, "!!!").await.tracks;
+        assert_eq!(found.len(), 1, "{case} search len");
+        assert_eq!(found[0].title, want, "{case} search title");
+        assert_eq!(
+            found[0].release_mbid.as_deref(),
+            Some(release),
+            "{case} search rel"
+        );
+        assert_eq!(found[0].position, pos, "{case} search pos");
+        let sug = suggested("!!!").await;
+        assert_eq!(sug.len(), 1, "{case} sug len");
+        assert_eq!(sug[0].title, want, "{case} sug title");
+        assert_eq!(sug[0].art_url, art(release), "{case} sug art");
+    };
+    check_marks("studio rec vs exact ed", "!!!", &m2, Some((1, 1))).await;
+
+    // Control: renaming the recording to Zzcontrol preserves the same edition match.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = 'Zzcontrol' WHERE mbid = md5('mrk-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    check_marks("zzcontrol vs exact ed", "!!!", &m2, Some((1, 1))).await;
+
+    // Exact recording vs radio edit and longer recording vs live edit both keep the matching edition.
+    for (case, rec, ed) in [
+        ("exact rec vs radio edit", "!!!", "!!! (Radio Edit)"),
+        ("studio rec vs live edit", "!!! Studio", "!!! Live"),
+    ] {
+        tx.execute(
+            "UPDATE public.mb_recording SET title = $1 WHERE mbid = md5('mrk-t')::uuid",
+            &[&rec],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE public.mb_track SET title = $1 WHERE release_mbid = $2::text::uuid",
+            &[&ed, &m2],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        check_marks(case, ed, &m2, Some((1, 1))).await;
+    }
+
+    // Display-alias marks-only matches follow the same printed-title rule.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '???' WHERE mbid = md5('mrk-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('mrk-t')::uuid, '!!! Studio');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '!!!' WHERE release_mbid = $1::text::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    check_marks("alias studio vs exact ed", "!!!", &m2, Some((1, 1))).await;
+    tx.execute(
+        "UPDATE public.mb_recording_display_title SET title = '!!!' WHERE recording_mbid = md5('mrk-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '!!! Live' WHERE release_mbid = $1::text::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    check_marks("alias exact vs live ed", "!!! Live", &m2, Some((1, 1))).await;
+    tx.batch_execute(
+        "DELETE FROM public.mb_recording_display_title WHERE recording_mbid = md5('mrk-t')::uuid",
+    )
+    .await
+    .unwrap();
+
+    // No matching edition leaves no track row in either path.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!!' WHERE mbid = md5('mrk-t')::uuid;
+         UPDATE public.mb_track SET title = 'Different Name' WHERE recording_mbid = md5('mrk-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    assert!(search(&tx, "!!!").await.tracks.is_empty());
+    assert!(suggested("!!!").await.is_empty());
+
+    // Canonical NULL beats a radio edit when canonical is exact, and yields to an exact edition when longer.
+    tx.execute(
+        "UPDATE public.mb_recording SET title = '!!! Studio' WHERE mbid = md5('mrk-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN NULL
+                                                              WHEN $2::text::uuid THEN '!!!' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&m1, &m2],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    check_marks("longer canonical vs exact ed", "!!!", &m2, Some((1, 1))).await;
+
+    tx.execute(
+        "UPDATE public.mb_recording SET title = '!!!' WHERE mbid = md5('mrk-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '!!! (Radio Edit)' WHERE release_mbid = $1::text::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    check_marks("exact canonical vs radio edit", "!!!", &m1, None).await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_marks")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
