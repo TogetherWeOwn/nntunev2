@@ -174,6 +174,7 @@ def api_config(env, *, verified_hyperdrive_ids):
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
+        services.append({"binding": "READY_CHECK", "service": API, "props": {"ready_check": True}})
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
         # The source key allows 8 jobs, and the source queues its own upstream transfers.
         variables["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"] = "4"
