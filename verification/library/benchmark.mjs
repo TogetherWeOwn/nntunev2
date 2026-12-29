@@ -11,7 +11,7 @@ const REPO_ROOT = resolve(LIBRARY_DIR, '../..');
 const WEB_DIR = join(REPO_ROOT, 'apps/web');
 const DEFAULT_PORT = 4173;
 const EXTRA_MEDIAN_BUDGET_MS = 5 * 60 * 1000;
-export const PILOT_MIN_EXPECTED_TESTS = 5;
+export const PILOT_MIN_EXPECTED_TESTS = 6;
 
 export function median(values) {
 	if (values.length === 0) return null;

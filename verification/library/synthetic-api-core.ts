@@ -63,6 +63,9 @@ function visibleLikesFor(
 	) {
 		own.add(fault.trackId);
 	}
+	if (fault.kind === 'leak-control-track-to-account' && accountId === fault.targetAccountId) {
+		own.add(fault.trackId);
+	}
 	return [...own];
 }
 

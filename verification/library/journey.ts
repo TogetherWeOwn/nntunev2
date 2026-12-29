@@ -50,13 +50,28 @@ async function readTracksState(page: Page, map: JourneyMap): Promise<{
 	};
 }
 
-async function readLikedPageShowsPrimary(page: Page, origin: string, map: JourneyMap): Promise<boolean> {
+async function readLikedPageState(page: Page, origin: string, map: JourneyMap): Promise<{
+	likedPageShowsTrack: boolean;
+	likedPageRowCount: number;
+	likedPageEmptyVisible: boolean;
+}> {
 	await page.goto(`${origin}/library/liked`);
 	const main = page.getByRole('main');
 	const empty = main.getByText('Nothing liked yet', { exact: true });
-	const rows = main.getByRole('list', { name: 'Liked Songs', exact: true }).getByRole('listitem');
-	await expect(empty.or(rows.first())).toBeVisible();
-	return (await rows.filter({ hasText: map.tracks.primary.title }).count()) > 0;
+	const listRows = main.getByRole('list', { name: 'Liked Songs', exact: true }).getByRole('listitem');
+	const anyMainRows = main.getByRole('listitem');
+	await expect(empty.or(anyMainRows.first())).toBeVisible();
+	const [likedPageEmptyVisible, mainRowCount, listRowCount, primaryCount] = await Promise.all([
+		empty.isVisible(),
+		anyMainRows.count(),
+		listRows.count(),
+		listRows.filter({ hasText: map.tracks.primary.title }).count()
+	]);
+	return {
+		likedPageShowsTrack: primaryCount > 0,
+		likedPageRowCount: Math.max(mainRowCount, listRowCount),
+		likedPageEmptyVisible
+	};
 }
 
 async function observeAccountSurfaces(
@@ -71,8 +86,14 @@ async function observeAccountSurfaces(
 		await page.goto(`${origin}${PRIVATE_MUSIC.library.path}`);
 	}
 	const { tracksHeartPressed, controlHeartPressed } = await readTracksState(page, map);
-	const likedPageShowsTrack = await readLikedPageShowsPrimary(page, origin, map);
-	return { tracksHeartPressed, likedPageShowsTrack, controlHeartPressed };
+	const { likedPageShowsTrack, likedPageRowCount, likedPageEmptyVisible } = await readLikedPageState(page, origin, map);
+	return {
+		tracksHeartPressed,
+		likedPageShowsTrack,
+		likedPageRowCount,
+		likedPageEmptyVisible,
+		controlHeartPressed
+	};
 }
 
 async function togglePrimaryLike(
@@ -169,13 +190,21 @@ export async function runCrossTabSwitchCheck(
 	invalidatedOpenTab: boolean;
 	memberBSeesLikeOnTracks: boolean;
 	memberBSeesLikeOnLikedPage: boolean;
+	memberBLikedRowCount: number;
+	memberBLikedEmptyVisible: boolean;
+	memberBControlHeartPressed: boolean;
 	unexpectedRequests: readonly string[];
 }> {
 	const api = await wireSyntheticLibraryApi(context, origin, map, { kind: 'none' });
 	await signInAs(page, origin, map.accounts.a);
 	await page.goto(`${origin}${PRIVATE_MUSIC.library.path}`);
 	await togglePrimaryLike(page, origin, map, 'PUT');
-	expect(await readLikedPageShowsPrimary(page, origin, map)).toBe(true);
+	const likedBeforeSwitch = await readLikedPageState(page, origin, map);
+	expect(likedBeforeSwitch).toEqual({
+		likedPageShowsTrack: true,
+		likedPageRowCount: 1,
+		likedPageEmptyVisible: false
+	});
 
 	const other = await context.newPage();
 	try {
@@ -189,6 +218,9 @@ export async function runCrossTabSwitchCheck(
 			invalidatedOpenTab,
 			memberBSeesLikeOnTracks: asB.tracksHeartPressed,
 			memberBSeesLikeOnLikedPage: asB.likedPageShowsTrack,
+			memberBLikedRowCount: asB.likedPageRowCount,
+			memberBLikedEmptyVisible: asB.likedPageEmptyVisible,
+			memberBControlHeartPressed: asB.controlHeartPressed,
 			unexpectedRequests: [...api.unexpectedRequests]
 		};
 	} finally {

@@ -18,6 +18,9 @@ interface EvidenceRecord {
 		invalidatedOpenTab: boolean;
 		memberBSeesLikeOnTracks: boolean;
 		memberBSeesLikeOnLikedPage: boolean;
+		memberBLikedRowCount: number;
+		memberBLikedEmptyVisible: boolean;
+		memberBControlHeartPressed: boolean;
 	};
 	negativeReplays: Array<{ fault: string; detectedCodes: string[] }>;
 }
@@ -66,12 +69,18 @@ test('switching to Member B in another tab immediately invalidates Member A’s 
 		current.crossTab = {
 			invalidatedOpenTab: result.invalidatedOpenTab,
 			memberBSeesLikeOnTracks: result.memberBSeesLikeOnTracks,
-			memberBSeesLikeOnLikedPage: result.memberBSeesLikeOnLikedPage
+			memberBSeesLikeOnLikedPage: result.memberBSeesLikeOnLikedPage,
+			memberBLikedRowCount: result.memberBLikedRowCount,
+			memberBLikedEmptyVisible: result.memberBLikedEmptyVisible,
+			memberBControlHeartPressed: result.memberBControlHeartPressed
 		};
 	});
 	expect(result.invalidatedOpenTab).toBe(true);
 	expect(result.memberBSeesLikeOnTracks).toBe(false);
 	expect(result.memberBSeesLikeOnLikedPage).toBe(false);
+	expect(result.memberBLikedRowCount).toBe(0);
+	expect(result.memberBLikedEmptyVisible).toBe(true);
+	expect(result.memberBControlHeartPressed).toBe(false);
 	expect(result.unexpectedRequests).toEqual([]);
 });
 
@@ -125,6 +134,32 @@ test('browser negative replay catches a like leaked to Member B on the real cand
 	expect(detectedCodes).toContain('wrong-account-like-shown');
 	expect(observation.asB.tracksHeartPressed).toBe(true);
 	expect(observation.asB.likedPageShowsTrack).toBe(true);
+});
+
+test('browser negative replay catches a control-only row on Member B’s Liked Songs page', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const observation = await runLibraryLikesJourney(page, context, origin, map, {
+		kind: 'leak-control-track-to-account',
+		targetAccountId: map.accounts.b.id,
+		trackId: map.tracks.control.likeTargetId
+	});
+	const verdict = evaluateJourney(map, observation);
+	const detectedCodes = verdict.failures.map((failure) => failure.code);
+	recordEvidence((current) => {
+		current.negativeReplays = [
+			...current.negativeReplays.filter((item) => item.fault !== 'leak-control-track-to-account'),
+			{ fault: 'leak-control-track-to-account', detectedCodes }
+		];
+	});
+	expect(verdict.ok).toBe(false);
+	expect(detectedCodes).toContain('wrong-account-like-shown');
+	expect(observation.asB.likedPageShowsTrack).toBe(false);
+	expect(observation.asB.likedPageRowCount).toBe(1);
+	expect(observation.asB.likedPageEmptyVisible).toBe(false);
 });
 
 test('browser negative replay catches unrecognized API reads and unknown-target like writes', async ({

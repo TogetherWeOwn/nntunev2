@@ -18,11 +18,11 @@ Live backend verification remains separate and belongs to live release trials:
 |---|---|
 | `journey-map.json` | Synthetic accounts (`member-a`, `member-b`), test tracks (`Coral Horizon`, control `Tidal Echo`), evidence boundary, setup steps, ordered user steps, cleanup rules, uncovered features, undo step, and `lastVerifiedVersion`. |
 | `model.ts` | Strict map validator (including step order, actor ownership, and evidence boundary) and pure journey evaluator (`evaluateJourney`) with typed failure codes. |
-| `model.test.ts` | Offline unit checks for map validation, clean runs, lost likes after reload, cross-account leaks, return persistence, cleanup restoration, control-track mutation, wrong-account writes, and synthetic API tracking of unrecognized GETs and unknown-target writes. |
-| `synthetic-api-core.ts` | Pure per-account synthetic API router enforcing session cookies, `x-nntune-session-binding`, unexpected read and write tracking, and fault modes (`drop-like-on-reload`, `leak-like-to-account`). |
+| `model.test.ts` | Offline unit checks for map validation, clean runs, lost likes after reload, cross-account leaks, control-only or missing empty states on `/library/liked`, return persistence, cleanup restoration, control-track mutation, wrong-account writes, and synthetic API tracking of unrecognized GETs and unknown-target writes. |
+| `synthetic-api-core.ts` | Pure per-account synthetic API router enforcing session cookies, `x-nntune-session-binding`, unexpected read and write tracking, and fault modes (`drop-like-on-reload`, `leak-like-to-account`, `leak-control-track-to-account`). |
 | `synthetic-api.ts` | Playwright context adapter wiring `synthetic-api-core.ts` to the browser context. |
 | `journey.ts` | Browser driver that signs in through `/auth/magic`, toggles hearts on `/library/tracks`, checks `/library/liked`, reloads, switches accounts, checks cross-tab invalidation, and restores the initial state. |
-| `library-likes.spec.ts` | Playwright spec covering the live journey, cross-tab switch check, and three browser negative replays (`drop-like-on-reload`, `leak-like-to-account`, and unrecognized API read plus unknown-target write). |
+| `library-likes.spec.ts` | Playwright spec covering the live journey, cross-tab switch check (including Member B's visible empty state and zero rows), and four browser negative replays (`drop-like-on-reload`, `leak-like-to-account`, `leak-control-track-to-account`, and unrecognized API read plus unknown-target write). |
 | `playwright.ts` | Resolves `@playwright/test` from `apps/web/package.json` without duplicating dependencies. |
 | `playwright-configs.mjs` | Pure config builders for Pilot D (`reuseExistingServer: false`) and baseline (`NNTUNE_VERIFY_BASE_URL` required, `webServer: undefined`). |
 | `playwright.config.ts` | Standalone Playwright configuration targeting a freshly built `apps/web` candidate on `http://localhost:4173` or `NNTUNE_VERIFY_BASE_URL`. |

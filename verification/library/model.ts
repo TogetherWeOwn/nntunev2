@@ -59,6 +59,8 @@ export interface JourneyMap {
 export interface SurfaceObservation {
 	readonly tracksHeartPressed: boolean;
 	readonly likedPageShowsTrack: boolean;
+	readonly likedPageRowCount: number;
+	readonly likedPageEmptyVisible: boolean;
 	readonly controlHeartPressed: boolean;
 }
 
@@ -88,6 +90,11 @@ export type FaultMode =
 		readonly sourceAccountId: AccountId;
 		readonly targetAccountId: AccountId;
 		readonly trackId: string;
+	}
+	| {
+		readonly kind: 'leak-control-track-to-account';
+		readonly targetAccountId: AccountId;
+		readonly trackId: string;
 	};
 
 export type VerificationFailureCode =
@@ -97,6 +104,7 @@ export type VerificationFailureCode =
 	| 'wrong-account-like-shown'
 	| 'lost-like-after-return'
 	| 'cleanup-not-restored'
+	| 'unexpected-liked-rows'
 	| 'control-track-mutated'
 	| 'unexpected-write'
 	| 'unexpected-network';
@@ -275,14 +283,33 @@ export function validateJourneyMap(raw: unknown): JourneyMap {
 	};
 }
 
+function isLikedPageEmpty(observation: SurfaceObservation): boolean {
+	return (
+		observation.likedPageEmptyVisible &&
+		observation.likedPageRowCount === 0 &&
+		!observation.likedPageShowsTrack
+	);
+}
+
+function isLikedPageOnlyPrimary(observation: SurfaceObservation): boolean {
+	return (
+		observation.likedPageShowsTrack &&
+		observation.likedPageRowCount === 1 &&
+		!observation.likedPageEmptyVisible
+	);
+}
+
 export function evaluateJourney(map: JourneyMap, observation: JourneyObservation): VerificationResult {
 	const failures: VerificationFailure[] = [];
 	const push = (code: VerificationFailureCode, message: string) => {
 		failures.push({ code, message });
 	};
 
-	if (observation.initialA.tracksHeartPressed || observation.initialA.likedPageShowsTrack) {
-		push('initial-state-dirty', 'Member A started with the primary track already liked.');
+	if (observation.initialA.tracksHeartPressed || !isLikedPageEmpty(observation.initialA)) {
+		push(
+			'initial-state-dirty',
+			`Member A did not start with an empty Liked Songs state (tracksHeart=${observation.initialA.tracksHeartPressed}, likedPageShows=${observation.initialA.likedPageShowsTrack}, rows=${observation.initialA.likedPageRowCount}, emptyVisible=${observation.initialA.likedPageEmptyVisible}).`
+		);
 	}
 
 	if (!observation.afterLikeA.tracksHeartPressed) {
@@ -294,12 +321,17 @@ export function evaluateJourney(map: JourneyMap, observation: JourneyObservation
 			'lost-like-after-reload',
 			`Member A lost the like after reload (tracksHeart=${observation.afterReloadA.tracksHeartPressed}, likedPage=${observation.afterReloadA.likedPageShowsTrack}).`
 		);
+	} else if (!isLikedPageOnlyPrimary(observation.afterReloadA)) {
+		push(
+			'unexpected-liked-rows',
+			`Member A Liked Songs after reload did not show only the primary track (rows=${observation.afterReloadA.likedPageRowCount}, emptyVisible=${observation.afterReloadA.likedPageEmptyVisible}).`
+		);
 	}
 
-	if (observation.asB.tracksHeartPressed || observation.asB.likedPageShowsTrack) {
+	if (observation.asB.tracksHeartPressed || !isLikedPageEmpty(observation.asB)) {
 		push(
 			'wrong-account-like-shown',
-			`Member B saw Member A's like (tracksHeart=${observation.asB.tracksHeartPressed}, likedPage=${observation.asB.likedPageShowsTrack}).`
+			`Member B did not see an empty Liked Songs state (tracksHeart=${observation.asB.tracksHeartPressed}, likedPageShows=${observation.asB.likedPageShowsTrack}, rows=${observation.asB.likedPageRowCount}, emptyVisible=${observation.asB.likedPageEmptyVisible}).`
 		);
 	}
 
@@ -308,12 +340,17 @@ export function evaluateJourney(map: JourneyMap, observation: JourneyObservation
 			'lost-like-after-return',
 			`Member A did not see the persisted like after returning from Member B (tracksHeart=${observation.returnedA.tracksHeartPressed}, likedPage=${observation.returnedA.likedPageShowsTrack}).`
 		);
+	} else if (!isLikedPageOnlyPrimary(observation.returnedA)) {
+		push(
+			'unexpected-liked-rows',
+			`Member A Liked Songs after return did not show only the primary track (rows=${observation.returnedA.likedPageRowCount}, emptyVisible=${observation.returnedA.likedPageEmptyVisible}).`
+		);
 	}
 
-	if (observation.afterCleanupA.tracksHeartPressed || observation.afterCleanupA.likedPageShowsTrack) {
+	if (observation.afterCleanupA.tracksHeartPressed || !isLikedPageEmpty(observation.afterCleanupA)) {
 		push(
 			'cleanup-not-restored',
-			`Cleanup did not restore the unliked initial state (tracksHeart=${observation.afterCleanupA.tracksHeartPressed}, likedPage=${observation.afterCleanupA.likedPageShowsTrack}).`
+			`Cleanup did not restore an empty Liked Songs state (tracksHeart=${observation.afterCleanupA.tracksHeartPressed}, likedPageShows=${observation.afterCleanupA.likedPageShowsTrack}, rows=${observation.afterCleanupA.likedPageRowCount}, emptyVisible=${observation.afterCleanupA.likedPageEmptyVisible}).`
 		);
 	}
 
