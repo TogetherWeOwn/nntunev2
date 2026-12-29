@@ -1763,9 +1763,365 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
         )
         .await;
     }
-    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_artist_tie; ROLLBACK TO SAVEPOINT sp_printed_rank")
+    // Repeated trigrams must not qualify a longer title as whole or word-exact.
+    tx.batch_execute(
+        "SAVEPOINT sp_trigram_dup;
+         UPDATE public.mb_artist SET name = 'Print Artist' WHERE mbid = md5('pr-a')::uuid;
+         UPDATE public.mb_recording SET title = '#Banana' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for (case, canon, alt, q, want, rel, pos) in [
+        (
+            "bananana vs banana",
+            Some("#Bananana"),
+            "Banana",
+            "#Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananana vs banana",
+            Some("#Bananana"),
+            "Banana",
+            "Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananas ctrl vs banana",
+            Some("#Bananas"),
+            "Banana",
+            "#Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananana vs radio",
+            Some("#Bananana"),
+            "Banana (Radio Edit)",
+            "#Banana",
+            "Banana (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananana vs radio",
+            Some("#Bananana"),
+            "Banana (Radio Edit)",
+            "Banana",
+            "Banana (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs banana",
+            None,
+            "Banana",
+            "#Banana",
+            "#Banana",
+            &n1,
+            None,
+        ),
+        (
+            "null vs banana",
+            None,
+            "Banana",
+            "Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs banana radio",
+            None,
+            "Banana (Radio Edit)",
+            "Banana",
+            "#Banana",
+            &n1,
+            None,
+        ),
+        (
+            "unmarked bananana vs radio",
+            Some("Bananana"),
+            "Banana (Radio Edit)",
+            "Banana",
+            "Banana (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+    ] {
+        set_prints(canon, alt).await;
+        check_printed(case, q, want, rel, pos).await;
+    }
+
+    // Artist Banana Split still picks Banana (Radio Edit) over #Bananana.
+    tx.batch_execute(
+        "SAVEPOINT sp_bsplit;
+         UPDATE public.mb_artist SET name = 'Banana Split' WHERE mbid = md5('pr-a')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Bananana"), "Banana (Radio Edit)").await;
+    check_printed(
+        "banana split vs radio",
+        "#Banana",
+        "Banana (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_bsplit")
         .await
         .unwrap();
+
+    // Display alias !!* -> #Banana follows exact whole and word-start checks.
+    tx.batch_execute(
+        "SAVEPOINT sp_ban_alias;
+         UPDATE public.mb_recording SET title = '!!*' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '#Banana');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Bananana"), "Banana").await;
+    check_printed(
+        "alias #banana vs exact",
+        "#Banana",
+        "Banana",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    set_prints(Some("#Bananana"), "Banana (Radio Edit)").await;
+    check_printed(
+        "alias #banana vs radio",
+        "#Banana",
+        "Banana (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_ban_alias")
+        .await
+        .unwrap();
+
+    // Competing editions Banana 1..7 keep Radio Edit 8th; Banana 1..8 drop #Bananana.
+    tx.batch_execute("SAVEPOINT sp_ban_comp").await.unwrap();
+    set_prints(Some("#Bananana"), "Banana (Radio Edit)").await;
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Banana {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Banana", "#Banana"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Banana 1",
+                "Banana 2",
+                "Banana 3",
+                "Banana 4",
+                "Banana 5",
+                "Banana 6",
+                "Banana 7",
+                "Banana (Radio Edit)",
+            ],
+            "banana 7 comp [{q}]"
+        );
+        assert_eq!(sug[7].art_url, art(&n2), "banana 7 comp [{q}] art");
+    }
+    seed_editions(&tx, "Banana 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Banana", "#Banana"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Banana 1", "Banana 2", "Banana 3", "Banana 4", "Banana 5", "Banana 6", "Banana 7",
+                "Banana 8",
+            ],
+            "banana 8 comp [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_ban_comp")
+        .await
+        .unwrap();
+
+    // Repeated syllable, repeated word, and repeated hyphenated syllable controls.
+    for (rec, canon, alt, q) in [
+        ("#Lalala", "#Lalalala", "Lalala", "#Lalala"),
+        ("#Night", "#Night Night", "Night", "#Night"),
+        ("#Night", "#Night Night", "Night", "Night"),
+        (
+            "#Super\u{2010}Hero",
+            "#Super\u{2010}Hero\u{2010}Hero",
+            "Super-Hero",
+            "#Super\u{2010}Hero",
+        ),
+    ] {
+        tx.execute(
+            "UPDATE public.mb_recording SET title = $1 WHERE mbid = md5('pr-t')::uuid",
+            &[&rec],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        set_prints(Some(canon), alt).await;
+        check_printed(canon, q, alt, &n2, Some((1, 1))).await;
+    }
+
+    // Marks-only escaped underscore (___) measures unescaped length for word_start.
+    tx.batch_execute(
+        "SAVEPOINT sp_esc_marks;
+         UPDATE public.mb_recording SET title = '___' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("___Studio"), "___ (Radio Edit)").await;
+    check_printed(
+        "escaped underscore vs radio",
+        "___",
+        "___ (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    set_prints(Some("___ Studio"), "___").await;
+    check_printed("escaped underscore exact", "___", "___", &n2, Some((1, 1))).await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_esc_marks")
+        .await
+        .unwrap();
+
+    // Whole #Banana (5 rels) outranks #Bananana (20 rels) in tracks, albums, and artists.
+    tx.batch_execute(
+        "SAVEPOINT sp_trigram_cross;
+         DELETE FROM public.mb_track WHERE recording_mbid = md5('pr-t')::uuid;
+         DELETE FROM public.mb_recording WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_artist (mbid, name) VALUES
+           (md5('tr-a1')::uuid, '#Banana'), (md5('tr-a2')::uuid, '#Bananana');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid) VALUES
+           (md5('tr-g1')::uuid, '#Banana', md5('tr-a1')::uuid),
+           (md5('tr-g2')::uuid, '#Bananana', md5('tr-a2')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('tr-r1-' || n)::uuid, md5('tr-a1')::uuid, '#Banana', 2020, md5('tr-g1')::uuid
+           FROM generate_series(1, 5) n
+           UNION ALL
+           SELECT md5('tr-r2-' || n)::uuid, md5('tr-a2')::uuid, '#Bananana', 2020, md5('tr-g2')::uuid
+           FROM generate_series(1, 20) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title) VALUES
+           (md5('tr-t1')::uuid, md5('tr-r1-1')::uuid, '#Banana'),
+           (md5('tr-t2')::uuid, md5('tr-r2-1')::uuid, '#Bananana');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('tr-r1-' || n)::uuid, md5('tr-t1')::uuid, 1, 1 FROM generate_series(1, 5) n
+           UNION ALL
+           SELECT md5('tr-r2-' || n)::uuid, md5('tr-t2')::uuid, 1, 1 FROM generate_series(1, 20) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for q in ["#Banana", "Banana"] {
+        let res = search(&tx, q).await;
+        assert_eq!(
+            res.tracks
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            ["#Banana", "#Bananana"],
+            "cross tracks [{q}]"
+        );
+        assert_eq!(
+            res.albums
+                .iter()
+                .map(|a| a.title.as_str())
+                .collect::<Vec<_>>(),
+            ["#Banana", "#Bananana"],
+            "cross albums [{q}]"
+        );
+        assert_eq!(
+            res.artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["#Banana", "#Bananana"],
+            "cross artists [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_trigram_cross")
+        .await
+        .unwrap();
+
+    // Eight low-pop exact titles must not evict a high-pop prefix track in suggestions.
+    tx.batch_execute(
+        "SAVEPOINT sp_suggest_pop;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('sp-a')::uuid, 'Pop Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid) VALUES
+           (md5('sp-g-low')::uuid, 'Low Group', md5('sp-a')::uuid),
+           (md5('sp-g-hi')::uuid, 'High Group', md5('sp-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('sp-rl-' || n)::uuid, md5('sp-a')::uuid, 'Low Group', 2020, md5('sp-g-low')::uuid
+           FROM generate_series(1, 5) n
+           UNION ALL
+           SELECT md5('sp-rh-' || n)::uuid, md5('sp-a')::uuid, 'High Group', 2020, md5('sp-g-hi')::uuid
+           FROM generate_series(1, 50) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('sp-tl-' || n)::uuid, md5('sp-rl-1')::uuid, 'Zzwhole' FROM generate_series(1, 8) n
+           UNION ALL
+           SELECT md5('sp-th')::uuid, md5('sp-rh-1')::uuid, 'Zzwhole Story';
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('sp-rl-' || r)::uuid, md5('sp-tl-' || n)::uuid, 1, n
+           FROM generate_series(1, 5) r, generate_series(1, 8) n
+           UNION ALL
+           SELECT md5('sp-rh-' || r)::uuid, md5('sp-th')::uuid, 1, 1 FROM generate_series(1, 50) r;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let sug = suggested("Zzwhole").await;
+    assert_eq!(
+        sug.first().map(|s| s.title.as_str()),
+        Some("Zzwhole Story"),
+        "suggest high-pop prefix [Zzwhole]"
+    );
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '#Zzwhole'
+           WHERE mbid IN (SELECT md5('sp-tl-' || n)::uuid FROM generate_series(1, 8) n);
+         UPDATE public.mb_recording SET title = '#Zzwhole Story' WHERE mbid = md5('sp-th')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for q in ["Zzwhole", "#Zzwhole"] {
+        let sug = suggested(q).await;
+        assert_eq!(
+            sug.first().map(|s| s.title.as_str()),
+            Some("#Zzwhole Story"),
+            "suggest high-pop marked prefix [{q}]"
+        );
+    }
+    tx.batch_execute(
+        "ROLLBACK TO SAVEPOINT sp_suggest_pop;
+         ROLLBACK TO SAVEPOINT sp_trigram_dup;
+         ROLLBACK TO SAVEPOINT sp_artist_tie;
+         ROLLBACK TO SAVEPOINT sp_printed_rank",
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

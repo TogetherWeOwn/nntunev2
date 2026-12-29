@@ -54,9 +54,33 @@ opened AS MATERIALIZED (
         SELECT st.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */st.title) AS title,
                st.artist_name, st.release_mbid, st.release_group_mbid, st.pop,
                coalesce(/* titles:begin */pt.t, /* titles:end */st.title) || ' ' || coalesce(st.artist_name, '') AS search_text,
-               coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND NOT pt.marked
+               coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked
+                   THEN EXISTS (SELECT FROM marks mk
+                                WHERE starts_with(lower(pt.t), mk.low)
+                                  AND lower(pt.t) LIKE mk.pattern || '%'
+                                  AND (mk.exact IS NULL OR pt.t ~* mk.exact)
+                                  AND CASE WHEN mk.exact IS NULL
+                                           THEN substr(lower(pt.t), length(mk.low) + 1) !~ '[[:alnum:]]'
+                                           ELSE pt.t ~* (mk.exact || '[^[:alnum:]]*$') END)
+                   WHEN pt.t IS NOT NULL
                    THEN lower(pt.t) LIKE $3 AND ($14::text IS NULL OR pt.t ~* ('^' || $14 || '$')) END, /* titles:end */
-                 similarity(coalesce(/* titles:begin */pt.t, /* titles:end */st.title), $1) = 1) AS whole,
+                 CASE WHEN m.exact IS NULL THEN substr(lower(st.title), length(m.low) + 1) !~ '[[:alnum:]]'
+                      ELSE st.title ~* (m.exact || '[^[:alnum:]]*$') END) AS whole,
+               coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked
+                   THEN EXISTS (SELECT FROM marks mk
+                                WHERE starts_with(lower(pt.t), mk.low)
+                                  AND lower(pt.t) LIKE mk.pattern || '%'
+                                  AND (mk.exact IS NULL OR pt.t ~* mk.exact)
+                                  AND CASE WHEN mk.exact IS NULL
+                                           THEN substr(lower(pt.t), length(mk.low) + 1) !~ '^[[:alnum:]]'
+                                           ELSE pt.t ~* (mk.exact || '([^[:alnum:]]|$)') END)
+                   WHEN pt.t IS NOT NULL
+                   THEN lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))
+                        AND CASE WHEN $14::text IS NULL
+                                 THEN substr(lower(pt.t), length($3) + 1) !~ '^[[:alnum:]]'
+                                 ELSE pt.t ~* ('^' || $14 || '([^[:alnum:]]|$)') END END, /* titles:end */
+                 CASE WHEN m.exact IS NULL THEN substr(lower(st.title), length(m.low) + 1) !~ '^[[:alnum:]]'
+                      ELSE st.title ~* (m.exact || '([^[:alnum:]]|$)') END) AS word_start,
                coalesce(/* titles:begin */pt.t IS NULL OR pt.marked
                    OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true) AS starting,
                coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true) AS marked
@@ -80,9 +104,43 @@ opened AS MATERIALIZED (
     UNION
     SELECT s.mbid, coalesce(/* titles:begin */pt.t, /* titles:end */d.title), s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
            coalesce(/* titles:begin */pt.t, /* titles:end */d.title) || ' ' || coalesce(s.artist_name, ''),
-           coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND NOT pt.marked
+           coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked
+               THEN EXISTS (SELECT FROM marks mk
+                            WHERE starts_with(lower(pt.t), mk.low)
+                              AND lower(pt.t) LIKE mk.pattern || '%'
+                              AND (mk.exact IS NULL OR pt.t ~* mk.exact)
+                              AND CASE WHEN mk.exact IS NULL
+                                       THEN substr(lower(pt.t), length(mk.low) + 1) !~ '[[:alnum:]]'
+                                       ELSE pt.t ~* (mk.exact || '[^[:alnum:]]*$') END)
+               WHEN pt.t IS NOT NULL
                THEN lower(pt.t) LIKE $3 AND ($14::text IS NULL OR pt.t ~* ('^' || $14 || '$')) END, /* titles:end */
-             similarity(coalesce(/* titles:begin */pt.t, /* titles:end */d.title), $1) = 1),
+             EXISTS (SELECT FROM marks m
+                     WHERE starts_with(lower(d.title), m.low)
+                       AND lower(d.title) LIKE m.pattern || '%'
+                       AND (m.exact IS NULL OR d.title ~* m.exact)
+                       AND CASE WHEN m.exact IS NULL
+                                THEN substr(lower(d.title), length(m.low) + 1) !~ '[[:alnum:]]'
+                                ELSE d.title ~* (m.exact || '[^[:alnum:]]*$') END)),
+           coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked
+               THEN EXISTS (SELECT FROM marks mk
+                            WHERE starts_with(lower(pt.t), mk.low)
+                              AND lower(pt.t) LIKE mk.pattern || '%'
+                              AND (mk.exact IS NULL OR pt.t ~* mk.exact)
+                              AND CASE WHEN mk.exact IS NULL
+                                       THEN substr(lower(pt.t), length(mk.low) + 1) !~ '^[[:alnum:]]'
+                                       ELSE pt.t ~* (mk.exact || '([^[:alnum:]]|$)') END)
+               WHEN pt.t IS NOT NULL
+               THEN lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))
+                    AND CASE WHEN $14::text IS NULL
+                             THEN substr(lower(pt.t), length($3) + 1) !~ '^[[:alnum:]]'
+                             ELSE pt.t ~* ('^' || $14 || '([^[:alnum:]]|$)') END END, /* titles:end */
+             EXISTS (SELECT FROM marks m
+                     WHERE starts_with(lower(d.title), m.low)
+                       AND lower(d.title) LIKE m.pattern || '%'
+                       AND (m.exact IS NULL OR d.title ~* m.exact)
+                       AND CASE WHEN m.exact IS NULL
+                                THEN substr(lower(d.title), length(m.low) + 1) !~ '^[[:alnum:]]'
+                                ELSE d.title ~* (m.exact || '([^[:alnum:]]|$)') END)),
            coalesce(/* titles:begin */pt.t IS NULL OR pt.marked
                OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true),
            coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true)
@@ -238,6 +296,10 @@ kept AS MATERIALIZED (
                      OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE starting) THEN 0.35 ELSE 0 END AS starting,
            CASE WHEN (lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')))
                      OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE whole) THEN 0.5 ELSE 0 END AS whole,
+           ($3 <> '' AND lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14))
+            AND CASE WHEN $14::text IS NULL THEN substr(lower(s.title), length(regexp_replace($3, '\\(.)', '\1', 'g')) + 1) !~ '^[[:alnum:]]'
+                     ELSE s.title ~* ('^' || $14 || '([^[:alnum:]]|$)') END)
+           OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE word_start) AS word_start,
            0.3 * ln(1 + s.pop) AS weight
     FROM cand s
     WHERE ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
@@ -258,7 +320,7 @@ kept AS MATERIALIZED (
 scored AS (
     -- `bar`'s cut again, over every candidate: a row goes when even a similarity of 1 would score it under a
     -- full page of others. A common word ("man man") brings 20,000 candidates, and most go here.
-    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition, k.starting, k.whole,
+    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition, k.starting, k.whole, k.word_start,
            greatest(similarity(k.title, $1), similarity(k.search_text, $1),
                     0.8 * word_similarity($1, k.search_text))
            + k.starting + k.whole + k.weight AS score
@@ -280,6 +342,7 @@ FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, b.score
             FROM scored c
             LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = c.mbid
             ORDER BY c.mbid,
+                     (c.whole > 0) DESC, c.word_start DESC,
                      (CASE WHEN $1 = '' THEN c.starting + c.whole
                            ELSE word_similarity($1, c.title) + c.starting + c.whole END) DESC,
                      (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened WHERE marked)

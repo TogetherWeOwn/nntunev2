@@ -27,7 +27,9 @@ opened AS MATERIALIZED (
     -- were not there. No tag is checked, as there are no marks when one is set.
     SELECT s.* FROM marks m
     CROSS JOIN LATERAL (
-        SELECT mbid, name, releases, similarity(name, $1) = 1 AS whole
+        SELECT mbid, name, releases,
+               CASE WHEN m.exact IS NULL THEN substr(lower(name), length(m.low) + 1) !~ '[[:alnum:]]'
+                    ELSE name ~* (m.exact || '[^[:alnum:]]*$') END AS whole
         FROM public.mb_search_artist
         WHERE lower(name) ~>=~ m.low AND lower(name) ~<~ (m.low || chr(1114111))
           AND lower(name) LIKE m.pattern || '%' AND (m.exact IS NULL OR name ~* m.exact)
