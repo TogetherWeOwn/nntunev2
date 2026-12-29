@@ -106,12 +106,16 @@ describe('requestChip', () => {
 		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'not_on_source', retry_version: 3 } })).toEqual({ label: 'Not available yet', tone: 'queued' });
 		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'source_start_failed', retry_version: null } })).toEqual({ label: 'Failed', tone: 'failed' });
 		expect(requestChip({ ...row, progress: 'not_found' })).toEqual({ label: 'Couldn’t find this one', tone: 'failed' });
+		expect(requestChip({ ...row, progress: 'incomplete', playable: true })).toEqual({ label: 'Some songs missing', tone: 'queued' });
+		expect(requestChip({ ...row, progress: 'incomplete', playable: false })).toEqual({ label: 'Not available yet', tone: 'queued' });
 		expect(requestChip(row)).toEqual({ label: 'Open', tone: 'queued' });
 		expect(requestChip({ status: 'declined' })).toEqual({ label: 'Declined', tone: 'declined' });
 	});
 
 	it('links only an available release to its library album', () => {
 		expect(requestLibraryHref({ ...row, status: 'fulfilled' })).toBe('/library?album=Low+Tide');
+		expect(requestLibraryHref({ ...row, progress: 'incomplete', playable: true })).toBe('/library?album=Low+Tide');
+		expect(requestLibraryHref({ ...row, status: 'fulfilled', progress: 'incomplete', playable: false })).toBeNull();
 		expect(requestLibraryHref(row)).toBeNull();
 		expect(requestLibraryHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
 	});

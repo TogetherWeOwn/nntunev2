@@ -184,18 +184,24 @@ const GROUP_EDITIONS_SQL: &str = concat!(
     display_title_join!(),
     " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
 );
+// A group asks for its editions in display order. A release asks for its
+// own edition, with the whole group still counted when excluding siblings.
 const GROUPS_EDITIONS_SQL: &str = "WITH rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.year, \
          array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings \
        FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-       WHERE r.release_group_mbid = ANY($1::text[]::uuid[]) GROUP BY r.release_group_mbid, r.mbid, r.year), \
+       WHERE r.release_group_mbid = ANY(ARRAY(SELECT unnest($1::text[]::uuid[]) UNION ALL \
+         SELECT release_group_mbid FROM mb_release WHERE mbid = ANY($1::text[]::uuid[]))) \
+       GROUP BY r.release_group_mbid, r.mbid, r.year), \
      ed AS (SELECT gid, array_agg(mbid::text ORDER BY mbid ASC) AS releases, min(year) AS year, \
          recordings, cardinality(recordings) AS n, row_number() OVER (PARTITION BY gid \
            ORDER BY min(year) ASC NULLS LAST, cardinality(recordings), min(mbid::text)) AS k \
        FROM rel GROUP BY gid, recordings, COALESCE(year::text, mbid::text)), \
      kept AS (SELECT * FROM (SELECT ed.*, sum(n) OVER (PARTITION BY gid ORDER BY k) AS upto FROM ed) e \
-       WHERE k = 1 OR (k <= 200 AND upto <= 6000)) \
+       WHERE (gid = ANY($1::text[]::uuid[]) AND (k = 1 OR (k <= 200 AND upto <= 6000))) \
+          OR releases && $1::text[]) \
      SELECT kept.gid::text AS gid, kept.releases, kept.year, kept.recordings::text[] AS recordings, \
-       CASE WHEN kept.k = 1 THEN (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = kept.gid) END AS album \
+       CASE WHEN row_number() OVER (PARTITION BY kept.gid) = 1 THEN \
+         (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = kept.gid) END AS album \
      FROM kept ORDER BY kept.gid, kept.year ASC NULLS LAST, kept.releases[1]";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +431,19 @@ impl Edition {
 }
 
 impl AlbumPage {
+    /// The songs of `release` that its own page can't play, or `None` without such an edition.
+    pub(crate) fn unplayable(
+        &self,
+        release: &str,
+        available: &Playable,
+    ) -> Option<Vec<&AlbumTrack>> {
+        let album = self.releases();
+        let edition = (self.editions.iter())
+            .find(|e| !e.tracks.is_empty() && e.releases.iter().any(|r| r == release))?;
+        let silent = |t: &&AlbumTrack| edition.audio(available, &album, &t.mbid).is_none();
+        Some(edition.tracks.iter().filter(silent).collect())
+    }
+
     pub fn playable_tracks(self, available: &Playable) -> HashSet<String> {
         let (_, tracks, _) = self.resolve(available);
         tracks

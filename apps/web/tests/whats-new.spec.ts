@@ -14,8 +14,8 @@ const ready = (page: Page) => panel(page).getByRole('region', { name: 'Requests 
 const feed = (page: Page) => panel(page).getByRole('region', { name: 'New from artists you follow' });
 
 /** A member who follows one artist with one release they have not seen, and has one request ready to play. */
-async function installMember(page: Page) {
-	await installRequestMocks(page, { requests: myRequests });
+async function installMember(page: Page, requests: object[] = myRequests) {
+	await installRequestMocks(page, { requests });
 	await installAccountLibrary(page, [{ kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: null, savedAt: 1 }]);
 	await page.route('**/v1/new-releases?*', (route) => {
 		const { image: _, ...row } = release;
@@ -27,6 +27,30 @@ async function installMember(page: Page) {
 		localStorage.setItem(`nntune.library.whats-new-releases.v1.${context}`, '[]');
 	}, context);
 }
+
+test('an album that does not play in full keeps its way in and stays out of ready requests', async ({ page }) => {
+	const albums = [
+		{ title: 'Waiting edition', progress: 'queued', playable: true, chip: 'Queued' },
+		{ title: 'Eleven of twelve', progress: 'incomplete', playable: true, chip: 'Some songs missing' },
+		{ title: 'Silent edition', progress: 'incomplete', playable: false, chip: 'Not available yet' }
+	];
+	const full = { ...myRequests[0], id: 'full', title: 'Full edition', status: 'fulfilled', resolved_at: 1, progress: 'ready' };
+	await installMember(page, [...myRequests, full, ...albums.map(({ chip: _, ...album }, n) => ({
+		...myRequests[0], ...album, id: `held${n}`, status: 'fulfilled', resolved_at: 1
+	}))]);
+	await page.goto('/requests');
+	for (const { title, playable, chip } of albums) {
+		const row = page.getByRole('row').filter({ hasText: title });
+		await expect(row.locator('.chip')).toHaveText(chip);
+		const link = row.getByRole('link', { name: title });
+		if (playable) await expect(link).toHaveAttribute('href', `/library?${new URLSearchParams({ album: title })}`);
+		else await expect(link).toHaveCount(0);
+	}
+	await expect(page.getByRole('link', { name: full.title })).toHaveAttribute('href', '/library?album=Full+edition');
+	await bell(page).click();
+	await expect(ready(page).getByRole('listitem')).toContainText([readyTitle, full.title]);
+	for (const { title } of albums) await expect(ready(page)).not.toContainText(title);
+});
 
 /** Holds every response on `path` until `release()`. `live` has the requests the page is still waiting for. */
 async function hold(page: Page, path: string) {
