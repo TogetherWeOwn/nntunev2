@@ -103,8 +103,9 @@ export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'playable' | 
 export const requestArt = (kind: 'release' | 'recording', mbid: string) =>
 	kind === 'release' ? artUrl('release', mbid, 250) : null;
 
-export const requestLibraryHref = (row: Pick<TrackRequest, 'kind' | 'title' | 'fulfilment' | 'playable' | 'progress' | 'status'>) =>
-	row.kind === 'release' && (row.playable || requestChip(row).tone === 'available') ? `/library?${new URLSearchParams({ album: row.title })}` : null;
+/** The album page shows the requested release, or the edition that plays most when that one has no track list. */
+export const requestAlbumHref = (row: Pick<TrackRequest, 'kind' | 'mbid' | 'fulfilment' | 'playable' | 'progress' | 'status'>) =>
+	row.kind === 'release' && (row.playable || requestChip(row).tone === 'available') ? `/album/${row.mbid}` : null;
 
 export function formatTrackDuration(ms: number | null): string {
 	if (ms === null || !Number.isFinite(ms) || ms < 0) return '';

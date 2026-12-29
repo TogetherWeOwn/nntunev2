@@ -1678,7 +1678,7 @@ async fn a_follow_up_is_promised_only_while_it_runs_or_will_be_tried_again() {
 }
 
 #[tokio::test]
-async fn the_member_list_keeps_the_link_of_an_edition_the_mirror_has_no_tracks_of() {
+async fn the_member_list_keeps_a_link_that_plays_for_an_edition_the_mirror_has_no_tracks_of() {
     use crate::handlers::tests::track_requests_http::{listed_on, RELEASE, SONG_A, SONG_B};
     let group = "7a1c0e1e-0000-4000-8000-0000000000e0";
     let sibling = "7a1c0e1e-0000-4000-8000-0000000000e1";
@@ -1693,6 +1693,41 @@ async fn the_member_list_keeps_the_link_of_an_edition_the_mirror_has_no_tracks_o
     ))
     .await
     .unwrap();
+    // What the row's link opens: the edition shown, its playable songs and the editions that play.
+    let opened = async |pg: &Client, song: &str, release: &str| {
+        let mut copies = crate::catalogue::Playable::default();
+        let audio = crate::catalogue::Audio {
+            release: Some(release.into()),
+            track_id: None,
+        };
+        copies.add(song.into(), audio);
+        let kind = crate::catalogue_detail::Kind::ReleaseGroup;
+        let page = crate::catalogue_detail::read(pg, kind, RELEASE, None).await;
+        let page = page.unwrap().unwrap().render(
+            &copies,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &Default::default(),
+        );
+        let ids = |list: &str, key: &str| -> Vec<String> {
+            let rows = page[list].as_array().unwrap().iter();
+            rows.map(|row| row[key].as_str().unwrap().into()).collect()
+        };
+        (
+            page["album"]["release_mbid"].as_str().unwrap().to_owned(),
+            ids("tracks", "mbid"),
+            ids("versions", "release_mbid"),
+        )
+    };
+    let page = |shown: &str, songs: &[&str], versions: &[&str]| {
+        let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        (shown.to_owned(), owned(songs), owned(versions))
+    };
+    assert_eq!(
+        opened(&pg, SONG_B, sibling).await,
+        page(sibling, &[SONG_B], &[sibling])
+    );
     let mut pg = pg;
     for copies in [&[(SONG_B, sibling)][..], &[]] {
         let (back, progress, playable) = listed_on(pg, copies).await;
@@ -1705,6 +1740,14 @@ async fn the_member_list_keeps_the_link_of_an_edition_the_mirror_has_no_tracks_o
     ))
     .await
     .unwrap();
+    assert_eq!(
+        opened(&pg, SONG_A, RELEASE).await,
+        page(RELEASE, &[SONG_A], &[RELEASE])
+    );
+    assert_eq!(
+        opened(&pg, SONG_B, sibling).await,
+        page(RELEASE, &[], &[sibling, RELEASE])
+    );
     for (copies, expected) in [
         (&[(SONG_A, RELEASE)][..], ("ready", None)),
         (&[(SONG_B, sibling)], ("incomplete", Some(true))),

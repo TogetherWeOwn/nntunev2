@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { installAccountLibrary } from './fixtures/account-library-mock.js';
 import { albums, artists } from './fixtures/catalogue-mocks.js';
-import { installRequestMocks, myRequests } from './fixtures/request-mocks.js';
+import { installRequestMocks, myRequests, releaseDetail } from './fixtures/request-mocks.js';
 
 const context = 'whats-new-fixture';
 const [artist] = artists;
@@ -43,13 +43,74 @@ test('an album that does not play in full keeps its way in and stays out of read
 		const row = page.getByRole('row').filter({ hasText: title });
 		await expect(row.locator('.chip')).toHaveText(chip);
 		const link = row.getByRole('link', { name: title });
-		if (playable) await expect(link).toHaveAttribute('href', `/library?${new URLSearchParams({ album: title })}`);
+		if (playable) await expect(link).toHaveAttribute('href', `/album/${myRequests[0]!.mbid}`);
 		else await expect(link).toHaveCount(0);
 	}
-	await expect(page.getByRole('link', { name: full.title })).toHaveAttribute('href', '/library?album=Full+edition');
+	await expect(page.getByRole('link', { name: full.title })).toHaveAttribute('href', `/album/${full.mbid}`);
 	await bell(page).click();
 	await expect(ready(page).getByRole('listitem')).toContainText([readyTitle, full.title]);
 	for (const { title } of albums) await expect(ready(page)).not.toContainText(title);
+});
+
+const editionId = (n: number) => `70000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const asked = editionId(1), sibling = editionId(2), group = editionId(3), song = editionId(4);
+const copyOn = (release: string) => (release === asked ? editionId(5) : editionId(6));
+const edition = (release_mbid: string, plays: boolean) => ({
+	release_mbid, title: release_mbid === asked ? 'Asked edition' : 'Other edition', year: 2020, countries: [], track_count: 1, playable_count: Number(plays)
+});
+/** The service's answer for the album when `shown` is the edition on the page. */
+const albumPage = (shown: string, versions: ReturnType<typeof edition>[]) => {
+	const { title, playable_count } = versions.find((version) => version.release_mbid === shown)!;
+	return {
+		album: { mbid: group, title, type: 'Album', year: 2020, artist: 'Band', artist_mbid: null, release_mbid: shown, art_url: null }, versions,
+		tracks: [{
+			mbid: song, title: 'Opening song', artist: 'Band', artist_mbid: null, release_mbid: shown, duration_ms: 180_000, medium_no: 1, track_no: 1,
+			available: playable_count > 0, ...(playable_count > 0 && { track_id: copyOn(shown) })
+		}]
+	};
+};
+
+for (const { name, progress, editions, lands, plays, from = 'list' } of [
+	{ name: 'the requested edition', progress: 'ready', editions: [edition(asked, true), edition(sibling, true)], lands: asked, plays: asked },
+	{ name: 'the requested edition from What’s new', progress: 'ready', editions: [edition(asked, true)], lands: asked, plays: asked, from: 'bell' },
+	{ name: 'another edition when the requested one is silent', progress: 'incomplete', editions: [edition(asked, false), edition(sibling, true)], lands: asked, plays: sibling },
+	{ name: 'another edition when the requested one has no track list', progress: 'incomplete', editions: [edition(sibling, true)], lands: sibling, plays: sibling }
+]) {
+	test(`a request opens its album and plays ${name}`, async ({ page }) => {
+		const title = 'Requested album';
+		await installMember(page, [{
+			...myRequests[0], id: 'album', mbid: asked, title, status: 'fulfilled', resolved_at: 1, progress, ...(progress === 'incomplete' && { playable: true })
+		}]);
+		await page.route('**/v1/release-groups/*', (route) => {
+			const id = new URL(route.request().url()).pathname.split('/').at(-1)!;
+			return route.fulfill({ json: albumPage(id === asked ? lands : id, editions) });
+		});
+		await page.goto('/requests');
+		if (from === 'bell') await bell(page).click();
+		await (from === 'bell' ? ready(page) : page.getByRole('table', { name: 'Your track requests' })).getByRole('link', { name: title }).click();
+		await expect(page).toHaveURL(`/album/${asked}`);
+		const main = page.getByRole('main');
+		await expect(main.getByRole('heading', { level: 1, name: edition(lands, true).title })).toBeVisible();
+		if (plays !== lands) {
+			await main.getByRole('region', { name: 'Other versions' }).getByRole('link', { name: 'Other edition', exact: true }).click();
+			await expect(page).toHaveURL(`/album/${plays}`);
+		}
+		const played = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/v1/plays'
+			&& request.postDataJSON().track_id === copyOn(plays));
+		await main.getByRole('button', { name: `Play ${edition(plays, true).title}`, exact: true }).click();
+		await played;
+	});
+}
+
+test('an album found on Requests that already plays opens by its ID', async ({ page }) => {
+	await installMember(page);
+	await page.route('**/v1/track-requests/release', (route) => route.fulfill({ json: { ...releaseDetail, release: { ...releaseDetail.release, available: true } } }));
+	await page.goto('/requests');
+	await page.getByRole('searchbox', { name: 'Search releases by title or artist' }).fill('harbor');
+	await page.getByRole('button', { name: 'Search', exact: true }).click();
+	const { title, mbid } = releaseDetail.release;
+	await page.getByRole('button', { name: title }).click();
+	await expect(page.getByRole('link', { name: `Play ${title} from your library` })).toHaveAttribute('href', `/album/${mbid}`);
 });
 
 /** Holds every response on `path` until `release()`. `live` has the requests the page is still waiting for. */

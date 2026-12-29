@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestLibraryHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
+import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestAlbumHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -100,7 +100,7 @@ describe('markRequested', () => {
 });
 
 describe('requestChip', () => {
-	const row = { status: 'open', title: 'Low Tide', kind: 'release' } as const;
+	const row = { status: 'open', title: 'Low Tide', kind: 'release', mbid: '30000000-0000-4000-8000-000000000006' } as const;
 	it('prefers the fulfilment state, then progress, then status', () => {
 		expect(requestChip({ ...row, fulfilment: { state: 'pulling', reason: null, retry_version: null }, progress: 'queued' })).toEqual({ label: 'Downloading', tone: 'progress' });
 		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'not_on_source', retry_version: 3 } })).toEqual({ label: 'Not available yet', tone: 'queued' });
@@ -112,11 +112,11 @@ describe('requestChip', () => {
 		expect(requestChip({ status: 'declined' })).toEqual({ label: 'Declined', tone: 'declined' });
 	});
 
-	it('links only an available release to its library album', () => {
-		expect(requestLibraryHref({ ...row, status: 'fulfilled' })).toBe('/library?album=Low+Tide');
-		expect(requestLibraryHref({ ...row, progress: 'incomplete', playable: true })).toBe('/library?album=Low+Tide');
-		expect(requestLibraryHref({ ...row, status: 'fulfilled', progress: 'incomplete', playable: false })).toBeNull();
-		expect(requestLibraryHref(row)).toBeNull();
-		expect(requestLibraryHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
+	it('links only an available release, to its own album page', () => {
+		expect(requestAlbumHref({ ...row, status: 'fulfilled' })).toBe('/album/30000000-0000-4000-8000-000000000006');
+		expect(requestAlbumHref({ ...row, progress: 'incomplete', playable: true })).toBe('/album/30000000-0000-4000-8000-000000000006');
+		expect(requestAlbumHref({ ...row, status: 'fulfilled', progress: 'incomplete', playable: false })).toBeNull();
+		expect(requestAlbumHref(row)).toBeNull();
+		expect(requestAlbumHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
 	});
 });

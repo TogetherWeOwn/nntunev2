@@ -293,8 +293,10 @@ still coming. The stored status stays unchanged.
 | `incomplete` | Nothing more is planned but the weekly look for what the source lacks. Also when the list can't read the album or its jobs |
 
 `playable` says whether the member can play any song of the album, on this
-edition or another. The web app then keeps the link. It is also `true` when the
-list can't tell, for example because the edition has no track list. The check
+edition or another. The web app then links the row to `/album/<requested release>`.
+That page shows the requested edition and lists the others. If the requested one
+has no track list, the page shows the edition that plays most. `playable` is also
+`true` when the list can't tell, for example because the edition has no track list. The check
 goes by the owner's copies, so a song that only this member can't play is
 `incomplete`. What's new lists only albums that play in full.
 

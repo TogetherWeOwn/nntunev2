@@ -10,7 +10,7 @@
 	import { saved } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-	import { requestLibraryHref } from '../trackRequests.js';
+	import { requestAlbumHref } from '../trackRequests.js';
 	import { loadSeenAt, loadSeenReleases, rememberReleases, saveSeenAt, saveSeenReleases, unreadCount, unreadReleases } from './whats-new.js';
 
 	let releases = $state.raw<CatalogueRelease[] | null>(null);
@@ -160,7 +160,7 @@
 			<ul>
 				{#each ready as row (row.id)}
 					<li>
-						<a href={requestLibraryHref(row) ?? '/requests'}>
+						<a href={requestAlbumHref(row) ?? '/requests'}>
 							<Artwork src={row.kind === 'release' ? artUrl('release', row.mbid, 250) : null} sizes="2.5rem" alt="" class="thumb" />
 							<span class="text"><strong>{row.title}</strong><small>{row.artist_name ?? 'Ready to play'}</small></span>
 							{#if freshRequest(row)}<span class="new">New</span>{/if}
