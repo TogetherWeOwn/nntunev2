@@ -525,6 +525,7 @@ def playback_smoke(url, key):
             with (opener.open(probe, timeout=20) if status == 404 else open_keyed_probe(opener, probe, stage.name)) as response:
                 stage.status, reply, data = response.status, response.headers, response.read(1024 * 1024)
         except error.HTTPError as exc:
+            stage.status = exc.code
             data = exc.read(1024 * 1024)
             if exc.code != status:
                 stage.detail = refusal(method, path, data)
@@ -551,28 +552,45 @@ def playback_smoke(url, key):
         plans = json.loads(call(stage, 'GET', '/v1/admin/plan-streams', Cookie=owner)[1])['plans']
         [before] = [plan['max_concurrent_streams'] for plan in plans if plan['plan_id'] == playback.PLAN]
 
-        def allow(streams, expected):
-            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
-                 {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
-        allow(2, before)
+    def allow(stage, streams, expected):
+        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
+             {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
+
+    update = Stage('Owner smoke')
+    smoke_error = None
+    try:
+        with update:
+            allow(update, 2, before)
         print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
-    with Stage('Listener smoke') as stage:
-        cookie = sign_in(stage, playback.SMOKE)
-        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
-             status=404, Cookie=cookie)
-        binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
-        listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}
-        media = []
-        for track, _, sha256 in songs:
-            tab = str(uuid.uuid4())
-            start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
-            play = json.loads(call(stage, 'POST', '/v1/plays', start, **listener)[1])['playId']
-            media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
-        for path, sha256 in media:
-            reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
-        print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
-    with Stage('Owner smoke') as stage:
-        allow(before, 2)
+        with Stage('Listener smoke') as stage:
+            cookie = sign_in(stage, playback.SMOKE)
+            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
+                 status=404, Cookie=cookie)
+            binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
+            listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}
+            media = []
+            for track, _, sha256 in songs:
+                tab = str(uuid.uuid4())
+                start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
+                play = json.loads(call(stage, 'POST', '/v1/plays', start, **listener)[1])['playId']
+                media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
+            for path, sha256 in media:
+                reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
+            print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
+    except StageError as exc:
+        smoke_error = exc
+        raise
+    finally:
+        # A lost reply or gateway error can follow a commit. A rejected PUT
+        # never owned the change, even if another owner set the limit to two.
+        if update.status is None or not 400 <= update.status < 500:
+            try:
+                with Stage('Owner smoke') as stage:
+                    allow(stage, before, 2)
+            except StageError as restore_error:
+                if smoke_error is not None:
+                    raise StageError(f'{smoke_error}. {restore_error}') from None
+                raise
     with Stage('Bot smoke') as stage:
         cookie = sign_in(stage, playback.SMOKE_BOT)
         made = json.loads(call(stage, 'POST', '/v1/credentials', {

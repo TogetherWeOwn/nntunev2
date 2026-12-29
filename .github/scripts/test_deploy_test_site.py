@@ -166,13 +166,60 @@ class Playback(unittest.TestCase):
         self.assertEqual(str(caught.exception), 'Owner smoke failed at POST /v1/auth/magic/start, 1101 (HTTP 500)')
 
     @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_owner_update_outcome_controls_restoration(self, send):
+        def reply(probe):
+            nonlocal limit
+            if probe.method == 'PUT':
+                change = json.loads(probe.data)
+                writes.append((change['max_concurrent_streams'], change['expected']))
+                if len(writes) == 1 and outcome == 'rejected':
+                    limit = 2  # A different owner won the race.
+                if change['expected'] != limit:
+                    raise HTTPError(probe.full_url, 409, 'private conflict', {}, BytesIO(b'private reply'))
+                limit = change['max_concurrent_streams']
+                if len(writes) == 1:
+                    if outcome == 'gateway':
+                        raise HTTPError(probe.full_url, 502, 'private gateway', {}, BytesIO(b'private reply'))
+                    if outcome == 'concurrent':
+                        limit = 5
+                    raise TimeoutError('private timeout')
+            body = json.dumps({'magic_token': 't', 'plans': [{'plan_id': 'plus', 'max_concurrent_streams': limit}]})
+            response = addinfourl(BytesIO(body.encode()), {'Set-Cookie': 'session=s; Path=/'}, probe.full_url, 200)
+            response.msg = 'OK'
+            return response
+
+        send.side_effect = reply
+        for outcome, final in [('lost', 3), ('gateway', 3), ('rejected', 2), ('concurrent', 5)]:
+            with self.subTest(outcome=outcome):
+                limit, writes = 3, []
+                with self.assertRaises(site.StageError) as caught:
+                    site.playback_smoke('https://example.invalid', 'private key')
+                self.assertEqual(limit, final)
+                self.assertEqual(writes, [(2, 3)] if outcome == 'rejected' else [(2, 3), (3, 2)])
+                message = str(caught.exception)
+                self.assertNotIn('private', message)
+                if outcome in ('lost', 'concurrent'):
+                    self.assertIn('Owner smoke failed [TimeoutError]', message)
+                if outcome in ('concurrent', 'rejected'):
+                    self.assertIn('HTTP 409', message)
+                if outcome == 'gateway':
+                    self.assertIn('HTTP 502', message)
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
     def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
+        restore_conflict = False
+        listener_gateway_error = False
+
         def reply(probe):
             path = probe.full_url.removeprefix('https://example.invalid')
+            if restore_conflict and probe.method == 'PUT' and json.loads(probe.data)['max_concurrent_streams'] == 1:
+                raise HTTPError(probe.full_url, 409, 'private reason', {}, BytesIO(b'private reply'))
             if probe.has_header('Cookie') and probe.get_method() != 'GET':
                 self.assertEqual(probe.get_header('X-nntune-page'), '1')
             if path.endswith('/plus') and b'9' in probe.data:
                 raise HTTPError(probe.full_url, 404, 'test', {}, None)
+            if listener_gateway_error and path == '/v1/plays':
+                raise HTTPError(probe.full_url, 502, 'private reason', {}, BytesIO(b'private reply'))
             if path.startswith('/v1/plays/media/'):
                 status, body = 206, b'not the tone'
             else:
@@ -186,6 +233,17 @@ class Playback(unittest.TestCase):
             site.playback_smoke('https://example.invalid', 'private key')
         self.assertEqual(str(caught.exception), 'Listener smoke failed (HTTP 206)')
         self.assertEqual(report.call_count, 1)
+        changes = [json.loads(call.args[0].data) for call in send.call_args_list if call.args[0].method == "PUT"]
+        self.assertEqual([body["max_concurrent_streams"] for body in changes], [2, 9, 1])
+        self.assertEqual(changes[-1]["expected"], 2)
+        restore_conflict = True
+        for listener_gateway_error, failure in (
+            (False, 'Listener smoke failed (HTTP 206)'),
+            (True, 'Listener smoke failed at POST /v1/plays, no error code (HTTP 502)'),
+        ):
+            with self.subTest(failure=failure), patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                site.playback_smoke('https://example.invalid', 'private key')
+            self.assertEqual(str(caught.exception), failure + '. Owner smoke failed at PUT /v1/admin/plan-streams/plus, no error code (HTTP 409)')
         self.assertTrue(all(call.args[0].get_header('X-nntune-test-site-key') for call in send.call_args_list))
 
 

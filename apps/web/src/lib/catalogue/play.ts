@@ -122,6 +122,18 @@ async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly
 	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker, isLatest);
 }
 
+/** Match the first, second, etc. copy of each song. Play next consumes existing
+ * copies in order, even when two rows share a Track or learn new metadata. */
+function matchCopies(rows: readonly Track[], inList: readonly Track[]) {
+	const places = new Map<PlayId, number[]>();
+	for (let i = inList.length - 1; i >= 0; i--) {
+		const id = inList[i]!.id, copies = places.get(id) ?? [];
+		copies.push(i);
+		places.set(id, copies);
+	}
+	return rows.map(({ id }) => places.get(id)?.pop());
+}
+
 /** Plays `playable` from position `start`; a song listed twice keeps both places. `claim` is the turn of the press, when it has taken one. */
 export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, asker?: AccountSession, claim?: Claim): Promise<void> {
 	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
@@ -131,11 +143,14 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const chosen = new Set(playable.map((track) => track.id));
-	const from = queue.snapshot, before = new Set(from.tracks.map((track) => track.id));
+	const from = queue.snapshot;
+	const original = matchCopies(playable, from.tracks).map((at) =>
+		at === undefined ? undefined : queue.entry({ ...from, currentIndex: at }));
 	const into = (now: QueueState): QueueState | undefined => {
 		// What the member has taken out of the queue since the press stays out.
-		const left = new Set(now.tracks.map((track) => track.id)), stays = ({ id }: Track) => left.has(id) || !before.has(id);
-		if (!stays(playable[start]!)) return;
+		const left = new Set(now.tracks.map((_, currentIndex) => queue.entry({ ...now, currentIndex })));
+		const stays = (_track: Track, index: number) => !original[index] || left.has(original[index]);
+		if (!stays(playable[start]!, start)) return;
 		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
 		const next = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
 		return { ...next, currentIndex: next.tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
@@ -172,7 +187,10 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const next = insertTracksNext(before, available.map(queuedTrack));
 	const reordered = next.tracks.length !== before.tracks.length || next.tracks.some((track, index) => track.id !== before.tracks[index]?.id);
 	// The song that plays stays where it is, but every copy of it can learn its artist from this row.
-	if (next !== before && !(reordered ? player.replaceQueue(next) : commitEnriched(player, next))) return;
+	if (reordered) {
+		const positions = matchCopies(before.tracks, next.tracks);
+		if (!player.replaceQueue(next, (at) => positions[at])) return;
+	} else if (next !== before && !commitEnriched(player, next)) return;
 	const moved = available.filter((track) => playId(track) !== playing);
 	if (!reordered || !moved.length) return void player.announceQueue('Already next in the queue.', true);
 	player.announceQueue(moved.length === 1 ? `${moved[0]!.title} will play next.` : `${moved.length} songs will play next.`, true);
