@@ -217,6 +217,7 @@ export function createMediaController(
 	const speed = createLivePlaybackSpeed(transportTarget);
 
 	const grantBusy = () => pendingGrant !== undefined && !pendingGrant.advisory;
+	const hasEnded = () => current?.audio.ended === true;
 	/** Without a new grant, the old song's play is over for the API, so Play has to open another one. */
 	function settleReplaced(): void {
 		if (grantBusy()) return;
@@ -325,16 +326,22 @@ export function createMediaController(
 	 */
 	function playCurrent(refused?: () => Promise<void> | undefined, allowOffline = !refused, accepted?: () => void): Promise<void> {
 		if (selection?.prepare) {
-			if (current?.audio.paused || current?.audio.ended) settleReplaced();
+			if (current?.audio.paused || hasEnded()) settleReplaced();
 			const base = queue.snapshot;
 			const id = currentTrack(base)?.id;
 			if (!selectedSource()) {
-				const evidence = id && queue.sourceForQueuedPlay(id);
-				if (evidence) {
+				const entry = queue.entry(base);
+				const startSelected: Edited = () => {
+					const now = queue.withEntry(entry), selected = now && currentTrack(now);
+					const evidence = selected && queue.sourceForQueuedPlay(selected.id);
+					return now && evidence ? () => playSelected(now, now.currentIndex, evidence, '', undefined, undefined, startSelected) : undefined;
+				};
+				const start = startSelected();
+				if (start) {
 					accepted?.();
 					const held = !refused && selection.reclaim?.('start');
 					if (held) return held;
-					const done = playSelected(base, base.currentIndex, evidence);
+					const done = start();
 					return accepted ? starts(done) : done;
 				}
 			} else if (id) {
@@ -620,9 +627,10 @@ export function createMediaController(
 				retry, autoAdvance, onMissing: () => { missing = true; },
 				onOffline: offline ? () => { unreachable = true; } : undefined,
 				retireSuperseded: retireSuperseded || advisory ? (retire) => {
-					if (pendingGrant !== request || request.advisory) return;
-					if (followEdit()) retireReplaced = retire;
-					else retire();
+					const own = pendingGrant === request && !request.advisory;
+					if (own && !followEdit()) retire();
+					// After the end, the start for the edited queue can already wait behind this one.
+					else if (own || hasEnded()) retireReplaced = retire;
 				} : undefined
 			});
 			declined = !accepted && current() && (!wanted || wanted());
@@ -970,7 +978,8 @@ export function createMediaController(
 					// before publishing it in case the song has since become hidden.
 					if (pendingGrant?.advisory) {
 						pendingGrant.advisory = false;
-						pendingGrant.edited = edited;
+						// An edit from before the end leaves this end valid, and the start below asks again for the queue it left.
+						pendingGrant.edited = () => atEnd() ? handoff : edited();
 						pendingGrant.atEnd = () => {
 							const next = stepEnd(queue.snapshot);
 							return atEnd() && !!next && currentTrack(next)?.id === track.id;
@@ -990,10 +999,11 @@ export function createMediaController(
 				}
 				early?.protectedPlay?.close();
 				if (!updated) return Promise.resolve();
-				return prepareQueueStep(updated, stepEnd, {
+				await prepareQueueStep(updated, stepEnd, {
 					isCurrent: atEnd, edited,
 					autoAdvance: true, failureMessage, retireSuperseded: true
 				});
+				return settleReplaced();
 			};
 			let onlineSeen = false, retryStarted = false, listenerArmed = false;
 			const canRetry = () => !!failureMessage && !!listeners && !listeners.aborted && atEnd();

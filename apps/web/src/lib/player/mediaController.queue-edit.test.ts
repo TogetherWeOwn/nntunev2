@@ -172,6 +172,32 @@ test.each([
 	expect(opened(fixture)).toEqual(starts);
 });
 
+// Nothing plays yet, as after a reload. The edits put the other copy in the place of the selected one, or before it.
+for (const [name, edit, at] of [
+	['moving it', ({ player }: Fixture) => player.moveQueuedTrack(1, 3), 3],
+	['moving the other copy before it', ({ player }: Fixture) => player.moveQueuedTrack(3, 0), 2],
+	['a shuffle of what follows', ({ player, queue }: Fixture) => player.replaceQueue(shuffleUpcoming(queue.snapshot, () => 0)), 1],
+	['taking it out', ({ player }: Fixture) => player.removeQueuedTrack(1), undefined]
+] as const) {
+	test.each([['one object', one], ['an object each', { ...one }]])(`Play on a selected repeat and then ${name} ${at === undefined ? 'starts nothing' : 'starts that copy'} (%s)`, async (_, copy) => {
+		const fixture = setup();
+		fixture.queue.adoptCatalogueTracks([three.id]);
+		fixture.player.replaceQueue({ tracks: [two, one, three, copy], currentIndex: 1 });
+		const grant = fixture.delayGrant();
+		const playing = fixture.media.playCurrent();
+		// A device move waits for what this press started, also when it starts again.
+		expect(fixture.media.press).toMatchObject({ plays: true, done: playing });
+		await grant.started;
+		expect(edit(fixture)).toBe(true);
+		const { currentIndex } = fixture.queue.snapshot;
+		grant.reply(undefined);
+		await playing;
+		expect(fixture.queue.snapshot.currentIndex).toBe(at ?? currentIndex);
+		expect(fixture.media.audio?.paused).toBe(at === undefined ? undefined : false);
+		expect(opened(fixture)).toEqual(at === undefined ? ['first'] : ['first', 'first']);
+	});
+}
+
 test('taking out the song that ended does not skip the repeat that took its place', async () => {
 	const fixture = setup();
 	fixture.player.replaceQueue({ tracks: [one, one, two], currentIndex: 0 });
