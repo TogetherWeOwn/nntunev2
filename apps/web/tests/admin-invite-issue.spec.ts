@@ -120,6 +120,30 @@ test('does not show issuance controls without an authorized read', async ({ page
 	expect(posts).toEqual([]);
 });
 
+test('keeps a link, also one on its way, when the browser asks before leaving and the admin stays', async ({ page }) => {
+	const release = Promise.withResolvers<void>();
+	await mock(page, async (route) => { await release.promise; await success(route); });
+	await page.goto(path);
+	// As a playlist edit without an answer does.
+	await page.evaluate(() => window.addEventListener('beforeunload', (event) => event.preventDefault()));
+	const reload = async (answer: 'accept' | 'dismiss') => {
+		const asked = page.waitForEvent('dialog');
+		await page.evaluate(() => void setTimeout(() => location.reload()));
+		await (await asked)[answer]();
+	};
+	await create(page).click();
+	await expect(page.getByRole('button', { name: 'Creating invite…' })).toBeDisabled();
+	await reload('dismiss');
+	release.resolve();
+	await expect(link(page)).toHaveValue(new RegExp(`#invite=${code}$`));
+	await reload('dismiss');
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await expect(link(page)).toBeVisible();
+	await reload('accept');
+	await expect(create(page)).toBeEnabled();
+	await expect(link(page)).toHaveCount(0);
+});
+
 test('clears a revealed link on pagehide and restores access with a read only', async ({ page }) => {
 	let reads = 0;
 	const posts = await mock(page, success, (route) => { reads++; return route.fulfill({ json: { invites: [] } }); });

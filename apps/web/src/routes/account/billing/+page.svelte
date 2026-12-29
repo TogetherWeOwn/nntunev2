@@ -107,7 +107,7 @@
 		actionError = null;
 		busy = action;
 		try {
-			const { startCheckout, openPortal } = await import('#lib/billing/billingClient.js');
+			const { startCheckout, openPortal, mayLeave } = await import('#lib/billing/billingClient.js');
 			const sent = await owner.run(() => current() ? {
 				result: (action === 'checkout' && upgrade ? startCheckout(upgrade, fetch, owner) : openPortal(fetch, owner))
 					.then((url) => ({ url }), (cause: unknown) => ({ cause }))
@@ -116,6 +116,9 @@
 			if (!current()) return;
 			if (!result) throw new Error('Could not verify your billing session.');
 			if ('cause' in result) throw result.cause;
+			const leaving = await mayLeave();
+			if (!current()) return;
+			if (!leaving) return void (busy = null);
 			window.location.href = result.url;
 		} catch (err) {
 			if (!current()) return;
