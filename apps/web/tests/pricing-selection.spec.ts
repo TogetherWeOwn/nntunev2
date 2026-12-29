@@ -368,3 +368,60 @@ test('an authoritative unmapped plan stays visible without checkout', async ({ p
 	await expect(plus.getByText('Unavailable', { exact: true })).toBeVisible();
 	await expect(plus.getByRole('button')).toHaveCount(0);
 });
+
+const closedPlans = [
+	{ id: 'plus', priceCents: 800, streamHoursMonth: 100, maxConcurrentStreams: 1, selectable: false },
+	{ id: 'pro', priceCents: 1500, streamHoursMonth: 300, maxConcurrentStreams: 1, selectable: false },
+	{ id: 'max', priceCents: 2500, streamHoursMonth: 750, maxConcurrentStreams: 1, selectable: false }
+];
+
+for (const { member, subscription, explained } of [
+	{ member: 'on a plan', subscription: { state: 'active', planId: 'plus', status: 'active' }, explained: true },
+	{ member: 'without a plan', subscription: { state: 'no_subscription', planId: null, status: null }, explained: false }
+]) {
+	test(`closed plans ${explained ? 'explain the restriction' : 'make no claim'} for a member ${member}`, async ({ page }) => {
+		await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: closedPlans } }));
+		await page.route('**/v1/me/subscription', (route) => route.fulfill({ json: {
+			...subscription, currentPeriodEnd: null, graceUntil: null, cancelAtPeriodEnd: false, canChangePlan: false
+		} }));
+		if (!explained) {
+			await page.addInitScript(() => {
+				const fetchNormally = window.fetch.bind(window);
+				window.fetch = async (input, init) => {
+					const response = await fetchNormally(input, init);
+					if (response.url.endsWith('/v1/me/subscription')) Reflect.set(window, 'subscriptionResponse', response);
+					return response;
+				};
+			});
+		}
+		const answered = page.waitForResponse('**/v1/me/subscription', { timeout: 5_000 });
+		await page.goto('/pricing');
+		expect(await (await answered).finished()).toBeNull();
+		if (!explained) {
+			// Headers can arrive before the page reads the body and releases its stream reader.
+			await page.waitForFunction(() => {
+				const response = Reflect.get(window, 'subscriptionResponse') as Response | undefined;
+				return response?.bodyUsed && !response.body?.locked;
+			});
+		}
+		await expect(page.getByText('Unavailable', { exact: true })).toHaveCount(3);
+		const reason = page.getByRole('status').filter({ hasText: "changing plans isn't available yet" });
+		await expect(reason).toHaveCount(explained ? 1 : 0);
+		if (explained) await expect(reason).toContainText('hours reset on the 1st of each month, 00:00 UTC');
+		await expect(page.locator('main')).not.toContainText(/upgrade/i);
+	});
+}
+
+test('one open plan allows checkout without reading the subscription', async ({ page }) => {
+	const plans = [closedPlans[0], { ...closedPlans[1], selectable: true }];
+	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans } }));
+	let reads = 0;
+	await page.route('**/v1/me/subscription', (route) => {
+		reads++;
+		return route.abort();
+	});
+	await page.goto('/pricing');
+	await expect(page.getByRole('button', { name: 'Choose Pro' })).toBeEnabled();
+	await expect(page.getByText('Unavailable', { exact: true })).toHaveCount(1);
+	expect(reads).toBe(0);
+});

@@ -2,6 +2,7 @@
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { observeAccountSession } from '#lib/auth-fence.js';
 	import {
 		listSelectablePlans,
 		planFromDTO,
@@ -12,18 +13,22 @@
 	import {
 		BillingApiError,
 		fetchPlans,
+		fetchSubscription,
 		mayLeave,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
 	let plans = $state<Plan[]>(listSelectablePlans());
+	let planLocked = $state(false);
+	const account = observeAccountSession(() => { planLocked = false; });
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
 	let alive = true;
 	onDestroy(() => {
 		alive = false;
+		account.dispose();
 	});
 
 	onMount(async () => {
@@ -34,6 +39,14 @@
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
 			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
+			if (hydrated.length && hydrated.every((plan) => !plan.selectable)) {
+				const owner = await account.capture();
+				if (!owner) return;
+				const subscription = await fetchSubscription(fetch, owner, 'silent');
+				if (alive && owner.isCurrent()) {
+					planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
+				}
+			}
 		} catch {} finally {
 			if (alive) mounted = true;
 		}
@@ -90,6 +103,13 @@
 		<p role="alert">{checkoutError}</p>
 	{/if}
 
+	{#if planLocked}
+		<p role="status">
+			You already have a plan, and changing plans isn&apos;t available yet. Your listening
+			hours reset on the 1st of each month, 00:00 UTC.
+		</p>
+	{/if}
+
 	<ul class="plan-grid" role="list">
 		{#each plans as plan (plan.id)}
 			<li class="nt-panel plan-card">
@@ -120,8 +140,8 @@
 		<h2 class="nt-workbench-heading" id="cap">What happens at the cap</h2>
 		<p>
 			No overage bills, ever. When you reach your monthly hours, new playback pauses
-			until your hours reset (the 1st, 00:00 UTC) or you upgrade — a track already
-			playing finishes. Every plan plays one stream at a time; starting playback on a
+			until your hours reset (the 1st, 00:00 UTC) — a track already playing
+			finishes. Every plan plays one stream at a time; starting playback on a
 			second device hands over from the first.
 		</p>
 		<p><a href="/account/billing">Check your current usage</a></p>
