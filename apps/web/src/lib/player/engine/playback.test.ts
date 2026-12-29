@@ -524,3 +524,54 @@ test('a jump that lands while its piece still arrives still waits to stay before
 	await listen(100);
 	expect(requests).toEqual([0, 3, 4]);
 });
+
+function suspendedPlayback() {
+	const resumed = Promise.withResolvers<void>();
+	const context = { state: 'suspended', currentTime: 0, resume: () => resumed.promise };
+	const commands: boolean[] = [];
+	const link = {
+		post(message: Scoped) {
+			if (message.type === 'play') commands.push(message.playing);
+		}
+	} as WorkletLink;
+	const playback = new Playback({
+		playId: 'first', session: 1, durationMs: 120_000, link, context: context as AudioContext,
+		fetchPiece: vi.fn(), setVolume: vi.fn(), idle: vi.fn()
+	});
+	const report = (playing: boolean) => link.handlers!.onStatus({
+		state: playing ? 'playing' : 'paused', fault: 0, positionMs: 1000, decodedUntilMs: 10_000,
+		hasInfo: true, starved: false, queued: 1, seekReady: false, seekSeq: 0, lateMs: -1, at: 0
+	});
+	report(false);
+	return {
+		playback, commands,
+		resume() {
+			context.state = 'running';
+			resumed.resolve();
+			commands.forEach(report);
+		}
+	};
+}
+
+test('a timed-out Play cannot pause a newer Play after idle suspension', async () => {
+	const { playback, commands, resume } = suspendedPlayback();
+	const first = playback.play().catch(() => {});
+	await vi.advanceTimersByTimeAsync(150);
+	playback.pause();
+	await vi.advanceTimersByTimeAsync(50);
+	const second = playback.play();
+	await vi.advanceTimersByTimeAsync(350);
+	resume();
+
+	expect(commands).toEqual([true, false, true]);
+	await Promise.all([first, second]);
+	expect(playback.state).toBe('playing');
+});
+
+test('the current Play still pauses the worklet if the context fails to resume', async () => {
+	const { playback, commands } = suspendedPlayback();
+	const blocked = expect(playback.play()).rejects.toMatchObject({ name: 'NotAllowedError' });
+	await vi.advanceTimersByTimeAsync(500);
+	await blocked;
+	expect(commands).toEqual([true, false]);
+});
