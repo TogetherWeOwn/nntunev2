@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { cpus, loadavg, tmpdir } from 'node:os';
+import { cpus, loadavg } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -293,18 +293,29 @@ function spawnKernelLockHolder(lockPath, busyMessage) {
 	});
 }
 
-async function acquirePathLock(namespace, targetPath, busyMessage, { lockDir = tmpdir(), ensureTargetDir = false } = {}) {
-	mkdirSync(lockDir, { recursive: true });
-	const resolvedTarget = resolve(targetPath);
-	if (ensureTargetDir) {
-		mkdirSync(resolvedTarget, { recursive: true });
+function resolveCheckoutLockPath(canonicalRoot) {
+	const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: canonicalRoot, encoding: 'utf8' });
+	if (top.status === 0 && top.stdout.trim()) {
+		let topReal = resolve(canonicalRoot, top.stdout.trim());
+		try {
+			topReal = realpathSync(topReal);
+		} catch {}
+		if (topReal === canonicalRoot) {
+			const gitDirRes = spawnSync('git', ['rev-parse', '--git-dir'], { cwd: canonicalRoot, encoding: 'utf8' });
+			if (gitDirRes.status === 0 && gitDirRes.stdout.trim()) {
+				let gitDir = resolve(canonicalRoot, gitDirRes.stdout.trim());
+				try {
+					gitDir = realpathSync(gitDir);
+				} catch {}
+				return join(gitDir, 'nntune-library-benchmark-checkout.lock');
+			}
+		}
 	}
-	let canonicalTarget = resolvedTarget;
-	try {
-		canonicalTarget = realpathSync(resolvedTarget);
-	} catch {}
-	const targetId = createHash('sha256').update(canonicalTarget).digest('hex').slice(0, 16);
-	const lockPath = join(lockDir, `nntune-library-benchmark-${namespace}-${targetId}.lock`);
+	return join(canonicalRoot, '.nntune-library-benchmark-checkout.lock');
+}
+
+async function acquireLockFile(lockPath, busyMessage) {
+	mkdirSync(dirname(lockPath), { recursive: true });
 	const child = await spawnKernelLockHolder(lockPath, busyMessage);
 	let released = false;
 	return {
@@ -340,22 +351,25 @@ async function acquirePathLock(namespace, targetPath, busyMessage, { lockDir = t
 	};
 }
 
-export async function acquireCheckoutLock(repoRoot = REPO_ROOT, lockDir = tmpdir()) {
-	return acquirePathLock(
-		'checkout',
-		repoRoot,
-		'Another library benchmark is already running for this checkout',
-		{ lockDir }
-	);
+export async function acquireCheckoutLock(repoRoot = REPO_ROOT) {
+	const resolvedRoot = resolve(repoRoot);
+	let canonicalRoot = resolvedRoot;
+	try {
+		canonicalRoot = realpathSync(resolvedRoot);
+	} catch {}
+	const lockPath = resolveCheckoutLockPath(canonicalRoot);
+	return acquireLockFile(lockPath, 'Another library benchmark is already running for this checkout');
 }
 
-export async function acquireEvidenceDirLock(evidenceDir, lockDir = tmpdir()) {
-	return acquirePathLock(
-		'evidence',
-		evidenceDir,
-		`Evidence directory ${resolve(evidenceDir)} is already locked by another benchmark`,
-		{ lockDir, ensureTargetDir: true }
-	);
+export async function acquireEvidenceDirLock(evidenceDir) {
+	const resolvedDir = resolve(evidenceDir);
+	mkdirSync(resolvedDir, { recursive: true });
+	let canonicalDir = resolvedDir;
+	try {
+		canonicalDir = realpathSync(resolvedDir);
+	} catch {}
+	const lockPath = join(canonicalDir, '.nntune-library-benchmark.lock');
+	return acquireLockFile(lockPath, `Evidence directory ${canonicalDir} is already locked by another benchmark`);
 }
 
 export function parseArgs(argv) {

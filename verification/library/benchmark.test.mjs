@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -157,25 +157,31 @@ test('playwright configs disable stale server reuse and route both benchmark sid
 	assert.ok(pilotCall.args.some((arg) => arg.endsWith('playwright.config.ts')));
 });
 
-test('acquireCheckoutLock enforces one benchmark per checkout and recovers automatically on crash or malformed files', async () => {
+test('acquireCheckoutLock enforces one benchmark per checkout across separate TMPDIRs and recovers on crash or malformed files', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'nntune-checkout-lock-test-'));
 	const checkout = join(dir, 'repo');
-	const lockDir = join(dir, 'locks');
+	const tmpA = join(dir, 'tmp-a');
+	const tmpB = join(dir, 'tmp-b');
 	mkdirSync(checkout, { recursive: true });
+	mkdirSync(tmpA, { recursive: true });
+	mkdirSync(tmpB, { recursive: true });
+	assert.equal(spawnSync('git', ['init', '-q'], { cwd: checkout }).status, 0);
 	try {
-		const first = await acquireCheckoutLock(checkout, lockDir);
+		const first = await acquireCheckoutLock(checkout);
+		assert.equal(first.lockPath, join(realpathSync(checkout), '.git/nntune-library-benchmark-checkout.lock'));
+		assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: checkout, encoding: 'utf8' }).stdout.trim(), '');
 		await assert.rejects(
-			() => acquireCheckoutLock(checkout, lockDir),
+			() => acquireCheckoutLock(checkout),
 			/Another library benchmark is already running for this checkout/
 		);
 		await first.release();
 
 		// Empty or malformed bytes left in the lock file never block a new run.
 		writeFileSync(first.lockPath, '{broken json', 'utf8');
-		const recoveredMalformed = await acquireCheckoutLock(checkout, lockDir);
+		const recoveredMalformed = await acquireCheckoutLock(checkout);
 		await recoveredMalformed.release();
 
-		// A hard crash (SIGKILL) releases the OS kernel flock immediately without PID guessing.
+		// A separate process with a different TMPDIR still contends on the same checkout lock, and SIGKILL releases it.
 		const benchmarkModuleUrl = new URL('./benchmark.mjs', import.meta.url).href;
 		const holder = spawn(
 			process.execPath,
@@ -183,11 +189,11 @@ test('acquireCheckoutLock enforces one benchmark per checkout and recovers autom
 				'--input-type=module',
 				'-e',
 				`import { acquireCheckoutLock } from ${JSON.stringify(benchmarkModuleUrl)};
-				await acquireCheckoutLock(${JSON.stringify(checkout)}, ${JSON.stringify(lockDir)});
+				await acquireCheckoutLock(${JSON.stringify(checkout)});
 				process.stdout.write('HELD\\n');
 				setInterval(() => {}, 60_000);`
 			],
-			{ stdio: ['ignore', 'pipe', 'pipe'] }
+			{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: tmpA } }
 		);
 		await new Promise((resolveReady, rejectReady) => {
 			let out = '';
@@ -198,17 +204,27 @@ test('acquireCheckoutLock enforces one benchmark per checkout and recovers autom
 			holder.once('exit', (code) => rejectReady(new Error(`holder exited early (${code})`)));
 		});
 
-		await assert.rejects(
-			() => acquireCheckoutLock(checkout, lockDir),
-			/Another library benchmark is already running for this checkout/
+		const challenger = spawnSync(
+			process.execPath,
+			[
+				'--input-type=module',
+				'-e',
+				`import { acquireCheckoutLock } from ${JSON.stringify(benchmarkModuleUrl)};
+				const lock = await acquireCheckoutLock(${JSON.stringify(checkout)});
+				await lock.release();`
+			],
+			{ encoding: 'utf8', env: { ...process.env, TMPDIR: tmpB } }
 		);
+		assert.notEqual(challenger.status, 0);
+		assert.match(challenger.stderr, /Another library benchmark is already running for this checkout/);
+
 		holder.kill('SIGKILL');
 		await new Promise((resolveExit) => holder.once('exit', () => resolveExit()));
 
 		let afterKill = null;
 		for (let attempt = 0; attempt < 20; attempt++) {
 			try {
-				afterKill = await acquireCheckoutLock(checkout, lockDir);
+				afterKill = await acquireCheckoutLock(checkout);
 				break;
 			} catch {
 				await new Promise((delay) => setTimeout(delay, 25));
@@ -221,41 +237,98 @@ test('acquireCheckoutLock enforces one benchmark per checkout and recovers autom
 	}
 });
 
-test('acquireEvidenceDirLock blocks concurrent sibling checkouts sharing an evidence directory, including via symlinks, while allowing separate directories', async () => {
+test('acquireEvidenceDirLock blocks concurrent sibling checkouts sharing an evidence directory across separate TMPDIRs and symlinks', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'nntune-evidence-lock-test-'));
 	const checkoutA = join(dir, 'checkout-a');
 	const checkoutB = join(dir, 'checkout-b');
 	const sharedEvidence = join(dir, 'trial-evidence');
 	const symlinkEvidence = join(dir, 'trial-evidence-link');
 	const separateEvidence = join(dir, 'trial-evidence-other');
-	const lockDir = join(dir, 'locks');
+	const tmpA = join(dir, 'tmp-a');
+	const tmpB = join(dir, 'tmp-b');
 	mkdirSync(checkoutA, { recursive: true });
 	mkdirSync(checkoutB, { recursive: true });
 	mkdirSync(sharedEvidence, { recursive: true });
+	mkdirSync(tmpA, { recursive: true });
+	mkdirSync(tmpB, { recursive: true });
 	symlinkSync(sharedEvidence, symlinkEvidence);
+	const benchmarkModuleUrl = new URL('./benchmark.mjs', import.meta.url).href;
+	let holder = null;
 	try {
-		const lockCheckoutA = await acquireCheckoutLock(checkoutA, lockDir);
-		const lockCheckoutB = await acquireCheckoutLock(checkoutB, lockDir);
-		const lockEvidenceA = await acquireEvidenceDirLock(sharedEvidence, lockDir);
+		const lockCheckoutA = await acquireCheckoutLock(checkoutA);
+		const lockCheckoutB = await acquireCheckoutLock(checkoutB);
 		try {
-			await assert.rejects(
-				() => acquireEvidenceDirLock(sharedEvidence, lockDir),
-				/Evidence directory .* is already locked by another benchmark/
+			holder = spawn(
+				process.execPath,
+				[
+					'--input-type=module',
+					'-e',
+					`import { acquireEvidenceDirLock } from ${JSON.stringify(benchmarkModuleUrl)};
+					const lock = await acquireEvidenceDirLock(${JSON.stringify(sharedEvidence)});
+					process.stdout.write('HELD:' + lock.lockPath + '\\n');
+					setInterval(() => {}, 60_000);`
+				],
+				{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: tmpA } }
 			);
-			await assert.rejects(
-				() => acquireEvidenceDirLock(symlinkEvidence, lockDir),
-				/Evidence directory .* is already locked by another benchmark/
+			const heldLockPath = await new Promise((resolveReady, rejectReady) => {
+				let out = '';
+				holder.stdout.on('data', (chunk) => {
+					out += String(chunk);
+					const match = /HELD:([^\n]+)\n/.exec(out);
+					if (match) resolveReady(match[1]);
+				});
+				holder.once('exit', (code) => rejectReady(new Error(`holder exited early (${code})`)));
+			});
+			assert.equal(heldLockPath, join(realpathSync(sharedEvidence), '.nntune-library-benchmark.lock'));
+
+			for (const candidate of [sharedEvidence, symlinkEvidence]) {
+				const challenger = spawnSync(
+					process.execPath,
+					[
+						'--input-type=module',
+						'-e',
+						`import { acquireEvidenceDirLock } from ${JSON.stringify(benchmarkModuleUrl)};
+						const lock = await acquireEvidenceDirLock(${JSON.stringify(candidate)});
+						await lock.release();`
+					],
+					{ encoding: 'utf8', env: { ...process.env, TMPDIR: tmpB } }
+				);
+				assert.notEqual(challenger.status, 0);
+				assert.match(challenger.stderr, /Evidence directory .* is already locked by another benchmark/);
+			}
+
+			const separate = spawnSync(
+				process.execPath,
+				[
+					'--input-type=module',
+					'-e',
+					`import { acquireEvidenceDirLock } from ${JSON.stringify(benchmarkModuleUrl)};
+					const lock = await acquireEvidenceDirLock(${JSON.stringify(separateEvidence)});
+					await lock.release();`
+				],
+				{ encoding: 'utf8', env: { ...process.env, TMPDIR: tmpB } }
 			);
-			const lockSeparate = await acquireEvidenceDirLock(separateEvidence, lockDir);
-			await lockSeparate.release();
+			assert.equal(separate.status, 0, separate.stderr);
 		} finally {
-			await lockEvidenceA.release();
+			if (holder && holder.exitCode === null) {
+				holder.kill('SIGKILL');
+				await new Promise((resolveExit) => holder.once('exit', () => resolveExit()));
+			}
 			await lockCheckoutB.release();
 			await lockCheckoutA.release();
 		}
 
-		// Once released, a second checkout can acquire the same evidence directory.
-		const afterRelease = await acquireEvidenceDirLock(sharedEvidence, lockDir);
+		// Once released, a second checkout with a different TMPDIR can acquire the same evidence directory.
+		let afterRelease = null;
+		for (let attempt = 0; attempt < 20; attempt++) {
+			try {
+				afterRelease = await acquireEvidenceDirLock(sharedEvidence);
+				break;
+			} catch {
+				await new Promise((delay) => setTimeout(delay, 25));
+			}
+		}
+		assert.ok(afterRelease, 'evidence lock should release after holder exits');
 		await afterRelease.release();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
