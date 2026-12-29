@@ -6,13 +6,27 @@ import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
+import { claimPlay, sendControl } from '../latest.js';
 import type { DeviceCommand, DeviceQueue, DevicesApi, DeviceState, DeviceSync, MemberDevice, PendingCommand, SoloDevice } from './devicesApi.js';
-import type { Chosen } from './mediaController.js';
-import { currentTrack, selectTrack, type QueueState, type Track } from './queue.js';
+import type { Chosen, Press } from './mediaController.js';
+import { currentTrack, mergeTrackIdentity, recordingOf, selectTrack, type LoadingEntry, type QueueState, type Track } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
-type PendingQueue = { current: Track; ids: DeviceTrackId[]; onSync?: () => void };
+/** What a move still owes the queue that it brought: songs that load, and the artists of Library songs that came without one. */
+type PendingQueue = {
+	owner: symbol;
+	onSync: () => void;
+	append?: () => void;
+	/** What the catalogue said: a track that names the artist, null for no artist, or undefined if it will never tell. */
+	artists: Map<RecordingId, Track | null | undefined>;
+	/** Recordings to ask for again, those that waited longest first. */
+	failed: Set<RecordingId>;
+	/** Recordings whose answer has not come yet. */
+	asking: Set<RecordingId>;
+	after: number;
+	delay: number;
+};
 
 const wireId = ({ id, recordingMbid }: { id: PlayId; recordingMbid?: RecordingId }): DeviceTrackId => recordingMbid && recordingMbid !== (id as string) ? `${recordingMbid}_${id}` : (id as string);
 const parseWire = (wire: DeviceTrackId): { recording: RecordingId; edition?: PlayId } => {
@@ -140,7 +154,8 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 	async function resolve(id: DeviceTrackId): Promise<Track | null> {
 		const { wire, edition, song } = queueEntry(id);
 		const cached = local.get(wire);
-		if (cached && !(cached.titleIsFallback && song.release_mbid)) return cached;
+		// Playback does not wait for the artist of a Library song. `askArtists` looks it up meanwhile.
+		if (cached && !(cached.titleIsFallback && song.release_mbid)) return cached.artistMbid ? cached : { ...cached, artistUnknown: true };
 		let row = await lookup(song);
 		if (song.release_mbid && (!row?.available || row.release_mbid !== song.release_mbid)) {
 			// A stale cover can point off the release. Only an exact match can recover a miss.
@@ -193,8 +208,9 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 
 /** What the member asked to start here and can take back. `held` once it waits for a device that may sound out of reach, `sent`
  * once its handoff may exist, and `anyway` once they said to start although that device may sound. The play that is selected
- * here is `gone` while nobody is known to have replaced it, and `displaced` when the API confirmed another device's start. */
-type Asked = { seq: number; since: number; held?: boolean; sent?: boolean; anyway?: boolean; displaced?: boolean; canceled?: boolean; gone?: boolean };
+ * here is `gone` while nobody is known to have replaced it, and `displaced` when the API confirmed another device's start.
+ * `press` is the last press here when it was asked for. */
+type Asked = { seq: number; since: number; press: Press; held?: boolean; sent?: boolean; anyway?: boolean; displaced?: boolean; canceled?: boolean; gone?: boolean };
 /** `seq` stays 0 while its handoff is not known, and `queue` holds a pick that is not selected yet. Once `shown`, a new pick is selected at once.
  * Before that, one more of the member's own `pauses` takes it back. */
 type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: Chosen; shown?: boolean };
@@ -236,6 +252,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let fastUntil = 0;
 	let hint = RETRY_MS;
 	let moving = $state.raw(false);
+	// The last press here when the member sent playback away from here, until that move is over.
+	let leaving: Press | undefined;
 	// The confirmation that failed belongs to this grant. A poll can deliver the move before its POST returns.
 	let missingGrant: string | undefined;
 	let accepted = 0;
@@ -267,7 +285,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let silenced: { id?: string; before: MemberDevice[]; until: number; asked: number } | undefined;
 	// The handoff that cut off playback here, until some start succeeds. Another device can ask for this one's playback back
 	// without knowing whether it was paused, and only this device knows.
-	let interrupted: number | undefined;
+	let interrupted: { seq: number; press: Press } | undefined;
 	// The member asks for playback here.
 	let resuming = false;
 	// The API lists this page with its track. A page that signed off can come back with everything else it knew.
@@ -341,7 +359,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const hints = devices.length > 1 && devices.every((device) => device.is_self || device.queue_rev?.startsWith(QUEUE_PREFIX));
 		if (mineQueue?.of !== of || mineQueue.filling !== filling || mineQueue.hints !== hints) {
 			const ahead = of.currentIndex < 0 ? [] : of.tracks.slice(of.currentIndex).map(hints ? queueId : wireId);
-			let pending = filling && of.tracks.includes(filling.current) ? filling.ids : [];
+			let pending = of.loading && of.transfer === filling?.owner ? of.loading.map(({ wire }) => wire) : [];
 			if (!hints) pending = pending.map((id) => queueEntry(id).wire);
 			mineQueue = { of, filling, hints, queue: boundedQueue([...ahead, ...pending], receivedTransfer) };
 		}
@@ -413,9 +431,34 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		age();
 	}
 
+	/** Whether that playback still goes on here if it comes back. A pause pressed here since then asks for silence. */
+	const goesBack = () => !!interrupted && !quiet(interrupted.press);
+
+	/** `press` is the last one here while it still sounded, or waited to. */
+	function interrupt(seq: number, press = wanted?.press ?? media.press): void {
+		if (!goesBack()) interrupted = { seq, press };
+	}
+
+	/** The last press here is a Pause that came after `press`. */
+	const quiet = (press: Press) => !media.press.plays && media.press.pauses !== press.pauses;
+
+	/**
+	 * Makes a start that was asked for at `press`. Whatever is pressed here meanwhile belongs to it: a pick plays instead, and a Pause
+	 * leaves it silent. Otherwise it would end as one that failed, and the device that made way for it would play again.
+	 */
+	async function carryOut(press: Press, current: () => boolean, start: () => Promise<void> | undefined): Promise<void> {
+		await start();
+		for (let last = press; current() && last !== media.press;) {
+			last = media.press;
+			await last.done;
+			// Play leaves the start to the move under way, and the Pause before it has ended that one.
+			if (current() && last === media.press && last.plays && last.pauses !== press.pauses && !plays(1)) await media.playCurrent(() => undefined);
+		}
+	}
+
 	/** Stops for another device. What the member picked here can still wait for its turn. */
 	function halt(): void {
-		media.pauseCurrent();
+		media.pauseCurrent(false);
 		if (picked) picked.pauses = media.pauses;
 	}
 
@@ -502,7 +545,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				else if (may) halt();
 			});
 			else if (handoff.destination !== mine?.id) {
-				if (plays() || resuming || picked || lapsed) interrupted ??= handoff.seq;
+				if (plays() || resuming || picked || lapsed || playsOnArrival(reply.commands)) interrupt(handoff.seq);
 				starts++;
 				risked = false;
 				// The reply that carried this move's pause can be lost. A page's first sync only shows how the last move ended.
@@ -511,7 +554,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 					yielded = { grant: player.selection.streamUrl, to: handoff.destination, until: now + COMMAND_HOLD_MS };
 				}
 				if (starting || media.preparing || (missed && !lapsed)) {
-					media.pauseCurrent();
+					media.pauseCurrent(false);
 					if (pressed) pressed.pauses = media.pauses;
 				}
 			}
@@ -529,31 +572,37 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (command.handoff !== undefined && (command.handoff < seen || command.handoff === taken || command.handoff <= dropped)) continue;
 			// This one is silent already. That pause made way for another device and says nothing about going on here.
 			if (moved && lapsed && command.kind === 'pause') continue;
+			const own = command.handoff !== undefined && wanted && (!wanted.seq || wanted.seq === command.handoff) ? wanted : undefined;
 			// Whatever the turn was asked for, this device plays what the member picked here.
-			const chosen = command.handoff !== undefined && picked && (!picked.seq || picked.seq === command.handoff) ? picked : undefined;
+			const chosen = own && own === picked ? picked : undefined;
 			// A remote Play on a yielded grant asks for a handoff. Only its eventual mailbox start
 			// may withhold the source track, which the API needs to deliver that very handoff.
 			const delegated = command.kind === 'play' && !command.handoff && yielded && yielded.grant === player.selection.streamUrl;
 			// Given back to a device that was paused all along.
-			const unwanted = command.kind === 'play' && command.handoff !== undefined && !chosen && !playing && !resuming && !interrupted;
+			const unwanted = command.kind === 'play' && command.handoff !== undefined && !chosen && !playing && !resuming && !goesBack();
 			const start = !delegated && !unwanted && (command.kind === 'play' || command.kind === 'transfer');
-			const allowed = starts;
+			const allowed = starts, ours = moving;
 			if (start) starting++;
 			const missing = missingGrant, displaced = wanted?.displaced;
+			// A press from here on is newer than this start. One that was asked for here counts from its own press.
+			const press = own?.press ?? media.press;
 			if (command.handoff !== undefined) risked = !!wanted?.anyway;
 			let over: ReturnType<typeof outgrown> | undefined, asked: Promise<void> | undefined;
 			commands = commands.then(async () => {
 				if (session !== mine || allowed !== starts || unwanted) return;
+				// Somebody sent this music here from another device. What was asked for here has had its turn at the press.
+				if (command.kind === 'transfer' && !ours) claimPlay();
 				over = outgrown();
-				await (chosen ? chosen.play() : apply(command, allowed, missing, displaced));
+				const run = () => chosen ? startPicked(chosen) : apply(command, allowed, press, missing, displaced);
+				await (start ? carryOut(press, () => session === mine && allowed === starts, run) : run());
 			}).catch(() => undefined).finally(() => {
 				if (!start) return;
 				starting--;
 				if (session !== mine) return;
 				// A newer handoff went elsewhere while this start ran: it stops before this device reports itself paused.
-				if (allowed !== starts) media.pauseCurrent();
+				if (allowed !== starts) media.pauseCurrent(false);
 				const sounding = player.transportStatus === 'playing' && media.audio?.paused === false;
-				if (command.handoff === seen && allowed === starts && sounding) {
+				if (command.handoff === seen && allowed === starts && (sounding || quiet(press))) {
 					accepted = seen;
 					follow = undefined;
 					if (command.kind === 'transfer') {
@@ -566,8 +615,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				// The start is over by now, so whatever the member presses during this takes its own turn.
 				if (command.handoff !== undefined && allowed === starts) asked = Promise.resolve(over?.()).then((refused) => {
 					if (allowed !== starts) return;
-					if (refused) void askAgain(chosen?.play ?? (command.kind === 'transfer' ? async () => restart(starts) : goOnHere), chosen?.queue);
-					else settle();
+					if (refused && !quiet(press)) void askAgain(chosen?.play ?? (command.kind === 'transfer' ? async () => restart(starts) : goOnHere), chosen?.queue);
+					else settle(press);
 				});
 				if (fallback !== undefined && command.handoff === fallback && seen === fallback) {
 					fallback = undefined;
@@ -602,7 +651,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		}
 		// It has started. Once that device signs off, the API no longer says so.
 		if (handoff?.accepted) silenced = undefined;
-		if (handoff?.accepted && interrupted && handoff.seq >= interrupted) interrupted = undefined;
+		if (handoff?.accepted && interrupted && handoff.seq >= interrupted.seq) interrupted = undefined;
 		if (silenced && handoff) silenced.id ??= stoppedBy(handoff, silenced.before);
 		// This device played on through that move, or another one plays without it. A later pause on either is the member's own.
 		if (silenced?.id === mine?.id && !handoff?.pending && (playing || full())) silenced = undefined;
@@ -612,7 +661,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const lost = handoff.heard === seen && delivered?.seq !== seen;
 			// Nobody took the turn that this device was stopped for. The API refuses if the start went out after all.
 			const unused = !handoff.pending && !handoff.accepted;
-			if (here ? own ? lost && interrupted : lost || now < owed.until : own && unused) {
+			if (here ? own ? lost && goesBack() : lost || now < owed.until : own && unused) {
 				owed.asked = seen;
 				void api?.requestHandoff(id, { from: id, local: here, ...(!here && { after: seen }) }).catch((error) => {
 					if (!(error instanceof ApiError) || error.status >= 500) owed.asked = 0;
@@ -648,8 +697,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	const stoppedBy = (handoff: NonNullable<DeviceSync['handoff']>, before: MemberDevice[]) =>
 		others.find(({ device_id }) => device_id !== handoff.destination && sounded(device_id, handoff, before))?.device_id;
 
+	/** Play was sent here just before a move away from here, whose own pause comes last. */
+	function playsOnArrival(sent: readonly PendingCommand[]): boolean {
+		const asked = sent.filter(({ kind, handoff }) => handoff === undefined && (kind === 'play' || kind === 'pause'));
+		if (asked.at(-1)?.kind === 'pause') asked.pop();
+		return asked.at(-1)?.kind === 'play';
+	}
+
 	/** It sounds, or will without another press: between two songs nothing sounds. */
-	const plays = () => playing || starting > 0 || media.preparing || media.advancing;
+	const plays = (own = 0) => playing || starting > own || media.preparing || media.advancing;
 
 	/** How long this device may still sound without an answer. */
 	const left = () => renewed ? RIGHT_MS - Math.max(Date.now() - renewed.wall, performance.now() - renewed.monotonic) : Infinity;
@@ -715,7 +771,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const moved = await handOff(session.id, undefined);
 		// What the member asked for meanwhile has the turn now.
 		if (wanted) return;
-		if (moved === 'room') await startBeside();
+		if (moved === 'room') await startBeside(media.press);
 		resuming = false;
 		await delivered?.done;
 		if (mine !== session || wanted) return;
@@ -725,10 +781,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	/** A start here has ended. A pause and a tap that the browser asks for are no failure: then the member has the next word. */
-	function settle(): void {
-		if (!player.selection.streamUrl || player.transportStatus === 'error') {
+	function settle(press: Press): void {
+		if (!quiet(press) && (!player.selection.streamUrl || player.transportStatus === 'error')) {
 			// A start that this device made in its own turn left the API's one unused. It may still come, and then this tries again.
-			if (taken > 0) interrupted ??= taken;
+			if (taken > 0) interrupt(taken);
 			taken = 0;
 			if (silenced) silenced.until = Date.now() + COMMAND_HOLD_MS;
 		} else silenced = undefined;
@@ -817,7 +873,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const wake = () => { if (document.visibilityState === 'visible') kick(0); };
 		const leave = () => {
 			// This tells the API that the page is silent. If the browser brings it back, it has to ask before it sounds again.
-			media.pauseCurrent();
+			media.pauseCurrent(false);
 			if (player.selection.streamUrl) yielded = { grant: player.selection.streamUrl, to: session.id, until: 0 };
 			// What was picked here and still waits would otherwise start long after the browser brings the page back.
 			if (picked || wanted?.held) {
@@ -898,27 +954,31 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		kick();
 	}
 
-	async function apply(command: PendingCommand, allowed: number, missing: string | undefined, displaced = false): Promise<void> {
+	async function apply(command: PendingCommand, allowed: number, press: Press, missing: string | undefined, displaced = false): Promise<void> {
 		owed = true;
 		// A start the API handed here from this device's own track: it resumes while this tab still holds the member's
 		// playback, and otherwise plays that track again from where it stopped, now that nothing else sounds.
 		if (command.kind === 'play' && command.handoff !== undefined) {
 			if (missing) {
-				if ((command.displaced || displaced) && missing === player.selection.streamUrl) await restart(allowed);
+				if ((command.displaced || displaced) && missing === player.selection.streamUrl) await restart(allowed, press);
 				else player.announceQueue('Could not start playback.', true);
-			} else {
+			} else if (!quiet(press)) {
 				// A transferred player can discover the takeover during this very resume.
 				// The same command already waited on the holder, so only a definite miss can restart it.
 				await media.playCurrent(() => command.displaced && command.handoff !== fallback ? restart(allowed) : undefined);
 			}
 		}
 		else if (command.kind === 'play') await media.playCurrent();
-		else if (command.kind === 'pause') media.pauseCurrent();
+		// A pause for a move that was asked for here is part of that move.
+		else if (command.kind === 'pause') {
+			if (!moving) claimPlay(false);
+			media.pauseCurrent(false);
+		}
 		else if (command.kind === 'next') media.nextFromQueue();
 		else if (command.kind === 'previous') media.previousFromTransport();
 		else if (command.kind === 'volume') media.sound.setVolume(command.args.level / 100);
 		// An empty queue: the sender stored none, so this device plays on from its own copy.
-		else await playHere(command.args.track_id, command.args.position_ms, command.args.queue.length ? command.args.queue : undefined, allowed);
+		else await playHere(command.args.track_id, command.args.position_ms, command.args.queue.length ? command.args.queue : undefined, allowed, press);
 		kick();
 	}
 
@@ -930,14 +990,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	/** A new play of the song that is selected here, from its place. */
-	function restart(allowed: number): Promise<void> | undefined {
+	function restart(allowed: number, press?: Press): Promise<void> | undefined {
 		const track = player.selection.track, audio = media.audio;
 		// A new play that was refused leaves no audio here, only the place that it was to start from.
 		const place = audio ? audio.ended ? 0 : Math.round(audio.currentTime * 1000) : handed && handed.id === track?.id ? handed.ms : 0;
-		return track ? playHere(wireId(track), place, undefined, allowed) : undefined;
+		return track ? playHere(wireId(track), place, undefined, allowed, press) : undefined;
 	}
 
-	async function playHere(trackId: DeviceTrackId, positionMs: number, ids: readonly DeviceTrackId[] | undefined, allowed: number): Promise<void> {
+	async function playHere(trackId: DeviceTrackId, positionMs: number, ids: readonly DeviceTrackId[] | undefined, allowed: number, press = media.press): Promise<void> {
 		const session = mine, client = api;
 		if (!session || !client) return;
 		const here = () => mine === session && !queue.purging && allowed === starts;
@@ -947,7 +1007,6 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		priorSelection = player.selection.track;
 		let base: QueueState;
 		let read: ReturnType<typeof queueReader> | undefined;
-		let later: DeviceTrackId[] = [];
 		const named = (track?: Track) => !!track && wireId(track) === trackId;
 		const held = named(queue.snapshot.tracks[queue.snapshot.currentIndex]) ? queue.snapshot.currentIndex : queue.snapshot.tracks.findIndex(named);
 		if (!ids && held >= 0) {
@@ -957,15 +1016,23 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const order = at >= 0 ? ids!.slice(at) : [trackId, ...(ids ?? [])];
 			read = queueReader(client, lifetime.signal, queue.snapshot.tracks);
 			const rows = await read(order.slice(0, FIRST_READ));
-			if (!here()) return;
+			// A song picked here while these loaded is what plays, unless it was refused.
+			const pickedHere = () => media.press.picks !== press.picks;
+			for (let last; pickedHere() && last !== media.press;) await (last = media.press).done?.catch(() => undefined);
+			if (!here() || (pickedHere() && player.selection.streamUrl)) return;
 			// Only upcoming entries can be skipped. A failed selection needs an explicit new move.
 			if (!rows[0]) return void player.announceQueue('Could not start playback.', true);
 			const gap = rows.indexOf(undefined);
 			const end = gap < 0 ? rows.length : gap;
 			const tracks = rows.slice(0, end).filter((track): track is Track => !!track);
-			later = order.slice(end);
+			const loading = order.slice(end).map((id, position): LoadingEntry => {
+				const { edition, song } = queueEntry(id);
+				return { position, wire: id, id: edition ?? (song.mbid as string) };
+			});
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
+			if (loading.length) base.loading = loading;
+			if (loading.length || tracks.some((track) => track.artistUnknown)) base.transfer = Symbol();
 		}
 		if (!player.replaceQueue(base)) return;
 		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
@@ -973,62 +1040,130 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		priorSelection = null;
 		if (!queue.sourceForQueuedPlay(current.id)) return;
 		// Resuming our own selection keeps any outstanding reads for that same queue.
-		if (read) filling = later.length ? { current, ids: later } : undefined;
+		if (read) filling = base.transfer && arrival(base.transfer);
 		const pending = filling;
+		if (read && pending) askArtists(pending);
 		handed = { id: current.id, ms: positionMs };
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000, restore: true }, here);
-		await media.playCurrent(() => undefined);
+		if (!quiet(press)) await media.playCurrent(() => undefined);
 		if (mine !== session) return;
 		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
-		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
+		waiting = here() && !quiet(press) && !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
 		if (read && pending) void fillQueue(pending, read);
+	}
+
+	/** Whether the queue here is still the one that this move brought, whatever the member has edited in it. */
+	const owns = (pending: PendingQueue) => filling === pending && !stopped && !queue.purging && queue.snapshot.transfer === pending.owner;
+
+	function arrival(owner: symbol): PendingQueue {
+		const pending: PendingQueue = { owner, artists: new Map(), failed: new Set(), asking: new Set(), after: 0, delay: THROTTLED_MS, onSync: () => {
+			if (!owns(pending)) return;
+			pending.append?.();
+			nameArtists(pending);
+			askArtists(pending);
+		} };
+		return pending;
+	}
+
+	/**
+	 * Looks up the artists that Library songs lack, a few at a time. Each answer counts at once, so a slow one holds up no other song.
+	 * A song whose lookup fails plays on, and is skipped only while an artist is hidden.
+	 */
+	function askArtists(pending: PendingQueue): void {
+		const client = api;
+		while (client && owns(pending) && pending.asking.size < FIRST_READ && Date.now() >= pending.after) {
+			const unknown = new Set(queue.snapshot.tracks.filter((track) => track.artistUnknown).map(recordingOf));
+			const fresh = [...unknown].filter((id) => !pending.artists.has(id) && !pending.failed.has(id));
+			const id = [...fresh, ...[...pending.failed].filter((id) => unknown.has(id))].find((id) => !pending.asking.has(id));
+			if (!id) return;
+			pending.asking.add(id);
+			void askArtist(pending, client, id);
+		}
+	}
+
+	async function askArtist(pending: PendingQueue, client: Api, id: RecordingId): Promise<void> {
+		const [row] = await Promise.allSettled([readTrack(client, id, lifetime.signal)]);
+		pending.asking.delete(id);
+		pending.failed.delete(id);
+		const waits = Date.now() < pending.after;
+		if (row.status === 'rejected' && !(row.reason instanceof ApiError && row.reason.status < 500 && row.reason.status !== 429)) {
+			pending.failed.add(id);
+			// Lookups that fail together count as one outage.
+			if (waits) return;
+			pending.after = Date.now() + pending.delay;
+			pending.delay = Math.min(RETRY_MS, pending.delay * 2);
+			return;
+		}
+		const found = row.status === 'fulfilled' ? row.value && queuedTrack(row.value) : undefined;
+		// A refusal, or an answer about another recording, says nothing about this one.
+		pending.artists.set(id, row.status === 'rejected' || (found && found.recordingMbid !== id) ? undefined : found?.artistMbid ? found : null);
+		if (!waits) pending.delay = THROTTLED_MS;
+		nameArtists(pending);
+		askArtists(pending);
+	}
+
+	/** Writes the artists found into the queue, between grants like `fillQueue`. */
+	function nameArtists(pending: PendingQueue): void {
+		if (!owns(pending) || starting || media.preparing || media.advancing) return;
+		const { snapshot } = queue;
+		const tracks = snapshot.tracks.map((track) => {
+			const found = track.artistUnknown && pending.artists.get(recordingOf(track));
+			return found ? mergeTrackIdentity(track, found) : found === null ? { ...track, artistUnknown: undefined } : track;
+		});
+		if (tracks.some((track, index) => track !== snapshot.tracks[index])) player.enrichQueue({ ...snapshot, tracks });
 	}
 
 	// Start and advance grants depend on the queue revision. Append between grants, even on a
 	// paused source, but never let a late response write into a replacement move.
 	async function fillQueue(pending: PendingQueue, read: ReturnType<typeof queueReader>, delay = THROTTLED_MS) {
-		const owns = () => filling === pending && !stopped && !queue.purging && queue.snapshot.tracks.includes(pending.current);
-		let more: Track[] = [];
-		let at = 0, reading = true;
+		const left = () => owns(pending) ? queue.snapshot.loading : undefined;
+		const entries = left();
+		if (!entries) return;
+		const ready = new Map<number, Track | null>();
+		let reading = true;
 		// A later batch can be slow. Publish the ready prefix on the normal syncs as well as
 		// at the end of the read, leaving everything beyond the first gap in the reported order.
+		// Play Next can take a song out of its place meanwhile, so each one is known by its position.
 		const append = () => {
-			if (!owns() || starting || media.preparing || media.advancing) return;
-			if (at) {
-				pending.ids = pending.ids.slice(at);
-				mineQueue = undefined;
-				at = 0;
+			const loading = left();
+			if (!loading || starting || media.preparing || media.advancing) return;
+			const gap = loading.findIndex(({ position }) => !ready.has(position));
+			const end = gap < 0 ? loading.length : gap;
+			if (end) {
 				delay = THROTTLED_MS;
-				if (more.length) {
-					queue.adoptCatalogueTracks(more.map((track) => track.id));
-					player.replaceQueue({ ...queue.snapshot, tracks: [...queue.snapshot.tracks, ...more] });
-					more = [];
-				}
+				const more = loading.slice(0, end).flatMap(({ position, identity }) => {
+					const track = ready.get(position);
+					return track ? [identity ? mergeTrackIdentity(track, identity) : track] : [];
+				});
+				const { snapshot } = queue;
+				if (more.length) queue.adoptCatalogueTracks(more.map((track) => track.id));
+				player.replaceQueue({
+					...snapshot, tracks: [...snapshot.tracks, ...more], loading: end < loading.length ? loading.slice(end) : undefined,
+					currentIndex: snapshot.tracks.length || !more.length ? snapshot.currentIndex : 0
+				});
 			}
 			if (reading) return;
-			if (!pending.ids.length) {
-				filling = undefined;
+			if (!left()) {
+				pending.append = undefined;
 				return;
 			}
 			// Retry on a successful device sync. No extra polling while disconnected.
 			const after = Date.now() + delay;
-			pending.onSync = () => {
+			pending.append = () => {
 				if (Date.now() >= after) void fillQueue(pending, read, Math.min(RETRY_MS, delay * 2));
 			};
 		};
-		pending.onSync = append;
-		while (owns() && at < pending.ids.length) {
-			const rows = await read(pending.ids.slice(at, at + FIRST_READ));
-			for (const track of rows) {
-				if (track === undefined) break;
-				if (track) more.push(track);
-				at++;
-			}
+		pending.append = append;
+		for (let at = 0; left() && at < entries.length; at += FIRST_READ) {
+			const batch = entries.slice(at, at + FIRST_READ);
+			const rows = await read(batch.map(({ wire }) => wire));
+			rows.forEach((track, index) => { if (track !== undefined) ready.set(batch[index]!.position, track); });
 			if (rows.includes(undefined)) break;
 		}
 		reading = false;
 		append();
+		askArtists(pending);
 	}
 
 	const alone = () => !others.length && older === undefined;
@@ -1055,15 +1190,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	}
 
 	/** Starts here without waiting for the API's word. A handoff to another device still stops it. */
-	function startAlone(play = playSelection, first?: Promise<unknown>): Promise<void> {
-		const allowed = starts;
+	function startAlone(press: Press, play: () => Promise<void> | undefined = playSelection, first?: Promise<unknown>): Promise<void> {
+		const allowed = starts, current = () => allowed === starts;
 		starting++;
 		// The API's grant is the last word that this device has until its first report. Beside another one it must not play on without the next.
 		renewed = alone() ? undefined : { wall: Date.now(), monotonic: performance.now(), beside: true };
-		return commands = commands.then(() => first).then(() => allowed === starts ? play() : undefined).catch(() => undefined).finally(() => {
+		return commands = commands.then(() => first).then(() => current() ? carryOut(press, current, play) : undefined).catch(() => undefined).finally(() => {
 			starting--;
-			if (allowed !== starts) media.pauseCurrent();
-			else settle();
+			if (allowed !== starts) media.pauseCurrent(false);
+			else settle(press);
 		});
 	}
 
@@ -1093,14 +1228,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * A place is free. Nobody has to stop for this start, so the API needs no handoff on record. An older word that this device
 	 * is silent must not arrive after the start, or the API would give its place away.
 	 */
-	async function startBeside(play = goOnHere, next?: Chosen): Promise<void> {
+	async function startBeside(press: Press, play: () => Promise<void> = goOnHere, next?: Chosen): Promise<void> {
 		const session = mine, before = player.selection.streamUrl, on = plays(), { pauses } = media;
 		follow = undefined;
 		taken = 0;
 		risked = false;
-		await startAlone(() => player.startBeside(play), Promise.race([resting, new Promise((done) => setTimeout(done, QUIET_MS))]));
+		await startAlone(press, () => player.startBeside(play), Promise.race([resting, new Promise((done) => setTimeout(done, QUIET_MS))]));
 		const { streamUrl, track } = player.selection;
-		const over = () => mine !== session || !!picked || !!wanted || media.preparing || (on ? media.pauses !== pauses : plays());
+		const over = () => mine !== session || quiet(press) || !!picked || !!wanted || media.preparing || (on ? media.pauses !== pauses : plays());
 		if (over() || (streamUrl && streamUrl !== before)) return;
 		// Another device was faster and has the last place now, or the plan has fewer, so this start needs a turn after all.
 		if (await player.mayPlay((next ? songOf(next) : track)?.id) !== 'yes' || over()) return;
@@ -1118,6 +1253,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	function selectPicked(turn: Picked): void {
 		if (plays()) return;
 		turn.shown = true;
+		select(turn);
+	}
+
+	function select(turn: Picked): void {
 		const next = turn.queue?.();
 		if (!next) return;
 		player.stopPlayback();
@@ -1125,21 +1264,27 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		turn.queue = undefined;
 	}
 
+	/** A pick that was paused before its turn came is only selected. */
+	const startPicked = async (turn: Picked) => quiet(turn.press) ? select(turn) : turn.play();
+
 	/** A pick, or the first Play on this page, starts in its turn while this device is silent. It waits only for devices that can
 	 * still answer, or one gone for good would silence every pick. `unheard` goes on over the start route. Where this device
 	 * plays, it asks only beside another one that may sound: the member's plan can have room for fewer by now. */
 	function take(play = playSelection, next?: Chosen, unheard?: Asked): Promise<void> | undefined {
-		if (!mine || stopped || starting || media.preparing || media.advancing) return;
+		if (!mine || stopped || starting) return;
+		// This pick came after the member sent playback away from here. It takes its turn here, or that move would take it along.
+		if (leaving && media.press.picks !== leaving.picks && plays()) halt();
+		if (media.preparing || media.advancing) return;
 		if (playing && !picked && (risked || !(others.some(isPlaying) || older !== undefined || unsure()))) return;
 		waiting = false;
 		// A press while one waits only changes what will play.
 		if (picked) {
-			Object.assign(picked, { play, pauses: media.pauses, queue: next, since: Date.now(), anyway: false });
+			Object.assign(picked, { play, pauses: media.pauses, queue: next, since: Date.now(), anyway: false, press: media.press });
 			waits(picked);
 			if (picked.shown) selectPicked(picked);
 			return Promise.resolve();
 		}
-		const turn: Picked = picked = { seq: 0, since: unheard?.since ?? Date.now(), anyway: unheard?.anyway, gone: unheard?.gone, play, pauses: media.pauses, queue: next }, session = mine;
+		const turn: Picked = picked = { seq: 0, since: unheard?.since ?? Date.now(), anyway: unheard?.anyway, gone: unheard?.gone, play, pauses: media.pauses, queue: next, press: unheard?.press ?? media.press }, session = mine;
 		moving = true;
 		waits(turn);
 		missingGrant = undefined;
@@ -1147,11 +1292,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (picked !== turn) return;
 			picked = undefined;
 			waits();
-			if (free === 'room') await startBeside(turn.play, turn.queue);
+			if (free === 'room') await startBeside(turn.press, () => startPicked(turn), turn.queue);
 			else if (free === true) {
 				risked = !!turn.anyway;
 				taken = currentMove?.destination === mine?.id ? seen : -1;
-				await startAlone(turn.play);
+				await startAlone(turn.press, () => startPicked(turn));
 			} else if (free === undefined) await delivered?.done;
 			if (mine !== session || picked) return;
 			moving = false;
@@ -1311,7 +1456,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	 * The API waits for fresh pause confirmations before starting the target, and a newer handoff supersedes this one. On
 	 * refusal or timeout the source plays again if this move still owns it. 'room': this device can start beside the others.
 	 */
-	async function handOff(target: string, source: MemberDevice | undefined, displaced = false, again = false):
+	async function handOff(target: string, source: MemberDevice | undefined, displaced = false, again = false, accepted?: () => void):
 		Promise<'room' | 'started' | 'observed' | 'delivered' | 'replaced' | 'unconfirmed' | 'unheard' | 'unanswered' | 'missing' | 'no' | false | undefined> {
 		const client = api, session = mine;
 		if (!client || !session) return undefined;
@@ -1325,7 +1470,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const asked = target === session.id ? wanted : undefined;
 		const over = () => client !== api || mine !== session || !!picked || (!!asked && wanted !== asked);
 		const wasPlaying = source ? isPlaying(source) : target === session.id ? playing : plays();
-		const since = Date.now();
+		const since = Date.now(), { press } = media;
 		const previous = seen, self = !source && target === session.id;
 		if (self && others.some(isPlaying) && !full() && await player.mayPlay(player.selection.track?.id) === 'room') return over() ? undefined : 'room';
 		// Its queue cannot be had any more, or the member no longer waits for it: then what is selected here plays.
@@ -1372,7 +1517,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		// The start went out, or lapsed, and the receiver has since reported silence: it can no longer play from this move.
 		const failed = (seq: number) => currentMove?.seq === seq && !currentMove.pending && !currentMove.accepted;
 		// Moving what plays adds no second device, whoever may sound out of reach. Only starting what is silent waits.
-		const mode: Asked = asked ?? { seq: 0, since, anyway: risked || (source ? isPlaying(source) && source.device_id !== solo?.device_id : plays()) };
+		const mode: Asked = asked ?? { seq: 0, since, press, anyway: risked || (source ? isPlaying(source) && source.device_id !== solo?.device_id : plays()) };
 		let seq: number, began = Date.now(), solos = false, room = streams;
 		try {
 			const may = await mayStart(source ?? others.find((device) => device.device_id === from), self && !displaced && (!follow || own));
@@ -1384,6 +1529,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			room = streams;
 			seq = await client.requestHandoff(target, { from, local: own || (!source && !self),
 				...(displaced ? { displaced: true } : self && follow && !own ? { follow: follow.id } : {}), ...(solos && { solo: 'wait' }) });
+			accepted?.();
 			if (asked) Object.assign(asked, { seq, displaced });
 			if (asked?.canceled) withdraw(seq);
 		} catch (error) {
@@ -1392,7 +1538,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const loaded = displaced ? taker : from !== target && ((row: MemberDevice | null) =>
 				row && (seen === previous || currentMove?.destination === from) ? !!row.state?.track_id || undefined : false);
 			if (!again && loaded && error instanceof ApiError && error.status === 404 && await observe(from, loaded, UNHEARD_MS))
-				return over() ? undefined : handOff(target, source, displaced, true);
+				return over() ? undefined : handOff(target, source, displaced, true, accepted);
 			// A missing response cannot tell us whether the server committed. The mailbox still can.
 			if (error instanceof ApiError && error.status < 500) return false;
 			if (target === session.id && delivered?.seq === seen && seen > previous) return 'delivered';
@@ -1409,8 +1555,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (over()) return undefined;
 		if (seen > seq) return 'replaced';
 		if (!source && !self) {
-			if (wasPlaying) interrupted ??= seq;
-			media.pauseCurrent();
+			if (wasPlaying) interrupt(seq, press);
+			media.pauseCurrent(false);
 		}
 		if (self && delivered?.seq === seq) return 'delivered';
 		let outcome = await observe(target, (row) => {
@@ -1453,6 +1599,17 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		return 'unconfirmed';
 	}
 
+	/** A move that the member asks for here. It takes its turn once the API has it, so one that is refused leaves a waiting Play alone. */
+	async function pressMove(target: string, source: MemberDevice | undefined) {
+		const press = sendControl();
+		try {
+			const moved = await handOff(target, source, false, false, press.worked);
+			// The reply was lost, but not the move.
+			if (moved === 'observed' || moved === 'delivered') press.worked();
+			return moved;
+		} finally { press.finish(); }
+	}
+
 	/** Another device paused for a move that failed, so its Play stays on offer here. */
 	function moveFailed(source: MemberDevice | undefined, notice: string): void {
 		if (source) resumableId = source.device_id;
@@ -1468,7 +1625,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const heard = await observe(session!.id, () => true, UNHEARD_MS, 2);
 		if (pressed !== press) return;
 		pressed = undefined;
-		if (heard && mine === session && media.pauses === press.pauses && !moving && !picked && !playing && !loadsElsewhere()) await media.playCurrent();
+		if (heard && mine === session && media.pauses === press.pauses && !moving && !picked && !playing && !loadsElsewhere()) await media.playCurrent(undefined, undefined, false);
 	}
 
 	/**
@@ -1491,7 +1648,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			} else if (loadsElsewhere()) return playOnceLoaded(session);
 		}
 		if (reason !== 'missing' && (taken > 0 ? taken === seen : reason === 'start' && !holder && (!seen || (alone() && !follow)))) return take();
-		const asked: Asked = { seq: 0, since: Date.now(), anyway: reason === 'resume' && risked };
+		const asked: Asked = { seq: 0, since: Date.now(), press: media.press, anyway: reason === 'resume' && risked };
 		waits(asked);
 		moving = resuming = true;
 		return bringBack(reason === 'missing', asked).then(async (moved) => {
@@ -1506,15 +1663,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			// Once its sign-off lands, the API would start another device beside a page that it does not know to be back.
 			const said = moved === 'unheard' && returned ? await Promise.race([report(true), new Promise<void>((done) => setTimeout(done, UNHEARD_MS))]) : undefined;
 			// The device that this start waited for has played, and can have replaced this one's play.
-			const own = async () => replaced ? restart(starts) : said === 'stop' || asked.held || moved === 'room' ? goOnHere() : playSelection();
+			const own = async () => quiet(asked.press) ? undefined : replaced ? restart(starts) : said === 'stop' || asked.held || moved === 'room' ? goOnHere() : playSelection();
 			if (mine === session && (moved === 'unanswered' || said === 'stop' || (moved === 'unheard' && unsure() && !asked.anyway))) {
 				moving = false;
 				return take(own, undefined, asked);
 			}
-			if (moved === 'room' && mine === session) await startBeside(own);
+			if (moved === 'room' && mine === session) await startBeside(asked.press, own);
 			else if (moved === 'unheard' && mine === session) {
 				risked = !!asked.anyway;
-				await startAlone(own);
+				await startAlone(asked.press, own);
 			}
 			if (mine !== session) return;
 			moving = false;
@@ -1589,7 +1746,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		get pending() { return pending; },
 		/** Counts how often Play was pressed while that waits. */
 		get called() { return called; },
-		cancelPending: () => drop(plays() ? 'Canceled.' : 'Canceled. Nothing plays here.'),
+		cancelPending(): void {
+			claimPlay(false);
+			drop(plays() ? 'Canceled.' : 'Canceled. Nothing plays here.');
+		},
 		/** Only a press on the offer comes here. It counts until that device is heard of again. */
 		playAnyway(): void {
 			if (!wanted || !pending?.offered) return;
@@ -1624,12 +1784,16 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				return player.announceQueue(`Could not reach ${solo!.label}. Nothing was started.`, true);
 			}
 			moving = true;
-			const moved = await handOff(device.device_id, from);
+			const { press } = media;
+			if (!from) leaving = press;
+			const moved = await pressMove(device.device_id, from);
+			leaving = undefined;
 			if (moved === undefined) return;
 			if (moved === 'no') player.announceQueue('Could not move playback.', true);
 			const session = mine, owner = from?.device_id ?? session.id;
+			const gaveBack = moved === 'replaced' && currentMove?.destination === owner && currentMove.source === owner;
 			// The other device could not start it and gave it back.
-			if (moved === 'replaced' && currentMove?.destination === owner && currentMove.source === owner) {
+			if (gaveBack) {
 				if (!from) await observe(owner, () => delivered?.seq === seen || currentMove?.destination !== owner || undefined);
 				await delivered?.done;
 				if (mine !== session) return;
@@ -1644,6 +1808,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (moved === false) moveFailed(from, 'Could not move playback.');
 			// It took the move and has not been heard from since; it may be playing out of reach, so this one stays quiet.
 			if (moved === 'unconfirmed') moveFailed(from, `Could not confirm playback on ${device.label}.`);
+			// Play left the start to this move, which has ended without one.
+			if (mine === session && !from && (gaveBack || !moved || moved === 'no') && media.press !== press && media.press.plays && !plays()) await media.playCurrent(undefined, undefined, false);
 			kick(0);
 		},
 
@@ -1652,9 +1818,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			if (moving || !mine || !device?.state?.track_id) return;
 			moving = true;
 			// Bringing over what plays adds no second device, unless that one is the one that may sound out of reach.
-			const asked: Asked = { seq: 0, since: Date.now(), anyway: unsure() && isPlaying(device) && device.device_id !== solo?.device_id };
+			const asked: Asked = { seq: 0, since: Date.now(), press: media.press, anyway: unsure() && isPlaying(device) && device.device_id !== solo?.device_id };
 			waits(asked);
-			const moved = await handOff(mine.id, device);
+			const moved = await pressMove(mine.id, device);
 			if (wanted !== asked) return;
 			waits();
 			if (moved === undefined) return;
@@ -1667,13 +1833,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 		async control(kind: 'play' | 'pause' | 'next' | 'previous'): Promise<void> {
 			const device = remote, session = mine;
-			if (moving || !device?.state) return;
+			if (moving || !session || !device?.state) return;
+			const press = sendControl();
 			try {
 				await send(device, { kind });
+				if (session !== mine) return;
+				press.worked();
 			} catch {
 				return player.announceQueue(`Could not reach ${device.label}.`, true);
-			}
-			if (session !== mine) return;
+			} finally { press.finish(); }
 			if (kind === 'play' || kind === 'pause') pin(device, { paused: kind === 'pause' });
 			if (kind === 'pause') resumableId = device.device_id;
 			kick(0);

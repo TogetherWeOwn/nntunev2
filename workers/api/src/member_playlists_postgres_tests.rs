@@ -238,6 +238,11 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     );
 
     let image = jpeg(2);
+    let bare = done(&mut db, &alice, Command::Read(&id)).await;
+    assert_eq!(
+        (bare["cover_url"].clone(), bare["cover_version"].clone()),
+        (json!(null), json!(0))
+    );
     done(&mut db, &alice, Command::SetCover(&id, image.clone())).await;
     done(&mut db, &alice, Command::SetCover(&copy_id, image.clone())).await;
     let shown = done(&mut db, &alice, Command::Read(&id)).await;
@@ -250,6 +255,15 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         "not_found"
     ));
     done(&mut db, &alice, Command::ClearCover(&id)).await;
+    // Without a cover there is no address, so only this tells that there has been one.
+    let bare = done(&mut db, &alice, Command::List).await["playlists"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id.as_str()).cloned())
+        .unwrap();
+    assert_eq!(
+        (bare["cover_url"].clone(), bare["cover_version"].clone()),
+        (json!(null), json!(2))
+    );
     assert!(is(
         run(&mut db, &bob, Command::ReadCover(&id)).await,
         "not_found"
@@ -285,7 +299,9 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     }
     let public = done(&mut db, &bob, Command::ReadPublic(&id)).await;
     assert_eq!(tracks(&public), [d.clone(), a.clone(), c.clone()]);
-    assert!(public.get("folder_id").is_none() && public.get("user_id").is_none());
+    for private in ["folder_id", "user_id", "cover_version"] {
+        assert!(public.get(private).is_none());
+    }
     assert!(is(
         run(&mut db, &bob, Command::ReadPublic(&copy_id)).await,
         "not_found"

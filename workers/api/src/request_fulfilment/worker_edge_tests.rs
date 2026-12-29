@@ -92,7 +92,7 @@ fn auto_popular_jobs_fetch_the_album_but_never_notify() {
 fn a_follow_up_waits_behind_requested_work_and_records_why_it_cannot_be_fetched() {
     let mut d = deps(confirmed_match());
     let missing = with_recording(&mut d, REC2, 2);
-    let wanted = follow_up(&missing.mbid, 0);
+    let wanted = follow_up(TargetKind::Recording, &missing.mbid, 0);
     block_on(d.store.insert(&wanted)).unwrap();
     enqueue(&d, "r1", recording());
     let mut member = d.store.job("r1").unwrap();
@@ -103,7 +103,7 @@ fn a_follow_up_waits_behind_requested_work_and_records_why_it_cannot_be_fetched(
     let waiting = d.store.job(&wanted.request_id).unwrap();
     assert_eq!(waiting.last_error.as_deref(), Some("waiting_for_slot"));
 
-    let unmatched = follow_up(REC3, 0);
+    let unmatched = follow_up(TargetKind::Recording, REC3, 0);
     let hints = d.mirror.hints[REC].clone();
     d.mirror.hints.insert(
         REC3.into(),

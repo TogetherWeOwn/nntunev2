@@ -259,9 +259,18 @@ fn slots(page: &Value) -> Vec<(i64, i64, String, String, bool)> {
         .collect()
 }
 
-fn gaps(listed: &[Track], page: &Value) -> Vec<(i16, i16, String)> {
-    let gaps = off_page(listed, page).into_iter();
-    gaps.map(|t| (t.disc, t.number, t.mbid.clone())).collect()
+/// The positions of `release` that the hourly check misses.
+async fn gaps(
+    db: &Client,
+    release: &str,
+    listed: &[Track],
+    available: &Playable,
+) -> Vec<(i16, i16, String)> {
+    let page = catalogue_detail::read(db, Kind::ReleaseGroup, release, None).await;
+    let gaps = off_page(listed, page.unwrap().as_ref(), release, available).unwrap();
+    gaps.into_iter()
+        .map(|t| (t.disc, t.number, t.mbid.clone()))
+        .collect()
 }
 
 #[tokio::test]
@@ -288,25 +297,30 @@ async fn the_page_lists_the_requested_release_slot_by_slot_and_the_hourly_check_
             shown["album"]["art_url"],
             format!("/v1/releases/{release}/art")
         );
-        assert!(gaps(&list, &shown).is_empty(), "{release}");
+        assert!(
+            gaps(&db, release, &list, &all).await.is_empty(),
+            "{release}"
+        );
     }
 
     // Nothing published: the hourly check reports every position, repeats included.
     let two = listed(&db, TWO_DISCS).await;
     let a = id("c21");
     let nothing = Playable::default();
-    let shown = page(&db, TWO_DISCS, &nothing).await;
-    assert_eq!(gaps(&two, &shown), [(1, 1, a.clone()), (2, 1, a.clone())]);
+    assert_eq!(
+        gaps(&db, TWO_DISCS, &two, &nothing).await,
+        [(1, 1, a.clone()), (2, 1, a.clone())]
+    );
 
     // Both discs open with a recording titled "Intro": only the first is published.
     let swap = listed(&db, SWAP).await;
-    let shown = page(&db, SWAP, &published(&[(SWAP, 1, 1)])).await;
-    assert_eq!(gaps(&swap, &shown), [(2, 1, id("c32"))]);
+    let first = published(&[(SWAP, 1, 1)]);
+    assert_eq!(gaps(&db, SWAP, &swap, &first).await, [(2, 1, id("c32"))]);
 
     // An EP missing its third track.
     let ep = listed(&db, EP).await;
-    let shown = page(&db, EP, &published(&[(EP, 1, 1), (EP, 1, 2), (EP, 1, 4)])).await;
-    assert_eq!(gaps(&ep, &shown), [(1, 3, id("c13"))]);
+    let three = published(&[(EP, 1, 1), (EP, 1, 2), (EP, 1, 4)]);
+    assert_eq!(gaps(&db, EP, &ep, &three).await, [(1, 3, id("c13"))]);
 
     // The explicit edition's audio never fills the clean edition's page.
     let clean = listed(&db, CLEAN).await;
@@ -315,7 +329,7 @@ async fn the_page_lists_the_requested_release_slot_by_slot_and_the_hourly_check_
     let silent: Vec<_> = (clean.iter())
         .map(|t| (t.disc, t.number, t.mbid.clone()))
         .collect();
-    assert_eq!(gaps(&clean, &shown), silent);
+    assert_eq!(gaps(&db, CLEAN, &clean, &explicit_only).await, silent);
     assert_eq!(shown["tracks"][2]["other_version"], true);
 
     // One byte-identical "Shared" FLAC behind both editions: each release keeps its
@@ -687,14 +701,17 @@ async fn a_tied_code_leaves_the_request_waiting_and_a_clean_delivery_completes_i
     // Listeners: the clean page gains nothing, the explicit page keeps playing.
     let now_playable = playable(&desk, &prior);
     let clean_list = listed(&db, TIE_CLEAN).await;
-    let shown = page(&db, TIE_CLEAN, &now_playable).await;
     let every: Vec<_> = (clean_list.iter())
         .map(|t| (t.disc, t.number, t.mbid.clone()))
         .collect();
-    assert_eq!(gaps(&clean_list, &shown), every);
+    assert_eq!(
+        gaps(&db, TIE_CLEAN, &clean_list, &now_playable).await,
+        every
+    );
     let explicit_list = listed(&db, TIE_EXPLICIT).await;
-    let shown = page(&db, TIE_EXPLICIT, &now_playable).await;
-    assert!(gaps(&explicit_list, &shown).is_empty());
+    assert!(gaps(&db, TIE_EXPLICIT, &explicit_list, &now_playable)
+        .await
+        .is_empty());
 
     // A week on, Sonari carries the clean album under the clean take's own code.
     let clean = [
@@ -733,10 +750,12 @@ async fn a_tied_code_leaves_the_request_waiting_and_a_clean_delivery_completes_i
     assert_eq!(notices, 1);
     // Listeners: both editions now play in full.
     let now_playable = playable(&desk, &prior);
-    let shown = page(&db, TIE_CLEAN, &now_playable).await;
-    assert!(gaps(&clean_list, &shown).is_empty());
-    let shown = page(&db, TIE_EXPLICIT, &now_playable).await;
-    assert!(gaps(&explicit_list, &shown).is_empty());
+    assert!(gaps(&db, TIE_CLEAN, &clean_list, &now_playable)
+        .await
+        .is_empty());
+    assert!(gaps(&db, TIE_EXPLICIT, &explicit_list, &now_playable)
+        .await
+        .is_empty());
 }
 
 #[tokio::test]

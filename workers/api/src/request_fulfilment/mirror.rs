@@ -242,7 +242,7 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
 const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
        WHERE r.mbid = CASE WHEN $1 THEN $2::text::uuid \
          ELSE (SELECT release_mbid FROM mb_recording WHERE mbid = $2::text::uuid) END) \
-     SELECT rel.mbid::text AS release, a.name AS artist_name, t.medium_no::int8 AS disc, \
+     SELECT rel.mbid::text AS release, a.name AS album_artist, t.medium_no::int8 AS disc, \
             t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
@@ -401,7 +401,7 @@ impl<C: PgQuery> PgMirror<C> {
         let (Some(first), true) = (rows.first(), rows.len() <= 200) else {
             return Ok(None);
         };
-        let artist: Option<String> = get(first, "artist_name")?;
+        let artist: Option<String> = get(first, "album_artist")?;
         let release_mbid: String = get(first, "release")?;
         let position = |row: &Row| -> Res<MbListedTrack> {
             let length: Option<i32> = get(row, "duration_ms")?;

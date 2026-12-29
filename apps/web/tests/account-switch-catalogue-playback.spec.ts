@@ -302,14 +302,17 @@ test('Play pressed before the new listener’s hidden list arrives waits for it,
 	expect(plays).toEqual([hiddenSong, open].map((song) => `B plays ${song!.mbid}`));
 });
 
-test('Play still starts when the hidden list never answers', async ({ context, page, origin }) => {
+test('Play starts nothing and says so when the hidden list never answers, and a picked song still plays', async ({ context, page, origin }) => {
 	const { plays, hold } = await serve(context, origin, 'empty', true);
 	await openTrendingAsA(page, origin);
 	hold('/v1/me/hidden', 'B');
 	await switchToB(context, origin);
 	await follow(page, surfaces['top songs'].path());
 	await surfaces['top songs'].press(page);
-	await expect.poll(() => plays).toHaveLength(1);
+	await expect(page.getByTestId('toast')).toContainText('so nothing started');
+	expect(plays).toEqual([]);
+	await pickHidden(page);
+	await expect.poll(() => plays).toEqual([`B plays ${songs('B', 'Chart')[0]!.mbid}`]);
 });
 
 test('a hidden list that arrives after a second switch is not used for the next listener', async ({ context, page, origin }) => {
@@ -446,15 +449,31 @@ async function signOutElsewhere(context: BrowserContext, origin: string) {
 
 for (const name of Object.keys(leftOpen) as LeftOpen[]) {
 	for (const ends of ['the list arrives', 'the wait runs out'] as const) {
-		test(`Play on ${name}, pressed after one missed switch, plays for the listener who pressed when ${ends}`, async ({ context, page, origin }) => {
+		test(`Play on ${name}, pressed after one missed switch, ${ends === 'the list arrives' ? 'plays for the listener who pressed when the list arrives' : 'starts nothing when the wait runs out, and plays once the list is there'}`, async ({ context, page, origin }) => {
 			const { plays, release, pressPlay, waitingPlays } = await openAcrossMissedSwitch(context, page, origin, name, '/v1/me/hidden');
 			await pressPlay();
 			await expectNothingStarted(page);
-			if (ends === 'the list arrives') release();
-			else await page.clock.runFor(2_000);
-			await expect.poll(waitingPlays).toBe(0);
-			await page.clock.resume();
-			const song = listed(name, 'B')[ends === 'the list arrives' ? 1 : 0]!;
+			if (ends === 'the wait runs out') {
+				await page.clock.runFor(2_000);
+				await expect(page.getByTestId('toast').filter({ hasText: 'We couldn’t check your hidden songs, so nothing started.' })).toBeVisible();
+				await expectNothingStarted(page);
+				expect(plays).toEqual([]);
+				const arrived = listRead(page, 'B');
+				release();
+				await arrived;
+				// Some of these pages let go of A's songs once the press finds B, so B opens the page again.
+				const [path, label] = leftOpen[name];
+				await page.clock.resume();
+				await follow(page, surfaces.trending.path());
+				await expect(rows(page).first()).toContainText('B Trending Song 1');
+				await follow(page, path);
+				await main(page).getByRole('button', { name: label, exact: true }).click();
+			} else {
+				release();
+				await expect.poll(waitingPlays).toBe(0);
+				await page.clock.resume();
+			}
+			const song = listed(name, 'B')[1]!;
 			await expect.poll(() => plays).toEqual([`B plays ${song.mbid}`]);
 			await expect(nowPlaying(page)).toContainText(song.title);
 		});
@@ -903,6 +922,114 @@ test('search without words comes back for the next listener after a sign-out, al
 	await page.waitForTimeout(500);
 	await expect(home).toBeVisible();
 	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+/** The server has named `who` and their library is stored. The start page of search shows earlier, as soon as the page asks. */
+const libraryArrived = (page: Page, who: Who) => expect.poll(() => page.evaluate(() => sessionStorage.getItem('nntune.library.session-binding.v1') ?? '')).toContain(binding(who));
+/** `who` is signed in and may search, but has no library. */
+const refuseLibrary = (context: BrowserContext, who: Who) => context.route('**/api/library', async (route) =>
+	(await route.request().headerValue('cookie'))?.includes(`sid=${who}`) ? route.fulfill({ status: 403, json: { code: 'forbidden', message: 'x', retryable: false } }) : route.fallback());
+
+/** /search without words, left open while A signs out and B signs in elsewhere. The page has B's library already. `tell` brings one of the words that the account changed, which come late. */
+async function searchBeforeLateWords(context: BrowserContext, page: Page, origin: string, library: 'open' | 'refused' = 'open') {
+	const { hold } = await serve(context, origin);
+	if (library === 'refused') await refuseLibrary(context, 'B');
+	await page.addInitScript(failCaches);
+	await page.addInitScript(() => addEventListener('storage', (event) => {
+		if (event.isTrusted && event.key === 'nntune.library.auth-transition.v1' && Reflect.get(window, 'late')) event.stopImmediatePropagation();
+	}, true));
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/search`);
+	const home = main(page).getByRole('link', { name: 'New releases', exact: true });
+	await expect(home).toBeVisible();
+	await signOutElsewhere(context, origin);
+	await expect(main(page)).toContainText('Sign in to search');
+	await page.evaluate(() => { Reflect.set(window, 'late', true); });
+	await switchToB(context, origin);
+	if (library === 'open') await libraryArrived(page, 'B');
+	await expect(home).toBeVisible();
+	const tell = () => page.evaluate(() => { dispatchEvent(new StorageEvent('storage', { key: 'nntune.library.auth-transition.v1', newValue: 'late' })); });
+	return { hold, home, tell };
+}
+
+for (const when of ['while the page asks for them', 'after the page has their library'] as const) test(`search without words comes back for the next listener when another late word comes ${when}`, async ({ context, page, origin }) => {
+	const { hold, home, tell } = await searchBeforeLateWords(context, page, origin);
+	const release = hold('/api/library', 'B');
+	const asked = page.waitForRequest('**/api/library');
+	await tell();
+	await asked;
+	if (when === 'after the page has their library') {
+		release();
+		await libraryArrived(page, 'B');
+	}
+	await tell();
+	release();
+	await libraryArrived(page, 'B');
+	await expect(home).toBeVisible();
+	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+test('search without words comes back for the next listener when the browser could not say who is signed in after a late word', async ({ context, page, origin }) => {
+	const { home, tell } = await searchBeforeLateWords(context, page, origin);
+	await cachesFail(page, 1_000);
+	await tell();
+	await page.waitForTimeout(500);
+	await expect(main(page)).toContainText('Sign in to search');
+	await cachesFail(page, 0);
+	await expect(home).toBeVisible();
+	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
+test('search without words does not ask a signed-in listener without a library to sign in, however many late words come', async ({ context, page, origin }) => {
+	const { home, tell } = await searchBeforeLateWords(context, page, origin, 'refused');
+	for (let words = 0; words < 3; words++) {
+		const refused = page.waitForResponse('**/api/library', { timeout: 1_000 }).catch(() => {});
+		await tell();
+		await refused;
+		await expect(home).toBeVisible();
+		await expect(main(page)).not.toContainText('Sign in to search');
+	}
+	await signOutElsewhere(context, origin);
+	await tell();
+	await expect(main(page)).toContainText('Sign in to search');
+});
+
+test('two search pages of a listener without a library do not keep each other asking', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await refuseLibrary(context, 'A');
+	await signIn(page, origin, 'A');
+	const second = await context.newPage();
+	for (const tab of [page, second]) {
+		const refused = tab.waitForResponse('**/api/library');
+		await tab.goto(`${origin}/search`);
+		await refused;
+	}
+	await page.waitForTimeout(1_000);
+	let asked = 0;
+	context.on('request', (request) => { if (new URL(request.url()).pathname === '/api/library') asked++; });
+	await page.waitForTimeout(4_000);
+	expect(asked).toBe(0);
+	for (const tab of [page, second]) {
+		await expect(main(tab).getByRole('link', { name: 'New releases', exact: true })).toBeVisible();
+		await expect(main(tab)).not.toContainText('Sign in to search');
+	}
+});
+
+test('two search pages that are both signed out do not keep each other asking', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await signIn(page, origin, 'A');
+	const second = await context.newPage();
+	for (const tab of [page, second]) {
+		await tab.goto(`${origin}/search`);
+		await expect(main(tab).getByRole('link', { name: 'New releases', exact: true })).toBeVisible();
+	}
+	await signOutElsewhere(context, origin);
+	for (const tab of [page, second]) await expect(main(tab)).toContainText('Sign in to search');
+	await page.waitForTimeout(1_000);
+	let asked = 0;
+	context.on('request', (request) => { if (new URL(request.url()).pathname === '/api/library') asked++; });
+	await page.waitForTimeout(4_000);
+	expect(asked).toBe(0);
 });
 
 // ── A press while someone else signs in, and one while the page still finds out who is signed in. ──

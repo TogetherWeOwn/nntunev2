@@ -300,6 +300,7 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .map(|value| value.to_string())
         .filter(|key| !key.is_empty());
     config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
+    config.request_follow_ups = crate::music_source_runtime::source_config_from_env(env).is_ok();
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     config.service_account_requests = crate::track_requests::service_limit(
         env_string(env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS").as_deref(),
@@ -9785,6 +9786,24 @@ impl Store for PgStore {
         .await
     }
 
+    async fn follow_up_stages(
+        &self,
+        kind: crate::request_fulfilment::TargetKind,
+        mbids: &[&str],
+    ) -> Result<HashMap<String, Option<String>>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let jobs = crate::request_fulfilment::follow_up_jobs(&client, kind, mbids)
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.1)).collect())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn member_request_job_states(
         &self,
         user_id: &str,
@@ -10887,6 +10906,10 @@ impl crate::turnstile::Verifier for SiteverifyTransport {
                 .with_body(Some(form.finish().into()));
             let request =
                 Request::new_with_init(TURNSTILE_SITEVERIFY_URL, &init).map_err(|_| ())?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Open: this waits for Turnstile without a limit. A limit would change sign-in."
+            )]
             let mut response = Fetch::Request(request).send().await.map_err(|_| ())?;
             if response.status_code() != 200 {
                 return Err(());
@@ -10955,6 +10978,10 @@ impl WorkerStripeTransport {
             init.with_body(Some(req.body.clone().into()));
         }
         let request = Request::new_with_init(&url, &init).map_err(|_| StripeError::transport())?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Open: this waits for Stripe without a limit. A limit would change billing."
+        )]
         let mut response = Fetch::Request(request)
             .send()
             .await
@@ -11759,6 +11786,24 @@ pub(crate) fn route_path(
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+const READY_CHECK_PATH: &str = "/internal/ready-check";
+
+// Only the default fetch handler gets the API's database-region placement.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn dispatch_ready_check(env: &Env) -> WorkerResult<()> {
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_redirect(worker::RequestRedirect::Manual);
+    let response = private_browser_custody::service_fetcher(env, "READY_CHECK")?
+        .fetch(format!("https://nntune-api{READY_CHECK_PATH}"), Some(init))
+        .await?;
+    if response.status() != 204 {
+        return Err(worker::Error::RustError("ready check refused".into()));
+    }
+    Ok(())
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 fn fulfilment_store(env: &Env) -> Result<PgStore, StoreError> {
     if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
         return Err(StoreError);
@@ -12108,6 +12153,18 @@ pub async fn dispatch(
     if path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
         let result = boxed(catalogue_art::public(&env, &path, req.method())).await;
         return finish_early(result, "/v1/art/{image}");
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if path == READY_CHECK_PATH {
+        // Only the cron's service binding sets this property. HTTP callers cannot set it.
+        let from_cron = context
+            .props::<serde_json::Value>()
+            .is_ok_and(|p| p["ready_check"] == true);
+        if req.method() != Method::Post || !from_cron {
+            return Response::error("Not found", 404);
+        }
+        boxed(crate::request_fulfilment::ready_check::run(&env, &trace_id)).await;
+        return Ok(Response::empty()?.with_status(204));
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if path == crate::request_fulfilment::runtime::CALLBACK_PATH {

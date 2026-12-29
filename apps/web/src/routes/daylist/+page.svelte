@@ -172,7 +172,7 @@
 		<div class="state">
 			{#if view.kind === 'error'}
 				<h1>Couldn’t load your Daylist</h1>
-				<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
+				<p class="note" role="alert">Something went wrong. {#if view.reference}<ErrorReference reference={view.reference} />{/if}</p>
 				<button type="button" class="pill" onclick={() => attempt++}>Try again</button>
 			{:else if view.kind === 'unsupported'}
 				<h1>This browser can’t show your Daylist</h1>

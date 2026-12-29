@@ -5,7 +5,7 @@
 	import Artwork from './Artwork.svelte';
 	import PlayerQueue from './PlayerQueue.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
-	import { claimPlay } from '../catalogue/play.js';
+	import { claimPlay } from '../latest.js';
 	import { queueTrackMenuActions } from '../settings/hidden.svelte.js';
 
 	let { page = false }: { page?: boolean } = $props();
