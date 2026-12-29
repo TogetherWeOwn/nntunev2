@@ -1224,6 +1224,78 @@ test('Chromium slow SW (3500 ms): a second member signing in 80 ms after Sign ou
 	}
 });
 
+for (const button of buttons) {
+	const { press, sent } = BUTTONS[button];
+	test(`Chromium ${button}: two rejected 401 links during first removal still save all three edits`, async ({ browser, site }) => {
+		test.setTimeout(90_000);
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+		try {
+			const other = await context.newPage();
+			await other.goto(`${site.origin}/auth/magic?token=b1`);
+			await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+			const third = await context.newPage();
+			await third.goto(`${site.origin}/auth/magic?token=b2`);
+			await expect(third.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+
+			const page = await edit(context, site, button, 3, 1250);
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await sleep(120);
+			site.magicFailStatus = 401;
+			const r1 = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+			await other.getByRole('button', { name: /sign in with this link/i }).click();
+			expect((await r1).status()).toBe(401);
+
+			await sleep(180);
+			site.magicFailStatus = 401;
+			const r2 = third.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+			await third.getByRole('button', { name: /sign in with this link/i }).click();
+			expect((await r2).status()).toBe(401);
+
+			await page.waitForURL('**/login', { timeout: 20_000 });
+			expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+		} finally {
+			await context.close();
+		}
+	});
+}
+
+test('Chromium the account menu: rejected 401 link followed by genuine 200 switch keeps Member B signed in', async ({ browser, site }) => {
+	test.setTimeout(90_000);
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'allow' });
+	try {
+		const other = await context.newPage();
+		await other.goto(`${site.origin}/auth/magic?token=b1`);
+		await expect(other.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+		const third = await context.newPage();
+		await third.goto(`${site.origin}/auth/magic?token=b2`);
+		await expect(third.getByRole('button', { name: /sign in with this link/i })).toBeEnabled();
+
+		const page = await edit(context, site, 'the account menu', 3, 1250);
+		await BUTTONS['the account menu'].press(page);
+		await sleep(120);
+		site.magicFailStatus = 401;
+		const r1 = other.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await other.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await r1).status()).toBe(401);
+
+		await sleep(180);
+		site.magicUser = 'B';
+		site.magicFailStatus = 0;
+		const r2 = third.waitForResponse((res) => res.url().includes('/v1/auth/magic/finish'), { timeout: 20_000 });
+		await third.getByRole('button', { name: /sign in with this link/i }).click();
+		expect((await r2).status()).toBe(200);
+
+		await sleep(2500);
+		expect(site.outs).toEqual([]);
+		expect(site.signedIn.has('B')).toBe(true);
+		expect((await context.request.get(`${site.origin}/v1/me/playlists`)).status()).toBe(200);
+		expect(site.songs()).toBeGreaterThanOrEqual(4);
+	} finally {
+		await context.close();
+	}
+});
+
 test.describe('Firefox', () => {
 	const CLOSE_RUNS = 10;
 

@@ -1314,24 +1314,32 @@ async function drainInterruptedWrites(
 ): Promise<void> {
 	const batch = hold.interrupted.splice(0);
 	if (!batch.length) return;
-	const freshOwner = await capturePlaylistAccount();
+	const genBeforeCapture = generation();
+	let freshOwner = await capturePlaylistAccount();
+	if (!freshOwner && hold.holding && !isStopped()) {
+		await signInSettled().catch(() => {});
+		if (hold.holding && !isStopped()) freshOwner = await capturePlaylistAccount();
+	}
 	if (isStopped()) {
 		abortSignOutHold(hold);
 		return;
 	}
 	const expectedGen = getExpectedGen();
 	if (!freshOwner) {
-		if (generation() !== expectedGen) hold.interrupted.unshift(...batch);
+		if (hold.holding && (generation() !== expectedGen || generation() !== genBeforeCapture)) {
+			hold.interrupted.unshift(...batch);
+		}
 		return;
 	}
 	if (expectedGen && freshOwner.generation !== expectedGen) {
-		hold.interrupted.unshift(...batch);
+		if (hold.holding) hold.interrupted.unshift(...batch);
 		return;
 	}
 	hold.epoch = getPlaylistEpoch();
 	const resumedAt = hold.epoch;
 	const binding = hold.binding();
 	const laneTail = new Map<string, Promise<void>>();
+	const requeue: PendingWriteEntry[] = [];
 	const all: Promise<void>[] = [];
 	for (const item of batch) {
 		const prev = item.lane ? laneTail.get(item.lane) : item.id ? laneTail.get(item.id) : undefined;
@@ -1343,7 +1351,7 @@ async function drainInterruptedWrites(
 			}
 			if (isStopped()) return;
 			if (!freshOwner.isCurrent()) {
-				if (hold.holding && generation() !== getExpectedGen()) hold.interrupted.push(item);
+				if (hold.holding) requeue.push(item);
 				return;
 			}
 			const freshApi = new PlaylistClient({
@@ -1355,8 +1363,8 @@ async function drainInterruptedWrites(
 			try {
 				await item.send(freshApi);
 			} catch {
-				if (item.started && item.wirePromise && hold.holding && !isStopped() && generation() !== getExpectedGen()) {
-					hold.interrupted.push(item);
+				if (hold.holding && !isStopped() && !freshOwner.isCurrent()) {
+					requeue.push(item);
 				}
 			} finally {
 				const count = (hold.resumingEpochs.get(item.at) ?? 1) - 1;
@@ -1369,6 +1377,9 @@ async function drainInterruptedWrites(
 		all.push(work);
 	}
 	await Promise.all(all);
+	if (requeue.length && hold.holding && !isStopped()) {
+		hold.interrupted.unshift(...requeue);
+	}
 }
 
 /**

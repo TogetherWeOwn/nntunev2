@@ -1928,6 +1928,145 @@ it('fails closed with Sign-out interrupted after the grace period when session r
 	}
 });
 
+const threeRemovals = async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting: ((reply: Response) => void)[] = [], { signOut } = await import('../shell/sign-out.js');
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json({ folders: [], playlists: [row('a', 'Mix')] });
+		return url.endsWith('/logout') ? new Response(null, { status: 204 }) : new Promise<Response>((resolve) => waiting.push(resolve));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	void store.removeTrack('a', MBID(3));
+	const out = signOut(), sent = (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count));
+	await sent(1);
+	const answer = (at: number, reply = new Response(null, { status: 204 })) => waiting[at]!(reply);
+	return { out, sent, answer, writes: () => calls().filter((call) => !call.startsWith('GET')) };
+};
+const THREE_REMOVED = [1, 2, 3].map((n) => `DELETE /v1/me/playlists/a/tracks/${MBID(n)}`);
+
+it('preserves queued edits in order across two same-session rotations while the first DELETE is held', async () => {
+	prove(BINDING_A, 'first');
+	let probeCount = 0;
+	sessions = () => {
+		probeCount++;
+		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	};
+	const { out, sent, answer, writes } = await threeRemovals();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(1));
+	await turn();
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(2));
+	await turn();
+	answer(0);
+	await sent(2);
+	answer(1);
+	await sent(3);
+	answer(2);
+	await out;
+	expect(writes()).toEqual([...THREE_REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('preserves remaining queued edits without duplicating an in-flight resumed DELETE on a second rotation', async () => {
+	prove(BINDING_A, 'first');
+	let probeCount = 0;
+	sessions = () => {
+		probeCount++;
+		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	};
+	const { out, sent, answer, writes } = await threeRemovals();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(1));
+	await turn();
+	answer(0);
+	await sent(2);
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(2));
+	await turn();
+	answer(1);
+	await sent(3);
+	answer(2);
+	await out;
+	expect(writes()).toEqual([...THREE_REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('aborts queued edits and skips logout when a second rotation reveals a real account switch', async () => {
+	prove(BINDING_A, 'first');
+	let probeCount = 0;
+	let currentBinding = BINDING_A;
+	sessions = () => {
+		probeCount++;
+		return Response.json({ session_binding: currentBinding, same_member: currentBinding === BINDING_A, ended: false });
+	};
+	const { out, answer, writes } = await threeRemovals();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(1));
+	await turn();
+	currentBinding = BINDING_B;
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(2));
+	await turn();
+	answer(0);
+	await out;
+	expect(writes()).toEqual([THREE_REMOVED[0]]);
+	expect(window.location.href).toBe('/library');
+});
+
+it('preserves queued edits in order across two locked 401 rotations without originalBinding', async () => {
+	let exclusiveHeld = false;
+	const waiters: Array<() => void> = [];
+	const releaseExclusive = () => {
+		exclusiveHeld = false;
+		const ready = waiters.splice(0);
+		for (const wake of ready) wake();
+	};
+	vi.stubGlobal('navigator', {
+		...globalThis.navigator,
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+				if (name !== AUTH_LOCK) return cb({ name, mode: opts?.mode ?? 'exclusive' });
+				const mode = opts?.mode ?? 'exclusive';
+				if (opts?.ifAvailable) return cb(exclusiveHeld ? null : { name, mode });
+				while (exclusiveHeld) await new Promise<void>((resolve) => waiters.push(resolve));
+				if (mode === 'exclusive') exclusiveHeld = true;
+				try {
+					return await cb({ name, mode });
+				} finally {
+					if (mode === 'exclusive') releaseExclusive();
+				}
+			}
+		}
+	});
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Promise<Response>(() => {}) as unknown as Response;
+	const { out, sent, answer, writes } = await threeRemovals();
+	const markerId = () => (JSON.parse(kept.get(PENDING_SIGN_OUT_KEY) ?? 'null') as { id?: string } | null)?.id;
+	await vi.waitFor(() => expect(markerId()).toBeTruthy());
+	const id0 = markerId();
+	const { runAuthMutation } = await import('../auth-fence.js');
+	await runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+	await vi.waitFor(() => expect(markerId() && markerId() !== id0).toBe(true));
+	const id1 = markerId();
+	await runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+	await vi.waitFor(() => expect(markerId() && markerId() !== id1).toBe(true));
+	answer(0);
+	await sent(2);
+	answer(1);
+	await sent(3);
+	answer(2);
+	await out;
+	expect(writes()).toEqual([...THREE_REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
 it('preserves concurrent mixed add() edits to two playlists across a rejected 401 rotation when one finishes earlier', async () => {
 	prove(BINDING_A, 'first');
 	sessions = () => Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
