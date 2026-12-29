@@ -1,4 +1,5 @@
 import { untrack } from 'svelte';
+import { actingListener } from '../auth-fence.js';
 import { saved, type SavedTarget } from '../library/saved.svelte.js';
 import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 
@@ -13,6 +14,7 @@ export async function togglePublicSave({
 	target: SavedTarget;
 	revalidate: (nextOwner: ListenerOwner) => Promise<SavedTarget | null>;
 }): Promise<boolean> {
+	const presser = actingListener();
 	const current = owner ?? untrack(() => listener.current);
 	if (current?.isCurrent()) {
 		saved.sync();
@@ -22,7 +24,7 @@ export async function togglePublicSave({
 	current?.ensureCurrent();
 	if (wasSaved) return false;
 	const nextOwner = await listener.acquire();
-	if (!nextOwner || !nextOwner.isCurrent()) return false;
+	if (!nextOwner || !nextOwner.isCurrent() || (presser && !presser.isCurrent())) return false;
 	let fresh: SavedTarget | null;
 	try {
 		fresh = await revalidate(nextOwner);

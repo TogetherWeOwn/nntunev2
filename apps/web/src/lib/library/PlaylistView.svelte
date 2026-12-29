@@ -70,13 +70,6 @@
 	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
-	$effect(() => {
-		void listener.revision;
-		untrack(() => {
-			void memberPlaylists.load();
-			void tasteExclusions.load();
-		});
-	});
 	let ended = () => {};
 	const settle = () => { ended(); leaving.page = undefined; };
 	beforeNavigate(({ willUnload }) => { if (!willUnload) leaving.page = new Promise((resolve) => (ended = resolve)); });
@@ -88,8 +81,21 @@
 	$effect(() => {
 		const wanted = id;
 		void attempt;
-		void listener.revision;
+		const off = listener.onSwitch((reason) => {
+			query = '';
+			sort = 'custom';
+			view = 'list';
+			// A generation change ends the old session. Only a completed sign-in or
+			// discovery of a missed switch lets us read this playlist again.
+			if (reason === 'fence' || reason === 'local' || reason === 'transition') {
+				clearPlaylist();
+				status = { kind: 'signin' };
+			} else if (reason !== 'expired' || loadedOwner) {
+				void open(wanted);
+			}
+		});
 		untrack(() => void open(wanted));
+		return off;
 	});
 
 	$effect(() => {
@@ -112,25 +118,31 @@
 		} catch {}
 	}
 
-	async function open(wanted: string) {
+	function clearPlaylist() {
 		abort?.abort();
-		const { signal } = (abort = new AbortController());
-		status = { kind: 'loading' };
 		read = null;
 		loadedOwner = null;
 		resolved = new Map();
 		recommended = [];
 		refreshing = false;
+	}
+
+	async function open(wanted: string) {
+		clearPlaylist();
+		const { signal } = (abort = new AbortController());
+		status = { kind: 'loading' };
 		let owner: ListenerOwner | undefined;
 		try {
 			owner = await listener.acquire(signal);
 			if (signal.aborted) return;
 			if (!owner) return void (status = { kind: 'error' });
+			loadedOwner = owner;
+			void memberPlaylists.load();
+			void tasteExclusions.load();
 			const found = await memberPlaylists.read(wanted, signal);
 			if (signal.aborted || !owner.ensureCurrent()) return;
 			if (!found) return void (status = { kind: 'missing' });
 			const cache = cacheOf(owner);
-			loadedOwner = owner;
 			read = found;
 			resolved = new Map(cache);
 			await readTracks(owner, found.playlist.track_mbids, signal, cache);

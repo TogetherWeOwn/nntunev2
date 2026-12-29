@@ -23,10 +23,12 @@
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
 	let {
-		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', showArt = true, likes,
+		rows, label, onplay, searchResults = false, playingId = null, playing = false, highlightId = null, view = 'list', showArt = true, likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly Row[]; label: string; onplay: (row: Row & PickedRow) => void;
+		/** A public Search result can be chosen by the listener opening the menu. Playback still uses the row owner. */
+		searchResults?: boolean;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact'; showArt?: boolean;
 		likes?: (row: Row) => RowLike | undefined;
 		onplaynext?: (row: Row) => void; onqueue?: (row: Row) => void; onradio?: (row: Row) => void; oncopylink?: (row: Row) => void; onshare?: (row: Row) => void;
@@ -83,8 +85,7 @@
 			} });
 	}
 
-	function actionsFor(row: Row): MenuAction[] {
-		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
+	function actionsFor(row: Row, owner: ListenerOwner | null): MenuAction[] {
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
 		const add = row.playable && songs.length ? [addToPlaylistAction(songs)] : [];
@@ -188,11 +189,12 @@
 	}
 
 	function openMenu(row: Row, invoker: HTMLElement, point?: { x: number; y: number }) {
-		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
+		// ContextMenu checks the opener across all submenus, including sign-ins that storage refused.
+		const owner = searchResults ? null : ownerOfItem(row) ?? untrack(() => listener.current);
 		if (owner && !owner.ensureCurrent()) return;
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
 		menuHeartRow = likes?.(row) ? row : undefined;
-		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), owner, ...point };
+		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row, owner)), owner, ...point };
 	}
 
 	const pick = (row: Row) => onplay(row as Row & PickedRow);

@@ -11,14 +11,16 @@
 	$effect(() => {
 		const revision = listener.revision;
 		settled = false;
-		failure = null;
+		// A refused press can itself reveal a switch. Keep its retry message while settings reload.
+		if (untrack(() => failure?.reference)) failure = null;
 		void untrack(() => memberSettings.load()).then(() => { if (listener.revision === revision) settled = true; });
 	});
 
 	async function toggle(key: 'email_news' | 'email_new_music') {
+		const at = listener.revision;
 		failure = null;
 		await memberSettings.update({ [key]: !memberSettings.value[key] } satisfies Partial<MemberSettings>).catch((cause: unknown) => {
-			failure = { reference: cause instanceof ApiError ? cause.requestId : undefined };
+			failure = { reference: listener.revision === at && cause instanceof ApiError ? cause.requestId : undefined };
 		});
 	}
 </script>

@@ -34,13 +34,13 @@
 </script>
 
 {#snippet songTable()}
-	<TrackTable {onradio} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
+	<TrackTable searchResults {onradio} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
 		onplay={(row) => onplay(songs, songs.find((track) => playId(track) === row.id), row.id)}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet lyricsTable()}
-	<TrackTable {onradio} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
+	<TrackTable searchResults {onradio} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
 		onplay={(row) => onplay(lyrics, lyrics.find((track) => playId(track) === row.id), row.id)}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>

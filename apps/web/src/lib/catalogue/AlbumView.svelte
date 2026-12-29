@@ -1,6 +1,7 @@
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { goto } from '$app/navigation';
+	import { openedBy } from '../interactions/opened-by.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { listener, ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
@@ -45,7 +46,8 @@
 			if (signal.aborted) return undefined;
 			const { album } = detail;
 			if (album.artist_mbid) {
-				cardsRead = readArtist(owner, album.artist_mbid, signal, playableOnly).then((artist) => artist.albums, () => []);
+				// A pending save still needs the edition after the listener navigates away.
+				cardsRead = readArtist(owner, album.artist_mbid, AbortSignal.timeout(30_000), playableOnly).then((artist) => artist.albums, () => []);
 				void cardsRead.then((found) => { if (!signal.aborted && owner.isCurrent()) cards = found; });
 			}
 			return detail;
@@ -92,25 +94,24 @@
 	});
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 	async function toggleSaveAlbum(album: AlbumDetail['album']) {
-		const id = pageId(album);
+		const id = pageId(album), release = mbid;
 		const owner = ownerOfItem(album);
 		const wasSaved = saved.has('album', savedId(id, cards));
-		const wasCurrent = owner?.isCurrent();
+		const asPresser = openedBy();
 		const from = (await cardsRead) ?? cards;
-		if (wasCurrent && !owner?.ensureCurrent()) return;
 		const { title, art_url } = cardFor(id, from) ?? album;
-		await togglePublicSave({
+		await asPresser(() => void togglePublicSave({
 			owner,
 			wasSaved,
 			target: { kind: 'album', ...savedIds(id, from), title, subtitle: album.artist ?? '', artPath: art_url },
 			revalidate: async (nextOwner) => {
 				const playableOnly = await catalogueVisibility.playableOnly();
 				if (!nextOwner.isCurrent()) return null;
-				const fresh = await readAlbum(nextOwner, mbid, nextOwner.signal, playableOnly);
+				const fresh = await readAlbum(nextOwner, release, nextOwner.signal, playableOnly);
 				if (!nextOwner.isCurrent()) return null;
 				return { kind: 'album', id: pageId(fresh.album), title: fresh.album.title, subtitle: fresh.album.artist ?? '', artPath: fresh.album.art_url };
 			}
-		});
+		}));
 	}
 </script>
 
