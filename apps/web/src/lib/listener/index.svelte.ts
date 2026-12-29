@@ -53,7 +53,11 @@ function createListenerHost() {
 			'storage',
 			({ key, oldValue, newValue }) => {
 				if (key === LIBRARY_AUTH_TRANSITION_KEY && !(oldValue != null && newValue === null)) {
-					retire(undefined, typeof newValue === 'string' && newValue.startsWith('signin:') ? 'signin' : 'transition');
+					const reason = typeof newValue === 'string' && newValue.startsWith('signin:') ? 'signin' : 'transition';
+					const held = peek();
+					// A refused library read (403) sends the same word as a sign-out, but the generation stays.
+					if (reason === 'transition' && held?.isCurrent()) notifySwitch(reason, held);
+					else retire(undefined, reason);
 				}
 			},
 			{ signal: watcher.signal }

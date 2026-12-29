@@ -1541,3 +1541,18 @@ test('Home Save during another tab’s sign-in sends nothing and the next press 
 	await expect.poll(() => stored).toEqual([`B saves ${album}`]);
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('search results stay when another tab of the same listener is refused the library', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await refuseLibrary(context, 'A');
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/search?q=synthetic`);
+	const song = main(page).getByText('A Search Song 1').first();
+	await expect(song).toBeVisible();
+	const heard = page.evaluate(() => new Promise<void>((resolve) => addEventListener('storage', ({ key, newValue }) => { if (key === 'nntune.library.auth-transition.v1' && newValue) resolve(); })));
+	await (await context.newPage()).goto(`${origin}/search`);
+	await heard;
+	await page.waitForTimeout(500);
+	await expect(song).toBeVisible();
+	await expect(main(page)).not.toContainText('Searching for');
+});

@@ -18,10 +18,12 @@ function storage() {
 
 let who: string;
 let writes: string[];
+let listFails: boolean;
 beforeEach(() => {
 	vi.resetModules();
 	who = 'A';
 	writes = [];
+	listFails = false;
 	vi.stubGlobal('location', { pathname: '/home' });
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: storage(), sessionStorage: storage() }));
 	window.localStorage.setItem(AUTH_GENERATION_KEY, 'original');
@@ -33,6 +35,7 @@ beforeEach(() => {
 		if (pathname === '/v1/me/likes/session') return Response.json({ session_binding: who.repeat(42) + 'A', items: [] });
 		if (pathname === '/v1/me/library') return Response.json({ items: [] });
 		if (method === 'PUT') return Response.json({ ...target, art_path: null, saved_at: 10, pinned_at: null });
+		if (listFails && pathname === '/v1/me/playlists' && method === 'GET') return Response.json({}, { status: 503 });
 		if (pathname === '/v1/me/playlists' && method === 'GET') return Response.json({ playlists: [], folders: [] });
 		if (method === 'POST') return Response.json({ id, name: 'My playlist', description: '', is_public: false, folder_id: null, track_count: 0, cover_url: null, updated_at: 1 }, { status: 201 });
 		return Response.json({}, { status: 404 });
@@ -106,6 +109,13 @@ for (const action of ['save', 'playlist', 'folder'] as const) {
 		await vi.waitFor(() => expect(writes).toEqual(expected[action]()));
 	});
 }
+
+it('Create playlist still sends its request when the playlist list cannot be read', async () => {
+	listFails = true;
+	const { createPlaylistAndOpen } = await import('../library/playlist-menu.js');
+	await createPlaylistAndOpen(undefined, null);
+	expect(writes).toEqual(['A POST /v1/me/playlists']);
+});
 
 it('a press cannot transfer to the listener who signs in while it waits for the browser', async () => {
 	const { listener } = await import('./index.svelte.js');

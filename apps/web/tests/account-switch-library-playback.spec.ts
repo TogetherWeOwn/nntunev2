@@ -317,3 +317,19 @@ test('Pause keeps working while a playlist that holds the playing song loads', a
 	await expect(nowPlaying(page)).toContainText('A Picks 1');
 	expect(plays).toEqual(['A plays A Picks 1']);
 });
+
+test('an open playlist and its unsaved details stay when another tab of the same listener is refused the library', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await context.route('**/api/library', (route) => route.fulfill({ status: 403, json: { code: 'forbidden', message: 'x', retryable: false } }));
+	await signIn(page, origin, 'A');
+	await open(page, 'A', 'playlist');
+	await pageMenu(page, 'Edit details');
+	const name = page.getByRole('dialog', { name: 'Edit details' }).getByLabel('Name');
+	await name.fill('Not saved yet');
+	const heard = page.evaluate(() => new Promise<void>((resolve) => addEventListener('storage', ({ key, newValue }) => { if (key === 'nntune.library.auth-transition.v1' && newValue) resolve(); })));
+	await (await context.newPage()).goto(`${origin}/search`);
+	await heard;
+	await page.waitForTimeout(500);
+	await expect(name).toHaveValue('Not saved yet');
+	await expect(main(page)).toContainText('A Picks 1');
+});

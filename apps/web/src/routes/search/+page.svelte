@@ -148,7 +148,8 @@
 	let reload = $state(0);
 	let crossTabFence = false;
 
-	$effect(() => listener.onSwitch((reason) => {
+	$effect(() => listener.onSwitch((reason, told) => {
+		if (told?.isCurrent()) return;
 		shown = browse = undefined;
 		if (reason === 'local') {
 			signedOutHere = true;

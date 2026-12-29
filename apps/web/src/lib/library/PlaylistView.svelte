@@ -81,7 +81,8 @@
 	$effect(() => {
 		const wanted = id;
 		void attempt;
-		const off = listener.onSwitch((reason) => {
+		const off = listener.onSwitch((reason, told) => {
+			if (told?.isCurrent()) return;
 			query = '';
 			sort = 'custom';
 			view = 'list';

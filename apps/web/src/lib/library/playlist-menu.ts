@@ -69,7 +69,7 @@ export async function createPlaylistAndOpen(folder?: string, owner?: ListenerOwn
 	try {
 		if (owner === null && !folder) {
 			await memberPlaylists.load();
-			if (!scope.isCurrent() || memberPlaylists.status !== 'ready') return;
+			if (!scope.isCurrent()) return;
 		}
 		await memberPlaylists.create({ folder }, done);
 	} finally { creating.delete(scope); }

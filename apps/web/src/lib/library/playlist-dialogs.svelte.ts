@@ -13,8 +13,8 @@ let watched = false;
 function ensureWatched() {
 	if (watched) return;
 	watched = true;
-	listener.onSwitch((reason) => {
-		if (reason !== 'expired') request = null;
+	listener.onSwitch((reason, told) => {
+		if (reason !== 'expired' && !told?.isCurrent()) request = null;
 	});
 }
 
