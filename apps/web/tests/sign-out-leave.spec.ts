@@ -256,6 +256,24 @@ for (const button of buttons) {
 		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
 	});
 
+	test(`${button}: a member who closes the tab while edits wait, and then stays, keeps all three edits and is signed out once`, async ({ context, site }) => {
+		const page = await edit(context, site, button, 3, 400);
+		const asked: string[] = [];
+		page.on('dialog', (dialog) => {
+			asked.push(dialog.type());
+			void (dialog.type() === 'beforeunload' ? dialog.dismiss() : dialog.accept());
+		});
+		await press(page);
+		await sleep(140);
+		await page.close({ runBeforeUnload: true });
+		await page.waitForURL('**/login');
+		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+		await page.reload();
+		await sleep(500);
+		expect(asked.filter((type) => type === 'beforeunload'), 'only the closed tab asks').toHaveLength(1);
+		expect(site.outs).toEqual([sent]);
+	});
+
 	test(`${button}: opening another app tab while edits wait keeps all three edits and signs out once`, async ({ context, site }) => {
 		const page = await edit(context, site, button, 3, 1500);
 		page.on('dialog', (dialog) => void dialog.accept());
@@ -300,7 +318,10 @@ for (const button of buttons) {
 
 	test(`${button}: an edit without an answer holds the sign-out up for about five seconds, and the button says so`, async ({ context, site }) => {
 		const page = await edit(context, site, button, 1, 20_000);
-		page.on('dialog', (dialog) => void dialog.accept());
+		page.on('dialog', (dialog) => {
+			expect(dialog.type(), 'the sign-out itself does not ask').not.toBe('beforeunload');
+			void dialog.accept();
+		});
 		const from = Date.now();
 		await press(page);
 		await expect(page.getByRole(button === 'the account menu' ? 'menuitem' : 'button', { name: /^Signing out/ })).toBeVisible();
@@ -324,6 +345,15 @@ for (const button of buttons) {
 		expect([site.outs, site.signedIn.has('B')]).toEqual([[], true]);
 	});
 }
+
+test('someone who signs in on a page with an edit of the member before is not asked about it', async ({ context, site }) => {
+	const page = await edit(context, site, 'the account menu', 1, 20_000), asked: string[] = [];
+	page.on('dialog', (dialog) => { asked.push(dialog.type()); void dialog.accept(); });
+	await follow(page, '/auth/magic?token=b');
+	await page.getByRole('button', { name: /sign in with this link/i }).click();
+	await page.waitForURL('**/library');
+	expect(asked).toEqual([]);
+});
 
 test('Sign out everywhere asks before the wait, and Cancel sends nothing', async ({ context, site }) => {
 	const page = await edit(context, site, 'Sign out everywhere', 1, 4000);
