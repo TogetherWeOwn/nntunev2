@@ -573,8 +573,9 @@ describe('sign-out-sw.js', () => {
 			verifyBinding: true
 		});
 		setTimeout(() => auth.release(), 80);
-		await sw.drain();
+		await Promise.all(leave.waits);
 		watch.release();
+		await sw.drain();
 		expect(leave.reply()).toEqual({ ok: true });
 		expect(calls).toEqual([
 			'GET https://api.nntune.test/v1/me/likes/session',

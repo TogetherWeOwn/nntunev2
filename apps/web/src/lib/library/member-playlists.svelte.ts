@@ -772,7 +772,6 @@ function createMemberPlaylists() {
 	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
 		void registerSignOutWorker();
-		void captureSessionBinding();
 		const at = epoch, entry: PendingWriteEntry = { at, id, lane, send, started: false };
 		activeWrites.push(entry);
 		const api = client(at, entry), others = edits, earlier = id && lanes.get(id);
