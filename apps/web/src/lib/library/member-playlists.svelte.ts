@@ -1189,6 +1189,7 @@ export async function afterEdits(
 			sw = worker;
 		}
 		if (!sw || stale || disarmed || left || sent || generation() !== signIn || authPending()) return;
+		const target = sw;
 		const locks = globalThis.navigator?.locks;
 		if (!locks || typeof MessageChannel === 'undefined') return;
 		try {
@@ -1208,7 +1209,7 @@ export async function afterEdits(
 				};
 				armPosted = true;
 				try {
-					sw.postMessage({ type: 'arm', id: watchId, lock: watchLock, base, path, fromGen: signIn, nextGen: next }, [channel.port2]);
+					target.postMessage({ type: 'arm', id: watchId, lock: watchLock, base, path, fromGen: signIn, nextGen: next }, [channel.port2]);
 				} catch {
 					clearTimeout(timer);
 					try { channel.port1.close(); } catch {}
