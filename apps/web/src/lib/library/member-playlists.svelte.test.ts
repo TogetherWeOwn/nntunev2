@@ -1440,7 +1440,7 @@ it('does not hold AUTH_LOCK across a stalled session binding probe on load()', a
 	try {
 		await loaded([row('a', 'Mix')]);
 		await vi.waitFor(() => expect(sessionCalls).toBe(1));
-		exclusiveAvailable = await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => Boolean(lock));
+		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
 		expect(authLockHeldDuringFetch).toBe(false);
 		expect(exclusiveAvailable).toBe(true);
 	} finally {
@@ -1482,7 +1482,7 @@ it('times out a stalled session re-verification probe without holding AUTH_LOCK 
 		stallSession = true;
 		switchAccount(true);
 		await vi.waitFor(() => expect(stalledCalls).toBe(1));
-		exclusiveAvailable = await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => Boolean(lock));
+		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
 		expect(authLockHeldDuringFetch).toBe(false);
 		expect(exclusiveAvailable).toBe(true);
 		await vi.advanceTimersByTimeAsync(2500);
