@@ -152,6 +152,8 @@ pub struct Config {
     pub(crate) track_requests_owner: Option<String>,
     pub(crate) track_requests_seed_key: Option<String>,
     pub(crate) track_requests_paid: bool,
+    /// Whether the hourly ready check can queue what a ready album lacks.
+    pub(crate) request_follow_ups: bool,
     pub(crate) service_account_requests: u32,
     pub play_grant_secret: Option<Vec<u8>>,
     pub meter_sink_secret: Option<Vec<u8>>,
@@ -230,6 +232,7 @@ impl Config {
             track_requests_owner: None,
             track_requests_seed_key: None,
             track_requests_paid: false,
+            request_follow_ups: false,
             service_account_requests: crate::track_requests::SERVICE_DEFAULT_REQUESTS,
             play_grant_secret: None,
             meter_sink_secret: None,
@@ -1624,6 +1627,15 @@ pub trait Store {
         &self,
         _user_id: &str,
     ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+    /// The stage of the follow-up work on each target that has a job, if any is still planned.
+    fn follow_up_stages(
+        &self,
+        _kind: crate::request_fulfilment::TargetKind,
+        _mbids: &[&str],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, Option<String>>, StoreError>>
+    {
         async { Ok(Default::default()) }
     }
     fn retry_owner_request(
@@ -11340,7 +11352,7 @@ pub(crate) mod tests {
         include!("paid_invite_clock_tests.rs");
     }
 
-    mod track_requests_http {
+    pub(crate) mod track_requests_http {
         include!("track_requests_http_tests.rs");
     }
 
@@ -11570,6 +11582,8 @@ pub(crate) mod tests {
         track_requests: RefCell<Vec<crate::track_requests::TrackRequestRow>>,
         track_supporters: RefCell<Vec<(String, String, u64)>>,
         track_job_states: RefCell<HashMap<String, String>>,
+        follow_up_stages: RefCell<HashMap<String, Option<String>>>,
+        plays_nothing: RefCell<HashSet<String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         search_results: RefCell<crate::catalogue_search::SearchResults>,
         mirror_credit: RefCell<Option<crate::catalogue_credit::Credit>>,
@@ -11607,6 +11621,9 @@ pub(crate) mod tests {
         failed_playable_reads: RefCell<Vec<usize>>,
         artist_lists: RefCell<HashMap<ArtistList, Vec<String>>>,
         group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
+        /// Answers `group_editions` instead of `group_pages`.
+        #[cfg(feature = "postgres-tests")]
+        mirror: Option<tokio_postgres::Client>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
         artist_pick_id: RefCell<Option<String>>,
@@ -12315,7 +12332,7 @@ pub(crate) mod tests {
 
         async fn browser_playable_tracks(
             &self,
-            _: &str,
+            user_id: &str,
             _: &crate::private_listening::PrivateListening,
             recordings: &[&str],
             releases: &[&str],
@@ -12332,6 +12349,9 @@ pub(crate) mod tests {
                 return Err(StoreError);
             }
             let asked: HashSet<&str> = recordings.iter().copied().collect();
+            if self.plays_nothing.borrow().contains(user_id) {
+                return Ok(Default::default());
+            }
             let playable = self.browser_playable.borrow();
             self.playable_asked.borrow_mut().push(recordings.len());
             Ok(playable
@@ -14390,13 +14410,30 @@ pub(crate) mod tests {
         }
         async fn group_editions(
             &self,
-            _: &[&str],
+            asked: &[&str],
         ) -> Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError> {
             self.pause("editions").await;
             if self.group_editions_fail.get() {
                 return Err(StoreError);
             }
-            Ok(self.group_pages.borrow().clone())
+            #[cfg(feature = "postgres-tests")]
+            if let Some(mirror) = &self.mirror {
+                let pages = crate::catalogue_detail::group_editions(mirror, asked).await;
+                return pages.map_err(|_| StoreError);
+            }
+            // A group brings all its editions, a release only its own.
+            let mut pages = self.group_pages.borrow().clone();
+            let named = |e: &crate::catalogue_detail::Edition| {
+                e.releases.iter().any(|r| asked.contains(&r.as_str()))
+            };
+            pages.retain_mut(|page| {
+                let known = |r: &String| asked.contains(&r.as_str());
+                if !known(&page.album.hit.mbid) && page.group.iter().any(known) {
+                    page.editions.retain(named);
+                }
+                !page.editions.is_empty()
+            });
+            Ok(pages)
         }
         async fn artist_extras(
             &self,
@@ -14814,6 +14851,15 @@ pub(crate) mod tests {
                     })
                     .collect(),
             )
+        }
+        async fn follow_up_stages(
+            &self,
+            _: crate::request_fulfilment::TargetKind,
+            mbids: &[&str],
+        ) -> Result<HashMap<String, Option<String>>, StoreError> {
+            let mut stages = self.follow_up_stages.borrow().clone();
+            stages.retain(|mbid, _| mbids.contains(&mbid.as_str()));
+            Ok(stages)
         }
         async fn member_request_job_states(
             &self,
