@@ -22,8 +22,8 @@
 WITH marks AS MATERIALIZED (
     -- Where the titles start that open with a mark and then the query: `low`, up to the query's first wildcard, is
     -- read from the prefix index, and `pattern` and `exact` check the rest.
-    SELECT mark, mark || split_part(replace($3, '%', '_'), '_', 1) AS low,
-           repeat('_', length(mark)) || $3 AS pattern, '^' || repeat('.', length(mark)) || $13 AS exact
+    SELECT mark || split_part(replace($3, '%', '_'), '_', 1) AS low, repeat('_', length(mark)) || $3 AS pattern,
+           '^' || repeat('.', length(mark)) || $13 AS exact
     FROM unnest($18::text[]) mark),
 labelled AS MATERIALIZED (
     -- Read through `= ANY(ARRAY(..))`, not `IN (SELECT ..)`: under the parameter OR the planner cannot pull
@@ -108,45 +108,77 @@ single AS MATERIALIZED (
                                ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 100) x
            ORDER BY length(x.name), x.mbid LIMIT 300)
           UNION
-          (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
-           WHERE $13::text IS NULL AND $3 <> ''
-             AND lower(left(name, 200)) COLLATE "C" = ANY(ARRAY(
-                 SELECT m.low || c FROM marks m
-                 CROSS JOIN LATERAL unnest(CASE m.mark
-                     WHEN '“' THEN ARRAY['”', '"', '!”', '?”']
-                     WHEN '"' THEN ARRAY['"', '”', '!"', '?"']
-                     WHEN '”' THEN ARRAY['”', '"']
-                     WHEN '„' THEN ARRAY['“', '”']
-                     WHEN '«' THEN ARRAY['»']
-                     WHEN '‘' THEN ARRAY['’', '''']
-                     WHEN '''' THEN ARRAY['''', '’']
-                     WHEN '’' THEN ARRAY['’', '''']
-                     WHEN '(' THEN ARRAY[')']
-                     WHEN '[' THEN ARRAY[']']
-                     WHEN '{' THEN ARRAY['}']
-                     WHEN '<' THEN ARRAY['>']
-                     WHEN '「' THEN ARRAY['」']
-                     WHEN '『' THEN ARRAY['』']
-                     WHEN '【' THEN ARRAY['】']
-                     WHEN '《' THEN ARRAY['》']
-                     WHEN '（' THEN ARRAY['）']
-                     WHEN '¿' THEN ARRAY['?']
-                     WHEN '¡' THEN ARRAY['!']
-                     ELSE ARRAY[m.mark, '!', '?']
-                 END) c))
-             AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+          (WITH RECURSIVE walk AS (
+               SELECT m.low, hit.k COLLATE "default" AS k, 0 AS step,
+                      substr(hit.k COLLATE "default", length(m.low) + 1) !~ '[[:alnum:]]' AS whole
+               FROM marks m
+               CROSS JOIN LATERAL (
+                   SELECT lower(left(name, 200)) COLLATE "C" AS k
+                   FROM public.mb_release_group
+                   WHERE $13::text IS NULL AND $3 <> ''
+                     AND lower(left(name, 200)) COLLATE "C" >= m.low
+                     AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
+                   ORDER BY lower(left(name, 200)) COLLATE "C"
+                   LIMIT 1) hit
+               UNION ALL
+               SELECT w.low, hit.k COLLATE "default", w.step + 1,
+                      substr(hit.k COLLATE "default", length(w.low) + 1) !~ '[[:alnum:]]'
+               FROM walk w
+               CROSS JOIN LATERAL (
+                   SELECT CASE WHEN w.whole THEN NULL::text[]
+                               ELSE regexp_match(substr(w.k, length(w.low) + 1), '^([^[:alnum:]]*)([[:alnum:]])')
+                          END AS rm) r
+               CROSS JOIN LATERAL (
+                   SELECT CASE
+                       WHEN w.whole OR r.rm IS NULL OR ascii(r.rm[2]) >= 1114111 THEN w.k || chr(1)
+                       ELSE w.low || r.rm[1] || CASE
+                           WHEN ascii(r.rm[2]) BETWEEN 48 AND 57 THEN ':'
+                           WHEN ascii(r.rm[2]) BETWEEN 65 AND 90 THEN '['
+                           WHEN ascii(r.rm[2]) BETWEEN 97 AND 122 THEN '{'
+                           WHEN ascii(r.rm[2]) BETWEEN 223 AND 246 THEN chr(247)
+                           WHEN ascii(r.rm[2]) BETWEEN 248 AND 687 THEN chr(688)
+                           WHEN ascii(r.rm[2]) BETWEEN 1072 AND 1103 THEN chr(1104)
+                           WHEN ascii(r.rm[2]) BETWEEN 12353 AND 12438 THEN chr(12439)
+                           WHEN ascii(r.rm[2]) BETWEEN 12449 AND 12538 THEN chr(12539)
+                           WHEN ascii(r.rm[2]) BETWEEN 19968 AND 40959 THEN chr(40960)
+                           WHEN ascii(r.rm[2]) BETWEEN 44032 AND 55203 THEN chr(55204)
+                           WHEN ascii(r.rm[2]) = 55295 THEN chr(57344)
+                           ELSE chr(ascii(r.rm[2]) + 1)
+                       END
+                   END AS probe) nxt
+               CROSS JOIN LATERAL (
+                   SELECT lower(left(name, 200)) COLLATE "C" AS k
+                   FROM public.mb_release_group
+                   WHERE lower(left(name, 200)) COLLATE "C" >= nxt.probe
+                     AND lower(left(name, 200)) COLLATE "C" < w.low || chr(1114111)
+                   ORDER BY lower(left(name, 200)) COLLATE "C"
+                   LIMIT 1) hit
+               WHERE w.step < 256)
+           SELECT g.mbid, g.name, g."type", g.artist_mbid
+           FROM walk w
+           CROSS JOIN LATERAL (
+               SELECT rg.mbid, rg.name, rg."type", rg.artist_mbid
+               FROM public.mb_release_group rg
+               WHERE lower(left(rg.name, 200)) COLLATE "C" = w.k
+                 AND substr(lower(rg.name), length(w.low) + 1) !~ '[[:alnum:]]'
+                 AND ($4::text[] IS NULL OR rg.mbid = ANY($4::text[]::uuid[]))
+                 AND EXISTS (SELECT FROM public.mb_release r WHERE r.release_group_mbid = rg.mbid)
+                 AND NOT EXISTS (SELECT FROM public.mb_search_album v WHERE v.mbid = rg.mbid)
+               LIMIT 20) g
+           WHERE w.whole
            LIMIT 100)
           UNION
           (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM marks m
-           CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+           CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid,
+                                      name ~* (m.exact || '[^[:alnum:]]*$') AS whole
+                               FROM public.mb_release_group
                                WHERE $13::text IS NOT NULL
                                  AND lower(left(name, 200)) COLLATE "C" >= m.low
                                  AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
                                  AND lower(name) LIKE m.pattern || '%' AND name ~* m.exact
                                  AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
-                               ORDER BY name ~* (m.exact || '[^[:alnum:]]*$') DESC,
-                                        lower(left(name, 200)) COLLATE "C" LIMIT 100) x
-           ORDER BY length(x.name), x.mbid LIMIT 300)
+                               ORDER BY whole DESC, lower(left(name, 200)) COLLATE "C" LIMIT 100) x
+           ORDER BY x.whole DESC, length(x.name), x.mbid LIMIT 300)
           UNION
           (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM (SELECT DISTINCT mbid, title FROM named) n
            CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group

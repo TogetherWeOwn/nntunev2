@@ -559,6 +559,24 @@ async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors(
     for n in 1..=100 {
         seed_group(&tx, &format!("“Zzrare Live {n}”"), 1).await;
     }
+    for (whole, prefix) in [
+        ("“Zzellip…”", "“Zzellip Live "),
+        ("“Zzdots...”", "“Zzdots Live "),
+        ("“Zzhyph...”", "“Zzhyph-Live "),
+        ("“Zzbang?!”", "“Zzbang Live "),
+        ("“Zzspace ”", "“Zzspace Live "),
+    ] {
+        seed_group(&tx, whole, 1).await;
+        for n in 1..=100 {
+            seed_group(&tx, &format!("{prefix}{n}”"), 1).await;
+        }
+    }
+    seed_group(&tx, "“Zzwide\u{2010}hero...”", 1).await;
+    for opener in ['"', '\'', '#', '('] {
+        for n in 1..=99 {
+            seed_group(&tx, &format!("{opener}Zzwide-hero {n}"), 1).await;
+        }
+    }
     seed_group(&tx, "“Zzsolo”", 1).await;
     seed_group(&tx, "“Zzsolo Live 1”", 1).await;
     tx.batch_execute(
@@ -587,6 +605,12 @@ async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors(
         ("#Zzanti-hero", "#Zzanti\u{2010}hero"),
         ("Zzrare", "“Zzrare”"),
         ("“Zzrare”", "“Zzrare”"),
+        ("Zzellip", "“Zzellip…”"),
+        ("Zzdots", "“Zzdots...”"),
+        ("Zzhyph", "“Zzhyph...”"),
+        ("Zzbang", "“Zzbang?!”"),
+        ("Zzspace", "“Zzspace ”"),
+        ("Zzwide-hero", "“Zzwide\u{2010}hero...”"),
     ] {
         let albums: Vec<_> = search(&tx, typed)
             .await
