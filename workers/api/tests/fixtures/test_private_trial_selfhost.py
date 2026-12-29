@@ -227,6 +227,10 @@ class Disposable:
 
 
 class Qualification(unittest.TestCase):
+    pull = "never"
+    loopback = False
+    ecr_public = False
+
     def check_hba(self, cluster):
         self.assertEqual(cluster.admin("""
             SELECT type || ':' || array_to_string(database, ',') || ':' || array_to_string(user_name, ',')

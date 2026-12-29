@@ -8,6 +8,8 @@ export type EngineErrorCode = 'unsupported' | 'wasm_failed' | 'worklet_failed' |
 export interface EnginePlayback extends EventTarget {
 	readonly durationMs: number;
 	readonly state: EngineState;
+	/** False from the moment of a pause, while `state` can still say 'playing' until the engine has stopped. */
+	readonly playWanted: boolean;
 	positionMs(): number;
 	bufferedUntilMs(): number;
 	play(): Promise<void>;

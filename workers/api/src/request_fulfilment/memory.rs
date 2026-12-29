@@ -192,7 +192,7 @@ impl FulfilmentStore for MemoryStore {
         let auto = job.origin == Origin::AutoPopular;
         if jobs.contains_key(id)
             || joined.values().flatten().any(|r| r == id)
-            || (auto && jobs.values().any(same))
+            || (auto && !super::is_edition_repair(job) && jobs.values().any(same))
         {
             return Ok(false);
         }
@@ -200,6 +200,9 @@ impl FulfilmentStore for MemoryStore {
             .values_mut()
             .find(|j| same(j) && !matches!(j.state, State::Playable | State::Failed { .. }));
         if let Some(live) = live {
+            if auto {
+                return Ok(false);
+            }
             live.origin = Origin::Human;
             live.priority = live.priority.max(job.priority);
             let unreserved = live.state.as_str() == "fetching" && !live.state.holds_source_slot();
