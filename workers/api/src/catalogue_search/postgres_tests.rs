@@ -579,8 +579,38 @@ async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors(
     }
     seed_group(&tx, "“Zzsolo”", 1).await;
     seed_group(&tx, "“Zzsolo Live 1”", 1).await;
+    // More than 256 distinct non-whole prefixes (both emoji and pure ASCII pairs).
+    seed_group(&tx, "“Zzemoji”", 1).await;
+    seed_group(&tx, "“Zzexcl”", 1).await;
     tx.batch_execute(
-        "SELECT public.mb_refresh_search();
+        "INSERT INTO public.mb_artist (mbid, name)
+           SELECT md5('emo' || n)::uuid, '“Zzemoji ' || chr(127744 + n) || ' Live”'
+             FROM generate_series(1, 257) n
+           UNION ALL
+           SELECT md5('exc' || n)::uuid,
+                  '“Zzexcl' || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) / 17, 1)
+                            || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) % 17, 1) || 'Live”'
+             FROM generate_series(1, 257) n;
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           SELECT md5('emo' || n)::uuid, '“Zzemoji ' || chr(127744 + n) || ' Live”', md5('emo' || n)::uuid
+             FROM generate_series(1, 257) n
+           UNION ALL
+           SELECT md5('exc' || n)::uuid,
+                  '“Zzexcl' || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) / 17, 1)
+                            || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) % 17, 1) || 'Live”',
+                  md5('exc' || n)::uuid
+             FROM generate_series(1, 257) n;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('emo' || n)::uuid, md5('emo' || n)::uuid,
+                  '“Zzemoji ' || chr(127744 + n) || ' Live”', 2020, md5('emo' || n)::uuid
+             FROM generate_series(1, 257) n
+           UNION ALL
+           SELECT md5('exc' || n)::uuid, md5('exc' || n)::uuid,
+                  '“Zzexcl' || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) / 17, 1)
+                            || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) % 17, 1) || 'Live”',
+                  2020, md5('exc' || n)::uuid
+             FROM generate_series(1, 257) n;
+         SELECT public.mb_refresh_search();
          SET LOCAL pg_trgm.similarity_threshold = 1;",
     )
     .await
@@ -611,6 +641,8 @@ async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors(
         ("Zzbang", "“Zzbang?!”"),
         ("Zzspace", "“Zzspace ”"),
         ("Zzwide-hero", "“Zzwide\u{2010}hero...”"),
+        ("Zzemoji", "“Zzemoji”"),
+        ("Zzexcl", "“Zzexcl”"),
     ] {
         let albums: Vec<_> = search(&tx, typed)
             .await
@@ -644,6 +676,110 @@ async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors(
         ));
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_elsewhere() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    before_titles(&tx).await;
+    tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await
+        .unwrap();
+    tx.batch_execute(&format!(
+        "{TITLES};
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('sig-a')::uuid, 'Sig Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('sig-g')::uuid, 'Sig Group', md5('sig-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('sig-r' || n)::uuid, md5('sig-a')::uuid, 'Sig Group', 2020, md5('sig-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('sig-t')::uuid, md5('sig-r1')::uuid, '#Zzsignal');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('sig-r' || n)::uuid, md5('sig-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         SELECT public.mb_refresh_search();
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let rel1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE title = '#Zzsignal'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rel2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('sig-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&rel1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN 'Different Name'
+                                                              WHEN $2::text::uuid THEN 'Zzsignal' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&rel1, &rel2],
+    )
+    .await
+    .unwrap();
+    let suggested = async |typed: &str| {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = parse_suggest_query(&raw).unwrap();
+        suggest_mirror(&tx, &query)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == Kind::Track)
+            .collect::<Vec<_>>()
+    };
+    let art = |release: &str| Some(format!("/v1/releases/{release}/art"));
+
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel2));
+
+    // When the canonical release prints `#Zzsignal`, unmarked still picks the edition and marked picks canonical.
+    tx.execute(
+        "UPDATE public.mb_track SET title = NULL WHERE release_mbid = $1::text::uuid",
+        &[&rel1],
+    )
+    .await
+    .unwrap();
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel2));
+
+    let found = search(&tx, "#Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "#Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel1.as_str()));
+    assert_eq!(found[0].position, None);
+    let sug = suggested("#Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "#Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel1));
 }
 
 #[tokio::test]

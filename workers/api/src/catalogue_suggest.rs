@@ -53,7 +53,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
           ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 100) x \
         WHERE lower(x.name) LIKE o.pattern) \
         UNION (WITH RECURSIVE walk AS ( \
-          SELECT o.low, hit.k COLLATE \"default\" AS k, 0 AS step, \
+          SELECT o.low, hit.k COLLATE \"default\" AS k, \
             substr(hit.k COLLATE \"default\", length(o.low) + 1) !~ '[[:alnum:]]' AS whole \
           FROM o \
           CROSS JOIN LATERAL (SELECT lower(left(name, 200)) COLLATE \"C\" AS k FROM mb_release_group \
@@ -62,7 +62,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
               AND lower(left(name, 200)) COLLATE \"C\" < o.low || chr(1114111) \
             ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 1) hit \
           UNION ALL \
-          SELECT w.low, hit.k COLLATE \"default\", w.step + 1, \
+          SELECT w.low, hit.k COLLATE \"default\", \
             substr(hit.k COLLATE \"default\", length(w.low) + 1) !~ '[[:alnum:]]' \
           FROM walk w \
           CROSS JOIN LATERAL (SELECT CASE WHEN w.whole THEN NULL::text[] \
@@ -75,7 +75,13 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
               WHEN ascii(r.rm[2]) BETWEEN 97 AND 122 THEN '{' \
               WHEN ascii(r.rm[2]) BETWEEN 223 AND 246 THEN chr(247) \
               WHEN ascii(r.rm[2]) BETWEEN 248 AND 687 THEN chr(688) \
+              WHEN ascii(r.rm[2]) BETWEEN 945 AND 969 THEN chr(970) \
               WHEN ascii(r.rm[2]) BETWEEN 1072 AND 1103 THEN chr(1104) \
+              WHEN ascii(r.rm[2]) BETWEEN 1488 AND 1514 THEN chr(1515) \
+              WHEN ascii(r.rm[2]) BETWEEN 1569 AND 1594 THEN chr(1595) \
+              WHEN ascii(r.rm[2]) BETWEEN 1601 AND 1610 THEN chr(1611) \
+              WHEN ascii(r.rm[2]) BETWEEN 2309 AND 2361 THEN chr(2362) \
+              WHEN ascii(r.rm[2]) BETWEEN 3585 AND 3630 THEN chr(3631) \
               WHEN ascii(r.rm[2]) BETWEEN 12353 AND 12438 THEN chr(12439) \
               WHEN ascii(r.rm[2]) BETWEEN 12449 AND 12538 THEN chr(12539) \
               WHEN ascii(r.rm[2]) BETWEEN 19968 AND 40959 THEN chr(40960) \
@@ -86,8 +92,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
           CROSS JOIN LATERAL (SELECT lower(left(name, 200)) COLLATE \"C\" AS k FROM mb_release_group \
             WHERE lower(left(name, 200)) COLLATE \"C\" >= nxt.probe \
               AND lower(left(name, 200)) COLLATE \"C\" < w.low || chr(1114111) \
-            ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 1) hit \
-          WHERE w.step < 256) \
+            ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 1) hit) \
           SELECT g.mbid, g.name, g.\"type\", g.artist_mbid FROM walk w \
           CROSS JOIN LATERAL (SELECT rg.mbid, rg.name, rg.\"type\", rg.artist_mbid FROM mb_release_group rg \
             WHERE lower(left(rg.name, 200)) COLLATE \"C\" = w.k \
@@ -111,14 +116,16 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
 UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
    t.artist_name, NULL, \
    t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
+ SELECT DISTINCT ON (u.mbid) u.* FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
-    s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition \
+    s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, \
+    true AS direct \
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
   ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, coalesce(d.title, s.title), s.artist_name, s.release_mbid, s.release_group_mbid, \
-    s.artist_mbid, s.score, NULL \
+    s.artist_mbid, s.score, NULL, false \
   FROM o CROSS JOIN LATERAL (SELECT *, similarity(title, $1) + 0.3 * ln(1 + pop) AS score FROM mb_search_track \
     WHERE $3 >= 5 AND lower(title) ~>=~ o.low AND lower(title) ~<~ (o.low || chr(1114111)) \
       AND lower(title) LIKE o.pattern AND (o.exact IS NULL OR title ~* o.exact) \
@@ -127,7 +134,8 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
   ORDER BY s.score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
-    similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL \
+    similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL, \
+    (lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 \
     AND ((lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))) \
@@ -139,21 +147,20 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
   ORDER BY score DESC, d.title, s.mbid LIMIT $7) \
  /* titles:begin *//* editions:begin */ UNION ALL \
  (SELECT * FROM (SELECT DISTINCT ON (e.mbid) e.mbid, e.title, e.artist_name, e.release_mbid, \
-    r.release_group_mbid, e.artist_mbid, similarity(e.title, $1) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition \
+    r.release_group_mbid, e.artist_mbid, similarity(e.title, $1) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition, \
+    true \
   FROM (SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.release_mbid AS canonical \
         FROM mb_search_edition p JOIN mb_search_track s ON s.mbid = p.recording_mbid \
         LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
         WHERE $3 >= 5 AND lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4)) \
           AND NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
           AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false) \
-          AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(s.title), o.low) \
-            AND lower(s.title) LIKE o.pattern AND (o.exact IS NULL OR s.title ~* o.exact)) \
-          AND NOT EXISTS (SELECT FROM o WHERE starts_with(lower(d.title), o.low) \
-            AND lower(d.title) LIKE o.pattern AND (o.exact IS NULL OR d.title ~* o.exact)) \
         ORDER BY lower(p.title) LIMIT 300) e \
   JOIN mb_release r ON r.mbid = e.release_mbid \
   ORDER BY e.mbid, e.release_mbid = e.canonical DESC, e.release_mbid, e.title) x \
-  ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) t \
+  ORDER BY score DESC, title, mbid LIMIT $7) /* editions:end *//* titles:end */) u \
+ ORDER BY u.mbid, u.score DESC, (CASE WHEN $9 THEN NOT u.direct ELSE u.direct END) DESC, \
+   u.edition NULLS FIRST, u.title, u.release_mbid) t \
  LEFT JOIN LATERAL (SELECT * FROM mb_track p WHERE p.release_mbid = t.release_mbid \
    AND p.recording_mbid = t.mbid ORDER BY coalesce(to_jsonb(p) ->> 'title' = t.edition, false) DESC, \
    p.medium_no, p.track_no LIMIT 1) printed ON true \
@@ -343,6 +350,7 @@ pub(crate) async fn suggest_mirror(
     let [artists, albums, tracks] = query.rows();
     let exact = crate::catalogue_search::exact_pattern(q);
     let marks = crate::catalogue_search::only_marks(q);
+    let typed_mark = !marks && !query.marks.is_empty();
     let openings = match marks {
         true => Vec::new(),
         false => crate::catalogue_search::openings(&query.marks),
@@ -362,6 +370,7 @@ pub(crate) async fn suggest_mirror(
                 (&albums, Type::INT8),
                 (&tracks, Type::INT8),
                 (&openings, Type::TEXT_ARRAY),
+                (&typed_mark, Type::BOOL),
             ],
         )
         .await

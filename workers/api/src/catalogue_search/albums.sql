@@ -109,7 +109,7 @@ single AS MATERIALIZED (
            ORDER BY length(x.name), x.mbid LIMIT 300)
           UNION
           (WITH RECURSIVE walk AS (
-               SELECT m.low, hit.k COLLATE "default" AS k, 0 AS step,
+               SELECT m.low, hit.k COLLATE "default" AS k,
                       substr(hit.k COLLATE "default", length(m.low) + 1) !~ '[[:alnum:]]' AS whole
                FROM marks m
                CROSS JOIN LATERAL (
@@ -121,7 +121,7 @@ single AS MATERIALIZED (
                    ORDER BY lower(left(name, 200)) COLLATE "C"
                    LIMIT 1) hit
                UNION ALL
-               SELECT w.low, hit.k COLLATE "default", w.step + 1,
+               SELECT w.low, hit.k COLLATE "default",
                       substr(hit.k COLLATE "default", length(w.low) + 1) !~ '[[:alnum:]]'
                FROM walk w
                CROSS JOIN LATERAL (
@@ -137,7 +137,13 @@ single AS MATERIALIZED (
                            WHEN ascii(r.rm[2]) BETWEEN 97 AND 122 THEN '{'
                            WHEN ascii(r.rm[2]) BETWEEN 223 AND 246 THEN chr(247)
                            WHEN ascii(r.rm[2]) BETWEEN 248 AND 687 THEN chr(688)
+                           WHEN ascii(r.rm[2]) BETWEEN 945 AND 969 THEN chr(970)
                            WHEN ascii(r.rm[2]) BETWEEN 1072 AND 1103 THEN chr(1104)
+                           WHEN ascii(r.rm[2]) BETWEEN 1488 AND 1514 THEN chr(1515)
+                           WHEN ascii(r.rm[2]) BETWEEN 1569 AND 1594 THEN chr(1595)
+                           WHEN ascii(r.rm[2]) BETWEEN 1601 AND 1610 THEN chr(1611)
+                           WHEN ascii(r.rm[2]) BETWEEN 2309 AND 2361 THEN chr(2362)
+                           WHEN ascii(r.rm[2]) BETWEEN 3585 AND 3630 THEN chr(3631)
                            WHEN ascii(r.rm[2]) BETWEEN 12353 AND 12438 THEN chr(12439)
                            WHEN ascii(r.rm[2]) BETWEEN 12449 AND 12538 THEN chr(12539)
                            WHEN ascii(r.rm[2]) BETWEEN 19968 AND 40959 THEN chr(40960)
@@ -152,8 +158,7 @@ single AS MATERIALIZED (
                    WHERE lower(left(name, 200)) COLLATE "C" >= nxt.probe
                      AND lower(left(name, 200)) COLLATE "C" < w.low || chr(1114111)
                    ORDER BY lower(left(name, 200)) COLLATE "C"
-                   LIMIT 1) hit
-               WHERE w.step < 256)
+                   LIMIT 1) hit)
            SELECT g.mbid, g.name, g."type", g.artist_mbid
            FROM walk w
            CROSS JOIN LATERAL (

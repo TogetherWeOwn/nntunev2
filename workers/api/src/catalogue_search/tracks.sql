@@ -227,7 +227,10 @@ FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, b.score
                    c.artist_name, c.release_mbid, c.edition, c.score
             FROM scored c
             LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = c.mbid
-            ORDER BY c.mbid, c.score DESC, c.edition NULLS FIRST, c.release_mbid) b
+            ORDER BY c.mbid, c.score DESC,
+                     (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened)
+                           ELSE lower(c.title) LIKE $3 || '%' AND ($14::text IS NULL OR c.title ~* ('^' || $14)) END) DESC,
+                     c.edition NULLS FIRST, c.release_mbid) b
       ORDER BY b.score DESC, b.title ASC, b.mbid ASC LIMIT $2) h
 JOIN public.mb_search_track t ON t.mbid = h.mbid
 LEFT JOIN public.mb_release rel ON rel.mbid = h.release_mbid
