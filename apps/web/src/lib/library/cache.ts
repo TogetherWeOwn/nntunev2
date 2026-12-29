@@ -1,9 +1,10 @@
 import { browserStorage, type SnapshotStorage } from '../settings/storage.js';
 import { clearUsageWarnings } from '../billing/usageWarnings.js';
-import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, LIBRARY_OWNER_KEY, storageOwner, type AccountSession } from '../auth-fence.js';
 import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from './storage-keys.js';
 
 export { browserStorage, type SnapshotStorage, type StorageKind } from '../settings/storage.js';
+export { LIBRARY_OWNER_KEY, storageOwner } from '../auth-fence.js';
 export { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY };
 
 export interface LibraryItem {
@@ -29,8 +30,6 @@ export const LIBRARY_OPENED_KEY = 'nntune.library.opened.v1';
 export const UNSENT_KEY = 'nntune.unsent.v1';
 /** Those that only the tab they were in can open. */
 export const UNSENT_TAB_KEY = `${UNSENT_KEY}.tab`;
-/** Whose the account data in this browser is: the auth generation it was last checked in, and that sign-in's session binding. Only `-` once that is over. */
-export const LIBRARY_OWNER_KEY = 'nntune.library.owner.v1';
 /** The key of `signed-in-email.ts`. Importing it from there puts `/login` over its first-load limit. */
 const SIGNED_IN_EMAIL_KEY = 'nntune:signed-in-email';
 
@@ -42,11 +41,6 @@ export function readLibraryContextKey(session: SnapshotStorage | null, base: str
 	if (ownerInDoubt(session)) return undefined;
 	const context = libraryContext(session);
 	return context == null ? context : `${base}.${context}`;
-}
-
-/** Empty if no page of this version has checked it yet. */
-export function storageOwner(): [generation?: string, binding?: string] {
-	try { return browserStorage('local')?.getItem(LIBRARY_OWNER_KEY)?.split(' ') as [string, string?] ?? []; } catch { return []; }
 }
 
 /** True while what is stored can be another account's: someone tried to sign in after it was checked, this tab's part is from before that, or no one has checked it. */
