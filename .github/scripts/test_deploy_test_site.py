@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import tomllib
 from typing import TypedDict
 import unittest
 from urllib.error import HTTPError
@@ -238,11 +239,18 @@ class Migration(TypedDict):
     target: str
 
 
-class PreviewRerun(unittest.TestCase):
-    app: list[list[str]]
-    mirror: list[list[str]]
-    entries: list[Migration]
+def migration_fixture() -> list[Migration]:
+    # Build the expected receipts independently of the preview loader.
+    with Path('migrations/manifest.toml').open('rb') as stream:
+        manifest: dict[str, list[Migration]] = tomllib.load(stream)
+    return manifest['migration']
 
+
+def receipts(entries: list[Migration], target: str) -> list[list[str]]:
+    return [[entry['file'], entry['sha256']] for entry in entries if entry['target'] == target]
+
+
+class PreviewRerun(unittest.TestCase):
     def setUp(self):
         self.artifact = self.enterContext(tempfile.TemporaryDirectory())
         (Path(self.artifact) / 'bundle').mkdir()
@@ -260,8 +268,7 @@ class PreviewRerun(unittest.TestCase):
         self.db.locked.return_value = json.dumps(self.catalog)
         self.psql = self.enterContext(patch.object(site, 'psql'))
         self.app = [[name, digest] for name, digest, _ in load_expected()]
-        self.load_migrations()
-        self.mirror = [[e['file'], e['sha256']] for e in self.entries if e['target'] == 'mirror']
+        self.mirror = [[e['file'], e['sha256']] for e in site.load_entries(Path('.')) if e['target'] == 'mirror']
         self.psql.return_value = json.dumps(self.app + self.mirror)
         self.publish = self.enterContext(patch.object(site, 'publish'))
         self.smoke = self.enterContext(patch.object(site, 'smoke'))
@@ -405,12 +412,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(apply.kwargs['single_transaction'])
         self.assertEqual(apply.args[0]['PGDATABASE'], 'ts-nntunev2-pr8-db')
         sql = apply.args[1]
-        if not isinstance(sql, str):
-            self.fail("expected the preview migration SQL")
         self.assertNotIn('CREATE DATABASE', sql)
         self.assertIn('CREATE TABLE IF NOT EXISTS mb_artist', sql)
-        self.assertIn("relkind = 'v' AND relname = 'mb_search_edition'", sql)
-        self.assertIn("left(relname, 10) <> 'mb_import_'", sql)
         self.assertEqual(sql.count('INSERT INTO public.schema_migrations'), len(self.mirror))
         for filename, digest in self.mirror:
             self.assertIn(site.insert_sql(filename, digest, 'test-site', on_conflict=False), sql)
@@ -431,12 +434,28 @@ class PreviewRerun(unittest.TestCase):
                 self.publish.assert_not_called()
                 self.smoke.assert_not_called()
 
+    def test_mirror_grants_include_the_edition_view_and_exclude_import_tables(self):
+        entries = migration_fixture()
+        app = receipts(entries, 'app')
+        self.psql.side_effect = [json.dumps(app), '', json.dumps(app + receipts(entries, 'mirror')), '']
+        self.deploy()
+        _read, apply, _verify, _seed = self.psql.call_args_list
+        if not isinstance(apply.args[1], str):
+            self.fail("expected the preview migration SQL")
+        sql = apply.args[1]
+        self.assertIn("relkind = 'v' AND relname = 'mb_search_edition'", sql)
+        self.assertIn("left(relname, 10) <> 'mb_import_'", sql)
+
     def test_incompatible_receipts_never_reach_migration_or_reseed(self):
-        canonical = next(row for row in self.app if row[0] == '0109_track_request_release.sql')
+        entries = migration_fixture()
+        app = receipts(entries, 'app')
+        mirror = receipts(entries, 'mirror')
+        self.assertEqual(app[82][0], '0104_recording_explicit.sql')
+        canonical = next(row for row in app if row[0] == '0109_track_request_release.sql')
         former = ['0105_track_request_release.sql', canonical[1]]
-        replaced = [former if row == canonical else row for row in self.app]
-        for rows in (self.app[:83], self.app[:83] + self.mirror[:22], self.app + self.mirror[:22],
-                     replaced, replaced + self.mirror, [former, *self.app], [*self.app, former]):
+        replaced = [former if row == canonical else row for row in app]
+        for rows in (app[:83], app[:83] + mirror[:22], app + mirror[:22],
+                     replaced, replaced + mirror, [former, *app], [*app, former]):
             with self.subTest(count=len(rows), first=rows[0][0]):
                 self.psql.reset_mock()
                 self.psql.return_value = json.dumps(rows)
@@ -447,9 +466,9 @@ class PreviewRerun(unittest.TestCase):
                 self.smoke.assert_not_called()
 
     def test_unrecognized_mirror_bootstrap_stops_before_writes(self):
-        entries = self.entries
+        entries = migration_fixture()
         last = next(e for e in entries if e['file'] == '0121_mb_search_edition.sql')
-        self.psql.return_value = json.dumps(self.app)
+        self.psql.return_value = json.dumps(receipts(entries, 'app'))
         with patch.dict(last, sha256='0' * 64), patch.object(site, 'load_entries', return_value=entries):
             with self.assertRaisesRegex(site.StageError, 'Preview migrations'):
                 self.deploy()
@@ -485,12 +504,8 @@ class PreviewRerun(unittest.TestCase):
             site.prepare_preview_database('ts-nntunev2-pr8', True, seed_reused=seed)
         seed.assert_not_called()
 
-    def load_migrations(self) -> None:
-        entries = site.load_entries(Path('.'))
-        self.entries = entries
-
     def test_only_additive_changes_can_extend_a_complete_preview(self):
-        entries = self.entries
+        entries = site.load_entries(Path('.'))
         extra = {'file': '9999_example.sql', 'target': 'app', 'sha256': 'c' * 64}
         before = self.app + self.mirror
         after = before + [[extra['file'], extra['sha256']]]
@@ -560,7 +575,6 @@ class PreviewRerun(unittest.TestCase):
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
     def test_reuse_after_adding_the_mirror_seeds_once_with_the_fake_barcode(self):
-        self.assertEqual(self.app[82][0], '0104_recording_explicit.sql')
         self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
