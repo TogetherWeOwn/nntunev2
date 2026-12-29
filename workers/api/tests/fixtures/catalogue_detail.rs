@@ -165,6 +165,8 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
             subtitle: String::new(),
             art_url: Some(group_art),
             album_mbid: None,
+            release_mbid: None,
+            position: None,
             available: None,
             explicit: None,
             artists: Vec::new(),

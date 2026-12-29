@@ -2170,6 +2170,26 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
         hit.set_playable(&avail);
         assert_eq!(hit.available, want_avail, "{case} [{q}] available");
         assert_eq!(hit.track_id.as_deref(), want_tid, "{case} [{q}] track_id");
+        let sug = suggested(q).await;
+        assert_eq!(sug.len(), 1, "{case} [{q}] sug len");
+        assert_eq!(sug[0].title, want_title, "{case} [{q}] sug title");
+        assert_eq!(
+            sug[0].release_mbid.as_deref(),
+            Some(want_rel),
+            "{case} [{q}] sug rel"
+        );
+        assert_eq!(sug[0].position, want_pos, "{case} [{q}] sug pos");
+        assert_eq!(
+            sug[0].is_playable(&avail),
+            want_avail,
+            "{case} [{q}] sug is_playable"
+        );
+        let composed = crate::catalogue_suggest::compose(sug, &avail);
+        assert_eq!(
+            composed[0].available,
+            Some(want_avail),
+            "{case} [{q}] sug compose available"
+        );
     };
     let set_sig_prints = async |canon: Option<&str>, alt: &str| {
         tx.execute(

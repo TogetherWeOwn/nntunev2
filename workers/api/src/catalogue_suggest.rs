@@ -25,7 +25,7 @@ WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1)
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
  FROM unnest($8::text[]) mark) \
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
-   NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
+   NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid, NULL::smallint AS medium_no, NULL::smallint AS track_no \
  FROM (SELECT mbid, name, releases FROM mb_search_artist \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
   UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, releases FROM mb_search_artist \
@@ -33,7 +33,7 @@ WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1)
       AND lower(name) LIKE o.pattern AND (o.exact IS NULL OR name ~* o.exact) \
     ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) a) s \
  ORDER BY (CASE WHEN cardinality($8) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
-UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
+UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL, NULL, NULL \
  FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
   UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
@@ -115,13 +115,15 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
  WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($8) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6) \
 UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
    t.artist_name, NULL, \
-   t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
+   t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text, \
+   CASE WHEN t.edition IS NOT NULL THEN printed.medium_no END, \
+   CASE WHEN t.edition IS NOT NULL THEN printed.track_no END FROM ( \
  SELECT DISTINCT ON (u.mbid) u.* FROM ( \
  (SELECT s.mbid, coalesce(/* titles:begin */s.printed, /* titles:end */d.title, s.title) AS title, \
     s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     (CASE WHEN cardinality($8) = 0 AND lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) = $1 THEN 1.0 \
           ELSE similarity(coalesce(/* titles:begin */s.printed, /* titles:end */s.title), $1) END) \
-      + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition, true AS direct, \
+      + 0.3 * ln(1 + s.pop) AS score, coalesce(/* titles:begin *//* editions:begin */s.printed, /* editions:end *//* titles:end */NULL::text) AS edition, true AS direct, \
     CASE WHEN cardinality($8) = 0 OR $4::text IS NULL \
       THEN lower(coalesce(/* titles:begin */s.printed, /* titles:end */s.title)) = $1 \
       ELSE coalesce(/* titles:begin */s.printed, /* titles:end */s.title) ~* ('^' || $4 || '$') END AS whole, \
@@ -138,7 +140,7 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
   ORDER BY score DESC, title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, coalesce(/* titles:begin */s.pt, /* titles:end */d.title, s.title) AS title, \
-    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, s.score, NULL, s.direct, s.whole, s.word_start \
+    s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, s.score, coalesce(/* titles:begin *//* editions:begin */s.pt, /* editions:end *//* titles:end */NULL::text), s.direct, s.whole, s.word_start \
   FROM o CROSS JOIN LATERAL (SELECT st.mbid, /* titles:begin */pt.t AS pt, /* titles:end */st.title, \
       st.artist_name, st.release_mbid, st.release_group_mbid, st.artist_mbid, \
       similarity(coalesce(/* titles:begin */pt.t, /* titles:end */st.title), $1) + 0.3 * ln(1 + st.pop) AS score, \
@@ -181,7 +183,7 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
     s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     (CASE WHEN cardinality($8) = 0 AND lower(coalesce(/* titles:begin */pt.t, /* titles:end */d.title)) = $1 THEN 1.0 \
           ELSE similarity(coalesce(/* titles:begin */pt.t, /* titles:end */d.title), $1) END) \
-      + 0.3 * ln(1 + s.pop) AS score, NULL, \
+      + 0.3 * ln(1 + s.pop) AS score, coalesce(/* titles:begin *//* editions:begin */pt.t, /* editions:end *//* titles:end */NULL::text), \
     coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL THEN NOT pt.marked END, /* titles:end */ \
       lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4))), \
     coalesce(/* titles:begin */CASE WHEN pt.t IS NOT NULL AND pt.marked \
@@ -352,6 +354,11 @@ pub struct Suggestion {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub album_mbid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub release_mbid: Option<String>,
+    /// Disc and track on `release_mbid` of a row found by that edition's own title.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub position: Option<(i16, i16)>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub available: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub explicit: Option<bool>,
@@ -359,6 +366,16 @@ pub struct Suggestion {
     pub artists: Vec<CreditedArtist>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub artist_credit: Option<String>,
+}
+
+impl Suggestion {
+    pub fn is_playable(&self, playable: &crate::catalogue::Playable) -> bool {
+        // A row found by an edition's title plays that edition's copy at that position or nothing.
+        if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
+            return playable.exact(&self.mbid, release, Some(at)).is_some();
+        }
+        playable.contains(&self.mbid)
+    }
 }
 
 impl Credited for Suggestion {
@@ -388,6 +405,8 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
             subtitle: "Artist".into(),
             art_url: None,
             album_mbid: None,
+            release_mbid: None,
+            position: None,
             available: None,
             artists: Vec::new(),
             artist_credit: None,
@@ -402,6 +421,8 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 subtitle: with_artist(note.as_deref().filter(|n| !n.is_empty()).unwrap_or("Album")),
                 art_url: Some(format!("/v1/release-groups/{mbid}/art")),
                 album_mbid: None,
+                release_mbid: None,
+                position: None,
                 available: None,
                 artists: Vec::new(),
                 artist_credit: None,
@@ -412,6 +433,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
         _ => {
             let release: Option<String> = row.try_get("release_mbid")?;
             let artist_mbid: Option<String> = row.try_get("artist_mbid")?;
+            let at = |name| row.try_get::<_, Option<i16>>(name).ok().flatten();
             let Credit {
                 artists,
                 artist_credit,
@@ -422,6 +444,8 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 subtitle: with_artist("Song"),
                 art_url: release.as_deref().and_then(release_art_path),
                 album_mbid: row.try_get("group_mbid")?,
+                release_mbid: release,
+                position: at("medium_no").zip(at("track_no")),
                 available: Some(false),
                 artists,
                 artist_credit,
@@ -512,7 +536,7 @@ pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -
     let part = |kind| found.iter().filter(move |s| s.kind == kind).cloned();
     let (playable, rest): (Vec<_>, Vec<_>) = part(Kind::Track)
         .map(|s| Suggestion {
-            available: Some(available.contains(&s.mbid)),
+            available: Some(s.is_playable(available)),
             ..s
         })
         .partition(|s| s.available == Some(true));
@@ -546,6 +570,8 @@ mod tests {
             subtitle: String::new(),
             art_url: None,
             album_mbid: None,
+            release_mbid: None,
+            position: None,
             available: None,
             artists: Vec::new(),
             artist_credit: None,
@@ -566,6 +592,62 @@ mod tests {
             (3, 3, 8)
         );
         assert_eq!(found[2].mbid, "2");
+    }
+
+    #[test]
+    fn edition_suggestion_checks_release_and_position_and_round_trips_cache() {
+        use crate::catalogue::{Audio, Playable};
+        let make = |release: Option<&str>, pos: Option<(i16, i16)>| Suggestion {
+            kind: Kind::Track,
+            mbid: "rec-1".into(),
+            title: "#Zzsignal (Acoustic)".into(),
+            subtitle: "Song".into(),
+            art_url: release.map(|r| format!("/v1/releases/{r}/art")),
+            album_mbid: Some("grp-1".into()),
+            release_mbid: release.map(str::to_owned),
+            position: pos,
+            available: Some(false),
+            artists: Vec::new(),
+            artist_credit: None,
+            explicit: None,
+        };
+        let with_copy = |rel: &str, pos: (i16, i16), tid: &str| {
+            let mut p = Playable::default();
+            p.add(
+                "rec-1".into(),
+                Audio {
+                    release: Some(rel.into()),
+                    track_id: Some(tid.into()),
+                    position: Some(pos),
+                },
+            );
+            p
+        };
+        let ed = make(Some("r1"), Some((1, 1)));
+        let json = serde_json::to_string(&ed).unwrap();
+        let cached: Suggestion = serde_json::from_str(&json).unwrap();
+        assert_eq!(cached.release_mbid.as_deref(), Some("r1"));
+        assert_eq!(cached.position, Some((1, 1)));
+
+        let wrong_rel = with_copy("r2", (1, 1), "other");
+        let wrong_pos = with_copy("r1", (2, 1), "wrong-pos");
+        let exact = with_copy("r1", (1, 1), "canon");
+        assert!(!cached.is_playable(&wrong_rel));
+        assert!(!cached.is_playable(&wrong_pos));
+        assert!(cached.is_playable(&exact));
+        assert_eq!(
+            compose(vec![cached.clone()], &wrong_rel)[0].available,
+            Some(false)
+        );
+        assert_eq!(
+            compose(vec![cached.clone()], &wrong_pos)[0].available,
+            Some(false)
+        );
+        assert_eq!(compose(vec![cached], &exact)[0].available, Some(true));
+
+        let plain = make(Some("r1"), None);
+        assert!(plain.is_playable(&wrong_rel));
+        assert_eq!(compose(vec![plain], &wrong_rel)[0].available, Some(true));
     }
 
     #[test]
