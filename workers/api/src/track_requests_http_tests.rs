@@ -226,6 +226,7 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
 fn a_song_request_keeps_the_release_each_member_chose() {
     const SINGLE: &str = "7a1c0e1e-0000-4000-8000-000000000002";
     let h = enabled();
+    seed_releases(&h, &[(SINGLE, "Single", None)]);
     h.store.track_on_release.borrow_mut().extend([
         (SONG_A.to_string(), RELEASE.to_string()),
         (SONG_A.to_string(), SINGLE.to_string()),
@@ -1600,9 +1601,10 @@ fn a_page_opened_before_the_album_played_is_answered_with_the_album_not_a_reques
     let mirror = (TargetKind::Release, "Fixture Album, other edition".to_string());
     h.store.track_mirror.borrow_mut().insert(OTHER.into(), mirror);
     let publish = |recording: &str, release: &str| {
-        let empty = [(String::new(), None::<String>)];
-        let mut copy = crate::catalogue::Playable::from_iter(empty).copies("")[0].clone();
-        copy.release = Some(release.to_string());
+        let number = match recording { SONG_A => 1, SONG_B => 2, _ => 3 };
+        let copy = crate::catalogue::Audio {
+            release: Some(release.into()), position: Some((1, number)), track_id: Some("copy".into()),
+        };
         h.store.browser_playable.borrow_mut().push((recording.to_string(), copy));
     };
 
@@ -1663,9 +1665,81 @@ fn ready_album(editions: &[(&str, &[&str])]) -> (Harness, String) {
 }
 
 fn publish(h: &Harness, song: &str, release: &str) {
+    let pages = h.store.group_pages.borrow();
+    let position = pages.iter().flat_map(|page| &page.editions)
+        .find(|e| e.release == release)
+        .and_then(|e| e.tracks.iter().find(|t| t.mbid == song))
+        .map_or((1, 1), |t| (t.medium_no, t.track_no));
     h.store.browser_playable.borrow_mut().push((song.into(), crate::catalogue::Audio {
-        release: Some(release.into()), track_id: Some("copy".into()), position: None,
+        release: Some(release.into()), track_id: Some("copy".into()), position: Some(position),
     }));
+}
+
+fn publish_at(h: &Harness, position: (i16, i16)) {
+    h.store.browser_playable.borrow_mut().push((SONG_A.into(), crate::catalogue::Audio {
+        release: Some(RELEASE.into()), track_id: Some(format!("copy-{position:?}")), position: Some(position),
+    }));
+}
+
+fn picked(h: &Harness, cookie: &str) -> (bool, Vec<bool>) {
+    let resp = send(h, "POST", "/v1/track-requests/release", Some(json!({"mbid": RELEASE})), cookie);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let picker = body(&resp);
+    let tracks = picker["tracks"].as_array().unwrap().iter().map(|t| t["available"].as_bool().unwrap());
+    (picker["release"]["available"].as_bool().unwrap(), tracks.collect())
+}
+
+#[test]
+fn exact_position_picker_and_list_agree_on_each_repeat() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_A])]);
+    assert_eq!(picked(&h, &admin), (false, vec![false, false]));
+    publish_at(&h, (1, 1));
+    assert_eq!(shown(&h, &admin), says("queued", true));
+    assert_eq!(picked(&h, &admin), (false, vec![true, false]));
+    publish_at(&h, (1, 2));
+    assert_eq!(picked(&h, &admin), (true, vec![true, true]));
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+}
+
+#[test]
+fn exact_position_admission_cannot_count_a_spare_copy() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_A])]);
+    publish_at(&h, (1, 1));
+    publish_at(&h, (1, 3));
+    let retry = ask(&h, &admin, "release", RELEASE);
+    assert_eq!(retry.status, 200, "{}", retry.body);
+    assert_eq!(body(&retry)["outcome"], "already_requested");
+    publish_at(&h, (1, 2));
+    let complete = ask(&h, &admin, "release", RELEASE);
+    assert_eq!(complete.status, 409);
+    assert_eq!(body(&complete)["message"], "already available");
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+}
+
+#[test]
+fn exact_position_is_required_for_a_single_too() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A])]);
+    publish_at(&h, (2, 3));
+    assert_eq!(shown(&h, &admin), says("queued", false));
+    assert_eq!(picked(&h, &admin), (false, vec![false]));
+    assert_eq!(ask(&h, &admin, "release", RELEASE).status, 200);
+
+    publish_at(&h, (1, 1));
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+    assert_eq!(picked(&h, &admin), (true, vec![true]));
+}
+
+#[test]
+fn exact_position_admission_resolves_a_unique_release_only_pick() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A])]);
+    h.store.track_on_release.borrow_mut().insert((SONG_A.into(), RELEASE.into()));
+    let song = || send(&h, "POST", "/v1/track-requests", Some(json!({
+        "kind": "recording", "mbid": SONG_A, "release_mbid": RELEASE,
+    })), &admin);
+    publish_at(&h, (2, 3));
+    assert_eq!(song().status, 201);
+    publish_at(&h, (1, 1));
+    assert_eq!(song().status, 409);
 }
 
 fn follow_up(h: &Harness, mbid: &str, stage: Option<&str>) {
@@ -1692,7 +1766,11 @@ fn request_fulfilment_only_shows_ready_when_the_member_can_play_the_edition() {
     publish(&h, SONG_A, RELEASE);
     h.store.track_shared_audio.borrow_mut().insert(RELEASE.into());
     let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
-    assert_eq!(queue["requests"][0]["status"], "fulfilled");
+    assert_eq!(queue["requests"][0]["status"], "open");
+    assert_eq!(picked(&h, &admin), (false, vec![true, false]));
+    assert_eq!(ask(&h, &admin, "release", RELEASE).status, 200);
+    // Historical rows fulfilled by a partial sweep still need the listener's playback check.
+    h.store.track_requests.borrow_mut()[0].status = "fulfilled".into();
     h.store.track_job_states.borrow_mut().clear();
     assert_eq!(shown(&h, &admin), says("queued", true));
     publish(&h, SONG_B, "outside");

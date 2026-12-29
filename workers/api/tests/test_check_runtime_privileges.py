@@ -23,7 +23,7 @@ class LoginCheck(unittest.TestCase):
         cls.app, cls.mirror = cls.enterClassContext(login.databases())
 
     @contextlib.contextmanager
-    def edited(self, file, old, new):
+    def edited(self, file: str, old: str, new: str):
         """Read one source file with an edit, and give the line of the edited statement."""
         path = login.SRC / file
         source = read_text(path)
@@ -35,7 +35,7 @@ class LoginCheck(unittest.TestCase):
         with mock.patch.object(Path, "read_text", read):
             yield source[: source.index(old)].count("\n") + 1
 
-    def refused(self, *added):
+    def refused(self, *added: str) -> tuple[dict[str, str], list[str]]:
         """Put these statements in the Worker, and give the failure each one gets, and the others."""
         with self.edited("member_playlists.rs", COUNT_PLAYLISTS, "\n".join(f'"{sql}",' for sql in added)) as line:
             failures, _ = login.check(self.app, self.mirror)
@@ -44,7 +44,7 @@ class LoginCheck(unittest.TestCase):
                for sql, name in zip(added, names, strict=True)}
         return own, [failure for failure in failures if not failure.startswith(tuple(names))]
 
-    def change(self, url, sql, undo):
+    def change(self, url: str, sql: str, undo: str):
         login.psql(url, "-c", sql)
         self.addCleanup(login.psql, url, "-c", undo)
 
@@ -92,6 +92,36 @@ class LoginCheck(unittest.TestCase):
         with mock.patch.object(login, "UNPLANNED", expected):
             failures, _ = login.check(self.app, self.mirror)
         self.assertEqual(len(failures), sum(len(names.split()) for _, _, names in expected))
+
+    def test_only_the_publication_writer_may_be_refused_receipts(self):
+        table = "nntune_publication_receipts_v1"
+        self.change(self.app, f"REVOKE SELECT ON {table} FROM {login.ROLE}",
+                    f"GRANT SELECT ON {table} TO {login.ROLE}")
+        read = f"SELECT claim FROM public.{table}"
+        own, others = self.refused(read)
+        self.assertIn(f"no privilege for table {table}", own[read])
+        self.assertEqual(len(others), 1, others)
+        self.assertIn("request_fulfilment/placement_gate.rs", others[0])
+        self.assertIn(f"no privilege for table {table}", others[0])
+
+    def test_duplicate_or_edited_receipt_insert_is_not_exempt(self):
+        file = "request_fulfilment/placement_gate.rs"
+        insert = next(sql for name, _, sql in login.statements()
+                      if name == file and sql.startswith("INSERT INTO public.nntune_publication_receipts_v1"))
+        for case, new, count in (("copy", f'{insert}"; const COPY: &str = "{insert}', 1),
+                                 ("edit", insert + " RETURNING claim", 2)):
+            with self.subTest(case), self.edited(file, insert, new):
+                failures, _ = login.check(self.app, self.mirror)
+                self.assertEqual(len(failures), count, failures)
+                self.assertIn("no privilege for table nntune_publication_receipts_v1", failures[0])
+
+    def test_a_grant_ends_the_exception_for_the_receipt_writer(self):
+        table = "nntune_publication_receipts_v1"
+        self.change(self.app, f"GRANT INSERT ON {table} TO {login.ROLE}",
+                    f"REVOKE INSERT ON {table} FROM {login.ROLE}")
+        failures, _ = login.check(self.app, self.mirror)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("remove it from WRITER_STATEMENTS", failures[0])
 
     def test_only_the_read_that_asks_first_may_be_refused(self):
         guarded = 'redirect_sql!("mb_recording", "recording_mbid")'

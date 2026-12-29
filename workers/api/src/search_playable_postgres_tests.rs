@@ -111,7 +111,8 @@ mod search_playable {
         }
 
         /// Copies `from` to `to`, with the full publication chain the playable lookup joins. `recording`
-        /// and `release` are SQL over the copy's number `n`.
+        /// and `release` are SQL over the copy's number `n`. Use the fixture's listed place where
+        /// known. Copies on unknown releases still need distinct positions.
         fn copies(&mut self, from: u32, to: u32, recording: &str, release: &str) {
             let [track, object, generation, map] = [TRACK, OBJECT, GENERATION, MAP].map(|kind| uid_sql(kind, "n"));
             let [environment, library, provider, root] = [1, 2, 3, 4].map(|n| format!("'{}'::uuid", uid(SCOPE, n)));
@@ -119,7 +120,9 @@ mod search_playable {
             self.0.extend([
                 format!(
                     "INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no, duration_ms)
-                     SELECT {track}, {recording}, {release}, 'Published ' || n, n / 30000 + 1, n % 30000 + 1, 180000 {each}"
+                     SELECT {track}, {recording}, {release}, 'Published ' || n,
+                            COALESCE(t.medium_no, n / 30000 + 1), COALESCE(t.track_no, n % 30000 + 1), 180000
+                     {each} LEFT JOIN mb_track t ON t.release_mbid = {release} AND t.recording_mbid = {recording}"
                 ),
                 format!(
                     "INSERT INTO storage_object_intents (object_id, generation_id, environment_id, library_id,

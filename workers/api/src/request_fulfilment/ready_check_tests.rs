@@ -217,12 +217,27 @@ fn a_song_is_missing_even_when_another_with_its_title_plays() {
         ..songs[0].clone()
     });
     let mut fake = album(songs);
-    fake.playable.add(REC.into(), copy_on(REL));
-    fake.playable.add("second".into(), copy_on(REL));
+    for track in album_tracks() {
+        let mut copy = copy_on(REL);
+        copy.position = Some((track.disc, track.number));
+        fake.playable.add(track.mbid, copy);
+    }
     let mut totals = Totals::default();
     block_on(check(&fake, &releases(&[REL]), 0, 5, &mut totals));
     assert_eq!(fake.queued(), ["mono"]);
     assert_eq!((totals.matched, totals.short, totals.queued), (2, 1, 1));
+}
+
+#[test]
+fn exact_position_hourly_check_reports_a_misplaced_single() {
+    let mut fake = album(vec![album_tracks().remove(0)]);
+    let mut copy = copy_on(REL);
+    copy.position = Some((2, 3));
+    fake.playable.add(REC.into(), copy);
+    let mut totals = Totals::default();
+    block_on(check(&fake, &releases(&[REL]), 0, 5, &mut totals));
+    assert_eq!((totals.matched, totals.short), (0, 1));
+    assert_eq!(fake.queued(), [REL]);
 }
 
 #[test]

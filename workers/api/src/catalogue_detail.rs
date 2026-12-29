@@ -14,7 +14,9 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::{display_title_join, release_art_path, track_title, Audio, Playable},
+    catalogue::{
+        display_title_join, release_art_path, track_title, Audio, Playable, ReleasePosition,
+    },
     catalogue_credit::{Credit, Credited, Credits},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
@@ -417,10 +419,13 @@ pub struct AlbumPage {
 impl Edition {
     /// The copy this release plays for `track`.
     pub fn audio<'a>(&self, available: &'a Playable, track: &AlbumTrack) -> Option<&'a Audio> {
-        let repeated = self.tracks.iter().filter(|t| t.mbid == track.mbid).nth(1);
-        let position = (repeated.is_some() && track.medium_no > 0)
-            .then_some((track.medium_no, track.track_no));
-        available.exact(&track.mbid, &self.release, position)
+        ReleasePosition {
+            release: &self.release,
+            recording: &track.mbid,
+            medium_no: track.medium_no,
+            track_no: track.track_no,
+        }
+        .audio(available)
     }
 }
 
@@ -440,15 +445,6 @@ impl AlbumPage {
     /// Whether some edition here plays one of its songs.
     pub(crate) fn plays(&self, available: &Playable) -> bool {
         (self.editions.iter()).any(|e| (e.tracks.iter()).any(|t| e.audio(available, t).is_some()))
-    }
-
-    pub fn playable_tracks(self, available: &Playable) -> HashSet<String> {
-        let (_, tracks, _) = self.resolve(available);
-        tracks
-            .into_iter()
-            .filter(|t| t.available)
-            .map(|t| t.mbid)
-            .collect()
     }
 
     fn track_mbids(&self) -> impl Iterator<Item = &str> {
@@ -1271,7 +1267,7 @@ mod tests {
             Audio {
                 release: Some(FIRST.into()),
                 track_id: None,
-                position: None,
+                position: Some((1, 1)),
             },
         )]
         .into_iter()
@@ -1367,7 +1363,7 @@ mod tests {
                     let audio = Audio {
                         release: Some((*release).into()),
                         track_id: None,
-                        position: None,
+                        position: Some((1, 1)),
                     };
                     ((*recording).into(), audio)
                 })

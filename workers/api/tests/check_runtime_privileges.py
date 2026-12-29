@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,9 +39,15 @@ WRITER_ONLY = {
     "function attach_storage_digest_reference",
     "function store_storage_digest_candidate",
     "table catalogue_s3_sources",
-    "table nntune_publication_receipts_v1",
     "table private_library_admissions",
     "table storage_s3_locator_intents",
+}
+# Only the placement writer inserts this receipt. The API must still be able to read it.
+# Match the statement and denial once, so an edit, duplicate or new grant ends the exception.
+WRITER_STATEMENTS = {
+    ("request_fulfilment/placement_gate.rs",
+     "INSERT INTO public.nntune_publication_receipts_v1 (claim, publisher)\n  VALUES ($1::text::uuid, $2)",
+     "permission denied for table nntune_publication_receipts_v1"),
 }
 # prune-mirror.sql packs only a database with a name like this one.
 MIRROR = "nntune_mb_prune_rehearsal"
@@ -303,7 +310,7 @@ def expand(path, items, index, known, given):
     return expand(home, body, 0, known, dict(zip(params, parts)))[0], index
 
 
-def strings(path, items, known):
+def strings(path, items, known) -> Iterator[tuple[int, str]]:
     """(line, text) of each string expression outside macro definitions."""
     index = 0
     while index < len(items):
@@ -320,7 +327,7 @@ def strings(path, items, known):
         index = part[1] if part else index + 1
 
 
-def statements(kept=STATEMENT.match):
+def statements(kept: Callable[[str], object] = STATEMENT.match) -> Iterator[tuple[str, int, str]]:
     files = sources()
     text_macros = macros(files)
     constants = {}
@@ -368,7 +375,7 @@ def answers(url, role, queries):
     return [line.split(" ", 1) for line in psql(url, script="\n".join(script)).splitlines()]
 
 
-def plan(url, role, found):
+def plan(url, role, found) -> list[list[str]]:
     return answers(url, role, ("EXPLAIN (GENERIC_PLAN) " + sql for _, _, sql in found))
 
 
@@ -404,12 +411,14 @@ def identity(file, sql):
     return f"{file}:{hashlib.sha256(sql.encode()).hexdigest()[:8]}"
 
 
-def check(app, mirror):
+def check(app: str, mirror: str) -> tuple[list[str], str]:
     """Every problem found, and a summary."""
     found = list(statements())
     results = zip(found, plan(app, ROLE, found), plan(mirror, MIRROR_ROLE, found), strict=True)
     expected = {(name, error) for error, _, names in UNPLANNED for name in names.split()}
-    failures, refused, asked, planned, on_mirror, writers, listed = [], set(), set(ASKED_FIRST), 0, 0, 0, 0
+    failures: list[str] = []
+    refused, asked, planned, on_mirror, writers, listed = set(), set(ASKED_FIRST), 0, 0, 0, 0
+    writer_statements = set(WRITER_STATEMENTS)
     for (file, line, sql), (code, message), (mirror_code, mirror_message) in results:
         denied = f"workers/api/src/{file}:{line}: production answers 5xx here, "
         elsewhere = code in MISSING
@@ -417,6 +426,9 @@ def check(app, mirror):
             message = mirror_message
         if code == "00000":
             planned += 1
+        elif code == "42501" and (file, sql, message) in writer_statements:
+            writer_statements.remove((file, sql, message))
+            writers += 1
         elif code == "42501":
             target = message.removeprefix("permission denied for ")
             refused.add(target)
@@ -461,6 +473,9 @@ def check(app, mirror):
             )
     for target in sorted(WRITER_ONLY - refused):
         failures.append(f"{ROLE} is no longer refused {target}; remove it from WRITER_ONLY.")
+    for file, sql, error in sorted(writer_statements):
+        name = identity(file, sql)
+        failures.append(f'{name} no longer gets "{error}" as {ROLE}; remove it from WRITER_STATEMENTS.')
     for name, error in sorted(asked):
         failures.append(f"{name} no longer gets \"{error}\" as the API's mirror login; remove it from ASKED_FIRST.")
     for name, count, least in (("app", planned, MIN_PLANNED), ("mirror", on_mirror, MIN_PLANNED_MIRROR)):
@@ -468,7 +483,8 @@ def check(app, mirror):
             failures.append(f"Planned {count} statements on the {name} database, expected at least {least}.")
     return failures, (
         f"Planned {planned} statements in workers/api/src as {ROLE} and {on_mirror} as the API's mirror login, of "
-        f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run (WRITER_ONLY), "
+        f"{len(found)}: {len(failures)} problems. Not checked: {writers} that only another login may run "
+        "(WRITER_ONLY or WRITER_STATEMENTS), "
         f"{len(ASKED_FIRST - asked)} that the API skips when refused (ASKED_FIRST) and {listed} listed in UNPLANNED. "
         f"{len(MIRROR_INFERRED)} of the mirror login's grants are inferred, and those on {PACKED} are made up here to "
         f"run its {len(LOOKUPS)} lookups. None was read from the live mirror."

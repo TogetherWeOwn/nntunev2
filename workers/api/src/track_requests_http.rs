@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalogue::ReleasePosition;
 use crate::track_requests::{
     self as tr, Allowance, CreateOutcome, PlanFeatureOutcome, RequestStatus, StatusOutcome,
     TargetKind,
@@ -407,7 +408,7 @@ where
         .filter(|r| ready_album(r))
         .map(|r| r.mbid.as_str())
         .collect();
-    // A sweep can fulfil a release after just one track. Keep that history,
+    // Older sweeps could fulfil a release after just one track. Keep that history,
     // but only promise playback once the member can play the whole edition.
     let held = held_albums(ctx.store, ctx.cfg, user_id, &releases).await;
     for (row, item) in rows
@@ -563,27 +564,16 @@ where
         Ok(playable) => playable,
         Err(_) => return internal(),
     };
-    let kind = crate::catalogue_detail::Kind::ReleaseGroup;
-    let page = ctx.store.catalogue_page(kind, &release.mbid, None).await;
-    let playable: std::collections::HashSet<String> = match page {
-        Ok(Some(crate::catalogue_detail::Page::Album(page))) => page.playable_tracks(&playable),
-        _ => recordings
-            .iter()
-            .filter(|m| playable.contains(m))
-            .map(|m| m.to_string())
-            .collect(),
-    };
-    let all_playable =
-        !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains(*mbid));
+    let positions = tr::ReleaseTrackHit::positions(&release.mbid, &tracks);
+    let all_playable = ReleasePosition::complete(&positions, &playable);
     let state_of = |kind: TargetKind, mbid: &str, track: Option<&tr::ReleaseTrackHit>| {
         states
             .iter()
             .find(|state| state.kind == kind.as_str() && state.mbid == mbid)
             .map(|state| {
-                let available = match kind {
-                    TargetKind::Recording => playable.contains(mbid),
-                    TargetKind::Release => state.available || all_playable,
-                };
+                let available = track.map_or(all_playable, |t| {
+                    t.position(&release.mbid).audio(&playable).is_some()
+                });
                 // The queue groups recordings. Only mark the member's own occurrence.
                 let matches = track.is_none_or(|t| {
                     state.requested_release.as_deref() == Some(release.mbid.as_str())
@@ -706,15 +696,44 @@ where
         return internal();
     };
     let month = tr::month_window(ctx.now);
-    let playing = match playing(ctx, &target).await {
-        Ok(playing) => playing,
-        Err(_) => return internal(),
+    let tracks;
+    let playing = if let Some(policy) = browser_playback_policy(ctx.store, ctx.cfg) {
+        let needed = match (target.kind, target.release_mbid.as_deref()) {
+            (TargetKind::Recording, None) => tr::Needed::Recording(&target.mbid),
+            (TargetKind::Recording, Some(release)) => {
+                let Some(place) = target.place.or(target.unique_place) else {
+                    return not_found();
+                };
+                tr::Needed::Positions(vec![ReleasePosition {
+                    release,
+                    recording: &target.mbid,
+                    medium_no: place.medium_no,
+                    track_no: place.track_no,
+                }])
+            }
+            (TargetKind::Release, _) => {
+                tracks = match ctx.store.track_request_release(&target.mbid).await {
+                    Ok(Some((_, tracks))) => tracks,
+                    Ok(None) => return not_found(),
+                    Err(_) => return internal(),
+                };
+                tr::Needed::Positions(tr::ReleaseTrackHit::positions(&target.mbid, &tracks))
+            }
+        };
+        Some(tr::Playing { policy, needed })
+    } else {
+        None
     };
-    let playing = playing.as_ref();
     let outcome = match ctx
         .store
         .create_track_request(
-            user_id, &target, allowance, month, ctx.now, &new_id, playing,
+            user_id,
+            &target,
+            allowance,
+            month,
+            ctx.now,
+            &new_id,
+            playing.as_ref(),
         )
         .await
     {
@@ -749,31 +768,6 @@ where
             "artist_name": target.artist_name,
         }),
     )
-}
-
-/// What `target` needs to play, when browser playback is on. Without it no catalogue copy plays,
-/// and the request itself checks the library.
-async fn playing<'a, S, M, D, N>(
-    ctx: &Ctx<'a, S, M, D, N>,
-    target: &tr::RequestTarget,
-) -> Result<Option<tr::Playing<'a>>, StoreError>
-where
-    S: Store + SingleUseStore,
-    M: Mailer,
-    D: Dialer,
-    N: AsyncDns,
-{
-    let Some(policy) = browser_playback_policy(ctx.store, ctx.cfg) else {
-        return Ok(None);
-    };
-    let positions = match target.kind {
-        TargetKind::Recording => vec![target.mbid.clone()],
-        TargetKind::Release => match ctx.store.track_request_release(&target.mbid).await? {
-            Some((_, tracks)) => tracks.into_iter().map(|t| t.recording_mbid).collect(),
-            None => return Ok(None),
-        },
-    };
-    Ok(Some(tr::Playing { policy, positions }))
 }
 
 pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) -> bool {

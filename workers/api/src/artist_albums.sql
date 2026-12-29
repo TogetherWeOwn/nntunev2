@@ -27,14 +27,14 @@ distribution AS (
            bool_or(country = 'XW' AND (barcoded OR labelled)) AS worldwide
     FROM releases GROUP BY gid
 ),
--- Every release scans these rows, and the caller's library can be far larger than
--- what they hold by this artist, so narrow it once.
+-- Check each copy once against the release's track list. A box set can have
+-- thousands of releases with the same recordings at the same positions.
 held AS MATERIALIZED (
-    SELECT p.recording::uuid AS recording_mbid, p.source::uuid AS source, p.medium_no, p.track_no
+    SELECT DISTINCT t.release_mbid
     FROM unnest($2::text[], $3::text[], $4::smallint[], $5::smallint[]) AS p(recording, source, medium_no, track_no)
-    WHERE (p.source IS NULL OR p.source::uuid IN (SELECT mbid FROM releases))
-      AND EXISTS (SELECT FROM mb_track t JOIN releases r ON r.mbid = t.release_mbid
-                  WHERE t.recording_mbid = p.recording::uuid)
+    JOIN mb_track t ON t.release_mbid = p.source::uuid AND t.recording_mbid = p.recording::uuid
+                   AND t.medium_no = p.medium_no AND t.track_no = p.track_no
+    WHERE t.release_mbid IN (SELECT mbid FROM releases)
 ),
 cards AS (
     SELECT DISTINCT ON (r.gid, r.variant) r.*,
@@ -51,16 +51,8 @@ cards AS (
                         AND (d.barcoded OR (NOT live AND NOT compilation)))
                     OR EXISTS (SELECT FROM mb_track t JOIN mb_recording_isrc i USING (recording_mbid)
                                WHERE t.release_mbid = r.mbid))
-          -- The album page's rule (`Playable::exact`): a release plays only copies published
-          -- under it, and a song it repeats only at the copy's own disc and track.
-          ELSE EXISTS (SELECT FROM mb_track t JOIN held p USING (recording_mbid)
-                       WHERE t.release_mbid = r.mbid
-                         AND (p.source IS NULL OR p.source = r.mbid)
-                         AND (p.medium_no IS NULL OR p.track_no IS NULL
-                              OR (p.medium_no = t.medium_no AND p.track_no = t.track_no)
-                              OR NOT EXISTS (SELECT FROM mb_track o
-                                             WHERE o.release_mbid = r.mbid AND o.recording_mbid = t.recording_mbid
-                                               AND (o.medium_no, o.track_no) <> (t.medium_no, t.track_no))))
+          -- Match ReleasePosition::audio, including songs listed only once.
+          ELSE r.mbid IN (SELECT release_mbid FROM held)
           END
     ORDER BY r.gid, r.variant, (r.live AND r.barcoded) DESC, r.year, r.release_date, r.barcoded DESC, r.mbid
 ),

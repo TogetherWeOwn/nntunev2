@@ -277,6 +277,12 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     assert_eq!(h.store.playable_reads.borrow().last(), Some(&vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]));
     assert_eq!(get(&format!("{page}?playable=2")).status, 422);
     // An album page keeps only the rows the member can play.
+    {
+        let mut copies = h.store.browser_playable.borrow_mut();
+        let (_, owned) = copies.iter_mut().find(|(id, _)| id == OWNED).unwrap();
+        owned.release = Some("bbbbbbbb-0000-4000-8000-000000000002".into());
+        owned.position = Some((1, 2));
+    }
     let row = |mbid: &str, no: i16| crate::catalogue_detail::AlbumTrack {
         mbid: mbid.into(),
         title: format!("Song {no}"),
@@ -445,7 +451,7 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
     assert_eq!((typed(&body, "artist").len(), typed(&body, "album").len()), (2, 2));
     // One song of the second edition is playable: its artist and album stay, shown by that edition.
     let release = Some(second_release.clone());
-    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()), position: None }));
+    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()), position: Some((1, 1)) }));
     let cover = Some(format!("/v1/releases/{second_release}/art"));
     let body = get("/v1/search?q=time&playable=1");
     assert_eq!(found(&body, "artists").into_iter().map(|a| a.0).collect::<Vec<_>>(), [plays.as_str()]);
@@ -580,7 +586,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     });
     h.store.browser_playable.borrow_mut().clear();
     let copy = |h: &Harness, mbid: String, release: &str| {
-        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()), position: None };
+        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()), position: Some((1, 1)) };
         h.store.browser_playable.borrow_mut().push((mbid, audio));
     };
     copy(&h, song(2), &second);

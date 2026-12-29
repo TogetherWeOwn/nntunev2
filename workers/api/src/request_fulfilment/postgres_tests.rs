@@ -2522,7 +2522,7 @@ async fn the_member_list_keeps_a_link_that_plays_for_an_edition_the_mirror_has_n
         let audio = crate::catalogue::Audio {
             release: Some(release.into()),
             track_id: None,
-            position: None,
+            position: Some((1, 1)),
         };
         copies.add(song.into(), audio);
         let kind = crate::catalogue_detail::Kind::ReleaseGroup;
@@ -2606,7 +2606,7 @@ async fn the_member_list_can_look_up_an_edition_by_release_without_losing_its_si
         crate::catalogue::Audio {
             release: Some(first.into()),
             track_id: None,
-            position: None,
+            position: Some((1, 1)),
         },
     );
     let pages = crate::catalogue_detail::group_editions(&pg, &[later])

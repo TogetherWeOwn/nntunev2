@@ -179,6 +179,19 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         [SONG_A, SONG_B]
     );
 
+    // A playable prefix must never stand in for the whole release.
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(&format!(
+        "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+         SELECT '{RELEASE}', '{SONG_A}', 3, n FROM generate_series(1, 500) n"
+    ))
+    .await
+    .unwrap();
+    let (_, prefix) = release_on(&tx, RELEASE).await.unwrap().unwrap();
+    assert_eq!(prefix.len(), 500);
+    assert!(ReleaseTrackHit::positions(RELEASE, &prefix).is_empty());
+    tx.rollback().await.unwrap();
+
     let song_a = target(TargetKind::Recording, SONG_A);
     client
         .batch_execute(
@@ -653,7 +666,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             .unwrap(),
         1
     );
-    assert_eq!(sweep_fulfilled_on(&client, NOW + 5, None).await.unwrap(), 1);
+    assert_eq!(sweep_fulfilled_on(&client, NOW + 5, None).await.unwrap(), 0);
     let queue = admin_requests_on(&client).await.unwrap();
     let status = |id: &str| {
         queue
@@ -663,7 +676,8 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             .unwrap()
     };
     assert_eq!(status("req-a"), ("fulfilled".into(), Some(NOW + 5), 1));
-    assert_eq!(status("req-r"), ("fulfilled".into(), Some(NOW + 5), 1));
+    // One shared song never settles the whole release or bypasses its completion notice.
+    assert_eq!(status("req-r"), ("open".into(), None, 0));
     assert_eq!(status("req-b2"), ("open".into(), None, 0));
     assert_eq!(status("req-b").2, 3);
     assert_eq!(queue[0].id, "req-b2", "open rows sort first");

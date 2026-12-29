@@ -5846,8 +5846,8 @@ where
                             Some(at) => ids.iter().flat_map(|id| found.copies(id)).find(|a| {
                                 a.release.as_ref() == Some(release) && a.position == Some(at)
                             }),
-                            None => (found.exact(&saved, release, None))
-                                .or_else(|| found.exact(&lower, release, None)),
+                            None => (found.on_release(&saved, release))
+                                .or_else(|| found.on_release(&lower, release)),
                         };
                     }
                 } else if saved_on.as_ref().is_some_and(|e| e.place.is_some()) {
@@ -15049,18 +15049,20 @@ pub(crate) mod tests {
                 }
                 open => (open, None),
             };
-            if self.track_shared_audio.borrow().contains(&target.mbid)
-                || self
-                    .track_own_audio
-                    .borrow()
-                    .contains(&(user_id.to_string(), target.mbid.clone()))
+            if target.kind == crate::track_requests::TargetKind::Recording
+                && target.release_mbid.is_none()
+                && (self.track_shared_audio.borrow().contains(&target.mbid)
+                    || self
+                        .track_own_audio
+                        .borrow()
+                        .contains(&(user_id.to_string(), target.mbid.clone())))
             {
                 return Ok(CreateOutcome::AlreadyAvailable);
             }
             if let Some(playing) = playing {
                 let asked = playing.recordings();
                 let found = self.browser_playable_tracks(user_id, playing.policy, &asked, &[]);
-                if playing.plays(target, &found.await?) {
+                if playing.plays(&found.await?) {
                     return Ok(CreateOutcome::AlreadyAvailable);
                 }
             }
@@ -15222,7 +15224,11 @@ pub(crate) mod tests {
             for row in self.track_requests.borrow_mut().iter_mut() {
                 let in_scope = supporter
                     .is_none_or(|user| supporters.iter().any(|s| s.0 == row.id && s.1 == user));
-                if in_scope && row.status == "open" && shared.contains(&row.mbid) {
+                if in_scope
+                    && row.kind == "recording"
+                    && row.status == "open"
+                    && shared.contains(&row.mbid)
+                {
                     row.status = "fulfilled".to_string();
                     row.resolved_at = Some(now);
                     row.revision += 1;
@@ -15399,18 +15405,46 @@ pub(crate) mod tests {
                 .filter(|(_, (kind, _))| *kind == TargetKind::Recording)
                 .collect();
             recordings.sort_by(|a, b| a.0.cmp(b.0));
-            let tracks = recordings
+            // The picker and the member list read the same test mirror, including repeats.
+            let pages = self.group_pages.borrow();
+            let edition = pages
                 .iter()
-                .enumerate()
-                .map(|(index, (recording, (_, title)))| ReleaseTrackHit {
-                    recording_mbid: (*recording).clone(),
-                    title: title.clone(),
-                    duration_ms: None,
-                    medium_no: 1,
-                    track_no: index as i16 + 1,
-                    unique_on_release: true,
-                })
-                .collect();
+                .flat_map(|p| &p.editions)
+                .find(|e| e.release == mbid);
+            let tracks = if let Some(edition) = edition {
+                edition
+                    .tracks
+                    .iter()
+                    .map(|t| ReleaseTrackHit {
+                        recording_mbid: t.mbid.clone(),
+                        title: t.title.clone(),
+                        duration_ms: t.duration_ms,
+                        medium_no: t.medium_no,
+                        track_no: t.track_no,
+                        complete_listing: true,
+                        unique_on_release: edition
+                            .tracks
+                            .iter()
+                            .filter(|x| x.mbid == t.mbid)
+                            .count()
+                            == 1,
+                    })
+                    .collect()
+            } else {
+                recordings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (recording, (_, title)))| ReleaseTrackHit {
+                        recording_mbid: (*recording).clone(),
+                        title: title.clone(),
+                        duration_ms: None,
+                        medium_no: 1,
+                        track_no: index as i16 + 1,
+                        complete_listing: true,
+                        unique_on_release: true,
+                    })
+                    .collect()
+            };
             Ok(Some((
                 ReleaseHit {
                     mbid: mbid.to_string(),
@@ -15471,22 +15505,44 @@ pub(crate) mod tests {
             release_mbid: Option<&str>,
             place: Option<crate::member_playlists::Place>,
         ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
-            let on_release = release_mbid.is_none_or(|release| {
-                self.track_on_release
+            let mut unique_place = None;
+            if let Some(release) = release_mbid {
+                if !self
+                    .track_on_release
                     .borrow()
                     .contains(&(mbid.to_string(), release.to_string()))
-            });
+                {
+                    return Ok(None);
+                }
+                let Some((_, tracks)) = self.track_request_release(release).await? else {
+                    return Ok(None);
+                };
+                let Some(hit) = tracks.iter().find(|t| {
+                    t.recording_mbid == mbid
+                        && place.map_or(t.unique_on_release, |p| {
+                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
+                        })
+                }) else {
+                    return Ok(None);
+                };
+                unique_place = hit
+                    .unique_on_release
+                    .then_some(crate::member_playlists::Place {
+                        medium_no: hit.medium_no,
+                        track_no: hit.track_no,
+                    });
+            }
             Ok(self
                 .track_mirror
                 .borrow()
                 .get(mbid)
-                .filter(|(stored, _)| *stored == kind && on_release)
+                .filter(|(stored, _)| *stored == kind)
                 .map(|(_, title)| crate::track_requests::RequestTarget {
                     kind,
                     mbid: mbid.to_string(),
                     release_mbid: release_mbid.map(str::to_string),
                     place,
-                    unique_place: None,
+                    unique_place,
                     title: title.clone(),
                     artist_name: Some("Fixture Artist".to_string()),
                 }))
@@ -34990,7 +35046,7 @@ pub(crate) mod tests {
 
     #[test]
     fn catalogue_release_detail_round_trip_and_404s() {
-        let h = harness();
+        let mut h = harness();
         seed_user(&h, "u1", "a@example.com");
         let cookie = magic_login(&h, "a@example.com");
         seed_catalogue(&h);
@@ -34999,13 +35055,24 @@ pub(crate) mod tests {
             .track_own_audio
             .borrow_mut()
             .insert(("u1".into(), CAT_REC_A.into()));
-        let resp = h.call_full(
-            "GET",
-            &format!("/v1/releases/{CAT_RELEASE}"),
-            None,
-            Some(cookie.clone()),
-            Some(ORIGIN),
+        let path = format!("/v1/releases/{CAT_RELEASE}");
+        let unplaced = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        let detail: serde_json::Value = serde_json::from_str(&unplaced.body).unwrap();
+        assert_eq!(detail["tracks"][0]["available"], false);
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id":"u1", "invite_ids":[1], "expires_at":NOW+3600})
+                .to_string(),
         );
+        h.store.browser_playback_armed.set(true);
+        h.store.browser_playable.borrow_mut().push((
+            CAT_REC_A.into(),
+            crate::catalogue::Audio {
+                release: Some(CAT_RELEASE.into()),
+                track_id: Some("track-1".into()),
+                position: Some((1, 1)),
+            },
+        ));
+        let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
         assert_eq!(resp.status, 200, "{}", resp.body);
         let detail: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
         assert_eq!(detail["release"]["mbid"], CAT_RELEASE);

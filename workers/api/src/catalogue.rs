@@ -356,9 +356,32 @@ pub struct Audio {
     pub position: Option<(i16, i16)>,
 }
 
+/// A recording at one listed position. Neither an unplaced copy nor a different
+/// position of the same recording can play this track.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ReleasePosition<'a> {
+    pub release: &'a str,
+    pub recording: &'a str,
+    pub medium_no: i16,
+    pub track_no: i16,
+}
+
+impl ReleasePosition<'_> {
+    pub fn audio(self, available: &Playable) -> Option<&Audio> {
+        available.copies(self.recording).iter().find(|copy| {
+            copy.release.as_deref() == Some(self.release)
+                && copy.position == Some((self.medium_no, self.track_no))
+        })
+    }
+
+    pub fn complete(positions: &[Self], available: &Playable) -> bool {
+        !positions.is_empty() && positions.iter().all(|p| p.audio(available).is_some())
+    }
+}
+
 /// What a caller can play, by recording. An original and its remaster share
 /// recording MBIDs but are different audio, so a recording holds one copy per
-/// release, earliest published first.
+/// release position, earliest published first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Playable(std::collections::HashMap<String, Vec<Audio>>);
 
@@ -407,19 +430,11 @@ impl Playable {
         self.audio(recording, release)?.track_id.clone()
     }
 
-    /// The copy published under exactly `release`: another release's copy of the
-    /// same recording may be different audio. `position` tells repeats of one
-    /// recording apart; a song the release holds once stays its song when renumbered.
-    pub fn exact(
-        &self,
-        recording: &str,
-        release: &str,
-        position: Option<(i16, i16)>,
-    ) -> Option<&Audio> {
-        let at = |a: &Audio| a.position.zip(position).is_none_or(|(a, b)| a == b);
-        // A copy without a release comes from request state, which names none.
-        let on = |a: &Audio| a.release.as_deref().is_none_or(|r| r == release);
-        (self.copies(recording).iter()).find(|a| on(a) && at(a))
+    /// A saved song without a position may use any copy on its release.
+    pub fn on_release(&self, recording: &str, release: &str) -> Option<&Audio> {
+        self.copies(recording)
+            .iter()
+            .find(|a| a.release.as_deref() == Some(release))
     }
 }
 
@@ -461,12 +476,13 @@ pub fn assemble_release_detail(
     let detail = release_response(release);
     let release = &release.row;
     let copy = |track: &ReleaseTrackDbRow| {
-        let mut same = tracks
-            .iter()
-            .filter(|t| t.recording_mbid == track.recording_mbid);
-        let repeated = same.nth(1).is_some();
-        let position = track.medium_no.zip(track.track_no).filter(|_| repeated);
-        available.exact(&track.recording_mbid, &release.mbid, position)
+        ReleasePosition {
+            recording: &track.recording_mbid,
+            release: &release.mbid,
+            medium_no: track.medium_no?,
+            track_no: track.track_no?,
+        }
+        .audio(available)
     };
     ReleaseDetail {
         tracks: tracks
@@ -1501,7 +1517,16 @@ mod tests {
             artist_mbid: None,
             artist_name: None,
         }];
-        let available = Playable::from([(GOOD_MBID.to_string(), Some("track-1".to_string()))]);
+        let unplaced = Playable::from([(GOOD_MBID.to_string(), Some("track-1".to_string()))]);
+        assert!(!assemble_release_detail(&release, &tracks, &unplaced).tracks[0].available);
+        let available = Playable::from_iter([(
+            GOOD_MBID.to_string(),
+            Audio {
+                release: Some(GOOD_RELEASE.into()),
+                position: Some((1, 3)),
+                track_id: Some("track-1".into()),
+            },
+        )]);
         let detail = assemble_release_detail(&release, &tracks, &available);
         assert_eq!(detail.release.mbid, GOOD_RELEASE);
         assert_eq!(

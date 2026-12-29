@@ -4,6 +4,7 @@ use tokio_postgres::{error::SqlState, types::Type, Row};
 use crate::billing::EffectivePlan;
 use crate::catalogue::{
     display_title, display_title_join, recording_artist_join, track_title, Playable,
+    ReleasePosition,
 };
 use crate::handlers::StoreError;
 use crate::member_playlists::Place;
@@ -264,7 +265,7 @@ pub struct RequestTarget {
     /// The release a member picked this recording on; only a recording target carries one.
     pub release_mbid: Option<String>,
     pub place: Option<Place>,
-    /// Only for comparing a legacy, unplaced supporter with an exact retry.
+    /// Resolve a legacy release-only selection when the mirror lists the song once.
     pub(crate) unique_place: Option<Place>,
     pub title: String,
     pub artist_name: Option<String>,
@@ -274,41 +275,32 @@ pub struct RequestTarget {
 /// before the request's transaction opens.
 pub struct Playing<'a> {
     pub policy: &'a PrivateListening,
-    /// The recording at each position. A repeat is listed once for each.
-    pub positions: Vec<String>,
+    pub(crate) needed: Needed<'a>,
+}
+
+pub(crate) enum Needed<'a> {
+    Recording(&'a str),
+    Positions(Vec<ReleasePosition<'a>>),
 }
 
 impl Playing<'_> {
     pub(crate) fn recordings(&self) -> Vec<&str> {
-        let mut asked: Vec<&str> = self.positions.iter().map(String::as_str).collect();
+        // Deduplicate only the database lookup, never the positions being checked.
+        let positions = match &self.needed {
+            Needed::Recording(recording) => return vec![recording],
+            Needed::Positions(positions) => positions,
+        };
+        let mut asked: Vec<_> = positions.iter().map(|p| p.recording).collect();
         asked.sort_unstable();
         asked.dedup();
         asked
     }
 
-    /// A recording plays from any copy unless the member picked it on a release, a release only
-    /// when each of its positions has a copy published under that release. Another edition, or
-    /// part of this one, is not this release.
-    pub(crate) fn plays(&self, target: &RequestTarget, playable: &Playable) -> bool {
-        let release = match target.kind {
-            TargetKind::Release => Some(target.mbid.as_str()),
-            TargetKind::Recording => target.release_mbid.as_deref(),
-        };
-        if let Some(place) = target.place {
-            return playable.copies(&target.mbid).iter().any(|copy| {
-                copy.release.as_deref() == release
-                    && copy.position == Some((place.medium_no, place.track_no))
-            });
+    pub(crate) fn plays(&self, playable: &Playable) -> bool {
+        match &self.needed {
+            Needed::Recording(recording) => playable.contains(recording),
+            Needed::Positions(positions) => ReleasePosition::complete(positions, playable),
         }
-        let asked = self.recordings();
-        // A recording a release holds twice needs a copy at each position.
-        let filled = |recording: &&str| {
-            let copies = playable.copies(recording).iter();
-            let on_release =
-                copies.filter(|a| release.is_none() || a.release.as_deref() == release);
-            on_release.count() >= self.positions.iter().filter(|p| p == recording).count()
-        };
-        !asked.is_empty() && asked.iter().all(filled)
     }
 }
 
@@ -384,6 +376,9 @@ pub struct ReleaseHit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseTrackHit {
+    /// A bounded picker may show a prefix, which cannot establish album availability.
+    #[serde(skip)]
+    pub(crate) complete_listing: bool,
     #[serde(skip)]
     pub(crate) unique_on_release: bool,
     pub recording_mbid: String,
@@ -391,6 +386,24 @@ pub struct ReleaseTrackHit {
     pub duration_ms: Option<i32>,
     pub medium_no: i16,
     pub track_no: i16,
+}
+
+impl ReleaseTrackHit {
+    pub(crate) fn positions<'a>(release: &'a str, tracks: &'a [Self]) -> Vec<ReleasePosition<'a>> {
+        if tracks.iter().any(|t| !t.complete_listing) {
+            return Vec::new();
+        }
+        tracks.iter().map(|t| t.position(release)).collect()
+    }
+
+    pub(crate) fn position<'a>(&'a self, release: &'a str) -> ReleasePosition<'a> {
+        ReleasePosition {
+            release,
+            recording: &self.recording_mbid,
+            medium_no: self.medium_no,
+            track_no: self.track_no,
+        }
+    }
 }
 
 pub(crate) fn u64_of(value: i64) -> Result<u64, StoreError> {
@@ -622,7 +635,7 @@ macro_rules! delivered {
 const SWEEP_SQL: &str = concat!(
     "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
      resolved_by = NULL, revision = r.revision + 1 \
-     WHERE r.status = 'open' AND r.resolved_by IS NULL AND ",
+     WHERE r.status = 'open' AND r.target_kind = 'recording' AND r.resolved_by IS NULL AND ",
     in_library!("r.target_kind", "r.target_mbid"),
     "
            AND NOT EXISTS (SELECT FROM track_request_supporters s
@@ -808,7 +821,7 @@ pub(crate) async fn create_on(
         }
     };
     // The recording-level library and job rows say nothing about a particular position.
-    if target.place.is_none() {
+    if target.kind == TargetKind::Recording && target.release_mbid.is_none() {
         let available = tx
             .query_typed_one(
                 AVAILABLE_SQL,
@@ -827,7 +840,7 @@ pub(crate) async fn create_on(
     if let Some((playing, scope)) = playing {
         let (policy, asked) = (playing.policy, playing.recordings());
         let found = playable_tracks(&tx, user_id, policy, scope, &asked, &[]).await?;
-        if playing.plays(target, &found.into_iter().collect()) {
+        if playing.plays(&found.into_iter().collect()) {
             return Ok(CreateOutcome::AlreadyAvailable);
         }
     }
@@ -1392,7 +1405,8 @@ const RELEASE_TRACKS_SQL: &str = concat!(
     "SELECT t.recording_mbid::text AS recording_mbid, ",
     track_title!(),
     " AS title, \
-     rec.duration_ms, t.medium_no, t.track_no, count(*) OVER (PARTITION BY t.recording_mbid) = 1 AS unique_on_release \
+     rec.duration_ms, t.medium_no, t.track_no, count(*) OVER () <= $2 AS complete_listing, \
+     count(*) OVER (PARTITION BY t.recording_mbid) = 1 AS unique_on_release \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
     display_title_join!(),
     " WHERE t.release_mbid = $1::text::uuid \
@@ -1426,6 +1440,7 @@ pub async fn release_on(
         .iter()
         .map(|row| {
             Ok(ReleaseTrackHit {
+                complete_listing: get(row, "complete_listing")?,
                 unique_on_release: get(row, "unique_on_release")?,
                 recording_mbid: get(row, "recording_mbid")?,
                 title: get(row, "title")?,

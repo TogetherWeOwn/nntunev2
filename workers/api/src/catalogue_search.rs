@@ -198,7 +198,13 @@ impl TrackHit {
     pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
         // A row found by an edition's title plays that edition's copy at that position or nothing.
         if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
-            let copy = playable.exact(&self.mbid, release, Some(at));
+            let copy = crate::catalogue::ReleasePosition {
+                recording: &self.mbid,
+                release,
+                medium_no: at.0,
+                track_no: at.1,
+            }
+            .audio(playable);
             self.available = copy.is_some();
             self.track_id = copy.and_then(|a| a.track_id.clone());
             return;
