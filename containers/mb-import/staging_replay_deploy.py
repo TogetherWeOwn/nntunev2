@@ -35,8 +35,10 @@ PUBLISHED = "2026-11-28T00:22:06.607977Z"
 SEED = f"""INSERT INTO {CHECKPOINT} VALUES
     (true,190836,31,'{PUBLISHED}','{BASELINE.split('|')[2]}');"""
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
-           "live_projection.py", "live_replay.py", "live_source.py", "placement.py", "refresh.py", "stream_extract.py")
+JOB_FILES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
+             "live_projection.py", "live_replay.py", "live_source.py", "placement.py", "refresh.py", "stream_extract.py")
+MODULES = {name: f"containers/mb-import/{name}" for name in JOB_FILES}
+MODULES["json_boundary.py"] = ".github/scripts/json_boundary.py"
 TABLES = ("artist", "release_group", "release", "recording", "track", "url", "artist_url",
           "recording_url", "recording_music_video", "recording_isrc")
 CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
@@ -389,7 +391,7 @@ def titles_published():
 
 def job_code(read):
     return hashlib.sha256(json.dumps(
-        [hashlib.sha256(read(f"containers/mb-import/{name}")).hexdigest() for name in MODULES]).encode()).hexdigest()
+        [hashlib.sha256(read(source)).hexdigest() for source in MODULES.values()]).encode()).hexdigest()
 
 
 def count(value):
@@ -631,8 +633,8 @@ def check_credentials():
 def install(read, runtime, titles):
     grant = CODE / GRANT
     grant.unlink(missing_ok=True)
-    files = {CODE / name: (read(f"containers/mb-import/{name}"), 0o755 if name == "live_alert.py" else 0o644)
-             for name in MODULES}
+    files = {CODE / name: (read(source), 0o755 if name == "live_alert.py" else 0o644)
+             for name, source in MODULES.items()}
     for name in (SERVICE, TIMER):
         unit = read(f"containers/mb-import/{name}").replace(b"/opt/nntunev2/mb-import/", str(CODE).encode() + b"/")
         files[UNITS / name] = unit, 0o644

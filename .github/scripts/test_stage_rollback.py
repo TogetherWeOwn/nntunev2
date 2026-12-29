@@ -163,8 +163,8 @@ class StageRollbackTest(unittest.TestCase):
         # Production deployed a mirror migration this branch never saw.
         later = self.root / f"migrations/{self.tip() + 1:04d}_mb_elsewhere.sql"
         later.write_text("SELECT 1;\n")
-        manifest.write_text(text + f'\n[[migration]]\nfile = "{later.name}"\ntarget = "mirror"\n'
-                                   f'sha256 = "{hashlib.sha256(b"SELECT 1;\n").hexdigest()}"\n')
+        sha = hashlib.sha256(later.read_bytes()).hexdigest()
+        manifest.write_text(text + f'\n[[migration]]\nfile = "{later.name}"\ntarget = "mirror"\nsha256 = "{sha}"\n')
         self.deploy(self.commit("elsewhere"))
         later.unlink()
         manifest.write_text(text)

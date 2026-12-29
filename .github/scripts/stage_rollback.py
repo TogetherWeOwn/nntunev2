@@ -43,12 +43,13 @@ cases' MIRROR_FILES: both states retain the title checkpoint and edition search.
 """
 import argparse
 import hashlib
-import json
 import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+import migration_history
 
 # Measured after dropping the view on 0121. No earlier manifest prefix has this shape.
 WITHOUT_SEARCH_VIEW = {
@@ -78,7 +79,7 @@ class Refused(Exception):
 
 
 def git(root, *args):
-    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
     return r.stdout if r.returncode == 0 else None
 
 
@@ -106,7 +107,7 @@ def read_deployed(path, root):
     if not path.is_file():
         raise Refused(f"deployed_unknown: no /api/build response at {path}")
     try:
-        body = json.loads(path.read_text())
+        body = migration_history.decode_json(path.read_text())
     except ValueError:
         body = None
     if not (isinstance(body, dict) and list(body) == ["sha"] and isinstance(body["sha"], str)

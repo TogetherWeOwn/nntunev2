@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
-use super::transitions::{IMPORTS_PAUSED, RECHECKED};
+use super::transitions::RECHECKED;
 use super::{
     FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, TargetKind, FOLLOW_UP,
     LIVE_PRIORITY,
@@ -182,7 +182,7 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
                    WHERE state = 'pulling' AND job->>'last_error' IS DISTINCT FROM $1";
         let client = self.client.lock().await;
         db(client
-            .execute_typed(sql, &[(&IMPORTS_PAUSED, Type::TEXT)])
+            .execute_typed(sql, &[(&super::transitions::IMPORTS_PAUSED, Type::TEXT)])
             .await)
     }
 

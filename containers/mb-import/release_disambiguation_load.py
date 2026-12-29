@@ -94,7 +94,7 @@ def load(path):
         if len(fields) != 2 or not UUID.fullmatch(fields[0]) or not fields[1].strip() or fields[1] == b"\\N":
             fail(f"{path}: line {number} is not a disambiguation row")
     done = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                          input=STAGE_SQL + rows + APPLY_SQL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          input=STAGE_SQL + rows + APPLY_SQL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
     if done.returncode:
         fail("psql failed (nothing was applied): " + done.stderr.decode(errors="replace").strip()[-400:])
     print(f"loaded {len(lines)} disambiguations", file=sys.stderr)

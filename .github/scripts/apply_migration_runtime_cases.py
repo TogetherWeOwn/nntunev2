@@ -2,7 +2,6 @@
 import contextlib
 import hashlib
 import io
-import json
 import os
 import pathlib
 import subprocess
@@ -876,10 +875,18 @@ def case_history_from_another_line(env):
     log("history-from-another-line-stops-the-write")
 
 
+def app_schema_pins():
+    import migration_history
+    import staging_app_schema
+
+    pins = pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS)
+    return migration_history.decode_json(pins.read_text())
+
+
 def case_app_schema_pins(env):
     import staging_app_schema
 
-    pinned = json.loads((pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS)).read_text())
+    pinned = app_schema_pins()
     with fresh_database(env, "nntune_rt_app_pins") as (_penv, url):
         made = staging_app_schema.generate(REAL_MANIFEST, _am().connection_env(url), "nntune_rt_app_pins")
     assert made == pinned, ("staging_app_schema.json is not a clean install's schema; regenerate it with "
@@ -898,7 +905,7 @@ def case_staging_write_rechecks(env):
     expected = load_expected(REAL_MANIFEST)
     files = [file for file, _sha, _aliases in expected]
     position = {file: index for index, file in enumerate(files)}
-    pins = json.loads(pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS).read_text())
+    pins = app_schema_pins()
     database, key = "nntune_rt_staging", _am().ADVISORY_LOCK_KEY
     waiters = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 "
                f"AND objid = {key} AND objsubid = 1 AND NOT granted;")
