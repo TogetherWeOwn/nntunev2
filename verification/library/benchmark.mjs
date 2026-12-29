@@ -11,7 +11,7 @@ const REPO_ROOT = resolve(LIBRARY_DIR, '../..');
 const WEB_DIR = join(REPO_ROOT, 'apps/web');
 const DEFAULT_PORT = 4173;
 const EXTRA_MEDIAN_BUDGET_MS = 5 * 60 * 1000;
-export const PILOT_MIN_EXPECTED_TESTS = 6;
+export const PILOT_MIN_EXPECTED_TESTS = 7;
 
 export function median(values) {
 	if (values.length === 0) return null;
@@ -225,7 +225,7 @@ export function acquirePortLock(port, lockDir = tmpdir(), isPidAlive = defaultIs
 	throw new Error(`Could not acquire benchmark port lock for ${port}`);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
 	const args = {
 		runs: 5,
 		port: DEFAULT_PORT,
@@ -238,7 +238,7 @@ function parseArgs(argv) {
 		if (token === '--runs') args.runs = Number(argv[++index]);
 		else if (token === '--port') args.port = Number(argv[++index]);
 		else if (token === '--out') args.out = argv[++index];
-		else if (token === '--evidence-dir') args.evidenceDir = argv[++index];
+		else if (token === '--evidence-dir') args.evidenceDir = resolve(argv[++index]);
 		else if (token === '--skip-build') args.skipBuild = true;
 		else throw new Error(`Unknown argument: ${token}`);
 	}

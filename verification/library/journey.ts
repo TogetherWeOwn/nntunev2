@@ -56,19 +56,24 @@ async function readLikedPageState(page: Page, origin: string, map: JourneyMap): 
 	likedPageEmptyVisible: boolean;
 }> {
 	await page.goto(`${origin}/library/liked`);
+	return inspectLikedPage(page, map);
+}
+
+export async function inspectLikedPage(page: Page, map: JourneyMap) {
 	const main = page.getByRole('main');
 	const empty = main.getByText('Nothing liked yet', { exact: true });
 	const listRows = main.getByRole('list', { name: 'Liked Songs', exact: true }).getByRole('listitem');
 	const anyMainRows = main.getByRole('listitem');
 	await expect(empty.or(anyMainRows.first())).toBeVisible();
-	const [likedPageEmptyVisible, mainRowCount, listRowCount, primaryCount] = await Promise.all([
+	const primary = map.tracks.primary;
+	const title = listRows.and(main.locator(`[data-id="${primary.id}"]`)).locator('.title-cell .title');
+	const [likedPageEmptyVisible, mainRowCount, listRowCount] = await Promise.all([
 		empty.isVisible(),
 		anyMainRows.count(),
-		listRows.count(),
-		listRows.filter({ hasText: map.tracks.primary.title }).count()
+		listRows.count()
 	]);
 	return {
-		likedPageShowsTrack: primaryCount > 0,
+		likedPageShowsTrack: (await title.isVisible()) && (await title.innerText()) === primary.title,
 		likedPageRowCount: Math.max(mainRowCount, listRowCount),
 		likedPageEmptyVisible
 	};

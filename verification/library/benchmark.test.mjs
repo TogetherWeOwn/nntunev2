@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
 	acquirePortLock,
@@ -10,6 +10,7 @@ import {
 	evaluateComparison,
 	isPlaywrightRunOk,
 	median,
+	parseArgs,
 	parsePlaywrightJson,
 	PILOT_MIN_EXPECTED_TESTS,
 	summarizeSide
@@ -166,4 +167,12 @@ test('acquirePortLock blocks concurrent benchmarks on the same port and recovers
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test('relative evidence paths stay anchored to the caller when pnpm changes directories', () => {
+	const { evidenceDir } = parseArgs(['--evidence-dir', '../trial-evidence']);
+	const report = join(evidenceDir, 'pilot-d-run-1.json');
+	const { env } = buildPlaywrightInvocation('pilot-d', 'http://localhost:4173', report);
+	assert.equal(report, resolve('../trial-evidence/pilot-d-run-1.json'));
+	assert.equal(resolve('apps/web', env.NNTUNE_VERIFY_EVIDENCE_OUT), report);
 });

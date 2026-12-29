@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { expect, test } from './playwright.ts';
 import { evaluateJourney, validateJourneyMap, type JourneyMap, type JourneyObservation } from './model.ts';
-import { runCrossTabSwitchCheck, runLibraryLikesJourney } from './journey.ts';
+import { inspectLikedPage, runCrossTabSwitchCheck, runLibraryLikesJourney } from './journey.ts';
 import { SESSION_BINDING_HEADER } from './synthetic-api-core.ts';
 
 const map: JourneyMap = validateJourneyMap(
@@ -197,4 +197,23 @@ test('browser negative replay catches unrecognized API reads and unknown-target 
 	expect(detectedCodes).toContain('unexpected-write');
 	expect(observation.unexpectedRequests).toContain('GET /v1/me/unrecognized-probe');
 	expect(observation.unexpectedRequests).toContain('PUT /v1/me/likes/track/unknown-outside-fixture');
+});
+
+test('only the exact visible title in the liked track row counts in either tab', async ({ page, context }) => {
+	const { primary, control } = map.tracks;
+	for (const tab of [page, await context.newPage()]) {
+		for (const [id, title, expected] of [
+			[primary.id, primary.title, true],
+			[primary.id, `<span hidden>${primary.title}</span>`, false],
+			[primary.id, `${primary.title} (Live)`, false],
+			[control.id, primary.title, false],
+			[primary.id, control.title, false]
+		] as const) {
+			await tab.setContent(`<main><ul aria-label="Liked Songs"><li data-id="${id}">
+				<span class="title-cell"><span class="title">${title}</span></span>
+				<span class="artist">${primary.title}</span>
+			</li></ul></main>`);
+			expect((await inspectLikedPage(tab, map)).likedPageShowsTrack, `${id} / ${title}`).toBe(expected);
+		}
+	}
 });

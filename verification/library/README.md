@@ -22,7 +22,7 @@ Live backend verification remains separate and belongs to live release trials:
 | `synthetic-api-core.ts` | Pure per-account synthetic API router enforcing session cookies, `x-nntune-session-binding`, unexpected read and write tracking, and fault modes (`drop-like-on-reload`, `leak-like-to-account`, `leak-control-track-to-account`). |
 | `synthetic-api.ts` | Playwright context adapter wiring `synthetic-api-core.ts` to the browser context. |
 | `journey.ts` | Browser driver that signs in through `/auth/magic`, toggles hearts on `/library/tracks`, checks `/library/liked`, reloads, switches accounts, checks cross-tab invalidation, and restores the initial state. |
-| `library-likes.spec.ts` | Playwright spec covering the live journey, cross-tab switch check (including Member B's visible empty state and zero rows), and four browser negative replays (`drop-like-on-reload`, `leak-like-to-account`, `leak-control-track-to-account`, and unrecognized API read plus unknown-target write). |
+| `library-likes.spec.ts` | Playwright spec covering the live journey, cross-tab switch check (including Member B's visible empty state and zero rows), exact visible titles in the matching track row in both tabs, and four browser negative replays (`drop-like-on-reload`, `leak-like-to-account`, `leak-control-track-to-account`, and unrecognized API read plus unknown-target write). |
 | `playwright.ts` | Resolves `@playwright/test` from `apps/web/package.json` without duplicating dependencies. |
 | `playwright-configs.mjs` | Pure config builders for Pilot D (`reuseExistingServer: false`) and baseline (`NNTUNE_VERIFY_BASE_URL` required, `webServer: undefined`). |
 | `playwright.config.ts` | Standalone Playwright configuration targeting a freshly built `apps/web` candidate on `http://localhost:4173` or `NNTUNE_VERIFY_BASE_URL`. |
@@ -59,7 +59,7 @@ Keep private evidence files outside this public repository.
 
 	node verification/library/benchmark.mjs --runs 5 --out /path/outside/repo/comparison.json --evidence-dir /path/outside/repo/evidence
 
-   The comparison fails if setup fails, a post-setup exception happens, fewer than the requested pairs complete, any test fails or retries, any account state is wrong, or the Pilot D median exceeds the baseline median by more than five minutes.
+   Relative `--evidence-dir` paths start at the directory where you invoke the benchmark. The comparison fails if setup fails, a post-setup exception happens, fewer than the requested pairs complete, any test fails or retries, any account state is wrong, or the Pilot D median exceeds the baseline median by more than five minutes.
 
 ## Maintenance and undo
 
