@@ -693,6 +693,98 @@ it('does not block a second afterEdits call when there are no pending edits', as
 	expect(await first).toBe(true);
 });
 
+it('distinguishes outstanding writes from completed edits, failed edits, and cross-tab visibility events', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	expect(store.answered()).toBeUndefined();
+
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveEdit = resolve)));
+	const firstEdit = store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+	resolveEdit(new Response(null, { status: 204 }));
+	await firstEdit;
+	expect(store.answered()).toBeUndefined();
+
+	const onWait = vi.fn();
+	let finishFirst!: () => void;
+	const firstLogout = afterEdits('/v1/session/logout', () => new Promise<boolean>((resolve) => {
+		finishFirst = () => resolve(true);
+	}), undefined, onWait);
+	expect(onWait).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	const secondLogout = vi.fn(async () => true);
+	expect(await afterEdits('/v1/session/logout', secondLogout, undefined, onWait)).toBe(true);
+	expect(secondLogout).toHaveBeenCalledOnce();
+	expect(onWait).not.toHaveBeenCalled();
+	finishFirst();
+	expect(await firstLogout).toBe(true);
+
+	fetchMock
+		.mockResolvedValueOnce(Response.json({ code: 'internal', message: 'boom' }, { status: 500 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	await store.update('a', { name: 'Mix 2' });
+	expect(store.answered()).toBeUndefined();
+
+	fetchMock
+		.mockRejectedValueOnce(new TypeError('offline'))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	await store.update('a', { name: 'Mix 3' });
+	expect(store.answered()).toBeUndefined();
+
+	window.dispatchEvent(Object.assign(new Event('storage'), { key: 'nntune.playlist.access.v1.change' }));
+	expect(store.answered()).toBeUndefined();
+	expect(await afterEdits('/v1/session/logout', async () => true, undefined, onWait)).toBe(true);
+	expect(onWait).not.toHaveBeenCalled();
+
+	let resolveNext!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveNext = resolve)));
+	const nextEdit = store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(resolveNext).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+	const logoutSpy = vi.fn(async () => true);
+	const waitingLogout = afterEdits('/v1/session/logout', logoutSpy, undefined, onWait);
+	expect(onWait).toHaveBeenCalledOnce();
+	await turn();
+	expect(logoutSpy).not.toHaveBeenCalled();
+	resolveNext(new Response(null, { status: 204 }));
+	await nextEdit;
+	expect(await waitingLogout).toBe(true);
+	expect(logoutSpy).toHaveBeenCalledOnce();
+	expect(store.answered()).toBeUndefined();
+});
+
+it('does not let an old account write settling clear pendingWrites of a replacement account', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let resolveOld!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveOld = resolve)));
+	const oldEdit = store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveOld).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+
+	switchAccount(true);
+	sessions = () => Response.json({ session_binding: 'theirs', same_member: false, ended: false });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('b', 'Theirs')] }));
+	await store.load();
+	expect(store.answered()).toBeUndefined();
+
+	let resolveNew!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveNew = resolve)));
+	const newEdit = store.removeTrack('b', MBID(2));
+	await vi.waitFor(() => expect(resolveNew).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+
+	resolveOld(new Response(null, { status: 204 }));
+	await oldEdit;
+	await turn();
+	expect(store.answered()).toBeDefined();
+
+	resolveNew(new Response(null, { status: 204 }));
+	await newEdit;
+	expect(store.answered()).toBeUndefined();
+});
+
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
 	const store = await loaded([row('a', 'Mix')]);
 	let songs = [MBID(1), MBID(2), MBID(3)], release = () => {};

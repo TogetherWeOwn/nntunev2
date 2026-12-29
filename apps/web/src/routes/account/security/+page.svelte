@@ -65,11 +65,14 @@
 			revokeIncomplete = false;
 			try {
 				const loaded = await playlists();
-				waitingForEdits = Boolean(loaded?.memberPlaylists.answered());
+				if (!alive) return;
 				const run = (send?: typeof fetch) => client(send).logout().then(() => true);
-				if (!await (loaded ? loaded.afterEdits('/v1/session/logout', run) : run())) {
-					return;
-				}
+				const ok = await (loaded
+					? loaded.afterEdits('/v1/session/logout', run, undefined, () => {
+						waitingForEdits = true;
+					})
+					: run());
+				if (!ok) return;
 			} catch (error) {
 				if (error instanceof ApiError && error.status === 401) {
 					await crossAuthBoundary();
@@ -97,14 +100,18 @@
 		try {
 			try {
 				const [loaded, owner] = await Promise.all([playlists(), captureAuthFence()]);
+				if (!alive) return;
 				if (!owner) throw new Error('No account session');
 				if (!alive || !window.confirm('Sign out on every device?')) return;
 				actionError = null;
 				revokeIncomplete = false;
-				waitingForEdits = Boolean(loaded?.memberPlaylists.answered());
 				// The yes counts only for who was signed in when the question came, and also after the member has gone to another page of the app.
 				const run = (send?: typeof fetch) => client(send).revokeAllSessions(() => owner.isCurrent()).then((done) => !!done);
-				const revoked = await (loaded ? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation) : run());
+				const revoked = await (loaded
+					? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation, () => {
+						waitingForEdits = true;
+					})
+					: run());
 				if (!revoked) return;
 			} catch (error) {
 				if (error instanceof ApiError && error.status === 401) {

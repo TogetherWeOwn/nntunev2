@@ -110,6 +110,7 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
+	let pendingWrites = 0;
 	let writeFailureEpoch = 0;
 	/** How many replies this tab has taken in, and which of them was the last list and the last about each playlist. */
 	let replies = 0, listed = 0;
@@ -149,6 +150,7 @@ function createMemberPlaylists() {
 		folders = [];
 		status = 'idle';
 		loading = refreshing = edits = undefined;
+		pendingWrites = 0;
 		lanes.clear();
 		told.clear();
 		disputed = new Set();
@@ -463,9 +465,16 @@ function createMemberPlaylists() {
 	/** Sends an edit as the account that made it, after the earlier ones to the same playlist, or only after those in `lane`. */
 	function write<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
 		void registerSignOutWorker();
-		const api = client(epoch), others = edits, earlier = id && lanes.get(id);
+		const at = epoch, api = client(at), others = edits, earlier = id && lanes.get(id);
+		pendingWrites += 1;
 		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => send(await api));
-		const done = run.then(() => {}, (cause) => { if (isTransportFailure(cause)) writeFailureEpoch += 1; });
+		const done = run.then(
+			() => { if (at === epoch && pendingWrites > 0) pendingWrites -= 1; },
+			(cause) => {
+				if (at === epoch && pendingWrites > 0) pendingWrites -= 1;
+				if (isTransportFailure(cause)) writeFailureEpoch += 1;
+			}
+		);
 		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
 		if (lane && lane !== id) lanes.set(lane, done);
 		edits = done.then(() => others);
@@ -593,8 +602,8 @@ function createMemberPlaylists() {
 		freeName,
 		load,
 		client,
-		/** Settles once every edit has an answer, also one made meanwhile. Undefined if there was no edit. */
-		answered: () => edits && (async () => { for (let last; last !== edits;) await (last = edits); })(),
+		/** Settles once every outstanding edit has an answer, also one made meanwhile. Undefined if no edit is in flight. */
+		answered: () => pendingWrites > 0 && edits ? (async () => { for (let last; last !== edits;) await (last = edits); })() : undefined,
 		writeFailures: () => writeFailureEpoch,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
@@ -841,14 +850,22 @@ let activeSignOut = false;
  * Sends the sign-out of one press, with the `fetch` that `signOut` is given. The server refuses edits afterwards, so it first waits for their answers.
  * A member who leaves the page before that is signed out as they leave. It goes out once, or never (false) if `signIn` is over: that would end someone else's session.
  */
-export async function afterEdits(path: '/v1/session/logout' | '/v1/session/revoke-all', signOut: (send: typeof fetch) => Promise<boolean>, signIn = generation()): Promise<boolean> {
+export async function afterEdits(
+	path: '/v1/session/logout' | '/v1/session/revoke-all',
+	signOut: (send: typeof fetch) => Promise<boolean>,
+	signIn = generation(),
+	onWait?: () => void
+): Promise<boolean> {
 	const pending = memberPlaylists.answered();
 	const canTell = !!pending && storageWrites();
 	const answered = canTell ? pending : undefined;
 	if (answered && activeSignOut) return false;
 	if (canTell && signIn && generation() !== signIn) return false;
 	const ownsActive = Boolean(answered);
-	if (ownsActive) activeSignOut = true;
+	if (ownsActive) {
+		activeSignOut = true;
+		onWait?.();
+	}
 	const forPresser = answered && openedBy();
 	const failuresBefore = answered ? memberPlaylists.writeFailures() : 0;
 	const held = heldAccountSession();

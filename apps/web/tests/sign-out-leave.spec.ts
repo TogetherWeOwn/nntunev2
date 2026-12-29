@@ -30,6 +30,7 @@ class Site {
 	private upstreamHost = '127.0.0.1';
 	private upstreamPort = 4173;
 	private timers = new Set<ReturnType<typeof setTimeout>>();
+	private logoutGate: { markStarted: () => void; wait: Promise<void>; release: () => void } | null = null;
 	private server = http.createServer((req, res) => void this.answer(req, res).catch(() => res.destroy()));
 
 	private async findUpstream(port: number) {
@@ -57,7 +58,24 @@ class Site {
 		this.elsewhere = `http://127.0.0.1:${port}/elsewhere`;
 		return this;
 	}
+	holdLogout() {
+		let markStarted = () => {};
+		let release = () => {};
+		const started = new Promise<void>((resolve) => (markStarted = resolve));
+		const wait = new Promise<void>((resolve) => (release = resolve));
+		const gate = {
+			markStarted,
+			wait,
+			release: () => {
+				release();
+				if (this.logoutGate === gate) this.logoutGate = null;
+			}
+		};
+		this.logoutGate = gate;
+		return { started, release: gate.release };
+	}
 	close() {
+		this.logoutGate?.release();
 		for (const timer of this.timers) clearTimeout(timer);
 		this.timers.clear();
 		this.server.closeAllConnections();
@@ -98,6 +116,11 @@ class Site {
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
 		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
+			const gate = this.logoutGate;
+			if (gate) {
+				gate.markStarted();
+				await gate.wait;
+			}
 			if (this.logoutFailStatus > 0) return json({ code: 'internal', message: 'boom', retryable: true }, this.logoutFailStatus);
 			this.outs.push(`${who} ${pathname.split('/').at(-1)}`);
 			if (this.logoutProcessSlow > 0) await new Promise<void>((done) => {
@@ -335,6 +358,101 @@ test('Sign out everywhere: reports failure toast after navigating to another pag
 	await expect(page.getByText('Could not confirm sign out everywhere. Please try again.')).toBeVisible({ timeout: 10_000 });
 	expect(new URL(page.url()).pathname).toBe('/library');
 	expect(site.signedIn.has('A')).toBe(true);
+});
+
+for (const button of ['Sign out on Account security', 'Sign out everywhere'] as const) {
+	for (const outcome of ['success', 'failure'] as const) {
+		test(`${button}: after a completed playlist edit, leaving Account security during ${outcome} stays quiet and releases locks`, async ({ context, site }) => {
+			await context.addCookies([{
+				name: 'sid',
+				value: 'A',
+				url: site.origin,
+				expires: Math.floor(Date.now() / 1000) + 3600
+			}]);
+			const page = await context.newPage();
+			await page.goto(`${site.origin}/playlist/road`);
+			await expect(rows(page)).toHaveCount(5);
+			site.slow = 0;
+			const deleted = page.waitForResponse((res) => res.url().includes('/v1/me/playlists/road/tracks/') && res.request().method() === 'DELETE');
+			await rows(page).first().getByTestId('track-more').click();
+			await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+			await deleted;
+			await expect(rows(page)).toHaveCount(4);
+			await expect.poll(() => site.songs()).toBe(4);
+			await sleep(50);
+
+			await follow(page, '/account/security');
+			await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+			const gate = site.holdLogout();
+			site.logoutFailStatus = outcome === 'failure' ? 500 : 0;
+			if (button === 'Sign out everywhere') page.once('dialog', (dialog) => void dialog.accept());
+			await BUTTONS[button].press(page);
+			await gate.started;
+
+			await follow(page, '/library');
+			expect(await page.evaluate(() => localStorage.getItem('nntune.signout.pending.v1'))).toBeNull();
+			await page.getByRole('button', { name: 'Account menu' }).click();
+			const menuSignOut = page.getByRole('menuitem', { name: 'Sign out' });
+			await expect(menuSignOut).toBeVisible();
+			await expect(menuSignOut).not.toHaveAttribute('aria-disabled', 'true');
+			await expect(page.getByRole('menuitem', { name: 'Signing out…' })).toHaveCount(0);
+			await page.keyboard.press('Escape');
+
+			await follow(page, '/account/security');
+			await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeEnabled();
+			await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeEnabled();
+			await follow(page, '/library');
+
+			gate.release();
+			await sleep(500);
+			expect(new URL(page.url()).pathname).toBe('/library');
+			await expect(page.getByRole('alert')).toHaveCount(0);
+			await expect(page.getByText('Could not sign out. Please try again.')).toHaveCount(0);
+			await expect(page.getByText('Could not confirm sign out everywhere. Please try again.')).toHaveCount(0);
+			await page.getByRole('button', { name: 'Account menu' }).click();
+			await expect(menuSignOut).toBeVisible();
+			await expect(menuSignOut).not.toHaveAttribute('aria-disabled', 'true');
+			await page.keyboard.press('Escape');
+			if (outcome === 'success') {
+				expect(site.outs).toEqual([BUTTONS[button].sent]);
+			} else {
+				expect(site.signedIn.has('A')).toBe(true);
+				expect(site.outs).toEqual([]);
+			}
+		});
+	}
+}
+
+test('Sign out everywhere: after a completed playlist edit, a new pending edit still completes after navigating away', async ({ context, site }) => {
+	await context.addCookies([{
+		name: 'sid',
+		value: 'A',
+		url: site.origin,
+		expires: Math.floor(Date.now() / 1000) + 3600
+	}]);
+	const page = await context.newPage();
+	await page.goto(`${site.origin}/playlist/road`);
+	await expect(rows(page)).toHaveCount(5);
+	site.slow = 0;
+	const firstDeleted = page.waitForResponse((res) => res.url().includes('/v1/me/playlists/road/tracks/') && res.request().method() === 'DELETE');
+	await rows(page).first().getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await firstDeleted;
+	await expect(rows(page)).toHaveCount(4);
+	await expect.poll(() => site.songs()).toBe(4);
+	await sleep(50);
+
+	site.slow = 1000;
+	await rows(page).first().getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(rows(page)).toHaveCount(3);
+	await follow(page, '/account/security');
+	page.once('dialog', (dialog) => void dialog.accept());
+	await BUTTONS['Sign out everywhere'].press(page);
+	await follow(page, '/library');
+	await page.waitForURL('**/login', { timeout: 10_000 });
+	expect(site.songs()).toBe(3);
+	expect(site.outs).toEqual(['A revoke-all']);
 });
 
 test('Sign out everywhere stays active and disables the account menu during the edit wait', async ({ context, site }) => {
