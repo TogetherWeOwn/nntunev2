@@ -83,7 +83,8 @@ opened AS MATERIALIZED (
                       ELSE st.title ~* (m.exact || '([^[:alnum:]]|$)') END) AS word_start,
                coalesce(/* titles:begin */pt.t IS NULL OR pt.marked
                    OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true) AS starting,
-               coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true) AS marked
+               coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true) AS marked,
+               coalesce(/* titles:begin *//* editions:begin */pt.t, /* editions:end *//* titles:end */NULL::text) AS edition
         FROM public.mb_search_track st
         /* titles:begin */ LEFT JOIN LATERAL (
             SELECT x.t,
@@ -143,7 +144,8 @@ opened AS MATERIALIZED (
                                 ELSE d.title ~* (m.exact || '([^[:alnum:]]|$)') END)),
            coalesce(/* titles:begin */pt.t IS NULL OR pt.marked
                OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true),
-           coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true)
+           coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true),
+           coalesce(/* titles:begin *//* editions:begin */pt.t, /* editions:end *//* titles:end */NULL::text)
     FROM public.mb_recording_display_title d
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     /* titles:begin */ LEFT JOIN LATERAL (
@@ -166,7 +168,8 @@ opened AS MATERIALIZED (
 starts AS MATERIALIZED (
     SELECT s.mbid, coalesce(/* titles:begin */s.printed, /* titles:end */s.title) AS title,
            s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
-           coalesce(/* titles:begin */s.printed, /* titles:end */s.title) || ' ' || coalesce(s.artist_name, '') AS search_text
+           coalesce(/* titles:begin */s.printed, /* titles:end */s.title) || ' ' || coalesce(s.artist_name, '') AS search_text,
+           coalesce(/* titles:begin *//* editions:begin */s.printed, /* editions:end *//* titles:end */NULL::text) AS edition
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
                  search_text AS indexed/* titles:begin */,
                  CASE WHEN $1 = '' AND $3 <> '' THEN (
@@ -210,10 +213,10 @@ bar AS MATERIALIZED (
                      + 0.3 * ln(1 + pop)) AS least
           FROM (SELECT * FROM starts LIMIT $2) f HAVING count(*) = $2) b),
 cand AS (
-    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, NULL::text AS edition
+    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, edition
     FROM starts
     UNION
-    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, NULL FROM opened
+    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, edition FROM opened
     UNION
     SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text, NULL
     FROM public.mb_search_track s
@@ -229,7 +232,8 @@ cand AS (
     UNION
     SELECT a.mbid, coalesce(/* titles:begin */a.printed, /* titles:end */a.title),
            a.artist_name, a.release_mbid, a.release_group_mbid, a.pop,
-           coalesce(/* titles:begin */a.printed, /* titles:end */a.title) || ' ' || coalesce(a.artist_name, ''), NULL
+           coalesce(/* titles:begin */a.printed, /* titles:end */a.title) || ' ' || coalesce(a.artist_name, ''),
+           coalesce(/* titles:begin *//* editions:begin */a.printed, /* editions:end *//* titles:end */NULL::text)
     FROM (SELECT s.mbid, d.title, s.artist_mbid, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop/* titles:begin */,
                  CASE WHEN $1 = '' AND $3 <> '' THEN (
                      SELECT to_jsonb(p) ->> 'title' FROM public.mb_track p

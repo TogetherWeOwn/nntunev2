@@ -1422,7 +1422,7 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
             "#Night",
             "#Night (Acoustic)",
             &n1,
-            None,
+            Some((1, 1)),
         ),
         (
             "acoustic vs radio",
@@ -1671,7 +1671,7 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
             "#Night",
             "#Night (Acoustic)",
             &n1,
-            None,
+            Some((1, 1)),
         ),
         (
             "night shift acoustic vs radio",
@@ -1753,7 +1753,14 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
             check_printed(artist, q, "Extraordinary (Radio Edit)", &n2, Some((1, 1))).await;
         }
         set_prints(Some("#Extraordinary 1"), "Extraordinary (Radio Edit)").await;
-        check_printed(artist, "#Extraordinary", "#Extraordinary 1", &n1, None).await;
+        check_printed(
+            artist,
+            "#Extraordinary",
+            "#Extraordinary 1",
+            &n1,
+            Some((1, 1)),
+        )
+        .await;
         check_printed(
             artist,
             "Extraordinary",
@@ -2114,8 +2121,224 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
             "suggest high-pop marked prefix [{q}]"
         );
     }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_suggest_pop")
+        .await
+        .unwrap();
+
+    // Canonical edition-title matches keep their position so set_playable refuses other copies.
+    tx.batch_execute("SAVEPOINT sp_canon_playable")
+        .await
+        .unwrap();
+    let playable_of = |rec_id: &str, copies: &[(&str, (i16, i16), &str)]| {
+        let mut p = crate::catalogue::Playable::default();
+        for &(rel, pos, tid) in copies {
+            p.add(
+                rec_id.to_owned(),
+                crate::catalogue::Audio {
+                    release: Some(rel.to_owned()),
+                    track_id: Some(tid.to_owned()),
+                    position: Some(pos),
+                },
+            );
+        }
+        p
+    };
+    let check_playable = async |case: &str,
+                                q: &str,
+                                want_title: &str,
+                                want_rel: &str,
+                                want_pos: Option<(i16, i16)>,
+                                copies: &[(&str, (i16, i16), &str)],
+                                want_avail: bool,
+                                want_tid: Option<&str>| {
+        let mut found = search(&tx, q).await.tracks;
+        assert_eq!(found.len(), 1, "{case} [{q}] len");
+        let hit = &mut found[0];
+        assert_eq!(hit.title, want_title, "{case} [{q}] title");
+        assert_eq!(
+            hit.release_mbid.as_deref(),
+            Some(want_rel),
+            "{case} [{q}] rel"
+        );
+        assert_eq!(hit.position, want_pos, "{case} [{q}] pos");
+        let avail = playable_of(&hit.mbid, copies);
+        hit.set_playable(&avail);
+        assert_eq!(hit.available, want_avail, "{case} [{q}] available");
+        assert_eq!(hit.track_id.as_deref(), want_tid, "{case} [{q}] track_id");
+    };
+    let set_rec_alias = async |rec: &str, canon: Option<&str>, alt: &str, alias: Option<&str>| {
+        tx.execute(
+            "DELETE FROM public.mb_recording_display_title WHERE recording_mbid = md5('pr-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE public.mb_recording SET title = $1 WHERE mbid = md5('pr-t')::uuid",
+            &[&rec],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE public.mb_track SET title = CASE release_mbid
+               WHEN $1::text::uuid THEN $3::text
+               WHEN $2::text::uuid THEN $4::text
+               ELSE 'Other Name' END
+             WHERE recording_mbid = md5('pr-t')::uuid",
+            &[&n1, &n2, &canon, &alt],
+        )
+        .await
+        .unwrap();
+        if let Some(a) = alias {
+            tx.execute(
+                "INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+                   VALUES (md5('pr-t')::uuid, $1)",
+                &[&a],
+            )
+            .await
+            .unwrap();
+        }
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+    };
+    let only_n2 = [(n2.as_str(), (1, 1), "other-copy")];
+    let wrong_pos_n1 = [
+        (n2.as_str(), (1, 1), "other-copy"),
+        (n1.as_str(), (2, 1), "wrong-pos-copy"),
+    ];
+    let has_n1 = [
+        (n2.as_str(), (1, 1), "other-copy"),
+        (n1.as_str(), (1, 1), "canon-copy"),
+    ];
+    let only_n1 = [(n1.as_str(), (1, 1), "canon-copy")];
+    for (case, rec, canon, alias, qs) in [
+        (
+            "canon radio",
+            "#Zzsignal",
+            "Zzsignal (Radio Edit)",
+            None,
+            &["Zzsignal", "#Zzsignal"][..],
+        ),
+        (
+            "canon exact",
+            "#Zzsignal",
+            "Zzsignal",
+            None,
+            &["Zzsignal", "#Zzsignal"][..],
+        ),
+        (
+            "canon acoustic",
+            "#Zzsignal",
+            "#Zzsignal (Acoustic)",
+            None,
+            &["#Zzsignal", "Zzsignal"][..],
+        ),
+        (
+            "alias radio",
+            "!!*",
+            "Zzsignal (Radio Edit)",
+            Some("#Zzsignal"),
+            &["Zzsignal", "#Zzsignal"][..],
+        ),
+        (
+            "alias acoustic",
+            "!!*",
+            "#Zzsignal (Acoustic)",
+            Some("#Zzsignal"),
+            &["#Zzsignal", "Zzsignal"][..],
+        ),
+        ("marks radio", "!!!", "!!! (Radio Edit)", None, &["!!!"][..]),
+        (
+            "marks alias radio",
+            "???",
+            "!!! (Radio Edit)",
+            Some("!!!"),
+            &["!!!"][..],
+        ),
+    ] {
+        set_rec_alias(rec, Some(canon), "Other Name", alias).await;
+        for &q in qs {
+            check_playable(case, q, canon, &n1, Some((1, 1)), &only_n2, false, None).await;
+            check_playable(
+                case,
+                q,
+                canon,
+                &n1,
+                Some((1, 1)),
+                &wrong_pos_n1,
+                false,
+                None,
+            )
+            .await;
+            check_playable(
+                case,
+                q,
+                canon,
+                &n1,
+                Some((1, 1)),
+                &has_n1,
+                true,
+                Some("canon-copy"),
+            )
+            .await;
+        }
+    }
+    set_rec_alias("#Zzsignal", None, "Other Name", None).await;
+    check_playable(
+        "null canon",
+        "#Zzsignal",
+        "#Zzsignal",
+        &n1,
+        None,
+        &only_n2,
+        true,
+        Some("other-copy"),
+    )
+    .await;
+    set_rec_alias("!!!", None, "!!! (Radio Edit)", None).await;
+    check_playable(
+        "null marks canon",
+        "!!!",
+        "!!!",
+        &n1,
+        None,
+        &only_n2,
+        true,
+        Some("other-copy"),
+    )
+    .await;
+    set_rec_alias(
+        "#Zzsignal",
+        Some("Other Name"),
+        "Zzsignal (Radio Edit)",
+        None,
+    )
+    .await;
+    check_playable(
+        "noncanon radio",
+        "Zzsignal",
+        "Zzsignal (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+        &only_n1,
+        false,
+        None,
+    )
+    .await;
+    check_playable(
+        "noncanon radio",
+        "Zzsignal",
+        "Zzsignal (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+        &only_n2,
+        true,
+        Some("other-copy"),
+    )
+    .await;
     tx.batch_execute(
-        "ROLLBACK TO SAVEPOINT sp_suggest_pop;
+        "ROLLBACK TO SAVEPOINT sp_canon_playable;
          ROLLBACK TO SAVEPOINT sp_trigram_dup;
          ROLLBACK TO SAVEPOINT sp_artist_tie;
          ROLLBACK TO SAVEPOINT sp_printed_rank",
