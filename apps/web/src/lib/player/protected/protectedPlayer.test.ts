@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { SESSION_BINDING_HEADER, type AccountSession } from '../../auth-fence.js';
 import { binding, initial, receipt } from '../fixtures/browserPlayback.js';
+import { EngineClient } from '../engine/engineClient.js';
+import type { Scoped, WorkletLink } from '../engine/link.js';
 import type { EnginePlayback, EngineState, PieceFetch } from '../engine/types.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: '' }));
@@ -11,6 +13,7 @@ const ENGINE_PROTOCOL = 2;
 
 class FakePlayback extends EventTarget implements EnginePlayback {
 	state: EngineState = 'idle';
+	playWanted = true;
 	position = 0;
 	constructor(readonly durationMs: number) { super(); }
 	play = vi.fn(async () => { this.state = 'playing'; });
@@ -27,13 +30,14 @@ class FakePlayback extends EventTarget implements EnginePlayback {
 }
 
 const engine = vi.hoisted(() => ({
-	connect: vi.fn(), updates: 0, loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, available: 2, serverProtocol: undefined as number | undefined, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
+	connect: vi.fn(), updates: 0, loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, available: 2, serverProtocol: undefined as number | undefined, client: undefined as unknown, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
 }));
 const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
 vi.mock('../engine/index.js', () => ({
 	loadEngine: async () => {
 		engine.loads += 1;
 		if (engine.failLoad) throw engine.failLoad;
+		if (engine.client) return engine.client;
 		const protocol = engine.available;
 		return {
 			protocol,
@@ -65,7 +69,7 @@ const playbacks = () => engine.opened.map(({ playback }) => playback as FakePlay
 
 beforeEach(() => {
 	engine.updates = engine.loads = engine.begins = engine.disposed = 0;
-	engine.failLoad = engine.failBegin = undefined;
+	engine.failLoad = engine.failBegin = engine.client = undefined;
 	engine.available = ENGINE_PROTOCOL;
 	engine.serverProtocol = undefined;
 	engine.opened.length = 0;
@@ -74,7 +78,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Response | undefined = () => undefined) {
+async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Response | undefined | Promise<Response | undefined> = () => undefined) {
 	const [{ createPlayerController }, { noteProtectedPlayer }, { EngineAudio }] = await Promise.all([
 		import('../controller.svelte.js'), import('./capability.js'), import('./engineAudio.js')
 	]);
@@ -93,7 +97,7 @@ async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Res
 		expect(new Headers(init?.headers).get(SESSION_BINDING_HEADER)).toBe(binding);
 		const body = JSON.parse(String(init?.body));
 		bodies.push(body);
-		const refused = serverAnswer(body.client_pub);
+		const refused = await serverAnswer(body.client_pub);
 		if (refused) return refused;
 		const playId = body.play_id ?? `play-${++starts}`;
 		return Response.json({ ...receipt(body.session_id, body.track_id, playId),
@@ -183,6 +187,72 @@ test.each([0, 100])('Retry resumes at the last settled %i ms when a decoder fail
 	await media.retryCurrent();
 	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
 	expect(media.audio?.currentTime).toBe(settledMs / 1000);
+	destroy();
+});
+
+function delaySeek(playback: FakePlayback, host: EventTarget) {
+	const seek = Promise.withResolvers<void>();
+	playback.seek.mockImplementationOnce(async (ms) => {
+		playback.emit('state', 'buffering');
+		await seek.promise;
+		playback.position = ms;
+	});
+	const seeked = new Promise<Event>((resolve) => host.addEventListener('seeked', resolve, { once: true }));
+	return async () => {
+		seek.resolve();
+		await seeked;
+		playback.emit('state', 'playing');
+		await Promise.resolve();
+	};
+}
+
+test.each(['play', 'seek'])('Next plays after a seek despite a stale paused report during %s', async (phase) => {
+	const { player, media, hosts, destroy } = await setup(true);
+	const first = new FakePlayback(120_000);
+	engine.make = vi.fn(engine.make).mockReturnValueOnce(first);
+	if (phase === 'play') {
+		first.play.mockImplementationOnce(async () => {
+			first.emit('state', 'paused');
+			await Promise.resolve();
+			first.emit('state', 'playing');
+		});
+	}
+	await media.playCurrent();
+
+	const finishSeek = delaySeek(first, hosts[0]!);
+	media.seek(media.attachmentVersion, 30);
+	await Promise.resolve();
+	expect(hosts[0]!.seeking).toBe(true);
+	if (phase === 'seek') first.emit('state', 'paused');
+	await finishSeek();
+
+	expect(hosts[0]!.paused).toBe(false);
+	expect(player.transportStatus).toBe('playing');
+	media.nextFromQueue('system');
+	await vi.waitFor(() => expect(player.selection.track?.id).toBe('second'));
+	expect(playbacks()[1]!.play).toHaveBeenCalledOnce();
+	expect(player.transportStatus).toBe('playing');
+	destroy();
+});
+
+test.each(['before', 'during'])('Pause %s a protected seek keeps Next paused after a late playing report', async (phase) => {
+	const { player, media, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	const first = playbacks()[0]!;
+	const finishSeek = delaySeek(first, hosts[0]!);
+	if (phase === 'before') media.pauseCurrent();
+	media.seek(media.attachmentVersion, 30);
+	await Promise.resolve();
+	expect(hosts[0]!.seeking).toBe(true);
+	if (phase === 'during') media.pauseCurrent();
+	await finishSeek();
+
+	expect(first.pause).toHaveBeenCalledOnce();
+	expect(hosts[0]!.paused).toBe(true);
+	expect(player.transportStatus).toBe('paused');
+	media.nextFromQueue('system');
+	expect(player.selection.track?.id).toBe('second');
+	expect(playbacks()).toHaveLength(1);
 	destroy();
 });
 
@@ -371,7 +441,132 @@ test('the protected host answers to the player test id and carries no audio elem
 	const { render } = await import('svelte/server');
 	const view = (await import('./ProtectedAudio.svelte')).default;
 	const { body } = render(view, { props: { mediaRevision: 0, streamUrl: 'protected:play-1', attachNativeAudio: () => () => {}, notice: () => {},
-		play: { playId: 'play-1', view, playback: new FakePlayback(1), follow: () => () => {}, replace() {}, close() {} } } });
+		play: { playId: 'play-1', view, playback: new FakePlayback(1), startPending: false, follow: () => () => {}, replace() {}, close() {} } } });
 	expect(body).toContain('data-testid="audio-player"');
 	expect(body).not.toContain('<audio');
+});
+
+/** The real engine client, with a first Play that waits for the browser to let its audio context run. */
+async function pickDuringResume(serverAnswer?: (start: number) => Response | undefined | Promise<Response | undefined>, upgrade = false) {
+	const waiting = Promise.withResolvers<void>(), running = Promise.withResolvers<void>();
+	const answers = new Map<number, Promise<{ code: number }>>();
+	const context = { state: 'suspended', currentTime: 0, destination: {}, resume: () => { waiting.resolve(); return running.promise; }, suspend: async () => {},
+		close: async () => running.reject(new DOMException('The context was closed.', 'InvalidStateError')) };
+	function client(first: boolean, own: object, successor?: unknown): object {
+		const link = {
+			handlers: null as WorkletLink['handlers'],
+			call: async (message: { session?: number }) => (first ? answers.get(message.session!) : undefined) ?? { code: 0 },
+			post(message: Scoped) {
+				if (message.type !== 'piece' && message.type !== 'play') return;
+				const playing = message.type === 'play' && message.playing;
+				if (first && message.type === 'play' && message.session === 1) return;
+				queueMicrotask(() => link.handlers?.onStatus({ state: playing ? 'playing' : 'paused', fault: 0, hasInfo: true, positionMs: 0,
+					decodedUntilMs: 1000, starved: false, queued: 1, seekReady: false, seekSeq: 0, lateMs: -1, at: 0 }));
+			}
+		};
+		return Object.assign(Object.create(EngineClient.prototype), { sessions: 0, protocol: ENGINE_PROTOCOL, context: own, ownsContext: true, link,
+			output: { connect() {} }, async forNextTrack() { return successor ?? this; }, begin: async () => ({ clientPub: SERVER_PUB }),
+			node: { disconnect() {} }, volume: { gain: { setTargetAtTime() {} }, disconnect() {} } });
+	}
+	engine.client = client(true, context, upgrade && client(false, { ...context, state: 'running', resume: async () => {}, close: async () => {} }) || undefined);
+	let starts = 0;
+	const page = await setup(true, () => serverAnswer?.(++starts));
+	const { media, player } = page;
+	void media.playCurrent();
+	await waiting.promise;
+	await new Promise((done) => setTimeout(done));
+	const [first] = page.hosts;
+	expect(first!.paused).toBe(false);
+	const pick = (index: number, ready = true) => {
+		if (ready) context.state = 'running';
+		return media.playSelected(player.queue.snapshot, index, player.queue.sourceForQueuedPlay(['first', 'second'][index]!)!);
+	};
+	return { ...page, first: first!, pick, answers, context };
+}
+
+test('a song chosen while the first Play waits for the browser is selected and plays', async () => {
+	const { player, bodies, pick, destroy } = await pickDuringResume();
+	await pick(1);
+	expect([bodies.length, player.selection.track!.id, player.transportStatus]).toEqual([2, 'second', 'playing']);
+	destroy();
+});
+
+test.each(['plays', 'is refused'])('the first Play times out while a chosen song is still requested, which then %s', async (end) => {
+	const answer = Promise.withResolvers<Response | undefined>();
+	const { player, first, bodies, pick, context, destroy } = await pickDuringResume((start) => start === 2 ? answer.promise : undefined);
+	const chosen = pick(1, false);
+	await vi.waitFor(() => expect(bodies).toHaveLength(2));
+	await new Promise((done) => setTimeout(done, 600));
+	expect(first.paused).toBe(false);
+	context.state = 'running';
+	answer.resolve(end === 'plays' ? undefined : new Response(null, { status: 409 }));
+	await chosen;
+	if (end === 'plays') expect([player.selection.track!.id, player.transportStatus]).toEqual(['second', 'playing']);
+	else {
+		expect(player.queueAnnouncement.text).toBe('Could not start playback.');
+		await vi.waitFor(() => expect([first.paused, player.transportStatus]).toEqual([true, 'paused']));
+		expect(player.selection.track!.id).toBe('first');
+	}
+	destroy();
+});
+
+test('a Play refused with no other start under way shows it at once', async () => {
+	const { player, first, destroy } = await pickDuringResume();
+	await vi.waitFor(() => expect([first.paused, player.transportStatus]).toEqual([true, 'paused']));
+	destroy();
+});
+
+test('a song that starts on a newer engine while the first Play still waits is selected and plays', async () => {
+	const { player, bodies, pick, destroy } = await pickDuringResume(undefined, true);
+	await pick(1);
+	expect([bodies.length, player.selection.track!.id, player.transportStatus]).toEqual([2, 'second', 'playing']);
+	destroy();
+});
+
+test('the first Play ends paused when the song that opened on a newer engine is dropped', async () => {
+	const { player, first, pick, destroy } = await pickDuringResume((start) => start === 2
+		? Response.json({ ...receipt('another-tab', 'second', 'play-2'), serverPub: SERVER_PUB, protocol: ENGINE_PROTOCOL }) : undefined, true);
+	await pick(1);
+	expect(player.queueAnnouncement.text).toBe('Could not start playback.');
+	await vi.waitFor(() => expect([first.paused, player.transportStatus]).toEqual([true, 'paused']));
+	expect(player.selection.track!.id).toBe('first');
+	destroy();
+});
+
+test('a second choice made while the first one opens is the one that plays', async () => {
+	const { player, media, bodies, pick, answers, destroy } = await pickDuringResume();
+	const opening = Promise.withResolvers<{ code: number }>();
+	answers.set(2, opening.promise);
+	const dropped = pick(1);
+	await vi.waitFor(() => expect(bodies).toHaveLength(2));
+	await new Promise((done) => setTimeout(done));
+	const last = Promise.withResolvers<{ code: number }>();
+	answers.set(3, last.promise);
+	const chosen = pick(1);
+	opening.resolve({ code: 0 });
+	await dropped;
+	await new Promise((done) => setTimeout(done, 20));
+	last.resolve({ code: 0 });
+	await chosen;
+	expect([bodies.length, player.selection.track!.id, get(media.playbackStatus), player.selection.streamUrl]).toEqual([3, 'second', 'playing', 'protected:play-3']);
+	destroy();
+});
+
+test('a chosen song that the engine cannot play commits on the old player', async () => {
+	const { player, pick, answers, destroy } = await pickDuringResume();
+	answers.set(2, Promise.resolve({ code: 3 }));
+	await pick(1);
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/second\//);
+	destroy();
+});
+
+test.each(['engine', 'receipt'])('the first Play ends paused, after the failure is told, when the chosen song fails at the %s', async (at) => {
+	const { player, first, pick, answers, destroy } = await pickDuringResume((start) => at === 'receipt' && start === 2
+		? Response.json({ ...receipt('another-tab', 'second', 'play-2'), serverPub: SERVER_PUB, protocol: ENGINE_PROTOCOL }) : undefined);
+	if (at === 'engine') answers.set(2, Promise.resolve({ code: 1 }));
+	await pick(1);
+	expect(player.queueAnnouncement.text).toBe('Could not start playback.');
+	await vi.waitFor(() => expect([first.paused, player.transportStatus]).toEqual([true, 'paused']));
+	expect(player.selection.track!.id).toBe('first');
+	destroy();
 });
