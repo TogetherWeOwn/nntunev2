@@ -72,7 +72,7 @@ fn releases(mbids: &[&str]) -> Vec<Request> {
 fn a_release_that_cannot_be_read_is_logged_and_the_others_are_still_checked() {
     let (fake, mut totals) = (Fake::default(), Totals::default());
     let requests = releases(&["first", "broken", "last"]);
-    let ran = check(&fake, &requests, 5, &mut totals).now_or_never();
+    let ran = check(&fake, &requests, 0, 5, &mut totals).now_or_never();
     assert!(ran.is_some());
     assert_eq!(*fake.queued.borrow(), ["first-track", "last-track"]);
     assert_eq!((totals.checked, totals.skipped, totals.queued), (2, 1, 2));
@@ -86,10 +86,24 @@ fn a_release_that_cannot_be_read_is_logged_and_the_others_are_still_checked() {
 fn a_run_that_is_cut_off_keeps_the_follow_ups_it_queued() {
     let (fake, mut totals) = (Fake::default(), Totals::default());
     let requests = releases(&["first", "second", "stalled", "last"]);
-    let cut_off = check(&fake, &requests, 5, &mut totals).now_or_never();
+    let cut_off = check(&fake, &requests, 0, 5, &mut totals).now_or_never();
     assert!(cut_off.is_none());
     assert_eq!(*fake.queued.borrow(), ["first-track", "second-track"]);
     assert_eq!((totals.checked, totals.queued), (2, 2));
+}
+
+#[test]
+fn successive_cutoffs_still_reach_every_release() {
+    let fake = Fake::default();
+    let requests = releases(&["first", "stalled", "third", "last"]);
+    for hour in 0..4 {
+        let mut totals = Totals::default();
+        let cut_off = check(&fake, &requests, hour, 1, &mut totals).now_or_never();
+        assert!(cut_off.is_none());
+    }
+    let mut queued = fake.queued.into_inner();
+    queued.sort();
+    assert_eq!(queued, ["first-track", "last-track", "third-track"]);
 }
 
 #[test]
@@ -114,7 +128,7 @@ fn only_a_missing_or_retryable_follow_up_is_queued_while_there_is_room() {
             },
             Totals::default(),
         );
-        let ran = check(&fake, &requests, room, &mut totals).now_or_never();
+        let ran = check(&fake, &requests, 0, room, &mut totals).now_or_never();
         assert!(ran.is_some());
         assert_eq!(*fake.queued.borrow(), queued);
         assert_eq!(totals.checked, requests.len());
