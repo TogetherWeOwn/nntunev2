@@ -1424,20 +1424,20 @@ const trackAuthLock = () => {
 		}
 	};
 	vi.stubGlobal('navigator', { ...globalThis.navigator, locks });
-	return { locks, isHeld: () => activeAuthLocks > 0 };
+	return { locks, isHeld: () => activeAuthLocks > 0, activeCount: () => activeAuthLocks };
 };
 
 it('does not probe /v1/me/likes/session on load() and does not hold AUTH_LOCK across a stalled session binding probe on afterEdits() entry', async () => {
-	const { locks, isHeld } = trackAuthLock();
+	const { locks, isHeld, activeCount } = trackAuthLock();
 	let sessionCalls = 0;
-	let authLockHeldDuringFetch: boolean | undefined;
+	let locksDuringFetch: number | undefined;
 	let exclusiveAvailable: boolean | undefined;
 	let resolveEdit: ((reply: Response) => void) | undefined;
 	let resolveSession!: (response: Response) => void;
 	const pendingSession = new Promise<Response>((resolve) => (resolveSession = resolve));
 	sessions = () => {
 		sessionCalls++;
-		authLockHeldDuringFetch = isHeld();
+		locksDuringFetch = activeCount();
 		return pendingSession as unknown as Response;
 	};
 	try {
@@ -1452,13 +1452,15 @@ it('does not probe /v1/me/likes/session on load() and does not hold AUTH_LOCK ac
 		});
 		void store.removeTrack('a', MBID(1));
 		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+		const locksBeforeAfterEdits = activeCount();
 		const out = afterEdits('/v1/session/logout', async () => true, 'first');
 		await vi.waitFor(() => expect(sessionCalls).toBe(1));
-		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
-		expect(authLockHeldDuringFetch).toBe(false);
-		expect(exclusiveAvailable).toBe(true);
+		expect(locksDuringFetch).toBe(locksBeforeAfterEdits);
 		resolveEdit?.(new Response(null, { status: 204 }));
 		expect(await out).toBe(true);
+		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
+		expect(isHeld()).toBe(false);
+		expect(exclusiveAvailable).toBe(true);
 	} finally {
 		resolveEdit?.(new Response(null, { status: 204 }));
 		resolveSession(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
@@ -1471,7 +1473,7 @@ it('uses LIBRARY_OWNER_KEY synchronously on afterEdits() entry without probing /
 		sessionCalls++;
 		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
 	};
-	kept.set(LIBRARY_OWNER_KEY, `first ${BINDING_A}`);
+	prove(BINDING_A, 'first');
 	const store = await loaded([row('a', 'Mix')]);
 	await turn();
 	expect(sessionCalls).toBe(0);
