@@ -1329,7 +1329,9 @@ const setupVerifiedBindingSignOut = async () => {
 
 it('continues, re-arms SW with a fresh watchId, and completes sign-out when generation rotates but session_binding stays BINDING_A', async () => {
 	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	let markerDuringSignOut: string | undefined;
 	const send = vi.fn(async (_send: typeof fetch, isCurrent?: () => boolean) => {
+		markerDuringSignOut = kept.get(PENDING_SIGN_OUT_KEY);
 		expect(isCurrent?.()).toBe(true);
 		return true;
 	});
@@ -1341,10 +1343,11 @@ it('continues, re-arms SW with a fresh watchId, and completes sign-out when gene
 	const secondArm = swMessages.filter((msg) => msg.type === 'arm')[1]!;
 	expect(secondArm.id).not.toBe(firstArm.id);
 	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === firstArm.id)).toBe(true);
-	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({ id: secondArm.id, from: 'first+' });
-	resolveEdit();
 	expect(await out).toBe(true);
+	expect(JSON.parse(markerDuringSignOut!)).toMatchObject({ id: secondArm.id, from: 'first+' });
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 	expect(send).toHaveBeenCalledOnce();
+	resolveEdit();
 });
 
 it('aborts without calling signOut or throwing when generation rotates and session_binding becomes BINDING_B', async () => {

@@ -694,7 +694,7 @@ function createMemberPlaylists() {
 			() => { if (at === epoch && pendingWrites > 0) pendingWrites -= 1; },
 			(cause) => {
 				if (at === epoch && pendingWrites > 0) pendingWrites -= 1;
-				if (isTransportFailure(cause)) writeFailureEpoch += 1;
+				if (at === epoch && isTransportFailure(cause)) writeFailureEpoch += 1;
 			}
 		);
 		if (id) lanes.set(id, Promise.all([done, earlier]).then(() => {}));
