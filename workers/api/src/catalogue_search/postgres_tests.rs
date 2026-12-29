@@ -546,6 +546,83 @@ async fn a_quoted_single_release_album_and_marked_display_alias_are_found() {
 }
 
 #[tokio::test]
+async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    // ASCII `-` sorts before U+2010 and ` ` sorts before `”` under C ordering.
+    seed_group(&tx, "#Zzanti\u{2010}hero", 1).await;
+    for n in 1..=100 {
+        seed_group(&tx, &format!("#Zzanti-hero Live {n}"), 1).await;
+    }
+    seed_group(&tx, "“Zzrare”", 1).await;
+    for n in 1..=100 {
+        seed_group(&tx, &format!("“Zzrare Live {n}”"), 1).await;
+    }
+    seed_group(&tx, "“Zzsolo”", 1).await;
+    seed_group(&tx, "“Zzsolo Live 1”", 1).await;
+    tx.batch_execute(
+        "SELECT public.mb_refresh_search();
+         SET LOCAL pg_trgm.similarity_threshold = 1;",
+    )
+    .await
+    .unwrap();
+
+    let suggested = async |typed: &str| {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = parse_suggest_query(&raw).unwrap();
+        suggest_mirror(&tx, &query)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == Kind::Album)
+            .map(|s| s.title)
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    for (typed, want) in [
+        ("#Zzanti\u{2010}hero", "#Zzanti\u{2010}hero"),
+        ("#Zzanti-hero", "#Zzanti\u{2010}hero"),
+        ("Zzrare", "“Zzrare”"),
+        ("“Zzrare”", "“Zzrare”"),
+    ] {
+        let albums: Vec<_> = search(&tx, typed)
+            .await
+            .albums
+            .into_iter()
+            .map(|a| a.title)
+            .collect();
+        if albums.first().map(String::as_str) != Some(want) {
+            wrong.push(format!("{typed} albums: {albums:?}"));
+        }
+        let sug = suggested(typed).await;
+        if sug.first().map(String::as_str) != Some(want) {
+            wrong.push(format!("{typed} suggested albums: {sug:?}"));
+        }
+    }
+    // Under 100 neighbors both unpunctuated arms match `“Zzsolo”`; UNION lists it once.
+    let solo_albums = search(&tx, "Zzsolo")
+        .await
+        .albums
+        .into_iter()
+        .filter(|a| a.title == "“Zzsolo”")
+        .count();
+    let solo_sug = suggested("Zzsolo")
+        .await
+        .into_iter()
+        .filter(|t| t == "“Zzsolo”")
+        .count();
+    if (solo_albums, solo_sug) != (1, 1) {
+        wrong.push(format!(
+            "Zzsolo count: {solo_albums} albums, {solo_sug} suggested"
+        ));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn a_track_row_shows_the_title_its_release_prints() {
     use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
     let mut client = connect().await;

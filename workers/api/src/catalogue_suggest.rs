@@ -21,7 +21,7 @@ pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 // `o` the titles that open with a mark in $8, as `marks` in catalogue_search/albums.sql. Each mark is read in a
 // subquery with its own limit: joined directly, the planner sorts every song first.
 const PREFIX_SQL: &str = "\
-WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
+WITH o AS MATERIALIZED (SELECT mark, mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
  FROM unnest($8::text[]) mark) \
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
@@ -45,13 +45,48 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
         WHERE $3 >= 4 AND lower(left(name, 200)) COLLATE \"C\" LIKE $2 \
         ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 300) p \
         WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
-        UNION ALL SELECT x.* FROM o \
+        UNION (SELECT x.* FROM o \
         CROSS JOIN LATERAL (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
-          WHERE $3 >= 4 AND lower(left(name, 200)) COLLATE \"C\" >= o.low \
+          WHERE $3 >= 4 AND $4::text IS NULL \
+            AND lower(left(name, 200)) COLLATE \"C\" >= o.low \
             AND lower(left(name, 200)) COLLATE \"C\" < o.low || chr(1114111) \
-            AND ($4::text IS NULL OR (lower(name) LIKE o.pattern AND name ~* o.exact)) \
           ORDER BY lower(left(name, 200)) COLLATE \"C\" LIMIT 100) x \
-        WHERE lower(x.name) LIKE o.pattern) g \
+        WHERE lower(x.name) LIKE o.pattern) \
+        UNION (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
+          WHERE $3 >= 4 AND $4::text IS NULL AND $2 <> '%' \
+            AND lower(left(name, 200)) COLLATE \"C\" = ANY(ARRAY( \
+              SELECT o.low || c FROM o \
+              CROSS JOIN LATERAL unnest(CASE o.mark \
+                WHEN '“' THEN ARRAY['”', '\"', '!”', '?”'] \
+                WHEN '\"' THEN ARRAY['\"', '”', '!\"', '?\"'] \
+                WHEN '”' THEN ARRAY['”', '\"'] \
+                WHEN '„' THEN ARRAY['“', '”'] \
+                WHEN '«' THEN ARRAY['»'] \
+                WHEN '‘' THEN ARRAY['’', ''''] \
+                WHEN '''' THEN ARRAY['''', '’'] \
+                WHEN '’' THEN ARRAY['’', ''''] \
+                WHEN '(' THEN ARRAY[')'] \
+                WHEN '[' THEN ARRAY[']'] \
+                WHEN '{' THEN ARRAY['}'] \
+                WHEN '<' THEN ARRAY['>'] \
+                WHEN '「' THEN ARRAY['」'] \
+                WHEN '『' THEN ARRAY['』'] \
+                WHEN '【' THEN ARRAY['】'] \
+                WHEN '《' THEN ARRAY['》'] \
+                WHEN '（' THEN ARRAY['）'] \
+                WHEN '¿' THEN ARRAY['?'] \
+                WHEN '¡' THEN ARRAY['!'] \
+                ELSE ARRAY[o.mark, '!', '?'] \
+              END) c)) \
+          LIMIT 100) \
+        UNION (SELECT x.* FROM o \
+        CROSS JOIN LATERAL (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
+          WHERE $3 >= 4 AND $4::text IS NOT NULL \
+            AND lower(left(name, 200)) COLLATE \"C\" >= o.low \
+            AND lower(left(name, 200)) COLLATE \"C\" < o.low || chr(1114111) \
+            AND lower(name) LIKE o.pattern AND name ~* o.exact \
+          ORDER BY name ~* (o.exact || '[^[:alnum:]]*$') DESC, \
+                   lower(left(name, 200)) COLLATE \"C\" LIMIT 100) x)) g \
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
