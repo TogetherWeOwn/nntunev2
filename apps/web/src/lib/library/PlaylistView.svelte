@@ -1,7 +1,7 @@
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { onDestroy, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { artAt } from './art.js';
@@ -23,8 +23,8 @@
 	import EmptyState from '../ui/EmptyState.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type PickedRow, type SortId, type TrackRow } from '../ui/track-table.js';
-	import { memberPlaylists, playlistsFor, type PlaylistRead } from './member-playlists.svelte.js';
-	import { playlistActions, playlistHref } from './playlist-menu.js';
+	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
+	import { leaving, playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
@@ -77,6 +77,13 @@
 			void tasteExclusions.load();
 		});
 	});
+	let ended = () => {};
+	const settle = () => { ended(); leaving.page = undefined; };
+	beforeNavigate(({ willUnload }) => { if (!willUnload) leaving.page = new Promise((resolve) => (ended = resolve)); });
+	// A click can turn into a full page load, which the member can stop. SvelteKit never ends that one.
+	const stopped = () => { leaving.page = undefined; };
+	afterNavigate(settle);
+	onDestroy(settle);
 
 	$effect(() => {
 		const wanted = id;
@@ -119,7 +126,7 @@
 			owner = await listener.acquire(signal);
 			if (signal.aborted) return;
 			if (!owner) return void (status = { kind: 'error' });
-			const found = await playlistsFor(owner).read(wanted, signal);
+			const found = await memberPlaylists.read(wanted, signal);
 			if (signal.aborted || !owner.ensureCurrent()) return;
 			if (!found) return void (status = { kind: 'missing' });
 			const cache = cacheOf(owner);
@@ -143,8 +150,8 @@
 		const signal = abort?.signal;
 		refreshing = true;
 		try {
-			const found = await playlistsFor(scope).recommendations(id, signal);
-			if (!signal?.aborted && scope.isCurrent()) recommended = found.filter(({ mbid }) => !trackIds.includes(mbid));
+			const found = await memberPlaylists.recommendations(id, signal);
+			if (!signal?.aborted && scope.isCurrent()) recommended = scope.ownAll(found).filter(({ mbid }) => !trackIds.includes(mbid));
 		} catch {} finally {
 			if (!signal?.aborted) refreshing = false;
 		}
@@ -157,17 +164,17 @@
 		cache.set(track.mbid, track);
 		resolved = new Map(cache);
 		recommended = recommended.filter(({ mbid }) => mbid !== track.mbid);
-		void playlistsFor(scope).add(id, [track.mbid]);
+		void memberPlaylists.add(id, [track.mbid]);
 	}
 
 	function removeFromPlaylist(mbid: string) {
 		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
-		return playlistsFor(loadedOwner).removeTrack(id, mbid);
+		return memberPlaylists.removeTrack(id, mbid);
 	}
 
 	function move(from: number, to: number) {
 		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
-		void playlistsFor(loadedOwner).reorderTracks(id, moved(trackIds, from, to));
+		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to), trackIds);
 	}
 
 	function playFrom(row: PickedRow) {
@@ -189,13 +196,14 @@
 	const radio = $derived<MenuAction[]>(playlist && status.kind === 'ready' && playable.length
 		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable, playlist.name)] : []);
 	const menu = $derived<MenuAction[]>(playlist && own
-		? [...radio, ...playlistActions(playlist, () => void goto('/library'), loadedOwner)]
-		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
+		? [...radio, ...playlistActions(playlist)]
+		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', atOnce: true, run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));
-	const visibility = $derived(own ? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
+	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
+<svelte:window onbeforeunload={stopped} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>

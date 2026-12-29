@@ -11,7 +11,7 @@ export type CatalogueAlbum = {
 	mbid: string; title: string; type: string | null; year: number | null;
 	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
 	art_url: string | null;
-	track_count?: number; reissue?: true; original?: true;
+	track_count?: number; reissue?: true; original?: true; hasSeparateEdition?: true;
 };
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
@@ -126,14 +126,20 @@ export function parseArtist(value: unknown): ArtistDetail {
 	const body = obj(value) ?? {};
 	const head = artist(obj(body.artist) ?? {});
 	if (!head) throw new Error('Invalid artist');
-	return { artist: head, albums: rows(body.albums, album), top_tracks: rows(body.top_tracks, track) };
+	// The API limits the shared cards and adds every one this member can play.
+	const albums = rows(body.albums, album, Infinity);
+	// A group link can open the most playable edition, even when it already has its own card.
+	const editions = new Set(albums.filter(a => !a.original && a.release_mbid).map(a => a.mbid));
+	for (const a of albums) if (a.original && editions.has(a.mbid)) a.hasSeparateEdition = true;
+	return { artist: head, albums, top_tracks: rows(body.top_tracks, track) };
 }
 
 export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
+	const tracks = rows(body.tracks, (row) => track({ ...row, release_mbid: row.release_mbid ?? head.release_mbid }))
+		.map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 
@@ -187,32 +193,52 @@ export async function readArtist(owner: ListenerOwner, mbid: string, signal: Abo
 }
 
 export async function readAlbum(owner: ListenerOwner, mbid: string, signal: AbortSignal, playableOnly = false): Promise<OwnedAlbumDetail> {
-	if (!id(mbid)) throw new TypeError('Invalid album MBID');
-	const detail = parseAlbum(await owner.api.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
-	const versions = playableOnly
-		? detail.versions.filter((v) => v.playable_count > 0 || v.release_mbid === detail.album.release_mbid)
-		: detail.versions;
+	const detail = await readBoundAlbum(owner.api, mbid, signal, playableOnly);
 	return {
 		album: owner.own(detail.album),
-		tracks: owner.ownAll(playable(detail.tracks, playableOnly)),
-		versions
+		tracks: owner.ownAll(detail.tracks),
+		versions: detail.versions
 	};
 }
+
+export type Reader = Pick<ListenerOwner['api'], 'get'>;
 
 export function parseTrack(value: unknown): CatalogueTrack | null {
 	const row = obj(value);
 	return row ? track({ available: true, ...row }) : null;
 }
 
-export async function readTrack(owner: ListenerOwner, mbid: RecordingId, signal: AbortSignal): Promise<Owned<CatalogueTrack> | null> {
-	if (!id(mbid)) return null;
+export async function readBoundAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
+	if (!id(mbid)) throw new TypeError('Invalid album MBID');
+	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	const versions = playableOnly
+		? detail.versions.filter((v) => v.playable_count > 0 || v.release_mbid === detail.album.release_mbid)
+		: detail.versions;
+	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
+}
+
+/** A saved song: its recording and, when it was saved on one, the edition. */
+export type SavedSong = { mbid: RecordingId; release_mbid?: string | null };
+/** One key per saved song: a recording alone, or with its edition. */
+export const songKey = (song: RecordingId | SavedSong) => typeof song === 'string' ? song
+	: [song.mbid, song.release_mbid].filter(Boolean).join('@');
+
+/** A song saved on an edition reads as that edition's copy or as unavailable, never as another edition's. */
+export async function readBoundTrack(client: Reader, song: RecordingId | SavedSong, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	const { mbid, release_mbid: release } = typeof song === 'string' ? { mbid: song } : song;
+	if (!id(mbid) || (release && !id(release))) return null;
 	try {
-		const parsed = parseTrack(await owner.api.get(`/v1/tracks/${mbid}`, undefined, signal));
-		return parsed ? owner.own(parsed) : null;
+		const row = obj(await client.get(`/v1/tracks/${mbid}${release ? `?release=${release}` : ''}`, undefined, signal));
+		return row && track({ available: true, ...row });
 	} catch (cause) {
 		if (cause instanceof ApiError && cause.status === 404) return null;
 		throw cause;
 	}
+}
+
+export async function readTrack(owner: ListenerOwner, song: RecordingId | SavedSong, signal: AbortSignal) {
+	const track = await readBoundTrack(owner.api, song, signal);
+	return track && owner.own(track);
 }
 
 export async function readTracks(owner: ListenerOwner, ids: readonly RecordingId[], signal: AbortSignal, cache = new Map<RecordingId, Owned<CatalogueTrack> | null>()) {

@@ -252,6 +252,7 @@ export function useListenerLoad<K, T>(
 		missingOnNull?: boolean;
 		missingOn404?: boolean;
 		unsupportedWithoutLocks?: boolean;
+		retryNoOwnerMs?: number;
 		probeUnauthorizedOnNoOwner?: boolean;
 		skip?: (current: K) => 'missing' | 'idle' | false;
 	} = {}
@@ -283,6 +284,10 @@ export function useListenerLoad<K, T>(
 			if (signal.aborted) return;
 			if (!owner) {
 				const fallback = await probeNoOwner(signal);
+				if (!signal.aborted && options.retryNoOwnerMs && fallback.kind === 'error') {
+					const retry = setTimeout(() => void load(currentKey, true), options.retryNoOwnerMs);
+					signal.addEventListener('abort', () => clearTimeout(retry), { once: true });
+				}
 				if (!signal.aborted && (!quiet || fallback.kind === 'signin')) view = fallback;
 				return;
 			}

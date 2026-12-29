@@ -37,6 +37,9 @@
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
+	import { generation } from '#lib/auth-fence.js';
+	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/storage-keys.js';
 	import { listener } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -48,6 +51,7 @@
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'playlists', label: 'Playlists' }, { id: 'lyrics', label: 'Lyrics' }
 	];
+	const RECHECK_MS = 3000;
 	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10, PLAYLISTS_PREVIEW = 8, PLAYLISTS_PAGE = 25;
 
 	const player = getAppPlayer();
@@ -58,10 +62,18 @@
 	let browse = $state.raw<{ albums: Collection[]; artists: Collection[] } | 'error'>();
 
 	let reread = false, signedOutHere = false;
+	/** Words that come in this generation make the page ask nobody: it opened in it, or the server has refused in it. */
+	let settledIn: string | null;
+	/** The server's refusal then was a 403: someone is signed in, without a library. Later words of the same generation change nothing about that. */
+	let signedInWithoutLibrary = false;
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
 		onAccessRefused: (status) => {
+			if (status) {
+				settledIn = generation();
+				signedInWithoutLibrary = status === 403;
+			}
 			// After a purge the player admits only the signed-in listener's songs, so an earlier listener's leftover library must not stop them.
 			const ownSongs = player.needsAdmission && player.sessionOwner?.isCurrent();
 			if (status || !ownSongs) player.purgeAtAuthBoundary();
@@ -70,7 +82,7 @@
 			reread ||= !status;
 		},
 		onStateChange: (state, update) => {
-			requiresSignIn = state.requiresSignIn;
+			requiresSignIn = state.requiresSignIn && !(signedInWithoutLibrary && settledIn === generation());
 			if (update.authBoundary) {
 				session = null;
 				recents = [];
@@ -82,7 +94,38 @@
 			});
 		}
 	});
-	onMount(() => mountLibraryRefresher(refresher));
+	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
+	onMount(() => {
+		const mounted = new AbortController();
+		settledIn = generation();
+		let again: ReturnType<typeof setTimeout> | undefined;
+		const unknown = () => requiresSignIn && !signedOutHere && settledIn !== generation();
+		async function ask() {
+			clearTimeout(again);
+			if (await listener.acquire(mounted.signal) && unknown() && !mounted.signal.aborted) await refresher.refresh();
+			clearTimeout(again);
+			if (unknown() && !mounted.signal.aborted) again = setTimeout(ask, RECHECK_MS);
+		}
+		// Several words tell of one change elsewhere, and each can come after this page has asked for the new listener. It takes that answer away, so the page asks until it knows.
+		// A refusal sends such words to the other tabs, so once the server has refused, only the next change counts.
+		const unmount = mountLibraryRefresher(refresher, ({ key }) => {
+			if (key !== LIBRARY_AUTH_TRANSITION_KEY) return;
+			refresher.handleAuthTransition({ key });
+			if (settledIn === generation()) return;
+			signedOutHere = false;
+			void ask();
+		});
+		// The generation can arrive before any library event, even with no query to trigger a read.
+		const offSwitch = listener.onSwitch((reason) => {
+			if (reason === 'fence' && unknown()) void ask();
+		});
+		return () => {
+			offSwitch();
+			unmount();
+			mounted.abort();
+			clearTimeout(again);
+		};
+	});
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
@@ -135,14 +178,21 @@
 		reference = undefined;
 		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
 		const retryLibraryAfterCrossTabSignIn = () => {
-			if (requiresSignIn && !signedOutHere) void refresher.refresh();
+			if (requiresSignIn && !signedOutHere && settledIn !== generation()) void refresher.refresh();
 		};
 		void (async () => {
 			let owner: ListenerOwner | undefined;
 			try {
 				owner = await listener.acquire(signal);
 				if (signal.aborted) return;
-				if (!owner) return void (phase = 'sign-in');
+				if (!owner) {
+					phase = 'error';
+					const recheck = setInterval(() => void listener.acquire(signal).then((next) => {
+						if (next && !signal.aborted) attempt++;
+					}), RECHECK_MS);
+					signal.addEventListener('abort', () => clearInterval(recheck), { once: true });
+					return;
+				}
 				const playableOnly = await catalogueVisibility.playableOnly();
 				if (signal.aborted) return;
 				const key = `${active.id} ${playableOnly} ${q}`;
@@ -243,7 +293,7 @@
 		<p>Sign in to search the catalogue. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error'}
 		<div role="alert" class="notice">
-			<p>Search isn’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>Search isn’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if view && query.length >= QUERY_MIN}

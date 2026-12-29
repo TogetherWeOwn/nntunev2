@@ -12,6 +12,7 @@
 	import {
 		BillingApiError,
 		fetchPlans,
+		mayLeave,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
@@ -45,6 +46,9 @@
 		try {
 			const url = await startCheckout(planId);
 			if (!alive) return;
+			const leaving = await mayLeave();
+			if (!alive) return;
+			if (!leaving) return void (pendingPlan = null);
 			window.location.href = url;
 		} catch (err) {
 			if (!alive) return;

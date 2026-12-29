@@ -79,6 +79,15 @@ describe('insertTracks', () => {
 		expect(result.currentIndex).toBe(2);
 	});
 
+	it('keeps every copy of a song listed twice, and the playing copy', () => {
+		const played = insertTracks(createQueue([]), [track('c'), track('n'), track('n'), track('c')], null);
+		expect(ids(played)).toEqual(['c', 'n', 'n', 'c']);
+		const second = { ...played, currentIndex: 2 };
+		const result = insertTracks(second, [track('x')], 'c');
+		expect(ids(result)).toEqual(['c', 'n', 'n', 'x', 'c']);
+		expect(result.currentIndex).toBe(2);
+	});
+
 	it('fills an empty queue and selects the first track', () => {
 		const result = insertTracks(createQueue([]), [track('x'), track('y')], null);
 		expect(ids(result)).toEqual(['x', 'y']);
@@ -207,6 +216,41 @@ describe('playing next a song already queued without its recording or artist', (
 		expect(insertTracksNext(state, [again]).tracks[1]).toEqual(track('library', expected));
 	});
 
+	describe('that repeats', () => {
+		const later = track('last');
+		const hiddenIds = [['recording', known.recordingMbid], ['artist', known.artistMbid]] as const;
+
+		it.each(hiddenIds)('skips every copy once its %s is hidden, whichever copy knew it', (_, hidden) => {
+			const copies = [[older, again], [again, older], [older, older, again]];
+			for (const incoming of copies) {
+				for (const start of [queue(['current']), { tracks: [track('current'), older], currentIndex: 0 }, { tracks: [track('current'), older, again], currentIndex: 0 }, { tracks: [track('current'), again, older], currentIndex: 0 }]) {
+					const state = insertTracks(insertTracksNext(start, incoming), [later]);
+					expect(ids(state)).toEqual(['current', ...incoming.map(({ id }) => id), 'last']);
+					expect(afterEnd(state, hidden)).toEqual(['play', 'last']);
+					expect(afterEnd(state)).toEqual(['play', 'library']);
+				}
+			}
+		});
+
+		it.each(hiddenIds)('keeps skipping a copy that knew its %s when only the other one is queued again', (_, hidden) => {
+			const state: QueueState = { tracks: [track('current'), again, track('visible'), older], currentIndex: 0 };
+			const result = insertTracksNext(state, [older]);
+			expect(ids(result)).toEqual(['current', 'library', 'visible', 'library']);
+			expect(afterEnd(result, hidden)).toEqual(['play', 'visible']);
+			expect(afterEnd(selectTrack(result, 2), hidden)).toEqual(['stop', 'visible']);
+		});
+
+		it.each(hiddenIds)('plays the copy the listener chooses though its %s is hidden, and then goes on after it', (_, hidden) => {
+			const state = insertTracks(insertTracksNext(queue(['current', 'visible']), [older, again]), [older, later, again]);
+			for (const index of state.tracks.flatMap(({ id }, at) => id === 'library' ? [at] : [])) {
+				const chosen = selectTrack(state, index);
+				expect([chosen.currentIndex, currentTrack(chosen)?.id]).toEqual([index, 'library']);
+				const rest = ids(state).slice(index + 1).find((id) => id !== 'library');
+				expect(afterEnd(chosen, hidden)).toEqual(rest ? ['play', rest] : ['stop', 'library']);
+			}
+		});
+	});
+
 	it('still lets the listener choose the hidden song', () => {
 		const result = selectTrack(insertTracksNext(queued, [again]), 1);
 		expect(currentTrack(result)?.id).toBe('library');
@@ -231,7 +275,7 @@ describe('playing next a song already queued without its recording or artist', (
 
 	it('merges identity across repeated incoming entries for the same track', () => {
 		const result = insertTracksNext(queue(['current', 'visible']), [older, again]);
-		expect(ids(result)).toEqual(['current', 'library', 'visible']);
+		expect(ids(result)).toEqual(['current', 'library', 'library', 'visible']);
 		expect(afterEnd(result, known.recordingMbid)).toEqual(['play', 'visible']);
 		expect(afterEnd(result, known.artistMbid)).toEqual(['play', 'visible']);
 	});
@@ -360,6 +404,34 @@ describe('queue persistence preserves enriched recording and artist identity', (
 		expect(createLibraryQueuePersistence().restore(storage, createQueue([]), () => staleHuge)).toBeNull();
 	});
 
+	it('saves only the songs Library lists, and the last of them that was selected', () => {
+		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'ctx-outside']]), key = `${LIBRARY_QUEUE_KEY}.ctx-outside`;
+		const storage: SnapshotStorage = {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => { store.set(key, value); },
+			removeItem: (key) => { store.delete(key); }
+		};
+		const listed = [track('a'), track('b')], outside = track('outside');
+		const persistence = createLibraryQueuePersistence();
+		persistence.restore(storage, createQueue([]), () => listed);
+		persistence.save({ tracks: [listed[0]!, outside, listed[1]!, listed[0]!], currentIndex: 3 });
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b', 'a'], currentId: 'a', currentIndex: 2 });
+		persistence.save({ tracks: [...listed, outside], currentIndex: 1 });
+		persistence.save({ tracks: [...listed, outside], currentIndex: 2 });
+
+		const restored = createLibraryQueuePersistence().restore(storage, createQueue([]), () => listed)!;
+		expect(restored.tracks.map(({ id }) => id)).toEqual(['a', 'b']);
+		expect(currentTrack(restored)?.id).toBe('b');
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b'], currentId: 'b' });
+
+		// While a song outside the list is selected, the same copy of a repeated song stays selected in what is saved.
+		persistence.save({ tracks: [listed[0]!, listed[1]!, listed[0]!, outside], currentIndex: 2 });
+		persistence.save({ tracks: [listed[0]!, listed[1]!, listed[0]!, outside], currentIndex: 3 });
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['a', 'b', 'a'], currentId: 'a', currentIndex: 2 });
+		persistence.save({ tracks: [listed[1]!, listed[0]!, outside], currentIndex: 2 });
+		expect(JSON.parse(store.get(key)!)).toEqual({ orderIds: ['b', 'a'], currentId: 'a' });
+	});
+
 	it('round-trips enriched MBIDs over a stale catalogue without overriding fresher catalogue identity', () => {
 		const staleCatalogue = [
 			track('cur'),
@@ -425,5 +497,37 @@ describe('queue persistence preserves enriched recording and artist identity', (
 		expect(decoded?.tracks[0]).toMatchObject({ id: '__proto__', recordingMbid: RECORDING, artistMbid: ARTIST, artistName: 'Lead' });
 		expect(Object.getPrototypeOf({})).toBe(Object.prototype);
 		expect(({} as Record<string, unknown>)['recordingMbid']).toBeUndefined();
+	});
+});
+
+describe('Play Next with repeated entries', () => {
+	it('moves one occurrence per request and preserves each slot’s metadata', () => {
+		const state = queue(['a', 'b', 'c', 'a', 'd', 'a', 'e'], 1);
+		state.tracks[0]!.title = 'First';
+		state.tracks[3]!.title = 'Second';
+		state.tracks[5]!.title = 'Third';
+		const result = insertTracksNext(state, [track('a'), track('x'), track('a')]);
+		expect(ids(result)).toEqual(['b', 'a', 'x', 'a', 'c', 'd', 'a', 'e']);
+		expect(result.currentIndex).toBe(0);
+		expect(result.tracks.filter(({ id }) => id === 'a').map(({ title }) => title)).toEqual(['First', 'Second', 'Third']);
+	});
+
+	it('keeps a later repeat when the song is already next', () => {
+		const state = queue(['a', 'b', 'c', 'b']);
+		expect(insertTracksNext(state, [track('b')])).toBe(state);
+	});
+
+	it.each(['recording', 'artist'])('a press on the playing song identifies it and its later copies for a hidden %s', (hidden) => {
+		const state = queue(['b', 'a', 'b', 'c', 'a', 'a', 'd'], 1);
+		const next = insertTracksNext(state, [track('a', { recordingMbid: 'recording', artistMbid: 'artist' })]);
+		expect(ids(next)).toEqual(ids(state));
+		expect(next.currentIndex).toBe(1);
+		expect(currentTrack(next)).toMatchObject({ recordingMbid: 'recording', artistMbid: 'artist' });
+		const result = naturalEndPolicy(selectTrack(next, 3), {
+			repeat: 'off', radioActive: false, continueRadio: false, playing: true, validEnd: true, sleepComplete: false,
+			skip: (t) => recordingOf(t) === hidden || t.artistMbid === hidden
+		});
+		expect(currentTrack(result.queue)?.id).toBe('d');
+		expect(currentTrack(selectTrack(next, 5))?.id).toBe('a');
 	});
 });

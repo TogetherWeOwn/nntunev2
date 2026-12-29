@@ -1,6 +1,14 @@
+from contextlib import redirect_stdout
+import io
 import json
+import os
 from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 import production_migrate
@@ -52,6 +60,24 @@ class MigratePending(unittest.TestCase):
         calls = self.run_pending(environment(), rows=(LEDGER, LEDGER))
         self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 0)
 
+    def write(self, rows, **over):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "ledger.json")
+            with mock.patch.object(production_migrate, "migrate_pending", lambda env, *, query, apply:
+                                   production_migrate.write_ledger(env, path, query=query)):
+                self.run_pending(environment(), rows=(rows,), **over)
+            self.assertFalse(any(isinstance(call, tuple) for call in self.calls), "reading the ledger applied something")
+            return json.loads(path.read_text())
+
+    def test_the_ledger_file_names_what_production_has_and_lacks(self):
+        self.assertEqual(self.write(LEDGER[:-2]), {"applied": [row[:2] for row in LEDGER[:-2]], "pending": [row[0] for row in LEDGER[-2:]]})
+        self.assertEqual(self.write(LEDGER), {"applied": [row[:2] for row in LEDGER], "pending": []})
+
+    def test_the_ledger_file_needs_a_valid_production_ledger(self):
+        for rows, over in ((LEDGER[:1] + LEDGER[2:], {}), (LEDGER[:-1], {"guard": "f"}), (LEDGER, {"observed": "99:nntunev2_production"})):
+            with self.subTest(rows=len(rows), **over), self.assertRaises(ValueError):
+                self.write(rows, **over)
+
     def test_refuses_a_writable_or_short_ledger_before_applying(self):
         for label, before, guard in (
             ("writable", LEDGER[:-1], "f"),
@@ -94,7 +120,7 @@ def refusal(reason="connect-too-many-connections"):
 class WaitForSlot(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
-        self.pauses = []
+        self.pauses, self.tries = [], []
         self.enterContext(patch.object(production_migrate.time, "monotonic", lambda: self.now))
         self.enterContext(patch.object(production_migrate.time, "sleep", self.sleep))
         self.log = self.enterContext(patch.object(production_migrate, "log"))
@@ -107,6 +133,7 @@ class WaitForSlot(unittest.TestCase):
         remaining = iter(outcomes)
 
         def run(connection, sql):
+            self.tries.append(self.now)
             outcome = next(remaining)
             if isinstance(outcome, Exception):
                 raise outcome
@@ -133,6 +160,55 @@ class WaitForSlot(unittest.TestCase):
             run({}, "second")
         self.assertEqual(sum(self.pauses), 240)
         self.assertLessEqual(max(self.pauses), 60)
+
+    def test_a_sleep_that_ends_late_leaves_exactly_one_more_attempt(self):
+        self.enterContext(patch.object(production_migrate.time, "sleep", lambda seconds: self.sleep(seconds + 3600)))
+        self.assertEqual(self.query(refusal(), "last", "third")({}, "SELECT 1"), "last")
+        self.assertEqual(self.tries, [0, 3605])
+        self.tries.clear()
+        with self.assertRaises(ApplyError):
+            self.query(refusal(), refusal(), "third")({}, "SELECT 1")
+        self.assertEqual(self.tries, [3605, 7210])
+
+    def test_every_check_before_the_first_migration_waits_for_a_free_session(self):
+        ledgers, refused, applied = iter((LEDGER[:-1], LEDGER)), [], []
+
+        def query(connection, sql):
+            if not applied and sql not in refused:
+                refused.append(sql)
+                raise refusal()
+            if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
+                return "t"
+            return json.dumps(next(ledgers)) if sql == production_migrate.LEDGER_ROWS else "16384:nntunev2_production"
+
+        production_migrate.migrate_pending(environment(), query=query, apply=lambda *args: applied.append(args))
+        self.assertEqual((len(refused), self.pauses, len(applied)), (4, [5] * 4, 1))
+
+    def verify_runtime_step(self, failure, *, until):
+        """Run the deploy's own command against a psql that fails like the real one until the given second."""
+        def psql(args, **_):
+            if self.now >= until:
+                return subprocess.CompletedProcess(args, 0, "runtime\n", "")
+            return subprocess.CompletedProcess(
+                args, 2, "", f'psql: error: connection to server at "{HOST}", port 5432 failed: FATAL:  {failure}\n')
+
+        output = io.StringIO()
+        with (
+            patch.dict(os.environ, environment() | {"PRODUCTION_DB_RUNTIME_PASSWORD": "pw"}),
+            patch.object(sys, "argv", ["production_migrate.py", "verify-runtime"]),
+            patch.object(subprocess, "run", psql), redirect_stdout(output),
+        ):
+            runpy.run_path(production_migrate.__file__, run_name="__main__")
+        return output.getvalue()
+
+    def test_the_runtime_login_check_waits_for_a_free_session(self):
+        self.assertIn("scoped grants verified", self.verify_runtime_step("sorry, too many clients already", until=30))
+        self.assertEqual(self.pauses, [5, 10, 20])
+
+    def test_the_runtime_login_check_stops_at_once_on_a_wrong_password(self):
+        with self.assertRaisesRegex(SystemExit, r"runtime login check \[connect-auth\]"):
+            self.verify_runtime_step("password authentication failed for user", until=30)
+        self.assertEqual(self.pauses, [])
 
     def test_a_refusal_once_migrations_start_is_not_retried(self):
         for failing in ("apply", "readback"):

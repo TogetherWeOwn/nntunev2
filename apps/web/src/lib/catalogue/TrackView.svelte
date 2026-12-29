@@ -1,7 +1,7 @@
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { goto } from '$app/navigation';
-	import { useListenerLoad } from '../listener/index.svelte.js';
+	import { ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
@@ -12,19 +12,35 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack } from './client.js';
 	import { openCredits } from './openCredits.js';
-	import { enqueueNext, enqueueTracks, playCollection, playId, playSong } from './play.js';
+	import { enqueueNext, enqueueTracks, playCollection, playId, playSong, type OwnedTrack } from './play.js';
 	import { radioAction, songRadio, trackSeed } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
+	import { openAtSharedTime } from './shared-time.js';
 
 	let { mbid }: { mbid: string } = $props();
-	const trackLoad = useListenerLoad(() => mbid, (owner, id, signal) => readTrack(owner, id, signal), { missingOnNull: true });
+	const trackLoad = useListenerLoad(() => mbid, async (owner, id, signal) => {
+		const track = await readTrack(owner, id, signal);
+		if (!signal.aborted && owner.ensureCurrent()) openShared = track ? openAtSharedTime(player, track, signal) : undefined;
+		return track;
+	}, { missingOnNull: true });
 	const view = $derived(trackLoad.view);
 
 	const player = getAppPlayer();
+	let openShared: ReturnType<typeof openAtSharedTime>;
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const status = $derived(player.transportStatus);
+
+	function play(track: OwnedTrack, resume = false) {
+		if (!ownerOfItem(track)?.ensureCurrent()) return;
+		return openShared?.('play') ?? (resume ? playCollection(player, [track], true) : playSong(player, track));
+	}
+
+	async function change(track: OwnedTrack, run: () => void, press: 'queue' | 'radio' = 'queue') {
+		const owner = ownerOfItem(track);
+		if (owner?.ensureCurrent() && await openShared?.(press) !== false && owner.isCurrent()) run();
+	}
 </script>
 
 <svelte:head>
@@ -47,21 +63,21 @@
 		<ActionRow
 			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
 			lead={track.available ? undefined : requestSong}
-			onplay={() => void playCollection(player, [track], current)} onpause={() => player.media.pauseCurrent()}
+			onplay={() => void play(track, current)} onpause={() => player.media.pauseCurrent()}
 			menu={[
-				...(track.available ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, [track]) }] : []),
+				...(track.available ? [{ label: 'Add to queue', run: () => void change(track, () => void enqueueTracks(player, [track])) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
 				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
-				{ label: 'Show credits', run: () => void openCredits(track.mbid) },
-				...(track.available ? [radioAction(player, 'Go to song radio', [trackSeed(track)], track.title)] : []),
+				{ label: 'Show credits', run: () => void openCredits(track.mbid, ownerOfItem(track)?.session) },
+				...(track.available ? [{ label: 'Go to song radio', run: () => void change(track, () => radioAction(player, 'Go to song radio', [trackSeed(track)], track.title).run?.(), 'radio') }] : []),
 				shareMenuAction(trackShareTarget(track))
 			]}
 		/>
-		<TrackTable onradio={songRadio(player)}
+		<TrackTable onradio={(row) => void change(track, () => songRadio(player)(row), 'radio')}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
-			onplay={() => void playSong(player, track)}
-			onplaynext={() => void enqueueNext(player, [track])}
-			onqueue={() => void enqueueTracks(player, [track])}
+			onplay={() => void play(track)}
+			onplaynext={() => void change(track, () => void enqueueNext(player, [track]))}
+			onqueue={() => void change(track, () => void enqueueTracks(player, [track]))}
 			onshare={() => shareTrack(track)}
 		/>
 		<section class="credits" aria-label="Credits"><h2>Credits</h2>{#await import('./TrackCredits.svelte') then { default: Credits }}<Credits mbid={track.mbid} />{/await}</section>

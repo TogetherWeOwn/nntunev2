@@ -9,7 +9,7 @@
 	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-	import { requestLibraryHref } from '../trackRequests.js';
+	import { requestAlbumHref } from '../trackRequests.js';
 	import { loadSeenAt, loadSeenReleases, rememberReleases, saveSeenAt, saveSeenReleases, unreadCount, unreadReleases } from './whats-new.js';
 
 	let releases = $state.raw<CatalogueRelease[] | null>(null);
@@ -53,7 +53,7 @@
 			const binding = await owner.api.readSessionBinding(signal);
 			const summary = await owner.boundApi(binding).readTrackRequests(signal);
 			if (summary.binding !== binding) return null;
-			return summary.requests.filter((row) => row.status === 'fulfilled').sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
+			return summary.requests.filter((row) => row.status === 'fulfilled' && (!row.progress || row.progress === 'ready')).sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
 		} catch (cause) {
 			return cause instanceof ApiError && cause.status === 404 ? [] : null;
 		}
@@ -179,7 +179,7 @@
 			<ul>
 				{#each ready as row (row.id)}
 					<li>
-						<a href={requestLibraryHref(row) ?? '/requests'}>
+						<a href={requestAlbumHref(row) ?? '/requests'}>
 							<Artwork src={row.kind === 'release' ? artUrl('release', row.mbid, 250) : null} sizes="2.5rem" alt="" class="thumb" />
 							<span class="text"><strong>{row.title}</strong><small>{row.artist_name ?? 'Ready to play'}</small></span>
 							{#if freshRequest(row)}<span class="new">New</span>{/if}

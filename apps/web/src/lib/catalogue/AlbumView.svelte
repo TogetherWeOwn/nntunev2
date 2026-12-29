@@ -18,14 +18,16 @@
 	import { artistImagePath, isMbid, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import { enqueueNext, enqueueTracks, playAll, playCollection, playId, playTracks, shuffled } from './play.js';
+	import { cardId, saveIds } from './artist-view.svelte.js';
 	import { togglePublicSave } from './public-save.js';
 	import { albumSeed, radioAction, songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
-	import { albumRows, shareTrack } from './track-rows.js';
+	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
-	let more = $state.raw<CatalogueAlbum[]>([]);
+	let cards = $state.raw<CatalogueAlbum[]>([]);
+	let cardsRead: Promise<CatalogueAlbum[]> | undefined;
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let layout = $state<'list' | 'compact'>('list');
@@ -33,7 +35,8 @@
 	const albumLoad = useListenerLoad(
 		() => ({ id: mbid, version: catalogueVisibility.version }),
 		async (owner, { id }, signal) => {
-			more = [];
+			cards = [];
+			cardsRead = undefined;
 			query = '';
 			sort = 'custom';
 			const playableOnly = await catalogueVisibility.playableOnly();
@@ -42,14 +45,8 @@
 			if (signal.aborted) return undefined;
 			const { album } = detail;
 			if (album.artist_mbid) {
-				void readArtist(owner, album.artist_mbid, signal, playableOnly).then(
-					(artist) => {
-						if (!signal.aborted && owner.isCurrent()) {
-							more = artist.albums.filter((other, i, all) => other.mbid !== album.mbid && all.findIndex((o) => o.mbid === other.mbid) === i).slice(0, 12);
-						}
-					},
-					() => undefined
-				);
+				cardsRead = readArtist(owner, album.artist_mbid, signal, playableOnly).then((artist) => artist.albums, () => []);
+				void cardsRead.then((found) => { if (!signal.aborted && owner.isCurrent()) cards = found; });
 			}
 			return detail;
 		},
@@ -59,7 +56,8 @@
 	$effect(() => {
 		void mbid;
 		void listener.revision;
-		more = [];
+		cards = [];
+		cardsRead = undefined;
 		query = '';
 		sort = 'custom';
 	});
@@ -80,14 +78,31 @@
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
-	const laterVersion = ({ album, versions }: AlbumDetail) => versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
+	const cardFor = (id: string, from: readonly CatalogueAlbum[]) =>
+		from.find((other) => cardId(other) === id) ?? from.find((other) => other.release_mbid === id);
+	// The artist page's card for this link and this page are one library entry.
+	const savedIds = (id: string, from: readonly CatalogueAlbum[]) => {
+		const card = cardFor(id, from);
+		return card ? saveIds(card) : { id };
+	};
+	const savedId = (id: string, from: readonly CatalogueAlbum[]) => savedIds(id, from).id;
+	const more = $derived.by(() => {
+		const seen = new Set([data?.album.mbid]);
+		return cards.filter((other) => !seen.has(other.mbid) && seen.add(other.mbid)).slice(0, 12);
+	});
 	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 	async function toggleSaveAlbum(album: AlbumDetail['album']) {
 		const id = pageId(album);
+		const owner = ownerOfItem(album);
+		const wasSaved = saved.has('album', savedId(id, cards));
+		const wasCurrent = owner?.isCurrent();
+		const from = (await cardsRead) ?? cards;
+		if (wasCurrent && !owner?.ensureCurrent()) return;
+		const { title, art_url } = cardFor(id, from) ?? album;
 		await togglePublicSave({
-			owner: data ? ownerOfItem(data) : null,
-			wasSaved: saved.has('album', id),
-			target: { kind: 'album', id, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url },
+			owner,
+			wasSaved,
+			target: { kind: 'album', ...savedIds(id, from), title, subtitle: album.artist ?? '', artPath: art_url },
 			revalidate: async (nextOwner) => {
 				const playableOnly = await catalogueVisibility.playableOnly();
 				if (!nextOwner.isCurrent()) return null;
@@ -126,7 +141,7 @@
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
 			onplay={() => void playCollection(player, order.length ? order : open, inAlbum)} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => void playAll(player, shuffled(open))}
-			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
+			saved={saved.has('album', savedId(pageId(album), cards))} saveLabel="Save to Your Library"
 			onsave={() => void toggleSaveAlbum(album)}
 			menu={[
 				...(open.length ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, open) }] : []),
@@ -138,8 +153,7 @@
 		/>
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
-			{#if track && (track.other_version || laterVersion(data)) && album.release_mbid}<RequestButton kind="release" mbid={album.release_mbid} title={`${track.title} on this version`} />
-			{:else if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{#if track}<RequestButton {...albumTrackRequest(data, track)} />{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}
@@ -171,7 +185,7 @@
 		{#if more.length}
 			<Shelf title={`More by ${album.artist}`} href={`/artist/${album.artist_mbid}/discography`}>
 				{#each more as other (other.mbid)}
-					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${other.mbid}`} />
+					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${cardId(other)}`} />
 				{/each}
 			</Shelf>
 		{/if}

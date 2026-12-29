@@ -5,10 +5,12 @@
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import { latest } from '#lib/latest.js';
-	import { playlistsFor } from '#lib/library/member-playlists.svelte.js';
+	import { untrack } from 'svelte';
+	import { holdOwner } from '#lib/api/client.js';
+	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { listener, ownerOf, useListenerLoad } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
-	import { hiddenFor } from '#lib/settings/hidden.svelte.js';
+	import { hidden } from '#lib/settings/hidden.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
@@ -16,6 +18,7 @@
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 
 	const STALE_MS = 10 * 60_000;
+	const RECHECK_MS = 3000;
 
 	const player = getAppPlayer();
 	let loadedAt = 0;
@@ -24,12 +27,13 @@
 	const pageData = useListenerLoad(
 		() => null,
 		async (owner, _key, signal) => {
-			void hiddenFor(owner).load();
+			void hidden.load();
+			void memberPlaylists.load();
 			const loaded = await readDaylist(owner, -new Date().getTimezoneOffset(), signal);
-			loadedAt = Date.now();
+			if (!signal.aborted && owner.isCurrent()) { loadedAt = Date.now(); memberPlaylists.recheck(loaded.slot); }
 			return loaded;
 		},
-		{ probeUnauthorizedOnNoOwner: true }
+		{ unsupportedWithoutLocks: true, retryNoOwnerMs: RECHECK_MS }
 	);
 
 	$effect(() => {
@@ -39,7 +43,22 @@
 
 	const view = $derived(pageData.view);
 	const daylist = $derived(view.kind === 'ready' ? view.data : undefined);
-	const playlistId = $derived(daylist && savedAs?.slot === daylist.slot ? savedAs.id : null);
+	let confirming: AbortController | undefined;
+	const made = $derived(daylist && savedAs?.slot === daylist.slot ? savedAs.id : undefined);
+	const found = $derived(view.kind === 'ready' ? memberPlaylists.playlists.find((row) => row.id === made || (daylist?.slot && row.daylist === daylist.slot))?.id ?? null : null);
+	/** Known only from its own page, or in doubt since another save, so it can be gone. Save is offered until a read confirms it. */
+	const unconfirmed = $derived(found && (memberPlaylists.isUnsettled(daylist?.slot ?? '') || (found !== made && !memberPlaylists.isListed(found))) ? found : null);
+	const playlistId = $derived(unconfirmed ? null : found);
+
+	$effect(() => {
+		if (!unconfirmed || !daylist) return;
+		const id = unconfirmed, { slot } = daylist, asked = (confirming = new AbortController());
+		const owner = ownerOf(daylist.tracks);
+		void untrack(() => memberPlaylists.read(id, asked.signal)).then((reply) => {
+			if (reply?.own && !asked.signal.aborted && owner?.isCurrent()) savedAs = { slot, id };
+		}, () => {});
+		return () => asked.abort();
+	});
 	const tracks = $derived((daylist?.tracks ?? []).filter((track) => !isHiddenTrack(track)));
 	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index)));
 	const inList = $derived(!!tracks.some((track) => playId(track) === player.selection.track?.id));
@@ -54,8 +73,14 @@
 		const owner = ownerOf(tracks);
 		if (!owner?.ensureCurrent()) return;
 		const isLatest = claimSave();
+		confirming?.abort();
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-		const row = await playlistsFor(owner).create({ name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) });
+		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid), daylist: list.slot };
+		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
+		const sent = await holdOwner(owner.session, () => (isLatest() ? memberPlaylists.create(playlist) : undefined));
+		if (!isLatest()) return;
+		if (!sent) return void (owner.ensureCurrent() && memberPlaylists.notSent(list.slot));
+		const row = await sent.reply;
 		if (row && isLatest() && owner.isCurrent()) savedAs = { slot: list.slot, id: row.id };
 	}
 </script>

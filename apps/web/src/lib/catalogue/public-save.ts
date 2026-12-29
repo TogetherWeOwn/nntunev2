@@ -15,9 +15,9 @@ export async function togglePublicSave({
 }): Promise<boolean> {
 	const current = owner ?? untrack(() => listener.current);
 	if (current?.isCurrent()) {
-		return wasSaved
-			? saved.removeFor(current, target.kind, target.id)
-			: saved.saveFor(current, target);
+		saved.sync();
+		if (saved.has(target.kind, target.id) === wasSaved) saved.toggle(target);
+		return true;
 	}
 	current?.ensureCurrent();
 	if (wasSaved) return false;
@@ -30,5 +30,9 @@ export async function togglePublicSave({
 		return false;
 	}
 	if (!fresh || !nextOwner.isCurrent()) return false;
-	return saved.saveFor(nextOwner, fresh);
+	const { confirmSignIn } = await import('../library/scope.js');
+	if (!await confirmSignIn() || !nextOwner.isCurrent()) return false;
+	saved.sync();
+	if (!saved.has(fresh.kind, fresh.id)) saved.upsert(fresh);
+	return true;
 }

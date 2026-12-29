@@ -135,7 +135,10 @@
 					fenceSubscribed = true;
 					fence.subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
 				}
-				if (!untrack(() => paywall)) {
+				const open = untrack(() => paywall);
+				// A piece notice never replaces another action's prompt.
+				if (model.nonModal && open && open.dimension !== model.dimension) return;
+				if (!open || (open.nonModal && !model.nonModal)) {
 					const active = document.activeElement;
 					opener = active instanceof HTMLElement && active !== document.body
 						? active : lastFocused;
@@ -159,12 +162,7 @@
 			opener.focus();
 			if (document.activeElement === opener) return;
 		}
-		const fallback = document.querySelector<HTMLElement>('main')
-			?? document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)');
-		if (fallback) {
-			if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
-			fallback.focus();
-		}
+		if (!focusMain()) document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)')?.focus();
 	}
 
 	async function dismissPaywall(retry?: () => void, navigating = false) {
@@ -177,7 +175,9 @@
 	}
 
 	function closePaywall(): void {
-		if (untrack(() => paywall) !== null) void dismissPaywall();
+		const open = untrack(() => paywall);
+		if (open?.nonModal) paywall = null;
+		else if (open) void dismissPaywall();
 	}
 
 	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
@@ -312,12 +312,13 @@
 		};
 	});
 
-	function focusMain(event?: MouseEvent): void {
+	function focusMain(event?: MouseEvent): boolean {
 		const main = document.querySelector('main');
-		if (!main) return;
+		if (!main) return false;
 		event?.preventDefault();
 		if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
 		main.focus();
+		return true;
 	}
 </script>
 

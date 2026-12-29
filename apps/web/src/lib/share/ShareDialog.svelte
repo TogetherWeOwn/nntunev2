@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { AccountSession } from '../auth-fence.js';
 	import { onMount, untrack } from 'svelte';
 	import { latest } from '../latest.js';
 	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
@@ -7,11 +8,12 @@
 	import { qrMatrix, qrPngBlob, qrSvg } from './qr.js';
 	import { embedCode, embedSizes, embedUrl, formatClock, shareUrl, socialLinks, type ShareTarget } from './target.js';
 
-	let { target, origin, currentSeconds = 0, onclose }: {
+	let { target, origin, currentSeconds = 0, onclose, asker }: {
 		target: ShareTarget;
 		origin: string;
 		currentSeconds?: number;
 		onclose: () => void;
+		asker?: AccountSession;
 	} = $props();
 
 	let dialog = $state<HTMLDialogElement>();
@@ -104,6 +106,7 @@
 		const isLatest = claim();
 		try {
 			const blob = await qrPngBlob(qr);
+			if (asker && !asker.isCurrent()) return;
 			const link = document.createElement('a');
 			link.href = URL.createObjectURL(blob);
 			link.download = `${target.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'share'}-nntune.png`;

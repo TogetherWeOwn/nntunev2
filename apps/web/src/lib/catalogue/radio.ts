@@ -1,12 +1,14 @@
 import type { Suggestion } from '../player/queue.js';
 import { deriveOwned, ownerOf, type ListenerOwner, type Owned } from '../listener/ownership.js';
-import { playlistsFor } from '../library/member-playlists.svelte.js';
+import { memberPlaylists as playlists } from '../library/member-playlists.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import { pushToast } from '../shell/toasts.js';
+import { holdOwner } from '../api/client.js';
+import { claimPlay } from '../latest.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { isMbid, obj, parseTracks, type CatalogueTrack } from './client.js';
 import type { RecordingId } from './ids.js';
-import { claimPlay, enqueueTracks, playAll, shuffled, type OwnedTrack } from './play.js';
+import { enqueueTracks, playAll, shuffled, type OwnedTrack } from './play.js';
 
 export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 export type OwnedRadioSeed = Owned<RadioSeed>;
@@ -27,23 +29,26 @@ const rawTrackSeeds = (mbids: readonly RecordingId[]): RadioSeed[] =>
 
 export async function readRadio(owner: ListenerOwner, seeds: readonly RadioSeed[], limit = RADIO_LENGTH, signal?: AbortSignal): Promise<OwnedTrack[]> {
 	const seed = seeds.slice(0, MAX_SEEDS).map(({ kind, mbid }) => `${kind}:${mbid}`).join(',');
-	const body = obj(await owner.api.get(`/v1/radio?${new URLSearchParams({ seed, limit: String(limit) })}`, undefined, signal ?? owner.signal));
+	const sent = await holdOwner(owner.session, () => owner.api.get(`/v1/radio?${new URLSearchParams({ seed, limit: String(limit) })}`, undefined, signal ?? owner.signal), 0);
+	if (!sent) throw new Error('Account changed');
+	const body = obj(await sent.reply);
 	return owner.ownAll(parseTracks(body?.items).filter((track) => track.available && preferences.allows(track)));
 }
 
-export async function startRadio(player: AppPlayer, seeds: readonly OwnedRadioSeed[], name: string): Promise<void> {
+export async function startRadio(player: AppPlayer, seeds: readonly OwnedRadioSeed[], name: string, current = claimPlay()): Promise<void> {
 	const owner = ownerOf(seeds);
-	if (!owner || !owner.ensureCurrent()) return;
+	if (!owner || !owner.ensureCurrent() || !current()) return;
 	player.announceQueue(`Starting ${name} radio.`, true);
-	const current = claimPlay();
+	let songs: OwnedTrack[];
 	try {
-		const songs = await readRadio(owner, seeds);
-		if (!current() || !owner.isCurrent()) return;
-		if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
-		await playAll(player, songs);
+		songs = await readRadio(owner, seeds);
 	} catch {
-		if (owner.isCurrent()) pushToast(`We couldn’t start ${name} radio. Try again.`);
+		if (current() && owner.isCurrent()) pushToast(`We couldn’t start ${name} radio. Try again.`);
+		return;
 	}
+	if (!current() || !owner.isCurrent()) return;
+	if (!songs.length) return void pushToast(`We have no songs like ${name} to play yet.`);
+	await playAll(player, songs, undefined, current);
 }
 
 export function weave<T extends CatalogueTrack>(songs: readonly T[], suggestions: readonly T[]): T[] {
@@ -52,23 +57,22 @@ export function weave<T extends CatalogueTrack>(songs: readonly T[], suggestions
 	return shuffled(songs).flatMap((song, index) => (index % SMART_SHUFFLE_EVERY === SMART_SHUFFLE_EVERY - 1 && fresh.length ? [song, fresh.shift()!] : [song]));
 }
 
-export async function smartShuffle(player: AppPlayer, songs: readonly OwnedTrack[]): Promise<void> {
+export async function smartShuffle(player: AppPlayer, songs: readonly OwnedTrack[], current = claimPlay()): Promise<void> {
 	const owner = ownerOf(songs);
-	if (!owner || !owner.ensureCurrent()) return;
+	if (!owner || !owner.ensureCurrent() || !current()) return;
 	const playable = songs.filter((song) => song.available);
 	if (!playable.length) return;
-	const current = claimPlay();
 	let suggestions: OwnedTrack[] = [];
 	try {
 		suggestions = await readRadio(owner, trackSeeds(playable), Math.min(MAX_LIMIT, Math.ceil(playable.length / SMART_SHUFFLE_EVERY) + 2));
 	} catch {
-		if (owner.isCurrent()) pushToast('We couldn’t add suggestions, so this is a plain shuffle.');
+		if (current() && owner.isCurrent()) pushToast('We couldn’t add suggestions, so this is a plain shuffle.');
 	}
 	if (!current() || !owner.isCurrent()) return;
 	const mixed = weave(playable, suggestions);
 	const added = new Set(playable.map((song) => song.mbid));
 	const marks = new Map<string, Suggestion>(mixed.filter((song) => !added.has(song.mbid)).map((song) => [song.mbid, 'smart-shuffle']));
-	await playAll(player, mixed, marks);
+	await playAll(player, mixed, marks, current);
 }
 
 export async function continueWithRadio(player: AppPlayer, owner: ListenerOwner, recordings: readonly string[], lastId: string): Promise<void> {
@@ -83,7 +87,6 @@ const ENHANCE_ADDS = 10;
 
 export async function enhancePlaylist(owner: ListenerOwner, id: string): Promise<void> {
 	if (!owner.ensureCurrent()) return;
-	const playlists = playlistsFor(owner);
 	const before = playlists.tracksOf(id) ?? [];
 	if (!before.length) return void pushToast('Add a few songs first, then Enhance can suggest more.');
 	try {
@@ -96,10 +99,10 @@ export async function enhancePlaylist(owner: ListenerOwner, id: string): Promise
 		if (!(await playlists.add(id, added)) || !owner.isCurrent()) return;
 		const fresh = [...added];
 		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
-		await playlists.reorderTracks(id, [...order, ...fresh]);
+		await playlists.reorderTracks(id, [...order, ...fresh], [...before, ...added]);
 		if (owner.isCurrent()) {
 			pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
-				action: { label: 'Undo', run: () => void Promise.all(added.map((mbid) => playlists.removeTrack(id, mbid))) }
+				action: { label: 'Undo', run: () => { if (owner.ensureCurrent()) void Promise.all(added.map((mbid) => playlists.removeTrack(id, mbid))); } }
 			});
 		}
 	} catch {

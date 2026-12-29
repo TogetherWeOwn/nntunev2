@@ -98,7 +98,7 @@ class LoginCheck(unittest.TestCase):
         self.addCleanup(login.psql, self.app, "-c", f"GRANT INSERT ON {LEASES} TO {login.ROLE}")
         failures, _ = login.check(self.app, self.mirror)
         writes = [line for file, line, sql in login.statements() if file == "playback.rs" and sql.startswith("INSERT")]
-        self.assertEqual(len(writes), 3)
+        self.assertEqual(len(writes), 4)
         self.assertEqual([failure.split(": ")[0] for failure in failures],
                          [f"workers/api/src/playback.rs:{line}" for line in writes])
         for failure in failures:
@@ -154,8 +154,8 @@ class LoginCheck(unittest.TestCase):
         own, others = self.refused(ARTISTS_LIKE)
         self.assertEqual(own[ARTISTS_LIKE], "", "planning now sees this, so the lookups may not be needed")
         self.assertEqual([failure.split("mb_pruned.")[1].split("(")[0] for failure in others],
-                         ["mb_artist_like", "mb_release_like", "mb_artist_search", "mb_release_search",
-                          "mb_recording_search"])
+                         ["mb_artist_like", "mb_release_like", "mb_artist_search", "mb_release_first",
+                          "mb_release_search", "mb_recording_search"])
         for failure in others:
             self.assertIn("permission denied for table mb_title_trigrams", failure)
 

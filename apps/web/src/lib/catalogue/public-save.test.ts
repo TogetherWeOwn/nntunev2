@@ -71,9 +71,9 @@ describe('togglePublicSave across missed switches', () => {
 		expect(ok).toBe(true);
 		expect(revalidate).toHaveBeenCalledOnce();
 		expect(saved.has('album', ALBUM_ID)).toBe(true);
-		expect(calls.filter((call) => call.method === 'PUT')).toEqual([
+		await vi.waitFor(() => expect(calls.filter((call) => call.method === 'PUT')).toEqual([
 			{ method: 'PUT', path: `/v1/me/library/album/${ALBUM_ID}`, body: { title: 'Revalidated Title', subtitle: 'Public Artist', art_path: null } }
-		]);
+		]));
 	});
 
 	it('never replays a stale unsave when the previous listener had saved the item', async () => {
@@ -92,7 +92,7 @@ describe('togglePublicSave across missed switches', () => {
 		const ok = await togglePublicSave({ owner: ownerA, wasSaved: true, target: staleTarget, revalidate });
 		expect(ok).toBe(false);
 		expect(revalidate).not.toHaveBeenCalled();
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
 	});
 
 	it('emits no write when independent revalidation fails or returns null', async () => {
@@ -114,6 +114,6 @@ describe('togglePublicSave across missed switches', () => {
 			revalidate: async () => null
 		});
 		expect(ok).toBe(false);
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
 	});
 });

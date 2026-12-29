@@ -43,8 +43,8 @@ fn cap_constant_pins_the_named_literal_and_the_default_cache_uses_it() {
 #[test]
 fn byte_accounting_counts_a_shared_blob_once_under_arc_sharing() {
     let mut cache = ContentCache::with_max_bytes(1_000);
-    cache.put_track("a", blob(0xA1, 100));
-    cache.put_track("b", blob(0xA1, 100));
+    cache.put_track_at("a", blob(0xA1, 100), 1);
+    cache.put_track_at("b", blob(0xA1, 100), 2);
 
     assert_eq!(
         cache.blob_count(),
@@ -63,7 +63,7 @@ fn byte_accounting_counts_a_shared_blob_once_under_arc_sharing() {
         "both tracks must serve the one shared Arc, not copies"
     );
 
-    cache.put_track("c", blob(0xC3, 50));
+    cache.put_track_at("c", blob(0xC3, 50), 3);
     assert_eq!(cache.blob_count(), 2);
     assert_eq!(
         cache.total_bytes(),
@@ -76,11 +76,11 @@ fn byte_accounting_counts_a_shared_blob_once_under_arc_sharing() {
 #[test]
 fn byte_accounting_stops_counting_a_blob_once_no_track_points_at_it() {
     let mut cache = ContentCache::with_max_bytes(1_000);
-    cache.put_track("a", blob(0xA1, 100));
-    cache.put_track("b", blob(0xA1, 100));
+    cache.put_track_at("a", blob(0xA1, 100), 1);
+    cache.put_track_at("b", blob(0xA1, 100), 2);
     assert_eq!(cache.total_bytes(), 100);
 
-    cache.put_track("a", blob(0xB2, 40));
+    cache.put_track_at("a", blob(0xB2, 40), 3);
     assert_eq!(
         cache.total_bytes(),
         140,
@@ -88,7 +88,7 @@ fn byte_accounting_stops_counting_a_blob_once_no_track_points_at_it() {
     );
     assert_eq!(cache.blob_count(), 2);
 
-    cache.put_track("b", blob(0xB2, 40));
+    cache.put_track_at("b", blob(0xB2, 40), 4);
     assert_eq!(
         cache.total_bytes(),
         40,
@@ -105,8 +105,8 @@ fn byte_accounting_stops_counting_a_blob_once_no_track_points_at_it() {
 #[test]
 fn exactly_at_the_cap_evicts_nothing() {
     let mut cache = ContentCache::with_max_bytes(100);
-    cache.put_track("a", blob(0xA1, 60));
-    cache.put_track("b", blob(0xB2, 40));
+    cache.put_track_at("a", blob(0xA1, 60), 1);
+    cache.put_track_at("b", blob(0xB2, 40), 2);
 
     assert_eq!(
         cache.total_bytes(),
@@ -128,9 +128,9 @@ fn exactly_at_the_cap_evicts_nothing() {
 #[test]
 fn over_cap_insert_evicts_oldest_first() {
     let mut cache = ContentCache::with_max_bytes(100);
-    cache.put_track("oldest", blob(0x01, 40));
-    cache.put_track("middle", blob(0x02, 40));
-    cache.put_track("newest", blob(0x03, 40));
+    cache.put_track_at("oldest", blob(0x01, 40), 1);
+    cache.put_track_at("middle", blob(0x02, 40), 2);
+    cache.put_track_at("newest", blob(0x03, 40), 3);
 
     assert_eq!(
         cache.total_bytes(),
@@ -148,7 +148,7 @@ fn over_cap_insert_evicts_oldest_first() {
         "the just-written entry survives its own insert"
     );
 
-    cache.put_track("fourth", blob(0x04, 40));
+    cache.put_track_at("fourth", blob(0x04, 40), 4);
     assert_eq!(cache.total_bytes(), 80);
     assert_eq!(cache.eviction_count(), 2);
     assert!(
@@ -164,14 +164,14 @@ fn oversized_write_leaves_a_miss_and_preserves_other_tracks() {
     let mut cache = ContentCache::with_max_bytes(100);
     let huge = blob(0x09, 101);
     assert_eq!(
-        cache.put_track("huge", huge.clone()),
+        cache.put_track_at("huge", huge.clone(), 1),
         ContentCache::hex_hash(&huge)
     );
     assert!(cache.get_track("huge").is_none());
     assert_eq!(cache.total_bytes(), 0);
 
-    cache.put_track("a", blob(0xA1, 40));
-    cache.put_track("b", blob(0xB2, 40));
+    cache.put_track_at("a", blob(0xA1, 40), 2);
+    cache.put_track_at("b", blob(0xB2, 40), 3);
     cache.put_track_at("a", huge, 1_000);
     assert!(cache.get_track_at("a", 1_000).is_none());
     assert_eq!(
@@ -185,11 +185,11 @@ fn oversized_write_leaves_a_miss_and_preserves_other_tracks() {
 #[test]
 fn shared_blob_eviction_continues_until_the_cache_is_under_the_cap() {
     let mut cache = ContentCache::with_max_bytes(100);
-    cache.put_track("a", blob(0xA1, 60));
-    cache.put_track("b", blob(0xA1, 60));
+    cache.put_track_at("a", blob(0xA1, 60), 1);
+    cache.put_track_at("b", blob(0xA1, 60), 2);
     assert_eq!(cache.total_bytes(), 60);
 
-    cache.put_track("c", blob(0xC3, 50));
+    cache.put_track_at("c", blob(0xC3, 50), 3);
     assert_eq!(
         cache.total_bytes(),
         50,

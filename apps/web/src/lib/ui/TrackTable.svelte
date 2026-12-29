@@ -9,9 +9,11 @@
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
-	import { listener, ownerOfItem } from '../listener/index.svelte.js';
+	import { listener, ownerOfItem, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
-	import { hidden, hiddenFor, hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { holdOwner } from '../api/client.js';
+	import { pushToast } from '../shell/toasts.js';
+	import { hidden, hiddenMenuActions, showAgain } from '../settings/hidden.svelte.js';
 	import { formatCount, formatCountShort } from '../format.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
@@ -21,11 +23,11 @@
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
 	let {
-		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
+		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', showArt = true, likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly Row[]; label: string; onplay: (row: Row & PickedRow) => void;
-		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
+		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact'; showArt?: boolean;
 		likes?: (row: Row) => RowLike | undefined;
 		onplaynext?: (row: Row) => void; onqueue?: (row: Row) => void; onradio?: (row: Row) => void; oncopylink?: (row: Row) => void; onshare?: (row: Row) => void;
 		onmove?: (from: number, to: number) => void;
@@ -66,30 +68,40 @@
 	function unhide(row: TrackRow) {
 		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
 		if (!owner || !owner.ensureCurrent()) return;
-		const store = hiddenFor(owner);
-		void (store.isTrackHidden(target(row)) ? store.unhideTrack(row.recordingMbid!) : store.unhideArtist(row.artistMbid!));
+		showAgain(target(row));
 	}
 
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+	function forPlaylist(owner: ListenerOwner, actions: MenuAction[]): MenuAction[] {
+		return actions.map((action) => action.children
+			? { ...action, children: forPlaylist(owner, action.children) }
+			: { ...action, run: async () => {
+				if (!owner.ensureCurrent()) return;
+				const sent = await holdOwner(owner.session, action.run);
+				if (!sent && owner.ensureCurrent()) pushToast('We couldn’t add that song. Try again.');
+			} });
+	}
 
 	function actionsFor(row: Row): MenuAction[] {
 		const owner = ownerOfItem(row) ?? untrack(() => listener.current);
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
+		const add = row.playable && songs.length ? [addToPlaylistAction(songs)] : [];
 		return [
 			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
 			...(onradio && row.playable && songs.length ? [{ label: 'Go to song radio', run: () => onradio(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
-			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!) }] : []),
-			...(row.playable && songs.length ? [addToPlaylistAction(songs, owner)] : []),
+			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!, owner?.session) }] : []),
+			...(owner ? forPlaylist(owner, add) : add),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
-			...tasteExclusionActions('track', row.id, owner),
+			...tasteExclusionActions('track', row.id, owner?.session),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
-			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner)
+			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner?.session)
 				.map(({ label, run }) => ({ label, run: () => { run(); if (player) identifyQueued(player, rows); } })),
-			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
+			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', atOnce: true, run: () => oncopylink(row) }] : []),
 			...moveActions(row),
 			...(extraActions?.(row) ?? [])
 		];
@@ -250,7 +262,7 @@
 					{:else}<span class="number">{row.number ?? index + 1}</span>{/if}
 				</span>
 				<span class="title-cell">
-					<Artwork src={row.artUrl} sizes="2.5rem" alt="" class="art" />
+					{#if showArt}<Artwork src={row.artUrl} sizes="2.5rem" alt="" class="art" />{/if}
 					<span class="text">
 						{#if row.playable}<span class="title">{row.title}{#if current}<span class="nt-visually-hidden">, now playing</span>{/if}</span>
 						{:else}<span class="title">{row.title}</span>{/if}
@@ -293,9 +305,16 @@
 
 <style>
 	.wrap { container-type: inline-size; }
+	:global(body:has(.nt-toasts)) :global(main):has(.duration.ask :global(.failure)) {
+		--request-clearance: calc(var(--nt-toasts-h) + var(--nt-space-3));
+		padding-block-end: var(--request-clearance);
+	}
+	ol, .row, .duration.ask :global(.failure), .duration.ask :global(button) { scroll-margin-block-end: var(--request-clearance, 0px); }
 	.songs { --cols: 2.5rem minmax(0, 1fr) var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 	.asks { --dur: 6.5rem; }
 	.duration.ask { white-space: nowrap; }
+	.duration.ask:has(:global(.failure)), .duration.ask :global(.request:has(.failure)) { display: contents; }
+	.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -353,6 +372,9 @@
 		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.date .date-cell { display: block; }
 	}
+	@container (width > 37.5rem) {
+		.duration.ask :global(.request:has(.failure) > .ask) { justify-self: end; }
+	}
 	@container (max-width: 37.5rem) {
 		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
@@ -362,8 +384,6 @@
 		.inline-plays { display: inline; }
 		.duration.ask, .duration.ask :global(.request) { display: contents; }
 		.duration.ask :global(.request > :is(.ask, .state)) { grid-column: 2; }
-		/* A failed request gets its own line, because its message is wider than the phone. */
-		.duration.ask :global(.failure) { grid-area: 2 / 1 / auto / -1; max-inline-size: none; margin-block: 0 var(--nt-space-px-8); white-space: normal; }
 		.more-cell { grid-area: 1 / 3; }
 		.row button.more { opacity: 1; }
 	}

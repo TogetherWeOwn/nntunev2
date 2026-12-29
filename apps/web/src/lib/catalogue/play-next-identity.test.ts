@@ -11,11 +11,30 @@ vi.mock('../player/appPlayerContext.js', () => ({
 	getAppPlayer: () => appPlayerState.current
 }));
 
-import { listener } from '../listener/index.svelte.js';
-const resetListener = () => {
-	listener.reset();
-	return listener.fromSession(listener.fixtureOwner()!.session);
-};
+const auth = vi.hoisted(() => ({ clears: [] as (() => void)[] }));
+vi.mock('../auth-fence.js', async (original) => {
+	const owner = {
+		generation: 'fixture',
+		signal: new AbortController().signal,
+		isCurrent: () => true,
+		run: async <T>(work: () => T | Promise<T>) => work()
+	};
+	return {
+		...(await original<typeof import('../auth-fence.js')>()),
+		AUTH_GENERATION_KEY: 'nntune.auth.generation.v1',
+		AUTH_LOCK: 'nntune.auth.cookie-transition.v1',
+		SESSION_BINDING_HEADER: 'x-nntune-session-binding',
+		captureAuthFence: async () => owner,
+		currentListener: () => ({ isCurrent: () => true }),
+		signInSettled: async () => {},
+		validSessionBinding: () => true,
+		observeAccountSession: (clear: () => void) => {
+			auth.clears.push(clear);
+			return { prepare() {}, capture: async () => owner, dispose() {} };
+		}
+	};
+});
+
 import { LIBRARY_AUTH_CONTEXT_KEY } from '../library/cache.js';
 import { rowFromCatalogue, rowsFromLibrary } from '../library/library-rows.js';
 import { addRowsToQueue, playRows, queuedRow } from '../library/play-rows.js';
@@ -26,6 +45,9 @@ import NowPlayingPanel from '../player/NowPlayingPanel.svelte';
 import { createQueue, currentTrack, naturalEndPolicy, previousTrack, selectTrack, serializeQueue } from '../player/queue.js';
 import { hidden, isQueueTrackBlocked, queueTrackHideTarget, queueTrackMenuActions } from '../settings/hidden.svelte.js';
 import { enqueueNext, enqueueTracks } from './play.js';
+
+import { createTestListener } from '../listener/testing.js';
+const { owner: source } = createTestListener();
 
 const RECORDING = '40000000-0000-4000-8000-000000000001';
 const ARTIST = '10000000-0000-4000-8000-000000000001';
@@ -82,14 +104,13 @@ const fetchMock = vi.fn();
 beforeEach(() => {
 	fetchMock.mockReset();
 	vi.stubGlobal('fetch', fetchMock);
-	resetListener();
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
 async function loadRealPlayer(fixture: HiddenFixture, items: LibraryItem[]) {
 	fetchMock.mockImplementation(async () => Response.json(fixture));
-	resetListener();
+	for (const clear of auth.clears) clear();
 	await Promise.resolve();
 	await hidden.load();
 	expect(hidden.loaded).toBe(true);
@@ -113,7 +134,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	])('Play Next on a stale Library row later in the queue (%s)', async (_, fixture, expected) => {
 		const player = await loadRealPlayer(fixture, libraryItems);
 		try {
-			await enqueueNext(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueNext(player as never, [source.own(catalogueSong)]);
 			const snapshot = player.queue.snapshot;
 			expect(snapshot.tracks.map((track) => track.id)).toEqual(['cur-1', PLAY_ID, 'vis-1']);
 			expect(snapshot.tracks[1]).toMatchObject({
@@ -153,11 +174,11 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	])('Play Next on a stale Library row already next (%s)', async (_, fixture, expected) => {
 		const player = await loadRealPlayer(fixture, [libraryItems[0]!, libraryItems[2]!, libraryItems[1]!]);
 		try {
-			await enqueueNext(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueNext(player as never, [source.own(catalogueSong)]);
 			const enriched = player.queue.snapshot;
 			expect(player.queueAnnouncement.text).toBe('Already next in the queue.');
 
-			await enqueueNext(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueNext(player as never, [source.own(catalogueSong)]);
 			expect(player.queue.snapshot).toBe(enriched);
 
 			const ended = naturalEndPolicy(enriched, {
@@ -177,7 +198,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 		const player = await loadRealPlayer(fixture, [libraryItems[2]!, libraryItems[1]!]);
 		try {
 			const revisionBefore = player.mediaRevision;
-			await enqueueNext(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueNext(player as never, [source.own(catalogueSong)]);
 			expect(player.mediaRevision).toBe(revisionBefore);
 			expect(player.queue.snapshot.currentIndex).toBe(0);
 			expect(player.queueAnnouncement.text).toBe('Already next in the queue.');
@@ -197,7 +218,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	it('still allows explicit direct selection of a hidden song moved by Play Next', async () => {
 		const player = await loadRealPlayer(HIDE_RECORDING, libraryItems);
 		try {
-			await enqueueNext(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueNext(player as never, [source.own(catalogueSong)]);
 			const selected = selectTrack(player.queue.snapshot, 1);
 			expect(currentTrack(selected)?.id).toBe(PLAY_ID);
 		} finally {
@@ -212,7 +233,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	])('Add to queue enriches a stale duplicate in place (%s)', async (_, fixture, expected) => {
 		const player = await loadRealPlayer(fixture, [libraryItems[0]!, libraryItems[2]!, libraryItems[1]!]);
 		try {
-			await enqueueTracks(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueTracks(player as never, [source.own(catalogueSong)]);
 			expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['cur-1', PLAY_ID, 'vis-1']);
 			expect(player.queueAnnouncement.text).toBe('Already in the queue.');
 
@@ -229,7 +250,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	it('addRowsToQueue enriches a stale duplicate in place without duplicating', async () => {
 		const player = await loadRealPlayer(HIDE_ARTIST, [libraryItems[0]!, libraryItems[2]!, libraryItems[1]!]);
 		try {
-			await addRowsToQueue(player as never, [rowFromCatalogue(RECORDING, listener.current!.own(catalogueSong))]);
+			await addRowsToQueue(player as never, [rowFromCatalogue(RECORDING, source.own(catalogueSong))]);
 			expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['cur-1', PLAY_ID, 'vis-1']);
 			expect(isQueueTrackBlocked(player.queue.snapshot.tracks[1]!)).toBe(true);
 			const ended = naturalEndPolicy(player.queue.snapshot, {
@@ -243,8 +264,8 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	});
 
 	it.each([
-		['Play Next', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(player as never, [listener.current!.own(catalogueSong)])],
-		['Add to queue', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(player as never, [listener.current!.own(catalogueSong)])]
+		['Play Next', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(player as never, [source.own(catalogueSong)])],
+		['Add to queue', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(player as never, [source.own(catalogueSong)])]
 	])('keeps a stale Library row hidden when it was hidden under its UUID play ID before %s', async (_, act) => {
 		const player = await loadRealPlayer(HIDE_PLAY_ID, [libraryItems[0]!, libraryItems[2]!, libraryItems[1]!]);
 		try {
@@ -265,8 +286,8 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	});
 
 	it.each([
-		['Play Next', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(player as never, [listener.current!.own(catalogueSong)])],
-		['Add to queue', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(player as never, [listener.current!.own(catalogueSong)])]
+		['Play Next', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(player as never, [source.own(catalogueSong)])],
+		['Add to queue', async (player: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(player as never, [source.own(catalogueSong)])]
 	])('Now Playing shares hide-target resolution after UUID hide + %s, deletes original UUID, and Previous returns', async (_, act) => {
 		const calls: { url: string; method: string }[] = [];
 		const player = await loadRealPlayer(HIDE_NONE, [libraryItems[2]!, libraryItems[1]!]);
@@ -370,7 +391,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	])('addRowsToQueue and playRows preserve artist identity across duplicate Library rows (%s)', async (_, duplicateItems: LibraryItem[]) => {
 		const player = await loadRealPlayer(HIDE_ARTIST, []);
 		try {
-			await addRowsToQueue(player as never, rowsFromLibrary(listener.current!.ownAll(duplicateItems)));
+			await addRowsToQueue(player as never, rowsFromLibrary(source.ownAll(duplicateItems)));
 			expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['cur-1', PLAY_ID, 'vis-1']);
 			expect(player.queue.snapshot.tracks[1]?.artistMbid).toBe(ARTIST);
 			expect(isQueueTrackBlocked(player.queue.snapshot.tracks[1]!)).toBe(true);
@@ -381,7 +402,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 			expect(currentTrack(ended.queue)?.id).toBe('vis-1');
 
 			const blockedFirst = duplicateItems.slice(1);
-			await playRows(player as never, rowsFromLibrary(listener.current!.ownAll(blockedFirst)));
+			await playRows(player as never, rowsFromLibrary(source.ownAll(blockedFirst)));
 			expect(currentTrack(player.queue.snapshot)?.id).toBe('vis-1');
 			const queuedBlocked = player.queue.snapshot.tracks.find((track) => track.id === PLAY_ID);
 			expect(queuedBlocked?.artistMbid).toBe(ARTIST);
@@ -392,10 +413,10 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	});
 
 	it.each([
-		['hidden recording after Play Next', HIDE_RECORDING, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(p as never, [listener.current!.own(catalogueSong)])],
-		['blocked artist after Play Next', HIDE_ARTIST, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(p as never, [listener.current!.own(catalogueSong)])],
-		['hidden recording after Add to queue', HIDE_RECORDING, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(p as never, [listener.current!.own(catalogueSong)])],
-		['blocked artist after Add to queue', HIDE_ARTIST, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(p as never, [listener.current!.own(catalogueSong)])]
+		['hidden recording after Play Next', HIDE_RECORDING, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(p as never, [source.own(catalogueSong)])],
+		['blocked artist after Play Next', HIDE_ARTIST, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueNext(p as never, [source.own(catalogueSong)])],
+		['hidden recording after Add to queue', HIDE_RECORDING, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(p as never, [source.own(catalogueSong)])],
+		['blocked artist after Add to queue', HIDE_ARTIST, async (p: Awaited<ReturnType<typeof loadRealPlayer>>) => enqueueTracks(p as never, [source.own(catalogueSong)])]
 	])('queue save and restore keep %s skipped against stale Library rows', async (_, fixture, act) => {
 		const store = new Map<string, string>([[LIBRARY_AUTH_CONTEXT_KEY, 'listener-ctx-a']]);
 		const storage: SnapshotStorage = {
@@ -436,17 +457,22 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 	});
 
 	it.each([
-		['Add to queue', async (player: ReturnType<typeof createPlayerController>) => enqueueTracks(player as never, [listener.current!.own(catalogueSong)])],
-		['Play Next on already-next duplicate', async (player: ReturnType<typeof createPlayerController>) => enqueueNext(player as never, [listener.current!.own(catalogueSong)])],
-		['addRowsToQueue duplicate', async (player: ReturnType<typeof createPlayerController>) => addRowsToQueue(player as never, [rowFromCatalogue(RECORDING, listener.current!.own(catalogueSong))])]
+		['Add to queue', async (player: ReturnType<typeof createPlayerController>) => enqueueTracks(player as never, [source.own(catalogueSong)])],
+		['Play Next on already-next duplicate', async (player: ReturnType<typeof createPlayerController>) => enqueueNext(player as never, [source.own(catalogueSong)])],
+		['addRowsToQueue duplicate', async (player: ReturnType<typeof createPlayerController>) => addRowsToQueue(player as never, [rowFromCatalogue(RECORDING, source.own(catalogueSong))])]
 	])('duplicate-only enrichment via %s preserves a pending playback grant and retains merged identity on completion', async (_, enrich) => {
 		fetchMock.mockImplementation(async () => Response.json(HIDE_RECORDING));
-		resetListener();
+		for (const clear of auth.clears) clear();
 		await Promise.resolve();
 		await hidden.load();
 
 		const binding = 'A'.repeat(43);
-		const owner = listener.current!.session;
+		const owner = {
+			generation: 'fixture',
+			signal: new AbortController().signal,
+			isCurrent: () => true,
+			run: async <T>(work: () => T | Promise<T>) => work()
+		};
 		const grantReply = Promise.withResolvers<Response>();
 		const grantAsked = Promise.withResolvers<string>();
 		let lastSessionId = '';
@@ -504,7 +530,12 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 
 	it('genuinely adding a new track still cancels a pending playback grant', async () => {
 		const binding = 'A'.repeat(43);
-		const owner = listener.current!.session;
+		const owner = {
+			generation: 'fixture',
+			signal: new AbortController().signal,
+			isCurrent: () => true,
+			run: async <T>(work: () => T | Promise<T>) => work()
+		};
 		const grantReply = Promise.withResolvers<Response>();
 		const grantAsked = Promise.withResolvers<string>();
 		let lastSessionId = '';
@@ -532,7 +563,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 			);
 			expect(await grantAsked.promise).toBe('cur-1');
 
-			await enqueueTracks(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueTracks(player as never, [source.own(catalogueSong)]);
 			expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['cur-1', 'vis-1', PLAY_ID]);
 
 			grantReply.resolve(Response.json({
@@ -559,7 +590,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 		];
 		const player = await loadRealPlayer(HIDE_ARTIST, staleSameIdItems);
 		try {
-			await enqueueTracks(player as never, [listener.current!.own(sameIdAlbumSong)]);
+			await enqueueTracks(player as never, [source.own(sameIdAlbumSong)]);
 			expect(JSON.parse(serializeQueue(player.queue.snapshot))).toMatchObject({
 				identities: { [RECORDING]: { artistMbid: ARTIST, artistName: 'Lead' } }
 			});
@@ -592,7 +623,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 
 			const navPlayer = await loadRealPlayer(HIDE_NONE, [staleSameIdItems[1]!, staleSameIdItems[0]!]);
 			try {
-				await enqueueTracks(navPlayer as never, [listener.current!.own(sameIdAlbumSong)]);
+				await enqueueTracks(navPlayer as never, [source.own(sameIdAlbumSong)]);
 				navPlayer.media.nextFromQueue();
 				expect(currentTrack(navPlayer.queue.snapshot)?.id).toBe('cur-1');
 				navPlayer.media.previousFromTransport();
@@ -613,7 +644,7 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 		const calls: { url: string; method: string }[] = [];
 		const player = await loadRealPlayer(HIDE_BOTH_IDS, [libraryItems[2]!, libraryItems[1]!]);
 		try {
-			await enqueueTracks(player as never, [listener.current!.own(catalogueSong)]);
+			await enqueueTracks(player as never, [source.own(catalogueSong)]);
 			const enriched = currentTrack(player.queue.snapshot)!;
 			expect(enriched.id).toBe(PLAY_ID);
 			expect(enriched.recordingMbid).toBe(RECORDING);
@@ -664,8 +695,8 @@ describe('Play Next and Add to queue preserve blocked identity on stale duplicat
 		try {
 			const persistence = createLibraryQueuePersistence();
 			persistence.restore(storage, player.queue.snapshot, staleCatalogue);
-			await enqueueTracks(player as never, [listener.current!.own(sameIdAlbumSong)]);
-			await addRowsToQueue(player as never, rowsFromLibrary(listener.current!.ownAll([staleSameIdItems[2]!])));
+			await enqueueTracks(player as never, [source.own(sameIdAlbumSong)]);
+			await addRowsToQueue(player as never, rowsFromLibrary(source.ownAll([staleSameIdItems[2]!])));
 			persistence.save(player.queue.snapshot);
 
 			const restored = createLibraryQueuePersistence().restore(storage, createQueue([]), staleCatalogue);

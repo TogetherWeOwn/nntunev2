@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
+const observers = vi.hoisted(() => [] as (() => void)[]);
+vi.mock('../auth-fence.js', async (original) => ({
+	...(await original<typeof import('../auth-fence.js')>()),
+	observeAccountSession: (clear: () => void) => {
+		observers.push(clear);
+		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
+		return { prepare() {}, capture: async () => owner, dispose() {} };
+	}
+}));
+
 import { listener } from '../listener/index.svelte.js';
 const resetListener = () => {
 	listener.reset();
@@ -31,6 +41,7 @@ const albumTracks = () => listener.current!.ownAll(songs);
 const LIBRARY = { 'nothing': {}, 'no artist': { recording_mbids: [SONG], artist_mbid: null }, "the release's artist": { recording_mbids: [SONG], artist: 'Band', artist_mbid: BAND } };
 
 beforeEach(() => {
+	for (const clear of observers) clear();
 	vi.stubGlobal('fetch', async (_: string, init?: RequestInit) => Response.json(init?.method ? { hidden: true } : { tracks: [], artists: [] }));
 	resetListener();
 	ALBUM = albumTracks();

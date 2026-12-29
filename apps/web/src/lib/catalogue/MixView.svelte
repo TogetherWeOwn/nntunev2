@@ -2,7 +2,7 @@
 	import '../design/signed-in.css';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { memberPlaylists, playlistsFor } from '../library/member-playlists.svelte.js';
+	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
 	import { deriveOwned, listener, ownerOf, type Owned } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -52,8 +52,7 @@
 		if (!owner?.ensureCurrent()) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		const made = await playlistsFor(owner).create({ name, tracks: mix.tracks.map((track) => track.mbid) });
-		if (made && owner.isCurrent()) pushToast(`Saved ${name} to Your Library`);
+		await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) }, () => pushToast(`Saved ${name} to Your Library`));
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>
