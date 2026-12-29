@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { readdirSync, readFileSync } = require("node:fs");
-const { join } = require("node:path");
+const { execFileSync, spawnSync } = require("node:child_process");
+const { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { basename, join, matchesGlob, normalize } = require("node:path");
 const { test } = require("node:test");
 
 const dir = join(__dirname, "..", "workflows");
@@ -22,6 +23,9 @@ function jobs(text) {
   return found;
 }
 
+const workflow = (file) => workflows.find((w) => w.file === file).text;
+// A shell other than bash can skip a script and still succeed.
+const otherShell = (text) => /^ *["']?shell["']?\s*:(?! *bash *$)/m.test(text);
 const header = (block) => block.split(/^ {4}steps:\n/m)[0];
 const steps = (block) => block.split(/^ {6}- /m).slice(1);
 const canWrite = (block) =>
@@ -126,6 +130,9 @@ test("a job image in ci.yml is reported before or after the steps", () => {
   }
 });
 
+// A secret that an expression reads. The word alone is text.
+const readsSecret = /\$\{\{[^}]*\bsecrets\b/i;
+
 for (const { file, text } of workflows) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
     for (const m of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
@@ -179,6 +186,241 @@ for (const { file, text } of workflows) {
   }
 }
 
+// The names under `on:`, in any of the forms that GitHub accepts. An inline mapping also returns its inner keys.
+function triggers(text) {
+  const [, inline, block] = /^["']?on["']?:(.*)\n((?:(?: .*)?\n)*)/m.exec(text);
+  const flow = inline.replace(/#.*/, "").trim();
+  if (flow) return `${flow}\n${block.replace(/#.*/g, "")}`.match(/\w+/g) ?? [];
+  const indent = /^ +/.exec(block)[0];
+  return [...block.matchAll(new RegExp(`^${indent}(?:- *)?["']?(\\w+)`, "gm"))].map((m) => m[1]);
+}
+
+// A job reaches production through the environment that holds its credentials, or by starting a workflow that does.
+// A workflow that names a production deploy counts, however it would start one. A message about it does not.
+const reachesProduction = (text) =>
+  Object.values(jobs(text)).some((block) =>
+    /production|\$\{\{/i.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? ""),
+  ) || /deploy(?:-[\w-]*| )production/i.test(text.replace(/^name:.*$|^ *#.*$|^ *echo "(?:[^"$`]|\$\{?\w)*"(?: >&2)?$/gm, ""));
+
+test("only a manual run starts a workflow that can reach production", () => {
+  const reaching = workflows.filter(({ text }) => reachesProduction(text));
+  assert.ok(reaching.some(({ file }) => file === "deploy-production.yml"), "deploy-production.yml is not recognized");
+  for (const { file, text } of reaching) {
+    assert.deepEqual(triggers(text), ["workflow_dispatch"], `${file} can reach production without a manual run`);
+  }
+});
+
+test("the manual-run rule sees every way to name a production deploy", () => {
+  for (const command of [
+    "gh workflow run deploy-production.yml --ref main",
+    "gh workflow run \\\n            deploy-production.yml",
+    "gh workflow run --ref main deploy-production.yml",
+    "gh workflow run -R o/r 'Deploy production'",
+    "gh api -X POST repos/o/r/actions/workflows/deploy-production.yml/dispatches",
+    'echo "$(gh workflow run --ref main deploy-production.yml)"',
+  ]) {
+    assert.equal(reachesProduction(`on: push\njobs:\n  a:\n    steps:\n      - run: |\n            ${command}\n`), true, command);
+  }
+  assert.equal(reachesProduction('on: push\njobs:\n  a:\n    steps:\n      # deploy-production.yml\n      - run: |\n          echo "Start deploy-production.yml."\n'), false);
+});
+
+test("no automatic workflow has a token that can start another workflow", () => {
+  const starts = (text) => /actions["']?: *["']?write|write-all/.test(text) || !/^permissions:/m.test(text);
+  // Closes issues without an answer; it needs the permission for its own saved state.
+  const allowed = ["stale-needs-more-info.yml"];
+  const found = workflows.filter(({ file, text }) => starts(text) && triggers(text).some((name) => name !== "workflow_dispatch") && !allowed.includes(file));
+  assert.deepEqual(found.map(({ file }) => file), []);
+});
+
+test("the manual-run rule sees an automatic trigger in every form", () => {
+  for (const on of [
+    "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n",
+    "on:\n  workflow_dispatch:\n  schedule:\n    - cron: \"17 9 * * *\"\n",
+    "on:\n  workflow_run: # after CI\n    workflows: [CI]\n",
+    "on:\n  - workflow_dispatch\n  - push\n",
+    "on: [push, workflow_dispatch]\n",
+    "on: [workflow_dispatch,\n  push]\n",
+    "on: [\n  workflow_dispatch, push]\n",
+    "on: push\n",
+    "on: { push: { branches: [main] } }\n",
+  ]) {
+    assert.notDeepEqual(triggers(`name: x\n\n${on}\njobs:\n`), ["workflow_dispatch"], on);
+  }
+  assert.deepEqual(triggers("on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: string\n\njobs:\n"), [
+    "workflow_dispatch",
+  ]);
+});
+
+test("a run that stops before it deploys leaves the production status of its commit alone", () => {
+  const publish = jobs(workflow("deploy-production.yml"));
+  assert.match(header(publish["status"]), /^ {4}if: .*needs\.deploy\.outputs\.started == 'true'/m);
+  assert.match(header(publish.deploy), /^ {6}started: \$\{\{ steps\.production\.outputs\.started \}\}$/m);
+  // The mark comes right before the first step that changes production, so a failed install or check before it is no deploy.
+  const all = steps(publish.deploy);
+  const mark = all.findIndex((text) => text.includes('run: echo "started=true" >> "$GITHUB_OUTPUT"') && /id: production$/m.test(text));
+  assert.equal(mark, all.findIndex((text) => text.includes("production_app_pool.py")) - 1);
+  assert.doesNotMatch(all[mark], /^ {8}["']?(?:if|continue-on-error)["']?\s*:/m);
+});
+
+test("a release stops unless its commit is the head of main with a passed Check", (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "release-gate-"));
+  t.after(() => rmSync(bin, { recursive: true }));
+  writeFileSync(
+    join(bin, "gh"),
+    '#!/usr/bin/env bash\ncase $2 in\n  */commits/main) cat "$MAIN" ;;\n  */check-runs\\?check_name=Check*) echo "$CHECKS"; [[ -z $NEXT ]] || echo "$NEXT" > "$MAIN" ;;\n  *) exit 1 ;;\nesac\n',
+    { mode: 0o755 },
+  );
+  const sha = "a".repeat(40);
+  // `next` is where main moves to while the gate reads the Check.
+  const gateWhile = (next, main, ...check_runs) => {
+    writeFileSync(join(bin, "main"), main && JSON.stringify({ sha: main }));
+    return spawnSync("bash", [join(__dirname, "release-gate.sh")], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_SHA: sha,
+        MAIN: join(bin, "main"),
+        NEXT: next && JSON.stringify({ sha: next }),
+        CHECKS: JSON.stringify({ check_runs }),
+      },
+    });
+  };
+  const gate = (...answers) => gateWhile("", ...answers);
+  const passed = { status: "completed", conclusion: "success" };
+  assert.equal(gate(sha, passed).status, 0);
+  const moved = gate("b".repeat(40), passed);
+  assert.equal(moved.status, 1);
+  assert.match(moved.stdout, /main is at b{40}/);
+  assert.equal(gateWhile("b".repeat(40), sha, passed).status, 1, "main moved while the gate read the Check");
+  for (const [name, stopped] of Object.entries({
+    failed: gate(sha, { status: "completed", conclusion: "failure" }),
+    "still running": gate(sha, { status: "in_progress", conclusion: null }),
+    "one of two failed": gate(sha, passed, { status: "completed", conclusion: "failure" }),
+    missing: gate(sha),
+    "unreadable main": gate("", passed),
+  })) {
+    assert.notEqual(stopped.status, 0, `a release starts with a Check that is ${name}`);
+  }
+});
+
+// The gate counts only as a step of its own that always runs and whose failure stops the job.
+const gateStep = (step) =>
+  /^ {8}run: bash \.github\/scripts\/release-gate\.sh$/m.test(step) && !otherShell(step) && !/^(?: {8})?["']?(?:if|continue-on-error)["']?\s*:/m.test(step);
+
+function ungatedJobs(text) {
+  return Object.entries(jobs(text))
+    .filter(([, block]) => {
+      const all = steps(block);
+      const secret = all.findIndex((step) => readsSecret.test(step));
+      const gate = all.findIndex(gateStep);
+      return secret >= 0 && (gate < 0 || gate >= secret || (/^ {4}["']?continue-on-error["']?\s*:/m.test(header(block)) || otherShell(text.split(/^jobs:/m)[0]) || otherShell(header(block))));
+    })
+    .map(([name]) => name);
+}
+
+test("each production job checks its commit before it reads a secret", () => {
+  const text = workflow("deploy-production.yml");
+  assert.deepEqual(ungatedJobs(text), []);
+  const renamed = text.replace(/^( {6}- name: ).*$/gm, "$1No secrets here");
+  assert.deepEqual(ungatedJobs(renamed), [], "a step name is no secret");
+  const run = "        run: bash .github/scripts/release-gate.sh\n";
+  for (const broken of [
+    "",
+    `        if: false\n${run}`,
+    `        continue-on-error: true\n${run}`,
+    `        shell: echo {0}\n${run}`,
+    `        "continue-on-error": true\n${run}`,
+    `        'if': false\n${run}`,
+    `${run}        env:\n          TOKEN: \${{ secrets.TOKEN }}\n`,
+    `${run}        env:\n          TOKEN: \${{ secrets['TOKEN'] }}\n`,
+    `${run}        env:\n          ALL: \${{ toJSON(secrets) }}\n`,
+  ]) {
+    assert.notDeepEqual(ungatedJobs(text.replace(run, broken)), [], broken || "the gate removed");
+  }
+  const shell = "defaults:\n  run:\n    shell: echo {0}\n";
+  for (const broken of [text.replace(/^jobs:/m, `${shell}$&`), text.replace(/^ {4}steps:/gm, `${shell.replace(/^/gm, "    ").trimEnd()}\n$&`)]) {
+    assert.notDeepEqual(ungatedJobs(broken), [], "a shell that does not run the gate");
+  }
+});
+
+// What is wrong with the step that asks production, or nothing. `text` is the deploy workflow.
+function liveCheckProblems(text) {
+  const problems = [];
+  const expect = (good, problem) => good || problems.push(problem);
+  const block = jobs(text)["deploy"];
+  expect(/^ {10}fetch-depth: 0$/m.test(block), "the serving commit is not in a shallow checkout");
+  const all = steps(block);
+  const at = all.findIndex((step) => step.includes("scripts/shared-check live-base"));
+  const check = all[at] ?? "";
+  expect(at > all.findIndex((step) => step.includes("release-gate.sh")), "no check follows the release gate");
+  expect(at < all.findIndex((step) => /id: production$/m.test(step)), "production changes before the check");
+  expect(!/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:|\|\||set \+e/m.test(check), "the check can be skipped or its failure ignored");
+  expect(all.slice(0, at).every((step) => !readsSecret.test(step)), "a step before the check reads a secret");
+  for (const name of ["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"]) expect(check.includes(`--worker ${name} `), `${name} is not asked`);
+  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'`;
+  expect(check.includes(`${setup}\n`), "the blocks for the production database do not run");
+  const ledger = check.indexOf('production_migrate.py ledger "$ledger"\n');
+  expect(ledger > 0 && ledger < check.indexOf("shared-check live-base"), "nothing reads production's ledger");
+  expect(/ --pg "migrations\/=\$ledger" --pg-setup "\$setup" \\\n +-- python3 -I \.github\/scripts\/migration_rollback_safe\.py --root \. --base-ref \{base\}\n/.test(check), "the pending migrations are not checked");
+  for (const name of ["mb", "stream", "api"]) expect(block.includes(`wrangler deploy --config "$${name}" --tag "$DEPLOY_SHA"\n`), `the ${name} version has no tag`);
+  expect(/versions upload [^|]* --var "RELEASE_SHA:\$DEPLOY_SHA" --tag "\$DEPLOY_SHA" \|/.test(block), "the web version has no mark");
+  return problems;
+}
+
+test("a mirror migration is compared with the Workers that serve before it is applied", () => {
+  const block = jobs(workflow("mb-mirror-release.yml"))["mirror"];
+  const all = steps(block);
+  const at = all.findIndex((step) => step.includes("run: python3 -EsB .github/scripts/mirror_live_check.py\n"));
+  assert.equal(at, all.findIndex((step) => step.includes("ssh -T")) - 1, "the check is not right before the change");
+  for (const step of all.slice(at - 1, at + 1)) assert.deepEqual(step.match(/^ {8}if: .*$/gm), ["        if: inputs.mode == 'mirror-apply'"]);
+  assert.match(all[at - 1], /^ {10}fetch-depth: 0$/m, "the serving commit is not in a shallow checkout");
+  for (const step of [block.split("    steps:")[0], all[at], all[at + 1]]) assert.doesNotMatch(step, /continue-on-error|shell["']?:|\|\| true|always\(\)|cancelled\(\)|failure\(\)/);
+  assert.doesNotMatch(all[at + 1], /^ {8}["']?if["']?:/m);
+});
+
+test("a deploy asks production before it changes anything", () => {
+  const text = workflow("deploy-production.yml");
+  assert.deepEqual(liveCheckProblems(text), []);
+  const name = "      - name: Check the pending migrations against production\n";
+  const step = name + jobs(text)["deploy"].split(name)[1].split(/^ {6}(?:- |#)/m)[0];
+  const gate = "      - name: Check the release commit\n";
+  const deploy = text.indexOf("\n  deploy:\n");
+  const inDeploy = (from, to) => text.slice(0, deploy) + text.slice(deploy).replace(from, () => to);
+  const without = inDeploy(step, "");
+  const put = (before) => without.slice(0, deploy) + without.slice(deploy).replace(before, () => step + before);
+  for (const [broken, problem] of [
+    [inDeploy("fetch-depth: 0", "fetch-depth: 1"), /shallow/],
+    [without, /no check follows/],
+    [put(gate), /no check follows/],
+    [put("      - name: Apply pending app migrations\n"), /production changes before/],
+    [inDeploy(name, `${name}        if: false\n`), /skipped or its failure/],
+    [inDeploy(name, `${name}        "continue-on-error": true\n`), /skipped or its failure/],
+    [inDeploy(name, `${name}        shell: echo {0}\n`), /skipped or its failure/],
+    [inDeploy("--base-ref {base}\n", "--base-ref {base} || true\n"), /skipped or its failure/],
+    [inDeploy(gate, `${gate}        env:\n          T: \${{ secrets.T }}\n`), /reads a secret/],
+    ...["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"].map((worker) => [inDeploy(`--worker ${worker} `, ""), new RegExp(`${worker} is not asked`)]),
+    [inDeploy(/ +python3 .*production_migrate\.py ledger .*\n/, ""), /nothing reads production's ledger/],
+    [inDeploy("--base-ref {base}\n", "--base-ref main\n"), /are not checked/],
+    [inDeploy(' --pg-setup "$setup"', ""), /are not checked/],
+    [inDeploy("connect nntunev2_production'", "connect postgres'"), /production database do not run/],
+    [inDeploy('"migrations/=$ledger"', '"other/=$ledger"'), /are not checked/],
+    ...["mb", "stream", "api"].map((worker) => [inDeploy(`--config "$${worker}" --tag "$DEPLOY_SHA"`, `--config "$${worker}"`), new RegExp(`${worker} version has no tag`)]),
+    [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" ', ""), /web version has no mark/],
+    [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" --tag "$DEPLOY_SHA"', '--var "RELEASE_SHA:$DEPLOY_SHA"'), /web version has no mark/],
+  ]) {
+    assert.notEqual(broken, text, `${problem} changed nothing`);
+    assert.match(liveCheckProblems(broken).join("\n"), problem);
+  }
+});
+
+test("ci.yml: a finding of the migrations gate fails the job", () => {
+  const all = steps(jobs(workflow("ci.yml"))["migrations-gate"]).filter((step) => step.includes("migrations_gate.py --root"));
+  assert.equal(all.length, 1);
+  assert.doesNotMatch(all[0], /^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:/m);
+  assert.match(all[0], /^ {8}run: python3 \.github\/scripts\/migrations_gate\.py --root \. --base-ref "\$MIGRATIONS_BASE_REF"$/m);
+});
+
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
@@ -191,10 +433,6 @@ test("every job that checks out code does not keep the token unless it pushes", 
     }
   }
 });
-
-const { spawnSync } = require("node:child_process");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
 
 const REPO_ROOT = join(__dirname, "..", "..");
 const PINNED_RUST = /^\d+\.\d+\.\d+(?:-[a-z0-9_]+-[a-z0-9_-]+)?$/;
@@ -809,3 +1047,188 @@ for (const { file, text } of actions) {
     );
   });
 }
+
+const TEST_SCRIPT = /(^|\/)(test[-_][^/]*|[^/]*([._]test|_wasm))\.(py|sh|[cm]?js)$/;
+// Named like a test, but no test.
+const NOT_TESTS = [
+  ".github/scripts/vendor/test_site_sweep/test_site_selftest.py", // creates a live test site, so a person starts it
+  ".github/scripts/vendor/test_site_sweep/test_site_sweep.py", // is the sweep that deletes test sites
+];
+const OFF = /^(\$\{\{)?\s*false\s*(\}\})?$/i;
+// The text of each `run` in a parsed workflow or action, after the directory it runs in and the `env` and matrix values it can
+// use. A step that uses an action of this repository runs that action's text, which `action` reads. A job or step whose
+// `if` is just `false` runs nothing. No other condition is judged.
+const commandsOf = (value, action = () => ({}), around = [], outer = "") => {
+  if (OFF.test(value.if)) return [];
+  const settings = [...around, ...[value.env ?? [], value.strategy ?? []].flatMap(lines)];
+  const dir = value["working-directory"] ?? value.defaults?.run?.["working-directory"] ?? outer;
+  return Object.entries(value).flatMap(([key, part]) => {
+    if (typeof part === "object") return commandsOf(part, action, settings, dir);
+    if (key === "uses" && part.startsWith("./.github/actions/")) return commandsOf(action(normalize(part)), action, settings, dir);
+    return key === "run" ? [[...settings, dir, part].join("\n")] : [];
+  });
+};
+// "a/b/c" -> "a/b/c", "b/c", "c"
+const endings = (path) => path.split("/").map((_, i, parts) => parts.slice(i).join("/"));
+// "a/b/c" -> "a/b/c", "a/b", "a", ""
+const upward = (path) => [...path.split("/").map((_, i, parts) => parts.slice(0, parts.length - i).join("/")), ""];
+
+// The test scripts in `files` that none of `commands` starts. A command can also name a script or call a package script
+// that names the test, and a Rust test can. Importing a Python test does not start it, so that does not count.
+function neverRun(files, commands, read) {
+  const code = (text) => text.replace(/^\s*(#(?!\[)|\/\/).*$/gm, "");
+  const inFolder = Object.groupBy(files, (file) => upward(file)[1]);
+  const sameName = Object.groupBy(files, (file) => basename(file));
+  const folders = new Set(files.flatMap((file) => upward(file).slice(1)));
+  const folderEndings = new Set([...folders].flatMap(endings));
+
+  // The files that `text` names. `from` is the file it is in, if any.
+  const namedIn = (text, from = "", within = []) => {
+    const script = code(text)
+      .replace(/\b(node --check|bash -n) [^&|;\n]*/g, "") // reads the script, and does not run it
+      .replace(/\bcd [\w./-]+(?:\s*(?:&&|[;\n])\s*cd [\w.][\w./-]*)+/g, (chain) => `cd ${join(...chain.match(/(?<=\bcd )[\w./-]+/g))}`);
+    const words = script
+      .replace(/ discover ([^&|;\n]*)/g, (_, args) => ` ${/-s (\S+)/.exec(args)?.[1] ?? "."}/${/-p ["']?([^\s"']+)/.exec(args)?.[1] ?? "test*.py"} `)
+      .replace(/ unittest (?:-\w+ )*((?:\w+\.)*test_\w+)/g, (_, name) => ` ${name.replaceAll(".", "/")}.py`)
+      .split(/[^\w./*-]+/)
+      .map((word) => normalize(word).replace(/^(\.{0,2}\/)+|\/$/g, ""));
+    // Where the text can run: the root, beside `from`, in a directory it names, or in `a/b` after `cd a && cd b`.
+    const named = new Set(words.flatMap((word) => endings(word).find((ending) => folderEndings.has(ending)) ?? []));
+    const places = new Set(["", upward(from)[1] ?? ""]);
+    for (const place of places) for (const name of named) if (folders.has(join(place, name))) places.add(join(place, name));
+
+    // `pnpm --dir a test` runs the script `test` of the package.json nearest to a place.
+    const packaged = [...script.matchAll(/\b(?:pnpm|npm|yarn)\b([^&|;\n]*)/g)].flatMap(([, args]) => [...places].flatMap((place) => {
+      const manifest = upward(place).map((folder) => join(folder, "package.json")).find((file) => files.includes(file));
+      const scripts = manifest ? JSON.parse(read(manifest)).scripts ?? {} : {};
+      const called = args.split(/[\s"']+/).filter((name) => Object.hasOwn(scripts, name)).map((name) => scripts[name]);
+      return called.filter((body) => !within.includes(body)).flatMap((body) => namedIn(body, manifest, [...within, body]));
+    }));
+
+    return packaged.concat(words.flatMap((word) => {
+      if (/^[^*]+\/[^*]*\*[^/]*$/.test(word)) {
+        return [...places].flatMap((place) => inFolder[join(place, upward(word)[1])] ?? []).filter((file) => matchesGlob(basename(file), basename(word)));
+      }
+      const same = sameName[basename(word)] ?? [];
+      if (same.length < 2) return same;
+      // Files share this name, so take the nearest one to each place. The word can start outside the repository.
+      const nearest = (path) => [...places].flatMap((place) => upward(place).map((folder) => join(folder, path)).find((file) => same.includes(file)) ?? []);
+      return endings(word).map(nearest).find((found) => found.length) ?? [];
+    }));
+  };
+
+  const left = new Set(files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/"))); // Vitest finds its own
+  let found = [
+    ...commands.flatMap((text) => namedIn(text)),
+    ...files.filter((file) => file.endsWith(".rs")).flatMap((file) => namedIn(read(file), file)),
+  ];
+  // A lint names its own test to leave it out, and starts nothing.
+  const started = (file) => namedIn(read(file), file).filter((name) => ![`test_${basename(file)}`, `test-${basename(file)}`].includes(basename(name)));
+  while (found.length) found = found.filter((file) => left.delete(file)).flatMap(started);
+  return [...left].filter((file) => TEST_SCRIPT.test(file) && !NOT_TESTS.includes(file));
+}
+
+test("every way CI starts a test script is recognised", () => {
+  const commands = [
+    "python3 -I a/test_path.py\n# python3 a/test_commented_out.py",
+    "node --test b/*.test.mjs",
+    "python3 -B -m unittest discover -s c -p test_named.py\npython3 -m unittest discover -s d",
+    "python3 -m unittest e.test_module",
+    "cd f && python3 tests/test_relative.py",
+    'docker run -v "$PWD:/src" image bash /src/g/test-import.sh',
+    'python3 "$GITHUB_WORKSPACE/h/test_absolute.py"\nbash i/run.sh\npnpm --dir k test',
+    "timeout 45s node --test l/a_wasm.cjs",
+    "cd n && node --test tests/*.test.mjs",
+    "python3 p/some_lint.py",
+    "node --check o/test_syntax.mjs && bash -n o/test_syntax.sh; node --check o/p.mjs\nnode --test o/test_after.mjs",
+  ];
+  const text = { "i/run.sh": 'for t in i/more/test_*.sh; do bash "$t"; done', "i/more/test_a.sh": 'python3 "$here/b/test_b.py"' };
+  Object.assign(text, { "i/more/b/test_b.py": "import test_imported", "k/package.json": '{"scripts":{"test":"npm run unit","unit":"node --test k.test.mjs","old":"node --test old.test.mjs"}}' });
+  Object.assign(text, { "l/a_wasm.cjs": 'require("./b_wasm.cjs")', "m/tests/m.rs": 'Command::new("python3").arg("tests/test_rust.py")' });
+  Object.assign(text, { "p/some_lint.py": 'LEAVE_OUT = {"p/test_some_lint.py"}\nHELPER = "p/test_helper.py"' });
+  const run = ["a/test_path.py", "b/b.test.mjs", "c/test_named.py", "d/test_default.py", "e/test_module.py", "f/tests/test_relative.py"];
+  run.push("g/test-import.sh", "h/test_absolute.py", "k/k.test.mjs", "l/b_wasm.cjs", "m/tests/test_rust.py", "n/tests/n.test.mjs", "o/test_after.mjs", "p/test_helper.py");
+  const missed = ["a/test_commented_out.py", "i/more/b/test_imported.py", "c/test_other.py", "l/c_wasm.cjs", "k/old.test.mjs", "o/test_syntax.mjs", "o/test_syntax.sh", "p/test_some_lint.py"];
+  assert.deepEqual(neverRun([...Object.keys(text), ...run, ...missed], commands, (file) => text[file] ?? ""), missed);
+});
+
+test("a job or step that is switched off starts no test", () => {
+  const job = (condition, step) => `jobs:\n  a:\n    if: ${condition}\n    steps:\n      - run: python3 test_a.py\n        if: ${step}\n`;
+  const missed = (text) => neverRun(["test_a.py"], commandsOf(parse(text)), () => "");
+  for (const off of ["false", "${{ false }}", "'${{false}}'", '"false"', "False"]) {
+    assert.deepEqual(missed(job(off, "always()")), ["test_a.py"], `job: ${off}`);
+    assert.deepEqual(missed(job("always()", off)), ["test_a.py"], `step: ${off}`);
+  }
+  for (const on of ["true", "github.event.pull_request.draft == false", "${{ steps.a.outputs.hit == 'false' }}", "'!false'", "false || always()"]) {
+    assert.deepEqual(missed(job(on, on)), [], on);
+  }
+});
+
+test("an action starts a test only when a step uses it", () => {
+  const action = (path) => (path === ".github/actions/a" ? parse("runs:\n  steps:\n    - run: python3 test_a.py\n") : {});
+  const missed = (step) => neverRun(["test_a.py"], commandsOf(parse(`jobs:\n  a:\n    steps:\n      - uses: ${step}\n`), action), () => "");
+  assert.deepEqual(missed("./.github/actions/a"), []);
+  assert.deepEqual(missed("./.github/actions/b"), ["test_a.py"]);
+  assert.deepEqual(missed("./.github/actions/a\n        if: false"), ["test_a.py"]);
+});
+
+// At #2734, a test in .github/scripts hid one of the same name in workers/api/tests/fixtures that no step ran.
+test("starting a test does not start another one of the same name", () => {
+  const files = ["a/tests/test_same.py", "a/tests/run.sh", "b/tests/test_same.py", "b/c/tests/test_same.py", "a/tests/m.rs"];
+  const same = files.filter((file) => file.endsWith(".py"));
+  const missed = (run, text = {}) => neverRun(files, [run].flat(), (file) => text[file] ?? "");
+  for (const run of [
+    "python3 a/tests/test_same.py",
+    "cd a && python3 tests/test_same.py",
+    "cd a/tests\npython3 -I ./test_same.py",
+    "cd b && python3 ../a/tests/test_same.py",
+    'python3 "$GITHUB_WORKSPACE/a/tests/test_same.py"',
+    'docker run -v "$PWD/a:/src" image python3 /src/tests/test_same.py',
+    "python3 -m unittest a.tests.test_same",
+    "cd a && python3 -m unittest tests.test_same",
+    "python3 -m unittest discover -s a/tests -p test_same.py",
+    "python3 a/tests/test_*.py",
+  ]) {
+    assert.deepEqual(missed(run), same.slice(1), run);
+  }
+  assert.deepEqual(missed("bash a/tests/run.sh", { "a/tests/run.sh": 'python3 "$here/test_same.py"' }), same.slice(1));
+  assert.deepEqual(missed([], { "a/tests/m.rs": '.arg("tests/test_same.py")' }), same.slice(1));
+  for (const cd of ["cd b/c &&", "cd b && cd c &&", "cd b\ncd ./c\n", "cd a; cd ../b; cd c;"]) {
+    assert.deepEqual(missed(`${cd} python3 tests/test_same.py`), [same[0], same[1]], cd);
+  }
+  assert.deepEqual(missed('for dir in a b/c; do python3 "$dir/tests/test_same.py"; done'), [same[1]]);
+  assert.deepEqual(missed("python3 test_same.py"), same);
+
+  const inJob = (text) => missed(commandsOf(parse(`jobs:\n  a:\n${text}`)));
+  const step = "    steps:\n      - run: python3 tests/test_same.py\n";
+  assert.deepEqual(inJob(`${step}        working-directory: a\n`), same.slice(1));
+  assert.deepEqual(inJob(`    defaults: { run: { working-directory: b/c } }\n${step}        working-directory: a\n`), same.slice(1));
+  assert.deepEqual(inJob(`    defaults: { run: { working-directory: ./a } }\n${step}`), same.slice(1));
+  assert.deepEqual(inJob(`    env: { DIR: a }\n${step.replace("tests/", '"$DIR/tests/').replace(".py", '.py"')}`), same.slice(1));
+  assert.deepEqual(inJob(`    strategy: { matrix: { dir: [a, b/c] } }\n${step.replace("tests/", "${{ matrix.dir }}/tests/")}`), [same[1]]);
+});
+
+test("CI runs every test script", () => {
+  const files = execFileSync("git", ["ls-files"], { cwd: REPO_ROOT, encoding: "utf8" }).trim().split("\n");
+  // This file names tests below, and starts none.
+  const read = (file) => (join(REPO_ROOT, file) === __filename ? "" : readFileSync(join(REPO_ROOT, file), "utf8"));
+  const action = (path) => parse(read(join(path, "action.yml")));
+  const commands = workflows.flatMap(({ text }) => commandsOf(parse(text), action));
+  assert.deepEqual(
+    neverRun(files, commands, read),
+    [],
+    "No CI step starts these tests, so they can never fail. Add a step to .github/workflows/ci.yml that runs each one.",
+  );
+  // #2043 and #2323 each merged a test without a step. #2900 merged one, and deleted the only script that ran another.
+  const past = ["test_private_trial_setup_recovery.py", "test_offline_boundaries.py", "test_production_worker_state.py", "test_public_edge_ttfb.py"];
+  // Each of these is also in the ignore list of the lint it tests.
+  const lints = ["test_public_text_lint.py", "test_clean_room_lint.py", "test_check_fixture_licences.py"];
+  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs"]) {
+    const without = commands.map((run) => run.replaceAll(name, ""));
+    assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
+  }
+  // Three tests share this name. Each one needs its own step.
+  for (const file of files.filter((path) => basename(path) === "test_runtime_user.sh")) {
+    assert.deepEqual(neverRun(files, commands.map((run) => run.replaceAll(file, "")), read), [file]);
+  }
+});

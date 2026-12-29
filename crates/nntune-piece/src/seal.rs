@@ -25,9 +25,9 @@ pub struct Header<'a> {
 }
 
 impl Header<'_> {
-    fn encode(&self) -> Vec<u8> {
+    fn encode(&self, protocol: u8) -> Vec<u8> {
         let id = self.slot.play_id.as_bytes();
-        let mut out = vec![PROTOCOL_VERSION];
+        let mut out = vec![protocol];
         out.extend_from_slice(&u16::try_from(id.len()).unwrap_or(u16::MAX).to_be_bytes());
         out.extend_from_slice(id);
         out.extend_from_slice(&self.slot.epoch.0.to_be_bytes());
@@ -83,13 +83,23 @@ pub struct PieceSealer {
 
 impl PieceSealer {
     pub fn new(header: &Header<'_>, key: &PieceKey, plaintext_len: usize) -> Result<Self> {
+        Self::new_for(PROTOCOL_VERSION, header, key, plaintext_len)
+    }
+
+    pub fn new_for(
+        protocol: u8,
+        header: &Header<'_>,
+        key: &PieceKey,
+        plaintext_len: usize,
+    ) -> Result<Self> {
+        crate::label(protocol)?;
         if plaintext_len > MAX_PIECE_BYTES {
             return Err(Error::TooLarge);
         }
         let count = plaintext_len.div_ceil(SUBCHUNK_BYTES).max(1);
         Ok(Self {
             cipher: cipher(key)?,
-            header_bytes: header.encode(),
+            header_bytes: header.encode(protocol),
             plaintext_len,
             count: u32::try_from(count).map_err(|_| Error::TooLarge)?,
             next: 0,
@@ -126,7 +136,16 @@ impl PieceSealer {
 }
 
 pub fn seal_piece(header: &Header<'_>, key: &PieceKey, plaintext: &[u8]) -> Result<Vec<u8>> {
-    let mut sealer = PieceSealer::new(header, key, plaintext.len())?;
+    seal_piece_for(PROTOCOL_VERSION, header, key, plaintext)
+}
+
+pub fn seal_piece_for(
+    protocol: u8,
+    header: &Header<'_>,
+    key: &PieceKey,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    let mut sealer = PieceSealer::new_for(protocol, header, key, plaintext.len())?;
     let mut out = Vec::with_capacity(sealer.sealed_len());
     out.extend_from_slice(sealer.header_bytes());
     let mut rest = plaintext;

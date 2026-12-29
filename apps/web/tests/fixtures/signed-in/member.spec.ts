@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { expectVisual, mockVisualApi, visualBinding, visualRelease, visualViewports } from '../signed-in-visual.js';
+import { routeOnce } from '../../helpers/route-once.js';
 
 test.use({ locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce' });
 
@@ -82,7 +83,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expect(main.getByText('No results for “Nothing here”')).toBeVisible();
 		await expectVisual(page, main, `search-empty-${name}`);
 
-		await page.route('**/v1/search*', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+		await routeOnce(page, '**/v1/search*', (route) => route.fulfill({ status: 503, json: {} }));
 		await page.reload();
 		await expect(main.getByRole('alert')).toBeVisible();
 		await expectVisual(page, main, `search-error-${name}`);
