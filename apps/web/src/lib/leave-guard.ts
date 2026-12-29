@@ -22,7 +22,7 @@ async function askFirst(): Promise<boolean> {
 }
 const answer = ({ detail }: WindowEventMap['nntune:leave']) => { detail.may = askFirst(); };
 
-/** While only this page has some edits, the browser asks before it is left. It listens only then, because some browsers keep no page that listens ready for Back. */
+/** While only this page has some edits, the browser asks before it is left. */
 export function guardPage(on: boolean) {
 	if (on === unsent) return;
 	unsent = on;
