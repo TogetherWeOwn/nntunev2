@@ -94,13 +94,20 @@ async function togglePrimaryLike(
 	return readTracksState(page, map);
 }
 
+export interface JourneyRunOptions {
+	readonly fault?: FaultMode;
+	readonly afterLikeHook?: (page: Page) => Promise<void>;
+}
+
 export async function runLibraryLikesJourney(
 	page: Page,
 	context: BrowserContext,
 	origin: string,
 	map: JourneyMap,
-	fault: FaultMode = { kind: 'none' }
+	options: FaultMode | JourneyRunOptions = { kind: 'none' }
 ): Promise<JourneyObservation> {
+	const fault = 'kind' in options ? options : (options.fault ?? { kind: 'none' });
+	const afterLikeHook = 'kind' in options ? undefined : options.afterLikeHook;
 	const api = await wireSyntheticLibraryApi(context, origin, map, fault);
 	let cleanupCompleted = false;
 
@@ -110,6 +117,7 @@ export async function runLibraryLikesJourney(
 
 		await page.goto(`${origin}${PRIVATE_MUSIC.library.path}`);
 		const afterLikeA = await togglePrimaryLike(page, origin, map, 'PUT');
+		if (afterLikeHook) await afterLikeHook(page);
 		const afterReloadA = await observeAccountSurfaces(page, origin, map, 'reload');
 
 		await signOut(page);

@@ -24,11 +24,18 @@ export interface JourneyStep {
 	readonly visibleOutcome: string;
 }
 
+export interface EvidenceBoundary {
+	readonly claimScope: 'synthetic-ui-and-client-isolation';
+	readonly sessionCookie: string;
+	readonly liveBackendGaps: readonly string[];
+}
+
 export interface JourneyMap {
 	readonly schemaVersion: 1;
 	readonly journey: 'nntune-library-likes';
 	readonly goal: string;
 	readonly lastVerifiedVersion: string;
+	readonly evidenceBoundary: EvidenceBoundary;
 	readonly accounts: {
 		readonly a: SyntheticAccount;
 		readonly b: SyntheticAccount;
@@ -106,15 +113,16 @@ export type VerificationResult =
 const VALID_BINDING = /^[\w-]{42}[AEIMQUYcgkosw048]$/;
 const VALID_COMMIT = /^[0-9a-f]{40}$/;
 const SYNTHETIC_EMAIL = /^[^@\s]+@example\.test$/;
-const REQUIRED_STEPS = [
-	'sign-in-a',
-	'check-initial-a',
-	'like-as-a',
-	'reload-as-a',
-	'switch-to-b',
-	'return-to-a',
-	'restore-initial-state'
-] as const;
+
+export const REQUIRED_STEPS: readonly { readonly id: string; readonly actor: AccountId }[] = [
+	{ id: 'sign-in-a', actor: 'member-a' },
+	{ id: 'check-initial-a', actor: 'member-a' },
+	{ id: 'like-as-a', actor: 'member-a' },
+	{ id: 'reload-as-a', actor: 'member-a' },
+	{ id: 'switch-to-b', actor: 'member-b' },
+	{ id: 'return-to-a', actor: 'member-a' },
+	{ id: 'restore-initial-state', actor: 'member-a' }
+];
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -171,6 +179,19 @@ function parseTrack(raw: unknown, label: string): SyntheticTrack {
 	};
 }
 
+function parseEvidenceBoundary(raw: unknown): EvidenceBoundary {
+	const record = asRecord(raw, 'journeyMap.evidenceBoundary');
+	const claimScope = nonEmptyString(record['claimScope'], 'journeyMap.evidenceBoundary.claimScope');
+	if (claimScope !== 'synthetic-ui-and-client-isolation') {
+		throw new Error('journeyMap.evidenceBoundary.claimScope must be synthetic-ui-and-client-isolation');
+	}
+	return {
+		claimScope,
+		sessionCookie: nonEmptyString(record['sessionCookie'], 'journeyMap.evidenceBoundary.sessionCookie'),
+		liveBackendGaps: stringList(record['liveBackendGaps'], 'journeyMap.evidenceBoundary.liveBackendGaps')
+	};
+}
+
 export function validateJourneyMap(raw: unknown): JourneyMap {
 	const root = asRecord(raw, 'journeyMap');
 	if (root['schemaVersion'] !== 1) throw new Error('journeyMap.schemaVersion must be 1');
@@ -181,6 +202,7 @@ export function validateJourneyMap(raw: unknown): JourneyMap {
 	if (!VALID_COMMIT.test(lastVerifiedVersion)) {
 		throw new Error('journeyMap.lastVerifiedVersion must be a full 40-char git SHA');
 	}
+	const evidenceBoundary = parseEvidenceBoundary(root['evidenceBoundary']);
 
 	const accountsRecord = asRecord(root['accounts'], 'journeyMap.accounts');
 	const a = parseAccount(accountsRecord['a'], 'member-a', 'journeyMap.accounts.a');
@@ -211,9 +233,21 @@ export function validateJourneyMap(raw: unknown): JourneyMap {
 			visibleOutcome: nonEmptyString(step['visibleOutcome'], `journeyMap.steps[${index}].visibleOutcome`)
 		};
 	});
-	const stepIds = steps.map((step) => step.id);
-	for (const required of REQUIRED_STEPS) {
-		if (!stepIds.includes(required)) throw new Error(`journeyMap.steps missing required step ${required}`);
+
+	if (steps.length !== REQUIRED_STEPS.length) {
+		throw new Error(
+			`journeyMap.steps must list the ${REQUIRED_STEPS.length} executed steps exactly once (got ${steps.length})`
+		);
+	}
+	for (let index = 0; index < REQUIRED_STEPS.length; index++) {
+		const expected = REQUIRED_STEPS[index]!;
+		const actual = steps[index]!;
+		if (actual.id !== expected.id) {
+			throw new Error(`journeyMap.steps[${index}].id must be ${expected.id} (got ${actual.id})`);
+		}
+		if (actual.actor !== expected.actor) {
+			throw new Error(`journeyMap.steps[${index}].actor for ${expected.id} must be ${expected.actor} (got ${actual.actor})`);
+		}
 	}
 
 	const cleanupRecord = asRecord(root['cleanup'], 'journeyMap.cleanup');
@@ -225,6 +259,7 @@ export function validateJourneyMap(raw: unknown): JourneyMap {
 		journey: 'nntune-library-likes',
 		goal: nonEmptyString(root['goal'], 'journeyMap.goal'),
 		lastVerifiedVersion,
+		evidenceBoundary,
 		accounts: { a, b },
 		tracks: { primary, control },
 		reusedAssets: stringList(root['reusedAssets'], 'journeyMap.reusedAssets'),

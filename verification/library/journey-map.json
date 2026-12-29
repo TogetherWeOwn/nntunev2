@@ -2,7 +2,16 @@
 	"schemaVersion": 1,
 	"journey": "nntune-library-likes",
 	"goal": "Prove NNTune library likes persist for the correct member across reload and account switches.",
-	"lastVerifiedVersion": "444641d549f62ff7209f285933175104c6c4ff3f",
+	"lastVerifiedVersion": "178cca9abd8943a1e542c994afc28fbb29f9df53",
+	"evidenceBoundary": {
+		"claimScope": "synthetic-ui-and-client-isolation",
+		"sessionCookie": "nntune_synthetic_session (HttpOnly, SameSite=Lax over http://localhost; browsers reject __Host-nntune-session Secure cookies on non-HTTPS origins per e2e/helpers/accounts.ts)",
+		"liveBackendGaps": [
+			"https-host-session-cookie-contract",
+			"live-workers-api-handlers",
+			"live-postgres-likes-persistence"
+		]
+	},
 	"accounts": {
 		"a": {
 			"id": "member-a",
@@ -43,7 +52,7 @@
 		"e2e/helpers/private-music-journey.ts"
 	],
 	"setup": [
-		"Build and serve the candidate apps/web bundle on localhost.",
+		"Build and serve the candidate apps/web bundle on localhost with a fresh preview server owned by the run.",
 		"Launch an isolated Playwright browser context with service workers blocked and non-origin traffic aborted.",
 		"Back /api/library, /v1/auth/magic/finish, /v1/session/logout, /v1/me/likes*, and /v1/me/taste/session with synthetic per-account state.",
 		"Start both synthetic accounts with zero liked tracks."
@@ -54,7 +63,7 @@
 			"actor": "member-a",
 			"routes": ["/auth/magic", "/library"],
 			"action": "Redeem Member A's synthetic magic link.",
-			"visibleOutcome": "Browser lands on /library with Member A's session cookie."
+			"visibleOutcome": "Browser lands on /library with Member A's synthetic session cookie."
 		},
 		{
 			"id": "check-initial-a",
@@ -110,5 +119,5 @@
 		"legacy-device-favorites-import",
 		"multi-device-playback-handoff"
 	],
-	"undo": "Remove verification/library from the release reviewer procedure and keep apps/web/tests/library-account-likes.spec.ts and the existing account switch tests intact."
+	"undo": "Remove verification/library from the release reviewer procedure, remove its release-checks step in .github/workflows/ci.yml, and keep apps/web/tests/library-account-likes.spec.ts and the existing account switch tests intact."
 }

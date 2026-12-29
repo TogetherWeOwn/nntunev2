@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { expect, test } from './playwright.ts';
 import { evaluateJourney, validateJourneyMap, type JourneyMap, type JourneyObservation } from './model.ts';
 import { runCrossTabSwitchCheck, runLibraryLikesJourney } from './journey.ts';
+import { SESSION_BINDING_HEADER } from './synthetic-api-core.ts';
 
 const map: JourneyMap = validateJourneyMap(
 	JSON.parse(readFileSync(new URL('./journey-map.json', import.meta.url), 'utf8'))
@@ -11,6 +12,7 @@ const map: JourneyMap = validateJourneyMap(
 interface EvidenceRecord {
 	journey: string;
 	lastVerifiedVersion: string;
+	evidenceBoundary: JourneyMap['evidenceBoundary'];
 	live?: { ok: boolean; observation: JourneyObservation };
 	crossTab?: {
 		invalidatedOpenTab: boolean;
@@ -25,7 +27,12 @@ function recordEvidence(update: (current: EvidenceRecord) => void): void {
 	if (!outPath) return;
 	const current: EvidenceRecord = existsSync(outPath)
 		? (JSON.parse(readFileSync(outPath, 'utf8')) as EvidenceRecord)
-		: { journey: map.journey, lastVerifiedVersion: map.lastVerifiedVersion, negativeReplays: [] };
+		: {
+			journey: map.journey,
+			lastVerifiedVersion: map.lastVerifiedVersion,
+			evidenceBoundary: map.evidenceBoundary,
+			negativeReplays: []
+		};
 	update(current);
 	mkdirSync(dirname(outPath), { recursive: true });
 	writeFileSync(outPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
@@ -118,4 +125,41 @@ test('browser negative replay catches a like leaked to Member B on the real cand
 	expect(detectedCodes).toContain('wrong-account-like-shown');
 	expect(observation.asB.tracksHeartPressed).toBe(true);
 	expect(observation.asB.likedPageShowsTrack).toBe(true);
+});
+
+test('browser negative replay catches unrecognized API reads and unknown-target like writes', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const origin = new URL(baseURL!).origin;
+	const observation = await runLibraryLikesJourney(page, context, origin, map, {
+		fault: { kind: 'none' },
+		afterLikeHook: async (activePage) => {
+			await activePage.evaluate(
+				async ({ headerName, binding }) => {
+					await fetch('/v1/me/unrecognized-probe', { credentials: 'include' });
+					await fetch('/v1/me/likes/track/unknown-outside-fixture', {
+						method: 'PUT',
+						credentials: 'include',
+						headers: { [headerName]: binding }
+					});
+				},
+				{ headerName: SESSION_BINDING_HEADER, binding: map.accounts.a.sessionBinding }
+			);
+		}
+	});
+	const verdict = evaluateJourney(map, observation);
+	const detectedCodes = verdict.failures.map((failure) => failure.code);
+	recordEvidence((current) => {
+		current.negativeReplays = [
+			...current.negativeReplays.filter((item) => item.fault !== 'unexpected-api-and-write'),
+			{ fault: 'unexpected-api-and-write', detectedCodes }
+		];
+	});
+	expect(verdict.ok).toBe(false);
+	expect(detectedCodes).toContain('unexpected-network');
+	expect(detectedCodes).toContain('unexpected-write');
+	expect(observation.unexpectedRequests).toContain('GET /v1/me/unrecognized-probe');
+	expect(observation.unexpectedRequests).toContain('PUT /v1/me/likes/track/unknown-outside-fixture');
 });
