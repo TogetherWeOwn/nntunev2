@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -172,6 +173,20 @@ class RefusedConnection(unittest.TestCase):
                 with self.assertRaises(site.ApplyError):
                     site.psql({}, "SELECT 1", sleep=lambda _: None)
             self.assertEqual(run.call_count, 1)
+
+    def test_the_sweep_waits_out_a_refused_first_connection(self):
+        host = "aws.connect.psdb.cloud"
+        with (
+            patch.dict(os.environ, {
+                "TEST_SITE_DATABASE_HOST": host,
+                "TEST_SITE_DATABASE_ADMIN_URL": f"postgresql://ts_nntunev2_admin:pw@{host}:5432/postgres?sslmode=verify-full"}),
+            patch.dict(site.psql.__kwdefaults__, sleep=lambda _: None),
+            patch.object(site, "apply_psql", side_effect=[
+                self.failing("connect-too-many-connections"), "t\n",
+                self.failing("connect-too-many-connections"), "f\n"]) as run,
+        ):
+            self.assertEqual(site.connect().query("SELECT false;"), "f\n")
+        self.assertEqual(run.call_count, 4)
 
     def test_a_refusal_that_outlasts_the_wait_is_reported_with_its_class(self):
         with patch.object(site, "apply_psql", side_effect=self.failing("connect-too-many-connections")) as run:

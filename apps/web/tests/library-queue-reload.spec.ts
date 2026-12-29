@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 import { libraryAudioUrl } from './helpers/library-test-audio.js';
 import { nextButton, openQueue, queueClick, queueSong } from './helpers/library-page.js';
 import { test as armed } from './helpers/private-music-fixture.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const test = armed.extend({ baseURL: async ({ origin }, use) => use(origin) });
 const sessionA = 'A'.repeat(43);
@@ -63,11 +64,11 @@ test('Library restores arranged order and selection only after authorization', a
 			return play.call(this);
 		};
 	});
-	await page.route('**/v1/me/likes/session', async (route) => {
+	await routeOnce(page, '**/v1/me/likes/session', async (route) => {
 		verifying.resolve();
 		await release.promise;
 		await route.fulfill({ json: { session_binding: sessionA } });
-	}, { times: 1 });
+	});
 	playback.length = 0;
 	await page.reload();
 	await verifying.promise;
@@ -97,11 +98,11 @@ test('share verification preserves a pending route navigation and consumes the L
 	await mockLibrary(page);
 	const verifying = deferred(), releaseVerification = deferred();
 	const loadingDestination = deferred(), releaseDestination = deferred();
-	await page.route('**/v1/me/likes/session', async (route) => {
+	await routeOnce(page, '**/v1/me/likes/session', async (route) => {
 		verifying.resolve();
 		await releaseVerification.promise;
 		await route.fulfill({ json: { session_binding: sessionA } });
-	}, { times: 1 });
+	});
 	await page.route('**/v1/me/subscription', async (route) => {
 		loadingDestination.resolve();
 		await releaseDestination.promise;
@@ -146,7 +147,7 @@ test('share verification preserves a pending route navigation and consumes the L
 test('a failed catalogue load leaves the saved queue unread until Retry', async ({ page }) => {
 	await mockLibrary(page);
 	await addTracks(page);
-	await page.route('**/api/library', (route) => route.fulfill({ status: 503 }), { times: 1 });
+	await routeOnce(page, '**/api/library', (route) => route.fulfill({ status: 503 }));
 	await page.reload();
 	await expect(page.getByRole('alert')).toContainText('Library is not reachable');
 	await expect(nowPlaying(page)).toHaveCount(0);
@@ -180,11 +181,11 @@ test('logout clears queues in both tabs while a Library reload is pending', asyn
 	expect(await storedQueue(other)).toHaveLength(1);
 
 	const requested = deferred(), release = deferred();
-	await page.route('**/api/library', async (route) => {
+	await routeOnce(page, '**/api/library', async (route) => {
 		requested.resolve();
 		await release.promise;
 		await route.fulfill({ headers: { 'x-nntune-session-binding': sessionA }, json: catalogue });
-	}, { times: 1 });
+	});
 	await page.reload();
 	await requested.promise;
 	try {

@@ -154,8 +154,8 @@ class LoginCheck(unittest.TestCase):
         own, others = self.refused(ARTISTS_LIKE)
         self.assertEqual(own[ARTISTS_LIKE], "", "planning now sees this, so the lookups may not be needed")
         self.assertEqual([failure.split("mb_pruned.")[1].split("(")[0] for failure in others],
-                         ["mb_artist_like", "mb_release_like", "mb_artist_search", "mb_release_search",
-                          "mb_recording_search"])
+                         ["mb_artist_like", "mb_release_like", "mb_artist_search", "mb_release_first",
+                          "mb_release_search", "mb_recording_search"])
         for failure in others:
             self.assertIn("permission denied for table mb_title_trigrams", failure)
 
