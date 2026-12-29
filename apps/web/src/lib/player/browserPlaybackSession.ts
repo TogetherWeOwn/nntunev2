@@ -21,8 +21,8 @@ export function createBrowserPlaybackSession(
 	// The next song's play is opened before the current one ends, and from then on the API knows only that one.
 	let newest: { trackId: string; playId: string } | undefined;
 	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance, beside }, signal) => {
-		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
-			auto_advance: autoAdvance, ...(beside && { beside: true as const }), ...(clientPub && { client_pub: clientPub }) }, signal);
+		const post = (clientPub?: string, protocol?: number) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
+			auto_advance: autoAdvance, ...(beside && { beside: true as const }), ...(clientPub && { client_pub: clientPub, protocol }) }, signal);
 		const starter = protectedStarter && await protectedStarter;
 		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
 		const { status, data } = started?.reply ?? await post();

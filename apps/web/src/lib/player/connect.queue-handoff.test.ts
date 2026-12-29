@@ -5140,6 +5140,33 @@ for (const how of ['is refused', 'loses its reply', 'cannot start there'] as con
 	});
 }
 
+for (const move of ['Play here', 'a move from here that fails', 'a move from here that works'] as const) for (const latency of [0, 300]) for (const then of ['', 'Pause', 'another row'] as const) {
+	// Without a newer press, a pick that waited for another device is still dropped by the edit.
+	if (!then && move !== 'Play here') continue;
+	test(`the queue is edited while a song picked in it during ${move} opens${then && `, then ${then}`}: the last press decides (${latency} ms each way)`, async () => {
+		const rig = await moveOut(move === 'Play here' ? 'phone' : 'here', move.endsWith('fails')), { server, computer, delay, until, watch, wait, on, seen } = rig;
+		const { player } = computer, tracks = () => player.queue.snapshot.tracks;
+		server.latencyMs = latency;
+		delay.grantMs = 3_000;
+		watch();
+		if (move === 'Play here') {
+			void computer.connect.playHereFromRemote();
+			await until(() => tracks().length > 8 && approvals(computer) > 0);
+		} else rig.move();
+		await wait(100);
+		const song = tracks()[5]!.id, other = tracks()[7]!.id, before = approvals(computer);
+		player.playQueued(5);
+		await until(() => approvals(computer) > before);
+		expect(player.moveQueuedTrack(6, 3)).toBe(true);
+		await wait(200);
+		if (then === 'Pause') computer.media.pauseCurrent();
+		else if (then) player.playQueued(7);
+		await wait(60_000);
+		expect([on(), seen.both, computer.connect.moving]).toEqual([then === 'Pause' ? [] : ['computer'], 0, false]);
+		if (then !== 'Pause') expect(currentTrack(player.queue.snapshot)?.id).toBe(then ? other : song);
+	});
+}
+
 test.each([['k', 1], ['k', 2], [' ', 1], [' ', 2]] as const)('the key "%s" pressed here %i times during a move that fails counts like the buttons', async (key, times) => {
 	const { server, computer, move, wait, on } = await moveOut('here', true);
 	server.latencyMs = 300;
