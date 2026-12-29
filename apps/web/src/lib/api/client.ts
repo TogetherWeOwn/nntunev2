@@ -698,12 +698,15 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal, read: (response: Response) => Promise<ArrayBuffer>): Promise<PlayPiece> {
+	async fetchPlayPiece(
+		trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal,
+		read: (response: Response) => Promise<ArrayBuffer>, isPlaying?: () => boolean
+	): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read });
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read, isPlaying });
 			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
@@ -1269,7 +1272,12 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, read }: { expected?: string; statusOnly?: (status: number) => boolean; read?: (response: Response) => Promise<T> } = {}
+		{ expected, statusOnly, read, isPlaying }: {
+			expected?: string;
+			statusOnly?: (status: number) => boolean;
+			read?: (response: Response) => Promise<T>;
+			isPlaying?: () => boolean;
+		} = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1367,7 +1375,9 @@ export class ApiClient {
 				const parsed = parseErrorBody(body, response.status);
 				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
-				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({
+					status: response.status, headers: response.headers, body, piecePlaying: isPlaying?.()
+				}) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
