@@ -213,7 +213,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 type Asked = { seq: number; since: number; press: Press; held?: boolean; sent?: boolean; anyway?: boolean; displaced?: boolean; canceled?: boolean; gone?: boolean };
 /** `seq` stays 0 while its handoff is not known, and `queue` holds a pick that is not selected yet. Once `shown`, a new pick is selected at once.
  * Before that, one more of the member's own `pauses` takes it back. */
-type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: Chosen; shown?: boolean };
+type Picked = Asked & { play: () => Promise<void>; pauses: number; queue?: Chosen; shown?: boolean; selected?: symbol };
 
 export function createDeviceConnect(player: Player, makeApi: (device: NonNullable<Player['device']>) => Api = defaultApi) {
 	const { media, queue } = player;
@@ -948,6 +948,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	/** What plays here is another song, or was paused or resumed. */
 	function changed(): void {
 		if (picked?.queue && !picked.queue()) drop();
+		if (picked?.selected) {
+			// A navigation press can select another row. Removing the waiting row cancels the start.
+			if (!queue.withEntry(picked.selected)) drop();
+			else picked.selected = queue.entry();
+		}
 		if (playing) { resumableId = undefined; waiting = false; }
 		// Another device's newer press stops this one as well, and replaces the pick on its own.
 		else if (picked && !picked.shown && !interrupted && picked.pauses !== media.pauses) drop('Canceled.');
@@ -1260,7 +1265,10 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const next = turn.queue?.();
 		if (!next) return;
 		player.stopPlayback();
-		if (player.replaceQueue(next)) turn.play = playSelection;
+		if (player.replaceQueue(next)) {
+			turn.play = playSelection;
+			turn.selected = queue.entry();
+		}
 		turn.queue = undefined;
 	}
 
@@ -1279,7 +1287,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		waiting = false;
 		// A press while one waits only changes what will play.
 		if (picked) {
-			Object.assign(picked, { play, pauses: media.pauses, queue: next, since: Date.now(), anyway: false, press: media.press });
+			Object.assign(picked, { selected: undefined, play, pauses: media.pauses, queue: next, since: Date.now(), anyway: false, press: media.press });
 			waits(picked);
 			if (picked.shown) selectPicked(picked);
 			return Promise.resolve();

@@ -24,9 +24,9 @@ const isCleanSync = async (response) => {
   return !body?.solo && Array.isArray(body?.devices) && body.devices.filter((d) => !d.is_self).length === 0;
 };
 
-/** Sets the devices of the Plus plan, and returns what they were. */
+/** Sets the devices of the reserved Pro plan, and returns what they were. */
 async function limit(owner, devices) {
-  const form = owner.getByRole('form', { name: 'plus (devices)', exact: true });
+  const form = owner.getByRole('form', { name: 'pro (devices)', exact: true });
   const field = form.getByRole('textbox');
   await expect(field).toBeVisible();
   const before = await field.inputValue();
