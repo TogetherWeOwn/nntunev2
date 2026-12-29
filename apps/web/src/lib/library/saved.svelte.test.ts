@@ -455,6 +455,16 @@ describe('saved items on the account', () => {
 		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(false));
 		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
 	});
+	it('sends a save during the new listener’s first read once, outside the device import', async () => {
+		prove('new-listener');
+		const server = accountServer([], undefined, MINE);
+		saved.reload();
+		saved.toggle(album(uuid(1)));
+		await vi.waitFor(() => expect(server.calls.some(({ method }) => method === 'PUT')).toBe(true));
+		expect(server.calls.map(({ method }) => method)).toEqual(['GET', 'PUT']);
+		expect(server.calls[1]?.path).toBe(`/v1/me/library/album/${uuid(1)}`);
+	});
+
 	it('sends a save only after the account copy has been read', async () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'queued');
 		const server = accountServer([]);
