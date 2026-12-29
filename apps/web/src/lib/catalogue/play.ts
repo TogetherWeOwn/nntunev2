@@ -151,8 +151,11 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 		const stays = (_track: Track, index: number) => !original[index] || left.has(original[index]);
 		if (!stays(playable[start]!, start)) return;
 		const boundary = now.tracks.slice(now.currentIndex + 1).find((track) => !chosen.has(track.id));
-		const next = insertTracks(now, playable.filter(stays), boundary?.id ?? null);
-		return { ...next, currentIndex: next.tracks.findIndex((track) => chosen.has(track.id)) + playable.slice(0, start).filter(stays).length };
+		const retained = playable.filter(stays);
+		const next = insertTracks(now, retained, boundary?.id ?? null);
+		// A surviving or re-added copy can precede the inserted list without belonging to it.
+		const first = next.tracks.findIndex((track) => track.id === retained[0]!.id);
+		return { ...next, currentIndex: first + playable.slice(0, start).filter(stays).length };
 	};
 	const base = into(from), evidence = queue.sourceForQueuedPlay(startId);
 	// A list that is in the queue already keeps the order that it has there by the time it starts.

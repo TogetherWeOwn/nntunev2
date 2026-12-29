@@ -5,9 +5,10 @@ import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack, moveTrack, type Track } from './queue.js';
 import { receipt, setup } from './fixtures/browserPlayback.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
-import { enqueueNext, enqueueTracks, playQueue } from '../catalogue/play.js';
+import { enqueueNext, enqueueTracks, playQueue, playTracks } from '../catalogue/play.js';
 import { rowsFromLibrary } from '../library/library-rows.js';
 import { queuedRow } from '../library/play-rows.js';
+import type { PickedId } from '../catalogue/ids.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
 import { handleAppShortcut } from './appShortcuts.js';
 import type { AppPlayer } from './appPlayerContext.js';
@@ -4123,6 +4124,35 @@ test.each([
 		.toEqual([true, canceled, edition(canceled ? 5 : 2), canceled ? 0 : 1]);
 	expect(computer.queue.snapshot.currentIndex).toBe(expected);
 });
+
+for (const source of ['queue', 'catalogue']) for (const edit of ['keep another copy', 'add it back']) {
+	test(`a waiting playlist pick keeps its start after removing a different row (${source}, ${edit})`, async () => {
+		const { computer, phone, server, wait } = await twoStreams();
+		server.streams = 1;
+		await wait(8_000);
+		const player = computer.player as unknown as Parameters<typeof playQueue>[0];
+		if (edit === 'keep another copy') {
+			const state = player.queue.snapshot, tracks = [...state.tracks];
+			tracks[6] = entry(6);
+			player.replaceQueue({ ...state, tracks });
+		}
+		server.offline.add(phone.id);
+		if (source === 'queue') void playQueue(player, [entry(6), entry(21), entry(22)], 1);
+		else {
+			const rows = [catalogued(21), catalogued(6)];
+			void playTracks(player, rows, rows[0], edition(21) as PickedId);
+		}
+		await wait(3_000);
+		expect(player.removeQueuedTrack(5)).toBe(true);
+		if (edit === 'add it back') await enqueueNext(player, [catalogued(6)]);
+		computer.connect.changed();
+		server.offline.delete(phone.id);
+		await wait(20_000);
+		expect([computer.playing(), at(computer), phone.playing()]).toEqual([true, edition(21), false]);
+		expect(player.queue.snapshot.currentIndex).toBe(6);
+		expect(queueOf(computer).slice(4, 7)).toEqual([edition(5), edition(6), edition(21)]);
+	});
+}
 
 test.each(['queue', 'list'])('removing a waiting pick from the %s does not start another copy after a plan reduction', async (source) => {
 	const { computer, phone, server, wait } = await twoStreams();
