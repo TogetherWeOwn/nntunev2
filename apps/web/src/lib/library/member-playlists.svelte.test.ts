@@ -35,7 +35,7 @@ let sessions: (init: RequestInit) => Response;
 let kept: Map<string, string>;
 let scope: Map<string, string>;
 let onPendingMarker: ((op: 'write' | 'clear') => void) | undefined;
-let swMessages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }> = [];
+let swMessages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string; binding?: string; verifyBinding?: boolean }> = [];
 /** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
 const prove = (signIn = 'sign-in', generation = 'first') => {
 	scope.set(LIBRARY_AUTH_CONTEXT_KEY, 'tab').set(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['tab', signIn]));
@@ -79,7 +79,7 @@ const newBrowser = () => {
 	const defaultWorker = {
 		scriptURL: 'https://api.example.test/sign-out-sw.js',
 		state: 'activated',
-		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }, ports?: MessagePort[]) => {
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string; binding?: string; verifyBinding?: boolean }, ports?: MessagePort[]) => {
 			swMessages.push(data);
 			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
 			else if (data.type === 'status' || data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
@@ -1004,7 +1004,7 @@ const signOutWithSw = async (statusReply = true, hasOther = false, throwOnLeave 
 	const worker = {
 		scriptURL: 'https://api.example.test/sign-out-sw.js',
 		state: 'activated',
-		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }, ports?: MessagePort[]) => {
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string; binding?: string; verifyBinding?: boolean }, ports?: MessagePort[]) => {
 			if (data.type === 'leave' && throwOnLeave) throw new Error('SW unreachable');
 			messages.push(data);
 			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther });
