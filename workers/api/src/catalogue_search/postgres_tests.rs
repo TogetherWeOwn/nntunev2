@@ -884,6 +884,202 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
     assert_eq!(sug.len(), 1);
     assert_eq!(sug[0].title, "Zzals (Radio Edit)");
     assert_eq!(sug[0].art_url, art(&a2));
+
+    // Display-alias cutoff: 7 competing editions keep the radio edit 8th; 8 push it out without Different Name.
+    tx.batch_execute("SAVEPOINT sp_als").await.unwrap();
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Zzals {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let sug = suggested("Zzals").await;
+    let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Zzals 1",
+            "Zzals 2",
+            "Zzals 3",
+            "Zzals 4",
+            "Zzals 5",
+            "Zzals 6",
+            "Zzals 7",
+            "Zzals (Radio Edit)"
+        ]
+    );
+    assert_eq!(sug[7].art_url, art(&a2));
+
+    seed_editions(&tx, "Zzals 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let sug = suggested("Zzals").await;
+    let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Zzals 1", "Zzals 2", "Zzals 3", "Zzals 4", "Zzals 5", "Zzals 6", "Zzals 7", "Zzals 8"]
+    );
+    let found = search(&tx, "Zzals").await.tracks;
+    assert!(!found.iter().any(|t| t.title == "Different Name"));
+    assert!(found.iter().any(|t| t.title == "Zzals (Radio Edit)"
+        && t.release_mbid.as_deref() == Some(a2.as_str())
+        && t.position == Some((1, 1))));
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_als")
+        .await
+        .unwrap();
+
+    // Reset #Zzsignal: canonical prints Different Name, second release prints Zzsignal (Radio Edit).
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN 'Different Name'
+                                                              WHEN $2::text::uuid THEN 'Zzsignal (Radio Edit)' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&rel1, &rel2],
+    )
+    .await
+    .unwrap();
+
+    // Suggest cutoff: 7 competitors keep radio edit 8th; 8 and 9 return Zzsignal 1..8 (no Different Name).
+    tx.batch_execute("SAVEPOINT sp_sig_ed").await.unwrap();
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Zzsignal {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for typed in ["Zzsignal", "#Zzsignal"] {
+        let sug = suggested(typed).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Zzsignal 1",
+                "Zzsignal 2",
+                "Zzsignal 3",
+                "Zzsignal 4",
+                "Zzsignal 5",
+                "Zzsignal 6",
+                "Zzsignal 7",
+                "Zzsignal (Radio Edit)"
+            ],
+            "{typed}"
+        );
+        assert_eq!(sug[7].art_url, art(&rel2), "{typed}");
+    }
+
+    seed_editions(&tx, "Zzsignal 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for typed in ["Zzsignal", "#Zzsignal"] {
+        let sug = suggested(typed).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Zzsignal 1",
+                "Zzsignal 2",
+                "Zzsignal 3",
+                "Zzsignal 4",
+                "Zzsignal 5",
+                "Zzsignal 6",
+                "Zzsignal 7",
+                "Zzsignal 8"
+            ],
+            "{typed}"
+        );
+    }
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 9);
+    assert!(!found.iter().any(|t| t.title == "Different Name"));
+    assert!(found.iter().any(|t| t.title == "Zzsignal (Radio Edit)"
+        && t.release_mbid.as_deref() == Some(rel2.as_str())
+        && t.position == Some((1, 1))));
+
+    seed_editions(&tx, "Zzsignal 9", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let sug = suggested("Zzsignal").await;
+    let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Zzsignal 1",
+            "Zzsignal 2",
+            "Zzsignal 3",
+            "Zzsignal 4",
+            "Zzsignal 5",
+            "Zzsignal 6",
+            "Zzsignal 7",
+            "Zzsignal 8"
+        ]
+    );
+
+    // Cleared canonical print (#Zzsignal) still appears first even behind 9 competing editions.
+    tx.execute(
+        "UPDATE public.mb_track SET title = NULL WHERE release_mbid = $1::text::uuid",
+        &[&rel1],
+    )
+    .await
+    .unwrap();
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 8);
+    assert_eq!(sug[0].title, "#Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel1));
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_ed")
+        .await
+        .unwrap();
+
+    // Full search scored cutoff: 20 higher-pop direct tracks leave no Different Name.
+    tx.batch_execute("SAVEPOINT sp_sig_scored").await.unwrap();
+    for n in 1..=20 {
+        seed_group(&tx, &format!("Zzsignal {n:02}"), 30).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let found = search(&tx, "Zzsignal").await.tracks;
+    let want: Vec<_> = (1..=20).map(|n| format!("Zzsignal {n:02} Song")).collect();
+    let got: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(got, want);
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_scored")
+        .await
+        .unwrap();
+
+    // No matching edition control: rel2 prints Other Name behind 8 competitors, leaving no Different Name.
+    tx.batch_execute("SAVEPOINT sp_sig_noed").await.unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = 'Other Name' WHERE release_mbid = $1::text::uuid",
+        &[&rel2],
+    )
+    .await
+    .unwrap();
+    for n in 1..=8 {
+        seed_editions(&tx, &format!("Zzsignal {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let want = [
+        "Zzsignal 1",
+        "Zzsignal 2",
+        "Zzsignal 3",
+        "Zzsignal 4",
+        "Zzsignal 5",
+        "Zzsignal 6",
+        "Zzsignal 7",
+        "Zzsignal 8",
+    ];
+    let sug = suggested("Zzsignal").await;
+    let sug_titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(sug_titles, want);
+    let found = search(&tx, "Zzsignal").await.tracks;
+    let found_titles: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(found_titles, want);
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_noed")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
