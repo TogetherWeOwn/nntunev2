@@ -2,6 +2,7 @@ import { createTestListener } from '../listener/testing.js';
 import type { OwnedTrack } from './play.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
+import * as auth from '../auth-fence.js';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
@@ -138,6 +139,24 @@ describe('while the hidden list is late or failed', () => {
 		const [base, index] = playSelected.mock.calls[0] ?? [];
 		expect(base?.tracks[index].id).toBe(start);
 		expect(readToasts()).toHaveLength(start ? 0 : 1);
+	});
+
+	it.each([true, false])('discards Library Play during sign-out and accepts the next press if sign-out fails (hidden list ready: %s)', async (ready) => {
+		const transition = Promise.withResolvers<boolean>();
+		vi.spyOn(auth, 'signingIn').mockReturnValueOnce(transition.promise);
+		vi.mocked(hidden.known).mockResolvedValueOnce(ready);
+		const playSelected = vi.fn(), rows = [catalogueRow(a, 0)];
+		const player = { queue: createQueueController(createQueue([])), media: { playSelected } } as never;
+		const pressed = playRows(player, rows);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(readToasts()).toEqual([]);
+		transition.resolve(true);
+		await pressed;
+		expect(readToasts().map(({ message }) => message)).toEqual(['We couldn’t do that. Try again.']);
+		expect(playSelected).not.toHaveBeenCalled();
+		vi.mocked(hidden.known).mockResolvedValue(true);
+		await playRows(player, rows);
+		expect(playSelected).toHaveBeenCalledOnce();
 	});
 
 	it('tells a member the server has signed out to sign in', async () => {

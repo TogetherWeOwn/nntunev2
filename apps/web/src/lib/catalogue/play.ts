@@ -1,7 +1,7 @@
 import { ownerOf, ownerOfItem, type ListenerOwner, type Owned } from '../listener/ownership.js';
 export type OwnedTrack = Owned<CatalogueTrack>;
 import { holdOwner } from '../api/client.js';
-import type { AccountSession } from '../auth-fence.js';
+import { signingIn, type AccountSession } from '../auth-fence.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { claimPlay, type Claim } from '../latest.js';
@@ -56,9 +56,14 @@ async function mayStart(claim: Claim, presser: AccountSession): Promise<boolean>
 export async function startFirstOpen<T>(songs: readonly T[], isHidden: (song: T) => boolean, start: (song: T, claim: Claim) => Promise<void>, asker: AccountSession, claim?: Claim): Promise<void> {
 	const [first] = songs;
 	if (first === undefined) return;
-	const presser = asker, isLatest = claim ?? claimPlay();
-	const known = await hidden.known(HIDDEN_WAIT_MS);
-	if (!await mayStart(isLatest, presser)) return;
+	const isLatest = claim ?? claimPlay();
+	// A press during an account change belongs to nobody, even if the hidden list was ready.
+	const [interrupted, known] = await Promise.all([signingIn(), hidden.known(HIDDEN_WAIT_MS)]);
+	if (interrupted) {
+		if (isLatest()) refuse(asker);
+		return;
+	}
+	if (!await mayStart(isLatest, asker)) return;
 	if (!known) return void pushToast(hidden.signedOut ? 'You’re signed out. Sign in to play.' : 'We couldn’t check your hidden songs, so nothing started. Try again.');
 	await start(songs.find((song) => !isHidden(song)) ?? first, isLatest);
 }
