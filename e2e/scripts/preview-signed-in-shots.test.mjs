@@ -116,14 +116,18 @@ test('the preview gateway separates automated plan writes from owner edits', asy
   const sent = [];
   const env = {
     TEST_SITE_KEY: site, TEST_PROOF_KEY: proof,
-    APP: { fetch(request) {
+    APP: { async fetch(request) {
       assert.equal(request.headers.has(KEY_HEADER), false);
-      sent.push(new URL(request.url).pathname);
+      sent.push({ method: request.method, path: new URL(request.url).pathname, body: await request.text() });
       return Response.json({ plans: ['plus', 'pro', 'max'].map(plan_id => ({ plan_id })) });
     } }
   };
+  const body = JSON.stringify({ max_concurrent_streams: 2, expected: 4 });
   const call = (key, plan) => gateway.fetch(new Request('https://preview.invalid/v1/admin/plan-streams' +
-    (plan ? '/' + plan : ''), { method: plan ? 'PUT' : 'GET', headers: { [KEY_HEADER]: key } }), env);
+    (plan ? '/' + plan : ''), {
+      method: plan ? 'PUT' : 'GET', headers: { [KEY_HEADER]: key, 'Content-Type': 'application/json' },
+      body: plan ? body : undefined
+    }), env);
   assert.equal((await call('0'.repeat(43))).status, 404);
   assert.equal((await call(site, 'pro')).status, 404);
   assert.equal((await call(proof, 'plus')).status, 404);
@@ -132,6 +136,10 @@ test('the preview gateway separates automated plan writes from owner edits', asy
   for (const [key, ids] of [[site, ['plus', 'max']], [proof, ['pro']]]) {
     const { plans } = await (await call(key)).json();
     assert.deepEqual(plans.map(row => row.plan_id), ids);
-    for (const id of ids) assert.equal((await call(key, id)).status, 200);
+    assert.deepEqual(sent.splice(0), [{ method: 'GET', path: '/v1/admin/plan-streams', body: '' }]);
+    for (const id of ids) {
+      assert.equal((await call(key, id)).status, 200);
+      assert.deepEqual(sent.splice(0), [{ method: 'PUT', path: `/v1/admin/plan-streams/${id}`, body }]);
+    }
   }
 });
