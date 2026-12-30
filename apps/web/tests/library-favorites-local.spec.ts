@@ -201,16 +201,19 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await expect(page).toHaveURL(/\/library$/);
 	});
 
-	test('Delete does not take over the link the member chose last', async ({ page }) => {
+	for (const beforePaint of [false, true]) test('Delete does not take over the link the member chose last' + (beforePaint ? ' when it finishes before the next paint' : ''), async ({ page }) => {
+		if (beforePaint) await page.clock.install();
 		const confirm = await deleteFrom(page, 'page'), search = await holdPage(page, '/search'), liked = await holdPage(page, '/library/liked');
 		const opened: string[] = [];
 		page.on('request', (request) => opened.push(new URL(request.url()).pathname));
+		if (beforePaint) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
 		await page.locator('a[href="/search"]').first().click();
 		await search.asked;
 		const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
 		confirm();
-		await deleted;
+		await (await deleted).finished();
 		await expect(page.locator('a.row[href="/playlist/p0"]')).toContainText('Deleting…');
+		if (beforePaint) await page.clock.resume();
 		await page.locator('a[href="/library/liked"]').first().click();
 		await liked.asked;
 		await liked.release();
