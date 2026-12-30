@@ -111,7 +111,8 @@ def verify_runtime(env: Mapping[str, str], *, query: Query = psql, check_return_
                    pg_catalog.has_column_privilege(current_user, attrelid, attnum, 'INSERT')
             FROM pg_catalog.pg_attribute
             WHERE attrelid = 'public.magic_link_tokens'::regclass
-              AND attname = 'return_path' AND attnum > 0 AND NOT attisdropped;
+              AND attname = 'return_path' AND attnum > 0 AND NOT attisdropped
+              AND attgenerated = '';  -- The Worker inserts an explicit value.
             COMMIT;"""
     observed = query(connection, sql).strip().splitlines()
     if check_return_path and observed != ["runtime", "t|t|t|t"]:

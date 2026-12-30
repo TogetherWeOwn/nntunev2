@@ -73,6 +73,7 @@ class MigratePending(unittest.TestCase):
         self.assertIn("has_table_privilege(current_user, 'public.users'", sql)
         self.assertIn("attrelid = 'public.magic_link_tokens'::regclass", sql)
         self.assertIn("attname = 'return_path'", sql)
+        self.assertIn("AND attgenerated = ''", sql)
         self.assertIn("atttypid = 'pg_catalog.text'::regtype, NOT attnotnull", sql)
         for privilege in ("SELECT", "INSERT"):
             self.assertIn(f"has_column_privilege(current_user, attrelid, attnum, '{privilege}')", sql)
@@ -279,16 +280,21 @@ class WaitForSlot(unittest.TestCase):
         self.assertEqual(self.pauses, [])
 
     def test_a_refusal_once_migrations_start_is_not_retried(self):
-        for failing in ("apply", "readback"):
+        for failing in ("apply", "readback", "runtime"):
             applied, reads = [], iter((json.dumps(LEDGER[:-1]),))
 
             def query(connection: dict[str, str], sql: str):
+                if "return_path" in sql:
+                    self.assertEqual(failing, "runtime")
+                    raise refusal()
                 if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
                     return "t"
                 if sql != production_migrate.LEDGER_ROWS:
                     return "16384:nntunev2_production"
                 rows = next(reads, None)
                 if rows is None:
+                    if failing == "runtime":
+                        return json.dumps(LEDGER)
                     raise refusal()
                 return rows
 
