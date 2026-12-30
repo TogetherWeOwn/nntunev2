@@ -512,3 +512,33 @@ describe('stale Hide', () => {
 		expect(rows).toEqual({ A: none(), B: none() });
 	});
 });
+
+it('a fallback check clears revoked playback permission for that listener', async () => {
+	const { noteProtectedPlayer, protectedPlayerAllowed } = await import('../player/protected/capability.js');
+	noteProtectedPlayer(signInOf('A'), true);
+	const { store } = await choices['a hidden song']();
+	vi.mocked(fetch).mockImplementation((url, init) => String(url).endsWith('likes/session')
+		? Promise.resolve(Response.json({ session_binding: signInOf('A'), protected_player: false }))
+		: server(String(url), init));
+	down = true;
+	await store.load();
+	await vi.waitFor(() => expect(protectedPlayerAllowed(signInOf('A'))).toBe(false));
+});
+
+it('a direct session check identifies a Hide when the pending list fails', async () => {
+	const { store, press, kept } = await choices['a hidden song']();
+	const { captureAuthFence } = await import('../auth-fence.js');
+	const { ApiClient } = await import('../api/client.js');
+	const owner = (await captureAuthFence())!;
+	await new ApiClient({ baseUrl: 'https://api.example.test', session: { owner } }).readSessionBinding(owner.signal);
+	const gate = Promise.withResolvers<void>();
+	down = true;
+	read = () => gate.promise;
+	const loading = store.load();
+	await vi.waitFor(() => expect(reads()).toBe(1));
+	const done = press(true);
+	gate.resolve();
+	await loading;
+	expect(await done).toBe(true);
+	expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+});

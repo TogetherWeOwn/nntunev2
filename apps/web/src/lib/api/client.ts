@@ -1,3 +1,4 @@
+import { noteProtectedPlayer } from '../player/protected/capability.js';
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
 	actingListener, AUTH_GENERATION_KEY, captureAuthFence, currentListener, endSessions, heldAccountSession, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER,
@@ -982,12 +983,18 @@ export class ApiClient {
 		return { code: data.code, expires_at: data.expires_at };
 	}
 
-	async readSessionBinding(signal: AbortSignal): Promise<string> {
-		const { data, status } = await this.requestWithStatus<{ session_binding?: unknown } | null>(
+	async readSessionBinding(signal: AbortSignal, purpose: 'page' | 'fallback' = 'page'): Promise<string> {
+		const answer = this.requestWithStatus<{ session_binding?: unknown; protected_player?: unknown } | null>(
 			'/v1/me/likes/session', { method: 'GET', cache: 'no-store', redirect: 'error', signal }
-		);
-		if (status !== 200 || !validSessionBinding(data?.session_binding)) throw invalidTrackRequests(status);
-		return data.session_binding;
+		).then(({ data, status }) => {
+			if (status !== 200 || !validSessionBinding(data?.session_binding)) throw invalidTrackRequests(status);
+			if (this.session && data.protected_player === false) noteProtectedPlayer(data.session_binding, false);
+			return data.session_binding;
+		});
+		// A speculative check belongs to its list until that list fails. Page checks count in dispatch order.
+		const owner = this.session?.owner;
+		if (owner && purpose === 'page' && !likes.has(owner)) likes.set(owner, answer.catch(() => undefined));
+		return answer;
 	}
 
 	async readTrackRequests(signal: AbortSignal): Promise<TrackRequestSummary> {
@@ -1579,7 +1586,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 			let question: Question | undefined;
 			// A check started after a slow list fails could already be for the next listener.
 			const fallback = hidden && session && last?.session !== session && !signInOf(session) && !likes.has(session)
-				? api.readSessionBinding(session.signal).catch(() => undefined) : undefined;
+				? api.readSessionBinding(session.signal, 'fallback').catch(() => undefined) : undefined;
 			if (session) {
 				const first = last?.session !== session;
 				question = last = { session, earlier: likes.get(session), signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
