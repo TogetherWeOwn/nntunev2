@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST = "aws.connect.psdb.cloud"
 BRANCH = "abcdefghij"
 LEDGER = [[file, sha] for file, sha, _ in production_migrate.load_expected(ROOT / "migrations/manifest.toml")]
+RUNTIME_OK = "runtime\nt|t|t|t\n"
 
 
 def environment(*, user=f"migrator.{BRANCH}", runtime=f"nntune_runtime.{BRANCH}", **overrides):
@@ -26,17 +27,24 @@ def environment(*, user=f"migrator.{BRANCH}", runtime=f"nntune_runtime.{BRANCH}"
         "PRODUCTION_MIGRATOR_URL": f"postgresql://{user}:pw@{HOST}:5432/nntunev2_production?sslmode=verify-full",
         "PRODUCTION_DB_HOST": HOST, "PRODUCTION_DATABASE_OID": "16384",
         "PRODUCTION_DB_RUNTIME_LOGIN": runtime,
+        "PRODUCTION_DB_RUNTIME_PASSWORD": "runtime-fixture",
         **overrides,
     }
 
 
 class MigratePending(unittest.TestCase):
-    def run_pending(self, env, *, guard="t", rows=(LEDGER[:-1], LEDGER), observed="16384:nntunev2_production"):
+    def run_pending(self, env, *, guard="t", rows=(LEDGER[:-1], LEDGER), observed="16384:nntunev2_production",
+                    runtime=RUNTIME_OK, apply_error=None):
         calls = self.calls = []
         ledgers = iter(rows)
 
         def query(connection, sql):
             calls.append(sql)
+            if "return_path" in sql:
+                self.assertEqual(connection["PGUSER"], env["PRODUCTION_DB_RUNTIME_LOGIN"])
+                self.assertEqual(connection["PGPASSWORD"], env["PRODUCTION_DB_RUNTIME_PASSWORD"])
+                self.assertEqual(connection["PGSSLMODE"], "verify-full")
+                return runtime
             if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
                 return guard
             if sql == production_migrate.LEDGER_ROWS:
@@ -45,6 +53,8 @@ class MigratePending(unittest.TestCase):
 
         def apply(*args):
             calls.append(("apply", args))
+            if apply_error:
+                raise apply_error
 
         production_migrate.migrate_pending(env, query=query, apply=apply)
         return calls
@@ -55,10 +65,63 @@ class MigratePending(unittest.TestCase):
         applied = next(i for i, call in enumerate(calls) if isinstance(call, tuple))
         self.assertEqual(calls[:applied].count(production_migrate.LEDGER_ROWS), 1)
         self.assertEqual(calls[applied + 1:].count(production_migrate.LEDGER_ROWS), 1)
+        self.assertEqual(calls[-2], production_migrate.LEDGER_ROWS)
+        sql = calls[-1]
+        self.assertIn("BEGIN READ ONLY", sql)
+        self.assertIn("has_table_privilege(current_user, 'public.users'", sql)
+        self.assertIn("attrelid = 'public.magic_link_tokens'::regclass", sql)
+        self.assertIn("attname = 'return_path'", sql)
+        self.assertIn("atttypid = 'pg_catalog.text'::regtype, NOT attnotnull", sql)
+        for privilege in ("SELECT", "INSERT"):
+            self.assertIn(f"has_column_privilege(current_user, attrelid, attnum, '{privilege}')", sql)
 
     def test_already_complete_ledger_applies_nothing(self):
         calls = self.run_pending(environment(), rows=(LEDGER, LEDGER))
         self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 0)
+        self.assertIn("return_path", calls[-1])
+
+    def test_refuses_unusable_return_path_even_if_already_applied(self):
+        for label, runtime in (
+            ("missing column", "runtime"),
+            ("wrong type", "runtime\nf|t|t|t"),
+            ("not nullable", "runtime\nt|f|t|t"),
+            ("no SELECT", "runtime\nt|t|f|t"),
+            ("no INSERT", "runtime\nt|t|t|f"),
+            ("unknown privilege", "runtime\nt|t||t"),
+            ("identity check failed", "t|t|t|t"),
+            ("extra output", RUNTIME_OK + "unexpected"),
+        ):
+            for before in (LEDGER[:-1], LEDGER):
+                with self.subTest(label, applied=len(before)), self.assertRaisesRegex(ValueError, "return_path"):
+                    self.run_pending(environment(), rows=(before, LEDGER), runtime=runtime)
+
+    def test_failed_apply_stops_before_readback_and_runtime(self):
+        with self.assertRaises(ApplyError):
+            self.run_pending(environment(), apply_error=ApplyError("apply failed"))
+        self.assertEqual(self.calls[-1][0], "apply")
+
+    def test_apply_command_exits_before_deploy_without_printing_database_output(self):
+        def psql(args, *, input, **kwargs):
+            if "return_path" in input:
+                return subprocess.CompletedProcess(args, 1, "", "private database error")
+            if input == production_migrate.LEDGER_ROWS:
+                result = json.dumps(LEDGER)
+            elif input in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
+                result = "t"
+            else:
+                result = "16384:nntunev2_production"
+            return subprocess.CompletedProcess(args, 0, result, "")
+
+        output = io.StringIO()
+        with (
+            patch.dict(os.environ, environment()),
+            patch.object(sys, "argv", ["production_migrate.py", "apply"]),
+            patch.object(subprocess, "run", psql), redirect_stdout(output),
+            self.assertRaisesRegex(SystemExit, r"runtime return_path check \[sql-error\]") as refused,
+        ):
+            runpy.run_path(production_migrate.__file__, run_name="__main__")
+        for private in ("private database error", "runtime-fixture", HOST):
+            self.assertNotIn(private, output.getvalue() + str(refused.exception))
 
     def write(self, rows, **over):
         with tempfile.TemporaryDirectory() as folder:
@@ -92,6 +155,7 @@ class MigratePending(unittest.TestCase):
         extra = [["9999_x.sql", "0" * 64]]
         with self.assertRaises(ValueError):
             self.run_pending(environment(), rows=(LEDGER[:-1], LEDGER + extra))
+        self.assertEqual(self.calls[-1], production_migrate.LEDGER_ROWS)
 
     def test_refuses_an_unapproved_migrator_target(self):
         clone = "zyxwvutsrq"
@@ -177,6 +241,8 @@ class WaitForSlot(unittest.TestCase):
             if not applied and sql not in refused:
                 refused.append(sql)
                 raise refusal()
+            if "return_path" in sql:
+                return RUNTIME_OK
             if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
                 return "t"
             return json.dumps(next(ledgers)) if sql == production_migrate.LEDGER_ROWS else "16384:nntunev2_production"
