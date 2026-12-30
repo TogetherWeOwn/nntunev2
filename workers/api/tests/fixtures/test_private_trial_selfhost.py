@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import TypedDict
 import unittest
 import unittest.mock
 from uuid import uuid4
@@ -46,6 +47,10 @@ HBA = "pg_hba.conf"
 EXTRA_DB = "trial_fixture_other"
 PROBE_ATTEMPTS = 3
 ECR_PUBLIC = "public.ecr.aws/docker/library/"
+
+
+class TrialPins(TypedDict):
+    role_oids: dict[str, int | None]
 
 
 class Disposable:
@@ -171,7 +176,7 @@ class Disposable:
                         client.kill()
                         client.wait(timeout=5)
 
-    def query(self, env, sql, stage):
+    def query(self, env: dict[str, str], sql: str, stage: str) -> str:
         result = self.psql(env, sql)
         if result.returncode:
             raise StagingApplyError(f"{stage}: {result.stderr.strip()}")
@@ -219,7 +224,7 @@ class Disposable:
     def role_oid(self, login):
         return int(self.admin(f"SELECT oid FROM pg_roles WHERE rolname = '{login}';"))
 
-    def connect(self, pins, route, role, *, mode="verify-full", ca=None):
+    def connect(self, pins, route, role, *, mode="verify-full", ca=None) -> dict[str, str]:
         host, port = pins["routes"][route]
         login = LOGIN_ROLES[role]
         url = f"postgresql://{login}:{PASSWORD}@{host}:{port}/{DATABASE}?sslmode={mode}"
@@ -392,7 +397,7 @@ class Qualification(unittest.TestCase):
             cluster.query(owner, statements["restore-ambient"], "restore ambient")
         self.assertEqual(json.loads(cluster.admin(SELFHOST_CATALOG)), before)
 
-    def exercise_app_acl(self, cluster, pins):
+    def exercise_app_acl(self, cluster: Disposable, pins: TrialPins):
         cluster.admin(f"CREATE ROLE {APP_ROLE} LOGIN NOINHERIT PASSWORD '{PASSWORD}';")
         pins = pins | {"role_oids": pins["role_oids"] | {"app": cluster.role_oid(APP_ROLE)}}
         install = app_acl_sql(pins, install=True)
