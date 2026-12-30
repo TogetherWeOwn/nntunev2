@@ -196,6 +196,36 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		return confirm;
 	};
 
+	for (const kind of ['cancelled', 'modified']) test('Delete settles after a ' + kind + ' link click', async ({ page }) => {
+		const confirm = await deleteFrom(page, 'page');
+		const search = page.locator('a[href="/search"]').first();
+		if (kind === 'cancelled') await page.evaluate(() => {
+			document.body.addEventListener('click', (event) => event.preventDefault(), { once: true });
+		});
+		await search.click({ modifiers: kind === 'modified' ? ['Control'] : [] });
+		await expect(page).toHaveURL(/\/playlist\/p0$/);
+		confirm();
+		await expect(page).toHaveURL(/\/library$/);
+	});
+
+	test('Delete in flight during an account switch cannot redirect', async ({ page, context }) => {
+		const confirm = await deleteFrom(page, 'page');
+		const opened: string[] = [];
+		page.on('request', (request) => opened.push(new URL(request.url()).pathname));
+		const settled = Promise.race([
+			page.waitForEvent('requestfailed', (request) => request.method() === 'DELETE'),
+			page.waitForEvent('requestfinished', (request) => request.method() === 'DELETE')
+		]);
+		await signInElsewhere(context);
+		await expect(page.getByText('Sign in to see this playlist.')).toBeVisible();
+		confirm();
+		await settled;
+		await expect(page).toHaveURL(/\/playlist\/p0$/);
+		expect(opened).not.toContain('/library/__data.json');
+		await page.getByRole('link', { name: 'Your Library' }).first().click();
+		await expect(page).toHaveURL(/\/library$/);
+	});
+
 	test('Delete from the rail leaves the page of that playlist for the library', async ({ page }) => {
 		(await deleteFrom(page, 'rail'))();
 		await expect(page).toHaveURL(/\/library$/);

@@ -2,6 +2,7 @@
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { observePlaylistClick } from '../../hooks.client.js';
 	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
@@ -76,6 +77,7 @@
 		if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download') || link.relList.contains('external')) return;
 		if (link.origin === location.origin && link.pathname !== location.pathname) void leavingPage();
 	}
+	onMount(() => observePlaylistClick(followLink));
 	beforeNavigate(({ willUnload, complete }) => {
 		if (willUnload) return;
 		const pending = leavingPage();
@@ -196,7 +198,6 @@
 	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
-<svelte:body onclick={followLink} />
 <svelte:window onbeforeunload={settle} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
