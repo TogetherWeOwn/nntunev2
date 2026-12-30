@@ -1,3 +1,4 @@
+import { page } from '$app/state';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -57,7 +58,21 @@ describe('chart states', () => {
 	});
 
 	it('asks a signed-out visitor to sign in', () => {
-		expect(state({ kind: 'signin' })).toContain('href="/login?next=%2Fbrowse%2Fcharts%2Fsongs%3Fperiod%3Dday"');
+		const html = state({ kind: 'signin' });
+		expect(html).toContain('href="/login?next=%2Fbrowse%2Fcharts%2Fsongs%3Fperiod%3Dday"');
+		expect(html).toContain('we will bring you back');
+	});
+
+	it('offers plain sign-in when the encoded chart URL cannot be kept', () => {
+		const search = page.url.search;
+		try {
+			page.url.searchParams.set('campaign', '音'.repeat(250));
+			const html = state({ kind: 'signin' });
+			expect(html).toContain('href="/login"');
+			expect(html).not.toContain('bring you back');
+		} finally {
+			page.url.search = search;
+		}
 	});
 });
 

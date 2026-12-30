@@ -86,6 +86,28 @@ test('a passkey sign-in returns to the song it started from', async ({ page }) =
 	expect(new URL(page.url()).pathname).toBe(SONG);
 });
 
+for (const length of [2048, 2049]) {
+	test(`the song prompt promises a return only when the ${length}-byte destination survives sign-in`, async ({ page }) => {
+		await signedOut(page);
+		const song = (SONG + '?t=90&campaign=').padEnd(length, 'a');
+		await page.goto(song);
+		const prompt = page.getByText('Songs are for members.');
+		await expect(prompt).toBeVisible();
+		const returns = length === 2048;
+		expect.soft(await prompt.innerText()).toBe(returns
+			? 'Songs are for members. Sign in and we will bring you back.'
+			: 'Songs are for members. Sign in.');
+		await prompt.getByRole('link', { name: 'Sign in' }).click();
+		await page.waitForURL((url) => url.pathname === '/login');
+		expect.soft(new URL(page.url()).searchParams.get('next')).toBe(returns ? song : null);
+		await page.locator('input[type="email"]').fill('ada@example.com');
+		await passkey(page);
+		await page.waitForURL((url) => url.pathname !== '/login');
+		const landed = new URL(page.url());
+		expect(landed.pathname + landed.search).toBe(returns ? song : '/library');
+	});
+}
+
 test('multiple email links each return to the page that requested them, even across browsers', async ({ page, browser }) => {
 	const links = await signedOut(page);
 

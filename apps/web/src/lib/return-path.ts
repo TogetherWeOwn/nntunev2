@@ -13,7 +13,8 @@ function hasControl(bytes: Uint8Array): boolean {
 
 /** The sign-in page, told which page to open afterwards. */
 export function signInHref({ pathname, search }: Pick<URL, 'pathname' | 'search'>): string {
-	return `/login?next=${encodeURIComponent(pathname + search)}`;
+	const next = returnPath(pathname + search);
+	return next === null ? '/login' : `/login?next=${encodeURIComponent(next)}`;
 }
 
 /** `next` as a page of this site, or null. Anyone can write a `/login?next=` link, so never go to `next` unchecked. */

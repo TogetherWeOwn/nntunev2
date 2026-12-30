@@ -7,8 +7,7 @@
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-	import { page } from '$app/state';
-	import { signInHref } from '../return-path.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -89,7 +88,7 @@
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
 			{#if view.kind === 'signin'}
 				<h1>Sign in to see this mix</h1>
-				<p>Mixes are made from your listening. <a href={signInHref(page.url)}>Sign in</a> and we will bring you back.</p>
+				<p>Mixes are made from your listening. <SignInPrompt /></p>
 			{:else if view.kind === 'error'}
 				<h1>This mix didn’t load</h1>
 				<p>Something went wrong on our side.</p>

@@ -47,6 +47,13 @@ describe('deployed member page sessions', () => {
 		}
 	);
 
+	it('does not forward an over-limit destination to login', async () => {
+		const { event } = request('/track/song?t=90&campaign='.padEnd(2049, 'a'), '/track/[mbid]');
+		const denied = await memberPageDenial(event);
+		expect(denied?.status).toBe(303);
+		expect(denied?.headers.get('location')).toBe('/login');
+	});
+
 	it('keeps the query of the page that was asked for', async () => {
 		const { event } = request('/search?q=blue%20train&type=album', '/search');
 		expect((await memberPageDenial(event))?.headers.get('location'))
