@@ -1201,6 +1201,8 @@ async function openMarked(context: BrowserContext, page: Page, origin: string, i
 	const item = menuItem(page, items.at(-1)!);
 	await expect(item).toBeVisible();
 	await page.waitForTimeout(500);
+	// Leave the earlier reads pending, but let the press check the newly settled session.
+	await context.unroute('**/v1/me/likes/session');
 	return { item, all: () => [...sent, ...made] };
 }
 for (const [name, items] of Object.entries(marked)) {
@@ -1219,7 +1221,12 @@ for (const [name, items] of Object.entries(marked)) {
 
 	test(`${name}, after a sign-in that storage refused, works on the first press when nobody else signs in`, async ({ context, page, origin }) => {
 		const { item, all } = await openMarked(context, page, origin, items);
-		await item.click();
+		const [write] = await Promise.all([
+			name !== 'New playlist' && page.waitForRequest((request) =>
+				request.method() === 'PUT' && /^\/v1\/me\/(hidden\/|taste-exclusions$)/.test(new URL(request.url()).pathname)),
+			item.click()
+		]);
+		if (write) expect(await write.headerValue('x-nntune-session-binding')).toBe(binding('A'));
 		await expect.poll(all).toEqual([expect.stringMatching(/^A /)]);
 	});
 }
