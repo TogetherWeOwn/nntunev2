@@ -103,7 +103,6 @@ for (const [path, name, subject] of [
 ] as const) {
 	test(`${name} shows the refused save while settings cannot reload`, async ({ page }) => {
 		await mockAccount(page);
-		await page.route('**/v1/me/likes/session', (route) => route.fulfill({ status: 503, json: {} }));
 		let refused = false;
 		await page.route('**/v1/me/settings', async (route) => {
 			if (route.request().method() === 'PUT') {
