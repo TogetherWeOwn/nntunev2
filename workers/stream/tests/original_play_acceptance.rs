@@ -655,81 +655,122 @@ fn shared_source_owned_inputs_release_on_unpolled_and_pending_task_drop_or_cance
     ) -> Result<(), SourceError> {
         pump.await
     }
-    for cancel in [false, true] {
-        for phase in 0..5 {
-            let (source, mut articles) = fixture();
-            let source = Rc::new(source);
-            let weak = Rc::downgrade(&source);
-            let log = articles.log.clone();
-            let mut control = Control::new();
-            let observed_control = control.clone();
-            let owned = authorize_original(&request(Some("bytes=1-7")), SECRET, NOW)
-                .unwrap()
-                .prepare_owned(source.clone(), Some("bytes=1-7"), &mut control)
-                .unwrap();
-            let st = shared([]);
-            match phase {
-                1 => articles.pending = Some(2),
-                2 => st.borrow_mut().script = [Step::Accept(1), Step::Block].into(),
-                3 => st.borrow_mut().close_block = true,
-                _ => {}
-            }
-            let transport = RetainedArticles {
-                source: source.clone(),
-                control: control.clone(),
-                inner: articles,
-            };
-            assert_eq!(Rc::strong_count(&source), 3);
-            drop(source);
-            let reports = Rc::new(RefCell::new(Vec::new()));
-            let task = scheduled(owned.pump_owned(
-                transport,
-                control,
-                ReportSink(reports.clone()),
-                Writer(st.clone()),
-            ));
-            fn require_static(_: &(impl Future<Output = Result<(), SourceError>> + 'static)) {}
-            require_static(&task);
-            let mut future = Box::pin(task);
-            let wake = Arc::new(Wakes::default());
-            let waker = Waker::from(wake.clone());
-            let mut cx = Context::from_waker(&waker);
-            if phase != 0 {
-                let result = future.as_mut().poll(&mut cx);
-                if phase == 4 {
-                    assert_eq!(result, Poll::Ready(Ok(())));
-                } else {
-                    assert!(result.is_pending());
-                    assert_eq!(weak.strong_count(), 2);
-                    if cancel {
-                        ControlEvent::Cancel.fire(&observed_control.now, &observed_control.state);
-                        assert!(wake.0.load(Ordering::SeqCst) > 0);
-                        assert_eq!(
-                            future.as_mut().poll(&mut cx),
-                            Poll::Ready(Err(SourceError::Cancelled))
-                        );
-                    }
+    #[derive(Clone, Copy)]
+    enum Phase {
+        Unpolled,
+        Article,
+        Write,
+        Close,
+        Done,
+    }
+    enum Action {
+        Drop,
+        Cancel,
+        Resume,
+    }
+    use Action::{Cancel, Drop, Resume};
+    use Phase::{Article, Close, Done, Unpolled, Write};
+
+    for (phase, action, expected, aborts, closes, write_polls, opens) in [
+        (Unpolled, Drop, 0, 1, 0, 0, 0),
+        (Article, Drop, 0, 1, 0, 0, 1),
+        (Article, Cancel, 0, 1, 0, 0, 1),
+        (Write, Drop, 1, 1, 0, 2, 2),
+        (Write, Cancel, 1, 1, 0, 2, 2),
+        (Write, Resume, 7, 0, 1, 5, 3),
+        (Close, Drop, 7, 1, 1, 3, 3),
+        (Close, Cancel, 7, 1, 1, 3, 3),
+        (Done, Drop, 7, 0, 1, 3, 3),
+    ] {
+        let (source, mut articles) = fixture();
+        let source = Rc::new(source);
+        let weak = Rc::downgrade(&source);
+        let log = articles.log.clone();
+        let mut control = Control::new();
+        let observed_control = control.clone();
+        let owned = authorize_original(&request(Some("bytes=1-7")), SECRET, NOW)
+            .unwrap()
+            .prepare_owned(source.clone(), Some("bytes=1-7"), &mut control)
+            .unwrap();
+        let st = shared([]);
+        match phase {
+            Article => articles.pending = Some(2),
+            Write => st.borrow_mut().script = [Step::Accept(1), Step::Block].into(),
+            Close => st.borrow_mut().close_block = true,
+            _ => {}
+        }
+        let transport = RetainedArticles {
+            source: source.clone(),
+            control: control.clone(),
+            inner: articles,
+        };
+        assert_eq!(Rc::strong_count(&source), 3);
+        drop(source);
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let task = scheduled(owned.pump_owned(
+            transport,
+            control,
+            ReportSink(reports.clone()),
+            Writer(st.clone()),
+        ));
+        fn require_static(_: &(impl Future<Output = Result<(), SourceError>> + 'static)) {}
+        require_static(&task);
+        let mut future = Box::pin(task);
+        assert!(Rc::strong_count(&reports) > 1, "scheduled sink retained");
+        assert!(Rc::strong_count(&st) > 1, "scheduled writer retained");
+        let wake = Arc::new(Wakes::default());
+        let waker = Waker::from(wake.clone());
+        let mut cx = Context::from_waker(&waker);
+        if !matches!(phase, Unpolled) {
+            let result = future.as_mut().poll(&mut cx);
+            if matches!(phase, Done) {
+                assert_eq!(result, Poll::Ready(Ok(())));
+            } else {
+                assert!(result.is_pending());
+                assert_eq!(weak.strong_count(), 2);
+                assert!(Rc::strong_count(&reports) > 1, "pending sink retained");
+                assert!(Rc::strong_count(&st) > 1, "pending writer retained");
+                if matches!(action, Cancel) {
+                    ControlEvent::Cancel.fire(&observed_control.now, &observed_control.state);
+                    assert!(wake.0.load(Ordering::SeqCst) > 0);
+                    assert_eq!(
+                        future.as_mut().poll(&mut cx),
+                        Poll::Ready(Err(SourceError::Cancelled))
+                    );
+                } else if matches!(action, Resume) {
+                    let waker = {
+                        let mut state = st.borrow_mut();
+                        state.block = false;
+                        state
+                            .waker
+                            .take()
+                            .expect("pending write registered a waker")
+                    };
+                    waker.wake();
+                    assert!(wake.0.load(Ordering::SeqCst) > 0);
+                    assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
                 }
             }
-            drop(future);
-            assert!(weak.upgrade().is_none());
-            assert_eq!(Rc::strong_count(&observed_control.state), 1);
-            assert_eq!(Rc::strong_count(&observed_control.now), 1);
-            let st = st.borrow();
-            let expected = [0, 0, 1, 7, 7][phase];
-            assert_eq!(st.got, (1..1 + expected as u8).collect::<Vec<_>>());
-            assert_eq!(st.aborts, usize::from(phase != 4));
-            assert_eq!(st.closes, usize::from(phase >= 3));
-            assert_eq!(st.write_polls, [0, 0, 2, 3, 3][phase]);
-            assert_eq!(log.borrow().len(), [0, 1, 2, 3, 3][phase]);
-            let reports = reports.borrow();
-            assert_eq!(reports.len(), usize::from(expected != 0));
-            if expected != 0 {
-                assert_eq!(
-                    (reports[0].start, reports[0].end, reports[0].file_bytes),
-                    (1, 1 + expected, Some(9))
-                );
-            }
+        }
+        drop(future);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(Rc::strong_count(&observed_control.state), 1);
+        assert_eq!(Rc::strong_count(&observed_control.now), 1);
+        assert_eq!(Rc::strong_count(&reports), 1, "scheduled sink released");
+        assert_eq!(Rc::strong_count(&st), 1, "scheduled writer released");
+        let st = st.borrow();
+        assert_eq!(st.got, (1..1 + expected as u8).collect::<Vec<_>>());
+        assert_eq!(st.aborts, aborts);
+        assert_eq!(st.closes, closes);
+        assert_eq!(st.write_polls, write_polls);
+        assert_eq!(log.borrow().len(), opens);
+        let reports = reports.borrow();
+        assert_eq!(reports.len(), usize::from(expected != 0));
+        if expected != 0 {
+            assert_eq!(
+                (reports[0].start, reports[0].end, reports[0].file_bytes),
+                (1, 1 + expected, Some(9))
+            );
         }
     }
 }

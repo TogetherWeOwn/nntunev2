@@ -1,14 +1,14 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	actingListener, AUTH_GENERATION_KEY, captureAuthFence, currentListener, endSessions, heldAccountSession, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER, signingIn, signInMarks, signInSettled, validSessionBinding,
-	type AccountSession, type Listener, type observeAccountSession
+	actingListener, AUTH_GENERATION_KEY, captureAuthFence, currentListener, endSessions, heldAccountSession, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER,
+	signingIn, signInMarks, signInSettled, storageOwner, validSessionBinding, type AccountSession, type Listener, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { ApiError, parseErrorBody } from './errors.js';
+import { ApiError, parseErrorBody, responseReference } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
-import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import { showRequestReference } from '#lib/shell/toasts.js';
 import type { SolveChallenge } from '../turnstile.js';
 
 export { ApiError } from './errors.js';
@@ -60,6 +60,7 @@ export const API_REQUEST_TIMEOUT_MS = 30_000;
 export interface MagicLinkResult {
 	ok: true;
 	email?: string;
+	return_path?: string;
 }
 
 interface RegisterFinishResponse extends MagicLinkResult {
@@ -305,6 +306,12 @@ const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
+const ADMIN_PLAN_STREAMS = '/v1/admin/plan-streams';
+export type PlanStreams = { plan_id: string; max_concurrent_streams: number };
+export const PLAN_STREAMS_MAX = 63;
+export const isPlanStreams = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= PLAN_STREAMS_MAX;
+const invalidPlanStreams = (status: number) => new ApiError(status, 'request_failed', 'Invalid plan streams response');
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
 export type ApiPlaybackOverview = {
 	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
@@ -345,7 +352,7 @@ export function isTrackRequestQuery(query: string): boolean {
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
-const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
+const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'incomplete', 'not_found'] as const;
 export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
@@ -360,6 +367,8 @@ export type TrackRequest = {
 	supporters: number;
 	fulfilment?: RequestFulfilment;
 	progress?: RequestProgress;
+	/** Whether a song of an album that does not play in full can be played. */
+	playable?: boolean;
 };
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
 export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
@@ -421,9 +430,10 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress } = row;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress, playable } = row;
 	const request: TrackRequest = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 	if (progress && REQUEST_PROGRESS.includes(progress)) request.progress = progress;
+	if (typeof playable === 'boolean') request.playable = playable;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
 		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {
@@ -619,7 +629,9 @@ export class ApiClient {
 	}
 
 	async get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
-		return this.request<T>(path, { method: 'GET', headers, signal });
+		const answer = this.request<T>(path, { method: 'GET', headers, signal });
+		if (this.session && path === '/v1/me/likes/session') rememberLikes(this.session.owner, answer);
+		return answer;
 	}
 
 	async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
@@ -643,7 +655,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; protocol?: number; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -693,13 +705,16 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+	async fetchPlayPiece(
+		trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal,
+		read: (response: Response) => Promise<ArrayBuffer>, isPlaying?: () => boolean
+	): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
-			return { kind: 'piece', bytes: await data.arrayBuffer() };
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read, isPlaying });
+			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
 				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
@@ -714,7 +729,7 @@ export class ApiClient {
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers, keepalive } : {
-			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive
 		});
 	}
 
@@ -738,7 +753,7 @@ export class ApiClient {
 	}
 
 	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
+		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { read: (response) => response.blob() });
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
@@ -777,9 +792,10 @@ export class ApiClient {
 		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`, named);
 	}
 
-	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
+	async requestMagicLink(email: string, signal?: AbortSignal, returnPath?: string | null): Promise<MagicLinkResult> {
+		const body = returnPath ? { email, return_path: returnPath } : { email };
 		return this.withSigninChallenge((turnstile_token) =>
-			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
+			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { ...body, turnstile_token }, signal));
 	}
 
 	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {
@@ -1097,6 +1113,29 @@ export class ApiClient {
 		return { switch: on, holders, approved_total, holders_total, would_lose_total };
 	}
 
+	async readPlanStreams(signal: AbortSignal): Promise<PlanStreams[]> {
+		const { data, status } = await this.requestWithStatus<{ plans?: PlanStreams[] } | null>(
+			ADMIN_PLAN_STREAMS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const plans = data?.plans;
+		if (status !== 200 || !Array.isArray(plans) || plans.length > 50 ||
+			!plans.every((row) => isTrackRequestPlanId(row?.plan_id) && isPlanStreams(row.max_concurrent_streams)) ||
+			new Set(plans.map(({ plan_id }) => plan_id)).size !== plans.length)
+			throw invalidPlanStreams(status);
+		return plans.map(({ plan_id, max_concurrent_streams }) => ({ plan_id, max_concurrent_streams }));
+	}
+
+	/** `expected` is the limit the owner was looking at. The API answers 409 once it is another one. */
+	async writePlanStreams(plan: string, value: number, expected: number, signal: AbortSignal): Promise<number> {
+		if (!isTrackRequestPlanId(plan) || !isPlanStreams(value) || !isPlanStreams(expected)) throw new TypeError('Invalid plan streams change');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_PLAN_STREAMS}/${plan}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ max_concurrent_streams: value, expected }) }
+		);
+		if (status !== 200 || data?.plan_id !== plan || data.max_concurrent_streams !== value) throw invalidPlanStreams(status);
+		return value;
+	}
+
 	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_RIPPING, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1241,7 +1280,12 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, read, isPlaying }: {
+			expected?: string;
+			statusOnly?: (status: number) => boolean;
+			read?: (response: Response) => Promise<T>;
+			isPlaying?: () => boolean;
+		} = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1298,7 +1342,6 @@ export class ApiClient {
 			const aborted = new Promise<never>((_, reject) => {
 				signal.addEventListener('abort', () => reject(signal.reason), { once: true });
 			});
-			const asked = turn++;
 			const dispatch = async () => this.fetchFn(url, {
 				...init,
 				...(session && { cache: 'no-store' } as const),
@@ -1338,8 +1381,11 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
-				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({
+					status: response.status, headers: response.headers, body, piecePlaying: isPlaying?.()
+				}) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
@@ -1353,9 +1399,8 @@ export class ApiClient {
 				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
-				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
+				const data = (await Promise.race([aborted, read ? read(response) : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
-				if (session) noteName(session.owner, data, asked);
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {
 				if (session) assertCurrent();
@@ -1422,28 +1467,21 @@ type ObservedAccount = ReturnType<typeof observeAccountSession>;
 export function bindPress(account: ObservedAccount, asker?: AccountSession) {
 	const known = asker ?? actingListener();
 	const leftBehind = account.prepare() && !known;
-	const presser: Listener = known ?? currentListener(), fresh = !('run' in presser), made = fresh ? Infinity : ++turn;
+	const presser: Listener = known ?? currentListener();
 	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
 	// The store then also hears when this session ends.
 	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
-	const owned = async () => fresh ? captured : presser as AccountSession;
 	return {
-		/** Whose the page was at the press. False if only a question from after it was answered on a session from before it. */
-		async name() {
-			const owner = await owned(), known = () => owner && names.get(owner);
-			if (!(known()?.asked! < made)) await naming;
-			const name = known();
-			return !name || (name.asked < made && name.signIn);
-		},
+		fresh: !('run' in presser),
 		isCurrent: () => !leftBehind && presser.isCurrent(),
 		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
 		async tells(kept = true) {
 			// A page that finds out about a switch takes back what it has said, so it finds out first.
-			const owner = await owned();
-			return leftBehind || (!!owner && missed.has(owner)) || (kept && presser.isCurrent()) || await nobodys || !!await marks;
+			await captured;
+			return leftBehind || (kept && presser.isCurrent()) || await nobodys || !!await marks;
 		},
 		async send<T>(request: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
-			const owner = await owned();
+			const owner = 'run' in presser ? presser as AccountSession : await captured;
 			if (leftBehind || !owner || await nobodys || !presser.isCurrent()) throw new Error('Account changed');
 			return asOwner(owner, request);
 		}
@@ -1464,61 +1502,6 @@ export async function accountClient(account: ObservedAccount): Promise<ApiClient
 	throw new NoAccountSession('No account session');
 }
 
-/**
- * The sign-in that this page belongs to. A change of its choices names it, and gets 412 if the cookie, which can change without any other sign, is of another one.
- * Any answer can tell, and the question that left first counts. `turn` goes up with every question and every press.
- */
-const names = new WeakMap<AccountSession, { signIn: string; asked: number }>();
-let turn = 0, naming: Promise<unknown> | undefined;
-/** Sessions that ended because this page had missed a sign-in. Whoever pressed is still here, and is told. */
-const missed = new WeakSet<AccountSession>();
-function noteName(owner: AccountSession, answer: unknown, asked: number) {
-	const signIn = (answer as OfSignIn | null | undefined)?.session_binding;
-	if (validSessionBinding(signIn) && !(names.get(owner)?.asked! <= asked)) names.set(owner, { signIn, asked });
-}
-
-export const isOtherSignIn = (cause: unknown) => cause instanceof ApiError && cause.status === 412;
-
-/** The page missed a sign-in. A new generation ends every session from before it, in every tab, and they load for the listener of now. */
-const missedSignIn = (owner: AccountSession) => owner.run(() => {
-	missed.add(owner);
-	try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
-	endSessions();
-});
-
-/** Reads one of the three. An answer for another sign-in than the page's is dropped. */
-export async function readChoices<T extends OfSignIn>(account: ObservedAccount, read: (api: ApiClient) => Promise<T>) {
-	const api = await accountClient(account), owner = heldAccountSession();
-	const answer = read(api);
-	// After a failure the page asks at once whose it is. The next press is too late for that.
-	naming = Promise.all([naming, answer.catch((cause) => owner && !names.has(owner) && cause?.status !== 401 && api.get('/v1/me/likes/session'))]).catch(() => {});
-	const { session_binding: signIn, ...choices } = await answer;
-	if (owner && validSessionBinding(signIn) && (names.get(owner)?.signIn ?? signIn) !== signIn) {
-		await missedSignIn(owner);
-		throw new Error('Account changed');
-	}
-	return choices;
-}
-
-/** Sends one change of them. It names nobody if no answer has said whose the page is, and only an API from before the names takes that. */
-export async function sendChoice(presser: ReturnType<typeof bindPress>, change: (api: ApiClient, named?: Named) => Promise<unknown>) {
-	const name = await presser.name();
-	if (!name) throw new Error('Nobody knows whose press it was');
-	return presser.send(async (api, owner) => {
-		try {
-			await change(api, name === true ? undefined : of(name));
-		} catch (cause) {
-			if (isOtherSignIn(cause)) {
-				if (name === true) (cause as ApiError).needsReload = true;
-				else await missedSignIn(owner);
-			}
-			throw cause;
-		}
-	});
-}
-
-export const needsReload = (cause: unknown) => cause instanceof ApiError && !!cause.needsReload;
-
 /** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
 export function reloadAfterSwitch(load: () => unknown) {
 	let wait = 0, timer: ReturnType<typeof setTimeout> | undefined;
@@ -1537,6 +1520,116 @@ export function reloadAfterSwitch(load: () => unknown) {
 		done() {
 			clearTimeout(timer);
 			wait = 0;
+		}
+	};
+}
+
+// What follows is only for signed-in pages. In a file of its own it would be one more chunk, and each of those makes /login longer by its name in the lists of lazy files.
+
+/** What answers said of an account session's sign-in, and before that the last check of whose the data in this browser is. */
+const named = new WeakMap<AccountSession, string>(), checked = new WeakMap<AccountSession, string | undefined>();
+/** The last one that turned out to be over. Storage that takes no writes still tells of it. */
+let over: string | undefined;
+
+/** It is looked up once, when the session is new. A later check can be of someone else, while the page still shows what it got before. */
+function checkedAtFirst(session: AccountSession): string | undefined {
+	if (!checked.has(session)) {
+		const [at, signIn] = storageOwner();
+		checked.set(session, at === session.generation && signIn !== over && validSessionBinding(signIn) ? signIn : undefined);
+	}
+	return checked.get(session);
+}
+const signInOf = (session: AccountSession) => checkedAtFirst(session) ?? named.get(session);
+
+/** The page missed a sign-in. A new generation ends every session from before it, in every tab, as a sign-in in another tab does.
+ *  A browser that is busy skips it, so it is tried again for as long as the session is there. */
+async function missedSignIn(session: AccountSession) {
+	for (let tries = 0; tries < 3 && session.isCurrent(); tries++) {
+		if (tries) await signInSettled();
+		await session.run(() => {
+			over = signInOf(session);
+			try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
+			endSessions();
+		});
+	}
+}
+
+// Keep the first check, including a failure. A later one could name a different listener.
+const likes = new WeakMap<AccountSession, Promise<string | undefined>>();
+function rememberLikes(owner: AccountSession, answer: Promise<unknown>) {
+	if (likes.has(owner)) return;
+	likes.set(owner, answer.then((data) => {
+		const binding = (data as OfSignIn | null)?.session_binding;
+		return validSessionBinding(binding) ? binding : undefined;
+	}, () => undefined));
+}
+
+export const needsReload = (cause: unknown) => cause instanceof ApiError && !!cause.needsReload;
+export const isOtherSignIn = (cause: unknown): cause is ApiError => cause instanceof ApiError && cause.status === 412;
+
+/** The hidden list, the account settings or the taste profile, and whose the page got. Every change names that sign-in, and the API stores nothing (412) if the cookie
+ *  is of another one by then. That cookie can come without any other sign of it in the browser. `startOver` drops what the page got and asks again. */
+export function ownChoices(account: ObservedAccount, startOver: () => void) {
+	type Question = { session: AccountSession; earlier?: Promise<string | undefined>; signIn: string | undefined | Promise<string | undefined> };
+	let last: Question | undefined;
+	return {
+		/** An answer for another sign-in than the page's is dropped. */
+		async read<T extends OfSignIn>(ask: (api: ApiClient) => Promise<T>) {
+			const api = await accountClient(account), session = heldAccountSession(), answer = ask(api);
+			let question: Question | undefined;
+			if (session) {
+				const first = last?.session !== session;
+				question = last = { session, earlier: likes.get(session), signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
+					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, () => undefined) : undefined) };
+			}
+			const { session_binding: its, ...choices } = await answer.catch((cause) => {
+				if (session && !signInOf(session) && !likes.has(session) && cause?.status !== 401) {
+					void api.get('/v1/me/likes/session').catch(() => {});
+				}
+				throw cause;
+			});
+			if (session && validSessionBinding(its)) {
+				if ((signInOf(session) ?? its) !== its) {
+					await missedSignIn(session);
+					throw new Error('Account changed');
+				}
+				named.set(session, its);
+				if (last === question) last = { session, earlier: question?.earlier, signIn: signInOf(session) };
+			}
+			return choices;
+		},
+		/**
+		 * Call it at the press. It waits for the answer to the first question, which went out when the page opened. An answer to a later one, or to another
+		 * store, can be of someone who came since. Without a name only an API from before the names takes the change.
+		 */
+		press(asker?: AccountSession) {
+			const presser = bindPress(account, asker), session = heldAccountSession();
+			const question: Question | undefined = last?.session === session ? last : session && { session, signIn: checkedAtFirst(session) };
+			const check = session && likes.get(session);
+			return {
+				...presser,
+				retryList: !!check && !!session && !checkedAtFirst(session),
+				async send(change: (api: ApiClient, named?: Named) => Promise<unknown>) {
+					// An existing page can only use questions sent before the press. A newly settled menu can use its own first list.
+					const source = presser.fresh ? last ?? question : question;
+					const name = source && (checkedAtFirst(source.session) ?? await source.earlier ?? await source.signIn ?? await check);
+					await presser.send(async (api, owner) => {
+						const signIn = source?.session === owner ? name : presser.fresh ? checkedAtFirst(owner) : undefined;
+						try {
+							await change(api, signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined);
+						} catch (cause) {
+							if (isOtherSignIn(cause) && owner.isCurrent()) {
+								if (signIn) await missedSignIn(owner);
+								else {
+									cause.needsReload = true;
+									if (last?.session !== owner || last === source) startOver();
+								}
+							}
+							throw cause;
+						}
+					});
+				}
+			};
 		}
 	};
 }

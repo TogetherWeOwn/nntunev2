@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY, PENDING_PREFIX, SESSION_BINDING_HEADER } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, PENDING_PREFIX, SESSION_BINDING_HEADER } from '../auth-fence.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -70,7 +70,21 @@ const choices = {
 		return { store: memberSettings, press: (on: boolean) => memberSettings.update({ mono_audio: on }).then(() => true, () => false), shows: () => memberSettings.value.mono_audio, kept: { mono: true }, says: [], unnamed: false };
 	}
 };
+/** The browser has checked whose the library data in it is, and nobody has signed in since. */
+const libraryChecked = (who: Who) => {
+	window.localStorage.setItem(AUTH_GENERATION_KEY, 'checked');
+	window.localStorage.setItem('nntune.library.owner.v1', `checked ${signInOf(who)}`);
+};
 const none = (): Rows => ({ hidden: [], taste: [], mono: false });
+
+/** A store that still loads when a test ends would ask again in the middle of a later one. */
+afterEach(async () => {
+	down = false, read = undefined;
+	vi.mocked(fetch).mockImplementation((url, init) => server(String(url), init));
+	const stores = await Promise.all(Object.values(choices).map(async (open) => (await open()).store));
+	for (const store of stores) await store.load();
+	await vi.waitFor(() => expect(stores.map(({ loaded }) => loaded)).not.toContain(false), 3_000);
+});
 
 describe.each(Object.entries(choices))('%s', (_, open) => {
 	it.each([[true, 'made'], [false, 'taken back']])('of a page that never heard of a switch is not stored for the next listener, whose own is (%s: %s)', async (on) => {
@@ -113,13 +127,187 @@ describe.each(Object.entries(choices))('%s', (_, open) => {
 		expect(await press(true)).toBe(true);
 		expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
 	});
+
+	it('is not stored for someone whose cookie came after every read had failed, also once another answer has named them', async () => {
+		down = true;
+		const all = await Promise.all(Object.values(choices).map((one) => one()));
+		for (const { store } of all) await store.load();
+		const { store, press, unnamed } = await open(), other = all.find((one) => one.store !== store)!.store;
+		down = false;
+		cookie = 'B';
+		await other.load();
+		expect(other.loaded).toBe(true);
+		expect(await press(true)).toBe(unnamed);
+		expect(rows).toEqual({ A: none(), B: none() });
+	});
+
+	it('of a page from the time of an API before the names is not stored for someone who came since, and works again by itself', async () => {
+		api = 'before';
+		const { store, press, shows, kept, unnamed } = await open();
+		await store.load();
+		api = 'now';
+		cookie = 'B';
+		const other = (await (store === (await choices['a hidden song']()).store ? choices['an account setting'] : choices['a hidden song'])()).store;
+		await other.load();
+		expect(await press(true)).toBe(unnamed);
+		expect(rows).toEqual({ A: none(), B: none() });
+		await vi.waitFor(() => expect(store.loaded).toBe(true));
+		expect(shows()).toBe(false);
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: none(), B: { ...none(), ...kept } });
+	});
+
+	it.each<Who>(['A', 'B'])('is stored for the listener whom the library was last checked for, and for nobody else, while no read has worked (cookie of %s)', async (who) => {
+		libraryChecked('A');
+		down = true;
+		const { store, press, shows, kept } = await open();
+		await store.load();
+		down = false;
+		cookie = who;
+		expect(await press(true)).toBe(who === 'A');
+		expect(rows).toEqual({ A: who === 'A' ? { ...none(), ...kept } : none(), B: none() });
+		expect(generation() === 'checked').toBe(who === 'A');
+		if (who === 'A') return expect(shows()).toBe(true);
+		await vi.waitFor(() => expect(store.loaded).toBe(true));
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: none(), B: { ...none(), ...kept } });
+	});
+
+	it('of someone else than the library was checked for is noticed by the first read that works', async () => {
+		libraryChecked('A');
+		down = true;
+		const { store } = await open();
+		await store.load();
+		down = false;
+		cookie = 'B';
+		await store.load();
+		expect(generation()).not.toBe('checked');
+	});
+});
+
+it.each([1, 2, 3, 4, 5, 6])('a press that waits for the first list does not take the name that another answer gave meanwhile (slow look at the caches: %s)', async (slow) => {
+	const song = await choices['a hidden song'](), taste = await choices['a song left out of the taste profile']();
+	const ofA = await server('https://api.example.test/v1/me/hidden'), list = Promise.withResolvers<Response>();
+	vi.mocked(fetch).mockImplementationOnce(() => list.promise);
+	void song.store.load();
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+	const done = song.press(true);
+	cookie = 'B';
+	await taste.store.load();
+	expect(taste.store.loaded).toBe(true);
+	// The page ends the session and sends the press at the same time, and each looks at the caches first. Either can be the faster one.
+	let looks = 0;
+	vi.stubGlobal('caches', { keys: () => new Promise((resolve) => setTimeout(resolve, ++looks === slow ? 100 : 0, [])) });
+	list.resolve(ofA);
+	expect(await done).not.toBe(true);
+	expect(rows).toEqual({ A: none(), B: none() });
+});
+
+it('a press during a second try of the list is not stored for someone who came since the first', async () => {
+	const { store, press, kept } = await choices['a hidden song']();
+	down = true;
+	await store.load();
+	down = false;
+	cookie = 'B';
+	const answer = Promise.withResolvers<void>();
+	read = () => answer.promise;
+	vi.mocked(fetch).mockClear();
+	const loads = store.load();
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+	const done = press(true);
+	answer.resolve();
+	expect(await done).toBe('reload');
+	await loads;
+	expect(rows).toEqual({ A: none(), B: none() });
+	await vi.waitFor(() => expect(store.loaded).toBe(true));
+	expect(await press(true)).toBe(true);
+	expect(rows).toEqual({ A: none(), B: { ...none(), ...kept } });
+});
+
+it('a page that is busy when it hears of another sign-in still loads for that one', async () => {
+	const { store, press, shows, kept } = await choices['a hidden song']();
+	rows.B = { ...none(), ...kept };
+	await store.load();
+	const before = generation();
+	cookie = 'B';
+	vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+		// Another tab holds the lock at the moment of the refusal.
+		await new Promise<void>((granted) => void navigator.locks.request(AUTH_LOCK, () => {
+			granted();
+			return new Promise((resolve) => setTimeout(resolve, 30));
+		}));
+		return server(String(url), init);
+	});
+	expect(await press(true)).toBe(false);
+	expect(generation()).not.toBe(before);
+	await vi.waitFor(() => expect(store.loaded).toBe(true));
+	expect(shows()).toBe(true);
+});
+
+it('storage that takes no writes does not make the page start over again and again', async () => {
+	libraryChecked('A');
+	cookie = 'B';
+	Object.defineProperty(window.localStorage, 'setItem', { value: () => { throw new Error('full'); } });
+	const { store, press, kept } = await choices['a hidden song']();
+	await store.load();
+	await vi.waitFor(() => expect(store.loaded).toBe(true));
+	expect(vi.mocked(fetch).mock.calls.length).toBe(2);
+	expect(await press(true)).toBe(true);
+	expect(rows).toEqual({ A: none(), B: { ...none(), ...kept } });
+});
+
+describe.each(['now', 'before'] as const)('a song that was hidden and is shown again (API: %s)', (version) => {
+	const began = async () => {
+		api = version;
+		if (api === 'now') libraryChecked('A');
+		const song = await choices['a hidden song']();
+		rows.A.hidden = song.kept.hidden;
+		return song;
+	};
+
+	it('stays shown after two quick presses while the list had failed, also once it comes', async () => {
+		const { store, press, shows } = await began();
+		down = true;
+		await store.load();
+		down = false;
+		expect(await Promise.all([press(true), press(false)])).toEqual([true, true]);
+		expect(rows.A.hidden).toEqual([]);
+		expect(shows()).toBe(false);
+		await store.load();
+		expect(shows()).toBe(false);
+	});
+
+	it.each(['before', 'after'])('stays shown when a list from before the press comes %s it is stored', async (when) => {
+		const { store, press, shows } = await began();
+		const old = await server('https://api.example.test/v1/me/hidden'), list = Promise.withResolvers<Response>();
+		vi.mocked(fetch).mockImplementationOnce(() => list.promise);
+		const loads = store.load();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+		const done = press(false);
+		// An API from before the names leaves the press to wait for this answer.
+		if (when === 'before' || api === 'before') list.resolve(old);
+		expect(await done).toBe(true);
+		list.resolve(old);
+		await loads;
+		expect(store.loaded).toBe(true);
+		expect(rows.A.hidden).toEqual([]);
+		expect(shows()).toBe(false);
+	});
+});
+
+it('two presses that both fail leave the song as it was', async () => {
+	const { store, press, shows } = await choices['a hidden song']();
+	await store.load();
+	vi.mocked(fetch).mockImplementation(async () => Response.json({}, { status: 503 }));
+	expect(await Promise.all([press(true), press(false)])).toEqual([false, false]);
+	expect(shows()).toBe(false);
 });
 
 it('a song hidden before the list has come waits for it, and is stored for the listener who pressed', async () => {
 	const { store, press, shows, kept } = await choices['a hidden song']();
 	const answer = Promise.withResolvers<void>();
 	read = () => answer.promise;
-	void store.load();
+	const loads = store.load();
 	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
 	const done = press(true);
 	expect(shows()).toBe(true);
@@ -127,6 +315,7 @@ it('a song hidden before the list has come waits for it, and is stored for the l
 	expect(rows.A).toEqual(none());
 	answer.resolve();
 	expect(await done).toBe(true);
+	await loads;
 	expect(store.loaded).toBe(true);
 	expect(shows()).toBe(true);
 	expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
@@ -194,10 +383,10 @@ describe('a Hide on a page that has loaded none of the three', () => {
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
 		down = false;
 		cookie = 'B';
-		expect(await press(true)).toBe(false);
+		expect(await press(true)).toBe('reload');
 		expect(rows).toEqual({ A: none(), B: none() });
 		// The list of the next listener is there now, and so the next press is theirs.
-		expect(store.loaded).toBe(true);
+		await vi.waitFor(() => expect(store.loaded).toBe(true));
 		expect(await press(true)).toBe(true);
 		expect(rows).toEqual({ A: none(), B: { ...none(), hidden: [`tracks/${SONG}`] } });
 	});
@@ -268,6 +457,13 @@ describe('a page loaded from an API from before the names, once the newer one is
 		expect(await press(true)).toBe(true);
 		expect(rows).toEqual({ A: { ...none(), hidden: [`tracks/${SONG}`] }, B: none() });
 	});
+});
+
+it('stores a Hide pressed before the page holds a session when the library was checked for this listener', async () => {
+	libraryChecked('A');
+	const { press, kept } = await choices['a hidden song']();
+	expect(await press(true)).toBe(true);
+	expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
 });
 
 describe('the next listener’s own menu on a page the earlier one left open', () => {

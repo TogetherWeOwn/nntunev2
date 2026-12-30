@@ -17,9 +17,6 @@ from docs_citation_lint import (
     extract_anchor,
     is_citation_content,
     main,
-    markdown_files,
-    parse_ranges,
-    split_citation,
 )
 
 SCRIPTS = Path(__file__).resolve().parent

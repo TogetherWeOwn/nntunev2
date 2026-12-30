@@ -12,6 +12,7 @@
 	import {
 		BillingApiError,
 		fetchPlans,
+		mayLeave,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
@@ -45,6 +46,9 @@
 		try {
 			const url = await startCheckout(planId);
 			if (!alive) return;
+			const leaving = await mayLeave();
+			if (!alive) return;
+			if (!leaving) return void (pendingPlan = null);
 			window.location.href = url;
 		} catch (err) {
 			if (!alive) return;
@@ -61,6 +65,9 @@
 		}
 	}
 </script>
+
+<!-- Back from Stripe restores this page as it was left, with a checkout still starting. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) pendingPlan = null; }} />
 
 <svelte:head>
 	<title>Plans and pricing — NNTune v2</title>

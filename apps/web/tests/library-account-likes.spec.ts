@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { pageAction } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const CONTEXT = 'account-likes-fixture';
 const KEY = `nntune.library.favorites.v1.${CONTEXT}`;
@@ -127,7 +128,7 @@ for (const cause of ['refused Like', 'failed sign-out']) {
 for (const status of [401, 503]) {
 	test(`Liked Songs handles a direct ${status}`, async ({ page }) => {
 		await seedLibrary(page, [TRACK]);
-		await page.route('**/v1/me/likes', (route) => route.fulfill({ status, json: {} }), { times: 1 });
+		await routeOnce(page, '**/v1/me/likes', (route) => route.fulfill({ status, json: {} }));
 		await page.goto('/library/liked');
 		const main = page.getByRole('main');
 		await expect(main.getByRole('alert')).toContainText('Could not load your Liked Songs.');

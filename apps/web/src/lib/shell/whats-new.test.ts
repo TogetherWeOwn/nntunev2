@@ -45,6 +45,23 @@ describe('whats new unread', () => {
 		}
 	});
 
+	it('distinguishes unavailable history from a first visit so unread items survive recovery', () => {
+		const session = memory({ [LIBRARY_AUTH_CONTEXT_KEY]: 'a' });
+		const local = memory();
+		saveSeenReleases(session, [], local);
+		saveSeenAt(session, 100, local);
+		const blocked = { ...local, getItem: () => { throw new DOMException('Blocked', 'SecurityError'); } };
+
+		for (const storage of [blocked, null]) {
+			expect(loadSeenReleases(session, storage)).toBeUndefined();
+			expect(loadSeenAt(session, storage)).toBeUndefined();
+			expect(loadSeenReleases(storage, local)).toBeUndefined();
+			expect(loadSeenAt(storage, local)).toBeUndefined();
+		}
+		expect(unreadReleases(['x'], loadSeenReleases(session, local) ?? null)).toBe(1);
+		expect(unreadCount([200], loadSeenAt(session, local) ?? null)).toBe(1);
+	});
+
 	it('keeps the seen time per account context and reads nothing without one', () => {
 		const local = memory();
 		const a = memory({ [LIBRARY_AUTH_CONTEXT_KEY]: 'a' });
@@ -71,7 +88,12 @@ describe('release dates', () => {
 		const base = { mbid: 'x', title: 'T', type: 'Album', artist_mbid: null, release_mbid: null, art_url: null, available: true };
 		expect(releaseLine({ ...base, artist: 'Aurora', year: 2025, release_date: null })).toBe('Aurora · 2025');
 		expect(releaseLine({ ...base, artist: null, year: null, release_date: null })).toBe('');
-		expect(releaseLine({ ...base, artist: 'Aurora', year: 2026, release_date: '2026-12-05' })).toMatch(/^Aurora · .*2026/);
+		const december = { ...base, artist: 'Aurora', year: 2026 };
+		const date = new Date('2026-12-05T00:00:00Z');
+		const month = date.toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+		const day = date.toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+		expect(releaseLine({ ...december, release_date: '2026-12' })).toBe(`Aurora · ${month}`);
+		expect(releaseLine({ ...december, release_date: '2026-12-05' })).toBe(`Aurora · ${day}`);
 	});
 
 	it('picks the newest dated album, first listed on a tie', () => {

@@ -50,7 +50,8 @@ pub enum Command<'a> {
     Duplicate(&'a str),
     AddTracks(&'a str, Vec<String>),
     RemoveTrack(&'a str, String),
-    Reorder(&'a str, Vec<String>),
+    /// The new order, and the hash of the order it changes. If another device has saved a different one since, nothing changes.
+    Reorder(&'a str, Vec<String>, Option<String>),
     SetCover(&'a str, Vec<u8>),
     ClearCover(&'a str),
     ReadCover(&'a str),
@@ -105,6 +106,7 @@ macro_rules! summary {
          'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
          'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
            ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
+         'cover_version', p.cover_version, \
          'daylist', CASE WHEN starts_with(p.import_key, ' daylist:') THEN substr(p.import_key, 10) END, \
          'updated_at', p.updated_at)"
     };
@@ -144,7 +146,7 @@ const SAVED_DAYLIST: &str = concat!(
 const READ_PUBLIC: &str = concat!(
     "SELECT ((",
     summary!(),
-    " - 'folder_id' - 'daylist') || ",
+    " - 'folder_id' - 'daylist' - 'cover_version') || ",
     track_list!(),
     ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
@@ -153,7 +155,7 @@ const SEARCH_PUBLIC: &str = concat!(
     "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
      FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
     summary!(),
-    " - 'folder_id' - 'daylist') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
+    " - 'folder_id' - 'daylist' - 'cover_version') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.is_public AND u.deleting_at IS NULL \
        AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(p.name)) = 0) \
      ORDER BY prefix DESC, p.updated_at DESC, p.id LIMIT $3) s"
@@ -210,7 +212,9 @@ const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
     AND (SELECT count(*) FROM unnest($2::text[])) \
       = (SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1) \
     AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS m WHERE NOT EXISTS \
-      (SELECT 1 FROM public.member_playlist_tracks t WHERE t.playlist_id = $1 AND t.track_mbid = m))";
+      (SELECT 1 FROM public.member_playlist_tracks t WHERE t.playlist_id = $1 AND t.track_mbid = m)) \
+    AND ($3::text IS NULL OR $3 = (SELECT encode(sha256(convert_to(string_agg(track_mbid, ',' ORDER BY position), 'UTF8')), 'hex') \
+      FROM public.member_playlist_tracks WHERE playlist_id = $1))";
 const REORDER: &str = "UPDATE public.member_playlist_tracks t SET position = r.ord - 1 \
     FROM unnest($2::text[]) WITH ORDINALITY AS r(mbid, ord) \
     WHERE t.playlist_id = $1 AND t.track_mbid = r.mbid";
@@ -539,11 +543,11 @@ async fn write(
             }
             Outcome::Done(Value::Null)
         }
-        Command::Reorder(id, tracks) => {
+        Command::Reorder(id, tracks, from) => {
             if !touch(tx, user, id, now).await? {
                 return Ok(Outcome::NotFound);
             }
-            let args = [text(&id), (&tracks, Type::TEXT_ARRAY)];
+            let args = [text(&id), (&tracks, Type::TEXT_ARRAY), (&from, Type::TEXT)];
             let valid = tx.query_typed_one(IS_PERMUTATION, &args).await;
             if !valid
                 .map_err(|_| StoreError)?
@@ -552,7 +556,7 @@ async fn write(
             {
                 return Ok(Outcome::Conflict);
             }
-            tx.execute_typed(REORDER, &args)
+            tx.execute_typed(REORDER, &args[..2])
                 .await
                 .map_err(|_| StoreError)?;
             Outcome::Done(Value::Null)

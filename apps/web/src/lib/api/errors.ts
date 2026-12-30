@@ -8,7 +8,7 @@ export class ApiError extends Error {
 	retryAfterSeconds?: number;
 	requestId?: string;
 	siteKey?: string;
-	/** The page named no sign-in, so the same request fails until the page is loaded again. */
+	/** The API refused a request that named no sign-in. */
 	needsReload?: boolean;
 
 	constructor(
@@ -114,4 +114,19 @@ export function parseErrorBody(body: unknown, status: number): ParsedApiError {
 		return { code: legacy, message, retryable };
 	}
 	return { code: fallback.code, message, retryable: fallback.retryable };
+}
+
+export const REQUEST_ID_HEADER = 'x-request-id';
+
+export function rayReference(value: string | null): string | undefined {
+	return /^([\da-f]{16})-[a-z]{3}$/i.exec(value ?? '')?.[1]?.toLowerCase();
+}
+
+export function responseReference(headers: Headers, body?: unknown): string | undefined {
+	const fromBody = body && typeof body === 'object' && Object.hasOwn(body, 'request_id')
+		? (body as { request_id: unknown }).request_id
+		: undefined;
+	return [headers.get(REQUEST_ID_HEADER), fromBody].find(
+		(value): value is string => typeof value === 'string' && value.length === 16 && /^[\da-f]+$/.test(value)
+	) ?? rayReference(headers.get('cf-ray'));
 }

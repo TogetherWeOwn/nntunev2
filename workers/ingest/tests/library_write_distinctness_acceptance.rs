@@ -35,11 +35,25 @@ fn duplicate_non_adjacent_recordings_rejected() {
 
 #[test]
 fn single_orphan_recording_rejected() {
-    let write = orphan_write(vec![mbid_for(1)]);
-    assert!(
-        validate_library_write(&write).is_err(),
-        "a recording with no release to attribute it to must not validate"
-    );
+    for (case, write, expected) in [
+        (
+            "single orphan recording",
+            orphan_write(vec![mbid_for(1)]),
+            Err("recordings require a release mbid"),
+        ),
+        (
+            "multiple distinct orphan recordings",
+            orphan_write(vec![mbid_for(1), mbid_for(2)]),
+            Err("recordings require a release mbid"),
+        ),
+        (
+            "same distinct recordings attributed to a release",
+            attributed_write(vec![mbid_for(1), mbid_for(2)]),
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(validate_library_write(&write), expected, "{case}");
+    }
 }
 
 #[test]

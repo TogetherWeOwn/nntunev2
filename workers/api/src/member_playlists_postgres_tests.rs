@@ -212,14 +212,14 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         vec![a.clone(), c.clone(), b.clone()],
     ] {
         assert!(is(
-            run(&mut db, &alice, Command::Reorder(&id, wrong)).await,
+            run(&mut db, &alice, Command::Reorder(&id, wrong, None)).await,
             "conflict"
         ));
     }
     done(
         &mut db,
         &alice,
-        Command::Reorder(&id, vec![d.clone(), a.clone(), c.clone()]),
+        Command::Reorder(&id, vec![d.clone(), a.clone(), c.clone()], None),
     )
     .await;
     let read = done(&mut db, &alice, Command::Read(&id)).await;
@@ -238,6 +238,11 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     );
 
     let image = jpeg(2);
+    let bare = done(&mut db, &alice, Command::Read(&id)).await;
+    assert_eq!(
+        (bare["cover_url"].clone(), bare["cover_version"].clone()),
+        (json!(null), json!(0))
+    );
     done(&mut db, &alice, Command::SetCover(&id, image.clone())).await;
     done(&mut db, &alice, Command::SetCover(&copy_id, image.clone())).await;
     let shown = done(&mut db, &alice, Command::Read(&id)).await;
@@ -250,6 +255,15 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         "not_found"
     ));
     done(&mut db, &alice, Command::ClearCover(&id)).await;
+    // Without a cover there is no address, so only this tells that there has been one.
+    let bare = done(&mut db, &alice, Command::List).await["playlists"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id.as_str()).cloned())
+        .unwrap();
+    assert_eq!(
+        (bare["cover_url"].clone(), bare["cover_version"].clone()),
+        (json!(null), json!(2))
+    );
     assert!(is(
         run(&mut db, &bob, Command::ReadCover(&id)).await,
         "not_found"
@@ -274,7 +288,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         Command::Duplicate(&id),
         Command::AddTracks(&id, vec![a.clone()]),
         Command::RemoveTrack(&id, a.clone()),
-        Command::Reorder(&id, vec![d.clone(), a.clone(), c.clone()]),
+        Command::Reorder(&id, vec![d.clone(), a.clone(), c.clone()], None),
         Command::SetCover(&id, image.clone()),
         Command::ClearCover(&id),
         Command::RenameFolder(&folder_id, "x".into()),
@@ -285,7 +299,9 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     }
     let public = done(&mut db, &bob, Command::ReadPublic(&id)).await;
     assert_eq!(tracks(&public), [d.clone(), a.clone(), c.clone()]);
-    assert!(public.get("folder_id").is_none() && public.get("user_id").is_none());
+    for private in ["folder_id", "user_id", "cover_version"] {
+        assert!(public.get(private).is_none());
+    }
     assert!(is(
         run(&mut db, &bob, Command::ReadPublic(&copy_id)).await,
         "not_found"
@@ -725,4 +741,50 @@ async fn a_change_of_who_can_open_a_playlist_does_not_outlive_its_sign_in() {
         (&read["is_public"], &read["name"]),
         (&true.into(), &"Renamed".into())
     );
+}
+
+#[tokio::test]
+async fn a_new_order_replaces_only_the_order_it_was_made_from() {
+    let mut db = connect().await;
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let owner = format!("pl-order-{id}");
+    seed_owner(&db, &owner).await;
+    let songs = mbids(1..5);
+    let made = done(&mut db, &owner, new_playlist("Mix", songs.clone())).await;
+    let id = made["id"].as_str().unwrap().to_owned();
+    let hash = |order: &[String]| -> String {
+        use sha2::Digest;
+        let sum = sha2::Sha256::digest(order.join(","));
+        sum.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let moved = |from: usize, to: usize| {
+        let mut order = songs.clone();
+        let song = order.remove(from);
+        order.insert(to, song);
+        order
+    };
+    // The phone and the laptop both read `songs`. The phone saves its order first.
+    let (phone, laptop) = (moved(3, 0), moved(0, 1));
+    let seen = Some(hash(&songs));
+    done(
+        &mut db,
+        &owner,
+        Command::Reorder(&id, phone.clone(), seen.clone()),
+    )
+    .await;
+    assert!(is(
+        run(&mut db, &owner, Command::Reorder(&id, laptop.clone(), seen)).await,
+        "conflict"
+    ));
+    let read = done(&mut db, &owner, Command::Read(&id)).await;
+    assert_eq!(tracks(&read), phone);
+    // From the order that is there, the same move is saved.
+    let command = Command::Reorder(&id, laptop.clone(), Some(hash(&phone)));
+    done(&mut db, &owner, command).await;
+    let read = done(&mut db, &owner, Command::Read(&id)).await;
+    assert_eq!(tracks(&read), laptop);
 }

@@ -18,9 +18,15 @@ use nntune_test_nntp::{
 fn message_ids_reject_unicode_whitespace_and_controls_at_consumer_boundary() {
     for ch in ['\u{a0}', '\u{85}', '\u{2028}', '\u{80}'] {
         let id = format!("boundary{ch}@nntune.test");
-        assert!(nntune_core::nzb::normalize_message_id(&id).is_err());
+        let result = nntune_core::nzb::normalize_message_id(&id);
+        assert!(
+            matches!(result, Err(nntune_core::Error::Malformed(_))),
+            "expected malformed input for {id:?}, got {result:?}"
+        );
     }
     let id = "café@nntune.test";
+    assert_eq!(nntune_core::nzb::normalize_message_id(id).unwrap(), id);
+    let id = "boundaryé@nntune.test";
     assert_eq!(nntune_core::nzb::normalize_message_id(id).unwrap(), id);
 }
 

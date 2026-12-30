@@ -1,4 +1,5 @@
 import { actAs, captureAuthFence, currentListener, generation, isSameListener, signInMarks, signInSettled, type Listener } from '../auth-fence.js';
+import { pressTurn } from '../latest.js';
 import { pushToast } from '../shell/toasts.js';
 
 /** A second time if the browser is slow. */
@@ -32,8 +33,9 @@ export function openedBy() {
 		return now === then && isCurrent() ? { generation: id, isCurrent } : undefined;
 	}
 	return async (run: () => void): Promise<boolean> => {
-		const pressed = currentListener(), listener = await presser();
-		if (listener) actAs(listener, run);
+		// What is pressed while this looks who is signed in is newer than this press.
+		const pressed = currentListener(), asPressed = pressTurn(), listener = await presser();
+		if (listener) actAs(listener, () => asPressed(run));
 		else {
 			// A page that finds out about a switch takes back what it has said, so it finds out first. Another tab can have been faster than the first try.
 			const nobodys = await opener.interrupted;

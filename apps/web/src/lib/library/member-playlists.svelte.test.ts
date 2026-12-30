@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, PENDING_PREFIX, PENDING_SIGN_OUT_KEY } from '../auth-fence.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
-import type { memberPlaylists } from './member-playlists.svelte.js';
+import type { memberPlaylists, PlaylistDetails } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const went = vi.hoisted(() => [] as string[]);
@@ -33,6 +34,8 @@ let switchAccount: (heard?: boolean) => void;
 let sessions: (init: RequestInit) => Response;
 let kept: Map<string, string>;
 let scope: Map<string, string>;
+let onPendingMarker: ((op: 'write' | 'clear') => void) | undefined;
+let swMessages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string; binding?: string; verifyBinding?: boolean }> = [];
 /** Gives the tab storage of its own that a sign-in made, and records that sign-in as the current one. */
 const prove = (signIn = 'sign-in', generation = 'first') => {
 	scope.set(LIBRARY_AUTH_CONTEXT_KEY, 'tab').set(LIBRARY_SESSION_BINDING_KEY, JSON.stringify(['tab', signIn]));
@@ -52,6 +55,7 @@ const newBrowser = () => {
 	sessions = () => Response.json({ session_binding: 'sign-in', same_member: true, ended: false });
 	let generation = 'first';
 	kept = new Map();
+	onPendingMarker = undefined;
 	owner.settle = () => kept.clear();
 	owner.signIn = () => JSON.parse(scope.get(LIBRARY_SESSION_BINDING_KEY) ?? '[]')[1];
 	scope = new Map();
@@ -59,12 +63,44 @@ const newBrowser = () => {
 	// The keys of a browser's storage are its own properties.
 	const tab = Object.assign(new EventTarget(), { localStorage: new Proxy({
 		getItem: (key: string) => (key === AUTH_GENERATION_KEY ? generation : kept.get(key) ?? null),
-		setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key)
+		setItem: (key: string, value: string) => {
+			if (key === PENDING_SIGN_OUT_KEY) onPendingMarker?.('write');
+			if (key === AUTH_GENERATION_KEY) generation = value;
+			else kept.set(key, value);
+		}, removeItem: (key: string) => {
+			if (key === PENDING_SIGN_OUT_KEY) onPendingMarker?.('clear');
+			kept.delete(key);
+		}
 	}, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }), sessionStorage: { getItem: (key: string) => scope.get(key) ?? null, setItem: (key: string, value: string) => void scope.set(key, value), removeItem: (key: string) => void scope.delete(key) } });
 	vi.stubGlobal('window', tab);
 	vi.stubGlobal('location', { pathname: '/library' });
 	vi.stubGlobal('caches', { keys: async () => [] });
-	vi.stubGlobal('navigator', { locks: { request: async (name: string, _: LockOptions, work: LockGrantedCallback<unknown>) => work({ name, mode: 'shared' }) } });
+	swMessages = [];
+	const defaultWorker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string; binding?: string; verifyBinding?: boolean }, ports?: MessagePort[]) => {
+			swMessages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
+			else if (data.type === 'status' || data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				return cb({ name, mode: typeof optsOrCb === 'function' ? 'exclusive' : ((optsOrCb as LockOptions | undefined)?.mode ?? 'exclusive') });
+			}
+		},
+		serviceWorker: {
+			controller: defaultWorker,
+			register: vi.fn(async () => ({ active: defaultWorker, waiting: null, installing: null })),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
 	switchAccount = (heard = true) => {
 		generation += '+';
 		if (heard) tab.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
@@ -79,6 +115,9 @@ const loaded = async (playlists: object[] = [], folders: object[] = []) => {
 	await memberPlaylists.load();
 	return memberPlaylists;
 };
+
+/** The next read of playlist `a` finds these songs. */
+const holds = (...track_mbids: string[]) => fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids }));
 
 it('reads the list once and numbers a new playlist after the ones the member has', async () => {
 	const store = await loaded([row('a', 'My playlist #2'), row('b', 'Road')]);
@@ -102,18 +141,682 @@ it('shows a change at once and reads the list again when the server refuses it',
 	expect((await toasts())[0]).toMatchObject({ message: 'We couldn’t save that change.', requestId: '0123456789abcdef' });
 });
 
+/** Answers the edits in turn, then every read with `held`. */
+const editing = async (held: () => object, ...edits: (() => Response | Promise<Response>)[]) => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => init.method !== 'GET' ? edits.shift()!()
+		: Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [held()] } : { ...held(), track_mbids: [] }));
+	return store;
+};
+const cutOff = () => Promise.reject(new TypeError('Failed to fetch')), took = () => Response.json(row('a', 'Mix', { description: 'Newer' }));
+const patches = () => calls().filter((call) => call.startsWith('PATCH')).length;
+
+it('has what Edit details could not save as soon as that is known, also while the page still shows it as saved', async () => {
+	const store = await loaded([row('a', 'Mix')]), photo = new Blob(['photo']);
+	fetchMock.mockImplementation((url: string) => url.endsWith('/v1/me/playlists') ? new Promise(() => {}) : cutOff());
+	store.saveDetails('a', { description: 'Hills', cover: photo });
+	expect(store.unsavedDetails('a')).toEqual({});
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo }));
+	expect(store.get('a')?.description).toBe('Hills');
+	expect(store.unsavedDetails('b')).toEqual({});
+	// A dialog that opened before the save failed never showed any of it, so its Cancel leaves it.
+	store.discardDetails('a', {});
+	expect(store.unsavedDetails('a')).toEqual({ description: 'Hills', cover: photo });
+	store.discardDetails('a', { description: 'Hills', cover: null });
+	expect(store.unsavedDetails('a')).toEqual({ cover: photo });
+	store.discardDetails('a', store.unsavedDetails('a'));
+	expect(store.unsavedDetails('a')).toEqual({});
+});
+
+it('keeps only the newest text of Edit details, and nothing once that is saved', async () => {
+	// The reads never have the newer text, so only the answer to its own save can end it.
+	const store = await editing(() => row('a', 'Mix'), cutOff, took, cutOff);
+	store.saveDetails('a', { name: 'Run', description: 'Older' });
+	store.saveDetails('a', { description: 'Newer' });
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Run' }));
+	await vi.waitFor(() => expect(patches()).toBe(2));
+	await turn();
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+	expect(await toasts()).toHaveLength(1);
+	store.saveDetails('a', { name: 'Long run' });
+	await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ name: 'Long run' }));
+});
+
+it('forgets text of Edit details that was saved although its answer was lost', async () => {
+	let arrived = false;
+	const store = await editing(() => row('a', 'Mix', { description: arrived ? 'Hills' : '' }), () => {
+		arrived = true;
+		return cutOff();
+	});
+	store.saveDetails('a', { name: 'Run', description: 'Hills' });
+	await vi.waitFor(() => expect(store.get('a')?.name).toBe('Mix'));
+	expect(patches()).toBe(1);
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+});
+
+/** A server with one playlist. An older one does not say how often the photo changed (`counts`). `lose` says which requests are cut: before they arrive, or `after` the server has done them. */
+const photoServer = async (held: Blob | null = null, counts = true) => {
+	const at = { photo: held, version: held ? 1 : 0, sent: [] as (Blob | null)[], lose: (_method: string, _nth: number): 'before' | 'after' | undefined => undefined };
+	const put = (photo: Blob | null) => { at.photo = photo; at.version++; };
+	const shown = () => row('a', 'Mix', { cover_url: at.photo && `/v1/playlist-covers/a/${at.version}`, ...(counts && { cover_version: at.version }) });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [shown()] }));
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	await store.load();
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const write = init.method !== 'GET';
+		const lost = at.lose(init.method!, write ? at.sent.length + 1 : 0);
+		if (write) at.sent.push(init.method === 'PUT' ? init.body as Blob : null);
+		if (lost === 'before') throw new TypeError('Failed to fetch');
+		if (write) put(at.sent.at(-1)!);
+		if (lost) throw new TypeError('Failed to fetch');
+		return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+	});
+	const settled = async () => { for (let n = 0; n < 20; n++) await turn(); };
+	return { at, put, store, settled };
+};
+/** Each has its own size, because that is all `toEqual` compares of a Blob. */
+const photos = [new Blob(['one']), new Blob(['second'])] as const;
+
+it('does not offer a photo again when only its answer was lost, and does not say that it was saved', async () => {
+	const { at, store, settled } = await photoServer();
+	at.lose = (method) => method === 'PUT' ? 'after' : undefined;
+	store.saveDetails('a', { cover: photos[0] });
+	await settled();
+	expect(at.sent).toEqual([photos[0]]);
+	expect(store.unsavedDetails('a')).toEqual({});
+	expect(store.get('a')?.cover_url).toBe('/v1/playlist-covers/a/1');
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t check whether the cover was saved.']);
+});
+
+const old = new Blob(['old one']);
+it.each<[string, Blob | null, Blob | null, Blob | null]>([
+	['the first photo', null, photos[0], null], ['another photo', old, photos[0], null], ['the removal of a photo', old, null, photos[1]]
+])('never sends %s again over a later change of another device, whether it reads that before the dialog opens, while it is open or only at Save', async (_, first, mine, theirs) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save']) {
+		newBrowser();
+		const { at, put, store, settled } = await photoServer(first, counts);
+		let down = false;
+		at.lose = (method) => {
+			if (method === 'GET') return down ? 'before' : undefined;
+			down = true;
+			return 'after';
+		};
+		store.saveDetails('a', { cover: mine });
+		await settled();
+		expect(store.unsavedDetails('a')).toEqual({ cover: mine });
+		put(theirs);
+		at.lose = () => undefined;
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		expect(restored).toEqual(read === 'before' ? {} : { cover: mine });
+		if (read === 'open') await store.read('a');
+		store.saveDetails('a', { ...restored }, restored);
+		await settled();
+		expect([counts, read, at.sent, at.photo]).toEqual([counts, read, [mine], theirs]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it('keeps a photo that never arrived, also when the one before it did without an answer or another device changed it earlier', async () => {
+	for (const earlier of ['own', 'elsewhere', 'none']) {
+		newBrowser();
+		const { at, put, store, settled } = await photoServer();
+		at.lose = (method, nth) => method !== 'PUT' ? undefined : nth === 1 && earlier === 'own' ? 'after' : 'before';
+		if (earlier === 'own') store.saveDetails('a', { cover: photos[0] });
+		if (earlier === 'elsewhere') put(photos[0]);
+		store.saveDetails('a', { cover: photos[1] });
+		await settled();
+		expect([earlier, store.unsavedDetails('a')]).toEqual([earlier, { cover: photos[1] }]);
+		at.lose = () => undefined;
+		const restored = store.unsavedDetails('a');
+		store.saveDetails('a', { ...restored }, restored);
+		await settled();
+		expect([earlier, at.photo]).toEqual([earlier, photos[1]]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it('sends no photo while it cannot read which one the server has, and keeps it', async () => {
+	const { at, store, settled } = await photoServer();
+	at.lose = () => 'before';
+	store.saveDetails('a', { cover: photos[0] });
+	await settled();
+	expect(at.sent).toEqual([]);
+	expect(store.unsavedDetails('a')).toEqual({ cover: photos[0] });
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t save the cover.']);
+});
+
+/**
+ * Every short history: whether my save arrived, its answer lost either way, then up to two changes on another device, then another field saved here. The newest change stays.
+ * One limit: nothing tells that text was changed and then put back exactly as it was before mine. Then mine is still offered, and goes out with Save.
+ */
+const steps = (from: string, values: readonly string[], length: number): string[][] => length === 0 ? [[]]
+	: [[], ...values.filter((value) => value !== from).flatMap((value) => steps(value, values, length - 1).map((rest) => [value, ...rest]))];
+const histories = (['cover', 'name', 'description'] as const).flatMap((key) => [true, false].flatMap((arrived) =>
+	steps(arrived ? 'mine' : 'first', ['first', 'other'], 2).map((later) => ({ key, arrived, later }))));
+it.each(histories)('keeps the newest $key when mine arrived ($arrived) without an answer and another device then made it $later', async ({ key, arrived, later }) => {
+	for (const read of ['before', 'open', 'save']) {
+		newBrowser();
+		const blobs = new Map(['other', 'mine'].map((one) => [one, new Blob([one])]));
+		const server = { cover: 'first', name: 'first', description: 'first', cover_version: 0 };
+		const set = (what: 'cover' | 'name' | 'description', value: string) => { server[what] = value; if (what === 'cover') server.cover_version++; };
+		const shown = () => ({ ...row('a', server.name), description: server.description, cover_version: server.cover_version,
+			cover_url: server.cover === 'first' ? null : `/v1/playlist-covers/a/${server.cover_version}` });
+		let net: 'up' | 'losing' | 'down' = 'up';
+		fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+			if (init.method === 'GET') {
+				if (net === 'down') throw new TypeError('Failed to fetch');
+				return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+			}
+			if (net === 'up' || arrived) {
+				if (init.method === 'PATCH') for (const [what, value] of Object.entries(JSON.parse(init.body as string))) set(what as 'name', value as string);
+				else set('cover', init.method === 'DELETE' ? 'first' : [...blobs].find(([, blob]) => blob === init.body)![0]);
+			}
+			if (net !== 'up') { net = 'down'; throw new TypeError('Failed to fetch'); }
+			return Response.json(shown());
+		});
+		const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+		const settled = async () => { for (let n = 0; n < 25; n++) await turn(); };
+		await store.load();
+		net = 'losing';
+		store.saveDetails('a', { [key]: key === 'cover' ? blobs.get('mine') : 'mine' });
+		await settled();
+		expect(server[key]).toBe(arrived ? 'mine' : 'first');
+		for (const value of later) set(key, value);
+		net = 'up';
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		if (read === 'open') await store.read('a');
+		const other = key === 'description' ? 'name' : 'description';
+		store.saveDetails('a', { ...restored, [other]: 'edited' }, restored);
+		await settled();
+		const putBack = key !== 'cover' && later.at(-1) === 'first';
+		expect([read, server[key], server[other]]).toEqual([read, putBack ? 'mine' : later.at(-1) ?? 'mine', 'edited']);
+		if (!putBack) expect([store.get('a')?.[other], key === 'cover' || store.get('a')?.[key] === server[key]]).toEqual(['edited', true]);
+	}
+});
+
+type Held = { name: string; description: string; photo: Blob | null };
+/** A server with one playlist that two devices change. `lose` says which requests of this one are cut, by method and what was written before: before they arrive, or `after` the server has done them. */
+const twoDevices = async (first: Partial<Held> = {}, counts = true) => {
+	const held: Held = { name: 'Mix', description: 'First', photo: null, ...first };
+	let version = held.photo ? 1 : 0;
+	const at = { held, sent: [] as Partial<Held>[], lose: (_method: string, _sent: number): 'before' | 'after' | 'refused' | undefined => undefined };
+	const elsewhere = (change: Partial<Held>) => { Object.assign(held, change); if ('photo' in change) version++; };
+	const shown = () => row('a', held.name, { description: held.description, cover_url: held.photo && `/v1/playlist-covers/a/${version}`, ...(counts && { cover_version: version }) });
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		const lost = at.lose(init.method!, at.sent.length);
+		if (lost === 'before') throw new TypeError('Failed to fetch');
+		if (init.method !== 'GET') {
+			const change = init.method === 'PATCH' ? JSON.parse(init.body as string) as Partial<Held> : { photo: init.method === 'PUT' ? init.body as Blob : null };
+			at.sent.push(change);
+			if (lost === 'refused') return Response.json({ code: 'validation_failed', message: 'no' }, { status: 422 });
+			elsewhere(change);
+		}
+		if (lost) throw new TypeError('Failed to fetch');
+		return Response.json(url.endsWith('/v1/me/playlists') ? { folders: [], playlists: [shown()] } : { ...shown(), track_mbids: [] });
+	});
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const settled = async () => { for (let n = 0; n < 30; n++) await turn(); };
+	await store.load();
+	/** Opens the dialog, changes only `change`, and saves, with the playlist read again at the `read` moment. */
+	const reopen = async (change: PlaylistDetails, read: 'before' | 'open' | 'save' = 'save') => {
+		if (read === 'before') await store.read('a');
+		const restored = store.unsavedDetails('a');
+		if (read === 'open') await store.read('a');
+		store.saveDetails('a', { ...restored, ...change }, restored);
+		await settled();
+	};
+	return { at, elsewhere, store, settled, reopen };
+};
+const offline = () => 'before' as const, online = () => undefined;
+
+const unsent: [string, Partial<Held>, PlaylistDetails, Partial<Held>][] = [
+	['a description', {}, { description: 'Mine' }, { description: 'Theirs' }], ['a name', {}, { name: 'Mine' }, { name: 'Theirs' }],
+	['the removal of a photo', { photo: old }, { cover: null }, { photo: photos[1] }], ['another photo', { photo: old }, { cover: photos[0] }, { photo: photos[1] }],
+	['the first photo', {}, { cover: photos[0] }, { photo: photos[1] }], ['another photo, over a removal', { photo: old }, { cover: photos[0] }, { photo: null }]
+];
+/** What is saved with it later. */
+const rest = (mine: PlaylistDetails) => 'name' in mine ? { description: 'Edited' } : { name: 'Edited' };
+it.each(unsent)('never sends %s over a later change of another device when nothing could be read before it was to be sent', async (_, first, mine, theirs) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save'] as const) for (const tries of [1, 2]) {
+		newBrowser();
+		const { at, elsewhere, store, settled, reopen } = await twoDevices(first, counts), edited = rest(mine);
+		at.lose = offline;
+		store.saveDetails('a', mine);
+		await settled();
+		if (tries === 2) await reopen({});
+		expect([at.sent, store.unsavedDetails('a')]).toEqual([[], mine]);
+		elsewhere(theirs);
+		at.lose = online;
+		await reopen(edited, read);
+		expect([counts, read, tries, at.sent, at.held]).toEqual([counts, read, tries, [edited], { name: 'Mix', description: 'First', photo: null, ...first, ...theirs, ...edited }]);
+		expect(store.unsavedDetails('a')).toEqual({});
+		expect(store.get('a')).toMatchObject({ name: at.held.name, description: at.held.description });
+	}
+});
+
+it.each(unsent)('sends %s with the next save when no other device changed it, whether the read or the write was lost', async (_, first, mine) => {
+	for (const counts of [true, false]) for (const read of ['before', 'open', 'save'] as const) for (const lost of ['GET', 'PATCH PUT DELETE']) {
+		// Without a count, a first photo that was sent and is not there can also have been removed since.
+		if (!counts && lost !== 'GET' && !first.photo && 'cover' in mine) continue;
+		newBrowser();
+		const { at, elsewhere, store, settled, reopen } = await twoDevices(first, counts), edited = rest(mine);
+		at.lose = lost === 'GET' ? offline : (method) => lost.includes(method) ? 'before' : undefined;
+		store.saveDetails('a', mine);
+		await settled();
+		expect([at.sent, store.unsavedDetails('a')]).toEqual([[], mine]);
+		// Another field that changed elsewhere is no reason to drop this one.
+		elsewhere('name' in mine ? { photo: photos[1] } : { name: 'Theirs' });
+		at.lose = online;
+		await reopen(edited, read);
+		const { cover, ...texts } = mine;
+		expect([counts, read, lost, at.held]).toEqual([counts, read, lost, { name: 'Mix', description: 'First', photo: 'name' in mine ? photos[1] : first.photo ?? null, ...edited, ...texts, ...(cover !== undefined && { photo: cover }) }]);
+		expect(store.unsavedDetails('a')).toEqual({});
+	}
+});
+
+it.each<[string, PlaylistDetails, PlaylistDetails, Partial<Held>, 'after' | undefined]>([
+	['text', { description: 'Older' }, { description: 'Newer' }, { description: 'Theirs' }, undefined],
+	['text whose answer was lost', { description: 'Older' }, { description: 'Newer' }, { description: 'Theirs' }, 'after'],
+	['photo', { cover: photos[0] }, { cover: old }, { photo: photos[1] }, undefined],
+	['photo, then removed', { cover: photos[0] }, { cover: null }, { photo: photos[1] }, undefined]
+])('does not take its own earlier %s for a change of another device', async (_, older, newer, theirs, answer) => {
+	for (const change of [undefined, theirs]) {
+		newBrowser();
+		const { at, elsewhere, store, settled, reopen } = await twoDevices();
+		// The connection goes once the older one has arrived, so the newer one waits in the queue and cannot read.
+		at.lose = (method, sent) => sent ? 'before' : method === 'GET' ? undefined : answer;
+		store.saveDetails('a', older);
+		store.saveDetails('a', newer);
+		await settled();
+		expect([at.sent.length, store.unsavedDetails('a')]).toEqual([1, newer]);
+		if (change) elsewhere(change);
+		at.lose = online;
+		await reopen({ name: 'Edited' });
+		const { cover, ...texts } = newer;
+		expect(at.held).toEqual({ description: 'First', photo: null, ...texts, ...(cover !== undefined && { photo: cover }), ...change, name: 'Edited' });
+	}
+});
+
+it('does not take what an earlier save of another field read, or a photo that was refused, for its own', async () => {
+	const { at, elsewhere, store, settled, reopen } = await twoDevices({ photo: old });
+	elsewhere({ description: 'Theirs' });
+	at.lose = (_, sent) => sent ? 'before' : undefined;
+	store.saveDetails('a', { name: 'Run' });
+	store.saveDetails('a', { description: 'Mine' });
+	await settled();
+	expect([at.sent, store.unsavedDetails('a')]).toEqual([[{ name: 'Run' }], { description: 'Mine' }]);
+	at.lose = online;
+	await reopen({ name: 'Edited' });
+	expect(at.held).toEqual({ name: 'Edited', description: 'Theirs', photo: old });
+
+	const before = at.sent.length;
+	at.lose = (method, sent) => sent > before ? 'before' : method === 'PUT' ? 'refused' : undefined;
+	store.saveDetails('a', { cover: photos[0] });
+	store.saveDetails('a', { cover: null });
+	await settled();
+	expect(store.unsavedDetails('a')).toEqual({ cover: null });
+	elsewhere({ photo: photos[1] });
+	at.lose = online;
+	await reopen({ name: 'Run' });
+	expect(at.held).toEqual({ name: 'Run', description: 'Theirs', photo: photos[1] });
+});
+
+it('forgets what could not be sent on Cancel and for the next account', async () => {
+	for (const end of ['cancel', 'account']) {
+		newBrowser();
+		const { at, store, settled, reopen } = await twoDevices({ photo: old });
+		at.lose = offline;
+		store.saveDetails('a', { description: 'Mine', cover: null });
+		await settled();
+		expect(store.unsavedDetails('a')).toEqual({ description: 'Mine', cover: null });
+		if (end === 'cancel') store.discardDetails('a', store.unsavedDetails('a'));
+		else switchAccount();
+		at.lose = online;
+		await store.load();
+		expect(store.unsavedDetails('a')).toEqual({});
+		await reopen({ name: 'Edited' });
+		expect([end, at.sent, at.held]).toEqual([end, [{ name: 'Edited' }], { name: 'Edited', description: 'First', photo: old }]);
+	}
+});
+
+it.each([['failed', true], ['is still on its way', false]])('keeps no text of Edit details for the next account when the save %s', async (_, ended) => {
+	let end = () => {};
+	const store = await editing(() => row('a', 'Mix'), () => new Promise((_, reject) => (end = () => reject(new TypeError('Failed to fetch')))));
+	store.saveDetails('a', { description: 'Mine' });
+	await vi.waitFor(() => expect(patches()).toBe(1));
+	if (ended) {
+		end();
+		await vi.waitFor(() => expect(store.unsavedDetails('a')).toEqual({ description: 'Mine' }));
+	}
+	switchAccount();
+	end();
+	await turn();
+	expect(store.unsavedDetails('a')).toEqual({});
+});
+
 it('adds a song once and says when it is already there', async () => {
 	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
 	fetchMock.mockResolvedValueOnce(Response.json({ id: 'a', name: 'Mix', is_public: false, track_mbids: [MBID(1)] }));
 	await store.read('a');
 	expect(store.tracksOf('a')).toEqual([MBID(1)]);
+	holds(MBID(1));
 	expect(await store.add('a', [MBID(1), 'not-a-recording'])).toBe(true);
 	expect((await toasts()).at(-1)?.message).toBe('Already in Mix');
-	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
+	holds(MBID(1)).mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
 	await store.add('a', [MBID(1), MBID(2)]);
-	expect(bodyOf(2)).toEqual({ track_mbids: [MBID(2)] });
+	expect(bodyOf(4)).toEqual({ track_mbids: [MBID(2)] });
 	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(2)]);
 	expect(store.holds('a', MBID(2))).toBe(true);
+});
+
+it('adds a song again that another device has removed', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	holds(MBID(1), MBID(2));
+	await store.read('a');
+	holds(MBID(2)).mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: 2 })] }));
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	expect(calls().slice(2, 4)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks']);
+	expect(bodyOf(3)).toEqual({ track_mbids: [MBID(1)] });
+	expect(store.tracksOf('a')).toEqual([MBID(2), MBID(1)]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['Added to Mix']);
+});
+
+it('does not say that a song is already there when the playlist cannot be read or is gone', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	holds(MBID(1));
+	await store.read('a');
+	fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	fetchMock.mockImplementation(async () => new Response(null, { status: 404 }));
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	expect(calls().filter((call) => call.startsWith('POST'))).toEqual([]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['We couldn’t add that song.', 'We couldn’t add that song.']);
+});
+
+it('adds nothing when another account signs in while the playlist is read again', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	holds(MBID(1));
+	await store.read('a');
+	fetchMock.mockImplementation(async () => {
+		switchAccount();
+		return Response.json({ ...row('a', 'Mix'), track_mbids: [] });
+	});
+	expect(await store.add('a', [MBID(1)])).toBe(false);
+	expect(calls().filter((call) => call.startsWith('POST'))).toEqual([]);
+	expect(await toasts()).toEqual([]);
+});
+
+it('keeps a song removed when Remove follows an Add whose read is still under way', async () => {
+	let songs = [MBID(1)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 1 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'DELETE') {
+			const mbid = url.split('/').at(-1)!;
+			songs = songs.filter((entry) => entry !== mbid);
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	delayNextGet = true;
+	const adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a']));
+	const removing = store.removeTrack('a', MBID(1));
+	await turn();
+	expect(calls().filter((call) => call.startsWith('DELETE'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, removing])).toEqual([true, true]);
+	expect(songs).toEqual([]);
+	expect(store.tracksOf('a')).toEqual([]);
+	expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a', `DELETE /v1/me/playlists/a/tracks/${MBID(1)}`]);
+	expect((await toasts()).map(({ message }) => message)).toEqual(['Already in Mix']);
+});
+
+it('orders a re-add after another device removed a song before a later Remove on this device', async () => {
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'DELETE') {
+			const mbid = url.split('/').at(-1)!;
+			songs = songs.filter((entry) => entry !== mbid);
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	songs = [MBID(2)];
+	delayNextGet = true;
+	const adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a']));
+	const removing = store.removeTrack('a', MBID(1));
+	await turn();
+	expect(calls().filter((call) => call.startsWith('POST') || call.startsWith('DELETE'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, removing])).toEqual([true, true]);
+	expect(songs).toEqual([MBID(2)]);
+	expect(store.tracksOf('a')).toEqual([MBID(2)]);
+	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(1)}`]);
+});
+
+it('keeps a song removed while a mixed Add is still reading', async () => {
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'DELETE') {
+			const mbid = url.split('/').at(-1)!;
+			songs = songs.filter((entry) => entry !== mbid);
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+	await store.read('a');
+	delayNextGet = true;
+	const adding = store.add('a', [MBID(1), MBID(3)]);
+	await vi.waitFor(() => expect(calls().slice(2)).toEqual(['GET /v1/me/playlists/a']));
+	const removing = store.removeTrack('a', MBID(2));
+	await turn();
+	expect(calls().filter((call) => call.startsWith('POST') || call.startsWith('DELETE'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, removing])).toEqual([true, true]);
+	expect(songs).toEqual([MBID(1), MBID(3)]);
+	expect(store.tracksOf('a')).toEqual([MBID(1), MBID(3)]);
+	expect(calls().slice(2, 5)).toEqual(['GET /v1/me/playlists/a', 'POST /v1/me/playlists/a/tracks', `DELETE /v1/me/playlists/a/tracks/${MBID(2)}`]);
+});
+
+it('keeps confirmed order in sync on add re-read without letting Enhance overwrite another device’s saved order', async () => {
+	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
+	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false, releaseRadio = () => {}, radioItems: object[] = [];
+	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (url.includes('/v1/radio')) {
+			await new Promise<void>((resolve) => (releaseRadio = resolve));
+			return Response.json({ items: radioItems });
+		}
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'PUT') {
+			const from = new URL(url).searchParams.get('from');
+			if (from && from !== hash(songs)) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			songs = (JSON.parse(init.body as string) as { track_mbids: string[] }).track_mbids;
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', 'Mix', { track_count: songs.length })] });
+	});
+
+	// 1. Move immediately after re-adding a remotely removed song succeeds (no false 409).
+	await store.read('a');
+	songs = [MBID(2)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	expect(songs).toEqual([MBID(2), MBID(1)]);
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(songs).toEqual([MBID(1), MBID(2)]);
+
+	// 2. Duplicate add refreshes display and confirmed; if another device restores the old order, moving row 4 conflicts instead of reversing rows 1–2.
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1), MBID(3), MBID(4)];
+	expect(await store.add('a', [MBID(1)])).toBe(true);
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	expect(await store.reorderTracks('a', [MBID(2), MBID(1), MBID(4), MBID(3)])).toBe(false);
+	expect(songs).toEqual([MBID(1), MBID(2), MBID(3), MBID(4)]);
+
+	// 3. A stale reorder queued behind a delayed add re-read still sends the pre-read precondition and is refused.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1)];
+	delayNextGet = true;
+	let before = calls().length;
+	let adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	let reordering = store.reorderTracks('a', [MBID(2), MBID(1)]);
+	releaseGet();
+	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2)));
+	expect(songs).toEqual([MBID(2), MBID(1)]);
+
+	songs = [MBID(1), MBID(2), MBID(3), MBID(4)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1), MBID(3), MBID(4)];
+	delayNextGet = true;
+	before = calls().length;
+	adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	reordering = store.reorderTracks('a', [MBID(1), MBID(2), MBID(4), MBID(3)]);
+	releaseGet();
+	expect(await Promise.all([adding, reordering])).toEqual([true, false]);
+	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2), MBID(3), MBID(4)));
+	expect(songs).toEqual([MBID(2), MBID(1), MBID(3), MBID(4)]);
+
+	// 4. Enhance passes its own captured precondition so a remote reorder during readRadio + mixed add is not overwritten.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	radioItems = [
+		{ mbid: MBID(3), track_id: MBID(3), title: 'S3', artist: 'A', available: true },
+		{ mbid: MBID(4), track_id: MBID(4), title: 'S4', artist: 'A', available: true }
+	];
+	const { enhancePlaylist } = await import('../catalogue/radio.js');
+	const enhancing = enhancePlaylist('a', { isCurrent: () => true } as never);
+	await vi.waitFor(() => expect(calls().some((call) => call.includes('/v1/radio'))).toBe(true));
+	expect(await store.add('a', [MBID(3)])).toBe(true);
+	songs = [MBID(3), MBID(2), MBID(1)];
+	releaseRadio();
+	await enhancing;
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1), MBID(4)]);
+});
+
+it('reconciles tracks and confirmed order after a Rename joins an Add re-read', async () => {
+	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
+	let name = 'Mix', songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;
+	const store = await loaded([row('a', name, { track_count: 2 })]);
+	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+		if (init.method === 'GET' && url.endsWith('/a')) {
+			if (delayNextGet) {
+				delayNextGet = false;
+				await new Promise<void>((resolve) => (releaseGet = resolve));
+			}
+			return Response.json({ ...row('a', name, { track_count: songs.length }), track_mbids: [...songs] });
+		}
+		if (init.method === 'POST') {
+			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
+			songs = [...new Set([...songs, ...track_mbids])];
+			return new Response(null, { status: 204 });
+		}
+		if (init.method === 'PATCH') {
+			name = (JSON.parse(init.body as string) as { name?: string }).name ?? name;
+			return Response.json(row('a', name, { track_count: songs.length }));
+		}
+		if (init.method === 'PUT') {
+			const from = new URL(url).searchParams.get('from');
+			if (from && from !== hash(songs)) return Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 });
+			songs = (JSON.parse(init.body as string) as { track_mbids: string[] }).track_mbids;
+			return new Response(null, { status: 204 });
+		}
+		return Response.json({ folders: [], playlists: [row('a', name, { track_count: songs.length })] });
+	});
+
+	// Re-add + Rename: server becomes [2, 3, 1]; tracks and confirmed order must reconcile to 3 rows, not stay at 2.
+	await store.read('a');
+	songs = [MBID(2), MBID(3)];
+	delayNextGet = true;
+	let before = calls().length;
+	let adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	let renaming = store.update('a', { name: 'Renamed' });
+	await turn();
+	expect(calls().slice(before).filter((call) => call.startsWith('PATCH'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, renaming])).toEqual([true, true]);
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(2), MBID(3), MBID(1)]));
+	expect(store.get('a')).toMatchObject({ name: 'Renamed', track_count: 3 });
+	expect(songs).toEqual([MBID(2), MBID(3), MBID(1)]);
+	expect(await store.reorderTracks('a', [MBID(3), MBID(2), MBID(1)])).toBe(true);
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1)]);
+
+	// Duplicate-only remote reorder + Rename: server stays [2, 1]; tracks and confirmed order must reconcile.
+	songs = [MBID(1), MBID(2)];
+	await store.read('a');
+	songs = [MBID(2), MBID(1)];
+	delayNextGet = true;
+	before = calls().length;
+	adding = store.add('a', [MBID(1)]);
+	await vi.waitFor(() => expect(calls().slice(before)).toEqual(['GET /v1/me/playlists/a']));
+	renaming = store.update('a', { name: 'Renamed 2' });
+	await turn();
+	expect(calls().slice(before).filter((call) => call.startsWith('PATCH'))).toEqual([]);
+	releaseGet();
+	expect(await Promise.all([adding, renaming])).toEqual([true, true]);
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(2), MBID(1)]));
+	expect(store.get('a')).toMatchObject({ name: 'Renamed 2', track_count: 2 });
+	expect(await store.reorderTracks('a', [MBID(1), MBID(2)])).toBe(true);
+	expect(songs).toEqual([MBID(1), MBID(2)]);
 });
 
 it('sends writes to one playlist one after another', async () => {
@@ -129,7 +832,1842 @@ it('sends writes to one playlist one after another', async () => {
 	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`]);
 	release();
 	await Promise.all([removed, order]);
-	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, 'PUT /v1/me/playlists/a/tracks/order']);
+	expect(calls().slice(2)).toEqual([`DELETE /v1/me/playlists/a/tracks/${MBID(1)}`, orderFrom(MBID(2))]);
+});
+
+/** A new order of playlist `a`, and the order it says it changes. */
+const orderFrom = (...songs: string[]) => `PUT /v1/me/playlists/a/tracks/order?from=${createHash('sha256').update(songs.join()).digest('hex')}`;
+
+it('says which order a new one changes, so that the server can keep the order of another device', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const [one, two, three, four] = [1, 2, 3, 4].map(MBID) as [string, string, string, string];
+	const answers: (Response | Error)[] = [];
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json(url.endsWith('/a') ? { ...row('a', 'Mix'), track_mbids: [one, two, three] } : { folders: [], playlists: [row('a', 'Mix')] });
+		const answer = answers.shift() ?? new Response(null, { status: 204 });
+		if (answer instanceof Error) throw answer;
+		return answer;
+	});
+	const edits = () => calls().filter((call) => !call.startsWith('GET'));
+	await store.read('a');
+	await Promise.all([store.add('a', [four]), store.removeTrack('a', two), store.reorderTracks('a', [four, one, three]), store.reorderTracks('a', [one, four, three])]);
+	expect(edits().slice(2)).toEqual([orderFrom(one, three, four), orderFrom(four, one, three)]);
+
+	// Refused, because another device was first. The move queued behind it was made from the same list, so it must not get through either.
+	await store.read('a');
+	answers.push(Response.json({ code: 'conflict', message: 'the list has changed' }, { status: 409 }));
+	await Promise.all([store.reorderTracks('a', [two, one, three]), store.reorderTracks('a', [two, three, one])]);
+	expect(edits().slice(4)).toEqual([orderFrom(one, two, three), orderFrom(one, two, three)]);
+
+	// Without an answer it can have been saved or not, so the next move, which has both, names no order.
+	await store.read('a');
+	answers.push(new TypeError('offline'));
+	await Promise.all([store.reorderTracks('a', [two, one, three]), store.reorderTracks('a', [two, three, one])]);
+	expect(edits().slice(6)).toEqual([orderFrom(one, two, three), 'PUT /v1/me/playlists/a/tracks/order']);
+});
+
+/** Two songs removed one right after another, then Sign out. An edit gets its answer only from `answer`. */
+const signOutAfterEdits = async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting: ((reply: Response) => void)[] = [], { signOut } = await import('../shell/sign-out.js');
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json({ folders: [], playlists: [row('a', 'Mix')] });
+		return url.endsWith('/logout') ? new Response(null, { status: 204 }) : new Promise<Response>((resolve) => waiting.push(resolve));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	const out = signOut(), sent = (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count));
+	await sent(1);
+	const answer = (at: number, reply = new Response(null, { status: 204 })) => waiting[at]!(reply);
+	return { store, out, sent, answer, writes: () => calls().filter((call) => !call.startsWith('GET')) };
+};
+const REMOVED = [1, 2].map((n) => `DELETE /v1/me/playlists/a/tracks/${MBID(n)}`), LOGOUT = 'POST /v1/session/logout';
+
+it('signs out only once every edit has its answer, also one made meanwhile', async () => {
+	const { store, out, sent, answer, writes } = await signOutAfterEdits();
+	answer(0);
+	await sent(2);
+	void store.create({ name: 'Late' });
+	await sent(3);
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists']);
+	answer(1);
+	await turn();
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists']);
+	answer(2, Response.json(row('b', 'Late'), { status: 201 }));
+	await out;
+	expect(writes()).toEqual([...REMOVED, 'POST /v1/me/playlists', LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('signs out after five seconds when an edit gets no answer', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, writes } = await signOutAfterEdits();
+		await vi.advanceTimersByTimeAsync(4500);
+		expect(writes()).toEqual(REMOVED.slice(0, 1));
+		await vi.advanceTimersByTimeAsync(1000);
+		await out;
+		expect(writes()).toEqual([REMOVED[0], LOGOUT]);
+		expect(window.location.href).toBe('/login');
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each([true, false])('does not end the session of someone who signed in while it waited (heard of it: %s)', async (heard) => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	switchAccount(heard);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
+it('signs out at once and only once when the member leaves the page during the wait', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	// Nothing runs after this event in a page that is closed, so hand off immediately via SW leave (no unlocked keepalive fetch).
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).toEqual([REMOVED[0]]);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	// Back brings the page back as it was.
+	window.dispatchEvent(new Event('pagehide'));
+	window.dispatchEvent(new Event('pageshow'));
+	answer(0);
+	await out;
+	await turn();
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/login');
+});
+
+it.each([true, false])('sends no sign-out for someone who signed in before the page was left (heard of it: %s)', async (heard) => {
+	const { answer, out, writes } = await signOutAfterEdits();
+	await turn();
+	switchAccount(heard);
+	window.dispatchEvent(new Event('pagehide'));
+	answer(0);
+	await out;
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(0);
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+it('reloads instead of redirecting to login when someone else signed in before pageshow', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).toEqual([REMOVED[0]]);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	switchAccount(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await turn();
+	expect(reload).toHaveBeenCalledOnce();
+	expect(window.location.href).toBe('/library');
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	answer(0);
+	await out;
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(1);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
+it('sends no sign-out on pagehide while an auth transition marker is pending', async () => {
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	kept.set(`${PENDING_PREFIX}pending-1`, '');
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(0);
+	expect(writes()).not.toContain(LOGOUT);
+	kept.delete(`${PENDING_PREFIX}pending-1`);
+	switchAccount(false);
+	answer(0);
+	await out;
+	expect(swMessages.filter((msg) => msg.type === 'leave')).toHaveLength(0);
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+const signOutWithSw = async (statusReply = true, hasOther = false, throwOnLeave = false) => {
+	const messages: Array<{ type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string }> = [];
+	const order: string[] = [];
+	const swState = {
+		heldWatchLock: false,
+		watchLockReleased: false,
+		heldLiveLock: false,
+		liveLockReleased: false,
+		statusReply
+	};
+	onPendingMarker = (op) => order.push(`marker:${op}`);
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; lock?: string; path?: string; base?: string; fromGen?: string; nextGen?: string; binding?: string; verifyBinding?: boolean }, ports?: MessagePort[]) => {
+			if (data.type === 'leave' && throwOnLeave) throw new Error('SW unreachable');
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther });
+			else if (data.type === 'status') ports?.[0]?.postMessage({ ok: swState.statusReply });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	const registration = { active: worker, waiting: null, installing: null };
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				if (name.startsWith('nntune.signout.live.')) {
+					swState.heldLiveLock = true;
+					order.push('live:acquire');
+					try {
+						return await cb({ name, mode: 'exclusive' });
+					} finally {
+						swState.heldLiveLock = false;
+						swState.liveLockReleased = true;
+						order.push('live:release');
+					}
+				}
+				if (name.startsWith('nntune.signout.watch.')) {
+					swState.heldWatchLock = true;
+					try {
+						return await cb({ name, mode: 'exclusive' });
+					} finally {
+						swState.heldWatchLock = false;
+						swState.watchLockReleased = true;
+					}
+				}
+				return cb({ name, mode: 'shared' });
+			}
+		},
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => registration),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const harness = await signOutAfterEdits();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	await turn();
+	return { ...harness, messages, swState, worker, order };
+};
+
+it('arms the service worker watchdog while holding the watch lock until normal completion cancels it', async () => {
+	const { out, sent, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	expect(arm).toMatchObject({
+		type: 'arm',
+		base: 'https://api.example.test',
+		path: '/v1/session/logout',
+		fromGen: 'first',
+		nextGen: expect.any(String),
+		lock: expect.stringMatching(/^nntune\.signout\.watch\./)
+	});
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen
+	});
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!).leftAt).toBeUndefined();
+	expect(swState.heldWatchLock).toBe(true);
+	expect(writes()).toEqual([REMOVED[0]]);
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	expect(swState.watchLockReleased).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(fetchMock.mock.calls.at(-1)![1]?.keepalive).toBeUndefined();
+	expect(writes()).toEqual([...REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('routes armed single-tab pagehide through the service worker leave message and checks status on pageshow', async () => {
+	const { out, answer, writes, messages, swState, order } = await signOutWithSw(true, false);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	expect(order.indexOf('live:acquire')).toBeGreaterThanOrEqual(0);
+	expect(order.indexOf('live:acquire')).toBeLessThan(order.indexOf('marker:write'));
+	expect(swState.heldLiveLock).toBe(true);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages).toContainEqual({
+		type: 'leave',
+		id: arm.id,
+		base: 'https://api.example.test',
+		path: '/v1/session/logout',
+		fromGen: 'first',
+		nextGen: arm.nextGen
+	});
+	expect(writes()).not.toContain(LOGOUT);
+	await Promise.resolve();
+	expect(swState.liveLockReleased).toBe(true);
+	expect(swState.watchLockReleased).toBe(true);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(arm.nextGen);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen,
+		leftAt: expect.any(Number)
+	});
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(messages.some((msg) => msg.type === 'status' && msg.id === arm.id)).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/login');
+	answer(0);
+});
+
+it('keeps PENDING_SIGN_OUT_KEY without sending an unlocked keepalive fetch when SW leave postMessage throws', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw(true, false, true);
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	window.dispatchEvent(new Event('pagehide'));
+	expect(writes()).toEqual([REMOVED[0]]);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	await Promise.resolve();
+	expect(swState.liveLockReleased).toBe(true);
+	expect(swState.watchLockReleased).toBe(true);
+	const savedMarker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+	expect(savedMarker).toMatchObject({
+		id: arm.id,
+		path: '/v1/session/logout',
+		from: 'first',
+		gen: arm.nextGen
+	});
+	expect(savedMarker.leftAt).toBeUndefined();
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(reload).toHaveBeenCalledOnce();
+	answer(0);
+});
+
+const setupSlowSw = async () => {
+	const messages: Array<{ type: string; id?: string; nextGen?: string }> = [];
+	const swState = { heldLiveLock: false, liveLockReleased: false, heldWatchLock: false, watchLockReleased: false };
+	let resolveReg!: (reg: object) => void;
+	let rejectReg!: (error: Error) => void;
+	const regPromise = new Promise<object>((resolve, reject) => {
+		resolveReg = resolve;
+		rejectReg = reject;
+	});
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string; nextGen?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
+			else if (data.type === 'status' || data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown;
+				if (name.startsWith('nntune.signout.live.')) {
+					swState.heldLiveLock = true;
+					try { return await cb({ name, mode: 'exclusive' }); } finally {
+						swState.heldLiveLock = false;
+						swState.liveLockReleased = true;
+					}
+				}
+				if (name.startsWith('nntune.signout.watch.')) {
+					swState.heldWatchLock = true;
+					try { return await cb({ name, mode: 'exclusive' }); } finally {
+						swState.heldWatchLock = false;
+						swState.watchLockReleased = true;
+					}
+				}
+				return cb({ name, mode: 'shared' });
+			}
+		},
+		serviceWorker: {
+			controller: null,
+			register: vi.fn(() => regPromise),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	return {
+		afterEdits,
+		messages,
+		swState,
+		worker,
+		resolveReg: () => resolveReg({ active: worker, waiting: null, installing: null }),
+		rejectReg: () => rejectReg(new Error('blocked')),
+		resolveEdit: () => resolveEdit(new Response(null, { status: 204 }))
+	};
+};
+
+it('writes PENDING_SIGN_OUT_KEY without leftAt, rotates generation, releases liveLock, and sends no keepalive fetch on pagehide while SW registration is pending', async () => {
+	const { afterEdits, swState, resolveEdit } = await setupSlowSw();
+	const reload = vi.fn();
+	Object.assign(window, { location: { href: '/library', reload } });
+	const onWait = vi.fn();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first', onWait);
+	expect(onWait).toHaveBeenCalledOnce();
+	await turn();
+	expect(swState.heldLiveLock).toBe(true);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(send).not.toHaveBeenCalled();
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	await Promise.resolve();
+	expect(swState.liveLockReleased).toBe(true);
+	const marker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+	expect(marker).toMatchObject({ path: '/v1/session/logout', from: 'first' });
+	expect(marker.leftAt).toBeUndefined();
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(marker.gen);
+	expect(marker.gen).not.toBe('first');
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(false);
+	expect(reload).toHaveBeenCalledOnce();
+	resolveEdit();
+});
+
+it('cancels pending sign-out immediately without calling signOut when another account signs in while SW registration is pending', async () => {
+	prove(BINDING_A, 'first');
+	const { afterEdits, swState, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+	sessions = () => Response.json({ session_binding: BINDING_B, same_member: false, ended: false });
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(swState.liveLockReleased).toBe(true);
+	resolveEdit();
+});
+
+it('waits for pending edits and signs out once when staying open while SW registration is pending', async () => {
+	const { afterEdits, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	expect(send).not.toHaveBeenCalled();
+	resolveEdit();
+	expect(await out).toBe(true);
+	expect(send).toHaveBeenCalledOnce();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+});
+
+it('arms and hands off via SW leave when a slow-installing SW activates mid-wait', async () => {
+	const { afterEdits, messages, resolveReg, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	resolveReg();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'leave' && msg.id === arm.id)).toBe(true);
+	expect(send).not.toHaveBeenCalled();
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({ id: arm.id, leftAt: expect.any(Number) });
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(true);
+	resolveEdit();
+});
+
+it.each([false, true])('wakes inTurn immediately when SW registration rejects mid-wait (switched=%s)', async (switched) => {
+	if (switched) prove(BINDING_A, 'first');
+	const { afterEdits, rejectReg, resolveEdit } = await setupSlowSw();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	if (switched) {
+		sessions = () => Response.json({ session_binding: BINDING_B, same_member: false, ended: false });
+		switchAccount(false);
+	}
+	rejectReg();
+	if (switched) {
+		expect(await out).toBe(false);
+		expect(send).not.toHaveBeenCalled();
+	} else {
+		expect(await out).toBe(true);
+		expect(send).toHaveBeenCalledOnce();
+	}
+	resolveEdit();
+});
+
+const BINDING_A = `${'A'.repeat(42)}A`;
+const BINDING_B = `${'B'.repeat(42)}A`;
+
+const setupVerifiedBindingSignOut = async () => {
+	sessions = () => Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	return {
+		afterEdits,
+		resolveEdit: () => resolveEdit(new Response(null, { status: 204 }))
+	};
+};
+
+it('continues, re-arms SW with a fresh watchId, and completes sign-out when generation rotates but session_binding stays BINDING_A', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	let markerDuringSignOut: string | undefined;
+	const send = vi.fn(async (_send: typeof fetch, isCurrent?: () => boolean) => {
+		markerDuringSignOut = kept.get(PENDING_SIGN_OUT_KEY);
+		expect(isCurrent?.()).toBe(true);
+		return true;
+	});
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	await turn();
+	const firstArm = swMessages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+	const secondArm = swMessages.filter((msg) => msg.type === 'arm')[1]!;
+	expect(secondArm.id).not.toBe(firstArm.id);
+	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === firstArm.id)).toBe(true);
+	expect(send).not.toHaveBeenCalled();
+	resolveEdit();
+	expect(await out).toBe(true);
+	expect(JSON.parse(markerDuringSignOut!)).toMatchObject({ id: secondArm.id, from: 'first+', binding: BINDING_A });
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(send).toHaveBeenCalledOnce();
+});
+
+it('aborts without calling signOut or throwing when generation rotates and session_binding becomes BINDING_B', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	sessions = () => Response.json({ session_binding: BINDING_B, same_member: false, ended: false });
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	resolveEdit();
+});
+
+it('aborts without calling signOut or throwing when generation rotates and session probe returns 401', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	sessions = () => new Response(null, { status: 401 });
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	resolveEdit();
+});
+
+it('fails closed and rejects with Sign-out interrupted when session probe returns 500 after generation rotation', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await turn();
+	sessions = () => new Response(null, { status: 500 });
+	switchAccount(true);
+	await expect(out).rejects.toThrow('Sign-out interrupted');
+	expect(send).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	resolveEdit();
+});
+
+it('passes a live isCurrent callback after re-verification that turns false if generation rotates again before revoke confirmation', async () => {
+	const { afterEdits, resolveEdit } = await setupVerifiedBindingSignOut();
+	let checkCurrent: (() => boolean) | undefined;
+	const send = vi.fn(async (_send: typeof fetch, isCurrent?: () => boolean) => {
+		checkCurrent = isCurrent;
+		expect(isCurrent?.()).toBe(true);
+		switchAccount(false);
+		expect(isCurrent?.()).toBe(false);
+		return false;
+	});
+	const out = afterEdits('/v1/session/revoke-all', send, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	await turn();
+	switchAccount(true);
+	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+	resolveEdit();
+	expect(await out).toBe(false);
+	expect(checkCurrent).toBeTypeOf('function');
+	expect(send).toHaveBeenCalledOnce();
+});
+
+const trackAuthLock = () => {
+	let activeAuthLocks = 0;
+	const locks = {
+		request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+			const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+			const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+			if (name !== AUTH_LOCK) return cb({ name, mode: opts?.mode ?? 'exclusive' });
+			if (opts?.ifAvailable && opts.mode === 'exclusive' && activeAuthLocks > 0) return cb(null);
+			activeAuthLocks++;
+			try { return await cb({ name, mode: opts?.mode ?? 'shared' }); } finally { activeAuthLocks--; }
+		}
+	};
+	vi.stubGlobal('navigator', { ...globalThis.navigator, locks });
+	return { locks, isHeld: () => activeAuthLocks > 0 };
+};
+
+it('does not probe /v1/me/likes/session on load() and does not hold AUTH_LOCK across a stalled session binding probe on afterEdits() entry', async () => {
+	const { locks, isHeld } = trackAuthLock();
+	let sessionCalls = 0;
+	let exclusiveAvailable: boolean | undefined;
+	let resolveEdit: ((reply: Response) => void) | undefined;
+	let resolveSession!: (response: Response) => void;
+	let out: Promise<boolean> | undefined;
+	const pendingSession = new Promise<Response>((resolve) => (resolveSession = resolve));
+	sessions = () => {
+		sessionCalls++;
+		return pendingSession as unknown as Response;
+	};
+	try {
+		const store = await loaded([row('a', 'Mix')]);
+		await turn();
+		expect(sessionCalls).toBe(0);
+		const { afterEdits } = await import('./member-playlists.svelte.js');
+		fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+			if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+			if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+			return new Promise<Response>((resolve) => (resolveEdit = resolve));
+		});
+		void store.removeTrack('a', MBID(1));
+		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+		out = afterEdits('/v1/session/logout', async () => true, 'first');
+		await vi.waitFor(() => expect(sessionCalls).toBe(1));
+		await turn();
+		expect(isHeld()).toBe(false);
+		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
+		expect(exclusiveAvailable).toBe(true);
+		resolveEdit?.(new Response(null, { status: 204 }));
+		expect(await out).toBe(true);
+	} finally {
+		resolveEdit?.(new Response(null, { status: 204 }));
+		resolveSession(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+		await out?.catch(() => {});
+	}
+});
+
+it('uses LIBRARY_OWNER_KEY synchronously on afterEdits() entry without probing /v1/me/likes/session until generation rotates', async () => {
+	let sessionCalls = 0;
+	sessions = () => {
+		sessionCalls++;
+		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	};
+	prove(BINDING_A, 'first');
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	expect(sessionCalls).toBe(0);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	expect(sessionCalls).toBe(0);
+	switchAccount(true);
+	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+	resolveEdit(new Response(null, { status: 204 }));
+	expect(await out).toBe(true);
+	expect(sessionCalls).toBe(1);
+	expect(send).toHaveBeenCalledOnce();
+});
+
+it.each([0, 100])('preserves both queued track removals across a generation rotation when session_binding stays BINDING_A (probe delay %d ms)', async (probeDelay) => {
+	prove(BINDING_A, 'first');
+	sessions = () => new Promise<Response>((resolve) => {
+		setTimeout(() => resolve(Response.json({ session_binding: BINDING_A, same_member: true, ended: false })), probeDelay);
+	}) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const events: string[] = [];
+	const signals: AbortSignal[] = [];
+	const headersSeen: Array<string | null> = [];
+	const pendingEdits: Array<() => void> = [];
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) {
+			events.push('logout');
+			return Promise.resolve(new Response(null, { status: 204 }));
+		}
+		const n = events.filter((e) => e.startsWith('start-')).length + 1;
+		events.push(`start-${n}`);
+		if (init.signal) signals.push(init.signal);
+		headersSeen.push(new Headers(init.headers).get('x-nntune-session-binding'));
+		return new Promise<Response>((resolve) => {
+			pendingEdits.push(() => {
+				events.push(`done-${n}`);
+				resolve(new Response(null, { status: 204 }));
+			});
+		});
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(pendingEdits).toHaveLength(1));
+	const out = afterEdits('/v1/session/logout', async (sendFn) => {
+		await sendFn('https://api.example.test/v1/session/logout', { method: 'POST' });
+		return true;
+	}, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await turn();
+	expect(signals[0]?.aborted).toBe(false);
+	pendingEdits[0]!();
+	await vi.waitFor(() => expect(pendingEdits).toHaveLength(2));
+	expect(headersSeen[1]).toBe(BINDING_A);
+	expect(events).not.toContain('logout');
+	pendingEdits[1]!();
+	expect(await out).toBe(true);
+	expect(events).toEqual(['start-1', 'done-1', 'start-2', 'done-2', 'logout']);
+});
+
+it('aborts the held track removal wire and never sends the second removal or logout when session_binding switches to BINDING_B', async () => {
+	prove(BINDING_A, 'first');
+	sessions = () => Response.json({ session_binding: BINDING_B, same_member: false, ended: false });
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const signals: AbortSignal[] = [];
+	let sends = 0;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		sends++;
+		if (init.signal) signals.push(init.signal);
+		return new Promise<Response>(() => {});
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(sends).toBe(1));
+	const logoutSpy = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', logoutSpy, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	expect(await out).toBe(false);
+	expect(signals[0]?.aborted).toBe(true);
+	expect(sends).toBe(1);
+	expect(logoutSpy).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+});
+
+it('hands off via SW leave with verifyBinding and binding without overwriting AUTH_GENERATION_KEY when pagehide fires during likes/session verification', async () => {
+	prove(BINDING_A, 'first');
+	let resolveProbe!: (res: Response) => void;
+	sessions = () => new Promise<Response>((resolve) => (resolveProbe = resolve)) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	await turn();
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	const arm = swMessages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	const rotatedGen = window.localStorage.getItem(AUTH_GENERATION_KEY);
+	await vi.waitFor(() => expect(resolveProbe).toBeTypeOf('function'));
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages).toContainEqual({
+		type: 'leave',
+		id: arm.id,
+		base: 'https://api.example.test',
+		path: '/v1/session/logout',
+		fromGen: 'first',
+		nextGen: rotatedGen,
+		binding: BINDING_A,
+		verifyBinding: true
+	});
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe(rotatedGen);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		id: arm.id,
+		from: 'first',
+		gen: rotatedGen,
+		binding: BINDING_A,
+		leftAt: expect.any(Number)
+	});
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(true);
+	resolveProbe(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+	resolveEdit();
+});
+
+it('cancels the SW watch and sends no leave on pagehide during generation rotation when no session_binding is known', async () => {
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Promise<Response>(() => {}) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	const arm = swMessages.find((msg) => msg.type === 'arm')!;
+	switchAccount(false);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.some((msg) => msg.type === 'leave')).toBe(false);
+	expect(swMessages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	const saved = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY) ?? 'null') as { id: string; from: string; gen: string } | null;
+	expect(saved).toMatchObject({ id: arm.id, from: 'first' });
+	expect(saved!.from).not.toBe(window.localStorage.getItem(AUTH_GENERATION_KEY));
+	expect(saved!.gen).not.toBe(window.localStorage.getItem(AUTH_GENERATION_KEY));
+	expect(await out).toBe(false);
+	resolveEdit();
+});
+
+it('times out a stalled session re-verification probe without holding AUTH_LOCK and rejects with Sign-out interrupted', async () => {
+	const { locks, isHeld } = trackAuthLock();
+	let stallSession = false;
+	let initialCalls = 0;
+	let stalledCalls = 0;
+	let authLockHeldDuringFetch: boolean | undefined;
+	let exclusiveAvailable: boolean | undefined;
+	let resolveSession!: (response: Response) => void;
+	const pendingSession = new Promise<Response>((resolve) => (resolveSession = resolve));
+	sessions = () => {
+		if (!stallSession) {
+			initialCalls++;
+			return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+		}
+		stalledCalls++;
+		authLockHeldDuringFetch = isHeld();
+		return pendingSession as unknown as Response;
+	};
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const store = await loaded([row('a', 'Mix')]);
+		await turn();
+		const { afterEdits } = await import('./member-playlists.svelte.js');
+		let resolveEdit!: (reply: Response) => void;
+		fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+			if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+			if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+			return new Promise<Response>((resolve) => (resolveEdit = resolve));
+		});
+		void store.removeTrack('a', MBID(1));
+		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+		const send = vi.fn(async () => true);
+		const out = afterEdits('/v1/session/logout', send, 'first');
+		const rejection = out.then(() => null, (cause: unknown) => cause);
+		await vi.waitFor(() => expect(initialCalls).toBe(1));
+		await turn();
+		stallSession = true;
+		switchAccount(true);
+		await vi.waitFor(() => expect(stalledCalls).toBe(1));
+		exclusiveAvailable = Boolean(await locks.request(AUTH_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock: object | null) => Boolean(lock)));
+		expect(authLockHeldDuringFetch).toBe(false);
+		expect(exclusiveAvailable).toBe(true);
+		await vi.advanceTimersByTimeAsync(10_500);
+		expect(await rejection).toBeInstanceOf(Error);
+		expect((await rejection as Error).message).toBe('Sign-out interrupted');
+		expect(send).not.toHaveBeenCalled();
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		resolveEdit(new Response(null, { status: 204 }));
+	} finally {
+		resolveSession(Response.json({ session_binding: BINDING_A, same_member: true, ended: false }));
+		vi.useRealTimers();
+	}
+});
+
+it('starts /v1/me/likes/session in parallel with read() and captures session_binding when likes/session takes 2500 ms', async () => {
+	kept.delete(LIBRARY_OWNER_KEY);
+	let sessionCalls = 0;
+	let resolvePlaylist!: (reply: Response) => void;
+	sessions = () => {
+		sessionCalls++;
+		return new Promise<Response>((resolve) => {
+			setTimeout(() => resolve(Response.json({ session_binding: BINDING_A, same_member: true, ended: false })), 2500);
+		}) as unknown as Response;
+	};
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const store = await loaded([row('a', 'Mix')]);
+		const { afterEdits } = await import('./member-playlists.svelte.js');
+		fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolvePlaylist = resolve)));
+		const reading = store.read('a');
+		await vi.waitFor(() => expect(resolvePlaylist).toBeTypeOf('function'));
+		expect(sessionCalls).toBe(1);
+		await vi.advanceTimersByTimeAsync(2600);
+		resolvePlaylist(Response.json({ ...row('a', 'Mix'), track_mbids: [MBID(1)] }));
+		await reading;
+		let resolveEdit!: () => void;
+		fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+			if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+			return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+		});
+		swMessages = [];
+		void store.removeTrack('a', MBID(1));
+		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+		const out = afterEdits('/v1/session/logout', async () => true, 'first');
+		await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+		expect(swMessages.find((msg) => msg.type === 'arm')).toMatchObject({ binding: BINDING_A });
+		expect(sessionCalls).toBe(1);
+		resolveEdit();
+		expect(await out).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it('succeeds re-verification when AUTH_LOCK is held for 2500 ms and likes/session takes 2500 ms', async () => {
+	prove(BINDING_A, 'first');
+	let holdLock = false;
+	let releaseLock: (() => void) | undefined;
+	let probeCalls = 0;
+	const locks = {
+		request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+			const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+			const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+			if (name === AUTH_LOCK && holdLock) {
+				if (opts?.ifAvailable) return cb(null);
+				await new Promise<void>((resolve) => {
+					releaseLock = resolve;
+					setTimeout(() => {
+						holdLock = false;
+						resolve();
+					}, 2500);
+				});
+			}
+			return cb({ name, mode: opts?.mode ?? 'shared' });
+		}
+	};
+	vi.stubGlobal('navigator', { ...globalThis.navigator, locks });
+	sessions = () => {
+		probeCalls++;
+		return new Promise<Response>((resolve) => {
+			setTimeout(() => resolve(Response.json({ session_binding: BINDING_A, same_member: true, ended: false })), 2500);
+		}) as unknown as Response;
+	};
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const store = await loaded([row('a', 'Mix')]);
+		const { afterEdits } = await import('./member-playlists.svelte.js');
+		let resolveEdit!: () => void;
+		fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+			if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+			return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+		});
+		swMessages = [];
+		void store.removeTrack('a', MBID(1));
+		await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+		const send = vi.fn(async () => true);
+		const out = afterEdits('/v1/session/logout', send, 'first');
+		await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+		holdLock = true;
+		switchAccount(true);
+		await vi.advanceTimersByTimeAsync(2600);
+		await vi.waitFor(() => expect(probeCalls).toBe(1));
+		await vi.advanceTimersByTimeAsync(2600);
+		await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+		resolveEdit();
+		expect(await out).toBe(true);
+		expect(send).toHaveBeenCalledOnce();
+	} finally {
+		releaseLock?.();
+		vi.useRealTimers();
+	}
+});
+
+it('rejects with Sign-out interrupted and displays Could not sign out toast when originalBinding is missing at rotation', async () => {
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Response(null, { status: 500 });
+	const { out, writes, answer } = await signOutAfterEdits();
+	await turn();
+	switchAccount(true);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+	expect((await toasts()).map(({ message }) => message)).toContain('Could not sign out. Please try again.');
+	answer(0);
+});
+
+it.each([
+	{ status: 401, expectLogout: true, expectToast: false },
+	{ status: 200, expectLogout: false, expectToast: false },
+	{ status: 500, expectLogout: false, expectToast: true }
+] as const)('open tab without originalBinding handles runAuthMutation HTTP $status accurately', async ({ status, expectLogout, expectToast }) => {
+	let exclusiveHeld = false;
+	const waiters: Array<() => void> = [];
+	const releaseExclusive = () => {
+		exclusiveHeld = false;
+		const ready = waiters.splice(0);
+		for (const wake of ready) wake();
+	};
+	vi.stubGlobal('navigator', {
+		...globalThis.navigator,
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+				if (name !== AUTH_LOCK) return cb({ name, mode: opts?.mode ?? 'exclusive' });
+				const mode = opts?.mode ?? 'exclusive';
+				if (opts?.ifAvailable) return cb(exclusiveHeld ? null : { name, mode });
+				while (exclusiveHeld) await new Promise<void>((resolve) => waiters.push(resolve));
+				if (mode === 'exclusive') exclusiveHeld = true;
+				try {
+					return await cb({ name, mode });
+				} finally {
+					if (mode === 'exclusive') releaseExclusive();
+				}
+			}
+		}
+	});
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Promise<Response>(() => {}) as unknown as Response;
+	const { out, writes, answer } = await signOutAfterEdits();
+	await turn();
+	await vi.waitFor(() => expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true));
+	const { runAuthMutation } = await import('../auth-fence.js');
+	await runAuthMutation(new AbortController().signal, async () => new Response(null, { status }));
+	if (expectLogout) {
+		await vi.waitFor(() => expect(writes()).toContain(REMOVED[0]));
+		answer(0);
+		await vi.waitFor(() => expect(writes()).toContain(REMOVED[1]));
+		answer(1);
+		await out;
+		expect(writes()).toEqual([...REMOVED, LOGOUT]);
+		expect(window.location.href).toBe('/login');
+	} else {
+		await out;
+		expect(writes()).not.toContain(LOGOUT);
+		expect(window.location.href).toBe('/library');
+		answer(0);
+	}
+	const messages = (await toasts()).map(({ message }) => message);
+	if (expectToast) expect(messages).toContain('Could not sign out. Please try again.');
+	else expect(messages).not.toContain('Could not sign out. Please try again.');
+});
+
+it('hands off via SW leave when session re-verification rejects right before pagehide', async () => {
+	prove(BINDING_A, 'first');
+	let rejectProbe!: (error: Error) => void;
+	sessions = () => new Promise<Response>((_, reject) => (rejectProbe = reject)) as unknown as Response;
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		if (init.method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(rejectProbe).toBeTypeOf('function'));
+	rejectProbe(new TypeError('Load failed'));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	window.dispatchEvent(new Event('pagehide'));
+	expect(swMessages.some((msg) => msg.type === 'leave' && msg.verifyBinding === true && msg.binding === BINDING_A)).toBe(true);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({ binding: BINDING_A, leftAt: expect.any(Number) });
+	window.dispatchEvent(new Event('pageshow'));
+	expect(await out).toBe(true);
+	resolveEdit();
+});
+
+it('fails closed with Sign-out interrupted after the grace period when session re-verification rejects without pagehide', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		prove(BINDING_A, 'first');
+		sessions = () => Promise.reject(new TypeError('Load failed')) as unknown as Response;
+		const { out, writes, answer } = await signOutAfterEdits();
+		await turn();
+		switchAccount(true);
+		await vi.advanceTimersByTimeAsync(2_100);
+		await out;
+		expect(writes()).not.toContain(LOGOUT);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect((await toasts()).map(({ message }) => message)).toContain('Could not sign out. Please try again.');
+		answer(0);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+const threeRemovals = async () => {
+	const store = await loaded([row('a', 'Mix')]), waiting: ((reply: Response) => void)[] = [], { signOut } = await import('../shell/sign-out.js');
+	fetchMock.mockImplementation(async (url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Response.json({ folders: [], playlists: [row('a', 'Mix')] });
+		return url.endsWith('/logout') ? new Response(null, { status: 204 }) : new Promise<Response>((resolve) => waiting.push(resolve));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	void store.removeTrack('a', MBID(1));
+	void store.removeTrack('a', MBID(2));
+	void store.removeTrack('a', MBID(3));
+	const out = signOut(), sent = (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count));
+	await sent(1);
+	const answer = (at: number, reply = new Response(null, { status: 204 })) => waiting[at]!(reply);
+	return { out, sent, answer, writes: () => calls().filter((call) => !call.startsWith('GET')) };
+};
+const THREE_REMOVED = [1, 2, 3].map((n) => `DELETE /v1/me/playlists/a/tracks/${MBID(n)}`);
+
+it('preserves queued edits in order across two same-session rotations while the first DELETE is held', async () => {
+	prove(BINDING_A, 'first');
+	let probeCount = 0;
+	sessions = () => {
+		probeCount++;
+		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	};
+	const { out, sent, answer, writes } = await threeRemovals();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(1));
+	await turn();
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(2));
+	await turn();
+	answer(0);
+	await sent(2);
+	answer(1);
+	await sent(3);
+	answer(2);
+	await out;
+	expect(writes()).toEqual([...THREE_REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('preserves remaining queued edits without duplicating an in-flight resumed DELETE on a second rotation', async () => {
+	prove(BINDING_A, 'first');
+	let probeCount = 0;
+	sessions = () => {
+		probeCount++;
+		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	};
+	const { out, sent, answer, writes } = await threeRemovals();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(1));
+	await turn();
+	answer(0);
+	await sent(2);
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(2));
+	await turn();
+	answer(1);
+	await sent(3);
+	answer(2);
+	await out;
+	expect(writes()).toEqual([...THREE_REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('aborts queued edits and skips logout when a second rotation reveals a real account switch', async () => {
+	prove(BINDING_A, 'first');
+	let probeCount = 0;
+	let currentBinding = BINDING_A;
+	sessions = () => {
+		probeCount++;
+		return Response.json({ session_binding: currentBinding, same_member: currentBinding === BINDING_A, ended: false });
+	};
+	const { out, answer, writes } = await threeRemovals();
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(1));
+	await turn();
+	currentBinding = BINDING_B;
+	switchAccount(true);
+	await vi.waitFor(() => expect(probeCount).toBe(2));
+	await turn();
+	answer(0);
+	await out;
+	expect(writes()).toEqual([THREE_REMOVED[0]]);
+	expect(window.location.href).toBe('/library');
+});
+
+it('preserves queued edits in order across two locked 401 rotations without originalBinding', async () => {
+	let exclusiveHeld = false;
+	const waiters: Array<() => void> = [];
+	const releaseExclusive = () => {
+		exclusiveHeld = false;
+		const ready = waiters.splice(0);
+		for (const wake of ready) wake();
+	};
+	vi.stubGlobal('navigator', {
+		...globalThis.navigator,
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => {
+				const opts = typeof optsOrCb === 'function' ? undefined : (optsOrCb as LockOptions | undefined);
+				const cb = (typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object | null) => unknown;
+				if (name !== AUTH_LOCK) return cb({ name, mode: opts?.mode ?? 'exclusive' });
+				const mode = opts?.mode ?? 'exclusive';
+				if (opts?.ifAvailable) return cb(exclusiveHeld ? null : { name, mode });
+				while (exclusiveHeld) await new Promise<void>((resolve) => waiters.push(resolve));
+				if (mode === 'exclusive') exclusiveHeld = true;
+				try {
+					return await cb({ name, mode });
+				} finally {
+					if (mode === 'exclusive') releaseExclusive();
+				}
+			}
+		}
+	});
+	kept.delete(LIBRARY_OWNER_KEY);
+	sessions = () => new Promise<Response>(() => {}) as unknown as Response;
+	const { out, sent, answer, writes } = await threeRemovals();
+	const markerId = () => (JSON.parse(kept.get(PENDING_SIGN_OUT_KEY) ?? 'null') as { id?: string } | null)?.id;
+	await vi.waitFor(() => expect(markerId()).toBeTruthy());
+	const id0 = markerId();
+	const { runAuthMutation } = await import('../auth-fence.js');
+	await runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+	await vi.waitFor(() => expect(markerId() && markerId() !== id0).toBe(true));
+	const id1 = markerId();
+	await runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+	await vi.waitFor(() => expect(markerId() && markerId() !== id1).toBe(true));
+	answer(0);
+	await sent(2);
+	answer(1);
+	await sent(3);
+	answer(2);
+	await out;
+	expect(writes()).toEqual([...THREE_REMOVED, LOGOUT]);
+	expect(window.location.href).toBe('/login');
+});
+
+it('preserves concurrent mixed add() edits to two playlists across a rejected 401 rotation when one finishes earlier', async () => {
+	prove(BINDING_A, 'first');
+	sessions = () => Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	const store = await loaded([row('a', 'Mix A'), row('b', 'Mix B')]);
+	fetchMock
+		.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix A'), track_mbids: [MBID(1)] }))
+		.mockResolvedValueOnce(Response.json({ ...row('b', 'Mix B'), track_mbids: [MBID(1)] }));
+	await store.read('a');
+	await store.read('b');
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const heldRemovals: Array<() => void> = [];
+	let releaseReadB!: () => void;
+	const added: string[] = [];
+	let finishedAddA = false;
+	fetchMock.mockImplementation((url: string, init: RequestInit) => {
+		const path = url.replace('https://api.example.test', '');
+		if (init.method === 'DELETE') {
+			return new Promise<Response>((resolve) => heldRemovals.push(() => resolve(new Response(null, { status: 204 }))));
+		}
+		if (init.method === 'GET' && path === '/v1/me/playlists/a') {
+			return Promise.resolve(Response.json({ ...row('a', 'Mix A'), track_mbids: [MBID(1)] }));
+		}
+		if (init.method === 'GET' && path === '/v1/me/playlists/b') {
+			return new Promise<Response>((resolve) => {
+				releaseReadB = () => resolve(Response.json({ ...row('b', 'Mix B'), track_mbids: [MBID(1)] }));
+			});
+		}
+		if (init.method === 'POST' && path.endsWith('/tracks')) {
+			added.push(path);
+			if (path === '/v1/me/playlists/a/tracks') finishedAddA = true;
+			return Promise.resolve(new Response(null, { status: 204 }));
+		}
+		return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix A'), row('b', 'Mix B')] }));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(9));
+	void store.removeTrack('b', MBID(9));
+	await vi.waitFor(() => expect(heldRemovals).toHaveLength(2));
+	void store.add('a', [MBID(1), MBID(2)]);
+	void store.add('b', [MBID(1), MBID(3)]);
+	const send = vi.fn(async () => true);
+	const out = afterEdits('/v1/session/logout', send, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	switchAccount(true);
+	await vi.waitFor(() => expect(swMessages.filter((msg) => msg.type === 'arm').length).toBeGreaterThanOrEqual(2));
+	for (const release of heldRemovals) release();
+	await vi.waitFor(() => expect(finishedAddA).toBe(true));
+	await vi.waitFor(() => expect(releaseReadB).toBeTypeOf('function'));
+	await turn();
+	releaseReadB();
+	expect(await out).toBe(true);
+	expect(added).toEqual(['/v1/me/playlists/a/tracks', '/v1/me/playlists/b/tracks']);
+	expect(send).toHaveBeenCalledOnce();
+});
+
+it('warms captureSessionBinding() from write() when LIBRARY_OWNER_KEY does not match the current generation', async () => {
+	kept.delete(LIBRARY_OWNER_KEY);
+	let sessionCalls = 0;
+	sessions = () => {
+		sessionCalls++;
+		return Response.json({ session_binding: BINDING_A, same_member: true, ended: false });
+	};
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: () => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		return new Promise<Response>((resolve) => (resolveEdit = () => resolve(new Response(null, { status: 204 }))));
+	});
+	swMessages = [];
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	await vi.waitFor(() => expect(sessionCalls).toBe(1));
+	const out = afterEdits('/v1/session/logout', async () => true, 'first');
+	await vi.waitFor(() => expect(swMessages.some((msg) => msg.type === 'arm')).toBe(true));
+	expect(swMessages.find((msg) => msg.type === 'arm')).toMatchObject({ binding: BINDING_A });
+	resolveEdit();
+	expect(await out).toBe(true);
+});
+
+it.each(['absent', 'rejected'] as const)('does not wait for edits or send an unlocked keepalive fetch when service workers are blocked or unavailable (%s)', async (mode) => {
+	vi.stubGlobal('navigator', {
+		locks: { request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => ((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' }) },
+		...(mode === 'rejected' ? {
+			serviceWorker: {
+				controller: null,
+				register: vi.fn(async () => { throw new Error('blocked'); }),
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn()
+			}
+		} : {})
+	});
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (resolveEdit = resolve));
+	});
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	const onWait = vi.fn();
+	const send = vi.fn(async (_send?: typeof fetch) => true);
+	expect(await afterEdits('/v1/session/logout', send, undefined, onWait)).toBe(true);
+	expect(onWait).not.toHaveBeenCalled();
+	expect(send).toHaveBeenCalledOnce();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	const beforePagehide = fetchMock.mock.calls.length;
+	window.dispatchEvent(new Event('pagehide'));
+	expect(fetchMock.mock.calls).toHaveLength(beforePagehide);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	resolveEdit(new Response(null, { status: 204 }));
+});
+
+it('hands off via SW leave even if pagehide fires before the arm ack returns', async () => {
+	const messages: Array<{ type: string; id?: string }> = [];
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'status') ports?.[0]?.postMessage({ ok: true });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+			// Intentionally never reply to 'arm' to verify leave does not depend on arm ack.
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: { request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => ((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' }) },
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => ({ active: worker, waiting: null, installing: null })),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	const { out, answer, writes } = await signOutAfterEdits();
+	await turn();
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'leave')).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	expect(fetchMock.mock.calls.some(([, init]) => init?.keepalive === true)).toBe(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(window.location.href).toBe('/login');
+	answer(0);
+});
+
+it('releases the live and watch locks on multi-tab pagehide, clears marker before releasing liveLock on normal finish, and rejects concurrent afterEdits', async () => {
+	const { out, sent, answer, writes, messages, swState, order } = await signOutWithSw(true, true);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const markerBefore = kept.get(PENDING_SIGN_OUT_KEY);
+	const second = vi.fn(async () => true);
+	expect(await afterEdits('/v1/session/revoke-all', second)).toBe(false);
+	expect(second).not.toHaveBeenCalled();
+	expect(kept.get(PENDING_SIGN_OUT_KEY)).toBe(markerBefore);
+
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	answer(0);
+	await sent(2);
+	expect(swState.heldLiveLock).toBe(true);
+	answer(1);
+	await out;
+	await Promise.resolve();
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	expect(order.indexOf('marker:clear')).toBeGreaterThanOrEqual(0);
+	expect(order.indexOf('marker:clear')).toBeLessThan(order.indexOf('live:release'));
+	expect(swState.liveLockReleased).toBe(true);
+	expect(writes()).toEqual([...REMOVED, LOGOUT]);
+});
+
+it('reloads instead of redirecting on pageshow when another account signed in after multi-tab SW pagehide', async () => {
+	const { out, answer, writes, swState } = await signOutWithSw(true, true);
+	const reload = vi.fn();
+	Object.assign(window.location, { reload });
+	window.dispatchEvent(new Event('pagehide'));
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(writes()).not.toContain(LOGOUT);
+	switchAccount(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(reload).toHaveBeenCalledOnce();
+	expect(window.location.href).toBe('/library');
+	answer(0);
+});
+
+it('cancels the armed service worker watch and clears the marker when another account signs in during the wait', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	switchAccount(true);
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true));
+	expect(swState.watchLockReleased).toBe(true);
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+	expect(window.location.href).toBe('/library');
+});
+
+it('cancels the armed service worker watch and clears the marker on pagehide while an auth transition marker is pending', async () => {
+	const { out, answer, writes, messages, swState } = await signOutWithSw();
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	kept.set(`${PENDING_PREFIX}pending-2`, '');
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'cancel' && msg.id === arm.id)).toBe(true);
+	await Promise.resolve();
+	expect(swState.watchLockReleased).toBe(true);
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe('first');
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(writes()).not.toContain(LOGOUT);
+	kept.delete(`${PENDING_PREFIX}pending-2`);
+	switchAccount(false);
+	answer(0);
+	await out;
+	expect(writes()).not.toContain(LOGOUT);
+});
+
+it('clears the pending sign-out marker when sign-out fails while the tab stays open', async () => {
+	const { out, sent, answer } = await signOutWithSw();
+	const plain = fetchMock.getMockImplementation()!;
+	fetchMock.mockImplementation((url: string, init: RequestInit) =>
+		url.endsWith('/logout') ? Promise.resolve(new Response(null, { status: 500 })) : plain(url, init));
+	answer(0);
+	await sent(2);
+	answer(1);
+	await out;
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(window.location.href).toBe('/library');
+});
+
+it('hands off via SW leave when a single pending edit rejects right before pagehide', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const messages: Array<{ type: string; id?: string }> = [];
+	const worker = {
+		scriptURL: 'https://api.example.test/sign-out-sw.js',
+		state: 'activated',
+		postMessage: vi.fn((data: { type: string; id?: string }, ports?: MessagePort[]) => {
+			messages.push(data);
+			if (data.type === 'arm') ports?.[0]?.postMessage({ armed: true, hasOther: false });
+			else if (data.type === 'status') ports?.[0]?.postMessage({ ok: true });
+			else if (data.type === 'cancel') ports?.[0]?.postMessage({ ok: true });
+		}),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn()
+	};
+	vi.stubGlobal('navigator', {
+		locks: {
+			request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) =>
+				((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' })
+		},
+		serviceWorker: {
+			controller: worker,
+			register: vi.fn(async () => ({ active: worker, waiting: null, installing: null })),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn()
+		}
+	});
+	let rejectEdit!: (error: Error) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((_, reject) => (rejectEdit = reject));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	const { signOut } = await import('../shell/sign-out.js');
+	void store.removeTrack('a', MBID(1));
+	const out = signOut();
+	await vi.waitFor(() => expect(messages.some((msg) => msg.type === 'arm')).toBe(true));
+	await vi.waitFor(() => expect(rejectEdit).toBeTypeOf('function'));
+	const arm = messages.find((msg) => msg.type === 'arm')!;
+	rejectEdit(new TypeError('navigation aborted'));
+	await new Promise((resolve) => setTimeout(resolve, 600));
+	expect(calls().filter((call) => !call.startsWith('GET'))).not.toContain(LOGOUT);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(messages.some((msg) => msg.type === 'leave' && msg.id === arm.id)).toBe(true);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	expect(calls().filter((call) => !call.startsWith('GET'))).not.toContain(LOGOUT);
+});
+
+it('proceeds immediately when a single pending edit fails with an HTTP error without pagehide', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let answerEdit!: (reply: Response) => void;
+	fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+		if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+		if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+		return new Promise<Response>((resolve) => (answerEdit = resolve));
+	});
+	Object.assign(window, { location: { href: '/library' } });
+	const { signOut } = await import('../shell/sign-out.js');
+	void store.removeTrack('a', MBID(1));
+	const out = signOut();
+	await vi.waitFor(() => expect(answerEdit).toBeTypeOf('function'));
+	answerEdit(Response.json({ code: 'internal', message: 'boom' }, { status: 500 }));
+	await out;
+	expect(calls().filter((call) => !call.startsWith('GET'))).toContain(LOGOUT);
+	expect(window.location.href).toBe('/login');
+});
+
+it('still completes sign-out after the five-second wait when a single pending edit rejects with a transport error without pagehide', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const store = await loaded([row('a', 'Mix')]);
+		let rejectEdit!: (error: Error) => void;
+		fetchMock.mockImplementation((url: string, { method }: RequestInit) => {
+			if (method === 'GET') return Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+			if (url.endsWith('/logout')) return Promise.resolve(new Response(null, { status: 204 }));
+			return new Promise<Response>((_, reject) => (rejectEdit = reject));
+		});
+		Object.assign(window, { location: { href: '/library' } });
+		const { signOut } = await import('../shell/sign-out.js');
+		void store.removeTrack('a', MBID(1));
+		const out = signOut();
+		await vi.waitFor(() => expect(rejectEdit).toBeTypeOf('function'));
+		rejectEdit(new TypeError('offline'));
+		await vi.advanceTimersByTimeAsync(4500);
+		expect(calls().filter((call) => !call.startsWith('GET'))).not.toContain(LOGOUT);
+		await vi.advanceTimersByTimeAsync(600);
+		await out;
+		expect(calls().filter((call) => !call.startsWith('GET'))).toContain(LOGOUT);
+		expect(window.location.href).toBe('/login');
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it('keeps PENDING_SIGN_OUT_KEY only briefly on a transport error in send(), clearing it if the page stays open and keeping it on pagehide', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, sent, answer, swState } = await signOutWithSw();
+		const plain = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation((url: string, init: RequestInit) =>
+			url.endsWith('/logout') ? Promise.reject(new TypeError('network down')) : plain(url, init));
+		answer(0);
+		await sent(2);
+		answer(1);
+		await out;
+		expect(swState.heldLiveLock).toBe(true);
+		const marker = JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!);
+		expect(marker).toMatchObject({
+			path: '/v1/session/logout',
+			from: 'first',
+			gen: window.localStorage.getItem(AUTH_GENERATION_KEY),
+			leftAt: expect.any(Number)
+		});
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(swState.liveLockReleased).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
+
+	newBrowser();
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const { out, sent, answer, swState } = await signOutWithSw();
+		const plain = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation((url: string, init: RequestInit) =>
+			url.endsWith('/logout') ? Promise.reject(new TypeError('navigation aborted')) : plain(url, init));
+		answer(0);
+		await sent(2);
+		answer(1);
+		await out;
+		expect(swState.heldLiveLock).toBe(true);
+		window.dispatchEvent(new Event('pagehide'));
+		await Promise.resolve();
+		expect(swState.liveLockReleased).toBe(true);
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it('does not block a second afterEdits call when there are no pending edits', async () => {
+	await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	let finishFirst!: () => void;
+	const first = afterEdits('/v1/session/logout', () => new Promise<boolean>((resolve) => {
+		finishFirst = () => resolve(true);
+	}));
+	const second = vi.fn(async () => true);
+	expect(await afterEdits('/v1/session/logout', second)).toBe(true);
+	expect(second).toHaveBeenCalledOnce();
+	finishFirst();
+	expect(await first).toBe(true);
+});
+
+it('distinguishes outstanding writes from completed edits, failed edits, and cross-tab visibility events', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	expect(store.answered()).toBeUndefined();
+
+	let resolveEdit!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveEdit = resolve)));
+	const firstEdit = store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveEdit).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+	resolveEdit(new Response(null, { status: 204 }));
+	await firstEdit;
+	expect(store.answered()).toBeUndefined();
+
+	const onWait = vi.fn();
+	let finishFirst!: () => void;
+	const firstLogout = afterEdits('/v1/session/logout', () => new Promise<boolean>((resolve) => {
+		finishFirst = () => resolve(true);
+	}), undefined, onWait);
+	expect(onWait).not.toHaveBeenCalled();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	const secondLogout = vi.fn(async () => true);
+	expect(await afterEdits('/v1/session/logout', secondLogout, undefined, onWait)).toBe(true);
+	expect(secondLogout).toHaveBeenCalledOnce();
+	expect(onWait).not.toHaveBeenCalled();
+	finishFirst();
+	expect(await firstLogout).toBe(true);
+
+	fetchMock
+		.mockResolvedValueOnce(Response.json({ code: 'internal', message: 'boom' }, { status: 500 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	await store.update('a', { name: 'Mix 2' });
+	expect(store.answered()).toBeUndefined();
+
+	fetchMock
+		.mockRejectedValueOnce(new TypeError('offline'))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	await store.update('a', { name: 'Mix 3' });
+	expect(store.answered()).toBeUndefined();
+
+	window.dispatchEvent(Object.assign(new Event('storage'), { key: 'nntune.playlist.access.v1.change' }));
+	expect(store.answered()).toBeUndefined();
+	expect(await afterEdits('/v1/session/logout', async () => true, undefined, onWait)).toBe(true);
+	expect(onWait).not.toHaveBeenCalled();
+
+	let resolveNext!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveNext = resolve)));
+	const nextEdit = store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(resolveNext).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+	const logoutSpy = vi.fn(async () => true);
+	const waitingLogout = afterEdits('/v1/session/logout', logoutSpy, undefined, onWait);
+	expect(onWait).toHaveBeenCalledOnce();
+	await turn();
+	expect(logoutSpy).not.toHaveBeenCalled();
+	resolveNext(new Response(null, { status: 204 }));
+	await nextEdit;
+	expect(await waitingLogout).toBe(true);
+	expect(logoutSpy).toHaveBeenCalledOnce();
+	expect(store.answered()).toBeUndefined();
+});
+
+it('does not let an old account write settling clear pendingWrites of a replacement account', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	let resolveOld!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveOld = resolve)));
+	const oldEdit = store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(resolveOld).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+
+	switchAccount(true);
+	sessions = () => Response.json({ session_binding: 'theirs', same_member: false, ended: false });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('b', 'Theirs')] }));
+	await store.load();
+	expect(store.answered()).toBeUndefined();
+
+	let resolveNew!: (reply: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveNew = resolve)));
+	const newEdit = store.removeTrack('b', MBID(2));
+	await vi.waitFor(() => expect(resolveNew).toBeTypeOf('function'));
+	expect(store.answered()).toBeDefined();
+
+	resolveOld(new Response(null, { status: 204 }));
+	await oldEdit;
+	await turn();
+	expect(store.answered()).toBeDefined();
+
+	resolveNew(new Response(null, { status: 204 }));
+	await newEdit;
+	expect(store.answered()).toBeUndefined();
+});
+
+/** Whether the browser would ask before it leaves the page now. */
+const asksToStay = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+/** Edits get their answers only from the test. `answer` is for the oldest one of that method without any. */
+const holdEdits = () => {
+	const waiting: { method: string; reply: (reply: Response) => void }[] = [];
+	fetchMock.mockImplementation((_, { method }) => method === 'GET' ? Promise.resolve(Response.json({ folders: [], playlists: [row('a', 'Mix')] })) : new Promise((reply) => waiting.push({ method, reply })));
+	const answer = (method: string, reply = new Response(null, { status: 204 })) => waiting.splice(waiting.findIndex((edit) => edit.method === method), 1)[0]!.reply(reply);
+	return { waiting: () => waiting.map(({ method }) => method).sort(), answer };
+};
+
+it('asks before the page is left only while an edit has no answer', async () => {
+	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits();
+	expect(asksToStay()).toBe(false);
+	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2)), store.create()];
+	expect(asksToStay()).toBe(true);
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE', 'POST']));
+	answer('DELETE');
+	answer('POST', Response.json(row('b', 'New'), { status: 201 }));
+	expect(await edits[0]).toBe(true);
+	expect(await edits[2]).toMatchObject({ id: 'b', name: 'New' });
+	// The second song waits for the first one, so only this page has it.
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	expect(asksToStay()).toBe(true);
+	answer('DELETE', Response.json({ code: 'internal', message: 'no' }, { status: 500 }));
+	expect(await edits[1]).toBe(false);
+	expect(asksToStay()).toBe(false);
+});
+
+it('asks itself before a redirect, and a yes is for that redirect only', async () => {
+	const { mayLeave } = await import('../billing/billingClient.js');
+	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits(), confirm = vi.fn();
+	Object.assign(window, { confirm });
+	expect(await mayLeave()).toBe(true);
+	expect(confirm).not.toHaveBeenCalled();
+	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2))];
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+	expect(await mayLeave()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	expect(await mayLeave()).toBe(true);
+	// An answer between the yes and the redirect does not bring the question back.
+	answer('DELETE');
+	expect(await edits[0]).toBe(true);
+	expect(asksToStay()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	answer('DELETE');
+	expect(await edits[1]).toBe(true);
+	expect(await mayLeave()).toBe(true);
+	expect(confirm).toHaveBeenCalledTimes(2);
+	void store.removeTrack('a', MBID(3));
+	const { heldAccountSession } = await import('../auth-fence.js');
+	// A yes that came to nothing does not silence the browser's own question.
+	const check = vi.spyOn(heldAccountSession()!, 'run').mockResolvedValueOnce(undefined);
+	confirm.mockReturnValueOnce(true);
+	expect(await mayLeave()).toBe(false);
+	expect(asksToStay()).toBe(true);
+	check.mockRestore();
+	confirm.mockImplementationOnce(() => { switchAccount(false); return true; });
+	expect(await mayLeave()).toBe(false);
+	// This tab has not heard of the other sign-in, but the edits are of an account that has gone.
+	expect(asksToStay()).toBe(false);
+});
+
+it('does not ask for the edits of an account that has gone', async () => {
+	const store = await loaded([row('a', 'Mix')]), { waiting, answer } = holdEdits();
+	void store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE']));
+	switchAccount();
+	expect(asksToStay()).toBe(false);
+	await store.load();
+	void store.removeTrack('a', MBID(2));
+	await vi.waitFor(() => expect(waiting()).toEqual(['DELETE', 'DELETE']));
+	answer('DELETE');
+	await turn();
+	expect(asksToStay()).toBe(true);
+	answer('DELETE');
+	await vi.waitFor(() => expect(asksToStay()).toBe(false));
+	// This edit is what tells the store that its account has gone.
+	switchAccount(false);
+	await store.removeTrack('a', MBID(3));
+	expect(asksToStay()).toBe(false);
+	expect(waiting()).toEqual([]);
+});
+
+it('does not ask while it sends old playlists, which the browser keeps until the account has them', async () => {
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1)] }];
+	const { waiting, answer } = holdEdits();
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	await vi.waitFor(() => expect(waiting()).toEqual(['POST']));
+	expect(asksToStay()).toBe(false);
+	answer('POST');
+	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-1']]));
+});
+
+it('clears the beforeunload leave guard on pagehide handoff', async () => {
+	const { out, answer } = await signOutAfterEdits();
+	expect(asksToStay()).toBe(true);
+	window.dispatchEvent(new Event('pagehide'));
+	expect(asksToStay()).toBe(false);
+	window.dispatchEvent(new Event('pageshow'));
+	await out;
+	answer(0);
+});
+
+it('clears the beforeunload leave guard when sign-out finishes at the 5-second cap', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	try {
+		const capped = await signOutAfterEdits();
+		expect(asksToStay()).toBe(true);
+		await vi.advanceTimersByTimeAsync(5500);
+		await capped.out;
+		expect(asksToStay()).toBe(false);
+		expect(window.location.href).toBe('/login');
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 it('reads a playlist again after the edits queued behind a failed one, not before', async () => {
@@ -1209,8 +3747,8 @@ const REPLIES: [string, () => Promise<Response>, string, (failed: string, unsure
 	['is a 404', answers(404), 'saved', () => []],
 	['is lost', lost, 'not saved yet', (_, unsure) => [unsure]],
 	['is a 503', answers(503), 'not saved yet', (_, unsure) => [CODE, unsure]],
-	['is a 404', answers(404), 'not saved', (failed) => [CODE, failed]],
-	['is a 404', answers(404), 'unreadable', (_, unsure) => [CODE, unsure]],
+	['is a 404', answers(404), 'not saved', (failed) => [failed]],
+	['is a 404', answers(404), 'unreadable', (_, unsure) => [unsure]],
 	['is lost', lost, 'unreadable', (_, unsure) => [unsure]],
 	['is a refusal', answers(403), 'unreadable', (failed) => [failed]]
 ];
@@ -1229,6 +3767,178 @@ it.each(ENDS.flatMap(([name, end, failed, unsure]) => REPLIES.map(([reply, send,
 		const unsure = name === 'Make private' && said.some((text) => text.includes('couldn’t check')) && { pending: 'Visibility unknown' };
 		expect(store.get('a')).toEqual(state !== 'saved' ? { ...before, ...unsure } : name === 'Delete' ? undefined : expect.objectContaining({ is_public: false }));
 	});
+
+/** One playlist on a server that stores an edit, or not, before it gives `answer`. `read` is false while the playlist itself cannot be read. */
+async function storing(answer: () => Promise<Response>, { stores = true, read = true } = {}) {
+	const cover_url = '/v1/playlist-covers/a/1';
+	let found = row('a', 'Mix', { cover_url, folder_id: 'old', track_count: 3, track_mbids: [MBID(1), MBID(2), MBID(3)] }) as ReturnType<typeof row> & { track_mbids: string[] };
+	const copies: object[] = [], folders = [{ id: 'old', name: 'Old' }, { id: 'new', name: 'New' }];
+	const store = await loaded([found], folders), server = { answer, stores, read, list: true };
+	fetchMock.mockImplementation(async (url: string, { method, body }: RequestInit) => {
+		if (method === 'GET' && !url.endsWith('/a')) return server.list ? Response.json({ folders, playlists: [...copies, found] }) : lost();
+		if (method === 'GET') return server.read ? Response.json(found) : lost();
+		if (!server.stores) return server.answer();
+		if (url.includes('/tracks/order')) {
+			if (url.includes('?') && !orderFrom(...found.track_mbids).endsWith(url.split('?')[1]!)) return Response.json({ code: 'conflict' }, { status: 409 });
+			found = { ...found, track_mbids: JSON.parse(body as string).track_mbids };
+			return new Response(null, { status: 204 });
+		}
+		if (method === 'POST') copies.push(row('copy', 'Mix (copy)'));
+		if (method === 'PATCH') found = { ...found, ...JSON.parse(body as string) };
+		if (url.endsWith('/cover')) found = { ...found, cover_url: method === 'PUT' ? '/v1/playlist-covers/a/2' : null } as typeof found;
+		if (url.includes('/tracks/')) {
+			const track_mbids = found.track_mbids.filter((mbid) => !url.endsWith(mbid));
+			found = { ...found, track_mbids, track_count: track_mbids.length };
+		}
+		return server.answer();
+	});
+	await store.read('a');
+	/** What another device saves. */
+	const elsewhere = (change: object) => void (found = { ...found, ...change });
+	return { store, server, elsewhere, songs: () => found.track_mbids, said: async () => (await toasts()).map(({ message, requestId }) => message || requestId) };
+}
+const sentEdits = () => calls().filter((call) => !call.startsWith('GET '));
+
+/** Edits of which a read of the playlist shows that they were saved, what it then has, and what is said of one that failed or may have. */
+const SHOWN: [string, (store: typeof memberPlaylists) => Promise<boolean>, object, string, string][] = [
+	['a removed song', (store) => store.removeTrack('a', MBID(1)), { track_count: 2 }, 'We couldn’t remove that song.', 'We couldn’t check whether that song was removed.'],
+	['a rename', (store) => store.update('a', { name: 'Trip' }), { name: 'Trip' }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a move to a folder', (store) => store.update('a', { folder_id: 'new' }), { folder_id: 'new' }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a move out of a folder', (store) => store.update('a', { folder_id: null }), { folder_id: null }, 'We couldn’t save that change.', 'We couldn’t check whether that change was saved.'],
+	['a removed cover', (store) => store.setCover('a', null), { cover_url: null }, 'We couldn’t save the cover.', 'We couldn’t check whether the cover was saved.']
+];
+/** Edits of which no read shows that they were saved, and what the list then has. */
+const UNSHOWN: [string, (store: typeof memberPlaylists) => Promise<unknown>, object, string, string][] = [
+	['a new cover', (store) => store.setCover('a', new Blob(['cover'])), { id: 'a', cover_url: '/v1/playlist-covers/a/2' }, 'We couldn’t save the cover.', 'We couldn’t check whether the cover was saved.'],
+	['a duplicate', (store) => store.duplicate('a'), { id: 'copy' }, 'We couldn’t duplicate that playlist.', 'We couldn’t check whether that playlist was duplicated.']
+];
+const UNANSWERED: [string, () => Promise<Response>][] = [['is lost', lost], ['is a 503', answers(503)], ['cannot be read', async () => new Response('<p>', { status: 200, headers: { 'content-type': 'application/json' } })]];
+
+it.each(SHOWN.flatMap(([name, edit, shows]) => UNANSWERED.map(([reply, answer]) => ({ name, edit, shows, reply, answer }))))(
+	'says nothing of $name that was saved when its answer $reply', async ({ edit, shows, answer }) => {
+		const { store, said } = await storing(answer);
+		expect(await edit(store)).toBe(true);
+		expect(store.get('a')).toMatchObject(shows);
+		expect(await said()).toEqual([]);
+		expect(sentEdits()).toHaveLength(1);
+	});
+
+it.each(UNSHOWN)('says that it could not check %s, and shows what was saved, when its answer is lost', async (_, edit, shows, __, unsure) => {
+	const { store, said } = await storing(lost);
+	expect(await edit(store)).toBeFalsy();
+	expect(store.playlists).toContainEqual(expect.objectContaining(shows));
+	expect(await said()).toEqual([unsure]);
+	expect(sentEdits()).toHaveLength(1);
+});
+
+it.each([...SHOWN, ...UNSHOWN])('tells %s that failed from one that may still be saved', async (_, edit, __, failed, unsure) => {
+	const { store, server, said } = await storing(answers(403), { stores: false });
+	await edit(store);
+	expect(await said()).toEqual([failed]);
+	server.answer = answers(404);
+	await edit(store);
+	expect(await said()).toEqual([failed, failed]);
+	expect((await toasts()).at(-1)?.requestId).toBe(CODE);
+	server.answer = lost;
+	await edit(store);
+	server.read = false;
+	await edit(store);
+	expect(await said()).toEqual([failed, failed, unsure, unsure]);
+	expect(sentEdits()).toHaveLength(4);
+});
+
+it('keeps both songs out when the first of two removals was saved and its answer is lost', async () => {
+	const { store, said } = await storing(async () => sentEdits().length === 1 ? lost() : new Response(null, { status: 204 }));
+	const seen: (readonly string[] | undefined)[] = [];
+	const removals = [1, 2].map((n) => store.removeTrack('a', MBID(n)).finally(() => seen.push(store.tracksOf('a'))));
+	expect(await Promise.all(removals)).toEqual([true, true]);
+	expect(seen).toEqual([[MBID(3)], [MBID(3)]]);
+	expect(store.get('a')?.track_count).toBe(1);
+	expect(await said()).toEqual([]);
+});
+
+it('lets the server refuse a move after a removal without an answer only when another device was first', async () => {
+	const [one, two, three] = [1, 2, 3].map(MBID) as [string, string, string];
+	const { store, server, elsewhere, songs, said } = await storing(lost);
+	// Another device has removed the song already.
+	server.answer = answers(404);
+	elsewhere({ track_mbids: [two, three], track_count: 2 });
+	expect(await store.removeTrack('a', one)).toBe(true);
+	expect(await store.reorderTracks('a', [three, two])).toBe(true);
+	expect(songs()).toEqual([three, two]);
+	expect(await said()).toEqual([]);
+
+	elsewhere({ track_mbids: [one, two, three], track_count: 3 });
+	await store.read('a');
+	server.answer = lost;
+	expect(await store.removeTrack('a', one)).toBe(true);
+	elsewhere({ track_mbids: [three, two] });
+	expect(await store.reorderTracks('a', [two, three])).toBe(false);
+	expect(songs()).toEqual([three, two]);
+	expect(await said()).toEqual(['We couldn’t save the new order.']);
+});
+
+it.each([['refuses', [3, 2, 4], false], ['saves', [2, 3, 4], true]] as const)('%s a move that waits behind a removal without an answer when another device left the order %j', async (_, theirs, saved) => {
+	const { store, server, elsewhere, songs } = await storing(lost), mine = [4, 2, 3].map(MBID);
+	elsewhere({ track_mbids: [1, 2, 3, 4].map(MBID), track_count: 4 });
+	await store.read('a');
+	server.answer = async () => {
+		elsewhere({ track_mbids: theirs.map(MBID), track_count: 3 });
+		return lost();
+	};
+	expect(await Promise.all([store.removeTrack('a', MBID(1)), store.reorderTracks('a', mine)])).toEqual([true, saved]);
+	expect(songs()).toEqual(saved ? mine : theirs.map(MBID));
+	expect(sentEdits().at(-1)).toBe(orderFrom(...[2, 3, 4].map(MBID)));
+});
+
+it.each(SHOWN)('shows what another device changed when a read finds %s saved', async (_, edit, shows) => {
+	const { store, elsewhere, songs, said } = await storing(lost);
+	elsewhere({ is_public: true, description: 'Theirs', track_mbids: [MBID(3), MBID(2), MBID(1)] });
+	expect(await edit(store)).toBe(true);
+	expect(store.get('a')).toMatchObject({ ...shows, is_public: true, description: 'Theirs' });
+	expect(store.get('a')?.pending).toBeUndefined();
+	expect(store.tracksOf('a')).toEqual(songs());
+	expect(await said()).toEqual([]);
+});
+
+it.each([true, false])('says Private no more once a read finds a playlist public, and keeps the edit behind it: the next read works is %s', async (works) => {
+	const { store, server, elsewhere } = await storing(lost);
+	let release = () => {};
+	server.answer = async () => {
+		if (sentEdits().length === 1) return lost();
+		await new Promise<void>((resolve) => (release = resolve));
+		return Response.json(row('a', 'Trip 2'));
+	};
+	elsewhere({ is_public: true });
+	const first = store.update('a', { name: 'Trip' }), second = store.update('a', { name: 'Trip 2' });
+	expect(await first).toBe(true);
+	await vi.waitFor(() => expect(sentEdits()).toHaveLength(2));
+	expect(store.get('a')).toMatchObject({ name: 'Trip 2', pending: 'Visibility unknown' });
+	server.read = works;
+	release();
+	expect(await second).toBe(true);
+	await vi.waitFor(() => expect(store.get('a')?.pending).toBeUndefined());
+	expect(store.get('a')).toMatchObject({ name: 'Trip 2', is_public: true });
+});
+
+it.each<[string, () => Promise<Response>]>([['is lost', lost], ['arrives', async () => new Response(null, { status: 204 })]])('shows no cover after a removal whose answer %s, also when the library cannot be read again', async (_, answer) => {
+	const { store, server, said } = await storing(answer);
+	server.list = false;
+	expect(await store.setCover('a', null)).toBe(true);
+	expect(store.get('a')?.cover_url).toBeNull();
+	expect(await said()).toEqual([]);
+});
+
+it('says that a duplicate failed when it was not sent, and that it could not check one that was', async () => {
+	const { store, said } = await storing(lost), { navigator } = globalThis;
+	vi.stubGlobal('navigator', {});
+	await store.duplicate('a');
+	expect(sentEdits()).toEqual([]);
+	expect(await said()).toEqual(['We couldn’t duplicate that playlist.']);
+	vi.stubGlobal('navigator', navigator);
+	await store.duplicate('a');
+	expect(await said()).toEqual(['We couldn’t duplicate that playlist.', 'We couldn’t check whether that playlist was duplicated.']);
+});
 
 it('keeps saying “Deleting…”, and deletes once, when the playlist is made private meanwhile', async () => {
 	const store = await loaded([row('a', 'Mix', { is_public: true })]);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Page, Route } from '@playwright/test';
 import { tracks } from './catalogue-mocks.js';
@@ -34,7 +35,7 @@ export class PlaylistApi {
 
 	summary(row: FakePlaylist) {
 		const { track_mbids, cover: has, version, ...rest } = row;
-		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null };
+		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null, cover_version: version };
 	}
 
 	detail = (row: FakePlaylist) => ({ ...this.summary(row), track_mbids: row.track_mbids });
@@ -109,6 +110,8 @@ export class PlaylistApi {
 		if (rest[0] === 'tracks' && rest[1] === 'order') {
 			const order = body.track_mbids as string[];
 			if (order.length !== row.track_mbids.length || !order.every((mbid) => row.track_mbids.includes(mbid))) return json({ code: 'conflict', message: 'Not the same tracks', retryable: false }, 409);
+			const from = searchParams.get('from');
+			if (from && from !== createHash('sha256').update(row.track_mbids.join()).digest('hex')) return json({ code: 'conflict', message: 'the list has changed', retryable: false }, 409);
 			row.track_mbids = order;
 			return none();
 		}
