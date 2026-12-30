@@ -1359,12 +1359,14 @@ class CatalogueRenameRecords(unittest.TestCase):
             dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
         )
         first, second = "3c33ca8c2954c73713efc5288f01917dc24ad578", "726598f1873bbf283d4992581ad551f3aeeea43a"
+        third = "5cadecfe9c59950b7e4eb04251822408d4f77e87"
         moved = {merge: [int(pin.new_path[11:15]) for pin in policy["unapplied"] if pin.reviewed_merge == merge]
-                 for merge in (first, second)}
+                 for merge in (first, second, third)}
+        self.assertEqual(moved[third], list(range(109, 127)))
         self.assertEqual(moved[second], list(range(108, 126)))
         # The other five were edited after the first move, so #3245's manifest explains that one.
         self.assertEqual(moved[first], [n for n in range(107, 124) if n not in (108, 111, 116, 118, 121)])
-        self.assertEqual(len(policy["unapplied"]), 30)
+        self.assertEqual(len(policy["unapplied"]), 48)
         for pin in policy["unapplied"]:
             with self.subTest(path=pin.new_path, merge=pin.reviewed_merge):
                 old, new = (path.removeprefix("migrations/") for path in (pin.old_path, pin.new_path))
