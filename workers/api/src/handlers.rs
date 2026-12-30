@@ -11595,6 +11595,7 @@ pub(crate) mod tests {
         native_credential_lookups: RefCell<usize>,
         fail_session_insert: RefCell<bool>,
         fail_magic_audit: RefCell<bool>,
+        fail_magic_insert: std::cell::Cell<bool>,
         expire_invite_before_claim: std::cell::Cell<bool>,
         fail_user_role_lookup: RefCell<bool>,
         fail_session_lookup: RefCell<bool>,
@@ -12953,6 +12954,9 @@ pub(crate) mod tests {
             }
         }
         async fn insert_magic(&self, record: &MagicLinkRecord) -> Result<(), StoreError> {
+            if self.fail_magic_insert.get() {
+                return Err(StoreError);
+            }
             let mut magic = self.magic.borrow_mut();
             magic.retain(|_, row| {
                 row.user_id != record.user_id || row.expires_at > record.issued_at
@@ -27063,6 +27067,28 @@ pub(crate) mod tests {
             None,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn magic_insert_error_sends_no_mail_and_does_not_reveal_membership() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let start = |email: &str| {
+            h.call(
+                "POST",
+                "/v1/auth/magic/start",
+                serde_json::json!({"email": email, "return_path": "/track/song"}),
+            )
+        };
+        h.store.fail_magic_insert.set(true);
+        let failed = start("a@example.com");
+        let unknown = start("ghost@example.com");
+        assert_eq!(failed.status, 200);
+        assert_eq!(failed.body, unknown.body);
+        assert!(h.mailer.sent.borrow().is_empty());
+        h.store.fail_magic_insert.set(false);
+        assert_eq!(start("a@example.com").body, failed.body);
+        assert_eq!(h.mailer.sent.borrow().len(), 1);
     }
 
     #[test]

@@ -128,6 +128,26 @@ test('multiple email links each return to the page that requested them, even acr
 	}
 });
 
+test('a redeemed link retains its retry until another tab makes the destination ambiguous', async ({ page }) => {
+	await signedOut(page);
+	await signInFromSong(page);
+	await askForLink(page);
+	await expect(page.getByText('Check your inbox')).toBeVisible();
+	await useLink(page, 'fixture-token-1');
+
+	await page.goto('/auth/magic?token=fixture-token-1');
+	await page.getByRole('button', { name: 'Sign in with this link' }).click();
+	const retry = page.getByRole('link', { name: 'Request a new one', exact: true });
+	await expect(retry).toHaveAttribute('href', '/login?next=' + encodeURIComponent(SONG));
+
+	const other = await page.context().newPage();
+	await other.goto(`/login?next=${encodeURIComponent(CHART)}`);
+	await other.locator('input[type="email"]').fill('bob@example.com');
+	await askForLink(other);
+	await expect(other.getByText('Check your inbox')).toBeVisible();
+	await expect(retry).toHaveAttribute('href', '/login');
+});
+
 test('asking for a second link from the email page keeps a single target and drops an ambiguous one', async ({ page }) => {
 	await signedOut(page);
 	await signInFromSong(page);

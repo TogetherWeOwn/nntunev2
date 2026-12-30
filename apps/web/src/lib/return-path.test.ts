@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearReturnHint, noteReturnHint, readReturnHint, returnPath, signInHref } from './return-path.js';
+import { noteReturnHint, readReturnHint, returnPath, signInHref } from './return-path.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: '' }));
 
 function stubStorage() {
 	const entries = new Map<string, string>();
 	vi.stubGlobal('localStorage', {
+		get length() { return entries.size; },
+		key: (index: number) => [...entries.keys()][index] ?? null,
 		getItem: (key: string) => entries.get(key) ?? null,
 		setItem: (key: string, value: string) => void entries.set(key, value),
 		removeItem: (key: string) => void entries.delete(key)
@@ -60,14 +62,17 @@ it('keeps a single retry hint and refreshes when the same page is requested agai
 	noteReturnHint('/track/a');
 	vi.advanceTimersByTime(10 * 60_000);
 	expect(readReturnHint()).toBe('/track/a');
-	clearReturnHint();
+	vi.advanceTimersByTime(5 * 60_000);
 	expect(readReturnHint()).toBeNull();
 });
 
 it('clears the retry hint once two different pages are requested within 15 minutes', () => {
 	vi.useFakeTimers();
 	noteReturnHint('/track/a');
+	vi.advanceTimersByTime(10 * 60_000);
 	noteReturnHint('/browse/charts/songs?period=day');
+	expect(readReturnHint()).toBeNull();
+	vi.advanceTimersByTime(5 * 60_000);
 	expect(readReturnHint()).toBeNull();
 	// A third request within the same window stays ambiguous.
 	noteReturnHint('/track/c');
@@ -78,6 +83,21 @@ it('clears the retry hint once two different pages are requested within 15 minut
 	expect(readReturnHint()).toBe('/track/d');
 });
 
+it('withholds the retry destination when another tab saves a different request during the write', () => {
+	const write = localStorage.setItem;
+	let interleaved = false;
+	localStorage.setItem = (key, value) => {
+		if (!interleaved) {
+			interleaved = true;
+			noteReturnHint('/album/b');
+		}
+		write(key, value);
+	};
+	noteReturnHint('/track/a');
+	expect(interleaved).toBe(true);
+	expect(readReturnHint()).toBeNull();
+});
+
 it('marks the retry hint ambiguous when a bare sign-in follows a page sign-in', () => {
 	noteReturnHint('/playlist/earlier');
 	noteReturnHint(null);
@@ -86,13 +106,16 @@ it('marks the retry hint ambiguous when a bare sign-in follows a page sign-in', 
 	expect(readReturnHint()).toBeNull();
 });
 
-it('expires the retry hint after 15 minutes', () => {
+it('expires the retry hint after 15 minutes and removes only its own storage', () => {
+	const entries = stubStorage();
+	entries.set('unrelated', 'kept');
 	vi.useFakeTimers();
 	noteReturnHint('/track/a');
 	vi.advanceTimersByTime(14 * 60_000);
 	expect(readReturnHint()).toBe('/track/a');
 	vi.advanceTimersByTime(60_000);
 	expect(readReturnHint()).toBeNull();
+	expect([...entries]).toEqual([['unrelated', 'kept']]);
 });
 
 it('checks what it reads back, and ignores blocked storage', () => {
@@ -104,10 +127,20 @@ it('checks what it reads back, and ignores blocked storage', () => {
 		expect(readReturnHint(), kept).toBeNull();
 	}
 	const denied = () => { throw new DOMException('Denied', 'SecurityError'); };
-	vi.stubGlobal('localStorage', { getItem: denied, setItem: denied, removeItem: denied });
+	vi.stubGlobal('localStorage', { get length() { return denied(); } });
 	expect(() => noteReturnHint('/track/a')).not.toThrow();
 	expect(readReturnHint()).toBeNull();
-	expect(() => clearReturnHint()).not.toThrow();
+
+	// Reading can succeed even when a write or expiry cleanup is blocked.
+	const stale = stubStorage();
+	noteReturnHint('/track/a');
+	const [staleKey] = stale.keys();
+	localStorage.setItem = denied;
+	expect(() => noteReturnHint('/track/b')).not.toThrow();
+	expect(readReturnHint()).toBeNull();
+	stale.set(staleKey!, JSON.stringify({ path: '/track/a', until: 0 }));
+	localStorage.removeItem = denied;
+	expect(readReturnHint()).toBeNull();
 });
 
 it('does not confuse an invalid finish result with a destination', () => {
