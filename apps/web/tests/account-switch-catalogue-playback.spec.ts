@@ -1419,25 +1419,32 @@ test('an account setting: after the cookie alone changed, the earlier listenerâ€
 });
 
 /** Opens Search with a song's menu on Hide, while the three choices are answered as `read` says. */
-async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>) {
+async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>, verifySession = false) {
 	await serve(context, origin);
 	const answers: Parameters<typeof storeChoices>[2] = {}, choices = await storeChoices(context, origin, answers);
 	await signIn(page, origin, 'A');
 	answers.read = read;
-	const named = page.waitForResponse((response) => response.url().endsWith('/v1/me/likes/session') && response.ok()).catch(() => undefined);
-	await page.goto(origin + openPages.search[0]);
+	if (verifySession) await library(page, false);
+	const [named] = await Promise.all([
+		verifySession && page.waitForResponse((response) => response.url().endsWith(SESSION) && response.ok()),
+		page.goto(origin + openPages.search[0])
+	]);
+	if (named) expect(await named.json()).toMatchObject({ session_binding: binding('A') });
 	await expect(rows(page).first()).toContainText('A Search Song 1');
-	return { ...choices, answers, named };
+	return { ...choices, answers };
 }
 
 test(`${HIDE}: a page that loaded none of its choices stores nothing for the next listener after the cookie alone changed`, async ({ context, page, origin }) => {
-	const { own, answers, named } = await openHide(context, page, origin, async () => 'down');
-	await named;
+	const { own, answers } = await openHide(context, page, origin, async () => 'down', true);
 	await rows(page).first().click({ button: 'right' });
 	await expect(menuItem(page, HIDE)).toBeVisible();
 	await onlyTheCookie(context, origin);
 	answers.read = undefined;
-	await menuItem(page, HIDE).click();
+	const [write] = await Promise.all([
+		page.waitForRequest((request) => request.method() === 'PUT' && request.url().includes('/v1/me/hidden/tracks/')),
+		menuItem(page, HIDE).click()
+	]);
+	expect(await write.headerValue('x-nntune-session-binding')).toBe(binding('A'));
 	await expect(page.getByText('We couldnâ€™t do that. Try again.')).toBeVisible();
 	await expect(rows(page).first()).toContainText('B Search Song 1');
 	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);

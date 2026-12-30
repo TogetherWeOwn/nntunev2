@@ -106,10 +106,10 @@
 		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">{t('settings.catalogue')}</h2>
 		<SwitchRow id="show-unavailable" label={t('settings.catalogue.label')} hint={t('settings.catalogue.hint')}
 			checked={catalogueVisibility.showUnavailable} disabled={!catalogueVisibility.loaded} onclick={toggle} />
-		{#if settled && !catalogueVisibility.loaded}
-			<p role="alert">{t('settings.catalogue.loadFailed')}</p>
-		{:else if saveFailed}
+		{#if saveFailed}
 			<p role="alert">{t(saveFailed === 'reload' ? 'settings.catalogue.saveNeedsReload' : 'settings.catalogue.saveFailed')}</p>
+		{:else if settled && !catalogueVisibility.loaded}
+			<p role="alert">{t('settings.catalogue.loadFailed')}</p>
 		{/if}
 	</section>
 
@@ -146,10 +146,10 @@
 			hint="Mixes left and right into one signal, so both ears hear the same sound."
 			checked={memberSettings.value.mono_audio} disabled={!memberSettings.loaded}
 			onclick={() => saveAudio({ mono_audio: !memberSettings.value.mono_audio })} />
-		{#if settled && !memberSettings.loaded}
-			<p role="alert">We couldn’t load these settings. Reload the page to try again.</p>
-		{:else if audioFailed}
+		{#if audioFailed}
 			<p role="alert">We couldn’t save this setting. {audioFailed === 'reload' ? 'Reload this page and try' : 'Try'} again.</p>
+		{:else if settled && !memberSettings.loaded}
+			<p role="alert">We couldn’t load these settings. Reload the page to try again.</p>
 		{/if}
 	</section>
 

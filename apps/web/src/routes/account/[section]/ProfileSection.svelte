@@ -84,15 +84,15 @@
 			<button class="nt-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
 			<span role="status">{saved ? 'Saved.' : ''}</span>
 		</div>
-		{#if failure}
-			<p role="alert">We couldn’t save your profile. {failure.reload ? 'Reload this page' : 'Check the details'} and try again.
-				{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</p>
-		{/if}
 	</form>
-{:else if settled}
+{:else if settled && !failure}
 	<p role="alert">We couldn’t load your profile. Reload the page to try again, or <a href="/login">sign in</a>.</p>
-{:else}
+{:else if !settled}
 	<p role="status">Loading your profile…</p>
+{/if}
+{#if failure}
+	<p role="alert">We couldn’t save your profile. {failure.reload ? 'Reload this page' : 'Check the details'} and try again.
+		{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</p>
 {/if}
 
 <style>

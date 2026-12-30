@@ -28,10 +28,10 @@
 		checked={memberSettings.value.email_news} disabled={!memberSettings.loaded} onclick={() => toggle('email_news')} />
 	<SwitchRow id="email-new-music" label="New music" hint="A heads-up when new songs arrive in the catalogue."
 		checked={memberSettings.value.email_new_music} disabled={!memberSettings.loaded} onclick={() => toggle('email_new_music')} />
-	{#if settled && !memberSettings.loaded}
-		<p role="alert">We couldn’t load your choices. Reload the page to try again, or <a href="/login">sign in</a>.</p>
-	{:else if failure}
+	{#if failure}
 		<p role="alert">We couldn’t save this choice. {failure.reload ? 'Reload this page and try' : 'Try'} again.
 			{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</p>
+	{:else if settled && !memberSettings.loaded}
+		<p role="alert">We couldn’t load your choices. Reload the page to try again, or <a href="/login">sign in</a>.</p>
 	{/if}
 </section>
