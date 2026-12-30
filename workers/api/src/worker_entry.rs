@@ -6364,27 +6364,28 @@ impl Store for PgStore {
     }
 
     async fn insert_magic(&self, record: &MagicLinkRecord) -> Result<(), StoreError> {
-        Self::bounded(async {
-        let client = self.connect().await?;
-        client
-            .query_typed(
-                "WITH pruned AS (DELETE FROM magic_link_tokens WHERE user_id = $2 AND expires_at <= $4 \
-                 AND token_hash IN (SELECT token_hash FROM magic_link_tokens \
-                 WHERE user_id = $2 AND expires_at <= $4 FOR UPDATE SKIP LOCKED)) \
-                 INSERT INTO magic_link_tokens (token_hash, user_id, email, issued_at, expires_at, used) \
-                 VALUES ($1, $2, $3, $4, $5, FALSE)",
-                &[
-                    (&record.token_hash, Type::TEXT),
-                    (&record.user_id, Type::TEXT),
-                    (&record.email, Type::TEXT),
-                    (&i64_of(record.issued_at)?, Type::INT8),
-                    (&i64_of(record.expires_at)?, Type::INT8),
-                ],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-        Ok(())
-        }, TOTAL_TIMEOUT_MS).await
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                client
+                    .query_typed(
+                        include_str!("insert_magic.sql"),
+                        &[
+                            (&record.token_hash, Type::TEXT),
+                            (&record.user_id, Type::TEXT),
+                            (&record.email, Type::TEXT),
+                            (&i64_of(record.issued_at)?, Type::INT8),
+                            (&i64_of(record.expires_at)?, Type::INT8),
+                            (&record.return_path, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn magic_by_hash(&self, token_hash: &str) -> Result<Option<MagicLinkRecord>, StoreError> {
@@ -6393,8 +6394,7 @@ impl Store for PgStore {
                 let client = self.connect().await?;
                 let rows = client
                     .query_typed(
-                        "SELECT token_hash, user_id, email, issued_at, expires_at, used \
-                 FROM magic_link_tokens WHERE token_hash = $1",
+                        include_str!("magic_by_hash.sql"),
                         &[(&token_hash, Type::TEXT)],
                     )
                     .await
@@ -6411,6 +6411,7 @@ impl Store for PgStore {
                             issued_at: u64_of(r.try_get("issued_at").map_err(|_| StoreError)?)?,
                             expires_at: u64_of(r.try_get("expires_at").map_err(|_| StoreError)?)?,
                             used: r.try_get("used").map_err(|_| StoreError)?,
+                            return_path: r.try_get("return_path").map_err(|_| StoreError)?,
                         })
                     })
                     .transpose()

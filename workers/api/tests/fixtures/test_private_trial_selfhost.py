@@ -414,6 +414,16 @@ class Qualification(unittest.TestCase):
         # Exercise the application's transaction and public-schema access here.
         app = app | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
         source = ROOT / "workers/api/src"
+        link = cluster.query(app, f"""
+            BEGIN READ WRITE;
+            INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);
+            PREPARE issue(text, text, text, bigint, bigint, text) AS {(source / "insert_magic.sql").read_text()};
+            EXECUTE issue('trial-hash', 'trial-qa', 'trial-qa@example.test', 1, 901, '/track/song?t=9');
+            PREPARE lookup(text) AS {(source / "magic_by_hash.sql").read_text()};
+            EXECUTE lookup('trial-hash');
+            ROLLBACK;
+        """, "stock app magic link round trip")
+        self.assertEqual(link.strip(), "trial-hash|trial-qa|trial-qa@example.test|1|901|f|/track/song?t=9")
         projection = (source / "private_library_projection.sql").read_text()
         statements = (
             ("private_catalogue(text, text, text, bigint, text, text, text, text)",
