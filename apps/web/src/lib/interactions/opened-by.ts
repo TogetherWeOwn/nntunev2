@@ -1,4 +1,4 @@
-import { actAs, captureAuthFence, currentListener, generation, isSameListener, signInMarks, signInSettled, type Listener } from '../auth-fence.js';
+import { actAs, captureAuthFence, currentListener, generation, heldAccountSession, isSameListener, signInMarks, signInSettled, type Listener } from '../auth-fence.js';
 import { pressTurn } from '../latest.js';
 import { pushToast } from '../shell/toasts.js';
 
@@ -20,7 +20,7 @@ export function openedBy() {
 	/** Who the action is for, or undefined if that is not the opener. */
 	async function presser(): Promise<Listener | undefined> {
 		const then = await before, now = await marksNow();
-		if (then === '' && now === '' && opener.isCurrent()) return opener;
+		if (then === '' && now === '' && opener.isCurrent() && heldAccountSession()?.isCurrent() !== false) return opener;
 		// The page now finds out as well, and loads for whoever is signed in. That can take a while, so who that is counts only by what the opener was known by.
 		const session = await findOut();
 		// Two lists that the browser could not give say nothing about whether they are the same.

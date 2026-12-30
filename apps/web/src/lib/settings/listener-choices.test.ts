@@ -251,7 +251,8 @@ it('storage that takes no writes does not make the page start over again and aga
 	const { store, press, kept } = await choices['a hidden song']();
 	await store.load();
 	await vi.waitFor(() => expect(store.loaded).toBe(true));
-	expect(vi.mocked(fetch).mock.calls.length).toBe(2);
+	expect(reads()).toBe(2);
+	expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('likes/session'))).toHaveLength(1);
 	expect(await press(true)).toBe(true);
 	expect(rows).toEqual({ A: none(), B: { ...none(), ...kept } });
 });
@@ -478,5 +479,36 @@ describe('the next listener’s own menu on a page the earlier one left open', (
 		expect(await run(() => { done = press(true); })).toBe(true);
 		expect(await done).toBe(true);
 		expect(rows).toEqual({ A: none(), B: { ...none(), hidden: [`tracks/${SONG}`] } });
+	});
+});
+
+describe('stale Hide', () => {
+	it.each(['first press', 'early menu', 'loaded control'])('leaves both lists alone after a switch at the %s', async (when) => {
+		const { store, press } = await choices['a hidden song']();
+		if (when === 'loaded control') await store.load();
+		const menu = when === 'early menu' && (await import('../interactions/opened-by.js')).openedBy();
+		let done: Promise<unknown> | undefined;
+		if (menu) await menu(() => { done = press(true); });
+		else done = press(true);
+		cookie = 'B';
+		expect(done).toBeDefined();
+		await done;
+		expect(rows).toEqual({ A: none(), B: none() });
+	});
+
+	it('leaves both lists alone when the first list fails after the switch', async () => {
+		const { store, press } = await choices['a hidden song']();
+		const gate = Promise.withResolvers<void>();
+		vi.mocked(fetch).mockImplementationOnce(async () => {
+			await gate.promise;
+			return Response.json({}, { status: 503 });
+		});
+		const loading = store.load();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+		cookie = 'B';
+		gate.resolve();
+		await loading;
+		await press(true);
+		expect(rows).toEqual({ A: none(), B: none() });
 	});
 });

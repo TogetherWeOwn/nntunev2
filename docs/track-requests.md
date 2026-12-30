@@ -143,9 +143,10 @@ The web app names the binding that it knew when the listener pressed. Each of th
 one of its own answer. A Hide that is pressed while a page reads the list for the first time waits
 for that answer. If a read failed or gave no binding, the web app names the one that the library
 data in this browser was last checked for, as long as nobody has signed in or out since. The
-first likes session check can also identify the page. A failed read starts that check if the
-page has no binding yet. An existing session cannot use a check started after the press.
-A newly settled menu can use its own first list. After a
+first likes session check can also identify the page. If the page has no binding or likes check yet,
+it asks alongside the first hidden list so a delayed failure cannot start a check for someone
+else. A menu that just settled a switch can ask at the press. No change uses a check started
+after the press. After a
 `412` for another binding, every tab drops what it had for the earlier listener, as it does when
 someone signs in in another tab. If there was none to name, the header is left out: an API from
 before this stores the change, and this one refuses it. The page asks the listener to reload it. The

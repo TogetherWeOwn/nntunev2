@@ -55,7 +55,7 @@ function createHidden() {
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await own.read((api) => api.getHidden());
+				const list = await own.read((api) => api.getHidden(), true);
 				if (run !== epoch) return;
 				// The list can be from before what the server took since it was asked for.
 				const all = (kind: Kind, rows: readonly Row[]) => new Map([...[...rows].reverse().map((row) => [row.id, row] as const), ...stored[kind]]);
@@ -99,7 +99,6 @@ function createHidden() {
 		};
 		const save = saves.then(async () => {
 			if (run !== epoch) throw new Error('Account changed');
-			if (presser.fresh && !loaded) await load();
 			await presser.send((api, named) => {
 				if (!next) return api.unhide(kind, key, named);
 				return api.hide(kind === 'track' ? { kind, id: key, title: (next as HiddenTrack).title, artist: (next as HiddenTrack).artist }

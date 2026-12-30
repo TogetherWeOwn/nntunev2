@@ -1574,18 +1574,19 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 	let last: Question | undefined;
 	return {
 		/** An answer for another sign-in than the page's is dropped. */
-		async read<T extends OfSignIn>(ask: (api: ApiClient) => Promise<T>) {
+		async read<T extends OfSignIn>(ask: (api: ApiClient) => Promise<T>, hidden = false) {
 			const api = await accountClient(account), session = heldAccountSession(), answer = ask(api);
 			let question: Question | undefined;
+			// A check started after a slow list fails could already be for the next listener.
+			const fallback = hidden && session && last?.session !== session && !signInOf(session) && !likes.has(session)
+				? api.readSessionBinding(session.signal).catch(() => undefined) : undefined;
 			if (session) {
 				const first = last?.session !== session;
 				question = last = { session, earlier: likes.get(session), signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
-					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, () => undefined) : undefined) };
+					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, (cause) => cause?.status === 401 ? undefined : fallback) : undefined) };
 			}
 			const { session_binding: its, ...choices } = await answer.catch((cause) => {
-				if (session && !signInOf(session) && !likes.has(session) && cause?.status !== 401) {
-					void api.get('/v1/me/likes/session').catch(() => {});
-				}
+				if (session && fallback && cause?.status !== 401) likes.set(session, fallback);
 				throw cause;
 			});
 			if (session && validSessionBinding(its)) {
@@ -1606,15 +1607,19 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 			const presser = bindPress(account, asker), session = heldAccountSession();
 			const question: Question | undefined = last?.session === session ? last : session && { session, signIn: checkedAtFirst(session) };
 			const check = session && likes.get(session);
+			const [generation, binding] = session ? [] : storageOwner();
+			// A menu that just settled a switch can ask now. Never borrow a list that starts while the press waits.
+			const initial = presser.fresh && session && !check && !question?.signIn
+				? new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } }).readSessionBinding(session.signal).catch(() => undefined)
+				: undefined;
 			return {
 				...presser,
 				retryList: !!check && !!session && !checkedAtFirst(session),
 				async send(change: (api: ApiClient, named?: Named) => Promise<unknown>) {
-					// An existing page can only use questions sent before the press. A newly settled menu can use its own first list.
-					const source = presser.fresh ? last ?? question : question;
-					const name = source && (checkedAtFirst(source.session) ?? await source.earlier ?? await source.signIn ?? await check);
+					const name = question && (checkedAtFirst(question.session) ?? await question.earlier ?? await question.signIn ?? await check ?? await initial);
 					await presser.send(async (api, owner) => {
-						const signIn = source?.session === owner ? name : presser.fresh ? checkedAtFirst(owner) : undefined;
+						const signIn = question?.session === owner ? name
+							: !session && generation === owner.generation && binding !== over && validSessionBinding(binding) ? binding : undefined;
 						try {
 							await change(api, signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined);
 						} catch (cause) {
@@ -1622,7 +1627,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 								if (signIn) await missedSignIn(owner);
 								else {
 									cause.needsReload = true;
-									if (last?.session !== owner || last === source) startOver();
+									if (last?.session !== owner || last === question) startOver();
 								}
 							}
 							throw cause;
