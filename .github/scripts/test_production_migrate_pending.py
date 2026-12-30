@@ -17,11 +17,12 @@ from apply_migration import ApplyError
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "aws.connect.psdb.cloud"
 BRANCH = "abcdefghij"
+LEDGER: list[list[str]]
 LEDGER = [[file, sha] for file, sha, _ in production_migrate.load_expected(ROOT / "migrations/manifest.toml")]
 RUNTIME_OK = "runtime\nt|t|t|t\n"
 
 
-def environment(*, user=f"migrator.{BRANCH}", runtime=f"nntune_runtime.{BRANCH}", **overrides):
+def environment(*, user=f"migrator.{BRANCH}", runtime=f"nntune_runtime.{BRANCH}", **overrides: str):
     return {
         "GITHUB_RUN_ID": "1",
         "PRODUCTION_MIGRATOR_URL": f"postgresql://{user}:pw@{HOST}:5432/nntunev2_production?sslmode=verify-full",
@@ -33,12 +34,13 @@ def environment(*, user=f"migrator.{BRANCH}", runtime=f"nntune_runtime.{BRANCH}"
 
 
 class MigratePending(unittest.TestCase):
-    def run_pending(self, env, *, guard="t", rows=(LEDGER[:-1], LEDGER), observed="16384:nntunev2_production",
-                    runtime=RUNTIME_OK, apply_error=None):
-        calls = self.calls = []
+    def run_pending(self, env: dict[str, str], *, guard="t", rows: tuple[list[list[str]], ...] = (LEDGER[:-1], LEDGER),
+                    observed="16384:nntunev2_production", runtime=RUNTIME_OK, apply_error: ApplyError | None = None):
+        calls: list[str | tuple[str, tuple[object, ...]]] = []
+        self.calls = calls
         ledgers = iter(rows)
 
-        def query(connection, sql):
+        def query(connection: dict[str, str], sql: str):
             calls.append(sql)
             if "return_path" in sql:
                 self.assertEqual(connection["PGUSER"], env["PRODUCTION_DB_RUNTIME_LOGIN"])
@@ -51,7 +53,7 @@ class MigratePending(unittest.TestCase):
                 return json.dumps(next(ledgers))
             return observed
 
-        def apply(*args):
+        def apply(*args: object):
             calls.append(("apply", args))
             if apply_error:
                 raise apply_error
@@ -101,7 +103,7 @@ class MigratePending(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "apply")
 
     def test_apply_command_exits_before_deploy_without_printing_database_output(self):
-        def psql(args, *, input, **kwargs):
+        def psql(args: list[str], *, input: str, **kwargs: object):
             if "return_path" in input:
                 return subprocess.CompletedProcess(args, 1, "", "private database error")
             if input == production_migrate.LEDGER_ROWS:
@@ -123,12 +125,12 @@ class MigratePending(unittest.TestCase):
         for private in ("private database error", "runtime-fixture", HOST):
             self.assertNotIn(private, output.getvalue() + str(refused.exception))
 
-    def write(self, rows, **over):
+    def write(self, rows: list[list[str]], *, guard="t", observed="16384:nntunev2_production"):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "ledger.json")
             with mock.patch.object(production_migrate, "migrate_pending", lambda env, *, query, apply:
                                    production_migrate.write_ledger(env, path, query=query)):
-                self.run_pending(environment(), rows=(rows,), **over)
+                self.run_pending(environment(), rows=(rows,), guard=guard, observed=observed)
             self.assertFalse(any(isinstance(call, tuple) for call in self.calls), "reading the ledger applied something")
             return json.loads(path.read_text())
 
@@ -237,7 +239,7 @@ class WaitForSlot(unittest.TestCase):
     def test_every_check_before_the_first_migration_waits_for_a_free_session(self):
         ledgers, refused, applied = iter((LEDGER[:-1], LEDGER)), [], []
 
-        def query(connection, sql):
+        def query(connection: dict[str, str], sql: str):
             if not applied and sql not in refused:
                 refused.append(sql)
                 raise refusal()
@@ -280,7 +282,7 @@ class WaitForSlot(unittest.TestCase):
         for failing in ("apply", "readback"):
             applied, reads = [], iter((json.dumps(LEDGER[:-1]),))
 
-            def query(connection, sql):
+            def query(connection: dict[str, str], sql: str):
                 if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
                     return "t"
                 if sql != production_migrate.LEDGER_ROWS:
@@ -290,7 +292,7 @@ class WaitForSlot(unittest.TestCase):
                     raise refusal()
                 return rows
 
-            def apply(*args):
+            def apply(*args: object):
                 applied.append(args)
                 if failing == "apply":
                     raise refusal()

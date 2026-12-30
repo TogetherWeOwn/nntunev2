@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 import datetime as dt
 import json
@@ -14,6 +15,8 @@ from database_sessions import census
 from staging_api_schema_gate import (
     GUARD_SQL, ROWS_SQL, CategorizedFailure, GateError, compare, load_expected, parse_rows)
 from staging_apply import SECRET_ENV, StagingApplyError, apply_files, load_entries, normalize_url
+
+Query = Callable[[dict[str, str], str], str]
 
 DATABASE = "nntunev2_production"
 # About five minutes between them. Both waits end before a migration starts.
@@ -34,7 +37,7 @@ def log(message):
     print(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {message}", flush=True)
 
 
-def wait_for_slot(query, seconds, what):
+def wait_for_slot(query, seconds, what) -> Query:
     """Retry a query only while the cluster refuses its connection for want of a free session.
 
     That refusal means no statement ran. Every query passed here shares one time budget.
@@ -82,7 +85,7 @@ def census_first(query):
     return run
 
 
-def verify_runtime(env, *, query=psql, check_return_path=False):
+def verify_runtime(env: Mapping[str, str], *, query: Query = psql, check_return_path=False):
     host = env["PRODUCTION_DB_HOST"]
     user = env["PRODUCTION_DB_RUNTIME_LOGIN"]
     password = env["PRODUCTION_DB_RUNTIME_PASSWORD"]
@@ -194,7 +197,7 @@ def write_ledger(env, path, *, query=psql):
     print(f"Production has {len(applied)} app migrations and lacks {len(pending)}.")
 
 
-def migrate_pending(env, *, query=psql, apply=apply_files):
+def migrate_pending(env: Mapping[str, str], *, query: Query = psql, apply: Callable[..., object] = apply_files):
     root = Path(__file__).resolve().parents[2]
     url, connection, _, pending = checked_ledger(root, env, query)
     if pending:
