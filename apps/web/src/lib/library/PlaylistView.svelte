@@ -2,6 +2,7 @@
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
@@ -67,10 +68,19 @@
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
 	let ended = () => {};
+	const leavingPage = () => leaving.page ??= new Promise<void>((resolve) => (ended = resolve));
 	const settle = () => { ended(); leaving.page = undefined; };
-	beforeNavigate(({ willUnload }) => { if (!willUnload) leaving.page = new Promise((resolve) => (ended = resolve)); });
-	// A click can turn into a full page load, which the member can stop. SvelteKit never ends that one.
-	const stopped = () => { leaving.page = undefined; };
+	function followLink(event: MouseEvent) {
+		if (event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		const link = event.target instanceof Element && event.target.closest('a[href]');
+		if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download') || link.relList.contains('external')) return;
+		if (link.origin === location.origin && link.pathname !== location.pathname) void leavingPage();
+	}
+	beforeNavigate(({ willUnload, complete }) => {
+		if (willUnload) return;
+		const pending = leavingPage();
+		void complete.catch(() => { if (leaving.page === pending && !navigating.to) settle(); });
+	});
 	afterNavigate(settle);
 	onDestroy(settle);
 	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
@@ -186,7 +196,8 @@
 	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
-<svelte:window onbeforeunload={stopped} />
+<svelte:body onclick={followLink} />
+<svelte:window onbeforeunload={settle} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>
