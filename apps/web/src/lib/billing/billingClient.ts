@@ -1,8 +1,8 @@
 import type { PaywallModel } from './planLimit.js';
 import { PAGE, type AccountSession } from '../auth-fence.js';
 import { isJsonBodyTooLarge, readCappedJson } from '../api/cappedJson.js';
-import { parseErrorBody } from '../api/errors.js';
-import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import { parseErrorBody, responseReference } from '../api/errors.js';
+import { showRequestReference } from '#lib/shell/toasts.js';
 import { isValidPlanRow, parseBillingDate, type PlanDTO } from './plans';
 import { isNonNegativeFiniteNumber, isUsagePeriod, type UsageSnapshot } from './usage';
 
@@ -312,4 +312,11 @@ export async function openPortal(fetchFn: typeof fetch = fetch, owner?: AccountS
 		body: '{}'
 	}, owner);
 	return redirectUrlOrThrow(data, status, 'Open billing portal', ': Invalid portal URL', 'https://billing.stripe.com');
+}
+
+/** Call right before a redirect to payment, which locks the page. False: a playlist edit is unsent and the member stays, or someone else signed in while they were asked. */
+export async function mayLeave(): Promise<boolean> {
+	const detail: WindowEventMap['nntune:leave']['detail'] = {};
+	window.dispatchEvent(new CustomEvent('nntune:leave', { detail }));
+	return await detail.may ?? true;
 }

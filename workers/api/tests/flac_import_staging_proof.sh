@@ -764,7 +764,7 @@ stage 51 "$(imp 201)"
 pending=$(staged_refs) w_play=$(as "$app" -c "$(play "$track_wb")") state=$(fingerprint)
 start=$(date +%s%N)
 run -f "$rollback" >/dev/null
-echo "rollback: restored the 0111 functions in $(ms "$start") ms"
+echo "rollback: restored the 0112 functions in $(ms "$start") ms"
 [[ $(fn_md5) == "$md5_0111" && $(fn_acl) == "$acl" ]] || fail 'the rollback did not restore the functions and their grants'
 [[ $(fingerprint) == "$state" && $(staged_refs) == "$pending" ]] || fail 'the rollback changed a row'
 [[ $(deletable 32 "$(imp 182)") == 'f f f ' ]] || fail "after rollback A is not protected: $(deletable 32 "$(imp 182)")"

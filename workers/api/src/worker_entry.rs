@@ -2490,12 +2490,12 @@ impl PgStore {
         }
     }
 
-    fn record_open_failure<T>(
+    fn record_db_failure<T>(
         &self,
         event: &str,
-        opened: Result<T, StoreError>,
+        result: Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        if opened.is_err() {
+        if result.is_err() {
             let build_sha = self
                 .env
                 .as_ref()
@@ -2503,7 +2503,7 @@ impl PgStore {
                 .unwrap_or_default();
             let _ = Self::db_failure(event, &self.trace_id, &build_sha, None);
         }
-        opened
+        result
     }
 
     fn db_failure(
@@ -6056,7 +6056,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await;
-        self.record_open_failure("api.plays.service_open_failed", opened)
+        self.record_db_failure("api.plays.service_open_failed", opened)
     }
 
     async fn open_live_playback(
@@ -6093,7 +6093,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await;
-        self.record_open_failure("api.plays.live_open_failed", opened)
+        self.record_db_failure("api.plays.live_open_failed", opened)
     }
 
     async fn browser_playback_receipt(
@@ -6385,27 +6385,29 @@ impl Store for PgStore {
     }
 
     async fn insert_magic(&self, record: &MagicLinkRecord) -> Result<(), StoreError> {
-        Self::bounded(async {
-        let client = self.connect().await?;
-        client
-            .query_typed(
-                "WITH pruned AS (DELETE FROM magic_link_tokens WHERE user_id = $2 AND expires_at <= $4 \
-                 AND token_hash IN (SELECT token_hash FROM magic_link_tokens \
-                 WHERE user_id = $2 AND expires_at <= $4 FOR UPDATE SKIP LOCKED)) \
-                 INSERT INTO magic_link_tokens (token_hash, user_id, email, issued_at, expires_at, used) \
-                 VALUES ($1, $2, $3, $4, $5, FALSE)",
-                &[
-                    (&record.token_hash, Type::TEXT),
-                    (&record.user_id, Type::TEXT),
-                    (&record.email, Type::TEXT),
-                    (&i64_of(record.issued_at)?, Type::INT8),
-                    (&i64_of(record.expires_at)?, Type::INT8),
-                ],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-        Ok(())
-        }, TOTAL_TIMEOUT_MS).await
+        let result = Self::bounded(
+            async {
+                let client = self.connect().await?;
+                client
+                    .query_typed(
+                        include_str!("insert_magic.sql"),
+                        &[
+                            (&record.token_hash, Type::TEXT),
+                            (&record.user_id, Type::TEXT),
+                            (&record.email, Type::TEXT),
+                            (&i64_of(record.issued_at)?, Type::INT8),
+                            (&i64_of(record.expires_at)?, Type::INT8),
+                            (&record.return_path, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await;
+        self.record_db_failure("api.db.magic_insert_failed", result)
     }
 
     async fn magic_by_hash(&self, token_hash: &str) -> Result<Option<MagicLinkRecord>, StoreError> {
@@ -6414,8 +6416,7 @@ impl Store for PgStore {
                 let client = self.connect().await?;
                 let rows = client
                     .query_typed(
-                        "SELECT token_hash, user_id, email, issued_at, expires_at, used \
-                 FROM magic_link_tokens WHERE token_hash = $1",
+                        include_str!("magic_by_hash.sql"),
                         &[(&token_hash, Type::TEXT)],
                     )
                     .await
@@ -6432,6 +6433,7 @@ impl Store for PgStore {
                             issued_at: u64_of(r.try_get("issued_at").map_err(|_| StoreError)?)?,
                             expires_at: u64_of(r.try_get("expires_at").map_err(|_| StoreError)?)?,
                             used: r.try_get("used").map_err(|_| StoreError)?,
+                            return_path: r.try_get("return_path").map_err(|_| StoreError)?,
                         })
                     })
                     .transpose()

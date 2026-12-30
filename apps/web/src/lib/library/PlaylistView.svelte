@@ -16,6 +16,7 @@
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -69,6 +70,8 @@
 	let ended = () => {};
 	const settle = () => { ended(); leaving.page = undefined; };
 	beforeNavigate(({ willUnload }) => { if (!willUnload) leaving.page = new Promise((resolve) => (ended = resolve)); });
+	// A click can turn into a full page load, which the member can stop. SvelteKit never ends that one.
+	const stopped = () => { leaving.page = undefined; };
 	afterNavigate(settle);
 	onDestroy(settle);
 	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
@@ -184,6 +187,7 @@
 	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
+<svelte:window onbeforeunload={stopped} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>
@@ -194,7 +198,7 @@
 		</section>
 	{:else if status.kind === 'signin'}
 		<section class="notice">
-			<p>Sign in to see this playlist. <a href="/login">Sign in</a> and we will bring you back.</p>
+			<p>Sign in to see this playlist. <SignInPrompt /></p>
 		</section>
 	{:else if status.kind === 'error'}
 		<section class="notice" role="alert">

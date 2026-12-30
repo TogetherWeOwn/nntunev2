@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiError, isOtherSignIn, ownChoices, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
@@ -7,40 +7,58 @@ import { pushToast } from '../shell/toasts.js';
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
+type Row = HiddenTrack | HiddenArtist;
+const byKind = <T>() => ({ track: new Map<string, T>(), artist: new Map<string, T>() });
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function createHidden() {
 	let tracks = $state.raw<ReadonlyMap<string, HiddenTrack>>(new Map());
 	let artists = $state.raw<ReadonlyMap<string, HiddenArtist>>(new Map());
+	/** What the server has or, until the list has come, what it took from this page. Null is for what is shown again. Presses that it has not answered go over that. */
+	let stored = byKind<Row | null>(), pressed = byKind<{ next: Row | null }>();
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
 	/** The server answered 401. Nothing asks again until the member presses Play or the account changes. */
 	let signedOut = false;
+	let wanted = false;
 	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
 
-	const account = observeAccountSession(() => {
-		const wanted = pending !== undefined;
+	function show() {
+		const rows = (kind: Kind) => new Map([...new Map([...stored[kind], ...[...pressed[kind]].map(([id, { next }]) => [id, next] as const)])].filter(([, row]) => row));
+		tracks = rows('track') as Map<string, HiddenTrack>;
+		artists = rows('artist') as Map<string, HiddenArtist>;
+	}
+	const forget = () => {
 		epoch++;
 		saves = Promise.resolve();
 		pending = undefined;
 		signedOut = false;
 		loaded = false;
-		tracks = new Map();
-		artists = new Map();
+		stored = byKind();
+		pressed = byKind();
+		show();
 		if (wanted) reload.start();
+	};
+	const account = observeAccountSession(forget);
+	const own = ownChoices(account, () => {
+		wanted = true;
+		forget();
 	});
 	const reload = reloadAfterSwitch(() => load());
 
 	function load() {
+		wanted = true;
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await (await accountClient(account)).getHidden();
+				const list = await own.read((api) => api.getHidden());
 				if (run !== epoch) return;
-				tracks = new Map([...[...list.tracks].reverse().map((t) => [t.id, t] as const), ...tracks]);
-				artists = new Map([...[...list.artists].reverse().map((a) => [a.id, a] as const), ...artists]);
+				// The list can be from before what the server took since it was asked for.
+				const all = (kind: Kind, rows: readonly Row[]) => new Map([...[...rows].reverse().map((row) => [row.id, row] as const), ...stored[kind]]);
+				stored = { track: all('track', list.tracks), artist: all('artist', list.artists) };
+				show();
 				loaded = true;
 				reload.done();
 			} catch (cause) {
@@ -67,35 +85,37 @@ function createHidden() {
 	}
 
 	/** False if it failed, and undefined if the listener who pressed has gone while it waited. */
-	async function change(kind: Kind, id: string, next: HiddenTrack | HiddenArtist | null, asker?: AccountSession): Promise<boolean | undefined> {
+	async function change(kind: Kind, id: string, next: Row | null, asker?: AccountSession): Promise<boolean | undefined> {
 		const key = id.toLowerCase();
-		const presser = bindPress(account, asker);
+		const presser = own.press(asker);
 		const run = epoch;
-		const map = () => (kind === 'track' ? tracks : artists) as ReadonlyMap<string, HiddenTrack | HiddenArtist>;
-		const write = (value: HiddenTrack | HiddenArtist | undefined) => {
-			const copy = new Map(map());
-			if (value) copy.set(key, value);
-			else copy.delete(key);
-			if (kind === 'track') tracks = copy as Map<string, HiddenTrack>;
-			else artists = copy as Map<string, HiddenArtist>;
+		const press = { next };
+		pressed[kind].set(key, press);
+		show();
+		const settle = () => {
+			if (pressed[kind].get(key) === press) pressed[kind].delete(key);
+			show();
 		};
-		const before = map().get(key);
-		write(next ?? undefined);
 		const save = saves.then(async () => {
 			if (run !== epoch) throw new Error('Account changed');
-			await presser.send<unknown>((api) => {
-				if (!next) return api.unhide(kind, key);
+			await presser.send((api, named) => {
+				if (!next) return api.unhide(kind, key, named);
 				return api.hide(kind === 'track' ? { kind, id: key, title: (next as HiddenTrack).title, artist: (next as HiddenTrack).artist }
-					: { kind, id: key, name: (next as HiddenArtist).name });
+					: { kind, id: key, name: (next as HiddenArtist).name }, named);
 			});
 		});
 		saves = save.catch(() => {});
 		try {
 			await save;
+			if (run === epoch) {
+				stored[kind].delete(key);
+				stored[kind].set(key, next);
+				settle();
+			}
 			return true;
-		} catch {
-			if (run === epoch && map().get(key) === (next ?? undefined)) write(before);
-			return await presser.tells(run === epoch) ? false : undefined;
+		} catch (cause) {
+			if (run === epoch) settle();
+			return isOtherSignIn(cause) || await presser.tells(run === epoch) ? false : undefined;
 		}
 	}
 

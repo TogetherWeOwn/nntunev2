@@ -2,7 +2,7 @@
 fn member_settings_default_on_and_follow_the_member() {
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let call = |method: &str, body: Option<&str>, cookie: Option<String>, origin: Option<&str>| {
-        h.call_full(method, "/v1/me/settings", body.map(str::to_string), cookie, origin)
+        h.call_named(method, "/v1/me/settings", body.map(str::to_string), cookie, origin)
     };
     let shown = |response: Response| {
         assert_eq!(response.status, 200, "{}", response.body);
@@ -38,7 +38,7 @@ fn member_settings_default_on_and_follow_the_member() {
 fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     let (h, cookie, _) = play_bearer_harness("library:read", false);
     let call = |method: &str, body: &str| {
-        h.call_full(method, "/v1/me/settings", Some(body.to_string()), Some(cookie.clone()), Some(ORIGIN))
+        h.call_named(method, "/v1/me/settings", Some(body.to_string()), Some(cookie.clone()), Some(ORIGIN))
     };
     let put = |body: &str| call("PUT", body);
     let json = |response: Response| {
@@ -52,6 +52,7 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
             "show_unavailable": true, "tailored_recommendations": true, "streaming_quality": "auto",
             "mono_audio": false, "country": null, "birthday": null, "gender": null,
             "email_news": false, "email_new_music": false, "autoplay": true,
+            "session_binding": current_likes_binding(&h, &cookie),
         })
     );
     let saved = json(put(r#"{"country":"NZ","birthday":"2000-02-29","gender":"non_binary","tailored_recommendations":false}"#));
@@ -85,7 +86,9 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     ] {
         assert_eq!(put(bad).status, 422, "{bad}");
     }
-    assert_eq!(json(h.call_full("GET", "/v1/me/settings", None, Some(cookie.clone()), None)), next);
+    let mut stored = json(h.call_full("GET", "/v1/me/settings", None, Some(cookie.clone()), None));
+    stored.as_object_mut().unwrap().remove("session_binding");
+    assert_eq!(stored, next);
 }
 
 #[test]
@@ -93,7 +96,7 @@ fn taste_exclusions_are_idempotent_capped_and_private_to_the_member() {
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let path = "/v1/me/taste-exclusions";
     let call = |method: &str, body: Option<&str>, origin: Option<&str>| {
-        h.call_full(method, path, body.map(str::to_string), Some(cookie.clone()), origin)
+        h.call_named(method, path, body.map(str::to_string), Some(cookie.clone()), origin)
     };
     let json = |response: Response| {
         assert_eq!(response.status, 200, "{}", response.body);
@@ -159,7 +162,7 @@ fn account_export_needs_a_cookie_session_and_is_rate_limited() {
         build(&request(None, None, Some(format!("Bearer {secret}")))).err().unwrap().status,
         404
     );
-    h.call_full(
+    h.call_named(
         "PUT",
         "/v1/me/taste-exclusions",
         Some(r#"{"kind":"track","target_id":"t1"}"#.into()),

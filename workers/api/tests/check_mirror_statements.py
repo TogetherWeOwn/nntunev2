@@ -28,7 +28,7 @@ SMALL = {
 }
 # One id names the song, its performer, the compilation and its release group, so any uuid parameter finds something.
 # The compilation is the song's home and its oldest release. Two albums by the performer are what credits the song.
-# The mirror vouches for its titles, and more artists and albums share a name than a search reads by name (0116).
+# The mirror vouches for its titles, and more artists and albums share a name than a search reads by name (0117).
 CATALOGUE = r"""
 \set id '\'%s\''
 \set various '\'%s\''

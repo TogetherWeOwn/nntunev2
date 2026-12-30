@@ -22,12 +22,14 @@ from apply_migration import (
 from json_boundary import (
     JsonObject,
     JsonValue,
+    decode_json,
     expect_list,
     expect_object,
     object_keys,
     optional_value,
     require_bool,
     require_field,
+    require_int,
     require_list,
     require_object,
     require_str,
@@ -45,10 +47,10 @@ from staging_apply import load_entries
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
 # Older schemas need non-additive changes. Require a fresh site instead of replaying them on reuse.
-PREVIEW_BASELINES = {'app': 97, 'mirror': 28}
+PREVIEW_BASELINES = {'app': 98, 'mirror': 28}
 # These mirror migrations replace some of their own intermediate objects.
 # Only install the reviewed set together, into a site with no mirror objects.
-MIRROR_BOOTSTRAP = '0f9b52463707aca0d0f075e3e1fdc6e96871a1982921fd9e66bd3e7ddde8a9a6'
+MIRROR_BOOTSTRAP = 'c2f7ba839723859febe735339e6e1398530297a98f90d43cc712f84b52224761'
 
 
 def site_settings(key, sha, subdomain):
@@ -399,6 +401,7 @@ def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
         raise ValueError('test-site key seed is missing or malformed')
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
+    proof_key = hmac.new(seed.encode(), f'proof:{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(credential('CLOUDFLARE_API_TOKEN'), credential('CLOUDFLARE_ACCOUNT_ID'))
     fixtures = list(fixture_objects())
     # A Cloudflare failure after the database exists strands it, so prove access first.
@@ -469,9 +472,9 @@ def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
     with Stage('Web Worker upload'):
         publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
                  'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
+                 'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key, 'TEST_PROOF_KEY': proof_key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
-    playback_smoke('https://' + config['vars']['RP_ID'], key)
+    playback_smoke('https://' + config['vars']['RP_ID'], proof_key)
 
 
 def publish(config, secrets_):
@@ -578,7 +581,7 @@ def refusal(method, path, data):
     return f" at {method} {re.sub(r'/[^/]{20,}', '/...', path)}, {named}"
 
 
-def playback_smoke(url, key):
+def playback_smoke(url: str, key: str) -> None:
     """The owner edits a plan, two tabs of a listener play, and so does a bot in two guilds, each its own song."""
     opener = smoke_opener()
 
@@ -593,6 +596,7 @@ def playback_smoke(url, key):
             with (opener.open(probe, timeout=20) if status == 404 else open_keyed_probe(opener, probe, stage.name)) as response:
                 stage.status, reply, data = response.status, response.headers, response.read(1024 * 1024)
         except error.HTTPError as exc:
+            stage.status = exc.code
             data = exc.read(1024 * 1024)
             if exc.code != status:
                 stage.detail = refusal(method, path, data)
@@ -606,7 +610,7 @@ def playback_smoke(url, key):
         if hashlib.sha256(call(stage, 'GET', path, status=status, **headers)[1]).hexdigest() != sha256:
             raise ValueError('the audio differs from the fixture')
 
-    def sign_in(stage, user):
+    def sign_in(stage: Stage, user: str) -> str:
         address = {'email': playback.email(user)}
         call(stage, 'POST', '/v1/auth/magic/start', address)
         token = json.loads(call(stage, 'POST', '/api/test-codes', address)[1])['magic_token']
@@ -616,31 +620,52 @@ def playback_smoke(url, key):
     songs = [(playback.track_id(name), mbid('recording', name), entry['sha256']) for name, entry in playback.songs()]
     with Stage('Owner smoke') as stage:
         owner = sign_in(stage, playback.OWNER)
-        plans = json.loads(call(stage, 'GET', '/v1/admin/plan-streams', Cookie=owner)[1])['plans']
-        [before] = [plan['max_concurrent_streams'] for plan in plans if plan['plan_id'] == playback.PLAN]
+        payload = call(stage, 'GET', '/v1/admin/plan-streams', Cookie=owner)[1]
+        plans = [expect_object(row) for row in require_list(expect_object(decode_json(payload)), 'plans')]
+        [before] = [require_int(plan, 'max_concurrent_streams') for plan in plans
+                    if require_str(plan, 'plan_id') == playback.CHECK_PLAN]
 
-        def allow(streams, expected):
-            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}',
-                 {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
-        allow(2, before)
+    def allow(stage: Stage, streams: int, expected: int) -> None:
+        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.CHECK_PLAN}',
+             {'max_concurrent_streams': streams, 'expected': expected}, Cookie=owner)
+
+    update = Stage('Owner smoke')
+    smoke_error = None
+    try:
+        with update:
+            allow(update, 2, before)
         print('Owner smoke passed: signed in and set the plan to two devices (HTTP 200)')
-    with Stage('Listener smoke') as stage:
-        cookie = sign_in(stage, playback.SMOKE)
-        call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
-             status=404, Cookie=cookie)
-        binding = json.loads(call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1])['session_binding']
-        listener = {'Cookie': cookie, 'X_NNTune_Session_Binding': binding, 'X_NNTune_Browser_Playback': '1'}
-        media = []
-        for track, _, sha256 in songs:
-            tab = str(uuid.uuid4())
-            start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
-            play = json.loads(call(stage, 'POST', '/v1/plays', start, **listener)[1])['playId']
-            media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
-        for path, sha256 in media:
-            reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
-        print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
-    with Stage('Owner smoke') as stage:
-        allow(before, 2)
+        with Stage('Listener smoke') as stage:
+            cookie = sign_in(stage, playback.SMOKE)
+            call(stage, 'PUT', f'/v1/admin/plan-streams/{playback.CHECK_PLAN}', {'max_concurrent_streams': 9, 'expected': 2},
+                 status=404, Cookie=cookie)
+            session = call(stage, 'GET', '/v1/me/likes/session', Cookie=cookie)[1]
+            binding = require_str(expect_object(decode_json(session)), 'session_binding')
+            media: list[tuple[str, str]] = []
+            for track, _, sha256 in songs:
+                tab = str(uuid.uuid4())
+                start = {'track_id': track, 'session_id': tab, 'request_id': str(uuid.uuid4())}
+                result = call(stage, 'POST', '/v1/plays', start, Cookie=cookie,
+                              X_NNTune_Session_Binding=binding, X_NNTune_Browser_Playback='1')[1]
+                play = require_str(expect_object(decode_json(result)), 'playId')
+                media.append((f'/v1/plays/media/{track}/{tab}/{play}', sha256))
+            for path, sha256 in media:
+                reads(stage, path, sha256, 206, Cookie=cookie, Range='bytes=0-', Sec_Fetch_Site='same-origin')
+            print('Listener smoke passed: two tabs play different songs, byte for byte (HTTP 206)')
+    except StageError as exc:
+        smoke_error = exc
+        raise
+    finally:
+        # A lost reply or gateway error can follow a commit. A rejected PUT
+        # never owned the change, even if another owner set the limit to two.
+        if update.status is None or not 400 <= update.status < 500:
+            try:
+                with Stage('Owner smoke') as stage:
+                    allow(stage, before, 2)
+            except StageError as restore_error:
+                if smoke_error is not None:
+                    raise StageError(f'{smoke_error}. {restore_error}') from None
+                raise
     with Stage('Bot smoke') as stage:
         cookie = sign_in(stage, playback.SMOKE_BOT)
         made = json.loads(call(stage, 'POST', '/v1/credentials', {

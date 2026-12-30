@@ -327,6 +327,7 @@ mod tests {
             issued_at: now,
             expires_at: now + 900,
             used: true,
+            return_path: None,
         };
         let session = SessionRecord {
             id: "session".into(),

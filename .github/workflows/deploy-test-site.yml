@@ -105,7 +105,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          key=$(node e2e/scripts/preview-signed-in-shots.mjs derive-key "$PR_NUMBER" "$SOURCE")
+          key=$(node e2e/scripts/preview-signed-in-shots.mjs derive-proof-key "$PR_NUMBER" "$SOURCE")
           echo "::add-mask::$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Install the browser proof tools

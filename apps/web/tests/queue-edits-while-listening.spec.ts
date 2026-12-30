@@ -54,9 +54,10 @@ async function serve(context: BrowserContext, origin: string) {
 			const { track_id: trackId, session_id: playbackSessionId, play_id: resumed, check } = request.postDataJSON();
 			if (check) return route.fulfill({ json: { turnstile: null, playing: false } });
 			const playId = resumed ?? `play_${asked.push(...numbers([trackId]))}`;
+			const refused = resumed ? undefined : gone.has(numbers([trackId])[0]!);
 			await held?.promise;
 			// A start replaces the member's earlier play, which can't go on after that.
-			if (resumed ? resumed !== newest : gone.has(numbers([trackId])[0]!)) {
+			if (refused ?? resumed !== newest) {
 				return route.fulfill({ status: 404, json: { code: 'not_found', message: 'x', retryable: false } });
 			}
 			newest = playId;
@@ -197,6 +198,19 @@ for (const [name, edit, n, rest] of changes) {
 		await follows([...rest]);
 	});
 
+	test(`${name} just before the song ends, with the early opening still unanswered, plays the queue as it then looks`, async ({ context, page, origin }) => {
+		const { asked, hold, edits, visible, follows, nearEnd, sounding } = await listen(context, page, origin);
+		const release = hold();
+		await nearEnd(5);
+		await expect.poll(() => asked).toEqual([1, 2]);
+		await edits[edit](n);
+		await expect.poll(visible).toEqual([1, ...rest]);
+		expect(await sounding(), 'the edit comes before the end').toEqual([1]);
+		await expect.poll(sounding, { timeout: 12_000 }).toEqual([]);
+		release();
+		await follows([...rest]);
+	});
+
 	test(`${name} right after Next plays the queue as it then looks`, async ({ context, page, origin }) => {
 		const { asked, hold, edits, visible, follows } = await listen(context, page, origin);
 		const release = hold();
@@ -206,6 +220,52 @@ for (const [name, edit, n, rest] of changes) {
 		await expect.poll(visible).toEqual([1, ...rest]);
 		release();
 		await follows([...rest]);
+	});
+}
+
+test('Play next on the song that is already next keeps it coming after the end', async ({ context, page, origin }) => {
+	await pinEndOfTrackAdvance(page);
+	const { asked, hold, edits, follows, nearEnd, sounding } = await listen(context, page, origin);
+	const release = hold();
+	await nearEnd(1);
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await expect.poll(sounding).toEqual([]);
+	await edits.playNext(2);
+	release();
+	await follows([2, 3]);
+});
+
+test('Play on a selected song still starts it when the queue is edited before it opens', async ({ context, page, origin }) => {
+	const { asked, hold, edits, visible, follows } = await listen(context, page, origin);
+	await edits.remove(1);
+	const release = hold();
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await edits.add(4);
+	await expect.poll(visible).toEqual([2, 3, 4]);
+	release();
+	await follows([2, 3, 4]);
+});
+
+for (const [name, edit, n, refused, queue] of [
+	['the same next song', 'add', 4, 2, [1, 2, 3, 4]],
+	['another next song', 'moveUp', 3, 3, [1, 3, 2]]
+] as const) {
+	test(`Play works when an edit just before the end leaves ${name} and it can't be opened`, async ({ context, page, origin }) => {
+		const { asked, gone, hold, edits, visible, follows, nearEnd, sounding } = await listen(context, page, origin);
+		const release = hold();
+		await nearEnd(5);
+		await expect.poll(() => asked).toEqual([1, 2]);
+		gone.add(refused);
+		await edits[edit](n);
+		await expect.poll(visible).toEqual([...queue]);
+		expect(await sounding(), 'the edit comes before the end').toEqual([1]);
+		await expect.poll(sounding, { timeout: 12_000 }).toEqual([]);
+		release();
+		await expect(page.getByText('Playback stopped. Press Play to continue.').first()).toBeAttached();
+		expect(asked).toEqual([1, 2, refused]);
+		await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+		await follows([...queue]);
 	});
 }
 

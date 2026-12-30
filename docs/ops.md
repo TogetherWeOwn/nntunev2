@@ -1146,7 +1146,9 @@ path answers like any unknown `/api/` path, a generic 401 without a session.
 Every request still needs the gateway header `X-NNTune-Test-Site-Key` (the
 first 43 hex characters of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under
 `TEST_SITE_KEY_SEED`, which changes on every push); without it the site
-answers 404.
+answers 404. The automated checks use a separate key derived the same way
+with `proof:` prefixed to the site and SHA. The gateway strips either key
+before forwarding the request. The API still checks the signed-in admin.
 
 **Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
 gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
@@ -1224,7 +1226,11 @@ Every deploy proves it after `SMOKE PASS`: the owner sets the plan to two
 devices, two tabs of one member read different songs, and one bot key reads
 different songs for two guilds, each byte for byte. The browser proof then plays
 the songs in two browsers, and checks Play here, Pause and Play in both directions.
-Both change the Plus plan for a moment and then put your setting back.
+Both checks use Pro, reserved for automation on previews. The gateway shows
+only Pro to the checks and refuses their writes to any other plan. Manual
+preview sessions can view and edit Plus and Max only. Even if a check stops
+before restoring Pro, the listener’s Plus limit stays untouched. On a reused
+site the seed moves only the smoke and walk subscriptions from Plus to Pro.
 
 To try it by hand with the seed in the environment, open one window per device.
 Each signs in by itself, and needs no mailbox:
@@ -1359,6 +1365,13 @@ Finish the web app:
 in one commit on `main`. The deploy always sends out the API and the web app of the same
 commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
 write for the next listener, and a web app that does not send the header.
+
+The same order holds for the `x-nntune-session-binding` that Hide, the account settings and the
+taste profile require. A page that sends `x-nntune-page` but not that binding gets `412` for
+those changes until it is reloaded, and everything else on it works. This requirement alone can
+go back with a plain revert: the API from before ignores the header, and either web app can
+save there. After that, a page that missed a sign-in can again store these choices for the next
+listener.
 
 ## MusicBrainz mirror releases
 

@@ -156,7 +156,7 @@ class ProgrammaticSchemaTests(unittest.TestCase):
             oid = self.baseline(db)
             run_psql(db, pre_etag_bundle() + POPULATE)
             rows = run_psql(db, ROWS)
-            receipt = (MANIFEST.parent / "0110_ingest_part_receipt.sql").read_text()
+            receipt = (MANIFEST.parent / "0111_ingest_part_receipt.sql").read_text()
             run_psql(db, receipt + receipt)
             self.assertEqual(run_psql(db, HAS_ETAG), "1")
             self.assertEqual(self.apply(db, oid)[0], "installed")
@@ -169,7 +169,7 @@ class ProgrammaticSchemaTests(unittest.TestCase):
                 self.baseline(db)
                 run_psql(db, pre_etag_bundle() + POPULATE)
                 run_psql(db, f"GRANT SELECT, INSERT ON public.ingest_session_part_checksums TO {FULFILMENT};")
-                run_psql(db, (MANIFEST.parent / "0110_ingest_part_receipt.sql").read_text())
+                run_psql(db, (MANIFEST.parent / "0111_ingest_part_receipt.sql").read_text())
                 self.assertEqual(run_psql(db, f"""
                     SET ROLE {FULFILMENT};
                     UPDATE public.ingest_session_part_checksums SET etag = '"fixture-etag"' WHERE part_number = 1;
