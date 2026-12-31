@@ -1590,7 +1590,8 @@ export const isOtherSignIn = (cause: unknown) => cause instanceof ChoiceConflict
 /** The hidden list, the account settings or the taste profile, and whose the page got. Every change names that sign-in, and the API stores nothing (412) if the cookie
  *  is of another one by then. That cookie can come without any other sign of it in the browser. `startOver` drops what the page got and asks again. */
 export function ownChoices(account: ObservedAccount, startOver: () => void) {
-	type Question = { session: AccountSession; earlier?: Promise<string | undefined>; signIn: string | undefined | Promise<string | undefined> };
+	type Check = Promise<string | undefined>;
+	type Question = { session: AccountSession; earlier?: Check; fallback?: Check; signIn: string | undefined | Check };
 	let last: Question | undefined;
 	return {
 		/** An answer for another sign-in than the page's is dropped. */
@@ -1602,7 +1603,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 				? api.readSessionBinding(session.signal, 'fallback').then((value) => checkedBinding(session, value), () => undefined) : undefined;
 			if (session) {
 				const first = last?.session !== session;
-				question = last = { session, earlier: likes.get(session), signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
+				question = last = { session, earlier: likes.get(session), fallback, signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
 					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, (cause) => cause?.status === 401 ? undefined : fallback) : undefined) };
 			}
 			const { session_binding: its, ...choices } = await answer.catch((cause) => {
@@ -1626,7 +1627,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 		press(asker?: AccountSession) {
 			const presser = bindPress(account, asker), session = heldAccountSession();
 			const question: Question | undefined = last?.session === session ? last : session && { session, signIn: checkedAtFirst(session) };
-			const check = session && likes.get(session);
+			const check = session && likes.get(session), known = session && signInOf(session);
 			const [generation, binding] = session ? [] : storageOwner();
 			// A menu that just settled a switch can ask now. Never borrow a list that starts while the press waits.
 			const initial = presser.fresh && session && !check && !question?.signIn
@@ -1636,7 +1637,12 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 				...presser,
 				retryList: !!check && !!session && !checkedAtFirst(session),
 				async send(change: (api: ApiClient, named?: Named) => Promise<unknown>) {
-					const name = question && (checkedAtFirst(question.session) ?? await question.earlier ?? await question.signIn ?? await check ?? await initial);
+					let name = question && (checkedAtFirst(question.session) ?? await question.earlier ?? await question.signIn ?? await initial);
+					// A later check can confirm the original read, but cannot identify an otherwise unknown page.
+					if (!name && check && (known || question?.fallback)) {
+						const confirmed = await check;
+						if (confirmed && (confirmed === known || confirmed === await question?.fallback)) name = confirmed;
+					}
 					await presser.send(async (api, owner) => {
 						const signIn = question?.session === owner ? name
 							: !session && generation === owner.generation && binding !== over && validSessionBinding(binding) ? binding : undefined;
