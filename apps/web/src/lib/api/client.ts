@@ -631,7 +631,7 @@ export class ApiClient {
 
 	async get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
 		const answer = this.request<T>(path, { method: 'GET', headers, signal });
-		if (this.session && path === '/v1/me/likes/session') rememberLikes(this.session.owner, answer);
+		if (this.session && path === '/v1/me/likes/session') rememberLikes(this.session, answer.then((data) => (data as OfSignIn | null)?.session_binding));
 		return answer;
 	}
 
@@ -992,8 +992,7 @@ export class ApiClient {
 			return data.session_binding;
 		});
 		// A speculative check belongs to its list until that list fails. Page checks count in dispatch order.
-		const owner = this.session?.owner;
-		if (owner && purpose === 'page' && !likes.has(owner)) likes.set(owner, answer.catch(() => undefined));
+		if (this.session && purpose === 'page') rememberLikes(this.session, answer);
 		return answer;
 	}
 
@@ -1538,12 +1537,14 @@ const named = new WeakMap<AccountSession, string>(), checked = new WeakMap<Accou
 /** The last one that turned out to be over. Storage that takes no writes still tells of it. */
 let over: string | undefined;
 
-/** It is looked up once, when the session is new. A later check can be of someone else, while the page still shows what it got before. */
+function libraryBinding(session: AccountSession) {
+	const [at, signIn] = storageOwner();
+	return at === session.generation && signIn !== over && validSessionBinding(signIn) ? signIn : undefined;
+}
+
+/** Only the first check can authorize a change. A later one can rule it out. */
 function checkedAtFirst(session: AccountSession): string | undefined {
-	if (!checked.has(session)) {
-		const [at, signIn] = storageOwner();
-		checked.set(session, at === session.generation && signIn !== over && validSessionBinding(signIn) ? signIn : undefined);
-	}
+	if (!checked.has(session)) checked.set(session, libraryBinding(session));
 	return checked.get(session);
 }
 const signInOf = (session: AccountSession) => checkedAtFirst(session) ?? named.get(session);
@@ -1563,16 +1564,28 @@ async function missedSignIn(session: AccountSession) {
 
 // Keep the first check, including a failure. A later one could name a different listener.
 const likes = new WeakMap<AccountSession, Promise<string | undefined>>();
-function rememberLikes(owner: AccountSession, answer: Promise<unknown>) {
-	if (likes.has(owner)) return;
-	likes.set(owner, answer.then((data) => {
-		const binding = (data as OfSignIn | null)?.session_binding;
-		return validSessionBinding(binding) ? binding : undefined;
-	}, () => undefined));
+const conflicts = new WeakSet<AccountSession>();
+class ChoiceConflict extends Error {}
+
+function checkedBinding(owner: AccountSession, binding: unknown, expected?: string) {
+	if (!owner.isCurrent() || !validSessionBinding(binding)) return;
+	const known = signInOf(owner), current = libraryBinding(owner);
+	if ([expected, known, current].some((value) => value !== undefined && value !== binding)) {
+		conflicts.add(owner);
+		return;
+	}
+	return binding;
+}
+
+function rememberLikes({ owner, binding }: NonNullable<ApiClientOptions['session']>, answer: Promise<unknown>) {
+	checkedAtFirst(owner);
+	const checked = answer.then((value) => checkedBinding(owner, value, binding), () => undefined);
+	if (!likes.has(owner)) likes.set(owner, checked);
 }
 
 export const needsReload = (cause: unknown) => cause instanceof ApiError && !!cause.needsReload;
-export const isOtherSignIn = (cause: unknown): cause is ApiError => cause instanceof ApiError && cause.status === 412;
+const refused = (cause: unknown): cause is ApiError => cause instanceof ApiError && cause.status === 412;
+export const isOtherSignIn = (cause: unknown) => cause instanceof ChoiceConflict || refused(cause);
 
 /** The hidden list, the account settings or the taste profile, and whose the page got. Every change names that sign-in, and the API stores nothing (412) if the cookie
  *  is of another one by then. That cookie can come without any other sign of it in the browser. `startOver` drops what the page got and asks again. */
@@ -1586,7 +1599,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 			let question: Question | undefined;
 			// A check started after a slow list fails could already be for the next listener.
 			const fallback = hidden && session && last?.session !== session && !signInOf(session) && !likes.has(session)
-				? api.readSessionBinding(session.signal, 'fallback').catch(() => undefined) : undefined;
+				? api.readSessionBinding(session.signal, 'fallback').then((value) => checkedBinding(session, value), () => undefined) : undefined;
 			if (session) {
 				const first = last?.session !== session;
 				question = last = { session, earlier: likes.get(session), signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
@@ -1627,10 +1640,16 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 					await presser.send(async (api, owner) => {
 						const signIn = question?.session === owner ? name
 							: !session && generation === owner.generation && binding !== over && validSessionBinding(binding) ? binding : undefined;
+						// Another answer may have identified the page while this change was queued.
+						checkedBinding(owner, signIn);
+						if (conflicts.has(owner)) {
+							await missedSignIn(owner);
+							throw new ChoiceConflict('Account changed');
+						}
 						try {
 							await change(api, signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined);
 						} catch (cause) {
-							if (isOtherSignIn(cause) && owner.isCurrent()) {
+							if (refused(cause) && owner.isCurrent()) {
 								if (signIn) await missedSignIn(owner);
 								else {
 									cause.needsReload = true;
