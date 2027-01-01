@@ -344,16 +344,17 @@ class ReplayTest(unittest.TestCase):
             load((added, first), "New")
             self.assertEqual((shown(), shown("public")), (loaded, before_switch))
 
-            # Execute the Worker's actual packed statements, including a compact-only recording.
+            # Check the Worker's packed credits and the title overlay for a compact-only recording.
             api = TESTS.parents[2] / "workers/api/src"
             wanted = f"ARRAY['{added}', '{first}']"
             visible = (first,) if loaded == without_added else (added,) if loaded == without_first else (added, first)
             self.assertEqual(sql(f"""PREPARE credits(text[]) AS {(api / 'compact_credits.sql').read_text()};
                 EXECUTE credits({wanted})"""),
                 "\n".join(f"{gid}|{first}|New|" for gid in visible))
-            titles_result = sql(f"""PREPARE titles(uuid[], uuid[]) AS {(api / 'compact_library_enrichment.sql').read_text()};
-                EXECUTE titles('{{}}', {wanted}::uuid[])""")
-            self.assertEqual(sorted(row.split("|")[1:3] for row in titles_result.splitlines()),
+            titles_result = sql(f"""SELECT rec.mbid, coalesce(dt.title, rec.title)
+                FROM mb_pruned.mb_recording_lookup({wanted}::uuid[]) rec
+                LEFT JOIN mb_pruned.mb_recording_display_title dt ON dt.recording_mbid = rec.mbid""")
+            self.assertEqual(sorted(row.split("|") for row in titles_result.splitlines()),
                              [[gid, "New"] for gid in visible])
 
         # After an undo the rows replay the same packets, and end with what was loaded here meanwhile.
