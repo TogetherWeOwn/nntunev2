@@ -1,4 +1,4 @@
-import { ApiError, isOtherSignIn, ownChoices, reloadAfterSwitch, type TasteKind } from '../api/client.js';
+import { ApiError, isOtherSignIn, needsReload, ownChoices, reloadAfterSwitch, type TasteKind } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
@@ -76,7 +76,7 @@ function createTasteExclusions() {
 				return true;
 			} catch (cause) {
 				if (run === epoch && excluded.has(key) === on) write(key, !on);
-				if (isOtherSignIn(cause) || await presser.tells()) pushToast('We couldn’t update your taste profile. Try again.');
+				if (isOtherSignIn(cause) || await presser.tells()) pushToast(`We couldn’t update your taste profile. ${needsReload(cause) ? 'Reload this page and try' : 'Try'} again.`);
 				return false;
 			}
 		}

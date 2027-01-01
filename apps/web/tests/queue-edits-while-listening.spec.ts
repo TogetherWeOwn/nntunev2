@@ -347,15 +347,15 @@ test('removing the playing song silences it, and Play starts the song that took 
 	await follows([2, 3]);
 });
 
-
 test('Play replays the ended song after an edit while opening and a refused second start', async ({ context, page, origin }) => {
 	await pinEndOfTrackAdvance(page);
-	const { asked, hold, refuseNext, edits, follows, nearEnd, sounding } = await listen(context, page, origin);
+	const { asked, hold, refuseNext, edits, visible, follows, nearEnd, sounding } = await listen(context, page, origin);
 	const release = hold();
 	await nearEnd(1);
 	await expect.poll(() => asked).toEqual([1, 2]);
 	await expect.poll(sounding).toEqual([]);
 	await edits.add(4);
+	await expect.poll(visible).toEqual([1, 2, 3, 4]);
 	refuseNext();
 	release();
 	await expect(page.getByText('Playback stopped. Press Play to continue.').first()).toBeAttached();
