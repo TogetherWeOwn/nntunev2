@@ -8,17 +8,24 @@ _IDENTIFIER_START = r"[A-Za-z_\x80-\U0010ffff]"
 _IDENTIFIER_CONTINUE = r"A-Za-z_0-9\x80-\U0010ffff"
 _IDENTIFIER = rf"{_IDENTIFIER_START}[{_IDENTIFIER_CONTINUE}$]*"
 _QUOTED_IDENTIFIER = r'"(?:[^"]|"")*"'
+_PLAIN_STRING = re.compile(r"'(?:[^']|'')*'")
+_ESCAPE_STRING = re.compile(r"'(?:[^'\\]|\\[\s\S]|'')*'")
+_LINE_COMMENT = re.compile(r"--[^\r\n]*")
+_STRING_CONTINUATION = re.compile(
+    rf"[ \t\f\v]*(?:{_LINE_COMMENT.pattern})?[\r\n](?:[ \t\r\n\f\v]|{_LINE_COMMENT.pattern}[\r\n])*"
+)
 
 DOLLAR_TAG_RE = re.compile(rf"\$(?:{_IDENTIFIER_START}[{_IDENTIFIER_CONTINUE}]*)?\$")
 TOKEN_RE = re.compile(
-    rf"""(?P<line>--[^\r\n]*)|(?P<block>/\*)|(?P<dollar>{DOLLAR_TAG_RE.pattern})"""
-    r"""|(?P<string>[Ee]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*')"""
+    rf"""(?P<line>{_LINE_COMMENT.pattern})|(?P<block>/\*)|(?P<dollar>{DOLLAR_TAG_RE.pattern})"""
+    rf"|(?P<string>[Ee]{_ESCAPE_STRING.pattern}|{_PLAIN_STRING.pattern})"
     rf"""|(?P<identifier>{_QUOTED_IDENTIFIER})|(?P<separator>;)|{_IDENTIFIER}"""
 )
 BLOCK_MARKER_RE = re.compile(r"/\*|\*/")
 
-_DO_START = re.compile(rf"DO(?![{_IDENTIFIER_CONTINUE}$])", re.I)
-_DO_PREFIX = re.compile(rf"DO(?:\s+LANGUAGE(?:\s+{_IDENTIFIER}|\s*{_QUOTED_IDENTIFIER}))?\s*", re.I)
+_DO_PREFIX = re.compile(
+    rf"DO(?![{_IDENTIFIER_CONTINUE}$])(?:\s+LANGUAGE(?:\s+{_IDENTIFIER}|\s*{_QUOTED_IDENTIFIER}))?\s*", re.I
+)
 _ESCAPE_RE = re.compile(
     rb"''|\\(?:u(?P<high>[dD][89aAbB][0-9a-fA-F]{2})\\u(?P<low>[dD][c-fC-F][0-9a-fA-F]{2})"
     rb"|u(?P<short>[0-9a-fA-F]{4})|U(?P<long>[0-9a-fA-F]{8})"
@@ -43,27 +50,39 @@ def _decode_escape(match: re.Match[bytes]) -> bytes:
     return _ESCAPE_CHARS.get(match["char"], match["char"])
 
 
+def _continued_strings(sql: str, pos: int, pattern: re.Pattern[str]) -> Iterator[re.Match[str]]:
+    # PostgreSQL keeps the original quote mode after a newline and a bare quote.
+    while gap := _STRING_CONTINUATION.match(sql, pos):
+        part = pattern.match(sql, gap.end())
+        if part is None:
+            break
+        yield part
+        pos = part.end()
+
+
 def do_block(statement: str) -> tuple[str, int] | None:
     """Return a DO statement's decoded body and its literal's starting offset."""
-    if not _DO_START.match(statement):
+    prefix = _DO_PREFIX.match(statement)
+    if prefix is None:
         return None
-    for kind, start, end in tokens(statement):
-        if kind not in ("string", "dollar"):
-            continue
-        if not _DO_PREFIX.fullmatch(statement[:start]):
-            return None
-        literal = statement[start:end]
-        if tag := DOLLAR_TAG_RE.match(literal):
-            if len(literal) >= 2 * tag.end() and literal.endswith(tag[0]):
-                return literal[tag.end():-tag.end()], start
-            return None
-        if literal[0] == "'":
-            return literal[1:-1].replace("''", "'"), start
-        try:
-            return _ESCAPE_RE.sub(_decode_escape, literal[2:-1].encode()).decode(), start
-        except ValueError:
-            return None
-    return None
+    start = prefix.end()
+    if tag := DOLLAR_TAG_RE.match(statement, start):
+        close = statement.find(tag[0], tag.end())
+        return (statement[tag.end():close], start) if close >= 0 else None
+    escaped = statement.startswith(("E'", "e'"), start)
+    pattern = _ESCAPE_STRING if escaped else _PLAIN_STRING
+    quote_start = start + 1 if escaped else start
+    first = pattern.match(statement, quote_start)
+    if first is None:
+        return None
+    parts = [first, *_continued_strings(statement, first.end(), pattern)]
+    if not escaped:
+        return "".join(part[0][1:-1].replace("''", "'") for part in parts), start
+    try:
+        body = b"".join(_ESCAPE_RE.sub(_decode_escape, part[0][1:-1].encode()) for part in parts)
+        return body.decode(), start
+    except ValueError:
+        return None
 
 
 def _block_end(sql: str, pos: int) -> int:
@@ -89,6 +108,13 @@ def tokens(sql: str) -> Iterator[tuple[str, int, int]]:
             close = sql.find(match[0], pos)
             pos = len(sql) if close < 0 else close + len(match[0])
         yield kind, match.start(), pos
+        if kind == "string":
+            pattern = _PLAIN_STRING if match[0][0] == "'" else _ESCAPE_STRING
+            for part in _continued_strings(sql, pos, pattern):
+                for comment in _LINE_COMMENT.finditer(sql, pos, part.start()):
+                    yield "line", comment.start(), comment.end()
+                pos = part.end()
+                yield "string", part.start(), pos
 
 
 def strip_sql_comments(sql: str) -> str:
