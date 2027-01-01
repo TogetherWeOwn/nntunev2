@@ -88,6 +88,7 @@ MIRROR_SCHEMAS = ("public", PACKED)
 # another read of the same table fails. Once a migration grants the table, the entry fails too: remove it.
 ASKED_FIRST = {
     ("catalogue.rs:d375d28e", "permission denied for table mb_recording_redirect"),
+    ("catalogue.rs:375b759b", "permission denied for table mb_recording_redirect"),
 }
 # What this check cannot plan: the exact error, why, and each statement as its file and a digest of its text.
 # Editing the statement or getting another error ends the exception. Nothing listed here is checked.
@@ -132,10 +133,10 @@ UNPLANNED = (
      private_playlists.rs:7f538b1d
      """),
     ('relation "mb_release_redirect" does not exist', "No migration creates it yet. The API asks before it reads it.",
-     "catalogue.rs:03055885"),
+     "catalogue.rs:03055885 catalogue.rs:676ede0e"),
     ('relation "mb_release_group_redirect" does not exist',
      "No migration creates it yet. The API asks before it reads it.",
-     "catalogue.rs:e3edcdc5"),
+     "catalogue.rs:e3edcdc5 catalogue.rs:14c36f4d"),
     ('relation "public.nntune_placement_gate_v1" does not exist', "The mirror's operators create it, not a migration.",
      """
      request_fulfilment/placement_gate.rs:df856325 request_fulfilment/placement_gate.rs:d355c7a0
@@ -215,7 +216,11 @@ def unescape(text):
     return re.sub(r"\\(.)", lambda match: {"n": "\n", "t": "\t"}.get(match[1], match[1]), text)
 
 
-def tokens(source):
+Token = tuple[int, str, str | None]
+TextMacro = tuple[Path, list[str], list[Token]]
+
+
+def tokens(source: str) -> Iterator[Token]:
     """(line, code, string) for each token, where one of code and string is empty."""
     line = 1
     for match in TOKEN.finditer(source):
@@ -227,7 +232,7 @@ def tokens(source):
         line += match[0].count("\n")
 
 
-def without_tests(items):
+def without_tests(items: list[Token]) -> list[Token]:
     kept, index = [], 0
     while index < len(items):
         if [item[1] for item in items[index : index + 2]] == ["#", "["]:
@@ -245,13 +250,14 @@ def without_tests(items):
 
 
 @functools.cache  # The regression tests check the same files many times.
-def code_outside_tests(source):
+def code_outside_tests(source: str) -> list[Token]:
     return without_tests(list(tokens(source)))
 
 
-def sources():
+def sources() -> dict[Path, list[Token]]:
     """Every file the Worker compiles outside its tests, from lib.rs down."""
-    found, pending = {}, [SRC / "lib.rs"]
+    found: dict[Path, list[Token]] = {}
+    pending = [SRC / "lib.rs"]
     while pending:
         path = pending.pop()
         items = found[path] = code_outside_tests(path.read_text())
@@ -269,9 +275,9 @@ def sources():
     return found
 
 
-def macros(files):
+def macros(files: dict[Path, list[Token]]) -> dict[str, TextMacro]:
     """Each macro that only builds text, `() => { … }` or with literal parameters: its file, parameters and body."""
-    found = {}
+    found: dict[str, TextMacro] = {}
     for path, items in files.items():
         for index, (_, code, _) in enumerate(items[:-2]):
             if code == "macro_rules":
@@ -283,34 +289,55 @@ def macros(files):
     return found
 
 
-def expand(path, items, index, known, given):
-    """The text of the string expression at `index` and where it ends, or None if none starts there.
-    concat! is joined, include_str! read and each macro in `known` filled in."""
+def expand(
+    path: Path, items: list[Token], index: int, known: dict[str, TextMacro], given: dict[str, str],
+) -> tuple[list[str], int] | None:
+    """The strings produced by the expression at `index`, and where it ends."""
     _, code, string = items[index]
     if string is not None:
-        return string, index + 1
+        return [string], index + 1
     if code == "$" and items[index + 1][1] in given:
-        return given[items[index + 1][1]], index + 2
+        return [given[items[index + 1][1]]], index + 2
     if code not in ("concat", "include_str", *known) or items[index + 1][1] != "!":
         return None
-    parts, depth, index = [], 1, index + 3
+    parts: list[str] = []
+    depth, index = 1, index + 3
     while depth:
         part = expand(path, items, index, known, given)
         if part:
-            text, index = part
+            texts, index = part
+            text, = texts
             parts.append(text)
         else:
             depth += (items[index][1] == "(") - (items[index][1] == ")")
             index += 1
     if code == "include_str":
-        return (path.parent / parts[0]).read_text(), index
+        return [(path.parent / parts[0]).read_text()], index
     if code == "concat":
-        return "".join(parts), index
+        return ["".join(parts)], index
     home, params, body = known[code]
-    return expand(home, body, 0, known, dict(zip(params, parts)))[0], index
+    bindings = dict(zip(params, parts))
+    if body[0][1] != "(":
+        part = expand(home, body, 0, known, bindings)
+        if part is not None:
+            return part[0], index
+        raise ValueError(f"{home}: expected text in {code}!")
+    texts: list[str] = []
+    position = 1
+    while body[position][1] != ")":
+        part = expand(home, body, position, known, bindings)
+        if part is None:
+            raise ValueError(f"{home}: expected text in {code}! tuple")
+        values, position = part
+        texts.extend(values)
+        if body[position][1] == ",":
+            position += 1
+        elif body[position][1] != ")":
+            raise ValueError(f"{home}: expected a comma in {code}! tuple")
+    return texts, index
 
 
-def strings(path, items, known) -> Iterator[tuple[int, str]]:
+def strings(path: Path, items: list[Token], known: dict[str, TextMacro]) -> Iterator[tuple[int, str]]:
     """(line, text) of each string expression outside macro definitions."""
     index = 0
     while index < len(items):
@@ -323,22 +350,23 @@ def strings(path, items, known) -> Iterator[tuple[int, str]]:
             continue
         part = expand(path, items, index, known, {})
         if part:
-            yield line, part[0]
+            for text in part[0]:
+                yield line, text
         index = part[1] if part else index + 1
 
 
 def statements(kept: Callable[[str], object] = STATEMENT.match) -> Iterator[tuple[str, int, str]]:
     files = sources()
     text_macros = macros(files)
-    constants = {}
+    constants: dict[Path, dict[str, str]] = {}
     for path, items in files.items():
         constants[path] = {}
         for index, (_, code, _) in enumerate(items[:-4]):
             if code in ("const", "static") and items[index + 2][1] == ":":
                 value = next(i for i in range(index, len(items)) if items[i][1] in ("=", ";")) + 1
                 part = value < len(items) and expand(path, items, value, text_macros, {})
-                if part:
-                    constants[path][items[index + 1][1]] = part[0]
+                if part and len(part[0]) == 1:
+                    constants[path][items[index + 1][1]] = part[0][0]
     shared = {name: text for own in constants.values() for name, text in own.items()}
     for path, items in sorted(files.items()):
         known = shared | constants[path]
