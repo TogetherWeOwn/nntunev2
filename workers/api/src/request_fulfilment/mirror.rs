@@ -854,7 +854,7 @@ impl<C: PgQuery> PgMirror<C> {
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 impl<C: PgQuery> PgMirror<C> {
-    pub(super) async fn fulfilment_tags(
+    pub(crate) async fn fulfilment_tags(
         &self,
         file: super::SinkFile<'_>,
     ) -> Result<super::runtime_ingest::Tags, super::HandoffError> {
