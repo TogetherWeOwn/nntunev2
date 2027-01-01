@@ -57,6 +57,25 @@ test.each(steps)('%s before the answer to Play starts the song that it selects, 
 	expect([fixture.sounded, selected(fixture), fixture.media.audio?.paused]).toEqual([[wanted], wanted, false]);
 });
 
+test.each(steps)('%s carries pending Play between adjacent copies of the same song', async (_, _from, _to, index, press) => {
+	const fixture = selectedSong(index);
+	const { queue, player, media } = fixture;
+	const state = queue.snapshot;
+	const first = state.tracks[0]!;
+	expect(player.replaceQueue({ ...state, tracks: [first, first, ...state.tracks.slice(2)] })).toBe(true);
+	const grant = fixture.delayGrant();
+	const pressed = media.playCurrent();
+	await grant.started;
+	press(fixture);
+	expect(queue.snapshot.currentIndex).toBe(1 - index);
+	grant.reply(undefined);
+	await pressed;
+	await vi.waitFor(() => expect(fixture.sounded).toEqual(['first']));
+	expect(opened(fixture)).toEqual(['first', 'first']);
+	expect(queue.snapshot.currentIndex).toBe(1 - index);
+	expect(media.audio?.paused).toBe(false);
+});
+
 test('Next pressed twice before the answer starts only the last song', async () => {
 	const fixture = await opening();
 	fixture.media.nextFromQueue('system');
