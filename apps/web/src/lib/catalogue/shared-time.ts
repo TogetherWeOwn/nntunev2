@@ -61,7 +61,7 @@ export function openAtSharedTime(player: AppPlayer, track: OwnedTrack, signal: A
 	const wasEmpty = !queue.snapshot.tracks.length;
 	const stays = wasEmpty ? mayReopen(song.id) : currentTrack(queue.snapshot)?.id === song.id;
 	// Decided now, because the listener can leave and play something else before the session is known.
-	const opens = player.claimShareEntry?.(!stays) !== false || (wasEmpty && stays && isLastPlay());
+	const opens = player.claimShareEntry?.(`generation:${session.generation}`) !== false || (wasEmpty && stays && isLastPlay());
 	if (opens) claimPlay();
 	let pending = true, isLatest = claimPlay.watch();
 	if (opens) isLastPlay = isLatest;

@@ -22,6 +22,7 @@ vi.mock(import('svelte'), async (original) => ({
 }));
 
 const LIBRARY_IDS = ['share-coral', 'share-pine', 'share-ember'];
+const binding = 'A'.repeat(43);
 
 describe('reused helper contract with library-shaped ids (controls: pass now, must stay green)', () => {
 
@@ -63,7 +64,7 @@ async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'seek cor
 	const coral = { id: 'share-coral', title: 'Coral', artist: '', streamUrl: '/audio/share-coral' };
 	const queue = createQueue(waiting ? [coral] : []);
 	const player = Object.assign(createPlayerController(queue, { flush: async () => {} }), {
-		claimShareEntry: (restored?: boolean) => !consumed || !restored
+		claimShareEntry: vi.fn(() => !consumed)
 	});
 	vi.mocked(getAppPlayer, { partial: true }).mockReturnValue(player);
 	onTestFinished(() => {
@@ -82,7 +83,7 @@ async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'seek cor
 			if (update.authoritative) loads.push({ ...state });
 		}
 	});
-	const initial = ['share-coral', 'share-ember'];
+	const initial = consumed ? ['share-coral', 'share-ember', 'share-pine'] : ['share-coral', 'share-ember'];
 	const refreshed = ['share-ember', 'share-pine', 'share-pine', 'share-coral'];
 	for (const ids of [initial, refreshed]) {
 		await refresher.refresh(async () => Response.json(ids.map((id) => ({ id, streamUrl: `/audio/${id}` }))));
@@ -91,7 +92,14 @@ async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'seek cor
 	vi.spyOn(library, 'createLibraryRefresher').mockImplementationOnce(({ onStateChange }) => ({
 		...refresher,
 		refresh: async () => {
-			const receipt = { authoritative: true, authBoundary: false, isCurrent: () => true, deviceScope: 'listener', storageScope };
+			const accountSession = {
+				generation: 'generation', signal: new AbortController().signal, isCurrent: () => true,
+				run: async <T>(work: () => T) => work()
+			};
+			const receipt = {
+				authoritative: true, authBoundary: false, isCurrent: () => true, deviceScope: 'listener', storageScope,
+				accountSession, sessionBinding: binding
+			};
 			onStateChange?.(loads[0]!, receipt);
 			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(createTestListener().owner.ownAll(loads[0]!.items)), 'share-coral' as PickedId);
 			if (waiting) {
@@ -150,8 +158,9 @@ it.each([
 	expect(html.match(/<li\b[^>]*data-highlighted[^>]*>/g)).toEqual([expect.stringContaining('data-id="share-pine"')]);
 });
 
-it('keeps a removed shared track out of the restored queue when Refresh finds it', async () => {
+it('keeps a consumed share out of the restored queue for the verified listener', async () => {
 	const { player, savedQueue } = await refreshShare('reload consumed link');
+	expect(player.claimShareEntry).toHaveBeenCalledWith(binding);
 	expect(player.queue.snapshot.tracks.map((track) => track.id)).toEqual(['share-coral']);
 	expect(currentTrack(player.queue.snapshot)?.id).toBe('share-coral');
 	expect(JSON.parse(savedQueue!)).toEqual({ orderIds: ['share-coral'], currentId: 'share-coral' });
