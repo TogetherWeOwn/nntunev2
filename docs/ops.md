@@ -403,7 +403,7 @@ first, drop or rename it only in a later release. That job compares a
 change with the `main` before it. A deploy can ship several merges, so it runs
 the same check again right before anything migrates. There it asks Cloudflare
 which commits serve and the ledger which migrations are applied, and runs the
-pending ones in a throwaway PostgreSQL ([how it works](https://github.com/TogetherWeOwn/mausbot-tools/tree/main/checks/live-base)).
+pending ones in a throwaway PostgreSQL ([local replay](../.github/scripts/app_live_check.py)).
 
 Deploy the release that stopped using a column or table before you merge its drop.
 Otherwise the next deploy finds the old code still serving and refuses the drop. After a
