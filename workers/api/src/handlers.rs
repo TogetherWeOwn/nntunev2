@@ -8503,7 +8503,7 @@ fn valid_client_session_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128
 }
 
-fn subscription_refusal(refusal: crate::playback::SubscriptionRefusal) -> Response {
+pub fn subscription_refusal(refusal: crate::playback::SubscriptionRefusal) -> Response {
     let error = crate::api_error::ApiError::subscription_required("subscription required");
     Response {
         status: error.status,

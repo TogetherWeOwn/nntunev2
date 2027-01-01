@@ -1007,6 +1007,67 @@ async fn terminal_status_survives_either_commit_order_and_allows_replacement() {
 }
 
 #[tokio::test]
+async fn terminal_after_newer_renewal_closes_playback_and_preserves_coverage() {
+    use nntune_api::{billing, handlers, playback};
+
+    for status in ["canceled", "incomplete_expired"] {
+        let mut fx = Fx::new().await;
+        fx.add_user("u1").await;
+        let stored = fx.seed_active("u1", "sub_old").await;
+        let mut snapshot = remote("sub_old", &[invoice("sub_old", 1), invoice("sub_old", 2)]);
+        snapshot.subscription.status = status.into();
+        let terminal = fx.fold_target("u1", &snapshot).await;
+        assert!(!terminal.explicit_stale);
+        assert_eq!(terminal.row.status, status);
+        assert_eq!(terminal.row.paid_through_unix, stored.paid_through);
+
+        let mut renewal = remote(
+            "sub_old",
+            &[
+                invoice("sub_old", 1),
+                invoice("sub_old", 2),
+                invoice("sub_old", 3),
+            ],
+        );
+        renewal.subscription.current_period_end = Some(T + 3 * P);
+        let fresh = fx.fold_target("u1", &renewal).await;
+        fx.put("u1", &fresh).await;
+        let mut expected = fx.snap("sub_old").await.unwrap();
+        assert_eq!(expected.status, "active");
+        assert_eq!(expected.paid_through, Some(T + 3 * P));
+        assert_eq!(expected.anchor.as_deref(), Some("inv_sub_old_3"));
+
+        fx.put("u1", &terminal).await;
+        expected.status = status.into();
+        assert_eq!(fx.snap("sub_old").await, Some(expected.clone()));
+        let live = fx
+            .db
+            .query_opt(billing::subscription_live_select_statement(), &[&"u1"])
+            .await
+            .unwrap();
+        assert!(live.is_none());
+        let ever_paid = fx
+            .db
+            .query_one(billing::subscription_ever_paid_statement(), &[&"u1"])
+            .await
+            .unwrap()
+            .get("ever_paid");
+        let effective = billing::resolve_effective_plan(None, T + 2 * P + 1);
+        let refusal = playback::subscription_refusal(&effective, ever_paid).unwrap();
+        assert_eq!(refusal, playback::SubscriptionRefusal::Lapsed);
+        assert_eq!(handlers::subscription_refusal(refusal).status, 402);
+
+        fx.seed_active("u1", "sub_new").await;
+        assert_eq!(
+            fx.live("u1").await.unwrap().stripe_subscription_id,
+            "sub_new"
+        );
+        assert_eq!(fx.snap("sub_old").await, Some(expected));
+        fx.cleanup().await;
+    }
+}
+
+#[tokio::test]
 async fn trialing_row_recovers_to_active_and_past_due_on_the_same_paid_evidence() {
     let mut fx = Fx::new().await;
     for status in ["active", "past_due"] {
@@ -1616,9 +1677,11 @@ async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
 
 #[test]
 fn coupled_sql_relation_is_transformed_only_for_the_trusted_schema() {
-    let [lock, lookup, write] = billing_transaction_fixture::fixed_sql("billing_test_1_2");
+    let [lock, lookup, write, end_after_renewal] =
+        billing_transaction_fixture::fixed_sql("billing_test_1_2");
     assert!(lock.contains("billing_test_1_2.subscriptions IN SHARE ROW EXCLUSIVE"));
     assert!(lookup.contains("FROM billing_test_1_2.subscriptions WHERE"));
+    assert!(end_after_renewal.starts_with("UPDATE billing_test_1_2.subscriptions "));
     assert!(write.starts_with("INSERT INTO billing_test_1_2.subscriptions "));
     assert!(
         std::panic::catch_unwind(|| billing_transaction_fixture::fixed_sql("x; DROP")).is_err()

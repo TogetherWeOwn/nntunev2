@@ -3,6 +3,7 @@ import json
 import pathlib
 import re
 import unittest
+from typing import TypedDict
 
 import stripe_portal_webhook_verify as verify
 
@@ -12,7 +13,24 @@ PORTAL = "bpc_1Fixture"
 URL = "https://staging.nntune.com/v1/billing/webhook"
 
 
-def evidence():
+class Webhook(TypedDict):
+    id: str
+    object: str
+    livemode: bool
+    status: str
+    api_version: str
+    url: str
+    enabled_events: list[str]
+
+
+class Evidence(TypedDict):
+    environment: str
+    expected_portal: str
+    portal: dict[str, object]
+    webhook: Webhook
+
+
+def evidence() -> Evidence:
     return {
         "environment": "staging", "expected_portal": PORTAL,
         "portal": {
