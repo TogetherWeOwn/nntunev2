@@ -120,13 +120,13 @@ test('catches forging Owned values by cast or importing listener internals outsi
 	expect(rules(fixtureMistake, '/src/lib/library/listing.svelte.ts')).toEqual([]);
 });
 
-test('allows public auth pages and non-listener onMount calls without false positives', () => {
-	const publicLogin = `<script lang="ts">
+test('allows the email sign-in helper and non-listener onMount calls without false positives', () => {
+	const emailLogin = `
 		import { ApiClient } from '#lib/api/client.js';
 		const client = new ApiClient({ baseUrl: '' });
-		void client;
-	</script>`;
-	expect(rules(publicLogin, '/src/routes/login/+page.svelte')).toEqual([]);
+		void client.requestMagicLink('member@example.com');`;
+	expect(rules(emailLogin, '/src/lib/email-login.ts')).toEqual([]);
+	expect(rules(`<script lang="ts">${emailLogin}</script>`, '/src/routes/login/+page.svelte')).toEqual(['bypass-listener-owner']);
 
 	const localPrefsMount = `<script lang="ts">
 		import { onMount } from 'svelte';
