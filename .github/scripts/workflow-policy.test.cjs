@@ -351,18 +351,20 @@ function liveCheckProblems(text) {
   const block = jobs(text)["deploy"];
   expect(/^ {10}fetch-depth: 0$/m.test(block), "the serving commit is not in a shallow checkout");
   const all = steps(block);
-  const at = all.findIndex((step) => step.includes("scripts/shared-check live-base"));
+  const at = all.findIndex((step) => step.includes("python3 -EsB .github/scripts/app_live_check.py"));
   const check = all[at] ?? "";
   expect(at > all.findIndex((step) => step.includes("release-gate.sh")), "no check follows the release gate");
   expect(at < all.findIndex((step) => /id: production$/m.test(step)), "production changes before the check");
   expect(!/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:|\|\||set \+e/m.test(check), "the check can be skipped or its failure ignored");
   expect(all.slice(0, at).every((step) => !readsSecret.test(step)), "a step before the check reads a secret");
   for (const name of ["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"]) expect(check.includes(`--worker ${name} `), `${name} is not asked`);
-  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'`;
+  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE ROLE nntune_launch_migrator LOGIN; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production\nGRANT CREATE ON DATABASE nntunev2_production TO nntune_launch_migrator; ALTER SCHEMA public OWNER TO nntune_launch_migrator;'`;
   expect(check.includes(`${setup}\n`), "the blocks for the production database do not run");
   const ledger = check.indexOf('production_migrate.py ledger "$ledger"\n');
-  expect(ledger > 0 && ledger < check.indexOf("shared-check live-base"), "nothing reads production's ledger");
-  expect(/ --pg "migrations\/=\$ledger" --pg-setup "\$setup" \\\n +-- python3 -I \.github\/scripts\/migration_rollback_safe\.py --root \. --base-ref \{base\}\n/.test(check), "the pending migrations are not checked");
+  expect(ledger > 0 && ledger < check.indexOf("app_live_check.py"), "nothing reads production's ledger");
+  expect(check.includes('REPLAY_CONTAINER: ${{ steps.replay.outputs.container }}\n'), "missing replay container");
+  expect(check.includes(' --ledger "$ledger" --setup "$setup" --container "$REPLAY_CONTAINER"\n'), "the pending migrations are not checked");
+  expect(all.slice(0, at).some((step) => step.startsWith("uses: ./.github/actions/postgres\n        id: replay\n")), "missing disposable database");
   for (const name of ["mb", "stream", "api"]) expect(block.includes(`wrangler deploy --config "$${name}" --tag "$DEPLOY_SHA"\n`), `the ${name} version has no tag`);
   expect(/versions upload [^|]* --var "RELEASE_SHA:\$DEPLOY_SHA" --tag "\$DEPLOY_SHA" \|/.test(block), "the web version has no mark");
   return problems;
@@ -397,14 +399,16 @@ test("a deploy asks production before it changes anything", () => {
     [inDeploy(name, `${name}        if: false\n`), /skipped or its failure/],
     [inDeploy(name, `${name}        "continue-on-error": true\n`), /skipped or its failure/],
     [inDeploy(name, `${name}        shell: echo {0}\n`), /skipped or its failure/],
-    [inDeploy("--base-ref {base}\n", "--base-ref {base} || true\n"), /skipped or its failure/],
+    [inDeploy(' --container "$REPLAY_CONTAINER"\n', ' --container "$REPLAY_CONTAINER" || true\n'), /skipped or its failure/],
     [inDeploy(gate, `${gate}        env:\n          T: \${{ secrets.T }}\n`), /reads a secret/],
     ...["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"].map((worker) => [inDeploy(`--worker ${worker} `, ""), new RegExp(`${worker} is not asked`)]),
     [inDeploy(/ +python3 .*production_migrate\.py ledger .*\n/, ""), /nothing reads production's ledger/],
-    [inDeploy("--base-ref {base}\n", "--base-ref main\n"), /are not checked/],
-    [inDeploy(' --pg-setup "$setup"', ""), /are not checked/],
-    [inDeploy("connect nntunev2_production'", "connect postgres'"), /production database do not run/],
-    [inDeploy('"migrations/=$ledger"', '"other/=$ledger"'), /are not checked/],
+    [inDeploy(' --container "$REPLAY_CONTAINER"\n', ' --container other\n'), /are not checked/],
+    [inDeploy("id: replay", "id: wrong"), /missing disposable database/],
+    [inDeploy("steps.replay.outputs.container", "steps.other.outputs.container"), /missing replay container/],
+    [inDeploy(' --setup "$setup"', ""), /are not checked/],
+    [inDeploy("connect nntunev2_production", "connect postgres"), /production database do not run/],
+    [inDeploy('--ledger "$ledger"', '--ledger other'), /are not checked/],
     ...["mb", "stream", "api"].map((worker) => [inDeploy(`--config "$${worker}" --tag "$DEPLOY_SHA"`, `--config "$${worker}"`), new RegExp(`${worker} version has no tag`)]),
     [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" ', ""), /web version has no mark/],
     [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" --tag "$DEPLOY_SHA"', '--var "RELEASE_SHA:$DEPLOY_SHA"'), /web version has no mark/],
