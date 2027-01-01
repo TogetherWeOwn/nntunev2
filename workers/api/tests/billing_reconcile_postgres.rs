@@ -965,6 +965,48 @@ async fn target_fold_before_slot_release_does_not_borrow_live_proof() {
 }
 
 #[tokio::test]
+async fn terminal_status_survives_either_commit_order_and_allows_replacement() {
+    for status in ["canceled", "incomplete_expired"] {
+        for terminal_first in [true, false] {
+            let mut fx = Fx::new().await;
+            fx.add_user("u1").await;
+            let stored = fx.seed_active("u1", "sub_old").await;
+
+            // Both handlers read the same paid invoice before either commits.
+            let mut snapshot = remote("sub_old", &[invoice("sub_old", 1), invoice("sub_old", 2)]);
+            let active = fx.fold_target("u1", &snapshot).await;
+            snapshot.subscription.status = status.into();
+            let terminal = fx.fold_target("u1", &snapshot).await;
+            assert_eq!(active.row.status, "active");
+            assert!(!active.explicit_stale && !terminal.explicit_stale);
+            let writes = if terminal_first {
+                [&terminal, &active]
+            } else {
+                [&active, &terminal]
+            };
+            for write in writes {
+                fx.put("u1", write).await;
+            }
+            let ended = fx.snap("sub_old").await.unwrap();
+            assert_eq!(ended.status, status);
+            assert_eq!(ended.anchor, stored.anchor);
+            assert_eq!(ended.paid_through, stored.paid_through);
+            assert!(fx.live("u1").await.is_none());
+
+            let checkout = remote("sub_new", &[invoice("sub_new", 1), invoice("sub_new", 2)]);
+            let replacement = fx.fold_target("u1", &checkout).await;
+            fx.put("u1", &replacement).await;
+            fx.put("u1", &active).await;
+            let live = fx.live("u1").await.unwrap();
+            assert_eq!(live.stripe_subscription_id, "sub_new");
+            assert_eq!(live.status, "active");
+            assert_eq!(fx.snap("sub_old").await, Some(ended));
+            fx.cleanup().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn trialing_row_recovers_to_active_and_past_due_on_the_same_paid_evidence() {
     let mut fx = Fx::new().await;
     for status in ["active", "past_due"] {
