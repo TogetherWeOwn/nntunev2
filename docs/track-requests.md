@@ -450,7 +450,7 @@ Then:
    answers 404, not 401. Then run this block twice on the app primary with app
    reader access, at least 10 minutes apart. `running` must be `0` both times
    and `steps` must not change. A tick that began before the deploy counts as
-   running until it ends, or for up to 30 minutes from acquisition if it was cut off.
+   running until it ends, or for up to 15 minutes from acquisition if it was cut off.
 
    ```sql
    SELECT (SELECT count(*) FROM public.fulfilment_run_locks
