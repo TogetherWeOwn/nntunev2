@@ -2,6 +2,7 @@
 """Move published tracks to the recording MusicBrainz now lists for them, with what members saved.
 
   metadata_correction.py                              dry run: print the plan and change nothing
+  metadata_correction.py --receipt FILE               dry run: also list old IDs from an applied receipt
   metadata_correction.py --apply PLAN --receipt FILE  apply the plan that the dry run printed
   metadata_correction.py --rollback FILE              undo an applied plan from its receipt
 
@@ -20,6 +21,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from typing import TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 from apply_migration import ApplyError, connection_env  # noqa: E402
@@ -99,7 +101,7 @@ class Session:
         # Only the SQLSTATE: connection errors can name hosts and roles.
         raise CorrectionError(f"database refused: {found[0].split()[-1]}" if found else "database connection failed")
 
-    def rows(self, sql):
+    def rows(self, sql: str):
         try:
             self.process.stdin.write(sql + "\nSELECT 'end';\n")
             self.process.stdin.flush()
@@ -297,12 +299,51 @@ def apply(app, wanted, path):
     return {"applied": wanted, "tracks": len(corrections), "saved": len(undo)}
 
 
-def rollback(app, path):
+class Receipt(TypedDict):
+    plan: str
+    tracks: list[dict[str, object]]
+    saved: list[dict[str, object]]
+
+
+def read_receipt(path: str) -> Receipt:
     try:
-        receipt = json.loads(Path(path).read_text())
-        tracks, undo = receipt["tracks"], receipt["saved"]
+        receipt = cast(Receipt, json.loads(Path(path).read_text()))
+        if not isinstance(receipt["tracks"], list) or not isinstance(receipt["saved"], list):
+            raise TypeError
+        if not isinstance(receipt["plan"], str):
+            raise TypeError
     except (OSError, ValueError, KeyError, TypeError):
         raise CorrectionError("the receipt cannot be read") from None
+    return receipt
+
+
+def late_saves(app: Session, receipt: Receipt) -> list[object]:
+    # The receipt also knows about replacements without a MusicBrainz redirect.
+    queries: list[str] = []
+    for table, owner, column, _, songs, _ in SAVED:
+        keys = ", ".join(f"'{key}', t.{key}" for key in owner)
+        queries.append(f"""SELECT '{table}', m.old, m.new, jsonb_build_object({keys})
+FROM public.{table} t JOIN moves m ON lower(t.{column}::text) = m.old WHERE {songs}""")
+    for table, column, keys in (
+        ("library", "recording_mbids", "'idempotency_key', t.idempotency_key"),
+        ("member_library_items", "track_ids", "'user_id', t.user_id, 'item_id', t.item_id"),
+    ):
+        queries.append(f"""SELECT '{table}', m.old, m.new, jsonb_build_object({keys})
+FROM public.{table} t JOIN moves m ON EXISTS (
+  SELECT FROM unnest(t.{column}) AS id WHERE lower(id) = m.old)""")
+    matches = "\nUNION ALL\n".join(queries)
+    return cast(list[object], app.rows(f"""WITH moves AS MATERIALIZED (
+  SELECT DISTINCT r.recording AS old, r.new_recording AS new
+  FROM jsonb_to_recordset({literal(receipt["tracks"])}) AS r(track_id uuid, recording text, new_recording uuid)
+  JOIN public.tracks t ON t.id = r.track_id AND t.mbid = r.new_recording
+), matches(table_name, old, new, entry) AS ({matches})
+SELECT jsonb_build_object('table', table_name, 'old_recording', old, 'new_recording', new, 'entry', entry)
+FROM matches ORDER BY table_name, old, new, entry;"""))
+
+
+def rollback(app, path: str):
+    receipt = read_receipt(path)
+    tracks, undo = receipt["tracks"], receipt["saved"]
     begin(app)
     moved = len(move_tracks(app, tracks, "new_recording", "recording"))
     if moved not in (0, len(tracks)):
@@ -313,23 +354,33 @@ def rollback(app, path):
     return {"rolled_back": receipt["plan"], "tracks": moved}
 
 
+class Arguments(argparse.Namespace):
+    apply: str | None
+    rollback: str | None
+    receipt: str | None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--apply", metavar="PLAN")
     action.add_argument("--rollback", metavar="FILE")
     parser.add_argument("--receipt", metavar="FILE")
-    args = parser.parse_args()
-    if bool(args.apply) != bool(args.receipt):
-        parser.error("--apply and --receipt go together")
+    args = parser.parse_args(namespace=Arguments())
+    if args.apply and not args.receipt:
+        parser.error("--apply requires --receipt")
+    if args.rollback and args.receipt:
+        parser.error("--rollback takes its own receipt")
     try:
         with Session("NNTUNE_APP_DATABASE_URL") as app:
-            if args.apply:
+            if args.apply and args.receipt:
                 result = apply(app, args.apply, args.receipt)
             elif args.rollback:
                 result = rollback(app, args.rollback)
             else:
                 result = read_plan(app)
+                if args.receipt:
+                    result["late_saves"] = late_saves(app, read_receipt(args.receipt))
     except CorrectionError as error:
         sys.exit(f"metadata correction: {error}")
     print(json.dumps(result, indent=2))
