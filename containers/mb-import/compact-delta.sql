@@ -48,6 +48,7 @@ CREATE INDEX ON mb_pruned.delta_recording USING gin (base_title public.gin_trgm_
 
 CREATE TABLE mb_pruned.delta_track AS SELECT *, false AS deleted FROM mb_pruned.mb_track WITH NO DATA;
 ALTER TABLE mb_pruned.delta_track ADD PRIMARY KEY (release_mbid, medium_no, track_no);
+CREATE INDEX ON mb_pruned.delta_track (recording_mbid) WHERE NOT deleted;
 
 CREATE TABLE mb_pruned.delta_url AS SELECT *, false AS deleted FROM mb_pruned.mb_url WITH NO DATA;
 ALTER TABLE mb_pruned.delta_url ADD PRIMARY KEY (mbid);
@@ -76,7 +77,7 @@ DO $$
 DECLARE
     source_name text;
     target_name text;
-    reader name;
+    reader text;
 BEGIN
     FOREACH source_name IN ARRAY ARRAY[
         'artist', 'release_group', 'release', 'recording', 'track', 'url',
@@ -85,13 +86,14 @@ BEGIN
         target_name := 'delta_' || source_name;
         EXECUTE format('ALTER TABLE mb_pruned.%I ALTER deleted SET DEFAULT false, ALTER deleted SET NOT NULL', target_name);
         FOR reader IN
-            SELECT r.rolname FROM pg_class c
+            SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END
+            FROM pg_class c
             CROSS JOIN LATERAL aclexplode(c.relacl) acl
-            JOIN pg_roles r ON r.oid = acl.grantee
+            LEFT JOIN pg_roles r ON r.oid = acl.grantee
             WHERE c.relnamespace = 'mb_pruned'::regnamespace AND c.relname = 'mb_' || source_name
-              AND acl.privilege_type = 'SELECT' AND r.rolname <> current_user
+              AND acl.privilege_type = 'SELECT' AND (acl.grantee = 0 OR r.rolname <> current_user)
         LOOP
-            EXECUTE format('GRANT SELECT ON mb_pruned.%I TO %I', target_name, reader);
+            EXECUTE format('GRANT SELECT ON mb_pruned.%I TO %s', target_name, reader);
         END LOOP;
     END LOOP;
 END
@@ -162,6 +164,22 @@ AS $$
     UNION ALL
     SELECT d.recording_mbid, d.medium_no, d.track_no, d.title
     FROM mb_pruned.delta_track d WHERE d.release_mbid = wanted AND NOT d.deleted
+$$;
+
+ALTER FUNCTION mb_pruned.mb_tracks_for_recording(uuid) RENAME TO base_tracks_for_recording;
+CREATE FUNCTION mb_pruned.mb_tracks_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint, title text)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    -- A replacement can point to another recording, so mask by position alone.
+    SELECT b.* FROM mb_pruned.base_tracks_for_recording(wanted) b
+    WHERE NOT EXISTS (
+        SELECT FROM mb_pruned.delta_track d
+        WHERE (d.release_mbid, d.medium_no, d.track_no) = (b.release_mbid, b.medium_no, b.track_no)
+    )
+    UNION ALL
+    SELECT d.release_mbid, d.medium_no, d.track_no, d.title
+    FROM mb_pruned.delta_track d WHERE d.recording_mbid = wanted AND NOT d.deleted
 $$;
 
 ALTER FUNCTION mb_pruned.mb_url_lookup(uuid) RENAME TO base_url_lookup;
@@ -277,6 +295,30 @@ AS $$
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid = b.mbid)
     UNION ALL
     SELECT d.mbid FROM mb_pruned.delta_release d WHERE d.title ILIKE pattern AND NOT d.deleted
+$$;
+
+ALTER FUNCTION mb_pruned.mb_release_first(text, bigint) RENAME TO base_release_first;
+CREATE FUNCTION mb_pruned.mb_release_first(pattern text, wanted bigint)
+RETURNS TABLE (mbid uuid, title text, artist_name text, year smallint)
+LANGUAGE sql STABLE
+AS $$
+    -- Packed rank pages still contain the checkpoint titles and artist names.
+    -- Allow one extra hit per affected release, then rank its live version once.
+    WITH affected AS MATERIALIZED (
+        SELECT d.mbid FROM mb_pruned.delta_release d
+        UNION
+        SELECT r.mbid FROM mb_pruned.delta_artist a
+        CROSS JOIN LATERAL mb_pruned.base_linked_releases(a.mbid, 'artist') r(mbid)
+    ), matches AS (
+        SELECT b.* FROM mb_pruned.base_release_first(pattern, wanted + (SELECT count(*) FROM affected)) b
+        WHERE NOT EXISTS (SELECT FROM affected x WHERE x.mbid = b.mbid)
+        UNION ALL
+        SELECT r.mbid, r.title, a.name, r.year
+        FROM mb_pruned.mb_release_lookup(ARRAY(SELECT x.mbid FROM affected x)) r
+        LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+        WHERE r.title ILIKE pattern OR a.name ILIKE pattern
+    )
+    SELECT m.* FROM matches m ORDER BY length(m.title), m.title, m.mbid LIMIT wanted
 $$;
 
 ALTER FUNCTION mb_pruned.mb_artist_search(text, integer, integer) RENAME TO base_artist_search;

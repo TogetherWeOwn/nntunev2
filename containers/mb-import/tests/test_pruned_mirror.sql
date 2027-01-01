@@ -282,7 +282,14 @@ END $$;
 CREATE ROLE compact_test_reader NOLOGIN;
 GRANT USAGE ON SCHEMA mb_pruned TO compact_test_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO compact_test_reader;
+REVOKE SELECT ON mb_pruned.mb_track FROM compact_test_reader;
+GRANT SELECT ON mb_pruned.mb_track TO PUBLIC;
 \ir ../compact-delta.sql
+
+INSERT INTO mb_pruned.delta_track (release_mbid, medium_no, track_no, recording_mbid, title, deleted) VALUES
+    ('00000000-0000-0000-0000-000000000002', 1, 1, NULL, NULL, true),
+    ('00000000-0000-0000-0000-000000000002', 2, 1, '10000000-0000-0000-0000-000000000002', 'New edit', false),
+    ('00000000-0000-0000-0000-000000000002', 2, 2, '10000000-0000-0000-0000-000000000002', 'Encore', false);
 
 INSERT INTO mb_pruned.delta_recording (mbid, deleted)
 VALUES ('ffff0000-0000-0000-0000-000000000001', true);
@@ -294,10 +301,14 @@ INSERT INTO mb_pruned.delta_recording_url (recording_mbid, url_mbid, link_name, 
 SELECT recording_mbid, url_mbid, link_name, false FROM mb_pruned.mb_recording_url
 WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
 
+INSERT INTO mb_pruned.delta_recording_url (recording_mbid, url_mbid, link_name, is_video)
+VALUES ('10000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000001', 'streaming', true);
+
 SET ROLE compact_test_reader;
 DO $$ BEGIN
-    IF EXISTS (SELECT FROM mb_pruned.mb_recording_urls('10000000-0000-0000-0000-000000000001')) THEN
-        RAISE EXCEPTION 'a link reclassified as audio still appears in the video list';
+    IF (SELECT count(*) = 1 AND bool_and(is_video AND url_mbid = '40000000-0000-0000-0000-000000000001')
+        FROM mb_pruned.mb_recording_urls('10000000-0000-0000-0000-000000000001')) IS NOT TRUE THEN
+        RAISE EXCEPTION 'expected only the new video after reclassifying the old link as audio';
     END IF;
     IF (SELECT label FROM mb_pruned.mb_recording_search('Track', 1, 1)) IS DISTINCT FROM 'Track (Live)' THEN
         RAISE EXCEPTION 'a key-only deletion shortened the next page';
@@ -306,8 +317,29 @@ DO $$ BEGIN
         IS DISTINCT FROM 'Renamed' THEN
         RAISE EXCEPTION 'a replacement without a deletion flag disappeared';
     END IF;
+    IF (SELECT array_agg(title ORDER BY track_no) FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000002'))
+        IS DISTINCT FROM ARRAY['New edit', 'Encore']
+       OR has_table_privilege('mb_pruned.delta_track', 'INSERT') THEN
+        RAISE EXCEPTION 'PUBLIC reader did not get read-only access to the current track list';
+    END IF;
+    IF EXISTS (SELECT FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000001')
+               WHERE release_mbid = '00000000-0000-0000-0000-000000000002')
+       OR (SELECT array_agg(title ORDER BY track_no) FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000002'))
+           IS DISTINCT FROM ARRAY['New edit', 'Encore'] THEN
+        RAISE EXCEPTION 'reverse track lookup missed a deletion, reassignment or addition';
+    END IF;
 END $$;
 RESET ROLE;
+REVOKE SELECT ON mb_pruned.mb_track, mb_pruned.delta_track FROM PUBLIC;
+INSERT INTO mb_pruned.delta_recording (mbid, title, base_title)
+VALUES ('10000000-0000-0000-0000-000000000002', 'Track', 'Unreleased');
+DO $$ BEGIN
+    IF (SELECT mbid FROM mb_pruned.mb_recording_search('Track', 1, 1))
+        IS DISTINCT FROM '10000000-0000-0000-0000-000000000002'::uuid
+       OR (SELECT label FROM mb_pruned.mb_recording_search('Track', 1, 2)) IS DISTINCT FROM 'Track (Live)' THEN
+        RAISE EXCEPTION 'a renamed recording or the following hit disappeared on a later page';
+    END IF;
+END $$;
 REVOKE SELECT ON ALL TABLES IN SCHEMA mb_pruned FROM compact_test_reader;
 REVOKE USAGE ON SCHEMA mb_pruned FROM compact_test_reader;
 DROP ROLE compact_test_reader;
@@ -375,6 +407,29 @@ BEGIN
     END LOOP;
     IF NOT EXISTS (SELECT FROM mb_pruned.mb_release_rank_pages WHERE exact_titles IS NULL AND exact_artist_names IS NULL) THEN
         RAISE EXCEPTION 'clean rank pages unexpectedly stored exact label arrays';
+    END IF;
+END $$;
+-- Exercise the packed rank fallback with changed titles, membership and artist names.
+\ir ../compact-delta.sql
+UPDATE public.mb_artist SET name = 'Live' WHERE mbid = '20000000-0000-0000-0000-000000000005';
+INSERT INTO mb_pruned.delta_artist (mbid, name)
+SELECT mbid, name FROM public.mb_artist WHERE name = 'Live';
+UPDATE public.mb_release SET title = 'Live!' WHERE mbid = 'f0000000-0000-0000-0001-000000000001';
+INSERT INTO public.mb_release (mbid, title) VALUES ('f0000000-0000-0000-0001-000000000005', 'Live');
+INSERT INTO mb_pruned.delta_release (mbid, title)
+SELECT mbid, title FROM public.mb_release WHERE mbid IN ('f0000000-0000-0000-0001-000000000001', 'f0000000-0000-0000-0001-000000000005');
+DELETE FROM public.mb_release WHERE mbid = 'f0000000-0000-0000-0000-000000000001';
+INSERT INTO mb_pruned.delta_release (mbid, deleted) VALUES ('f0000000-0000-0000-0000-000000000001', true);
+DO $$ BEGIN
+    IF mb_pruned.mb_few_matching_releases('%live%', 256) IS NOT NULL
+       OR (SELECT array_agg(r.mbid ORDER BY r.place) FROM mb_pruned.mb_release_first('%live%', 30)
+           WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+          IS DISTINCT FROM ARRAY(
+              SELECT r.mbid FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+              WHERE r.title ILIKE '%live%' OR a.name ILIKE '%live%'
+              ORDER BY length(r.title), r.title, r.mbid LIMIT 30
+          ) THEN
+        RAISE EXCEPTION 'broad search did not rank current releases and artists';
     END IF;
 END $$;
 \connect :"home"
