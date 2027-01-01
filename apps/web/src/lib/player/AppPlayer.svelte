@@ -35,16 +35,12 @@
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
 
-	let shareOwner: string | undefined;
-	// A share link selects its song once per history entry. The entry holds the claim, so Back, Forward and a reload
-	// part way through either one read the claim of the entry the listener is on.
-	function claimShareEntry(restoredQueue = false) {
-		const libraryShareOwner = (shareOwner ??= crypto.randomUUID());
-		const previous: string | undefined = history.state?.libraryShareOwner;
-		if (previous === libraryShareOwner) return false;
+	// The history entry keeps its claim across Back, Forward and player remounts.
+	function claimShareEntry() {
+		if (history.state?.libraryShareOwner) return false;
 		// The router's own replaceState would cancel a navigation that is still loading.
-		history.replaceState({ ...history.state, libraryShareOwner }, '');
-		return !previous || !(restoredQueue || controller.queue.snapshot.tracks.length);
+		history.replaceState({ ...history.state, libraryShareOwner: 'consumed' }, '');
+		return true;
 	}
 
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);

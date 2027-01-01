@@ -62,7 +62,7 @@ async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'seek cor
 	const coral = { id: 'share-coral', title: 'Coral', artist: '', streamUrl: '/audio/share-coral' };
 	const queue = createQueue(waiting ? [coral] : []);
 	const player = Object.assign(createPlayerController(queue, { flush: async () => {} }), {
-		claimShareEntry: (restored?: boolean) => !consumed || !restored
+		claimShareEntry: () => !consumed
 	});
 	vi.mocked(getAppPlayer, { partial: true }).mockReturnValue(player);
 	onTestFinished(() => {

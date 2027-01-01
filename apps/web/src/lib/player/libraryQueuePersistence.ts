@@ -81,8 +81,7 @@ export function createLibraryQueuePersistence() {
 			else storage.setItem(key, raw);
 			scope.saved = raw;
 		} catch {
-			scope.saved = null;
-			try { storage.removeItem(key); } catch {}
+			// Keep the last successful snapshot so it can still be restored and this edit can be retried.
 		}
 	}
 

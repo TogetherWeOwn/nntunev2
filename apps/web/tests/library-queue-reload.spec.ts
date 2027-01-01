@@ -303,10 +303,11 @@ for (const [kind, raw] of [
 	});
 }
 
-test('a refused storage write keeps the queue usable and removes the older order', async ({ page }) => {
+test('a refused storage write keeps the live queue usable and preserves the last saved queue', async ({ page }) => {
 	await mockLibrary(page);
 	await addTracks(page);
-	expect(await storedQueue(page)).toHaveLength(1);
+	const lastSavedQueue = [{ orderIds: ['first', 'second', 'third'], currentId: 'first' }];
+	expect(await storedQueue(page)).toEqual(lastSavedQueue);
 	await page.evaluate((prefix) => {
 		const setItem = Storage.prototype.setItem;
 		Storage.prototype.setItem = function (key, value) {
@@ -316,8 +317,10 @@ test('a refused storage write keeps the queue usable and removes the older order
 	}, queuePrefix);
 	await nextButton(page).click();
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
-	expect(await storedQueue(page)).toEqual([]);
+	expect(await storedQueue(page)).toEqual(lastSavedQueue);
 	await page.reload();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(nowPlaying(page)).toHaveCount(0);
+	await openQueue(page);
+	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
+	await expect(queueRows(page)).toHaveText([/First Song/, /Second Song/, /Third Song/]);
 });

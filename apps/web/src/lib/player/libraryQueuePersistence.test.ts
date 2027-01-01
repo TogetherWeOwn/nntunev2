@@ -9,14 +9,19 @@ const queue = (tracks: Track[], at: number): QueueState => selectTrack({ tracks,
 
 function tab() {
 	const values = new Map([[LIBRARY_AUTH_CONTEXT_KEY, 'context']]);
+	let failWrites = false;
 	const storage = {
 		getItem: (key: string) => values.get(key) ?? null,
-		setItem: (key: string, value: string) => void values.set(key, value),
+		setItem: (key: string, value: string) => {
+			if (failWrites) throw new DOMException('Storage is full', 'QuotaExceededError');
+			values.set(key, value);
+		},
 		removeItem: (key: string) => void values.delete(key)
 	};
 	const empty = queue([], 0);
 	return {
 		values,
+		set failWrites(fail: boolean) { failWrites = fail; },
 		/** Loads the page again: Library lists `listed` and nothing is queued yet. */
 		reload(listed: Track[]) {
 			const persistence = createLibraryQueuePersistence();
@@ -85,4 +90,18 @@ it('never saves a stream URL', () => {
 	page.reload([]).save(queue([track('song', { streamUrl: '/v1/plays/media/secret' })], 0));
 	expect([...page.values.values()].join()).not.toContain('secret');
 	expect(page.reload([]).restored?.tracks[0]?.streamUrl).toBe('');
+});
+
+it('keeps the previous queue if a write exceeds the storage quota and can retry the write', () => {
+	const page = tab();
+	const previous = queue([track('first')], 0);
+	const edited = queue([track('first'), track('second')], 1);
+	const library = page.reload([]);
+	library.save(previous);
+	page.failWrites = true;
+	library.save(edited);
+	expect(page.reload([]).restored).toEqual(previous);
+	page.failWrites = false;
+	library.save(edited);
+	expect(page.reload([]).restored).toEqual(edited);
 });

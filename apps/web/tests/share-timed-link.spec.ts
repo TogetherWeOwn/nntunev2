@@ -187,6 +187,9 @@ async function expectSavedQueue(page: Page, selected = song.title, added = [song
 	const current = order.indexOf(selected);
 	await expect(page.getByTestId('queue-position')).toContainText(`Track ${current + 1} of ${order.length}`);
 	await expect(queue).toContainText(order.slice(current));
+	await page.getByRole('button', { name: 'Recently played', exact: true }).click();
+	const played = page.getByRole('list', { name: 'Recently played', exact: true }).locator('strong');
+	await expect(played).toHaveText(order.slice(0, current).reverse());
 }
 
 test('Library keeps queue edits after opening an unlisted timed song', async ({ page, origin }) => {

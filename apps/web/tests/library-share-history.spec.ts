@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { installAccountLibrary } from './fixtures/account-library-mock.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
-import { nextButton, openQueue, queueSong } from './helpers/library-page.js';
+import { nextButton, openQueue, queueClick, queueSong } from './helpers/library-page.js';
 import { routeOnce } from './helpers/route-once.js';
 import { test as armed } from './helpers/private-music-fixture.js';
 
@@ -233,6 +233,25 @@ for (const navigationApi of [true, false]) {
 		});
 	});
 }
+
+test('a used share stays empty after removing its track and reloading without a saved queue', async ({ page }) => {
+	await page.goto(share('first'));
+	await libraryReady(page);
+	await expectSelected(page, 'first', 1, 1);
+	await queueClick(page.getByRole('button', { name: 'Remove First Song from queue', exact: true }));
+	const selection = page.getByTestId('library-now-playing');
+	await expect(selection).toHaveCount(0);
+	await page.evaluate(() => {
+		for (const key of Object.keys(sessionStorage)) {
+			if (key.startsWith('nntune.library.queue.v1.')) sessionStorage.removeItem(key);
+		}
+	});
+	await page.reload();
+	await routerListening(page);
+	await expect(listings(page)).toHaveCount(listed.length);
+	await expect(page.locator('#main-content')).not.toHaveAttribute('aria-busy', 'true');
+	await expect(selection).toHaveCount(0);
+});
 
 async function openAlbum(page: Page) {
 	await follow(page, `/album/${album.album.mbid}`);

@@ -27,16 +27,16 @@
 
 	let highlightId = $state<string | null>(null);
 	/** A link whose song is not in the list yet. Refresh looks for it again. */
-	let pendingShare = $state.raw<{ restoredQueue: boolean } | null>(null);
+	let pendingShare = $state(false);
 	let handledSearch: string | null = null;
 	let entryUrl: URL | undefined;
 
 	const listing = createLibraryListing(player, {
-		onLoaded: (restored) => applyShareLink(restored),
+		onLoaded: applyShareLink,
 		onBoundary: () => {
 			handledSearch = window.location.search;
 			highlightId = null;
-			pendingShare = null;
+			pendingShare = false;
 		}
 	});
 
@@ -53,13 +53,13 @@
 		try { window.localStorage.setItem(VIEW_KEY, view === 'compact' ? 'compact' : 'comfortable'); } catch {}
 	});
 
-	function applyShareLink(restoredQueue = false): void {
+	function applyShareLink(): void {
 		if (!listing.alive || listing.loading || listing.loadError || listing.unavailable) return;
 		const { pathname, search } = window.location;
 		if (entryUrl && (entryUrl.pathname !== pathname || entryUrl.search !== search)) return;
 		if (search !== handledSearch) {
 			handledSearch = search;
-			pendingShare = null;
+			pendingShare = false;
 		} else if (!pendingShare) return;
 		const inputIsCurrent = () => listing.alive && handledSearch === search && window.location.search === search;
 		const params = new URLSearchParams(search);
@@ -71,12 +71,12 @@
 		let intent = late ? null : player.media.beginShareInput();
 		const target = resolveShareTarget({ track: params.get('track'), t: params.get('t') }, listing.items.map((item) => item.id));
 		if (!target || params.getAll('track').length !== 1 || params.getAll('t').length !== 1) {
-			pendingShare = late ?? { restoredQueue };
+			pendingShare = true;
 			highlightId = null;
 			return;
 		}
-		pendingShare = null;
-		if (player.claimShareEntry?.(late?.restoredQueue ?? restoredQueue) === false) return;
+		pendingShare = false;
+		if (player.claimShareEntry?.() === false) return;
 		const row = rows.find((candidate) => candidate.id === target.trackId);
 		if (!row || !player.queue.hasLibraryTrack(row.id) || !inputIsCurrent()) return;
 		highlightId = row.id;

@@ -11,7 +11,7 @@ export interface PlayerTools {
 }
 
 type AppPlayer = ReturnType<typeof createPlayerController> & {
-	claimShareEntry?: (restoredQueue?: boolean) => boolean;
+	claimShareEntry?: () => boolean;
 	currentFavorite: ReturnType<typeof createCurrentTrackFavorite>;
 	tools?: PlayerTools;
 	connect: ReturnType<typeof createDeviceConnect>;
