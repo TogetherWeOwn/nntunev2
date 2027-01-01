@@ -10,6 +10,8 @@ export class ApiError extends Error {
 	siteKey?: string;
 	/** The decoded error body, unvalidated, for callers that read a typed reason from it. */
 	body?: unknown;
+	/** The API refused a request that named no sign-in. */
+	needsReload?: boolean;
 
 	constructor(
 		status: number,

@@ -257,6 +257,8 @@ export async function signingIn(): Promise<boolean> {
 const LATE_STORAGE_TURNS = 20;
 
 export interface Listener extends Pick<AccountSession, 'isCurrent'> {
+	/** A menu resolved a missed sign-in at this press. */
+	readonly settledAtPress?: boolean;
 	readonly generation: string | null;
 	/** Whether someone was signing in at that moment. It is known once they are done. */
 	readonly interrupted?: Promise<boolean>;
