@@ -14,7 +14,38 @@ const DEFAULT_PORT = 4173;
 const EXTRA_MEDIAN_BUDGET_MS = 5 * 60 * 1000;
 const SHA40 = /^[0-9a-f]{40}$/;
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
-export const PILOT_MIN_EXPECTED_TESTS = 8;
+export const EXPECTED_SUITES = {
+	baseline: {
+		file: 'library-account-likes.spec.ts',
+		titles: [
+			...['recording', 'exact job'].map((job) => `a row heart keeps its session-bound Like across Refresh (${job})`),
+			...['refused Like', 'failed sign-out'].map((cause) => `hearts recover from a ${cause} without replaying a write`),
+			...[401, 503].map((status) => `Liked Songs handles a direct ${status}`),
+			'a liked song that is no longer among the newest is looked up in the catalogue',
+			...[200, 503].map((status) => `sign-out ${status} hides liked rows until the outcome is known`),
+			...['partial', 'corrupt', 'all rejected'].map((result) => `explicit import reports ${result} and preserves unconfirmed device data`),
+			'an unbound legacy list stays device-only even when the shelf has verified titles',
+			...['shelf overlap', 'retirement overlap', 'shelf mismatch', 'retirement mismatch'].map(
+				(cause) => `an old receipt cannot publish or retire after ${cause}`
+			),
+			'track preferences replace a Like in New on NNTune and Liked Songs',
+			'an auth fence invalidation dismisses the open preference menu without refreshing Library'
+		]
+	},
+	'pilot-d': {
+		file: 'library-likes.spec.ts',
+		titles: [
+			'library likes persist for Member A across reload, stay hidden from Member B, and restore cleanly',
+			'switching to Member B in another tab immediately invalidates Member A’s Liked Songs view',
+			'browser negative replay catches a lost like after reload on the real candidate UI',
+			'browser negative replay catches a like leaked to Member B on the real candidate UI',
+			'browser negative replay catches a control-only row on Member B’s Liked Songs page',
+			'browser negative replay catches unrecognized API reads, unbound taste reads, pre-login probes, and unknown-target like writes',
+			'browser negative replay catches cross-tab Member B DELETE writes and Member A like loss',
+			'only the exact visible title in the liked track row counts in either tab'
+		]
+	}
+};
 
 export function median(values) {
 	if (values.length === 0) return null;
@@ -76,6 +107,7 @@ export function parsePlaywrightJson(stdout) {
 					const last = results.at(-1);
 					const errorMessage = typeof last?.error?.message === 'string' ? last.error.message.slice(0, 300) : undefined;
 					tests.push({
+						file: String(spec?.file ?? ''),
 						title: String(spec?.title ?? ''),
 						status: String(last?.status ?? 'unknown'),
 						durationMs: Math.round(Number(last?.duration ?? 0)),
@@ -93,14 +125,17 @@ export function parsePlaywrightJson(stdout) {
 }
 
 export function isPlaywrightRunOk(side, exitCode, stats, evidenceSummary) {
-	const minimumExpected = side === 'pilot-d' ? PILOT_MIN_EXPECTED_TESTS : 1;
+	const { file, titles } = EXPECTED_SUITES[side];
+	const remaining = new Set(titles);
 	const parsedOk =
 		stats !== null &&
 		stats.unexpected === 0 &&
 		stats.flaky === 0 &&
 		stats.retries === 0 &&
 		stats.skipped === 0 &&
-		stats.expected >= minimumExpected;
+		stats.expected === titles.length &&
+		stats.tests.every((test) => test.file === file && test.status === 'passed' && remaining.delete(test.title)) &&
+		remaining.size === 0;
 	const evidenceOk =
 		evidenceSummary === null ||
 		(evidenceSummary.liveOk === true && evidenceSummary.crossTabOk !== false);

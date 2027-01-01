@@ -101,6 +101,21 @@ test('Library restores arranged order and selection only after authorization', a
 });
 
 test('share verification preserves a pending route navigation and consumes the Library entry', async ({ page }) => {
+	await checkShareReload(page, 'normal');
+});
+
+test('reloading while Back is loading a consumed share keeps the selected song', async ({ page }) => {
+	await checkShareReload(page, 'pending');
+});
+
+for (const direction of ['Back', 'Forward'] as const) {
+	test(`reloading during ${direction} keeps the selected song without navigation entries`, async ({ page }) => {
+		await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined }));
+		await checkShareReload(page, 'pending', direction);
+	});
+}
+
+async function checkShareReload(page: Page, timing: 'normal' | 'pending', direction: 'Back' | 'Forward' = 'Back') {
 	await mockLibrary(page);
 	const { verifying, resume: releaseVerification } = await pauseVerification(page);
 	const loadingDestination = deferred(), releaseDestination = deferred();
@@ -137,15 +152,48 @@ test('share verification preserves a pending route navigation and consumes the L
 	}
 	await expect(page).toHaveURL('/account/security');
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
-	await page.goBack();
-	await expect(page).toHaveURL(link);
-	// The URL changes before SvelteKit restores the entry. The player persists across both pages.
-	await expect(listings(page)).toHaveCount(catalogue.length);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-	await page.reload();
+	if (direction === 'Forward') {
+		// A new entry for the identical URL should select first exactly once.
+		await page.evaluate((href) => {
+			const anchor = document.createElement('a');
+			anchor.href = href;
+			document.body.append(anchor);
+			anchor.click();
+		}, link);
+		await expect(page).toHaveURL(link);
+		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
+		await nextButton(page).click();
+		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
+		await page.goBack();
+		await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
+	}
+	const loadingLibrary = deferred(), releaseLibrary = deferred();
+	if (timing === 'pending') {
+		await routeOnce(page, (url) => url.pathname === '/library/tracks/__data.json', async (route) => {
+			loadingLibrary.resolve();
+			await releaseLibrary.promise;
+			await route.continue();
+		});
+	}
+	try {
+		if (direction === 'Forward') await page.goForward();
+		else await page.goBack();
+		await expect(page).toHaveURL(link);
+		if (timing === 'normal') {
+			// The URL changes before SvelteKit restores the entry. The player persists across both pages.
+			await expect(listings(page)).toHaveCount(catalogue.length);
+		}
+		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
+		if (timing === 'pending') await loadingLibrary.promise;
+		await page.reload();
+	} finally {
+		releaseLibrary.resolve();
+	}
+	await expect(listings(page)).toHaveCount(3);
 	await openQueue(page);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-});
+	expect(await storedQueue(page)).toEqual([{ orderIds: ['first', 'third'], currentId: 'third' }]);
+}
 
 test('a failed catalogue load leaves the saved queue unread until Retry', async ({ page }) => {
 	await mockLibrary(page);
@@ -260,10 +308,11 @@ for (const [kind, raw] of [
 	});
 }
 
-test('a refused storage write keeps the queue usable and removes the older order', async ({ page }) => {
+test('a refused storage write keeps the live queue usable and preserves the last saved queue', async ({ page }) => {
 	await mockLibrary(page);
 	await addTracks(page);
-	expect(await storedQueue(page)).toHaveLength(1);
+	const lastSavedQueue = [{ orderIds: ['first', 'second', 'third'], currentId: 'first' }];
+	expect(await storedQueue(page)).toEqual(lastSavedQueue);
 	await page.evaluate((prefix) => {
 		const setItem = Storage.prototype.setItem;
 		Storage.prototype.setItem = function (key, value) {
@@ -273,8 +322,10 @@ test('a refused storage write keeps the queue usable and removes the older order
 	}, queuePrefix);
 	await nextButton(page).click();
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
-	expect(await storedQueue(page)).toEqual([]);
+	expect(await storedQueue(page)).toEqual(lastSavedQueue);
 	await page.reload();
 	await expect(listings(page)).toHaveCount(3);
-	await expect(nowPlaying(page)).toHaveCount(0);
+	await openQueue(page);
+	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
+	await expect(queueRows(page)).toHaveText([/First Song/, /Second Song/, /Third Song/]);
 });
