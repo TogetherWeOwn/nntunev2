@@ -124,11 +124,12 @@ ALTER TABLE mb_pruned.mb_release_pages ADD PRIMARY KEY (bucket);
 CREATE VIEW mb_pruned.mb_release AS
 SELECT r.mbid, r.artist_mbid, r.title, r.release_type, r.year,
        CASE WHEN r.default_art_url THEN mb_pruned.mb_default_art_url(r.mbid) ELSE r.art_url_override END AS caa_url,
-       r.release_group_mbid
+       r.release_group_mbid, r.disambiguation
 FROM mb_pruned.mb_release_pages p
 CROSS JOIN LATERAL unnest(p.mbids, p.artist_mbids, p.titles, p.release_types, p.years,
-                          p.release_group_mbids, p.default_art_urls, p.art_url_overrides)
-    AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override);
+                          p.release_group_mbids, p.default_art_urls, p.art_url_overrides, p.disambiguations)
+    AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override,
+         disambiguation);
 
 CREATE FUNCTION mb_pruned.mb_release_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, artist_mbid uuid, title text, release_type text, year smallint,
