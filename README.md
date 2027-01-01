@@ -51,9 +51,9 @@ apps/web/            # SvelteKit frontend (adapter-cloudflare)
 ## Deploys
 
 Deploys run in GitHub Actions; there is nothing to deploy from a laptop.
-Every push to `main` runs
-[`deploy-production.yml`](.github/workflows/deploy-production.yml) and
-deploys production directly; there is no staging deploy and no gate. A PR
+A merge to `main` changes nothing in production. A maintainer starts
+[`deploy-production.yml`](.github/workflows/deploy-production.yml) for the
+head of `main`; there is no staging deploy. A PR
 labeled `preview:site` gets a disposable preview site instead. The
 [operations runbook](docs/ops.md#production-deploys) has the full picture,
 and the [release runbook](docs/operations/03_release.md) covers version tags.

@@ -1,5 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BillingApiError, fetchSubscription } from './billingClient';
+import { onPaywall } from './planLimit';
+import { clearToasts, readToasts } from '../shell/toasts';
+
+it.each([402, 429, 503])('a background subscription read reports %s without interrupting pricing', async (status) => {
+	vi.stubGlobal('window', {});
+	const shown = vi.fn();
+	const stop = onPaywall(shown);
+	try {
+		const fetchFn = async () => Response.json({}, { status, headers: { 'x-request-id': '0123456789abcdef' } });
+		await expect(fetchSubscription(fetchFn, undefined, 'silent')).rejects.toMatchObject({ status });
+		expect(shown).not.toHaveBeenCalled();
+		expect(readToasts()).toHaveLength(0);
+	} finally {
+		stop();
+		clearToasts();
+		vi.unstubAllGlobals();
+	}
+});
 
 const VALID = {
 	state: 'active',
