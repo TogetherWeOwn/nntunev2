@@ -106,6 +106,12 @@
 	});
 	// The rail is display:none below 800px and a modal inside it never shows, so the dialogs live on the body.
 	const asking = $derived(playlistDialogs.request !== null);
+	// Browser tests can observe a row action while the dialog module is still loading.
+	const fixtureDialogRequest = $derived.by(() => {
+		if (import.meta.env.MODE !== 'browser-fixtures') return undefined;
+		const request = playlistDialogs.request;
+		return request && 'id' in request ? `${request.kind}:${request.id}` : undefined;
+	});
 	let dismissFailure = () => {};
 	$effect(() => {
 		if (!asking) return;
@@ -148,7 +154,7 @@
 	}}
 />
 
-<div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
+<div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar" data-fixture-dialog-request={fixtureDialogRequest}>
 	<div class="head">
 		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>
 			<Icon name="library" size={22} /><span>Your Library</span>

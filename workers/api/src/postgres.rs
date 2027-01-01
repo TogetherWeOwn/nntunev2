@@ -3,6 +3,8 @@
 //! a named catalog lookup when decoding an unfamiliar result type.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio_postgres::error::SqlState;
 
 use tokio_postgres::{
     types::{ToSql, Type},
@@ -30,7 +32,7 @@ use tokio_postgres::{
 ///     client.batch_execute("SELECT 1").await.unwrap();
 /// }
 /// ```
-pub struct PgClient(Client);
+pub struct PgClient(Client, AtomicBool);
 
 /// ```compile_fail
 /// use nntune_api::postgres::PgTransaction;
@@ -38,7 +40,7 @@ pub struct PgClient(Client);
 ///     let _ = tx.client();
 /// }
 /// ```
-pub struct PgTransaction<'a>(Transaction<'a>);
+pub struct PgTransaction<'a>(Transaction<'a>, AtomicBool);
 
 type Param<'a> = (&'a (dyn ToSql + Sync), Type);
 
@@ -47,6 +49,12 @@ mod sealed {
 }
 
 pub trait PgQuery: sealed::Sealed {
+    fn compact_mirror(&self) -> bool {
+        false
+    }
+
+    fn clear_compact_mirror(&self) {}
+
     fn query_typed(
         &self,
         sql: &str,
@@ -72,6 +80,65 @@ pub trait PgQuery: sealed::Sealed {
     ) -> impl Future<Output = Result<u64, Error>> + Send;
 }
 
+pub(crate) trait MirrorQuery: PgQuery {
+    // Rollback drops the marker and revokes schema access in the same commit.
+    // Confirm that transition before retrying so a broken packed grant stays visible.
+    async fn rolled_back(&self, error: &Error) -> bool {
+        if !matches!(
+            error.code(),
+            Some(
+                &SqlState::INSUFFICIENT_PRIVILEGE
+                    | &SqlState::UNDEFINED_TABLE
+                    | &SqlState::INVALID_SCHEMA_NAME
+                    | &SqlState::UNDEFINED_FUNCTION
+            )
+        ) {
+            return false;
+        }
+        let active = self
+            .query_typed_one(crate::catalogue_compact::LAYOUT, &[])
+            .await
+            .and_then(|row| row.try_get::<_, bool>(0));
+        if matches!(active, Ok(false)) {
+            self.clear_compact_mirror();
+            return true;
+        }
+        false
+    }
+
+    async fn query_mirror(
+        &self,
+        ordinary: &str,
+        packed: &str,
+        params: &[Param<'_>],
+    ) -> Result<Vec<Row>, Error> {
+        if self.compact_mirror() {
+            match self.query_typed(packed, params).await {
+                Err(ref error) if self.rolled_back(error).await => {}
+                result => return result,
+            }
+        }
+        self.query_typed(ordinary, params).await
+    }
+
+    async fn query_mirror_opt(
+        &self,
+        ordinary: &str,
+        packed: &str,
+        params: &[Param<'_>],
+    ) -> Result<Option<Row>, Error> {
+        if self.compact_mirror() {
+            match self.query_typed_opt(packed, params).await {
+                Err(ref error) if self.rolled_back(error).await => {}
+                result => return result,
+            }
+        }
+        self.query_typed_opt(ordinary, params).await
+    }
+}
+
+impl<T: PgQuery> MirrorQuery for T {}
+
 pub trait PgConnect: PgQuery {
     fn transaction(&mut self) -> impl Future<Output = Result<PgTransaction<'_>, Error>> + Send;
 
@@ -83,10 +150,20 @@ pub trait PgConnect: PgQuery {
 }
 
 macro_rules! impl_pg_query {
-    ($pg:ty $(, $inner:tt)?) => {
+    ($pg:ty $(, $inner:tt, $layout:tt)?) => {
         impl sealed::Sealed for $pg {}
 
         impl PgQuery for $pg {
+            $(
+                fn compact_mirror(&self) -> bool {
+                    self.$layout.load(Ordering::Relaxed)
+                }
+
+                fn clear_compact_mirror(&self) {
+                    self.$layout.store(false, Ordering::Relaxed);
+                }
+            )?
+
             async fn query_typed(&self, sql: &str, params: &[Param<'_>]) -> Result<Vec<Row>, Error> {
                 self$(.$inner)?.query_typed(sql, params).await
             }
@@ -114,34 +191,40 @@ macro_rules! impl_pg_connect {
     ($pg:ty $(, $inner:tt)?) => {
         impl PgConnect for $pg {
             async fn transaction(&mut self) -> Result<PgTransaction<'_>, Error> {
-                self$(.$inner)?.transaction().await.map(PgTransaction)
+                let compact = self.compact_mirror();
+                self$(.$inner)?
+                    .transaction()
+                    .await
+                    .map(|tx| PgTransaction(tx, compact.into()))
             }
 
             async fn read_only_snapshot(&mut self) -> Result<PgTransaction<'_>, Error> {
+                let compact = self.compact_mirror();
                 self$(.$inner)?
                     .build_transaction()
                     .isolation_level(IsolationLevel::RepeatableRead)
                     .read_only(true)
                     .start()
                     .await
-                    .map(PgTransaction)
+                    .map(|tx| PgTransaction(tx, compact.into()))
             }
 
             async fn read_committed(&mut self) -> Result<PgTransaction<'_>, Error> {
+                let compact = self.compact_mirror();
                 self$(.$inner)?
                     .build_transaction()
                     .isolation_level(IsolationLevel::ReadCommitted)
                     .start()
                     .await
-                    .map(PgTransaction)
+                    .map(|tx| PgTransaction(tx, compact.into()))
             }
 
         }
     };
 }
 
-impl_pg_query!(PgClient, 0);
-impl_pg_query!(PgTransaction<'_>, 0);
+impl_pg_query!(PgClient, 0, 1);
+impl_pg_query!(PgTransaction<'_>, 0, 1);
 impl_pg_connect!(PgClient, 0);
 
 #[cfg(any(
@@ -239,6 +322,14 @@ impl Drop for PooledClient<'_> {
 impl sealed::Sealed for PooledClient<'_> {}
 
 impl PgQuery for PooledClient<'_> {
+    fn compact_mirror(&self) -> bool {
+        PgQuery::compact_mirror(&**self)
+    }
+
+    fn clear_compact_mirror(&self) {
+        PgQuery::clear_compact_mirror(&**self);
+    }
+
     fn query_typed(
         &self,
         sql: &str,
@@ -290,7 +381,13 @@ impl PgConnect for PooledClient<'_> {
 
 impl PgClient {
     pub fn new(client: Client) -> Self {
-        Self(client)
+        Self(client, false.into())
+    }
+
+    pub(crate) async fn with_mirror_layout(mut self) -> Result<Self, Error> {
+        let layout = crate::catalogue_compact::LAYOUT;
+        *self.1.get_mut() = self.query_typed_one(layout, &[]).await?.try_get(0)?;
+        Ok(self)
     }
 
     pub(crate) fn is_closed(&self) -> bool {

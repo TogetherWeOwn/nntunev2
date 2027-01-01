@@ -38,7 +38,7 @@ pub(crate) mod billing_deadline_test;
 pub(crate) mod billing_webhook_ack_test;
 
 use crate::native_rest::{playlist_route, PlaylistRoute};
-use crate::postgres::{PgClient, PgConnect, PgQuery};
+use crate::postgres::{MirrorQuery, PgClient, PgConnect, PgQuery};
 use crate::session::SessionRecord;
 use crate::vault::{
     AuditEvent, ValidatedTarget, DIAL_TIMEOUT_MS, MAX_DIAL_ADDRESSES, TOTAL_TIMEOUT_MS,
@@ -2254,8 +2254,9 @@ impl PgStore {
         let track = cursor.map(|c| c.track_no);
         let mirror = self.connect_mirror().await?;
         let rows = mirror
-            .query_typed(
+            .query_mirror(
                 crate::catalogue::tracks_page_statement(),
+                crate::catalogue_compact::TRACKS_PAGE,
                 &[
                     (&pair_releases, Type::TEXT_ARRAY),
                     (&pair_recordings, Type::TEXT_ARRAY),
@@ -2289,10 +2290,11 @@ impl PgStore {
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
         if let Some(mirror) = &self.test_mirror {
             mirror.attempts.set(mirror.attempts.get() + 1);
-            if let Some(connect) = &mirror.connect {
-                return connect().await.map(PgClient::new);
-            }
-            return mirror.client.borrow_mut().take().ok_or(StoreError)?;
+            let client = match &mirror.connect {
+                Some(connect) => PgClient::new(connect().await?),
+                None => mirror.client.borrow_mut().take().ok_or(StoreError)??,
+            };
+            return client.with_mirror_layout().await.map_err(|_| StoreError);
         }
         let env = self.env.as_ref().ok_or(StoreError)?;
         let reached = std::cell::Cell::new("api.db.connect_failed.mirror_binding");
@@ -2328,7 +2330,8 @@ impl PgStore {
                 wasm_bindgen_futures::spawn_local(async move {
                     let _ = Self::connection_diagnostic(connection, &trace_id, &build_sha).await;
                 });
-                Ok(client)
+                reached.set("api.db.connect_failed.mirror_layout");
+                client.with_mirror_layout().await.map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
             StoreError,
@@ -2354,8 +2357,9 @@ impl PgStore {
         }
         let mirror = self.connect_mirror().await?;
         let rows = mirror
-            .query_typed(
+            .query_mirror(
                 crate::meter_sink::track_meter_meta_mirror_statement(),
+                crate::catalogue_compact::RECORDING_DURATION,
                 &[(&mbid, Type::TEXT)],
             )
             .await
@@ -7730,8 +7734,9 @@ impl Store for PgStore {
                 release_mbids.dedup();
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::library_enrichment_statement(),
+                        crate::catalogue_compact::LIBRARY_ENRICHMENT,
                         &[
                             (&release_mbids, Type::TEXT_ARRAY),
                             (&recording_mbids, Type::TEXT_ARRAY),
@@ -7820,8 +7825,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_artists");
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::artists_list_statement(),
+                        crate::catalogue_compact::ARTISTS,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7869,8 +7875,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_releases");
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::releases_list_with_group_statement(),
+                        crate::catalogue_compact::RELEASES_WITH_GROUP,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7917,8 +7924,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_tracks");
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::tracks_list_statement(),
+                        crate::catalogue_compact::TRACKS,
                         &[
                             (&pair_releases, Type::TEXT_ARRAY),
                             (&pair_recordings, Type::TEXT_ARRAY),
@@ -8858,8 +8866,9 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::release_read_statement(),
+                        crate::catalogue_compact::RELEASE,
                         &[(&mbid, Type::TEXT)],
                     )
                     .await
@@ -8888,8 +8897,9 @@ impl Store for PgStore {
                 let mirror = self.connect_mirror().await?;
                 let limit = i64::from(crate::catalogue::CATALOGUE_RELEASE_TRACKS_MAX);
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::release_tracks_statement(),
+                        crate::catalogue_compact::RELEASE_TRACKS,
                         &[(&mbid, Type::TEXT), (&limit, Type::INT8)],
                     )
                     .await
@@ -11944,6 +11954,9 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 mod catalogue_art;
 #[path = "catalogue_cache.rs"]
 mod catalogue_cache;
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[path = "catalogue_compact_postgres_tests.rs"]
+mod catalogue_compact_postgres_tests;
 // The browser playback Worker forwards this path to the general API to keep its Wasm
 // under the Workers size limit.
 #[cfg(not(feature = "browser-playback-worker"))]
@@ -12560,7 +12573,7 @@ mod tests {
         }
     }
 
-    const DB_FAILURE_EVENTS: [&str; 22] = [
+    const DB_FAILURE_EVENTS: [&str; 23] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -12570,6 +12583,7 @@ mod tests {
         "api.db.connect_failed.mirror_socket",
         "api.db.connect_failed.mirror_dial",
         "api.db.connect_failed.mirror_handshake",
+        "api.db.connect_failed.mirror_layout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
         "api.db.statement_failed.reap_unverified_users",
