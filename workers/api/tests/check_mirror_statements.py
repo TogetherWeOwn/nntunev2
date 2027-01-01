@@ -193,15 +193,19 @@ def whole_reads(plan: Plan) -> set[str]:
 
     EXISTS can discount a subplan's contribution to the top-level cost. A filtered sequential scan or one feeding
     a join can still exhaust the table if there are no matches. A subplan that is just an unfiltered sequential
-    scan can answer EXISTS after the first row.
+    scan can answer EXISTS after the first row. A cheap Limit directly above an unfiltered scan can stop it early.
     """
     expensive = plan["Total Cost"] >= WHOLE
     found: set[str] = set()
-    pending = [(plan, False)]
+    pending: list[tuple[Plan, bool, bool]] = [(plan, False, False)]
     while pending:
-        node, inside_subplan = pending.pop()
+        node, inside_subplan, under_cheap_limit = pending.pop()
         subplan_root = node.get("Parent Relationship") in ("InitPlan", "SubPlan")
-        pending.extend((child, inside_subplan or subplan_root) for child in node.get("Plans", ()))
+        cheap_limit = node["Node Type"] == "Limit" and node["Total Cost"] < WHOLE
+        pending.extend((child, inside_subplan or subplan_root, cheap_limit)
+                       for child in node.get("Plans", ()))
+        if under_cheap_limit and not subplan_root and node["Node Type"] == "Seq Scan" and "Filter" not in node:
+            continue
         slow_subplan_scan = node["Node Type"] == "Seq Scan" and (
             inside_subplan or (subplan_root and "Filter" in node)
         )

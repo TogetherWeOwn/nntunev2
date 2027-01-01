@@ -33,6 +33,8 @@ SLOW = {
         "SELECT recording_mbid FROM mb_recording_credit WHERE credited_name = $1 ORDER BY recording_mbid LIMIT 10",
     "whether any row matches an unindexed filter":
         "SELECT EXISTS (SELECT 1 FROM mb_recording_credit WHERE credited_name = $1)",
+    "a scalar subquery limited after an unindexed filter":
+        "SELECT (SELECT title FROM mb_release WHERE lower(title) = $1 LIMIT 1)",
     "a sort before the limit": "SELECT mbid FROM mb_release ORDER BY title LIMIT 10",
     "a count of everything": "SELECT count(*) FROM mb_track",
     "a table that is read only by its key today": "SELECT mbid FROM mb_area WHERE name = $1",
@@ -54,6 +56,7 @@ CORRECT = {
     "whether any row matches an indexed filter":
         "SELECT EXISTS (SELECT 1 FROM mb_recording_credit WHERE artist_mbid = $1::text::uuid)",
     "whether there is any row": "SELECT EXISTS (SELECT 1 FROM mb_track)",
+    "one row from a limited scalar subquery": "SELECT (SELECT title FROM mb_release LIMIT 1)",
     "a small table": "SELECT mbid, name FROM mb_genre ORDER BY name",
     "an optional filter that an index serves":
         "SELECT name FROM mb_search_album WHERE $1::text IS NULL OR mbid = ANY(ARRAY(SELECT release_group_mbid "
