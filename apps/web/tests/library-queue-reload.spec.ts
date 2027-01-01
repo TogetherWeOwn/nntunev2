@@ -138,6 +138,8 @@ test('share verification preserves a pending route navigation and consumes the L
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
 	await page.goBack();
 	await expect(page).toHaveURL(link);
+	// The URL changes before SvelteKit restores the entry. The player persists across both pages.
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	await page.reload();
 	await openQueue(page);
