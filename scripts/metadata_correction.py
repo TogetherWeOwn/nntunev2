@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ from apply_migration import ApplyError, connection_env  # noqa: E402
 
 # Same length allowance as ARTIST_TITLE_LENGTH_TOLERANCE_MS in crates/nntune-music-source.
 LENGTH_TOLERANCE_MS = 2_000
+RECEIPT_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 
 # Tables that name a song by recording: table, owner columns, recording column, its type, the rows
 # that name songs, and which row stays when a member saved both the old and the new recording.
@@ -314,6 +316,13 @@ def read_receipt(path: str) -> Receipt:
             raise TypeError
     except (OSError, ValueError, KeyError, TypeError):
         raise CorrectionError("the receipt cannot be read") from None
+    for index, track in enumerate(cast(list[object], receipt["tracks"])):
+        if not isinstance(track, dict):
+            raise CorrectionError(f"receipt track at index {index} must be an object")
+        for field in ("track_id", "recording", "new_recording"):
+            value = cast(dict[str, object], track).get(field)
+            if not isinstance(value, str) or not RECEIPT_ID.fullmatch(value):
+                raise CorrectionError(f"receipt track at index {index} has an invalid {field} UUID")
     return receipt
 
 
@@ -367,20 +376,23 @@ def main():
     action.add_argument("--rollback", metavar="FILE")
     parser.add_argument("--receipt", metavar="FILE")
     args = parser.parse_args(namespace=Arguments())
-    if args.apply and not args.receipt:
+    if args.receipt is not None and not args.receipt.strip():
+        parser.error("--receipt requires a non-blank file path")
+    if args.apply and args.receipt is None:
         parser.error("--apply requires --receipt")
-    if args.rollback and args.receipt:
+    if args.rollback and args.receipt is not None:
         parser.error("--rollback takes its own receipt")
     try:
+        receipt = read_receipt(args.receipt) if args.receipt is not None and not args.apply else None
         with Session("NNTUNE_APP_DATABASE_URL") as app:
-            if args.apply and args.receipt:
+            if args.apply and args.receipt is not None:
                 result = apply(app, args.apply, args.receipt)
             elif args.rollback:
                 result = rollback(app, args.rollback)
             else:
                 result = read_plan(app)
-                if args.receipt:
-                    result["late_saves"] = late_saves(app, read_receipt(args.receipt))
+                if receipt is not None:
+                    result["late_saves"] = late_saves(app, receipt)
     except CorrectionError as error:
         sys.exit(f"metadata correction: {error}")
     print(json.dumps(result, indent=2))
