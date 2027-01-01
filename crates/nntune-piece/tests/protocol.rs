@@ -8,26 +8,26 @@ use serde_json::Value;
 const SEALED_CHUNK: usize = SUBCHUNK_BYTES + TAG_BYTES;
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("../vectors.json")).unwrap()
+    serde_json::from_str(include_str!("../vectors.json")).expect("vectors.json parses")
 }
 
 fn unhex(v: &Value) -> Vec<u8> {
-    hex(v.as_str().unwrap())
+    hex(v.as_str().expect("hex string"))
 }
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex digits"))
         .collect()
 }
 
 fn arr<const N: usize>(v: &Value) -> [u8; N] {
-    unhex(v).try_into().unwrap()
+    unhex(v).try_into().expect("vector byte length")
 }
 
 fn num(v: &Value) -> u64 {
-    v.as_u64().unwrap()
+    v.as_u64().expect("unsigned integer")
 }
 
 fn pattern(len: usize) -> Vec<u8> {
@@ -52,7 +52,7 @@ impl Rng {
 
 fn slot<'a>(play: &'a str, epoch: u64, piece: u32) -> PieceSlot<'a> {
     PieceSlot {
-        play_id: PlayId::new(play.as_bytes()).unwrap(),
+        play_id: PlayId::new(play.as_bytes()).expect("valid play id"),
         epoch: Epoch(epoch),
         piece: PieceIndex(piece),
     }
@@ -60,7 +60,7 @@ fn slot<'a>(play: &'a str, epoch: u64, piece: u32) -> PieceSlot<'a> {
 
 fn vector_slot(v: &Value) -> PieceSlot<'_> {
     slot(
-        v["play_id"].as_str().unwrap(),
+        v["play_id"].as_str().expect("play_id string"),
         num(&v["epoch"]),
         num(&v["piece"]) as u32,
     )
@@ -153,9 +153,20 @@ fn key_agreement_matches_vectors() {
         );
     }
 
+    let shared = SharedSecret::from_bytes(arr(&a["shared"]));
+    let legacy = TransportKey::derive_for(2, &shared, &binding).unwrap();
+    let k = &v["piece_key"];
+    let key = PieceKey::derive_for(2, &legacy, &vector_slot(k), &arr(&k["salt"])).unwrap();
+    assert_eq!(
+        nntune_piece::seal_piece_for(2, &sealed_header(&v), &key, &[]).unwrap(),
+        hex(concat!(
+            "02000e706c61792d303030312d61616161000000000000000300000002",
+            "101112131415161718191a1b1c1d1e1f000000006b189a00a780aa53623bba1aa73c72f638b65258"
+        ))
+    );
+
     let mut other = binding;
     other.epoch = Epoch(num(&a["epoch"]) + 1);
-    let shared = SharedSecret::from_bytes(arr(&a["shared"]));
     assert_ne!(
         TransportKey::derive(&shared, &other).unwrap().as_bytes(),
         &expected
@@ -215,7 +226,7 @@ fn sealed_header(v: &Value) -> Header<'_> {
 
 fn vector_key(v: &Value) -> PieceKey {
     let k = &v["piece_key"];
-    PieceKey::derive(&transport(v), &vector_slot(k), &arr(&k["salt"])).unwrap()
+    PieceKey::derive(&transport(v), &vector_slot(k), &arr(&k["salt"])).expect("piece key derives")
 }
 
 #[test]
@@ -311,7 +322,7 @@ fn fresh(rng: &mut Rng) -> (PieceKey, Header<'static>) {
         &slot("p", 1, 1),
         &rng.bytes(),
     )
-    .unwrap();
+    .expect("piece key derives");
     let header = Header {
         slot: slot("p", 1, 1),
         salt: rng.bytes(),
@@ -404,6 +415,39 @@ fn reordered_truncated_and_spliced_subchunks_are_refused() {
     assert_eq!(open_piece(&spliced, &key), Err(Error::Auth));
     let spliced = [&sealed[..head], &other[head..]].concat();
     assert_eq!(open_piece(&spliced, &key), Err(Error::Auth));
+}
+
+#[test]
+fn an_arriving_piece_opens_every_subchunk_that_something_follows() {
+    let mut rng = Rng(11);
+    let (key, header) = fresh(&mut rng);
+    let plain = pattern(2 * SUBCHUNK_BYTES + 500);
+    let sealed = seal_piece(&header, &key, &plain).unwrap();
+    let body = sealed.len() - plain.len() - 3 * TAG_BYTES;
+    assert!(SealedPiece::parse_arriving(&sealed[..body])
+        .unwrap()
+        .is_none());
+    for (arrived, count) in [
+        (body + SEALED_CHUNK, 0),
+        (body + SEALED_CHUNK + 1, 1),
+        (body + 2 * SEALED_CHUNK, 1),
+        (body + 2 * SEALED_CHUNK + 1, 2),
+        (sealed.len(), 2),
+    ] {
+        let piece = SealedPiece::parse_arriving(&sealed[..arrived])
+            .unwrap()
+            .unwrap();
+        assert_eq!(*piece.header(), header);
+        assert_eq!(piece.subchunk_count(), count, "{arrived} bytes");
+        for i in 0..count {
+            let start = i as usize * SUBCHUNK_BYTES;
+            assert_eq!(
+                piece.open_subchunk(&key, i).unwrap(),
+                plain[start..start + SUBCHUNK_BYTES]
+            );
+        }
+        assert_eq!(piece.open_subchunk(&key, count), Err(Error::OutOfRange));
+    }
 }
 
 #[test]

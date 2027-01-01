@@ -5,7 +5,8 @@
 
 	let { browseCurrent = false }: { browseCurrent?: boolean } = $props();
 	$effect(syncFromUrl);
-	beforeNavigate(cancelPending);
+	// The member can still stay, and then the search that they typed runs.
+	beforeNavigate(({ willUnload }) => { if (!willUnload) cancelPending(); });
 
 	function keydown(event: KeyboardEvent) {
 		if (event.key !== 'Escape' || event.isComposing) return;

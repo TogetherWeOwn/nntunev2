@@ -72,7 +72,9 @@ fi
 printf '%s' "$sql" >"$cap/$id.sql"
 case "$sql" in
   *"SELECT lines_done FROM mb_import_cursor"*) printf '%s\n' "${FAKE_LINES_DONE:-0}" ;;
+  *"SELECT line_no FROM mb_import_dlq"*) : ;;
   *"SELECT count(*) FROM mb_import_dlq"*) printf '%s\n' "${FAKE_POISON_COUNT:-0}" ;;
+  *"SELECT coalesce(max(updated_at) >"*) printf 'f\n' ;;
   *"SELECT last_packet FROM mb_import_state"*) printf '%s\n' "${FAKE_LAST_PACKET:-0}" ;;
   *"CREATE TEMP TABLE want_parent"*)
     # Only report the orphan while its line_no is still among the queried

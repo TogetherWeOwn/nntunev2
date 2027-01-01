@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { readAbsoluteSeek, writeAbsoluteSeek } from './absoluteSeek.js';
 import { cacheControlFor, type MediaKind } from './cacheHeaders.js';
 import { createLivePlaybackSpeed } from './livePlaybackSpeed.js';
+import { activeLyricIndex } from './lyrics.js';
 import { createPendingShareSeek } from './pendingShareSeek.js';
 import { createPlayback } from './playback.js';
 import { parsePlaybackSpeed } from './playbackSpeed.js';
@@ -30,6 +31,12 @@ test('timestamp parsing and building enforce the same numeric range', () => {
 	expect(parseTimestampParam('9007199254740992')).toBeNull();
 	expect(() => buildShareQuery('a', 1e21)).toThrow(RangeError);
 	expect(parseTimestampParam('1:02:03')).toBe(3723);
+});
+
+test('lyrics activate at the exact playback second of each cue and never earlier', () => {
+	const lines = [{ tMs: 117, text: 'First' }, { tMs: 1001, text: 'Second' }, { tMs: 1003, text: 'Third' }];
+	const seconds = [0.11699999999999999, 0.117, 1.00075, 1.001, 1.00275, 1.003];
+	expect(seconds.map((elapsed) => activeLyricIndex(lines, elapsed))).toEqual([-1, 0, 0, 1, 1, 2]);
 });
 
 test('invalid seek arguments and unusable ranges never authorize native seeking', () => {

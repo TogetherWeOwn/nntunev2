@@ -79,7 +79,8 @@ test('replaying the ended track before reconnect cancels the pending successor r
 
 		network.restore();
 		await Promise.resolve();
-		expect([requests().length, queue.snapshot.currentIndex, src(), media.audio]).toEqual([3, 0, first, ended]);
+		// The replay asked only to continue its own play; nothing asked for the next track again.
+		expect([requests().length, requests().at(-1)?.play_id, queue.snapshot.currentIndex, src(), media.audio]).toEqual([4, 'play-1', 0, first, ended]);
 	} finally {
 		network.cleanup();
 	}

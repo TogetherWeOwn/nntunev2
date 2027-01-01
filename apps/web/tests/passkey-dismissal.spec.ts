@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test as privateMusicTest } from './helpers/private-music-fixture.js';
 import { pageAction, visitNewSongs } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const SIGNUP_GENERIC =
 	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
@@ -489,10 +490,10 @@ test.describe('same-browser private invite retry', () => {
 		});
 
 		const release = Promise.withResolvers<void>();
-		await page.route(finishUrl, async (route) => {
+		await routeOnce(page, finishUrl, async (route) => {
 			await release.promise;
 			await route.abort('connectionreset');
-		}, { times: 1 });
+		});
 
 		await fixture.openInvite(page);
 		await page.getByTestId(signup.submit).click();
