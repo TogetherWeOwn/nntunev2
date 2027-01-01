@@ -270,9 +270,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         workflow = cast(dict[str, dict[str, ProductionDeploy]],
                         yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text()))
         deploy = workflow["jobs"]["deploy"]
-        # A default here would make a deleted variable look like a requested shutdown.
-        self.assertEqual(deploy["env"]["REQUEST_FULFILMENT_PRODUCTION_ENABLED"],
-                         "${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}")
+        # Must be read at step level so the production Environment variable is available,
+        # with no default that would make a deleted variable look like a requested shutdown.
+        self.assertNotIn("REQUEST_FULFILMENT_PRODUCTION_ENABLED", deploy["env"])
         steps = deploy["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
@@ -286,6 +286,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         )}
         self.assertEqual(sorted(at.values()), list(at.values()))
         workers = steps[at["Deploy Stream and the API without touching their secrets"]]
+        self.assertEqual(workers["env"]["REQUEST_FULFILMENT_PRODUCTION_ENABLED"],
+                         "${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}")
         token = "PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN"
         self.assertEqual(deploy["environment"]["name"], "production")
         self.assertNotIn(token, deploy["env"])
