@@ -76,12 +76,21 @@
 		stoppedNavigation = navigating.complete;
 		settle();
 	};
+	let linkDispatch: Promise<void> | undefined;
 	function followLink(event: MouseEvent) {
-		// SvelteKit intercepts the click before it publishes the navigation on the next frame.
 		if (!event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 		const link = (event.target as Element | null)?.closest<HTMLAnchorElement>('a[href]');
-		if (link && link.origin === location.origin && link.pathname !== location.pathname && !link.download
-			&& (!link.target || link.target === '_self')) arrival ??= Promise.withResolvers<void>();
+		if (!link || link.origin !== location.origin || link.pathname === location.pathname || link.download
+			|| (link.target && link.target !== '_self')) return;
+
+		// SvelteKit defers link navigation until after paint, with a 100 ms fallback.
+		// Give it that turn to publish a navigation even if hover preloading already requested the page.
+		const dispatch = new Promise<void>((resolve) => {
+			const frame = requestAnimationFrame(() => { setTimeout(resolve, 0); });
+			setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 100);
+		});
+		linkDispatch = dispatch;
+		void dispatch.then(() => { if (linkDispatch === dispatch) linkDispatch = undefined; });
 	}
 	beforeNavigate(({ complete }) => {
 		void complete.catch(() => {
@@ -90,7 +99,8 @@
 	});
 	afterNavigate(settle);
 	onMount(() => {
-		leaving.wait = () => {
+		leaving.wait = async () => {
+			if (linkDispatch) await linkDispatch;
 			const pending = navigating.complete;
 			if (arrival) return arrival.promise;
 			if (!pending || pending === stoppedNavigation) return;
