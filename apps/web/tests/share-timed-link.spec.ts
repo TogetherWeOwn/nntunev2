@@ -82,9 +82,18 @@ for (const listed of [true, false]) {
 		await expect(page.getByTestId('library-item')).toHaveCount(3);
 		await page.reload();
 		await expect(page.getByTestId('library-item')).toHaveCount(3);
-		await expect(page.getByTestId('library-now-playing')).toContainText(order[0]!);
+		await expect(page.getByTestId('library-now-playing')).toContainText(song.title);
 		await library.openQueue(page);
-		await expect(queue).toContainText(order);
+		const position = page.getByTestId('queue-position');
+		if (listed) {
+			await expect(position).toContainText('Track 1 of 3');
+			await expect(queue).toContainText(order);
+		} else {
+			await expect(position).toContainText('Track 4 of 4');
+			await leave.Previous(page);
+			await expect(position).toContainText('Track 3 of 4');
+			await expect(queue).toContainText(['New Song 1', song.title]);
+		}
 	});
 }
 
@@ -165,17 +174,22 @@ async function openWithQueue(page: Page, origin: string, first: typeof listedSon
 	await expect(nowPlaying(page)).toContainText(song.title);
 }
 
-/** Adds one more song in Library, reloads and expects all three. */
-async function expectSavedQueue(page: Page) {
+/** Adds one more song in Library and checks that reload preserves the order and selection. */
+async function expectSavedQueue(page: Page, selected = song.title, added = [song.title]) {
 	await library.visitNewSongs(page);
 	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 1' }));
 	const queue = page.getByTestId('queue-item');
 	await expect(queue.last()).toContainText('New Song 1');
 	await page.reload();
-	await expect(nowPlaying(page)).toContainText('New Song 0');
+	await expect(nowPlaying(page)).toContainText(selected);
 	await library.openQueue(page);
-	await expect(queue).toHaveCount(3);
-	await expect(queue).toContainText(['New Song 0', 'New Song 2', 'New Song 1']);
+	const order = ['New Song 0', 'New Song 2', ...added, 'New Song 1'];
+	const current = order.indexOf(selected);
+	await expect(page.getByTestId('queue-position')).toContainText(`Track ${current + 1} of ${order.length}`);
+	await expect(queue).toContainText(order.slice(current));
+	await page.getByRole('button', { name: 'Recently played', exact: true }).click();
+	const played = page.getByRole('list', { name: 'Recently played', exact: true }).locator('strong');
+	await expect(played).toHaveText(order.slice(0, current).reverse());
 }
 
 test('Library keeps queue edits after opening an unlisted timed song', async ({ page, origin }) => {
@@ -264,7 +278,13 @@ test('a timed song outside the Library keeps the selected copy of a repeated son
 	await expect(position).toContainText('Track 4 of 4');
 	await page.goto(`${origin}/library/tracks`);
 	await library.openQueue(page);
-	await expect(position).toContainText('Track 3 of 3');
+	await expect(position).toContainText('Track 4 of 4');
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await leave.Previous(page);
+	await expect(position).toContainText('Track 3 of 4');
+	await page.reload();
+	await library.openQueue(page);
+	await expect(position).toContainText('Track 3 of 4');
 });
 
 test('Play next during a slow session check puts the song of a used link next', async ({ page, origin }) => {
@@ -360,7 +380,7 @@ test('Add to queue keeps the saved queue when the listener leaves during a slow 
 	await expect(nowPlaying(page)).toContainText('New Song 0');
 	await library.openQueue(page);
 	await expect(page.getByTestId('queue-item')).toContainText(['New Song 0', 'New Song 2', song.title]);
-	await expectSavedQueue(page);
+	await expectSavedQueue(page, 'New Song 0');
 });
 
 test('Add to queue says so and keeps the saved queue while the session check keeps failing', async ({ page, origin }) => {
@@ -371,7 +391,7 @@ test('Add to queue says so and keeps the saved queue while the session check kee
 	await expect(page.getByText('We couldn’t do that. Try again.')).toBeVisible();
 	await expect(nowPlaying(page)).toHaveCount(0);
 	release();
-	await expectSavedQueue(page);
+	await expectSavedQueue(page, 'New Song 0', []);
 });
 
 test('song radio after a failed session check keeps the saved queue', async ({ page, origin }) => {
@@ -381,7 +401,7 @@ test('song radio after a failed session check keeps the saved queue', async ({ p
 	await finish(503);
 	await library.pageAction(page, 'Go to song radio');
 	await expect(nowPlaying(page)).toContainText('Radio Song');
-	await expectSavedQueue(page);
+	await expectSavedQueue(page, 'Radio Song', [song.title, 'Radio Song']);
 });
 
 for (const last of ['Play', 'song radio']) {
