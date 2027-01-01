@@ -28,6 +28,10 @@ SELECT ('d0000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'Same Name'
        'a0000000-0000-0000-0000-000000000003', 1900 + n
 FROM generate_series(1, 30) n;
 
+-- Track search indexes groups with at least five releases.
+UPDATE mb_release SET release_group_mbid = '90000000-0000-0000-0000-000000000001'
+WHERE title = 'Same Name' AND year BETWEEN 1901 AND 1903;
+
 -- The shortest title comes first in the rows but last in its packed page.
 INSERT INTO mb_artist (mbid, name) VALUES ('a0000000-0000-0000-0000-000000000004', '北極星');
 INSERT INTO mb_release (mbid, title, artist_mbid) VALUES

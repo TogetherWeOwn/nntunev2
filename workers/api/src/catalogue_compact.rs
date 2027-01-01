@@ -6,6 +6,8 @@ macro_rules! display_title_join {
     };
 }
 
+pub(crate) use display_title_join;
+
 // `to_regclass` would raise for a reader without USAGE on `mb_pruned`, which is every
 // reader until the marker exists.
 pub(crate) const LAYOUT: &str = "

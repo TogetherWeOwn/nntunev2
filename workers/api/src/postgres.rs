@@ -40,12 +40,16 @@ pub struct PgClient(Client, AtomicBool);
 ///     let _ = tx.client();
 /// }
 /// ```
-pub struct PgTransaction<'a>(Transaction<'a>, AtomicBool);
+pub struct PgTransaction<'a>(Transaction<'a>, AtomicBool, AtomicBool);
 
 type Param<'a> = (&'a (dyn ToSql + Sync), Type);
 
 mod sealed {
-    pub trait Sealed {}
+    pub trait Sealed {
+        fn defer_layout_probe(&self) -> bool {
+            false
+        }
+    }
 }
 
 pub trait PgQuery: sealed::Sealed {
@@ -95,6 +99,15 @@ pub(crate) trait MirrorQuery: PgQuery {
         ) {
             return false;
         }
+        // An aborted snapshot cannot probe the marker (25P02). Its owner
+        // must end the transaction and retry the entire read on a fresh snapshot.
+        if self.defer_layout_probe() {
+            return false;
+        }
+        self.confirm_rollback().await
+    }
+
+    async fn confirm_rollback(&self) -> bool {
         let active = self
             .query_typed_one(crate::catalogue_compact::LAYOUT, &[])
             .await
@@ -172,8 +185,15 @@ pub trait PgConnect: PgQuery {
 }
 
 macro_rules! impl_pg_query {
-    ($pg:ty $(, $inner:tt, $layout:tt)?) => {
-        impl sealed::Sealed for $pg {}
+    ($pg:ty $(, $inner:tt, $layout:tt $(, $pending:tt)?)?) => {
+        impl sealed::Sealed for $pg {
+            $($(
+                fn defer_layout_probe(&self) -> bool {
+                    self.$pending.store(true, Ordering::Relaxed);
+                    true
+                }
+            )?)?
+        }
 
         impl PgQuery for $pg {
             $(
@@ -217,7 +237,7 @@ macro_rules! impl_pg_connect {
                 self$(.$inner)?
                     .transaction()
                     .await
-                    .map(|tx| PgTransaction(tx, compact.into()))
+                    .map(|tx| PgTransaction(tx, compact.into(), false.into()))
             }
 
             async fn read_only_snapshot(&mut self) -> Result<PgTransaction<'_>, Error> {
@@ -228,7 +248,7 @@ macro_rules! impl_pg_connect {
                     .read_only(true)
                     .start()
                     .await
-                    .map(|tx| PgTransaction(tx, compact.into()))
+                    .map(|tx| PgTransaction(tx, compact.into(), false.into()))
             }
 
             async fn read_committed(&mut self) -> Result<PgTransaction<'_>, Error> {
@@ -238,7 +258,7 @@ macro_rules! impl_pg_connect {
                     .isolation_level(IsolationLevel::ReadCommitted)
                     .start()
                     .await
-                    .map(|tx| PgTransaction(tx, compact.into()))
+                    .map(|tx| PgTransaction(tx, compact.into(), false.into()))
             }
 
         }
@@ -246,7 +266,7 @@ macro_rules! impl_pg_connect {
 }
 
 impl_pg_query!(PgClient, 0, 1);
-impl_pg_query!(PgTransaction<'_>, 0, 1);
+impl_pg_query!(PgTransaction<'_>, 0, 1, 2);
 impl_pg_connect!(PgClient, 0);
 
 #[cfg(any(
@@ -402,6 +422,24 @@ impl PgConnect for PooledClient<'_> {
 }
 
 impl PgClient {
+    pub(crate) async fn mirror_snapshot<T>(
+        &mut self,
+        mut read: impl AsyncFnMut(&PgTransaction<'_>) -> Result<T, crate::handlers::StoreError>,
+    ) -> Result<T, crate::handlers::StoreError> {
+        use crate::handlers::StoreError;
+        loop {
+            let tx = self.read_only_snapshot().await.map_err(|_| StoreError)?;
+            let result = read(&tx).await;
+            if !tx.2.load(Ordering::Relaxed) {
+                return result;
+            }
+            tx.rollback().await.map_err(|_| StoreError)?;
+            if !self.confirm_rollback().await {
+                return result;
+            }
+        }
+    }
+
     pub fn new(client: Client) -> Self {
         Self(client, false.into())
     }
