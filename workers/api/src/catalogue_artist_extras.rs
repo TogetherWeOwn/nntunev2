@@ -25,7 +25,7 @@ const LINKS_SQL: &str = "SELECT l.link_name, u.url FROM mb_artist_url l \
      JOIN mb_url u ON u.mbid = l.url_mbid WHERE l.artist_mbid = $1::text::uuid \
      ORDER BY l.link_name, u.url LIMIT 100";
 const APPEARS_ON_SQL: &str =
-    "WITH credited AS (SELECT recording_mbid FROM public.mb_recording_credit \
+    "WITH credited AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3), \
      editions AS (SELECT DISTINCT t.release_mbid FROM credited c \
        JOIN mb_track t ON t.recording_mbid = c.recording_mbid), \
@@ -39,11 +39,11 @@ const APPEARS_ON_SQL: &str =
      LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.artist_mbid IS DISTINCT FROM $1::text::uuid \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT $2";
-const FANS_SQL: &str = "WITH mine AS (SELECT recording_mbid FROM public.mb_recording_credit \
+const FANS_SQL: &str = "WITH mine AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3) \
      SELECT a.mbid::text AS mbid, a.name, a.type, a.country::text AS country \
      FROM (SELECT o.artist_mbid, count(DISTINCT o.recording_mbid) AS shared FROM mine \
-         JOIN public.mb_recording_credit o ON o.recording_mbid = mine.recording_mbid \
+         JOIN mb_recording_credit o ON o.recording_mbid = mine.recording_mbid \
          WHERE o.artist_mbid <> $1::text::uuid GROUP BY o.artist_mbid) s \
      JOIN mb_artist a ON a.mbid = s.artist_mbid \
      ORDER BY s.shared DESC, a.name ASC, a.mbid ASC LIMIT $2";

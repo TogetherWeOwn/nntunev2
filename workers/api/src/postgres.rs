@@ -131,8 +131,8 @@ pub(crate) trait MirrorQuery: PgQuery {
         }
         let packed = sql
             .replace(
-                "public.mb_recording_credit ",
-                "mb_pruned.mb_recording_credit ",
+                " mb_recording_credit ",
+                " mb_pruned.mb_recording_credit ",
             )
             .replace(
                 "public.mb_recording_display_title ",
