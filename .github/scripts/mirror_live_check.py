@@ -2,7 +2,7 @@
 """Stop a mirror migration that the Workers now in production cannot work with. `main` can be ahead of them."""
 
 import argparse
-import json
+from collections.abc import Callable
 import os
 import re
 import subprocess
@@ -10,32 +10,48 @@ import sys
 import tomllib
 import urllib.request
 from pathlib import Path
+from typing import IO, cast
 
 import migration_rollback_safe
+from json_boundary import (
+    JsonObject, expect_object, load_json_stream, optional_object, optional_str, require_list, require_object, require_str,
+)
 
 # Every production Worker with the mirror's Hyperdrive binding, `MB_DB`.
 WORKERS = ("nntune-mb-production", "nntune-api")
 API = "https://api.cloudflare.com/client/v4/accounts"
 
 
-def cloudflare(path):
+def cloudflare(path: str) -> JsonObject:
     account, token = os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["CLOUDFLARE_API_TOKEN"]
     request = urllib.request.Request(f"{API}/{account}/workers/scripts/{path}", headers={"Authorization": f"Bearer {token}"})
     with urllib.request.urlopen(request, timeout=20) as response:
-        return json.load(response)["result"]
+        return require_object(expect_object(load_json_stream(cast(IO[bytes], response))), "result")
 
 
-def serving_commits(worker, read):
+def serving_commits(worker: str, read: Callable[[str], object], known: dict[str, str] | None = None) -> set[str]:
     """The commit of each version that serves now. A deploy writes it in RELEASE_SHA and in the version tag."""
-    commits = set()
-    for version in read(f"{worker}/deployments")["deployments"][0]["versions"]:
-        name = version["version_id"]
-        found = read(f"{worker}/versions/{name}")
-        marks = [b["text"] for b in found["resources"]["bindings"] if b["name"] == "RELEASE_SHA" and b["type"] == "plain_text"]
-        marks.append((found.get("annotations") or {}).get("workers/tag"))
-        if len(marks) != 2 or marks[0] != marks[1] or not re.fullmatch(r"[0-9a-f]{40}", marks[0]):
+    commits: set[str] = set()
+    deployments = require_list(expect_object(read(f"{worker}/deployments")), "deployments")
+    if not deployments:
+        raise ValueError(f"{worker} has no deployment")
+    for version in require_list(expect_object(deployments[0]), "versions"):
+        name = require_str(expect_object(version), "version_id", non_empty=True)
+        found = expect_object(read(f"{worker}/versions/{name}"))
+        bindings = require_list(require_object(found, "resources"), "bindings")
+        marks = [require_str(b, "text") for b in map(expect_object, bindings)
+                 if require_str(b, "name") == "RELEASE_SHA" and require_str(b, "type") == "plain_text"]
+        annotations = optional_object(found, "annotations")
+        tag = optional_str(annotations, "workers/tag") if annotations else None
+        if known and name in known:
+            legacy = known[name]
+            if marks not in ([], [legacy]) or (tag is not None and not re.fullmatch(rf"{legacy}(?:-[0-9]+-[0-9]+)?", tag)):
+                raise ValueError(f"{worker} version {name} conflicts with its recorded commit")
+            commits.add(legacy)
+            continue
+        if not tag or marks != [tag] or not re.fullmatch(r"[0-9a-f]{40}", tag):
             raise ValueError(f"{worker} serves version {name}, which no deploy marked with its commit. Deploy production first.")
-        commits.add(marks[0])
+        commits.add(tag)
     if not commits:
         raise ValueError(f"{worker} serves no version")
     return commits
