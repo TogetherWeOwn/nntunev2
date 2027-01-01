@@ -1,6 +1,7 @@
 <script lang="ts" generics="T">
 	import type { Snippet } from 'svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import type { ChartView } from './chart-view.svelte.js';
 
@@ -21,7 +22,7 @@
 {:else if view.kind === 'loading'}
 	<p class="status" role="status">Loading chart…</p>
 {:else if view.kind === 'signin'}
-	<p class="status">Charts are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
+	<p class="status">Charts are for members. <SignInPrompt /></p>
 {:else if view.kind === 'error'}
 	<div class="error" role="alert">
 		<p>This chart didn’t load. {#if view.reference}<ErrorReference reference={view.reference} />{/if}</p>
@@ -32,5 +33,5 @@
 <style>
 	.inline, .status, .error { max-inline-size: 100%; }
 	.inline, .status { margin: 0; color: var(--nt-fg-muted); }
-	.inline a, .status a { color: var(--nt-fg); }
+	.inline a, .status :global(a) { color: var(--nt-fg); }
 </style>
