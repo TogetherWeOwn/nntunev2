@@ -542,55 +542,9 @@ fulfilment on, it starts open requests again, even one whose start was never
 confirmed or whose source job still runs. So switch fulfilment off before
 reverting to such a build, and keep it off until this build is live again.
 
-For a planned rollback, [check for open claims](#check-for-open-claims-before-shutdown) before step 1.
-
-1. **Switch off.** The switch is the `production` Environment variable
-   `REQUEST_FULFILMENT_PRODUCTION_ENABLED`. First check that no other level has
-   a copy. This prints a count for each level and no values:
-
-   ```bash
-   for level in environments/production/variables actions/variables actions/organization-variables; do
-     if names=$(gh api --paginate "repos/TogetherWeOwn/nntunev2/$level" --jq '.variables[].name'); then
-       echo "$level $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
-     else
-       echo "$level unreadable"
-     fi
-   done
-   ```
-
-   The counts must be `1`, `0` and `0`, in that order. On any other answer,
-   stop: do not change, deploy or revert anything until the owner has said
-   which copy is meant and only the Environment has one.
-
-   Then set it to `false` and start a deploy of `main`:
-
-   ```bash
-   gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \
-     --env production --body false
-   gh workflow run deploy-production.yml --repo TogetherWeOwn/nntunev2 --ref main
-   ```
-
-   Without `--env production` this writes a repository copy and fulfilment
-   stays on. Do not delete the variable either:
-   [what happens then](#source-connection-fulfilment) depends on the other
-   levels. The first deploy after the change logs
-   `Request fulfilment goes off with this deploy`. If it fails, or no deploy
-   since the change logged that line, treat fulfilment as still on: stop here.
-   This is a pause, so keep the source key and both Worker secrets: the jobs
-   resume with them.
-2. **Verify it stopped.** `https://nntune.com/healthz` reports the redeployed
-   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
-   answers 404, not 401. Then run this block twice on the app primary with app
-   reader access, at least 10 minutes apart. `running` must be `0` both times
-   and `steps` must not change. A tick that began before the deploy counts as
-   running until it ends, or for 15 minutes if it was cut off.
-
-   ```sql
-   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
-            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
-          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
-   ```
-
+1. **Switch off.** Follow steps 1 and 2 of [switching fulfilment off](#switching-fulfilment-off).
+   Keep the source key and both Worker secrets so jobs can resume.
+2. **Verify it stopped.** Follow step 3 of [switching fulfilment off](#switching-fulfilment-off).
 3. **Revert** the code and deploy it only after step 2, with the variable still `false`. Keep
    the `migrations/` files and their manifest entries: the deploy refuses a
    ledger that lists more than the manifest. Finished albums keep playing.
@@ -935,34 +889,101 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. The fulfilment worker uses this configuration for the source connection.
 
-Production arms it only when the `production` Environment variable
-`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
-adds the var and both secrets from the same Environment, or fails.
+Production renders fulfilment on when the resolved
+`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`. Set the variable in
+the `production` Environment. The deployed API Worker holds the music-source
+secrets.
+Pausing live fulfilment requires an exact `false` in the workflow and
+confirmation of the same value from the GitHub API for the `production`
+Environment. That deploy removes the cron, the
+catalogue writer and placement coordinator bindings and the vars `REQUEST_FULFILMENT_ENABLED`,
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, `REQUEST_FULFILMENT_START_IMPORTS`,
+`MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. The fixture
+cannot be on together with fulfilment, so this matters only when the same deploy
+switches it on. The config also leaves out the 300-second CPU limit; which limit
+the live Worker then runs under is unverified.
+
+While fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
+fulfilment stays on, when the switch arrives empty, when the Environment
+lookup fails or disagrees, when the config is only partly off, or when any other
+live var would go.
+
+Keep the variable in the Environment only. The API deploy step reads the switch
+after the runner declares the `production` Environment. A repository or
+organization copy can affect the rendered configuration. The deploy guard also
+reads the Environment directly before accepting a pause.
+[GitHub configuration variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
+
+### Switching fulfilment off
+
+While fulfilment is off, every request route answers 404. So do the bot's
+`POST /v1/live-requests` and the
+[service-account key routes](#service-account-keys) that list, issue and revoke.
+Keys already issued stay valid for their other scopes and cannot be revoked
+there until fulfilment is back. So first:
+
+- Let every `live-play-probe` run finish and confirm that it revoked its key. A
+  run cut off by the switch-off cannot.
+- Revoke any service-account key that needs revoking. The others can stay.
+
 Before a planned shutdown, [check for open claims](#check-for-open-claims-before-shutdown).
-Only a set `false` switches it off again. That deploy removes the cron, the
-catalogue writer and placement coordinator bindings and the vars
-`REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
-`REQUEST_FULFILMENT_START_IMPORTS`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. It leaves the writer's database rights as
-they are. The music-P1 fixture shares the writer and
-`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
-fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
-fulfilment stays on, when the switch arrives empty, when the config is only
-partly off, or when any other live var would go.
 
-Keep the variable in the Environment only. GitHub
-[takes the Environment's copy](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
-over a repository copy, and a repository copy over an organization one:
+Then:
 
-- With `true` in the Environment, a repository or organization `false` does
-  nothing and fulfilment stays on.
-- Deleting the Environment's copy hands the switch to the next copy down. A
-  `true` there keeps fulfilment on, or turns it back on after a pause. A `false`
-  there switches it off.
-- With no copy left the switch arrives empty, so the deploy fails while
-  fulfilment is live.
+1. Check that only the Environment has the switch. This prints a count for each
+   level and no values:
 
-To pause, follow steps 1 and 2 of [going back](#going-back-to-an-older-build)
-and keep the key and both secrets. To remove fulfilment for good, follow the
-same two steps, leave the variable at `false`, then revoke the key at the
-source and delete both Worker secrets, which survive deploys.
+   ```bash
+   for endpoint in repos/TogetherWeOwn/nntunev2/environments/production/variables \
+     repos/TogetherWeOwn/nntunev2/actions/variables orgs/TogetherWeOwn/actions/variables; do
+     if names=$(gh api --paginate "$endpoint" --jq '.variables[].name'); then
+       echo "$endpoint $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
+     else
+       echo "$endpoint unreadable"
+     fi
+   done
+   ```
+
+   The counts must be `1`, `0` and `0`, in that order. On any other answer,
+   stop until the owner has said which copy is meant and only the Environment
+   has one.
+2. Ensure the `production` Environment has a
+   `PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN` secret. Use a fine-grained token
+   scoped to `TogetherWeOwn/nntunev2` with **Environments: read**. The deploy
+   uses it to read the Environment's switch during the pause. An absent, expired,
+   or insufficiently scoped credential blocks the pause.
+   [GitHub's Environment variable API permissions](https://docs.github.com/en/rest/actions/variables#get-an-environment-variable)
+
+   Set the Environment variable to `false` and redeploy `main`.
+
+   ```bash
+   gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \
+     --env production --body false
+   gh workflow run deploy-production.yml --repo TogetherWeOwn/nntunev2 --ref main
+   ```
+
+   The first deploy after the change logs
+   `Request fulfilment goes off with this deploy`. Even if a later step of the
+   deploy fails, the API upload may already have paused fulfilment; run the
+   checks in step 3 regardless of the workflow result.
+3. Verify it stopped. `https://nntune.com/healthz` reports the redeployed
+   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
+   answers 404, not 401. Then run this block twice on the app primary with app
+   reader access, at least 10 minutes apart. `running` must be `0` both times
+   and `steps` must not change. A tick that began before the deploy counts as
+   running until it ends, or for up to 15 minutes from acquisition if it was cut off.
+
+   ```sql
+   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
+            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
+          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
+   ```
+
+Requests, jobs, database rights and Worker secrets all stay. A fetch already
+running at the source is not cancelled. To resume, repeat step 1, set the same
+variable to `true` and redeploy: each job carries on from the source job it
+recorded. To remove fulfilment for good, leave the variable at `false`, then
+revoke the key at the source and delete both Worker secrets, which survive
+deploys.

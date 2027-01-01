@@ -27,9 +27,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, mode = 'inline', rememberPlayerOpener }: {
+	let { children, signedOut, mode = 'inline', rememberPlayerOpener }: {
 		children: Snippet<[nowPlaying: Snippet | null]>;
-		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
 		rememberPlayerOpener?: (id: string) => void;
@@ -44,7 +43,15 @@
 	}
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
-	let shareOwner: string | undefined;
+
+	// The history entry keeps its claim for this sign-in across Back, Forward and player remounts.
+	function claimShareEntry(owner: string) {
+		if (history.state?.libraryShareOwner === owner) return false;
+		// The router's own replaceState would cancel a navigation that is still loading.
+		history.replaceState({ ...history.state, libraryShareOwner: owner }, '');
+		return true;
+	}
+
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	let miniPlayerOpen = $state(false);
 	const tools: PlayerTools = {
@@ -54,7 +61,7 @@
 		openShortcuts: (from) => void openShortcutHelp(from)
 	};
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), tools, connect: createDeviceConnect(controller),
-		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
+		claimShareEntry }));
 	const { queue, media } = player;
 	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;

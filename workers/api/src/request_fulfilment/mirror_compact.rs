@@ -285,7 +285,7 @@ pub(super) const OCCURRENCE: &str = "
         FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) own WHERE $2 IS NULL
     )
     SELECT rel.mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
-           rec.title, a.name, rel.title
+           rec.title, a.name AS album_artist, rel.title
     FROM wanted w
     CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[w.mbid]) rel
     CROSS JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[rel.artist_mbid]) a

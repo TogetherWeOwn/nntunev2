@@ -31,6 +31,10 @@ SLOW = {
     "a text column without an index": "SELECT recording_mbid FROM mb_recording_credit WHERE credited_name = $1",
     "a page that finds too few rows to stop early":
         "SELECT recording_mbid FROM mb_recording_credit WHERE credited_name = $1 ORDER BY recording_mbid LIMIT 10",
+    "whether any row matches an unindexed filter":
+        "SELECT EXISTS (SELECT 1 FROM mb_recording_credit WHERE credited_name = $1)",
+    "a scalar subquery limited after an unindexed filter":
+        "SELECT (SELECT title FROM mb_release WHERE lower(title) = $1 LIMIT 1)",
     "a sort before the limit": "SELECT mbid FROM mb_release ORDER BY title LIMIT 10",
     "a count of everything": "SELECT count(*) FROM mb_track",
     "a table that is read only by its key today": "SELECT mbid FROM mb_area WHERE name = $1",
@@ -49,7 +53,10 @@ CORRECT = {
     "a page taken first and joined after":
         "SELECT r.mbid, a.name FROM (SELECT mbid, artist_mbid FROM mb_release WHERE mbid > $1::text::uuid ORDER BY mbid "
         "LIMIT 100) r JOIN mb_artist a ON a.mbid = r.artist_mbid",
+    "whether any row matches an indexed filter":
+        "SELECT EXISTS (SELECT 1 FROM mb_recording_credit WHERE artist_mbid = $1::text::uuid)",
     "whether there is any row": "SELECT EXISTS (SELECT 1 FROM mb_track)",
+    "one row from a limited scalar subquery": "SELECT (SELECT title FROM mb_release LIMIT 1)",
     "a small table": "SELECT mbid, name FROM mb_genre ORDER BY name",
     "an optional filter that an index serves":
         "SELECT name FROM mb_search_album WHERE $1::text IS NULL OR mbid = ANY(ARRAY(SELECT release_group_mbid "
@@ -74,7 +81,7 @@ class MirrorStatements(unittest.TestCase):
         cls.url = cls.enterClassContext(mirror.mirror())
 
     @contextlib.contextmanager
-    def edited(self, file, old, new):
+    def edited(self, file: str, old: str, new: str):
         path = login.SRC / file
         source = read_text(path)
         self.assertIn(old, source)
@@ -85,7 +92,7 @@ class MirrorStatements(unittest.TestCase):
         with mock.patch.object(Path, "read_text", read):
             yield
 
-    def refusals(self, statements):
+    def refusals(self, statements: dict[str, str]) -> dict[str, list[str]]:
         """What the check says about each statement, and that it planned them all."""
         found, unplanned, _ = mirror.problems(self.url, statements)
         self.assertEqual(unplanned, [])
@@ -143,6 +150,26 @@ class MirrorStatements(unittest.TestCase):
                  "JOIN mb_artist a ON a.mbid = r.artist_mbid LIMIT CASE WHEN $1::text[] IS NULL THEN 500 END")
         [message] = self.refusals({"pairs": pairs})["pairs"]
         self.assertRegex(message, "^credits a song to its album's artist")
+
+    def test_optional_text_arrays_get_the_same_values_with_a_space_before_alias_columns(self):
+        sql = ("SELECT p.a::uuid, p.b::uuid FROM unnest($1::text[], $2::text[]) AS p(a, b) "
+               "WHERE $2::text[] IS NULL OR p.b::uuid = p.a::uuid")
+        spaced = sql.replace("AS p(a, b)", "AS p (a, b)")
+        types = ["text[]", "text[]"]
+        for given in (None, 2):
+            with self.subTest(given=given):
+                compact = mirror.fill(sql, types, given, mirror.SONG)
+                second = f"ARRAY['{login.ID}']::text[]" if given else "NULL::text[]"
+                self.assertIn(f", {second}::text[]) AS p(a, b)", compact)
+                self.assertEqual(compact.replace("AS p(a, b)", "AS p (a, b)"),
+                                 mirror.fill(spaced, types, given, mirror.SONG))
+
+    def test_the_artist_album_join_using_text_instead_of_uuid_is_refused(self):
+        sql = ("SELECT s.mbid FROM unnest($1::text[], $2::text[]) AS p(recording, source) "
+               "LEFT JOIN mb_release s ON s.mbid::text = p.source "
+               "WHERE $2::text[] IS NOT NULL")
+        messages = self.refusals({"artist album join": sql})["artist album join"]
+        self.assertTrue(any("reads all of mb_release" in message for message in messages), messages)
 
     def test_an_exception_covers_one_statement_and_ends_with_its_cause(self):
         slow = {**mirror.SLOW_FILTERS, ("catalogue_search.rs", "mb_search_artist"): {5, 7}}

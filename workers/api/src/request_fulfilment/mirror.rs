@@ -796,7 +796,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
 ))]
 const OCCURRENCE_SQL: &str =
     "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
-                    rec.title, a.name, rel.title
+                    rec.title, a.name AS album_artist, rel.title
              FROM public.mb_track t
              JOIN public.mb_recording rec ON rec.mbid = t.recording_mbid
              JOIN public.mb_release rel ON rel.mbid = t.release_mbid
