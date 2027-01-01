@@ -1010,20 +1010,55 @@ macro_rules! redirect_sql {
     };
 }
 
+// The compact reader loses access to the ordinary entity tables at cutover.
+// Redirect tables and their grants remain in the public schema.
+macro_rules! entity_queries {
+    ($table:literal, $target:literal, $held:literal, $survivor:literal) => {
+        (
+            held_sql!($table),
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM mb_pruned.",
+                $table,
+                "_lookup(",
+                $held,
+                ")) AS held, coalesce(has_table_privilege(to_regclass('",
+                $table,
+                "_redirect'), 'SELECT'), false) AS redirects"
+            ),
+            redirect_sql!($table, $target),
+            concat!(
+                "SELECT e.mbid::text AS mbid FROM ",
+                $table,
+                "_redirect r CROSS JOIN LATERAL mb_pruned.",
+                $table,
+                "_lookup(",
+                $survivor,
+                ") e WHERE r.old_mbid = $1::text::uuid"
+            ),
+        )
+    };
+}
+
 impl Entity {
-    fn sql(self) -> (&'static str, &'static str) {
+    fn sql(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Self::Recording => (
-                held_sql!("mb_recording"),
-                redirect_sql!("mb_recording", "recording_mbid"),
+            Self::Recording => entity_queries!(
+                "mb_recording",
+                "recording_mbid",
+                "ARRAY[$1::text::uuid]",
+                "ARRAY[r.recording_mbid]"
             ),
-            Self::Release => (
-                held_sql!("mb_release"),
-                redirect_sql!("mb_release", "release_mbid"),
+            Self::Release => entity_queries!(
+                "mb_release",
+                "release_mbid",
+                "ARRAY[$1::text::uuid]",
+                "ARRAY[r.release_mbid]"
             ),
-            Self::ReleaseGroup => (
-                held_sql!("mb_release_group"),
-                redirect_sql!("mb_release_group", "release_group_mbid"),
+            Self::ReleaseGroup => entity_queries!(
+                "mb_release_group",
+                "release_group_mbid",
+                "$1::text::uuid",
+                "r.release_group_mbid"
             ),
         }
     }
@@ -1037,16 +1072,22 @@ pub(crate) async fn current(
     entity: Entity,
     mbid: &str,
 ) -> Result<Option<String>, tokio_postgres::Error> {
+    use crate::postgres::MirrorQuery;
     use tokio_postgres::types::Type;
-    let (held_sql, redirect_sql) = entity.sql();
-    let row = db.query_typed_one(held_sql, &[(&mbid, Type::TEXT)]).await?;
+    let (held_sql, packed_held, redirect_sql, packed_redirect) = entity.sql();
+    let Some(row) = db
+        .query_mirror_opt(held_sql, packed_held, &[(&mbid, Type::TEXT)])
+        .await?
+    else {
+        return Ok(None);
+    };
     if row.try_get("held")? {
         return Ok(Some(mbid.to_ascii_lowercase()));
     }
     if !row.try_get::<_, bool>("redirects")? || filled(db).await != Filled::Vouched {
         return Ok(None);
     }
-    db.query_typed_opt(redirect_sql, &[(&mbid, Type::TEXT)])
+    db.query_mirror_opt(redirect_sql, packed_redirect, &[(&mbid, Type::TEXT)])
         .await?
         .map(|row| row.try_get("mbid"))
         .transpose()
