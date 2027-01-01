@@ -139,6 +139,15 @@ class MigratePending(unittest.TestCase):
         self.assertEqual(self.write(LEDGER[:-2]), {"applied": [row[:2] for row in LEDGER[:-2]], "pending": [row[0] for row in LEDGER[-2:]]})
         self.assertEqual(self.write(LEDGER), {"applied": [row[:2] for row in LEDGER], "pending": []})
 
+    def test_ledger_normalizes_a_recorded_rename_before_replay(self):
+        rows = [row.copy() for row in LEDGER]
+        row = next(row for row in rows if row[0] == "0066_track_requests.sql")
+        row[0] = "0065_track_requests.sql"
+        self.assertEqual(self.write(rows), self.write(LEDGER))
+        row[1] = "0" * 64
+        with self.assertRaises(ValueError):
+            self.write(rows)
+
     def test_the_ledger_file_needs_a_valid_production_ledger(self):
         for rows, over in ((LEDGER[:1] + LEDGER[2:], {}), (LEDGER[:-1], {"guard": "f"}), (LEDGER, {"observed": "99:nntunev2_production"})):
             with self.subTest(rows=len(rows), **over), self.assertRaises(ValueError):

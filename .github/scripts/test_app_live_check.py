@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from apply_migration import ApplyError
+
 import app_live_check as live
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,7 +35,8 @@ class AppLiveCheckTest(unittest.TestCase):
             if path.endswith("/old"):
                 return {"resources": {"bindings": []}, "annotations": {"workers/tag": "b" * 40 + "-123-1"}}
             return {"annotations": {"workers/tag": SHA},
-                    "resources": {"bindings": [{"name": "RELEASE_SHA", "type": "plain_text", "text": SHA}]}}
+                    "resources": {"bindings": [{"name": "MB_DB", "type": "hyperdrive"},
+                                               {"name": "RELEASE_SHA", "type": "plain_text", "text": SHA}]}}
 
         with self.assertRaises(ValueError):
             live.serving_commits("api", read)
@@ -45,7 +48,7 @@ class AppLiveCheckTest(unittest.TestCase):
             live.serving_commits("api", read, {**known, "new": known["old"]})
 
     def test_interruption_and_pending_collisions_stop_the_replay(self):
-        path = Path(__file__)
+        path = ROOT / "migrations/0002_auth_vault.sql"
         with patch("app_live_check.subprocess.run") as run:
             run.side_effect = TimeoutError
             with self.assertRaises(TimeoutError):
@@ -58,3 +61,11 @@ class AppLiveCheckTest(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess(["psql"], 1, stderr=b"invalid SQL")
             with self.assertRaises(ValueError):
                 live.replay("a" * 64, "setup", [path], [])
+
+    def test_client_commands_are_rejected_before_replay(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("app_live_check.subprocess.run") as run:
+            path = Path(tmp) / "pending.sql"
+            path.write_text("SELECT 1;\n\\echo unexpected\n")
+            with self.assertRaises(ApplyError):
+                live.replay("a" * 64, "setup", [], [path])
+            self.assertEqual(run.call_count, 1)

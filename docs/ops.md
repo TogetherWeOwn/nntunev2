@@ -402,8 +402,12 @@ merge ([Production deploys](#production-deploys)): add a column or table
 first, drop or rename it only in a later release. That job compares a
 change with the `main` before it. A deploy can ship several merges, so it runs
 the same check again right before anything migrates. There it asks Cloudflare
-which commits serve and the ledger which migrations are applied, and runs the
-pending ones in a throwaway PostgreSQL ([local replay](../.github/scripts/app_live_check.py)).
+which commits serve and checks changed app migrations against each one.
+The [local replay](../.github/scripts/app_live_check.py) rebuilds the applied
+app schema from the verified ledger, then runs the pending app migrations in
+the same disposable PostgreSQL database. The replay role owns the public
+schema and can create schemas in that database. Mirror migrations have a
+separate check before the mirror release.
 
 Deploy the release that stopped using a column or table before you merge its drop.
 Otherwise the next deploy finds the old code still serving and refuses the drop. After a

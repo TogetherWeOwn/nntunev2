@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from apply_migration import SESSION_OPTIONS, transaction_body
 from json_boundary import JsonObject, decode_json, expect_object, require_list
 from migration_rollback_safe import check
 from mirror_live_check import cloudflare, serving_commits
@@ -34,13 +35,29 @@ def migrations(root: Path, ledger: Path) -> tuple[list[Path], list[Path]]:
 def replay(container: str, setup: str, applied: list[Path], pending: list[Path]) -> None:
     if not re.fullmatch("[0-9a-f]{64}", container):
         raise ValueError("Missing disposable PostgreSQL container")
-    psql = ["docker", "exec", "-i", container, "psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]
-    subprocess.run(psql, input=setup + "\n", text=True, check=True)
+    subprocess.run(
+        ["docker", "exec", "-i", "--user", "postgres", container, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres"],
+        input=setup + "\n", text=True, check=True, timeout=120,
+    )
     for path in applied + pending:
-        result = subprocess.run([*psql, "-d", "nntunev2_production"], input=path.read_bytes(),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+        body = transaction_body(path.read_text(encoding="utf-8"))
+        result = subprocess.run(
+            ["docker", "exec", "-i", "--user", "postgres", "-e", f"PGOPTIONS={SESSION_OPTIONS}", container,
+             "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "nntune_launch_migrator", "-d", "nntunev2_production",
+             "--single-transaction", "-f", "-"],
+            input=body.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False, timeout=120,
+        )
         if result.returncode or (path in pending and b"already exists, skipping" in result.stderr):
             raise ValueError(f"Replay failed or skipped an existing object in {path.name}: {result.stderr.decode()}")
+
+
+def check_app(root: Path, commits: set[str], paths: list[Path]) -> None:
+    app = {path.relative_to(root).as_posix() for path in paths}
+    for commit in sorted(commits):
+        subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=root, check=True)
+        problems = check(root, commit, only=app)
+        if problems:
+            raise SystemExit("\n".join(problems))
 
 
 class Options(argparse.Namespace):
@@ -68,11 +85,7 @@ def main() -> None:
     root = Path(__file__).resolve().parents[2]
     applied, pending = migrations(root, args.ledger)
     commits = {sha for worker in args.worker for sha in serving_commits(worker, cloudflare, known)}
-    for commit in sorted(commits):
-        subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=root, check=True)
-        problems = check(root, commit)
-        if problems:
-            raise SystemExit("\n".join(problems))
+    check_app(root, commits, applied + pending)
     replay(args.container, args.setup, applied, pending)
 
 

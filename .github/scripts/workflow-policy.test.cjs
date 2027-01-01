@@ -358,7 +358,7 @@ function liveCheckProblems(text) {
   expect(!/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?\s*:|\|\||set \+e/m.test(check), "the check can be skipped or its failure ignored");
   expect(all.slice(0, at).every((step) => !readsSecret.test(step)), "a step before the check reads a secret");
   for (const name of ["nntune-mb-production", "nntune-stream", "nntune-api", "nntune-web"]) expect(check.includes(`--worker ${name} `), `${name} is not asked`);
-  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'`;
+  const setup = String.raw`setup=$'CREATE ROLE nntune_launch_runtime; CREATE ROLE nntune_launch_migrator LOGIN; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production\nGRANT CREATE ON DATABASE nntunev2_production TO nntune_launch_migrator; ALTER SCHEMA public OWNER TO nntune_launch_migrator;'`;
   expect(check.includes(`${setup}\n`), "the blocks for the production database do not run");
   const ledger = check.indexOf('production_migrate.py ledger "$ledger"\n');
   expect(ledger > 0 && ledger < check.indexOf("app_live_check.py"), "nothing reads production's ledger");
@@ -407,7 +407,7 @@ test("a deploy asks production before it changes anything", () => {
     [inDeploy("id: replay", "id: wrong"), /missing disposable database/],
     [inDeploy("steps.replay.outputs.container", "steps.other.outputs.container"), /missing replay container/],
     [inDeploy(' --setup "$setup"', ""), /are not checked/],
-    [inDeploy("connect nntunev2_production'", "connect postgres'"), /production database do not run/],
+    [inDeploy("connect nntunev2_production", "connect postgres"), /production database do not run/],
     [inDeploy('--ledger "$ledger"', '--ledger other'), /are not checked/],
     ...["mb", "stream", "api"].map((worker) => [inDeploy(`--config "$${worker}" --tag "$DEPLOY_SHA"`, `--config "$${worker}"`), new RegExp(`${worker} version has no tag`)]),
     [inDeploy('--var "RELEASE_SHA:$DEPLOY_SHA" ', ""), /web version has no mark/],

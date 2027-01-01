@@ -137,7 +137,7 @@ jobs:
           python3 -EsB .github/scripts/production_migrate.py ledger "$ledger"
           # --known: versions from before each deploy marked its own. Remove these lines after the next deploy.
           # Parts of the migrations run only in a database of this name and grant rights to this role.
-          setup=$'CREATE ROLE nntune_launch_runtime; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production'
+          setup=$'CREATE ROLE nntune_launch_runtime; CREATE ROLE nntune_launch_migrator LOGIN; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production\nGRANT CREATE ON DATABASE nntunev2_production TO nntune_launch_migrator; ALTER SCHEMA public OWNER TO nntune_launch_migrator;'
           python3 -EsB .github/scripts/app_live_check.py \
             --worker nntune-mb-production --worker nntune-stream --worker nntune-api --worker nntune-web \
             --known 188688b1-a8ed-45a1-8097-8e6fa879400e=b560e844bab0752421076303c42420d3959d79cf \
