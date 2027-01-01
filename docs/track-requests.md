@@ -390,11 +390,10 @@ fulfilment stays on, when the switch arrives empty, when the Environment
 lookup fails or disagrees, when the config is only partly off, or when any other
 live var would go.
 
-Keep the variable in the Environment only. GitHub makes Environment variables
-available after the job starts, so they cannot overwrite values already present
-in the workflow's `vars` or `env` contexts. A repository or organization copy can
-therefore affect the rendered configuration. The deploy guard reads the
-Environment directly before accepting a pause.
+Keep the variable in the Environment only. The API deploy step reads the switch
+after the runner declares the `production` Environment. A repository or
+organization copy can affect the rendered configuration. The deploy guard also
+reads the Environment directly before accepting a pause.
 [GitHub configuration variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
 
 ### Switching fulfilment off
@@ -415,11 +414,12 @@ Then:
    level and no values:
 
    ```bash
-   for level in environments/production/variables actions/variables actions/organization-variables; do
-     if names=$(gh api --paginate "repos/TogetherWeOwn/nntunev2/$level" --jq '.variables[].name'); then
-       echo "$level $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
+   for endpoint in repos/TogetherWeOwn/nntunev2/environments/production/variables \
+     repos/TogetherWeOwn/nntunev2/actions/variables orgs/TogetherWeOwn/actions/variables; do
+     if names=$(gh api --paginate "$endpoint" --jq '.variables[].name'); then
+       echo "$endpoint $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
      else
-       echo "$level unreadable"
+       echo "$endpoint unreadable"
      fi
    done
    ```

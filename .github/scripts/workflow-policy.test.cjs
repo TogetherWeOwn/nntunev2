@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
-const { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { basename, join, matchesGlob, normalize } = require("node:path");
 const { test } = require("node:test");
@@ -415,6 +415,60 @@ test("a deploy asks production before it changes anything", () => {
   ]) {
     assert.notEqual(broken, text, `${problem} changed nothing`);
     assert.match(liveCheckProblems(broken).join("\n"), problem);
+  }
+});
+
+test("the production Environment fulfilment switch reaches both rendering and the shutdown check", (t) => {
+  const workflowConfig = parse(workflow("deploy-production.yml"));
+  const deploy = workflowConfig.jobs.deploy;
+  const key = "REQUEST_FULFILMENT_PRODUCTION_ENABLED";
+  assert.equal(deploy.environment.name, "production");
+  for (const env of [workflowConfig.env, deploy.env]) {
+    assert.ok(!JSON.stringify(env ?? {}).includes(key), "resolve the switch only after the job starts");
+  }
+  const api = deploy.steps.find((step) => step.id === "deploy-api");
+  const grants = deploy.steps.find((step) => step.run?.includes("request_fulfilment_database.py production"));
+  assert.equal(api.env[key], '${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}');
+  assert.equal(grants.if, "steps.deploy-api.outputs.fulfilment-enabled == 'true'");
+
+  const cwd = mkdtempSync(join(tmpdir(), "production-fulfilment-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const worker of ["api", "stream"]) mkdirSync(join(cwd, "workers", worker), { recursive: true });
+  const output = join(cwd, "output");
+  const stub = `
+python3() {
+  case "$2 $3 \${5-}" in
+    'ci/production-launch-config.py api '*|'ci/production_worker_state.py check nntune-api')
+      printf '%s: ' "$2" >&2
+      printenv ${key} >&2
+      ;;
+  esac
+}
+timeout() { :; }
+`;
+  for (const value of ["false", "true"]) {
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-c", stub + api.run], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        RUNNER_TEMP: cwd,
+        GITHUB_OUTPUT: output,
+        DEPLOY_SHA: "test",
+        PRODUCTION_API_HYPERDRIVE_ID: "",
+        PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: "",
+        PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: "",
+        PRODUCTION_MB_HYPERDRIVE_ID: "",
+        PRODUCTION_REQUEST_FULFILMENT_DB_ID: "",
+        MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: "false",
+        PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN: "",
+        [key]: value,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, `ci/production-launch-config.py: ${value}\nci/production_worker_state.py: ${value}\n`);
+    assert.equal(readFileSync(output, "utf8"), value === "true" ? "fulfilment-enabled=true\n" : "");
   }
 });
 
