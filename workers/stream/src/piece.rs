@@ -6,13 +6,12 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use std::cell::RefCell;
 use std::ops::Range;
-use std::rc::Rc;
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 
 use nntune_core::original_source::SourceError;
 use nntune_core::playback_custody::MAX_PLAY_OPEN_BODY_BYTES;
 use nntune_piece::{
-    seal_piece, Agreement, Epoch, Header, PieceGeometry, PieceIndex, PieceKey, PieceSlot, PlayId,
+    Agreement, Epoch, Header, PieceGeometry, PieceIndex, PieceKey, PieceSealer, PieceSlot, PlayId,
     PublicKey, Salt, SharedSecret, TrackId, TransportKey, PROTOCOL_VERSION, SALT_BYTES,
 };
 use serde::{Deserialize, Serialize};
@@ -143,6 +142,8 @@ impl Bound<'_> {
 
 #[derive(Serialize, Deserialize)]
 pub struct OpenPlay {
+    #[serde(default = "legacy_protocol")]
+    pub protocol: u8,
     pub version: u8,
     pub play_id: String,
     pub epoch: u64,
@@ -202,6 +203,7 @@ impl OpenPlays {
 }
 
 pub struct PlayOpen {
+    pub protocol: u8,
     pub user_id: String,
     pub play_id: String,
     pub epoch: u64,
@@ -223,12 +225,18 @@ impl PlayOpen {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPlayOpen {
+    #[serde(default = "legacy_protocol")]
+    protocol: u8,
     user_id: String,
     play_id: String,
     epoch: u64,
     track_id: String,
     client_pub: String,
     expires_at: u64,
+}
+
+fn legacy_protocol() -> u8 {
+    2
 }
 
 pub fn parse_play_open(body: &[u8]) -> Result<PlayOpen, ProbeError> {
@@ -246,7 +254,11 @@ pub fn parse_play_open(body: &[u8]) -> Result<PlayOpen, ProbeError> {
     {
         return Err(ProbeError::BadRequest("invalid user, play or track id"));
     }
+    if !(PROTOCOL_VERSION - 1..=PROTOCOL_VERSION).contains(&raw.protocol) {
+        return Err(ProbeError::BadRequest("unsupported player protocol"));
+    }
     Ok(PlayOpen {
+        protocol: raw.protocol,
         user_id: raw.user_id,
         play_id: raw.play_id,
         epoch: raw.epoch,
@@ -306,7 +318,8 @@ pub fn open_play(
     let invalid = ProbeError::BadRequest("play could not be keyed");
     let (secret, server_pub) = ephemeral_key(fill).ok_or_else(busy)?;
     let shared = SharedSecret::agree(&secret, &request.client_pub).map_err(|_| invalid)?;
-    let transport = TransportKey::derive(
+    let transport = TransportKey::derive_for(
+        request.protocol,
         &shared,
         &Agreement {
             play_id: PlayId::new(request.play_id.as_bytes()).map_err(|_| invalid)?,
@@ -328,6 +341,7 @@ pub fn open_play(
         .ok_or_else(busy)?;
     plays.insert(
         OpenPlay {
+            protocol: request.protocol,
             version: OPEN_PLAY_VERSION,
             play_id: request.play_id.clone(),
             epoch: request.epoch,
@@ -339,7 +353,7 @@ pub fn open_play(
     );
     Ok(PlayOpenReply {
         server_pub: hex_encode(server_pub.as_bytes()),
-        protocol: PROTOCOL_VERSION,
+        protocol: request.protocol,
     })
 }
 
@@ -375,6 +389,8 @@ pub fn parse_piece_request(body: &[u8], pool_user: &str) -> Result<PieceRequest,
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceReply {
+    #[serde(default = "legacy_protocol")]
+    pub protocol: u8,
     pub salt: String,
     pub piece_key: String,
 }
@@ -432,13 +448,18 @@ impl From<PieceOutcome> for ProbeReply {
     }
 }
 
-fn piece_key(transport: &TransportKey, request: &PieceRequest, salt: &Salt) -> Option<PieceKey> {
+fn piece_key(
+    protocol: u8,
+    transport: &TransportKey,
+    request: &PieceRequest,
+    salt: &Salt,
+) -> Option<PieceKey> {
     let slot = PieceSlot {
         play_id: PlayId::new(request.play_id.as_bytes()).ok()?,
         epoch: Epoch(request.epoch),
         piece: PieceIndex(request.n),
     };
-    PieceKey::derive(transport, &slot, salt).ok()
+    PieceKey::derive_for(protocol, transport, &slot, salt).ok()
 }
 
 pub async fn admit_piece(
@@ -463,7 +484,12 @@ pub async fn admit_piece(
     if !fill(&mut salt) {
         return PieceOutcome::Failed(busy());
     }
-    let Some(key) = piece_key(&TransportKey::from_bytes(*transport), request, &salt) else {
+    let Some(key) = piece_key(
+        play.protocol,
+        &TransportKey::from_bytes(*transport),
+        request,
+        &salt,
+    ) else {
         return PieceOutcome::Failed(ProbeError::BadRequest("piece could not be keyed"));
     };
     let admit = AdmitRequest {
@@ -485,6 +511,7 @@ pub async fn admit_piece(
         };
     }
     PieceOutcome::Granted(PieceReply {
+        protocol: play.protocol,
         salt: hex_encode(&salt),
         piece_key: hex_encode(key.as_bytes()),
     })
@@ -551,14 +578,14 @@ pub fn plan_piece(geometry: &PieceGeometry, n: u32) -> Result<PiecePlan, ApiErro
     })
 }
 
-pub fn seal(
+pub fn sealer(
     play_id: &str,
     epoch: u64,
     n: u32,
     reply: &PieceReply,
     expires_at: u64,
-    plaintext: &[u8],
-) -> Option<Vec<u8>> {
+    plaintext_len: u64,
+) -> Option<PieceSealer> {
     let (salt, key) = reply.decode()?;
     let header = Header {
         slot: PieceSlot {
@@ -569,47 +596,88 @@ pub fn seal(
         salt,
         expires_at,
     };
-    seal_piece(&header, &key, plaintext).ok()
+    PieceSealer::new_for(
+        reply.protocol,
+        &header,
+        &key,
+        usize::try_from(plaintext_len).ok()?,
+    )
+    .ok()
 }
 
-pub struct CollectingWriter {
-    out: Rc<RefCell<Vec<u8>>>,
-    cap: usize,
+/// Seals the bytes of a piece and sends each sub-chunk on as soon as it is full.
+pub struct SealingWriter<W> {
+    inner: W,
+    sealer: PieceSealer,
+    plain: Vec<u8>,
+    sealed: Vec<u8>,
+    sent: usize,
 }
 
-impl CollectingWriter {
-    pub fn new(out: Rc<RefCell<Vec<u8>>>, cap: u64) -> Self {
+impl<W: OriginalWriter> SealingWriter<W> {
+    pub fn new(inner: W, sealer: PieceSealer) -> Self {
         Self {
-            out,
-            cap: usize::try_from(cap).unwrap_or(usize::MAX),
+            inner,
+            plain: Vec::new(),
+            sealed: sealer.header_bytes().to_vec(),
+            sealer,
+            sent: 0,
         }
+    }
+
+    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+        while self.sent < self.sealed.len() {
+            match ready!(self.inner.poll_write(cx, &self.sealed[self.sent..]))? {
+                0 => return Poll::Ready(Err(SourceError::Transport)),
+                count => self.sent += count,
+            }
+        }
+        self.sealed.clear();
+        self.sent = 0;
+        Poll::Ready(Ok(()))
     }
 }
 
-impl OriginalWriter for CollectingWriter {
-    fn poll_cancel(&mut self, _: &mut Context<'_>) -> Poll<SourceError> {
-        Poll::Pending
+impl<W: OriginalWriter> OriginalWriter for SealingWriter<W> {
+    fn poll_cancel(&mut self, cx: &mut Context<'_>) -> Poll<SourceError> {
+        self.inner.poll_cancel(cx)
     }
 
     fn poll_write(
         &mut self,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<Result<usize, SourceError>> {
-        let mut out = self.out.borrow_mut();
-        if out.len().saturating_add(bytes.len()) > self.cap {
-            return Poll::Ready(Err(SourceError::Bounds));
+        ready!(self.poll_send(cx))?;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let len = self.sealer.next_len().ok_or(SourceError::Bounds)?;
+            let (part, after) = rest.split_at(rest.len().min(len - self.plain.len()));
+            self.plain.extend_from_slice(part);
+            rest = after;
+            if self.plain.len() == len {
+                let sealed = self.sealer.seal_next(&self.plain);
+                self.sealed.extend(sealed.map_err(|_| SourceError::Bounds)?);
+                self.plain.clear();
+            }
         }
-        out.extend_from_slice(bytes);
+        // These bytes are taken. Send them now, and let the next call wait for what is left.
+        if let Poll::Ready(Err(error)) = self.poll_send(cx) {
+            return Poll::Ready(Err(error));
+        }
         Poll::Ready(Ok(bytes.len()))
     }
 
-    fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
-        Poll::Ready(Ok(()))
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+        ready!(self.poll_send(cx))?;
+        if self.sealer.next_len().is_some() {
+            return Poll::Ready(Err(SourceError::Bounds));
+        }
+        self.inner.poll_close(cx)
     }
 
     fn abort(&mut self) {
-        self.out.borrow_mut().clear();
+        self.inner.abort();
     }
 }
 
@@ -663,6 +731,7 @@ mod tests {
 
         fn open_request(&self, play: &str, epoch: u64, expires_at: u64) -> PlayOpen {
             PlayOpen {
+                protocol: PROTOCOL_VERSION,
                 user_id: USER.into(),
                 play_id: play.into(),
                 epoch,
@@ -796,8 +865,9 @@ mod tests {
         let fetched = match outcome {
             PieceOutcome::Granted(reply) => {
                 let bytes = &track.plaintext[plan.range.start as usize..plan.range.end as usize];
-                let sealed = seal(play, epoch, n, &reply, now_ms / 1000 + 30, bytes);
-                Fetch::Sealed(sealed.expect("seals"))
+                let expires_at = now_ms / 1000 + 30;
+                let sealer = sealer(play, epoch, n, &reply, expires_at, bytes.len() as u64);
+                Fetch::Sealed(seal(sealer.expect("seals"), bytes, 50_000))
             }
             PieceOutcome::Exhausted { retry_after_ms } => Fetch::Exhausted(retry_after_ms),
             PieceOutcome::NoPlay => Fetch::NoPlay,
@@ -939,6 +1009,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_open_play_written_before_negotiation_still_serves_v2_after_upgrade() {
+        let (mut rig, client, track) = (Rig::new(), Client::new(3), Track::new());
+        let mut request = client.open_request("old", 4, 900);
+        request.protocol = 2;
+        let reply = open_play(&mut rig.plays, &at_rest(), &request, 0, &mut |b| {
+            rig.rng.fill(b)
+        })
+        .unwrap();
+        assert_eq!(reply.protocol, 2);
+        let mut saved = serde_json::to_value(&rig.plays).unwrap();
+        saved[0].as_object_mut().unwrap().remove("protocol");
+        rig.plays = serde_json::from_value(saved).unwrap();
+        client.open(&mut rig, "new", 5, 0);
+        for (play, epoch, protocol) in [("old", 4, 2), ("new", 5, 3)] {
+            let (Fetch::Sealed(bytes), _) = fetch(&mut rig, 0, &track, (play, epoch, 0, 0)).await
+            else {
+                panic!("expected a sealed piece");
+            };
+            assert_eq!(bytes[0], protocol);
+        }
+    }
+
+    #[tokio::test]
     async fn a_refetch_is_sealed_afresh_and_a_piece_only_opens_for_its_own_play() {
         let (mut rig, client, track) = (Rig::new(), Client::new(13), Track::new());
         let key_a = client.open(&mut rig, "play-a", 1, 0);
@@ -1011,7 +1104,18 @@ mod tests {
     fn play_open_bodies_are_validated_like_the_other_pool_routes() {
         let good = hex_encode(Client::new(2).public.as_bytes());
         let parse = |body: serde_json::Value| parse_play_open(body.to_string().as_bytes());
-        assert!(parse(open_body(&good)).is_ok());
+        assert_eq!(parse(open_body(&good)).unwrap().protocol, 2);
+        for version in 1..=4 {
+            let mut body = open_body(&good);
+            body["protocol"] = version.into();
+            assert_eq!(
+                parse(body).ok().map(|p| p.protocol),
+                match version {
+                    2 | 3 => Some(version),
+                    _ => None,
+                }
+            );
+        }
         let off_curve = format!("04{}", "11".repeat(64));
         let mut ids = open_body(&good);
         ids["play_id"] = "p:1".into();
@@ -1291,22 +1395,118 @@ mod tests {
         assert_eq!(plan_piece(&edge, 0).map(|p| p.cost_ms), Ok(PIECE_MS));
     }
 
-    #[test]
-    fn the_collecting_writer_keeps_what_it_is_given_and_refuses_more_than_announced() {
-        let out = Rc::new(RefCell::new(Vec::new()));
-        let mut writer = CollectingWriter::new(out.clone(), 5);
+    /// Takes at most `step` bytes at a time and is busy before every one of its answers.
+    #[derive(Default)]
+    struct SlowBody {
+        step: usize,
+        out: Vec<u8>,
+        ready: bool,
+        closed: bool,
+    }
+
+    impl SlowBody {
+        fn busy(&mut self) -> bool {
+            self.ready = !self.ready;
+            self.ready
+        }
+    }
+
+    impl OriginalWriter for SlowBody {
+        fn poll_cancel(&mut self, _: &mut Context<'_>) -> Poll<SourceError> {
+            Poll::Pending
+        }
+
+        fn poll_write(
+            &mut self,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<Result<usize, SourceError>> {
+            if self.busy() {
+                return Poll::Pending;
+            }
+            let count = bytes.len().min(self.step);
+            self.out.extend_from_slice(&bytes[..count]);
+            Poll::Ready(Ok(count))
+        }
+
+        fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Result<(), SourceError>> {
+            if self.busy() {
+                return Poll::Pending;
+            }
+            self.closed = true;
+            Poll::Ready(Ok(()))
+        }
+
+        fn abort(&mut self) {}
+    }
+
+    fn finish<T>(mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>) -> T {
         let mut cx = Context::from_waker(Waker::noop());
-        assert_eq!(writer.poll_write(&mut cx, b"abc"), Poll::Ready(Ok(3)));
+        loop {
+            if let Poll::Ready(value) = poll(&mut cx) {
+                return value;
+            }
+        }
+    }
+
+    fn seal(sealer: PieceSealer, bytes: &[u8], step: usize) -> Vec<u8> {
+        let body = SlowBody {
+            step,
+            ..SlowBody::default()
+        };
+        let mut writer = SealingWriter::new(body, sealer);
+        for part in bytes.chunks(65_536) {
+            let taken = finish(|cx| writer.poll_write(cx, part));
+            assert_eq!(taken, Ok(part.len()));
+        }
+        assert_eq!(finish(|cx| writer.poll_close(cx)), Ok(()));
+        assert!(writer.inner.closed);
+        writer.inner.out
+    }
+
+    fn sealer_for(len: usize) -> PieceSealer {
+        let reply = PieceReply {
+            protocol: PROTOCOL_VERSION,
+            salt: hex_encode(&[9; SALT_BYTES]),
+            piece_key: hex_encode(&[5; 32]),
+        };
+        sealer("play-1", 42, 0, &reply, 999, len as u64).expect("sealer")
+    }
+
+    #[test]
+    fn a_piece_is_sent_while_the_rest_of_it_is_still_being_read() {
+        let plain = vec![7; 200_000];
+        let whole = seal(sealer_for(plain.len()), &plain, usize::MAX);
+        assert_eq!(whole.len(), sealer_for(plain.len()).sealed_len());
+        // A body this slow still has bytes to send when the piece is closed.
+        assert_eq!(seal(sealer_for(plain.len()), &plain, 1_000), whole);
+
+        let body = SlowBody {
+            step: usize::MAX,
+            ..SlowBody::default()
+        };
+        let mut writer = SealingWriter::new(body, sealer_for(plain.len()));
+        let sent = |writer: &SealingWriter<SlowBody>| writer.inner.out.len();
+        for (at, part) in plain.chunks(65_536).enumerate() {
+            assert_eq!(finish(|cx| writer.poll_write(cx, part)), Ok(part.len()));
+            assert!(sent(&writer) >= at * 65_536, "part {at} waits for the end");
+        }
+    }
+
+    #[test]
+    fn a_piece_that_ends_early_or_runs_over_is_never_closed_as_whole() {
+        let body = SlowBody {
+            step: usize::MAX,
+            ..SlowBody::default()
+        };
+        let mut writer = SealingWriter::new(body, sealer_for(40_000));
+        assert_eq!(finish(|cx| writer.poll_write(cx, &[1; 39_999])), Ok(39_999));
+        assert_eq!(finish(|cx| writer.poll_close(cx)), Err(SourceError::Bounds));
+        assert!(!writer.inner.closed);
         assert_eq!(
-            writer.poll_write(&mut cx, b"def"),
-            Poll::Ready(Err(SourceError::Bounds))
+            finish(|cx| writer.poll_write(cx, &[1; 2])),
+            Err(SourceError::Bounds)
         );
-        assert_eq!(writer.poll_write(&mut cx, b"de"), Poll::Ready(Ok(2)));
-        assert_eq!(writer.poll_close(&mut cx), Poll::Ready(Ok(())));
-        assert!(writer.poll_cancel(&mut cx).is_pending());
-        assert_eq!(out.borrow().as_slice(), b"abcde");
-        writer.abort();
-        assert!(out.borrow().is_empty());
     }
 
     #[tokio::test]

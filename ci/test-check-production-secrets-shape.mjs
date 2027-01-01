@@ -40,6 +40,19 @@ const BAD_TOML = '[env.production.vars]\nFOO = "x"\n';
 
 describe("assertProductionSecretsShape", () => {
 
+  it("accepts only the reviewed production version metadata binding", () => {
+    const metadata = '[env.production.version_metadata]\nbinding = "WEB_VERSION"\n';
+    assert.doesNotThrow(() => assertProductionSecretsShape(CLEAN_TOML + metadata));
+    for (const config of [
+      metadata.replace("WEB_VERSION", "OTHER"), metadata + metadata,
+      metadata + 'secret = "extra"\n', metadata + BAD_TOML,
+      '[[env.production.version_metadata]]\nbinding = "WEB_VERSION"\n',
+      '[env.production]\nversion_metadata = { binding = "WEB_VERSION" }\n',
+    ]) {
+      assert.throws(() => assertProductionSecretsShape(config), /review production secret requirements/);
+    }
+  });
+
   it("refuses any other production service shape", () => {
     const service = '[[env.production.services]]\nbinding = "SESSION_API"\nservice = "nntune-api"\n';
     for (const config of [service.replace('nntune-api', 'nntune-api-staging'),

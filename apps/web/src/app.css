@@ -237,6 +237,11 @@ body:has(.nt-topbar) { padding-block-end: calc(var(--nt-tabbar-h) + var(--nt-act
 	max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
 }
 
+body:has(.duration.ask .failure) .nt-toasts {
+	max-block-size: 35dvh;
+	overflow-y: auto;
+}
+
 .nt-toast {
 	display: flex;
 	align-items: center;

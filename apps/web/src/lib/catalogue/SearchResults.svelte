@@ -15,10 +15,11 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import type { TrackRow } from '../ui/track-table.js';
 	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
+	import type { PickedId } from './ids.js';
 
 	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay, onradio }: {
 		results: SearchResults; lyrics?: readonly CatalogueTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
-		onplay: (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => void;
+		onplay: (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, picked: PickedId) => void;
 		onradio: (row: TrackRow) => void;
 	} = $props();
 
@@ -33,13 +34,13 @@
 
 {#snippet songTable()}
 	<TrackTable {onradio} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
-		onplay={(row) => onplay(songs, songs.find((track) => playId(track) === row.id))}>
+		onplay={(row) => onplay(songs, songs.find((track) => playId(track) === row.id), row.id)}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet lyricsTable()}
 	<TrackTable {onradio} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
-		onplay={(row) => onplay(lyrics, lyrics.find((track) => playId(track) === row.id))}>
+		onplay={(row) => onplay(lyrics, lyrics.find((track) => playId(track) === row.id), row.id)}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>
 {/snippet}

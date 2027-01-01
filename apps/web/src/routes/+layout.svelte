@@ -121,7 +121,10 @@
 					fenceSubscribed = true;
 					fence.subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
 				}
-				if (!untrack(() => paywall)) {
+				const open = untrack(() => paywall);
+				// A piece notice never replaces another action's prompt.
+				if (model.nonModal && open && open.dimension !== model.dimension) return;
+				if (!open || (open.nonModal && !model.nonModal)) {
 					const active = document.activeElement;
 					opener = active instanceof HTMLElement && active !== document.body
 						? active : lastFocused;
@@ -151,8 +154,7 @@
 			opener.focus();
 			if (document.activeElement === opener) return;
 		}
-		focusNode(document.querySelector<HTMLElement>('main')
-			?? document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)'));
+		if (!focusMain()) focusNode(document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)'));
 	}
 
 	async function dismissPaywall(retry?: () => void, navigating = false) {
@@ -165,7 +167,9 @@
 	}
 
 	function closePaywall(): void {
-		if (untrack(() => paywall) !== null) void dismissPaywall();
+		const open = untrack(() => paywall);
+		if (open?.nonModal) paywall = null;
+		else if (open) void dismissPaywall();
 	}
 
 	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
@@ -218,6 +222,16 @@
 	let playerOpener: string | undefined;
 	let expandedFromOpener = false;
 
+	function focusPlayerOpener(openerId: string | undefined): boolean {
+		const opener = [
+			openerId ? document.getElementById(openerId) : null,
+			document.getElementById('nt-player-expand'),
+			document.getElementById('nt-player-track')
+		].find((link) => link?.getClientRects().length);
+		opener?.focus({ preventScroll: true });
+		return document.activeElement === opener;
+	}
+
 	function openNowPlaying(event: MouseEvent): void {
 		if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 		event.preventDefault();
@@ -234,7 +248,7 @@
 		if (restoreAfterNavigation) {
 			restoreAfterNavigation = false;
 			restoreFocus();
-		} else if (returnToOpener && !member?.focusPlayerOpener(playerOpener)) {
+		} else if (returnToOpener && !focusPlayerOpener(playerOpener)) {
 			focusMain();
 		}
 	});
@@ -293,11 +307,12 @@
 		};
 	});
 
-	function focusMain(event?: MouseEvent): void {
+	function focusMain(event?: MouseEvent): boolean {
 		const main = document.querySelector<HTMLElement>('main');
-		if (!main) return;
+		if (!main) return false;
 		event?.preventDefault();
 		focusNode(main);
+		return true;
 	}
 </script>
 

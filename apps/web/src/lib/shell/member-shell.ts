@@ -5,6 +5,23 @@ export { default as AccountMenuItems } from './AccountMenuItems.svelte';
 
 preferences.load();
 install.listen();
+function resumeIfPending(fromStorage = false): void {
+	try {
+		if (window.localStorage.getItem('nntune.auth.pending-signout.v1')) {
+			void import('./resume-sign-out.js')
+				.then(({ resumePendingSignOut }) => resumePendingSignOut(fromStorage ? { fromStorage: true } : undefined))
+				.catch(() => {});
+		}
+	} catch {}
+}
+if (typeof window !== 'undefined') {
+	resumeIfPending();
+	window.addEventListener('storage', ({ key }) => {
+		if (key === null || key === 'nntune.auth.pending-signout.v1' || key === 'nntune.auth.generation.v1') {
+			setTimeout(() => resumeIfPending(true), 50);
+		}
+	});
+}
 
 // Back and forward enablement for the top bar. Browsers without the Navigation API cannot tell,
 // so both stay enabled there.
@@ -36,14 +53,4 @@ export function moveMenuFocus(event: KeyboardEvent): void {
 			: items[(at - 1 + items.length) % items.length];
 	next?.focus();
 }
-export function focusPlayerOpener(openerId: string | undefined): boolean {
-	const opener = [
-		openerId ? document.getElementById(openerId) : null,
-		document.getElementById('nt-player-expand'),
-		document.getElementById('nt-player-track')
-	].find((link) => link?.getClientRects().length);
-	opener?.focus({ preventScroll: true });
-	return document.activeElement === opener;
-}
-
 export { default as WhatsNew } from './WhatsNewLoader.svelte';
