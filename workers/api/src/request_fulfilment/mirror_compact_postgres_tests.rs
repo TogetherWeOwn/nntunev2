@@ -475,6 +475,17 @@ async fn editions(mirror: &Mirrored) {
     let found = mirror.album_files_match(&bare, &files).await;
     assert_eq!(found, album(7, &positions, true));
     assert_eq!(mirror.album_files_match(&bare, &files[..2]).await, Ok(None));
+    let mut files = files;
+    files[0].isrc = Some(code(999));
+    assert_eq!(
+        mirror.album_files_match(&bare, &files).await,
+        album(7, &positions, true)
+    );
+    files[0].isrc = Some(code(2));
+    assert_eq!(
+        mirror.album_files_match(&bare, &files).await,
+        album(7, &[], false)
+    );
 }
 
 /// A mirror that cannot answer is an error to retry, never a missing match.
@@ -530,7 +541,8 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
          DROP TABLE mb_pruned.mb_cutover_active",
     )
     .await;
-    fails(packed).await;
+    evidence(&packed, everywhere).await;
+    editions(&packed).await;
     let rows = mirror().await;
     requests_keep_their_edition().await;
     evidence(&rows, everywhere).await;

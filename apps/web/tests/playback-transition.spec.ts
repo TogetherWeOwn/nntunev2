@@ -8,6 +8,7 @@ import {
 	fixtureCookie, hasFixtureSession, privateListeningRefusal, serveRangedAudio, test
 } from './helpers/private-music-fixture.js';
 import { nextButton, queueSong } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const listener = 'synthetic-listener';
@@ -264,4 +265,25 @@ test('a refused early grant changes nothing: the track plays on and the end of t
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
 	await report(testInfo, 'refused-early-grant', { grants: grants.map(({ track_id, auto_advance }) => `${track_id.slice(-1)}${auto_advance ? ' auto' : ''}`) });
 	expect(grants.filter(({ track_id, auto_advance }) => track_id === second.id && auto_advance)).toHaveLength(2);
+});
+
+test('a late auto-advance reply starts the next song with the original grant', async ({ page, context, origin }) => {
+	const env = { page, context, origin }, clips = tonePair(), [first, second] = clips as [Clip, Clip];
+	const { grantUrl, grants } = await serve(env, clips);
+	const { audio, active, source } = await play(env, clips, grantUrl);
+	let crossedEnd = false;
+	await routeOnce(page, grantUrl, async (route) => {
+		crossedEnd = await audio.evaluate((node: HTMLAudioElement) => {
+			if (node.ended) return false;
+			return new Promise<boolean>((resolve) => node.addEventListener('ended', (event) => resolve(event.isTrusted), { once: true }));
+		});
+		await route.fallback();
+	});
+	await seekToTail(audio, 4);
+	await expect(active).toHaveAttribute(player.queueId, second.id, { timeout: 15_000 });
+	await expect(audio).toHaveJSProperty('currentSrc', source(second));
+	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	expect(crossedEnd).toBe(true);
+	const session_id = source(first).split('/').at(-2);
+	expect(grants).toEqual([{ track_id: first.id, session_id }, { track_id: second.id, session_id, auto_advance: true }]);
 });

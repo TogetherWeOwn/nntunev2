@@ -170,6 +170,12 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
         let hits = search_releases_on(&mut mirror, query).await.unwrap();
         note!(query, hits);
     }
+    for query in ["向日葵", "北極星"] {
+        let hits = search_releases_on(&mut mirror, query).await.unwrap();
+        assert_eq!(hits.len(), 20, "{query}");
+        assert_eq!(hits[0].title, "向日葵", "{query}");
+        note!(query, hits);
+    }
     let app = PgClient::new(app().await);
     let history = crate::popular_feed_history::PgHistory::new(app, mirror);
     for (isrc, expected) in [
@@ -231,6 +237,25 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     }
     assert_eq!(packed.len(), rows.len());
 
+    // A real permission error must survive while the marker is present, even
+    // when the ordinary statement would succeed.
+    let list = store.connect_mirror().await.unwrap();
+    let denied = list
+        .query_mirror("SELECT 1", "SELECT 1 FROM mb_artist", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        denied.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert!(list.compact_mirror());
+
+    // Hold separate packed readers for multi-row, optional, and transactional reads.
+    let reader = store.connect_mirror().await.unwrap();
+    let mut search = store.connect_mirror().await.unwrap();
+    assert!(reader.compact_mirror() && search.compact_mirror());
+    let release = release_on(&reader, RELEASES[0]).await.unwrap().unwrap();
+    let hits = search_releases_on(&mut search, "album").await.unwrap();
     owner
         .batch_execute(
             "GRANT SELECT ON ALL TABLES IN SCHEMA public TO compact_reader;
@@ -239,6 +264,21 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         )
         .await
         .unwrap();
+    let rows_after = list
+        .query_mirror("SELECT 1", "SELECT 1 FROM mb_pruned.mb_cutover_active", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows_after.len(), 1);
+    assert!(!list.compact_mirror());
+    assert_eq!(
+        release_on(&reader, RELEASES[0]).await.unwrap(),
+        Some(release)
+    );
+    assert_eq!(
+        search_releases_on(&mut search, "album").await.unwrap(),
+        hits
+    );
+    assert!(!reader.compact_mirror() && !search.compact_mirror());
     assert_eq!(read_all(&store).await, rows);
     assert_eq!(performers(&store).await, row_performers);
 

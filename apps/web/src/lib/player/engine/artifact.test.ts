@@ -7,7 +7,7 @@ import { CACHE_BYTES, CACHE_PIECES, PieceCache } from './pieceCache.js';
 const dir = new URL('../../../../static/player-engine/', import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, dir));
 const text = (name: string) => readFileSync(new URL(name, dir), 'utf8');
-const manifest = JSON.parse(text('manifest.json')) as {
+const manifest = JSON.parse(text('current.json')) as {
 	wasm: string;
 	worklet: string;
 	protocol: number;

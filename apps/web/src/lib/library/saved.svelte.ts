@@ -1,12 +1,19 @@
-import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, observeAccountSession } from '../auth-fence.js';
+import type { ApiClient, MemberLibrary, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
+import {
+	AUTH_GENERATION_KEY, AUTH_LOCK, currentListener, generation, heldAccountSession, isSameListener, observeAccountSession, signInMarks
+} from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
 	LIBRARY_AUTH_TRANSITION_KEY,
 	LIBRARY_SAVED_KEY,
-	libraryContextKey
+	libraryContextKey,
+	libraryScopeBinding,
+	ownerInDoubt,
+	parseLegacy,
+	storedLegacy,
+	type LegacyPlaylist
 } from './cache.js';
 
 export type SavedKind = 'album' | 'artist';
@@ -21,13 +28,8 @@ export interface SavedItem {
 	pinnedAt?: number;
 }
 
-export interface LegacyPlaylist {
-	id: string;
-	title: string;
-	trackIds: string[];
-}
-
-export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
+/** `alias` is another ID the same entry may have been saved under. Unsaving removes both. */
+export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'> & { alias?: string };
 
 export const MAX_SAVED_ITEMS = 500;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
@@ -43,13 +45,6 @@ function parseItem(value: unknown): SavedItem | null {
 	if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return null;
 	if (pinnedAt !== undefined && (typeof pinnedAt !== 'number' || !Number.isFinite(pinnedAt))) return null;
 	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(pinnedAt && { pinnedAt }) };
-}
-
-function parseLegacy(value: unknown): LegacyPlaylist | null {
-	if (!value || typeof value !== 'object') return null;
-	const { kind, id, title, trackIds } = value as Record<string, unknown>;
-	if (kind !== 'playlist' || !isText(id) || !id || !isText(title)) return null;
-	return { id, title, trackIds: Array.isArray(trackIds) ? trackIds.filter(isText) : [] };
 }
 
 function parseStored(raw: string | null): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
@@ -98,6 +93,7 @@ const toWire = (item: SavedItem): MemberLibraryWrite => ({
 const importable = (item: SavedItem) => item.title !== '' && item.title.length <= 300 && UUID.test(item.id);
 
 const LIBRARY_FULL = 'Your library is full. Remove something to save more.';
+const otherSignIn = (cause: unknown) => (cause as { status?: unknown } | null)?.status === 412;
 const failure = (cause: unknown) =>
 	(cause as { code?: unknown } | null)?.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
 
@@ -118,14 +114,27 @@ function importBatches<T>(rows: readonly T[]): T[][] {
 }
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
-const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
+
+/** Who made a change that no sign-in could be named for yet: the generation of that moment, and the marks of sign-ins that storage had refused by then. */
+type Maker = { from: string | null; marks?: string; known: Promise<void> };
+function makerNow(): Maker {
+	const maker: Maker = { from: currentListener().generation, known: signInMarks().then((marks) => void (maker.marks = marks)) };
+	return maker;
+}
+function stillHere({ from, marks }: Maker): boolean {
+	const session = heldAccountSession();
+	return from === generation() || (!!session && marks !== undefined && isSameListener(session, from, marks));
+}
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
 	let legacy = $state.raw<LegacyPlaylist[]>([]);
 	let loadedKey: string | null = null;
+	/** The sign-in that what is loaded belongs to. */
+	let signIn: string | null = null;
 	let watching = false;
-	let unsavedGeneration: string | undefined;
+	/** Of the first change that waits for a key. */
+	let unsavedBy: Maker | undefined;
 	let hydratedKey: string | null = null;
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
@@ -134,22 +143,27 @@ function createSavedStore() {
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
-		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
-		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
+		const unsaved = adopt && !loadedKey && (!unsavedBy || stillHere(unsavedBy)) ? items : [];
 		loadedKey = currentKey();
-		if (loadedKey || !adopt) unsavedGeneration = undefined;
+		signIn = loadedKey && libraryScopeBinding(browserStorage('session'));
+		unsavedBy = undefined;
 		try {
 			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
 		} catch {
 			items = [];
 			legacy = [];
 		}
+		legacy = legacy.filter((playlist) => !playlist.signIn || playlist.signIn === signIn);
+		if (legacy.length) store();
 		if (unsaved.length && loadedKey) {
 			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
 		}
 		watch();
+		const imports = !browserStorage('session')?.getItem(`${IMPORTED_KEY}.${loadedKey}`);
 		hydrate();
+		// The first read of a tab sends up all that only this device has. Later ones do not, so what could not be sent without a key goes now.
+		if (loadedKey && !imports) for (const item of unsaved) put(item, undefined);
 	}
 
 	function watch() {
@@ -158,6 +172,11 @@ function createSavedStore() {
 		subscribeLocalAuthTransition(() => reload());
 		window.addEventListener?.('storage', (event) => {
 			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reload();
+			else if (event.key === AUTH_GENERATION_KEY) {
+				reload(true);
+				// A sign-in holds the lock until it has ended, also when its tab is closed. Only then can the server say whose the items are.
+				void navigator.locks?.request(AUTH_LOCK, { mode: 'shared' }, () => {}).then(sync);
+			}
 		});
 	}
 
@@ -168,33 +187,37 @@ function createSavedStore() {
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
 		if (!loadedKey) {
-			return void ensureScope().then((generation) => {
-				unsavedGeneration ??= generation;
-				sync();
-			}, () => {});
+			// Someone else can sign in before the server says whose this is, so who made it is kept now.
+			const { known } = (unsavedBy ??= makerNow());
+			return void Promise.all([ensureScope(), known]).then(sync, () => {});
 		}
 		store();
 	}
 
 	function store() {
 		if (!loadedKey) return;
+		const local = browserStorage('local'), playlists = legacy.map((playlist) => storedLegacy({ ...playlist, ...(signIn && { signIn }) }, 'playlist'));
 		try {
-			const stored = [...items, ...legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds }))];
-			browserStorage('local')?.setItem(loadedKey, JSON.stringify(stored));
-		} catch {}
+			local?.setItem(loadedKey, JSON.stringify([...items, ...playlists]));
+		} catch {
+			// The storage is full. Once the items went to the server, only the playlists can be nowhere else, and one without its sign-in does not outlast that.
+			try {
+				if (playlists.length && browserStorage('session')?.getItem(`${IMPORTED_KEY}.${loadedKey}`)) local?.setItem(loadedKey, JSON.stringify(playlists));
+			} catch {}
+		}
 	}
 
 	function dropLegacy(ids: readonly string[]) {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
 		store();
-		const key = loadedKey;
+		const key = loadedKey, mine = signIn;
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
 			if (!key || loadedKey !== key) return;
 			try {
 				const api = await client();
-				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id);
+				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id, mine);
 			} catch {
 				hydratedKey = null;
 			}
@@ -204,6 +227,9 @@ function createSavedStore() {
 	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
 		else hydrate();
+		if (!ownerInDoubt()) return;
+		attempted = false;
+		acquire();
 	}
 
 	let attempted = false;
@@ -212,6 +238,12 @@ function createSavedStore() {
 		attempted = true;
 		const retry = () => void (attempted = false);
 		void ensureScope().then(() => (currentKey() ? sync() : retry()), retry);
+	}
+
+	/** The server refused or answered for someone else, whose cookie can have come without any other sign of it. */
+	async function recheck() {
+		await (await import('./scope.js')).confirmSignIn();
+		if (currentKey() !== loadedKey) reload(true);
 	}
 
 	async function client() {
@@ -226,38 +258,46 @@ function createSavedStore() {
 		if (!key || key === hydratedKey || typeof window === 'undefined') return;
 		hydratedKey = key;
 		touched = false;
-		const queued = writes;
+		const queued = writes, mine = signIn;
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
+		/** Only the answer itself can tell whose rows it has: the cookie of someone else can have come before it and be gone again. */
+		const own = (answer: MemberLibrary) => {
+			if (mine && answer.signIn && answer.signIn !== mine) throw Object.assign(new Error('The library of another sign-in'), { status: 412 });
+			return answer;
+		};
 		ready = (async () => {
 			try {
 				await queued;
 				const api = await client();
-				let rows = await api.getMemberLibrary();
+				let { items: rows, signIn: of } = own(await api.getMemberLibrary());
 				if (!session?.getItem(imported)) {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
 					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
-						rows = await api.importMemberLibrary(batch);
+						if (!mine) throw new Error('No proof of whose these are');
+						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch, mine)));
 					}
 					session?.setItem(imported, '1');
 				}
-				if (loadedKey !== key) return;
+				if (loadedKey !== key || currentKey() !== key) return;
 				if (touched) hydratedKey = null;
 				else {
 					const list = fromWire(rows);
 					const synced = new Set(list.legacy.map((playlist) => playlist.id));
-					legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
+					// They get the name of this sign-in and are sent as its own. If the answer does not say whose they are, they stay where they are, on the server.
+					if (of && of === mine) legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
 					commit(list.items);
 				}
-			} catch {
+			} catch (cause) {
 				if (hydratedKey === key) hydratedKey = null;
+				if (otherSignIn(cause)) await recheck();
 			}
 		})();
 	}
 
-	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient) => Promise<unknown>) {
-		const key = loadedKey;
+	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient, signIn: string | null) => Promise<unknown>) {
+		const key = loadedKey, mine = signIn;
 		if (!key) return;
 		touched = true;
 		const applied = items.find(sameItem(kind, id));
@@ -265,7 +305,7 @@ function createSavedStore() {
 		writes = writes.then(() => gate).then(async () => {
 			if (loadedKey !== key) return;
 			try {
-				await send(await client());
+				await send(await client(), mine);
 			} catch (cause) {
 				if (loadedKey !== key) return;
 				hydratedKey = null;
@@ -274,6 +314,7 @@ function createSavedStore() {
 					commit(before ? [before, ...rest] : rest);
 				}
 				pushToast(failure(cause));
+				if (otherSignIn(cause)) await recheck();
 			}
 		});
 	}
@@ -288,15 +329,17 @@ function createSavedStore() {
 			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
 		};
 		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
-		push(item.kind, id, existing, (api) => api.putMemberLibraryItem(item.kind, id, toWire(item)));
+		put(item, existing);
 	}
+	const put = (item: SavedItem, before: SavedItem | undefined) =>
+		push(item.kind, item.id, before, (api, signIn) => api.putMemberLibraryItem(item.kind, item.id, toWire(item), signIn));
 
 	function remove(kind: SavedKind, rawId: string) {
 		sync();
 		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
 		commit(items.filter((entry) => !sameItem(kind, id)(entry)));
-		if (existing) push(kind, id, existing, (api) => api.deleteMemberLibraryItem(kind, id));
+		if (existing) push(kind, id, existing, (api, signIn) => api.deleteMemberLibraryItem(kind, id, signIn));
 	}
 
 	function pin(kind: SavedKind, rawId: string, pinned: boolean) {
@@ -306,7 +349,7 @@ function createSavedStore() {
 		if (!existing) return;
 		const { pinnedAt: _, ...rest } = existing;
 		commit(items.map((entry) => (entry === existing ? { ...rest, ...(pinned && { pinnedAt: Date.now() }) } : entry)));
-		push(kind, id, existing, (api) => api.pinMemberLibraryItem(kind, id, pinned));
+		push(kind, id, existing, (api, signIn) => api.pinMemberLibraryItem(kind, id, pinned, signIn));
 	}
 
 	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(id)));
@@ -320,6 +363,18 @@ function createSavedStore() {
 		get legacyPlaylists(): readonly LegacyPlaylist[] {
 			return legacy;
 		},
+		/** Whose the playlists above are. */
+		get signIn() {
+			return signIn;
+		},
+		/** Where they are stored. */
+		get key() {
+			return loadedKey;
+		},
+		/** `unsent.ts` has locked them. */
+		locked(ids: readonly string[]) {
+			legacy = legacy.map((playlist) => ids.includes(playlist.id) ? { ...playlist, locked: true } : playlist);
+		},
 		dropLegacy,
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
@@ -328,6 +383,7 @@ function createSavedStore() {
 			sync();
 			if (has(item.kind, item.id)) {
 				remove(item.kind, item.id);
+				if (item.alias && has(item.kind, item.alias)) remove(item.kind, item.alias);
 				return false;
 			}
 			upsert(item);

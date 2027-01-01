@@ -4,7 +4,7 @@ fn hidden_items_are_private_idempotent_and_capped() {
     const ARTIST: &str = "bbbbbbbb-0000-4000-8000-000000000002";
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let call = |method: &str, path: &str, body: Option<&str>, cookie: Option<String>, origin: Option<&str>| {
-        h.call_full(method, path, body.map(str::to_string), cookie, origin)
+        h.call_named(method, path, body.map(str::to_string), cookie, origin)
     };
     let song_path = format!("/v1/me/hidden/tracks/{SONG}");
     let artist_path = format!("/v1/me/hidden/artists/{ARTIST}");
@@ -12,7 +12,9 @@ fn hidden_items_are_private_idempotent_and_capped() {
     let listed = || {
         let response = call("GET", "/v1/me/hidden", None, Some(cookie.clone()), None);
         assert_eq!(response.status, 200, "{}", response.body);
-        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()
+        let mut body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(body.as_object_mut().unwrap().remove("session_binding").unwrap(), current_likes_binding(&h, &cookie));
+        body
     };
 
     // Reads need a session; writes also need the exact Origin.

@@ -1,6 +1,5 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, type TasteKind } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { ApiError, isOtherSignIn, needsReload, ownChoices, reloadAfterSwitch, type TasteKind } from '../api/client.js';
+import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import { pushToast } from '../shell/toasts.js';
 
 const keyOf = (kind: TasteKind, id: string) => `${kind}:${id}`;
@@ -9,22 +8,24 @@ function createTasteExclusions() {
 	let excluded = $state.raw<ReadonlySet<string>>(new Set());
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
+	let wanted = false;
 	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
 
-	const account = observeAccountSession(() => {
+	const forget = () => {
 		epoch++;
+		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		excluded = new Set();
+		if (wanted) reload.start();
+	};
+	const account = observeAccountSession(forget);
+	const own = ownChoices(account, () => {
+		wanted = true;
+		forget();
 	});
-
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
+	const reload = reloadAfterSwitch(() => load());
 
 	const write = (key: string, on: boolean) => {
 		const next = new Set(excluded);
@@ -34,17 +35,21 @@ function createTasteExclusions() {
 	};
 
 	function load() {
+		wanted = true;
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const items = await (await client()).getTasteExclusions();
+				const { items } = await own.read((api) => api.getTasteExclusions());
 				if (run === epoch) {
 					excluded = new Set(items.map(({ kind, target_id }) => keyOf(kind, target_id)));
 					loaded = true;
+					reload.done();
 				}
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (run !== epoch) return;
+				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				reload.failed(cause);
 			}
 		})());
 	}
@@ -55,22 +60,23 @@ function createTasteExclusions() {
 		},
 		load,
 		has: (kind: TasteKind, id: string) => excluded.has(keyOf(kind, id)),
-		async set(kind: TasteKind, id: string, on: boolean) {
+		async set(kind: TasteKind, id: string, on: boolean, asker?: AccountSession) {
+			const presser = own.press(asker);
 			const run = epoch;
 			const key = keyOf(kind, id);
 			write(key, on);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await (await client()).setTasteExclusion(kind, id, on);
+				await presser.send((api, named) => api.setTasteExclusion(kind, id, on, named));
 			});
 			saves = save.catch(() => {});
 			try {
 				await save;
-				pushToast(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
+				if (presser.isCurrent()) pushToast(on ? 'Excluded from your taste profile.' : 'Included in your taste profile.');
 				return true;
-			} catch {
+			} catch (cause) {
 				if (run === epoch && excluded.has(key) === on) write(key, !on);
-				pushToast('We couldn’t update your taste profile. Try again.');
+				if (isOtherSignIn(cause) || await presser.tells()) pushToast(`We couldn’t update your taste profile. ${needsReload(cause) ? 'Reload this page and try' : 'Try'} again.`);
 				return false;
 			}
 		}

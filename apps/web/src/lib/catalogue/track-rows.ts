@@ -6,7 +6,8 @@ import type { RecentPlay } from '../library/recent-plays.js';
 import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
-import type { CatalogueTrack } from './client.js';
+import type { AlbumDetail, CatalogueTrack } from './client.js';
+import type { AccountSession } from '../auth-fence.js';
 import { creditFields, playId } from './play.js';
 
 export function catalogueRow(track: CatalogueTrack, index: number, { album = true } = {}): TrackRow {
@@ -26,6 +27,13 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 	};
 }
 
+export function albumTrackRequest({ album, versions }: AlbumDetail, track: CatalogueTrack) {
+	const later = versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
+	return (track.other_version || later) && album.release_mbid
+		? { kind: 'release' as const, mbid: album.release_mbid, title: `${track.title} on this version` }
+		: { kind: 'recording' as const, mbid: track.mbid, title: track.title };
+}
+
 export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {
 	const multiDisc = new Set(tracks.map((track) => track.medium_no)).size > 1;
 	return tracks.map((track, index) => ({
@@ -41,8 +49,8 @@ export const trackShareTarget = (track: CatalogueTrack): ShareTarget => ({
 	...(track.artist && { subtitle: track.artist }), ...(track.art_url && { artUrl: track.art_url })
 });
 
-export function shareTrack(track: CatalogueTrack | undefined): void {
-	if (track) openShare(trackShareTarget(track));
+export function shareTrack(track: CatalogueTrack | undefined, asker?: AccountSession): void {
+	if (track) openShare(trackShareTarget(track), { asker });
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
