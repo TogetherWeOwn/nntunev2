@@ -76,7 +76,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             PublicRoute::PlayOpen => (routes::INTERNAL_PLAY_OPEN_PATH, play_open(req, &env).await),
             PublicRoute::Piece { track_id, n } => (
                 PIECE_ROUTE,
-                piece_fetch(req, &env, &track_id, n, &trace_id).await,
+                piece_fetch(req, env, ctx, &track_id, n, &trace_id).await,
             ),
             PublicRoute::NotFound => {
                 let (status, body) = routes::decide_public_fetch();
@@ -183,7 +183,8 @@ async fn play_open(mut req: Request, env: &Env) -> Result<Response> {
 
 async fn piece_fetch(
     req: Request,
-    env: &Env,
+    env: Env,
+    ctx: Context,
     track_id: &str,
     n: u32,
     trace_id: &str,
@@ -200,7 +201,7 @@ async fn piece_fetch(
         range: None,
         trace_id: Some(trace_id.to_owned()),
     };
-    crate::enrolled_playback::route::worker::piece::serve(env, request, secret, n).await
+    crate::enrolled_playback::route::worker::piece::serve(req, env, ctx, request, secret, n).await
 }
 
 async fn play_fetch(

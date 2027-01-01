@@ -5,6 +5,23 @@ export { default as AccountMenuItems } from './AccountMenuItems.svelte';
 
 preferences.load();
 install.listen();
+function resumeIfPending(fromStorage = false): void {
+	try {
+		if (window.localStorage.getItem('nntune.auth.pending-signout.v1')) {
+			void import('./resume-sign-out.js')
+				.then(({ resumePendingSignOut }) => resumePendingSignOut(fromStorage ? { fromStorage: true } : undefined))
+				.catch(() => {});
+		}
+	} catch {}
+}
+if (typeof window !== 'undefined') {
+	resumeIfPending();
+	window.addEventListener('storage', ({ key }) => {
+		if (key === null || key === 'nntune.auth.pending-signout.v1' || key === 'nntune.auth.generation.v1') {
+			setTimeout(() => resumeIfPending(true), 50);
+		}
+	});
+}
 
 // Back and forward enablement for the top bar. Browsers without the Navigation API cannot tell,
 // so both stay enabled there.

@@ -5,7 +5,13 @@ if [[ $# != 0 || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != githu
 fi
 dir="$(mktemp -d)"
 trap 'jobs -pr | xargs -r kill; wait || :; rm -rf -- "$dir"' EXIT
-psql_run() { env -i PATH="$PATH" PGAPPNAME="${PGAPPNAME:-}" PGOPTIONS='-c search_path=public,pg_catalog -c statement_timeout=30000' psql 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci?hostaddr=127.0.0.1' -X -q -v ON_ERROR_STOP=1 "$@"; }
+short_deadline="(\\+ *interval '|deadline *- *interval '23 hours 59 minutes )[0-9]{1,2} seconds?'"
+psql_run() {
+  if [[ "$*" =~ $short_deadline ]]; then
+    printf 'opening connections can use up this deadline: open the sessions it times, wait_for_marker for each, then set it with monitor\n' >&2; return 1
+  fi
+  env -i PATH="$PATH" PGAPPNAME="${PGAPPNAME:-}" PGOPTIONS='-c search_path=public,pg_catalog -c statement_timeout=30000' psql 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci?hostaddr=127.0.0.1' -X -q -v ON_ERROR_STOP=1 "$@"
+}
 
 psql_run <<'SQL'
 INSERT INTO public.storage_environments VALUES
@@ -258,12 +264,14 @@ waiting_sql="SELECT count(*) FROM pg_stat_activity c JOIN pg_stat_activity h ON 
 for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal ROLLBACK aborted 1 1 100 active' \
                 'abort checkpoint COMMIT 1 aborted 1 100 aborted' 'abort checkpoint ROLLBACK 1 aborted 0 0 aborted' \
                 'expire checkpoint ROLLBACK 1 expired 0 0 expired' 'advance checkpoint ROLLBACK 1 - 0 0 active' \
-                'grant lease COMMIT - - 0 0 active' \
+                'grant lease COMMIT - - 0 0 active' 'grant lease ROLLBACK - - 0 0 active' \
                 'checkpoint_lost terminal COMMIT aborted - 0 0 aborted' \
                 'checkpoint_lost terminal ROLLBACK aborted 1 1 100 active' \
                 'checkpoint_lost checkpoint COMMIT 1 - 1 100 active' \
                 'checkpoint_lost checkpoint ROLLBACK 1 aborted 0 0 aborted'; do
   read -r action first finish holder_expected contender_expected rev offset terminal <<<"$scenario"
+  crosses_idle=false
+  case "$action $finish" in 'expire ROLLBACK'|'advance ROLLBACK'|'grant ROLLBACK') crosses_idle=true ;; esac
   initial_idle="absolute_deadline - interval '23 hours 55 minutes'"
   sid="$(psql_run -Atc 'SELECT gen_random_uuid()')"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ ]]
@@ -278,7 +286,7 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
     holder_query="EXECUTE acquire_write_lease($scope, '$sid', $fp, $gen, 0, 0, '$lease_id');"
     contender_prepare="$lease"
     contender_query="EXECUTE acquire_write_lease($scope, '$sid', $fp, $gen, 0, 0, gen_random_uuid());"
-    lease_after="$lease_before"
+    if [[ "$finish" == COMMIT ]]; then lease_after="$lease_before"; fi
     lease_before='write_lease_id IS NULL'
   else
     [[ "$(psql_run -Atc "$lease" -c "EXECUTE acquire_write_lease($scope, '$sid', $fp, $gen, 0, 0, '$lease_id')")" == "$lease_id" ]]
@@ -309,7 +317,7 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
   printf "%s\n\\! touch '%s/contender-prepared'\n" "$contender_prepare" "$race" >&4
   wait_for_marker "$race/holder-prepared"
   wait_for_marker "$race/contender-prepared"
-  if [[ "$action" == expire || "$action" == advance ]]; then
+  if [[ "$crosses_idle" == true ]]; then
     # Start the short deadline only once every connection it times is open.
     monitor "UPDATE public.ingest_session_reservations SET idle_deadline=clock_timestamp() + interval '8 seconds'
       WHERE id='$sid' RETURNING idle_deadline"
@@ -326,7 +334,7 @@ for scenario in 'abort terminal COMMIT aborted - 0 0 aborted' 'abort terminal RO
     sleep 0.1
   done
   [[ "$blocked" == 1 ]] || { printf 'ingest session contender did not wait on holder: %s\n' "$scenario" >&2; exit 1; }
-  if [[ "$action" == expire || "$action" == advance ]]; then
+  if [[ "$crosses_idle" == true ]]; then
     expired_sql="SELECT clock_timestamp() >= idle_deadline FROM public.ingest_session_reservations WHERE id='$sid'"
     monitor "$expired_sql"
     [[ "$answer" == f ]] || { printf 'contender arrived after the idle cutoff: %s\n' "$scenario" >&2; exit 1; }

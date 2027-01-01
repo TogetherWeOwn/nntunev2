@@ -1,5 +1,6 @@
-import { playQueue } from '../catalogue/play.js';
+import { playQueue, startFirstOpen } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
+import type { Claim } from '../latest.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
 import { appendTracks, currentTrack, dedupeTracks, type Track } from '../player/queue.js';
 import { isQueueTrackBlocked } from '../settings/hidden.svelte.js';
@@ -27,8 +28,9 @@ const unique = (rows: readonly TrackRow[]) => dedupeTracks(rows.filter((row) => 
 
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: PickedId): Promise<void> {
 	const playable = unique(rows);
-	const start = playable.find((track) => track.id === startId) ?? playable.find((track) => !isQueueTrackBlocked(track)) ?? playable[0];
-	if (start) await playQueue(player, playable, start.id);
+	const start = (track: Track, claim?: Claim) => playQueue(player, playable, playable.indexOf(track), undefined, claim);
+	const picked = playable.find((track) => track.id === startId);
+	await (picked ? start(picked) : startFirstOpen(playable, isQueueTrackBlocked, start));
 }
 
 export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {

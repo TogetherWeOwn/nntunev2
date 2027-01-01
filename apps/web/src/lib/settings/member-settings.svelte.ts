@@ -1,5 +1,4 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, DEFAULT_MEMBER_SETTINGS, type MemberSettings } from '../api/client.js';
+import { ApiError, DEFAULT_MEMBER_SETTINGS, ownChoices, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 
 function createMemberSettings() {
@@ -8,6 +7,7 @@ function createMemberSettings() {
 	let loaded = $state(false);
 	let confirmed = DEFAULT_MEMBER_SETTINGS;
 	let pending: Promise<void> | undefined;
+	let wanted = false;
 	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
 
@@ -15,34 +15,40 @@ function createMemberSettings() {
 		if (next.show_unavailable !== value.show_unavailable) catalogueVersion++;
 		value = next;
 	};
-	const account = observeAccountSession(() => {
+	const forget = () => {
 		epoch++;
+		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		confirmed = DEFAULT_MEMBER_SETTINGS;
 		publish(DEFAULT_MEMBER_SETTINGS);
+		// A page that shows them stays open, also one that could not load them.
+		if (wanted) reload.start();
+	};
+	const account = observeAccountSession(forget);
+	const own = ownChoices(account, () => {
+		wanted = true;
+		forget();
 	});
-
-	async function client() {
-		account.prepare();
-		const owner = await account.capture();
-		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-	}
+	const reload = reloadAfterSwitch(() => load());
 
 	function load() {
+		wanted = true;
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const settings = await (await client()).getMemberSettings();
+				const settings = await own.read((api) => api.getMemberSettings());
 				if (run === epoch) {
 					loaded = true;
 					confirmed = settings;
 					publish(settings);
+					reload.done();
 				}
 			} catch (cause) {
-				if (run === epoch && !(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				if (run !== epoch) return;
+				if (!(cause instanceof ApiError && cause.status === 401)) pending = undefined;
+				reload.failed(cause);
 			}
 		})());
 	}
@@ -59,11 +65,12 @@ function createMemberSettings() {
 		},
 		load,
 		async update(patch: Partial<MemberSettings>) {
+			const presser = own.press();
 			const run = epoch;
 			publish({ ...value, ...patch });
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await (await client()).putMemberSettings(patch);
+				await presser.send((api, named) => api.putMemberSettings(patch, named));
 				if (run === epoch) confirmed = { ...confirmed, ...patch };
 			});
 			saves = save.catch(() => {});
