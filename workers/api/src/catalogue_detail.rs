@@ -17,7 +17,7 @@ use crate::{
     catalogue_credit::{Credit, Credited, Credits},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
     private_catalogue_playable::CATALOGUE_MAX,
 };
 
@@ -745,7 +745,7 @@ pub(crate) fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
 
 pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Titles, Error> {
     let rows = db
-        .query_typed(TITLES_SQL, &[(&wanted, Type::TEXT_ARRAY)])
+        .query_with_overlays(TITLES_SQL, &[(&wanted, Type::TEXT_ARRAY)])
         .await?;
     rows.iter()
         .map(|row| {
@@ -979,7 +979,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
     let artist_mbid: Option<String> = group.try_get("artist_mbid")?;
     let artist: Option<String> = group.try_get("artist")?;
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             GROUP_EDITIONS_SQL,
             &[param(&hit.mbid.as_str()), param(mbid)],
         )

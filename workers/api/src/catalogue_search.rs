@@ -9,7 +9,7 @@ use crate::{
     catalogue::release_art_path,
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 mod filters;
@@ -395,7 +395,7 @@ async fn run<T>(
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
-    db.query_typed(kind.statement(), &params)
+    db.query_with_overlays(kind.statement(), &params)
         .await
         .map_err(|_| StoreError)?
         .iter()

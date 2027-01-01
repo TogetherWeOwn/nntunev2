@@ -5,7 +5,7 @@ use crate::{
     catalogue::release_art_path,
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 pub const SUGGEST_LIMIT: usize = 8;
@@ -28,13 +28,13 @@ UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, r
    artist_mbid::text FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score \
-  FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+  FROM mb_search_track s LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
   ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score \
-  FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
+  FROM public.mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
     AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
   ORDER BY score DESC, d.title, s.mbid LIMIT $7)) t \
@@ -202,7 +202,7 @@ pub(crate) async fn suggest_mirror(
     let [artists, albums, tracks] = query.rows();
     let exact = crate::catalogue_search::exact_pattern(q);
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             PREFIX_SQL,
             &[
                 (q, Type::TEXT),

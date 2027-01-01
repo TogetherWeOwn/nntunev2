@@ -106,6 +106,28 @@ pub(crate) trait MirrorQuery: PgQuery {
         false
     }
 
+    // These catalogue statements still use row tables or search views for their
+    // main results. Only the two loader-managed relations have live overlays.
+    async fn query_with_overlays(
+        &self,
+        sql: &str,
+        params: &[Param<'_>],
+    ) -> Result<Vec<Row>, Error> {
+        if !self.compact_mirror() {
+            return self.query_typed(sql, params).await;
+        }
+        let packed = sql
+            .replace(
+                "public.mb_recording_credit ",
+                "mb_pruned.mb_recording_credit ",
+            )
+            .replace(
+                "public.mb_recording_display_title ",
+                "mb_pruned.mb_recording_display_title ",
+            );
+        self.query_mirror(sql, &packed, params).await
+    }
+
     async fn query_mirror(
         &self,
         ordinary: &str,

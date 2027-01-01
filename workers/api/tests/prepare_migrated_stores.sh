@@ -83,6 +83,7 @@ docker_clean exec --user root "$id" bash -ec 'apt-get update -qq; cd /tmp
 psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-parity-db" TEMPLATE nntune_mirror_ci'
 psql_run -d ts-nntunev2-parity-db < "$fixtures/compact_mirror_parity.sql"
 psql_run -d ts-nntunev2-parity-db < "$root/containers/mb-import/prune-mirror.sql"
+psql_run -d ts-nntunev2-parity-db < "$root/containers/mb-import/compact-delta.sql"
 
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]

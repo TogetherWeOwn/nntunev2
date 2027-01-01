@@ -196,9 +196,6 @@ COMPACT_PROOF = """DO $proof$
             RESET ROLE;
         END
         $proof$;"""
-RETIRED_RELATIONS = (
-    "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
-)
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 # compact-delta.sql puts this one trigger on a row table, and it goes with the packed copy. The mirror's schema leaves out
 # exactly it, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
@@ -1130,12 +1127,6 @@ def compact_artifact(migrator: dict[str, str], digest: str):
     return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
 
 
-def retire_row_layout(migrator: dict[str, str]):
-    names = ", ".join(f"public.mb_{name}" for name in RETIRED_RELATIONS)
-    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; {COMPACT_GRANT_LOCK}
-        DROP TABLE {names}; COMMIT;""", begin=unstopped("stopped_during_compact_step"))
-
-
 def undo_compact(migrator: dict[str, str]):
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL search_path=pg_catalog;
         {COMPACT_GRANT_LOCK}
@@ -1224,7 +1215,8 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
             require(size < COMPACT_RELATION_CAP, "compact_candidate_exceeds_disk_budget")
             if original:
                 require(int(candidate.split("|")[0]) > int(original.split("|")[0]), "compact_replay_has_not_advanced")
-                retire_row_layout(migrator)
+                # Search and the credit/title foreign keys still need the row layout for reads and undo.
+                raise Refused("compact_retire_requires_dependent_migrations")
             require(compact_status(migrator) == (True, None, candidate), "compact_retire_readback_mismatch")
         elif mode == "compact-undo":
             require(original and source_state(original) == original,

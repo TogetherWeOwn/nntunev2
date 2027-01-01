@@ -16,6 +16,7 @@ from unittest.mock import ANY, patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
+import staging_replay_deploy as deploy
 from live_feed import Packet as packet, Change as change
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
@@ -244,13 +245,8 @@ class ReplayTest(unittest.TestCase):
         sql(f"CREATE DATABASE {dbname}")
         self.addCleanup(sql, f"DROP DATABASE {dbname}", env=admin)
         os.environ["PGDATABASE"] = dbname
-        for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
-                          "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql", "0105_mb_track_title.sql"):
+        for migration in deploy.MIRROR_SCHEMA:
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
-        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql"):
-            # The grants copy those of a search view this fixture lacks.
-            sql((TESTS.parents[2] / "migrations" / migration).read_text().partition("DO $$")[0])
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
             if legacy:
@@ -330,8 +326,35 @@ class ReplayTest(unittest.TestCase):
             replay.stage_packet(self.db, packets[-1], self.work, True)
             replay.publish(self.db, self.work, True)
             self.assertEqual(shown(), replayed)
+            if step == 1:
+                # The actual mirror migrations leave readers and cascading FKs on the row layout.
+                sql("SELECT mb_refresh_search()")
+                env = dict(os.environ)
+                original, candidate = (sql(f"SELECT sequence,schema_sequence,snapshot_sha256 FROM {table}")
+                                       for table in (deploy.CHECKPOINT, deploy.COMPACT_STATE))
+                ref = "a" * 40
+                receipt = deploy.compact_receipt(ref, True, original, candidate, env)
+                with (patch.object(deploy, "applier_locks"), patch.object(deploy, "quiet"),
+                      patch.object(deploy, "compact_status", return_value=(True, original, candidate)),
+                      patch.object(deploy, "source_state", return_value=candidate),
+                      self.assertRaisesRegex(deploy.Refused, "compact_retire_requires_dependent_migrations")):
+                    deploy.compact("compact-retire", ref, receipt, lambda path: (TESTS.parents[2] / path).read_bytes(),
+                                   env, None)
+                sql("SELECT mb_refresh_search(); SELECT count(*) FROM mb_search_track")
             load((added, first), "New")
             self.assertEqual((shown(), shown("public")), (loaded, before_switch))
+
+            # Execute the Worker's actual packed statements, including a compact-only recording.
+            api = TESTS.parents[2] / "workers/api/src"
+            wanted = f"ARRAY['{added}', '{first}']"
+            visible = (first,) if loaded == without_added else (added,) if loaded == without_first else (added, first)
+            self.assertEqual(sql(f"""PREPARE credits(text[]) AS {(api / 'compact_credits.sql').read_text()};
+                EXECUTE credits({wanted})"""),
+                "\n".join(f"{gid}|{first}|New|" for gid in visible))
+            titles_result = sql(f"""PREPARE titles(uuid[], uuid[]) AS {(api / 'compact_library_enrichment.sql').read_text()};
+                EXECUTE titles('{{}}', {wanted}::uuid[])""")
+            self.assertEqual(sorted(row.split("|")[1:3] for row in titles_result.splitlines()),
+                             [[gid, "New"] for gid in visible])
 
         # After an undo the rows replay the same packets, and end with what was loaded here meanwhile.
         sql("DROP TABLE mb_pruned.mb_cutover_active")
