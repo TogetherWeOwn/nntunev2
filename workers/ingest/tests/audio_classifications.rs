@@ -229,11 +229,18 @@ fn evidence_release_contradicting_the_entry_hint_is_refused() {
     for h in &mut hints {
         h.release_mbid = Some(RELEASE.to_ascii_uppercase());
     }
-    assert!(classify_entries(
+    let checkpoint = classify_entries(
         &manifest(hints),
-        &[evidence(REC_A, 1, 1), evidence(REC_B, 1, 2)]
+        &[evidence(REC_A, 2, 5), evidence(REC_B, 2, 6)],
     )
-    .is_ok());
+    .unwrap();
+    assert_eq!(
+        checkpoint.entries(),
+        &[
+            entry(1, ClassKind::Verified, 2, 5, None),
+            entry(2, ClassKind::Verified, 2, 6, None),
+        ]
+    );
 }
 
 #[test]

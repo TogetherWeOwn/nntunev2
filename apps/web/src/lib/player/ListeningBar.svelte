@@ -40,10 +40,29 @@
 		return () => size.disconnect();
 	});
 
+	// Play pressed while something waits brings up the wait. Its words take the focus, not a button: another Space or Enter
+	// must not be the press that starts here anyway.
+	let waiting = $state<HTMLElement>();
+	$effect(() => { if (connect.called) waiting?.focus(); });
+
 	const position = $derived(device ? connect.position(device, now, track?.duration_ms ?? undefined) : 0);
 </script>
 
-{#if connect.waiting}
+{#if connect.pending}
+	{@const { label, kind, away, offered } = connect.pending}
+	<section class="nt-listening-bar pending" class:away aria-label="Waiting for another device" data-testid="listening-bar" bind:this={bar}>
+		<DeviceIcon {kind} size={18} />
+		<span bind:this={waiting} class="text" role="status" tabindex="-1" id="nt-pending-text" data-testid="pending-text">
+			<strong>{offered ? `Can’t reach ${label}` : away ? `Waiting for ${label}…` : 'Moving playback…'}</strong>
+			{#if offered}<small>It may still be playing offline. Both could play at once.</small>
+			{:else if away}<small>Starts here once it stops.</small>{/if}
+		</span>
+		{#if offered}
+			<button type="button" class="pill" data-testid="play-anyway" aria-describedby="nt-pending-text" onclick={() => connect.playAnyway()}>Play here anyway</button>
+		{/if}
+		<button type="button" class="pill" data-testid="cancel-pending" onclick={() => connect.cancelPending()}>Cancel</button>
+	</section>
+{:else if connect.waiting}
 	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar" bind:this={bar}>
 		<DeviceIcon size={18} />
 		<span class="text"><strong>Listening on {connect.label}</strong></span>
@@ -54,7 +73,7 @@
 	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar" bind:this={bar}>
 		<DeviceIcon kind={device.kind} size={18} />
 		<span class="text">
-			<strong role="status">Listening on {device.label}</strong>
+			<strong role="status">{connect.moving ? 'Moving playback…' : `Listening on ${device.label}`}</strong>
 			{#if track}<small>{track.title}{track.artist ? ` — ${track.artist}` : ''} · {formatDuration(position / 1000)}</small>{/if}
 		</span>
 		<button type="button" class="icon" data-testid="remote-previous" disabled={connect.moving} aria-label="Previous"
@@ -97,6 +116,7 @@
 	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: calc(2.75rem + var(--nt-listening-bar-h)); }
 	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + var(--nt-listening-bar-h)); }
 	.text { display: grid; flex: 1; min-inline-size: 0; line-height: 1.2; }
+	.text:focus { outline: 2px solid currentColor; outline-offset: 2px; }
 	.text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; font-weight: 800; }
 	.text small { max-block-size: 7.2em; overflow-y: auto; overflow-wrap: anywhere; font-size: 0.75rem; opacity: 0.85; }
 	button {
@@ -130,6 +150,10 @@
 		.text small { order: 1; flex-basis: 100%; }
 		.nt-listening-bar > :global(svg:first-child) { display: none; }
 		.volume { display: none; }
+		/* It takes the focus, which nothing with `display: contents` can. */
+		.pending .text { display: grid; }
+		.away { justify-content: flex-end; }
+		.away .text { flex-basis: 100%; }
 	}
 	@media (pointer: coarse) {
 		button { min-block-size: 2.5rem; }
