@@ -9,8 +9,8 @@ import type { UnsyncedDevice } from './devicesApi.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
-import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
+import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
+import { createQueueController, type LibrarySources, type MovedTo, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
 
@@ -44,6 +44,7 @@ export function createPlayerController(
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
 	let lease: GrantLease = { kind: 'none' };
 	let reclaim: MediaSelection['reclaim'];
+	let offlineResume: (() => boolean) | undefined;
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
 		activeGrant = grant;
 		lease = grant ? { kind: 'current', source: grant } : { kind: 'none' };
@@ -132,7 +133,8 @@ export function createPlayerController(
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
 		reclaim: (reason, play, next) => reclaim?.(reason, play, next),
 		retireSuperseded: browserPlayback ? retireSupersededGrant : undefined,
-		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing } = {}) => {
+		canResumeOffline: () => !activeGrant?.protectedPlay && (offlineResume?.() ?? true),
+		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing, onOffline } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
 			const held = lease;
@@ -161,13 +163,14 @@ export function createPlayerController(
 						lease = { kind: 'superseded', source: lease.source };
 					}
 				} : undefined,
-				onDiscarded: retireSuperseded && before ? () => {
+				onOffline: !before?.protectedPlay ? onOffline : undefined,
+				onDiscarded: retireSuperseded && before ? () => retireSuperseded(() => {
 					const track = currentTrack(queue.snapshot);
-					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
+					if (activeGrant !== before || track?.id !== before.trackId) return;
 					if (retireActiveGrant(track, before.isCurrent)) {
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				} : undefined,
+				}) : undefined,
 				onMissing: retry && before ? (stillCurrent) => {
 					if ((lease.kind === 'contested' || lease.kind === 'superseded') && lease.source === before) {
 						lease = { kind: 'superseded', source: lease.source };
@@ -289,8 +292,9 @@ export function createPlayerController(
 		media.destroy();
 	}
 
-	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource): boolean {
+	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource, moved?: MovedTo): boolean {
 		if ((library && !library.isCurrent()) || grant?.isCurrent() === false || destroyed || queue.purging ||
+			(kind === 'enrich' && !isIdentityEnrichment(queue.snapshot, next)) ||
 			(!library && awaitingLibrary && !next.tracks.every(({ id }) => admitted.has(id)))) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
@@ -331,7 +335,7 @@ export function createPlayerController(
 		if (kind === 'replace') announceQueue('');
 		if (!isCurrent()) return false;
 		if (grant || trackChanged) setActiveGrant(grant);
-		queue.publish(next, receipt, library?.sources);
+		queue.publish(next, receipt, library?.sources, moved);
 		if (isCurrent() && trackChanged && after && canPrepare && !nextSource) media.bindPausedTransport(after);
 		if (!isCurrent()) return false;
 		const selected = currentTrack(queue.snapshot);
@@ -359,8 +363,12 @@ export function createPlayerController(
 		return true;
 	}
 
-	function replaceQueue(next: QueueState): boolean {
-		return commitQueue(next, 'replace');
+	function replaceQueue(next: QueueState, moved?: MovedTo): boolean {
+		return commitQueue(next, 'replace', undefined, undefined, moved);
+	}
+
+	function enrichQueue(next: QueueState): boolean {
+		return commitQueue(next, 'enrich');
 	}
 
 	function moveQueuedTrack(from: number, to: number): boolean {
@@ -368,7 +376,8 @@ export function createPlayerController(
 		const moved = state.tracks[from];
 		if (moved === undefined) return false;
 		const next = moveTrack(state, from, to);
-		if (next === state || !commitQueue(next, 'move')) return false;
+		if (next === state || !commitQueue(next, 'move', undefined, undefined,
+			(at) => at === from ? to : at > from && at <= to ? at - 1 : at < from && at >= to ? at + 1 : at)) return false;
 		announceQueue(`${moved.title} moved to ${to + 1} of ${next.tracks.length}`);
 		return true;
 	}
@@ -380,7 +389,8 @@ export function createPlayerController(
 		const next = removeTrack(state, index);
 		if (next === state) return false;
 		const title = removed.title?.trim() ? removed.title : removed.id;
-		if (!commitQueue(next, 'remove')) return false;
+		if (!commitQueue(next, 'remove', undefined, undefined,
+			(at) => at === index ? undefined : at > index ? at - 1 : at)) return false;
 		announceQueue(`${title} removed from the queue.`, true);
 		return true;
 	}
@@ -401,14 +411,20 @@ export function createPlayerController(
 		get privateListening() { return privateListening; },
 		get device() { return device; },
 		/** Connect brings the member's playback here when Play finds it elsewhere; returns the undo. */
-		reclaimWith(handler: NonNullable<MediaSelection['reclaim']>): () => void {
+		reclaimWith(handler: NonNullable<MediaSelection['reclaim']>, canOffline?: () => boolean): () => void {
 			reclaim = handler;
-			return () => { if (reclaim === handler) reclaim = undefined; };
+			offlineResume = canOffline;
+			return () => {
+				if (reclaim === handler) {
+					reclaim = undefined;
+					offlineResume = undefined;
+				}
+			};
 		},
 		setPrivateListening, startBeside, mayPlay, stopOthers, report, holdsPlay,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),
-		reconcileLibrary, replaceQueue, purgeAtAuthBoundary, destroy
+		reconcileLibrary, replaceQueue, enrichQueue, purgeAtAuthBoundary, destroy
 	};
 }

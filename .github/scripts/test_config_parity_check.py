@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config_parity_check import U64_MAX, check_value, validate_env
+from config_parity_check import U64_MAX, check_value
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github" / "scripts" / "config_parity_check.py"

@@ -5,7 +5,7 @@ use crate::billing::EffectivePlan;
 use crate::catalogue::{display_title, display_title_join, recording_artist_join};
 use crate::handlers::StoreError;
 use crate::plan_limits::PlanId;
-use crate::postgres::{PgConnect, PgQuery};
+use crate::postgres::{MirrorQuery, PgConnect, PgQuery};
 
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
 pub const MAX_MONTHLY_QUOTA: i32 = 10_000;
@@ -351,7 +351,7 @@ const PLAN_FEATURES_SQL: &str = "SELECT p.id AS plan_id, COALESCE(f.enabled, FAL
      f.monthly_quota, COALESCE(f.updated_at, 0) AS updated_at, \
      COALESCE(f.revision, 0) AS revision \
      FROM plans p LEFT JOIN plan_features f ON f.plan_id = p.id AND f.feature = 'track_requests' \
-     ORDER BY p.price_cents ASC, p.id ASC";
+     ORDER BY p.price_cents ASC, p.id COLLATE \"C\" ASC";
 
 pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRow>, StoreError> {
     let rows = client
@@ -417,7 +417,7 @@ const MEMBER_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.titl
      r.status, r.created_at, r.resolved_at, r.revision, \
      (SELECT count(*) FROM track_request_supporters c WHERE c.request_id = r.id) AS supporters \
      FROM track_request_supporters s JOIN track_requests r ON r.id = s.request_id \
-     WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id ASC LIMIT $2";
+     WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id COLLATE \"C\" ASC LIMIT $2";
 
 pub async fn member_requests_on(
     client: &impl PgQuery,
@@ -440,7 +440,7 @@ const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests 
 const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, j.state \
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.request_id IN (SELECT request_id FROM track_request_supporters \
-       WHERE user_id = $1 ORDER BY requested_at DESC, request_id LIMIT $2)";
+       WHERE user_id = $1 ORDER BY requested_at DESC, request_id COLLATE \"C\" ASC LIMIT $2)";
 
 pub async fn member_job_states_on(
     client: &impl PgQuery,
@@ -478,7 +478,7 @@ const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
      GROUP BY r.id \
      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
-       count(s.user_id) DESC, r.created_at DESC, r.id ASC LIMIT $1";
+       count(s.user_id) DESC, r.created_at DESC, r.id COLLATE \"C\" ASC LIMIT $1";
 
 pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequestRow>, StoreError> {
     let rows = client
@@ -499,7 +499,7 @@ pub async fn member_sweep_on(
     client: &mut impl PgConnect,
     user_id: &str,
     now: u64,
-) -> Result<bool, StoreError> {
+) -> Result<u64, StoreError> {
     let tx = client.transaction().await.map_err(|_| StoreError)?;
     let user = tx
         .query_typed_opt(
@@ -510,11 +510,11 @@ pub async fn member_sweep_on(
         .map_err(|_| StoreError)?;
     match user {
         Some(row) if !get::<bool>(&row, "deleting")? => {}
-        _ => return Ok(false),
+        _ => return Ok(0),
     }
-    sweep_fulfilled_on(&tx, now, Some(user_id)).await?;
+    let fulfilled = sweep_fulfilled_on(&tx, now, Some(user_id)).await?;
     tx.commit().await.map_err(|_| StoreError)?;
-    Ok(true)
+    Ok(fulfilled)
 }
 
 pub async fn sweep_fulfilled_on(
@@ -792,7 +792,7 @@ pub async fn decline_sole_on(
 }
 
 const TARGET_STATES_SQL: &str = "WITH wanted AS (\
-       SELECT * FROM unnest($2::text[], $3::text[]) AS w (mbid, kind)), \
+       SELECT mbid, kind, ord FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS w (mbid, kind, ord)), \
      lib AS MATERIALIZED (\
        SELECT lower(l.release_mbid) AS release_mbid, \
          ARRAY(SELECT lower(m) FROM unnest(l.recording_mbids) AS m) AS recording_mbids \
@@ -811,8 +811,9 @@ const TARGET_STATES_SQL: &str = "WITH wanted AS (\
        SELECT t.id, t.status FROM track_requests t \
        JOIN track_request_supporters s ON s.request_id = t.id AND s.user_id = $1 \
        WHERE t.target_kind = w.kind AND t.target_mbid = w.mbid \
-       ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id ASC \
-       LIMIT 1) r ON TRUE";
+       ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id COLLATE \"C\" ASC \
+       LIMIT 1) r ON TRUE \
+     ORDER BY w.ord ASC";
 
 pub async fn target_states_on(
     client: &impl PgQuery,
@@ -1129,6 +1130,21 @@ const SEARCH_SQL: &str = "WITH hits AS (\
      FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
+const COMPACT_SEARCH_SQL: &str = "
+    WITH hits AS (
+        SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid)
+        UNION
+        SELECT r.mbid FROM mb_pruned.mb_artist_like($1) a
+        CROSS JOIN LATERAL mb_pruned.mb_linked_releases(a.mbid, 'artist') AS r(mbid)
+    ), ranked AS (
+        SELECT r.mbid, r.title, r.artist_mbid, r.year
+        FROM hits h CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[h.mbid]) r
+        ORDER BY length(r.title), r.title, r.mbid LIMIT $3
+    )
+    SELECT r.mbid::text, r.title, a.name AS artist_name, r.year
+    FROM ranked r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY length(r.title), r.title, r.mbid LIMIT $2";
 
 fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
     Ok(ReleaseHit {
@@ -1144,24 +1160,34 @@ pub async fn search_releases_on(
     query: &str,
 ) -> Result<Vec<ReleaseHit>, StoreError> {
     let pattern = like_pattern(query);
-    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-    tx.set_local_statement_timeout(SEARCH_TIMEOUT_MS)
-        .await
-        .map_err(|_| StoreError)?;
-    let rows = tx
-        .query_typed(
-            SEARCH_SQL,
-            &[
-                (&pattern, Type::TEXT),
-                (&SEARCH_MAX, Type::INT8),
-                (&SEARCH_BRANCH_MAX, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    let hits = rows.iter().map(release_hit).collect();
-    tx.rollback().await.map_err(|_| StoreError)?;
-    hits
+    // A failed statement aborts its snapshot. End it before probing or retrying.
+    let mut packed = mirror.compact_mirror();
+    loop {
+        let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+        tx.set_local_statement_timeout(SEARCH_TIMEOUT_MS)
+            .await
+            .map_err(|_| StoreError)?;
+        let result = tx
+            .query_typed(
+                if packed {
+                    COMPACT_SEARCH_SQL
+                } else {
+                    SEARCH_SQL
+                },
+                &[
+                    (&pattern, Type::TEXT),
+                    (&SEARCH_MAX, Type::INT8),
+                    (&SEARCH_BRANCH_MAX, Type::INT8),
+                ],
+            )
+            .await;
+        tx.rollback().await.map_err(|_| StoreError)?;
+        match result {
+            Err(ref error) if packed && mirror.rolled_back(error).await => packed = false,
+            Err(_) => return Err(StoreError),
+            Ok(rows) => return rows.iter().map(release_hit).collect(),
+        }
+    }
 }
 
 const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
@@ -1187,15 +1213,20 @@ pub async fn release_on(
         return Ok(None);
     }
     let Some(release) = mirror
-        .query_typed_opt(RELEASE_SQL, &[(&mbid, Type::TEXT)])
+        .query_mirror_opt(
+            RELEASE_SQL,
+            crate::catalogue_compact::RELEASE,
+            &[(&mbid, Type::TEXT)],
+        )
         .await
         .map_err(|_| StoreError)?
     else {
         return Ok(None);
     };
     let tracks = mirror
-        .query_typed(
+        .query_mirror(
             RELEASE_TRACKS_SQL,
+            crate::catalogue_compact::RELEASE_TRACKS,
             &[(&mbid, Type::TEXT), (&RELEASE_TRACKS_MAX, Type::INT8)],
         )
         .await
@@ -1227,6 +1258,25 @@ fn recording_target_sql() -> &'static str {
     )
 }
 
+const COMPACT_RECORDING_TARGET_SQL: &str = concat!(
+    "
+    WITH ",
+    crate::catalogue_compact::performers!(
+        "t.mbid",
+        "mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) t
+              LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[t.release_mbid]) r ON true"
+    ),
+    "
+    SELECT ",
+    display_title!(),
+    " AS title, a.name AS artist_name
+    FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec",
+    display_title_join!(),
+    "
+    LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true",
+    crate::catalogue_compact::performer_join!("rec.mbid"),
+);
+
 pub async fn resolve_target_on(
     mirror: &impl PgQuery,
     kind: TargetKind,
@@ -1235,12 +1285,12 @@ pub async fn resolve_target_on(
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return Ok(None);
     }
-    let sql = match kind {
-        TargetKind::Recording => recording_target_sql(),
-        TargetKind::Release => RELEASE_SQL,
+    let (ordinary, packed) = match kind {
+        TargetKind::Recording => (recording_target_sql(), COMPACT_RECORDING_TARGET_SQL),
+        TargetKind::Release => (RELEASE_SQL, crate::catalogue_compact::RELEASE),
     };
     let Some(row) = mirror
-        .query_typed_opt(sql, &[(&mbid, Type::TEXT)])
+        .query_mirror_opt(ordinary, packed, &[(&mbid, Type::TEXT)])
         .await
         .map_err(|_| StoreError)?
     else {
@@ -1258,6 +1308,26 @@ pub async fn resolve_target_on(
         artist_name: artist_name.map(bounded_text),
     }))
 }
+
+#[cfg(test)]
+pub(crate) fn top_member_request_ids<'a>(
+    supporters: &'a [(String, String, u64)],
+    user_id: &str,
+) -> Vec<&'a str> {
+    let mut mine: Vec<_> = supporters
+        .iter()
+        .filter(|(_, user, _)| user == user_id)
+        .collect();
+    mine.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    mine.into_iter()
+        .take(MEMBER_LIST_MAX as usize)
+        .map(|(id, _, _)| id.as_str())
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "track_requests_store_contract.rs"]
+pub(crate) mod store_contract;
 
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[path = "track_requests_postgres_tests.rs"]
@@ -1415,5 +1485,42 @@ mod tests {
         assert_eq!(normalize_query(&"x".repeat(101)), None);
         assert_eq!(normalize_query("a\u{0}b"), None);
         assert_eq!(like_pattern(r"50%_a\b"), r"%50\%\_a\\b%");
+    }
+
+    #[test]
+    fn request_list_sql_pins_c_collation_for_id_tie_breaks() {
+        for (name, sql, clause) in [
+            (
+                "PLAN_FEATURES_SQL",
+                PLAN_FEATURES_SQL,
+                "p.id COLLATE \"C\" ASC",
+            ),
+            (
+                "MEMBER_LIST_SQL",
+                MEMBER_LIST_SQL,
+                "r.id COLLATE \"C\" ASC LIMIT $2",
+            ),
+            (
+                "MEMBER_JOB_STATES_SQL",
+                MEMBER_JOB_STATES_SQL,
+                "request_id COLLATE \"C\" ASC LIMIT $2",
+            ),
+            (
+                "ADMIN_LIST_SQL",
+                ADMIN_LIST_SQL,
+                "r.id COLLATE \"C\" ASC LIMIT $1",
+            ),
+            (
+                "TARGET_STATES_SQL",
+                TARGET_STATES_SQL,
+                "t.id COLLATE \"C\" ASC LIMIT 1",
+            ),
+            ("TARGET_STATES_SQL", TARGET_STATES_SQL, "ORDER BY w.ord ASC"),
+        ] {
+            assert!(
+                sql.contains(clause),
+                "{name} must include `{clause}` so Postgres and Rust byte-order tie-breaking agree across database locales"
+            );
+        }
     }
 }

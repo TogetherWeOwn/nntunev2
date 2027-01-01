@@ -2,9 +2,14 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
 import { createDevicesApi, type DeviceSync, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
+import { claimPlay } from '../latest.js';
 import { currentTrack } from './queue.js';
 import { binding, initial, setup } from './fixtures/browserPlayback.js';
 import { createPlayerController } from './controller.svelte.js';
+
+const fence = vi.hoisted(() => ({ held: undefined as unknown }));
+vi.mock('../auth-fence.js', async (real) => ({ ...await real<object>(), heldAccountSession: () => fence.held }));
+vi.mock('../library/session-verification.js', () => ({ readSessionBinding: async () => 'A'.repeat(43) }));
 
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const [M1, P1, P2] = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555'];
@@ -24,14 +29,15 @@ function connected(bound = true) {
 	if (!bound) fixture.player.registerDevice(fixture.account, binding);
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
-	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
+	const deletes: { device: string; body: Record<string, any> }[] = [];
+	const reply: DeviceSync & { status?: number; refuse?: boolean } = { devices: [], commands: [], poll_hint_ms: 15_000, handoff: null };
 	let seq = 0;
 	const fetchFn: typeof fetch = async (input, init) => {
 		const path = String(input);
 		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
 		if (path === '/v1/me/devices/sync') {
 			syncs.push(body);
-			const { status, ...rest } = reply;
+			const { status, refuse: _, ...rest } = reply;
 			if (status) return Response.json({ code: 'rate_limited', message: 'Slow down', retryable: true }, { status, headers: { 'retry-after': '1' } });
 			reply.commands = [];
 			return Response.json(rest);
@@ -39,7 +45,10 @@ function connected(bound = true) {
 		const command = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path);
 		if (command) { sent.push({ device: command[1]!, body }); return Response.json({ ok: true }, { status: 202 }); }
 		const handoff = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path);
+		if (handoff && reply.refuse) return Response.json({ code: 'conflict', message: 'x', retryable: false }, { status: 409 });
 		if (handoff) { sent.push({ device: handoff[1]!, body: { kind: 'handoff', ...body } }); return Response.json({ seq: ++seq }); }
+		const removal = init?.method === 'DELETE' && /^\/v1\/me\/devices\/([^/]+)$/.exec(path);
+		if (removal) { deletes.push({ device: removal[1]!, body }); return new Response(null, { status: 204 }); }
 		const track = /^\/v1\/tracks\/(.+)$/.exec(path);
 		if (track) return [P1, P2].includes(track[1]!) ? new Response(null, { status: 404 }) : Response.json({ ...catalogue(track[1]!), ...(track[1] === M1 && { track_id: P1 }) });
 		return new Response(null, { status: 404 });
@@ -51,7 +60,7 @@ function connected(bound = true) {
 	const end = connect.start(fixture.player.device!);
 	onTestFinished(end);
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-	return { ...fixture, connect, syncs, sent, reply, tick, end };
+	return { ...fixture, connect, syncs, sent, deletes, reply, tick, end };
 }
 
 test('it reports this player, then polls at the pace the server asks for', async () => {
@@ -208,6 +217,78 @@ test('a move that fails after the session has ended does not start this player a
 	await tick(60_000);
 	expect(sent).toHaveLength(1);
 	expect(resume).not.toHaveBeenCalled();
+});
+
+test('a move the API refuses leaves a waiting Play wanted, and the song here plays on', async () => {
+	const { connect, media, play, reply, tick } = connected();
+	await tick(1);
+	const started = play(0);
+	await tick(1_000);
+	await started;
+	media.audio!.dispatchEvent(new Event('playing'));
+	reply.devices = [other(null)];
+	await tick(15_000);
+	expect([connect.playing, connect.others.length]).toEqual([true, 1]);
+	const waiting = claimPlay();
+	reply.refuse = true;
+	const done = connect.transferTo(connect.others[0]!);
+	await tick(1_000);
+	await done;
+	expect([waiting(), connect.playing]).toEqual([true, true]);
+	await expect(waiting.settled(1)).resolves.toBe(true);
+});
+
+test('a move the API has taken wins over a waiting Play', async () => {
+	const { connect, reply, tick } = connected();
+	reply.devices = [other(null)];
+	await tick(1);
+	const waiting = claimPlay();
+	void connect.transferTo(connect.others[0]!);
+	expect(waiting()).toBe(true);
+	await tick(1);
+	expect(waiting()).toBe(false);
+});
+
+test('a control that works after the session here has ended overtakes nothing', async () => {
+	const { connect, reply, tick, end } = connected();
+	reply.devices = [playing('second')];
+	await tick(1);
+	const waiting = claimPlay();
+	const pressed = connect.control('pause');
+	end();
+	await pressed;
+	expect(waiting()).toBe(true);
+	await expect(waiting.settled(1)).resolves.toBe(true);
+});
+
+const music = { kind: 'transfer' as const, args: { track_id: 'second', position_ms: 0, paused: false as const, queue: ['second'] } };
+
+test('music that was asked for here arrives without overtaking a Play pressed since', async () => {
+	const { player, connect, media, reply, tick } = connected();
+	reply.devices = [playing('second')];
+	await tick(1);
+	const before = claimPlay();
+	void connect.playHereFromRemote();
+	await tick(1);
+	expect(before()).toBe(false);
+	const waiting = claimPlay();
+	reply.handoff = { seq: 1, destination: player.device!.id };
+	reply.commands = [{ id: -1, handoff: 1, ...music }];
+	await tick(1_000);
+	expect([media.audio?.paused, waiting()]).toEqual([false, true]);
+});
+
+test.each<[string, (self: string) => Partial<DeviceSync>]>([
+	['music', (self) => ({ handoff: { seq: 1, destination: self }, commands: [{ id: -1, handoff: 1, ...music }] })],
+	['a pause', () => ({ commands: [{ id: 1, kind: 'pause' }] })],
+	['Next', () => ({ commands: [{ id: 1, kind: 'next' }] })]
+])('%s sent here from another device overtakes a Play that waits here', async (_, sent) => {
+	const { player, reply, tick } = connected();
+	await tick(1);
+	const waiting = claimPlay();
+	Object.assign(reply, sent(player.device!.id));
+	await tick(16_000);
+	expect(waiting()).toBe(false);
 });
 
 test('a song that goes on after Pause and Play is reported, though the browser never settles that play()', async () => {
@@ -371,4 +452,62 @@ test('a transfer to a tab that has only registered binds its playback session an
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
 	expect(player.device?.id).toBe(id);
+});
+
+test('unmounting a connected page signs it off while the session is current', async () => {
+	const { player, deletes, tick, end } = connected();
+	await tick(1);
+	end();
+	await vi.waitFor(() => expect(deletes).toEqual([{ device: player.device!.id, body: { visit: 0 } }]));
+});
+
+test('unmounting after pagehide does not sign off twice', async () => {
+	const { player, deletes, tick, end } = connected();
+	await tick(1);
+	window.dispatchEvent(new Event('pagehide'));
+	end();
+	await tick(1);
+	expect(deletes).toEqual([{ device: player.device!.id, body: { visit: 0 } }]);
+});
+
+test('unmounting after auth retirement does not send a sign-off', async () => {
+	const { lifetime, deletes, tick, end } = connected();
+	await tick(1);
+	lifetime.abort();
+	end();
+	await tick(1);
+	expect(deletes).toEqual([]);
+});
+
+test('nothing is reported or sent for a listener that the browser cannot vouch for', async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
+	vi.stubGlobal('window', new EventTarget());
+	const { player, account } = setup(), run = account.run, sent: string[] = [];
+	vi.stubGlobal('fetch', async (path: string) => {
+		sent.push(path);
+		return Response.json({ devices: [other(null)], commands: [], poll_hint_ms: 1_000 });
+	});
+	const connect = createDeviceConnect(player);
+	const end = connect.start(player.device!);
+	onTestFinished(() => { end(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+	await vi.waitFor(() => expect(sent).toEqual(['/v1/me/devices/sync']));
+	account.run = async () => undefined;
+	await vi.advanceTimersByTimeAsync(40_000);
+	expect(sent).toHaveLength(1);
+	account.run = run;
+	await vi.advanceTimersByTimeAsync(20_000);
+	expect(sent.length).toBeGreaterThan(1);
+});
+
+test('an idle player is registered only for a listener that the browser vouches for', async () => {
+	const { registerIdleDevice } = await import('./registerIdleDevice.js');
+	const { player, account } = setup(60, false), run = account.run;
+	fence.held = account;
+	account.run = async () => undefined;
+	await registerIdleDevice(player);
+	expect(player.device).toBeUndefined();
+	account.run = run;
+	await registerIdleDevice(player);
+	expect(player.device).toMatchObject({ owner: account, binding });
 });

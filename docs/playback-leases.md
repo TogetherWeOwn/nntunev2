@@ -71,7 +71,9 @@ request cannot serve the track, end the play to free its lease.
    rechecks that the track is still in the account's library and gets 404
    if it is not, whether or not the play is live. Otherwise a renewal for a
    play that is no longer live gets `409 conflict` and never starts a new
-   play; start one without `play_id` instead.
+   play; start one without `play_id` instead. The same `409` answers a
+   renewal whose play ends or is taken over while the request runs, even
+   with `"takeover": true`, and the current holder keeps the lease.
 4. **Heartbeat:** every `heartbeat_interval_secs` (15 s), send
    `POST /v1/plays/heartbeat` with
    `{"session_id", "play_id", "lease_epoch"}`. The lease lapses 45 s after
@@ -470,6 +472,23 @@ account's devices. There is no push channel: each player polls.
   its visit only once the page has signed off. An API from before `visit`
   refuses that with `400`, and the player then leaves it out until its next
   visit. It keeps sending `heard`.
+  After a sign-off the page's play takes no place, so a reloaded page, which
+  is a new device, can start without stopping another one. The play stays
+  valid, because the page can come back. A page that went away without a
+  sign-off takes its place until 45 s after its last start or renewal.
+  Leaving the player shell inside the app (for example navigating to `/pricing`)
+  sends the same sign-off as closing the page. Signing out
+  (`POST /v1/session/logout` or `/v1/session/revoke-all`) clears the matching
+  auth session's browser devices, away entries, and lease places on the server,
+  leaving other auth sessions and service-account streams untouched.
+  A lone paused browser with an already-loaded non-protected song can also
+  resume locally when `POST /v1/plays` cannot reach the network, and re-checks
+  against other devices once back online; HTTP refusals, protected playback,
+  and devices beside another page still stay paused.
+
+The web player names its sign-in in `x-nntune-session-binding`. If the cookie is
+of another one by then, all four routes answer `412` and change nothing, so the
+songs of the listener before never reach the devices of the next.
 
 A `transfer` carries track ids (up to the same 2000) and a position, never a grant, URL or receipt.
 The selected entry must resolve in its own slot. A later entry cannot take
@@ -492,7 +511,11 @@ nothing otherwise; the web Worker allows WebAssembly in its CSP only while its o
 
 - **Start.** The browser start (`POST /v1/plays` with `x-nntune-browser-playback`)
   may carry `client_pub`, the lowercase hex of a 65-byte uncompressed P-256
-  point. The API then asks Stream to open the key agreement over the `STREAM`
+  point. Protected starts and renewals send the engine's `protocol`. The API
+  and Stream accept the current and previous versions. A missing version on
+  a keyed start or stored open play means v2, the last implicit protocol.
+  Stream keeps that version with the play for key derivation and sealing.
+  The API then asks Stream to open the key agreement over the `STREAM`
   binding (`POST /internal/play-open`, authorized by the custody key through
   `play_open_signature` in `crates/nntune-core/src/playback_custody.rs`) and
   adds `serverPub` and `protocol` to the reply. A protected start always takes
@@ -507,6 +530,8 @@ nothing otherwise; the web Worker allows WebAssembly in its CSP only while its o
   demoted role stops new passes at once and a held one at its end. It differs in three ways: a lease that no longer holds the play is
   `409` `superseded` (media keeps `404`), a client `Range` is never forwarded,
   and the reply is an opaque `application/octet-stream`, never audio.
+  Stream seals and sends a piece while it reads storage, so a storage failure
+  after the first byte ends the body early and the player asks for the piece again.
 - **Pace.** Stream charges each granted piece to the account's listening clock
   and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
   no room; the API passes it through. The Durable Object keeps each play's

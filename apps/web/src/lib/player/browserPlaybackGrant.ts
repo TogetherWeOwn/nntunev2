@@ -17,6 +17,7 @@ export type BrowserPlaybackSource = QueuedPlaySource & {
 
 export type GrantOpenHooks = {
 	readonly onDispatched?: () => void;
+	readonly onOffline?: () => void;
 	readonly onIssued?: (playId: string) => void;
 	readonly onDiscarded?: () => void;
 	readonly onMissing?: (current: boolean) => void;
@@ -60,6 +61,8 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 						pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
 							if (playId && ownsAccount() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) {
 								hooks?.onMissing?.(current());
+							} else if (playId && current() && !(error instanceof ApiError) && (error as { name?: unknown } | null)?.name !== 'AbortError') {
+								hooks?.onOffline?.();
 							}
 							return undefined;
 						})

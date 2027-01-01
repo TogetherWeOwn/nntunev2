@@ -82,9 +82,81 @@ signed-in admin gets the plain 404 first. A
 navigation cannot send the header, so it cannot reach the queue read's
 sweep. Member rows carry no `revision`.
 
+`GET /v1/me/likes/session` takes the header too, but there it is optional and names
+an earlier session by its mark, the SHA-256 of the 32 bytes of its binding in base64url.
+A browser keeps the mark and not the binding of a session that has left it. The answer
+then adds `same_member`, `true` only if that session, ended or not, was this member's,
+and `ended`, `true` only if nothing that it sent can still change who can open a
+playlist. `DELETE /v1/me/likes/session` with the same header ends such a session. It
+answers `404` for a session of someone else and for the current one.
+
+A request to a playlist route may name its session with the header. If the cookie is of
+another one by then, the answer is `412` and nothing changes.
+
+`POST /v1/me/playlists/import/key` gives the key that locks playlists which are still
+only in a browser. The body names their session by its mark as `sign_in`. Without
+`nonce` the answer is a new `nonce` and `key` for anyone who is signed in. With a
+`nonce` from before it is the same `key` again, and only for the member of that
+session. Anyone else gets `403`. Keys come from the KEK whose version the `nonce`
+starts with, so a retired KEK must stay in `prior_keks` as long as such playlists do.
+
+`POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
+next to `playlists`. A missing binding, or one of another session, answers `412` and
+stores nothing. A page from before this sends none. It deletes what it could not send when
+it signs someone in, or when `GET /api/library` answers `401`. So a refused import without a
+binding also sets the cookie `__Host-nntune-old-page`. With that cookie, a request that has
+no `x-nntune-session-binding` header gets `503` from the three routes that finish a sign-in,
+before anything is used up, and `404` instead of `401` from `/api/library`. The web app of
+now sends the header there, so a reload is all it takes. No date makes this safe to leave
+out, because a page can stay open for any time. It goes out in the same deploy as the page
+check below, which decides the order. In a browser that has the cookie, a web app from before
+cannot finish a sign-in for as long as the API has this requirement.
+
+A page from before this can still show the listener before, and nothing gives it away. It can ask
+who is signed in and name that one, its Save and Hide name nobody, and a session from before
+does not know who was in the browser. So the web app of now sends `x-nntune-page` with every
+request, and a write that has a session cookie and no `x-nntune-page` answers `412` and
+changes nothing. That starts with the first request to the new API. Every tab that was open
+before has to be reloaded once, also in browsers where nobody else ever signed in. Until then
+it can read, sign in and sign out. Requests with a bearer token are not affected.
+
+An old page does not say any of this. Hide and Play next do nothing, Save says that it could
+not make the playlist, and music stops at the end of the song without a message, because each
+song starts with a write (`POST /v1/plays`). A reload that a cache answers with the old page
+needs a second one. What an old page already stored for the next listener stays.
+
+[Releases that old pages cannot write to](ops.md#releases-that-old-pages-cannot-write-to) has
+the order of a release, what to check before it, and how to go back. The header is a promise
+that the page acts only for the listener it shows, so do not add it to an older web app.
+
+`POST /v1/me/library/import`, for saved albums and artists, works the same way, with
+`session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
+binding in the header; one of another session answers `412`. `GET /v1/me/library` and the
+import also return `session_binding`, so the page can tell whose items it got.
+
+Hide, the account settings and the taste profile require the header on every change:
+`PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and `DELETE
+/v1/me/taste-exclusions`. The binding comes from the `GET` of the same routes. A change without
+it, or with one of another session, answers `412` and stores nothing.
+
+The web app names the binding that it knew when the listener pressed. Each of the three keeps the
+one of its own answer. A Hide that is pressed while a page reads the list for the first time waits
+for that answer. If a read failed or gave no binding, the web app names the one that the library
+data in this browser was last checked for, as long as nobody has signed in or out since. The
+first likes session check can also identify the page. After a failed list read, an independent
+likes check alone can reveal a switch but cannot authorize a change. If the page has no binding or likes check yet,
+it asks alongside the first hidden list so a delayed failure cannot start a check for someone
+else. A menu that just settled a switch can ask at the press. No change uses a check started
+after the press. After a
+`412` for another binding, every tab drops what it had for the earlier listener, as it does when
+someone signs in in another tab. If there was none to name, the header is left out: an API from
+before this stores the change, and this one refuses it. The page asks the listener to reload it. The
+affected store also tries to reload its choices automatically unless a newer read has already
+started. The next change can use the binding from the new answer.
+
 | Route | Purpose |
 |---|---|
-| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready`, `incomplete` or `not_found`, which never names the music source. A ready album that the caller can't play in full also has `playable`, see [below](#ready-requests-play-in-full) |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
 | `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
@@ -156,7 +228,7 @@ cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
 (a Worker secret of at least 32 characters, from the production Environment
 secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
 or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
-open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Revoke or rotate it by
+open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Both answer `409 conflict` while another job works on the same song or album. Revoke or rotate it by
 setting the Environment secret to a new value and re-arming. Deleting it does not
 clear the Worker secret, because Wrangler keeps secrets across deploys.
 
@@ -196,6 +268,11 @@ normal callback, pull and ingest finish it, so the next play comes from the
 library. A source that is down gives 503 and the request it made is declined
 and refunded.
 
+While `PRIVATE_LISTENING_COHORT` is set, only an account in the cohort can start
+a fetch. For a song that is not in the shared library, an account outside the
+cohort, one whose invite was revoked, or any account once `expires_at` has passed
+gets `{"status":"not_available"}`: nothing is fetched or charged.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`
@@ -222,15 +299,40 @@ succeeds and the track is simply not admitted.
 
 Each edition of an album is its own page and plays only its own copies or
 copies from outside the album, never another edition's. So a release request is
-complete when each of its tracks has a playable match on the page of the edition
-it names (same recording, or same title ignoring case), and a recording request
-when the recording is playable anywhere.
+complete when each song of the edition it names has such a copy, and a recording
+request when the recording is playable anywhere. A song with the same title does
+not stand in for another: an album can have both a stereo and a mono version.
+The request list and the hourly check use this same rule (`AlbumPage::unplayable`).
 
-The cron checks every ready request on its first run of each hour
-(`request_fulfilment/ready_check.rs`). A release track that is not in the
-library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
-to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget with member jobs. New follow-ups, retries and
+For a ready release that the member can't play in full, the list says what is
+still coming. The stored status stays unchanged.
+
+| `progress` | Meaning |
+| --- | --- |
+| `queued`, `fetching` | A job works on a missing song or on the edition, or a failed follow-up will be tried again, or the hourly check has yet to queue one |
+| `incomplete` | Nothing more is planned but the weekly look for what the source lacks. Also when the list can't read the album or its jobs |
+
+`playable` says whether the member can play any song of the album, on this
+edition or another. The web app then links the row to `/album/<requested release>`.
+That page shows the requested edition and lists the others. If the requested one
+has no track list, the page shows the edition that plays most. `playable` is also
+`true` when the list can't tell, for example because the edition has no track list. The check
+goes by the owner's copies, so a song that only this member can't play is
+`incomplete`. What's new lists only albums that play in full.
+
+On the hour, the cron calls the API through the `READY_CHECK` service binding
+so the check runs beside the databases. Only that binding sets the
+`ready_check` context property. The check uses the hour to rotate the release
+list so repeated timeouts do not always skip the same releases
+(`request_fulfilment/ready_check.rs`).
+
+It still checks fulfilled requests and playable jobs while the album is held
+back. If another edition holds the only copies of songs missing from the page,
+one `follow-up.release.<mbid>` job fetches the requested release. The worker
+rejects a different edition with `album_tracklist_mismatch`. A track missing
+from the library gets a `follow-up.recording.<mbid>` job. Neither follow-up adds
+a supporter or charges a request. Both yield the source slot to requested work
+and share the hourly job budget with member jobs. New follow-ups, retries and
 weekly rechecks together take at most half of it, rounded down, in any hour. At
 a budget of 1 they take the slot only while no request that can be admitted is
 waiting. While paid members are off, only the owner's own requests count as
@@ -243,8 +345,9 @@ after twice as long each time, at most seven times. Any other failure stays
 `failed` with its reason. While `REQUEST_FULFILMENT_ENABLED` is not `1` the
 check still reports but queues nothing. A job whose target the source
 does not carry (reason `not_on_source`, shown to the owner as "Not available
-yet") is matched again after a week. For a follow-up the ready check does this,
-oldest first, with what is left of the half; the rest stay due for a later hour.
+yet") is matched again after a week. The ready check gives due weekly retries
+15 seconds, oldest first, before the 120-second scan. The scan uses the
+remaining follow-up slots.
 `needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
@@ -255,7 +358,7 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
 | `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
+| `api.ready_check.failed` (error) | `stage` says where the check failed. Compare `checked` and `skipped` with `ready`, which is null until the list loads |
 
 ## Data
 

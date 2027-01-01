@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { routeOnce } from './helpers/route-once.js';
 
 const SNAPSHOT_KEY = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
@@ -153,7 +154,7 @@ test('account menu logout retries and resumes favorites deletion after redirect'
 	await page.goto('/login');
 	const securityTab = await openSecurityTab(page);
 	const logoutPosts = await mockSessionEndpoint(securityTab, 'logout', 200);
-	await securityTab.route('**/v1/session/logout', (route) => route.fulfill({ status: 503 }), { times: 1 });
+	await routeOnce(securityTab, '**/v1/session/logout', (route) => route.fulfill({ status: 503 }));
 
 	await securityTab.goto('/account/security');
 	await seedActingTabSnapshot(securityTab);

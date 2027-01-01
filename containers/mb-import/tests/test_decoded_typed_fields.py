@@ -18,6 +18,8 @@ U = "abcdef00-0000-4000-8000-000000000005"
 D = "abcdef00-0000-4000-8000-000000000006"
 MISSING = "abcdef00-0000-4000-8000-000000000099"
 TS = "2024-02-29 12:34:56+00:00"
+# Link tables accept only the shape the ETL publishes.
+LINK_TS = "2024-02-29T12:34:56Z"
 TABLES = ("artist", "release_group", "release", "recording", "track", "url",
           "artist_url", "recording_url", "recording_music_video", "recording_isrc")
 UUID_COL2 = ("release", "recording", "track", "artist_url",
@@ -134,6 +136,11 @@ def psql_stub():
         print(end)
     elif "SELECT lines_done FROM mb_import_cursor" in sql:
         print(state["cursors"].get(identity()[2], 0))
+    elif "SELECT coalesce(max(updated_at) >" in sql:
+        print("f")
+    elif "SELECT line_no FROM mb_import_dlq" in sql:
+        table, digest, _ = identity()
+        print("\n".join(x[2] for x in state["dlq"].values() if x[:2] == [table, digest]))
     elif "SELECT count(*) FROM mb_import_dlq" in sql:
         table, digest, _ = identity()
         print(sum(x[0] == table and x[1] == digest for x in state["dlq"].values()))
@@ -154,10 +161,10 @@ def literals():
                       [D, R, "Title 2", "2", "1234", TS]],
         "track": [[R, C, "1", "2", r"\N", TS]],
         "url": [[U, "https://example.test/a", TS]],
-        "artist_url": [[A, U, "youtube", TS]],
-        "recording_url": [[C, U, "free streaming", "true", TS]],
-        "recording_music_video": [[C, D, TS]],
-        "recording_isrc": [[C, "USABC2400001", TS]],
+        "artist_url": [[A, U, "youtube", LINK_TS]],
+        "recording_url": [[C, U, "free streaming", "true", LINK_TS]],
+        "recording_music_video": [[C, D, LINK_TS]],
+        "recording_isrc": [[C, "USABC2400001", LINK_TS]],
     }
 
 
@@ -231,7 +238,7 @@ class ImportDecodedFields(unittest.TestCase):
         rows["release"][0] = [encoded_uuid(R, r"\141"), encoded_uuid(A, r"\141"), "Title", "Album", r"\x32024", r"\N", encoded_uuid(G, r"\141"), TS]
         rows["recording"][0] = [encoded_uuid(C), encoded_uuid(R), "Title", r"\061", r"\x31234", TS]
         rows["track"][0] = [encoded_uuid(R), encoded_uuid(C, r"\141"), r"\061", r"\x32", r"\N", TS]
-        rows["recording_isrc"][0] = [encoded_uuid(C), r"\x75SABC2400001", TS]
+        rows["recording_isrc"][0] = [encoded_uuid(C), r"\x75SABC2400001", LINK_TS]
         self.write_dump(rows)
         self.assert_success(self.run_import())
         state = self.state()
@@ -305,8 +312,8 @@ class ImportDecodedFields(unittest.TestCase):
         poison = [MISSING, r"original\tname\\N", "Sort", "Person", r"\t", TS]
         group_orphan = [MISSING, "Orphan Group", MISSING, "Album", TS]
         orphan = [MISSING, encoded_uuid(MISSING), r"orphan\nname", "Album", r"\062024", r"\N", G, TS]
-        url_orphan = [A, MISSING, "youtube", TS]
-        isrc_poison = [C, "BOGUS", TS]
+        url_orphan = [A, MISSING, "youtube", LINK_TS]
+        isrc_poison = [C, "BOGUS", LINK_TS]
         rows["artist"].append(poison)
         rows["release_group"].append(group_orphan)
         rows["release"].append(orphan)
